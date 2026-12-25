@@ -48,7 +48,7 @@
 //   u32  direction → 4 bytes (align 4)
 //   u32  _pad[3]   → 12 bytes padding (total block = 16 bytes, align 16 ✓)
 //
-// Rust side: `GammaUniform { direction: u32, _pad: [u32; 3] }` = 16 bytes.
+// Rust side: the generated `GammaUniforms`, built with `GammaUniforms::new(direction)`.
 import package::color_filter::{filter_gamma, straightened};
 
 struct GammaUniforms {

@@ -327,6 +327,7 @@ command_capabilities! {
     RequestAttention => requests_attention,
     ExcludeFromCapture => excludes_from_capture,
     KeepScreenOn => keeps_screen_on,
+    Popup => popups,
 }
 
 impl WindowCapabilities {
@@ -358,6 +359,7 @@ impl WindowCapabilities {
         requests_attention: WindowCapability::NOT_ON_THIS_PLATFORM,
         excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
         keeps_screen_on: WindowCapability::NOT_ON_THIS_PLATFORM,
+        popups: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -400,6 +402,7 @@ impl WindowCapabilities {
         requests_attention: WindowCapability::Native,
         excludes_from_capture: WindowCapability::Native,
         keeps_screen_on: WindowCapability::Native,
+        popups: WindowCapability::Native,
         reports_presentation: WindowCapability::Native,
         reports_keyboard_inset: WindowCapability::Native,
         reports_system_gestures: WindowCapability::Native,
@@ -630,6 +633,7 @@ impl WindowCapabilities {
             WindowCommand::RequestAttention(Some(_)) => Slot::RequestAttention,
             WindowCommand::ExcludeFromCapture(true) => Slot::ExcludeFromCapture,
             WindowCommand::KeepScreenOn(true) => Slot::KeepScreenOn,
+            WindowCommand::Popup(_) => Slot::Popup,
         })
     }
 
@@ -735,6 +739,13 @@ pub struct CapabilityParts {
     /// `Emulated` where the window asks a service of the desktop that may not
     /// be running, which the window learns only as it asks.
     pub keeps_screen_on: WindowCapability,
+    /// [`WindowCommand::Popup`]: the window shows a popup on a surface of its
+    /// own, past its edge. Where it is absent the snapshot's
+    /// [`popup_area`](crate::WindowState::popup_area) is
+    /// [`Inside`](crate::popup::PopupArea::Inside), and a window that loses it
+    /// takes the popups it shows away: closing one is then refused as showing
+    /// one is.
+    pub popups: WindowCapability,
     /// [`FrameRequest::presented`](crate::FrameRequest::presented): the window
     /// reports when the frames presented into its surface reached the screen,
     /// on the event timeline.

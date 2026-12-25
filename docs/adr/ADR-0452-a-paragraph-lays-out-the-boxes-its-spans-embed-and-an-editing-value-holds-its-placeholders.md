@@ -40,16 +40,22 @@
   [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) (an id is minted once),
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (a private id counter is a `static` a
   crate may hold),
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
+  (§1: state its owner thread alone touches is behind an `Rc`),
+  [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) and
+  [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (an owner
+  commits its state before it runs code it does not own, a destructor included),
   [ADR-0409](ADR-0409-every-catalog-widget-has-a-gallery-page-held-by-the-gallerys-own-test.md) (every catalog export is shown
   or classified)
-- **Sources:** `flutter/flutter@493b58a7` (3.50.3; `paragraph.dart`, `editable.dart`,
+- **Sources:** `flutter/flutter@fd84ba6d` (3.50.4; `paragraph.dart`, `editable.dart`, `text.dart`,
   `text_painter.dart`, `widget_span.dart` and `editable_text.dart` are under
   `packages/flutter/lib/src/` in `rendering/`, `painting/` and `widgets/`),
   `androidx/androidx@a6cc50a3`, `DioxusLabs/blitz@984c8fff`, `linebender/xilem@1b91b693`,
   Parley 0.14.0 and `parley_engine` 0.14.0 as published on crates.io, the version
-  `Cargo.toml:583` pins, and the bindings the workspace pins for the two platform constants of
-  §10 (`windows` 0.62.2, `objc2-app-kit` 0.3.2); each cited inline with its path and lines. Code
-  on `main` is cited as `path:line` at `5c8ecb9bc`
+  `Cargo.toml:584` pins, `icu_segmenter` 2.4.0 as `Cargo.lock` resolves it, and the bindings
+  the workspace pins for the two platform constants of §10 (`windows` 0.62.2, `objc2-app-kit`
+  0.3.2); each cited inline with its path and lines. Code on `main` is cited as `path:line` at
+  `d6253c3ed`
 
 ## Context and problem statement
 
@@ -84,15 +90,15 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A composition's origin is read to build the committed text and is never written into the text | `Doc::committed` (`text_store.rs:150`), `CompositionLedger` (`crates/flui-interaction/src/text_input/composition_ledger.rs:1`) |
 | Text leaves a field through `selected_text` | copy and cut (`editable_text/clipboard.rs:105`, the read at `:113`), the primary selection (`claim_primary`, `:256`, the read at `:273`) |
 | A selection area copies slices of each text's plain text | `joined` (`crates/flui-widgets/src/text/selection_area/mod.rs:898`), the text each entry shares with its paragraph (`:1211`) |
-| A field publishes its text as its semantics value, and assistive technology sets that value whole | `crates/flui-widgets/src/text/editable_text/field_view.rs:234` and `:246`, `set_text` (`editable_text/field_semantics.rs:71`) |
+| A field publishes its text as its semantics value, and assistive technology sets that value whole | `crates/flui-widgets/src/text/editable_text/field_view.rs:234` and `:246`, `set_text` (`editable_text/field_semantics.rs:72`), which calls the controller's `set_text` (`:74`) |
 | The editable scrolls its text inside its own layout and clips it to its box | `text_width_constraints` (`editable.rs:778`), `scroll_x` written in `perform_layout` alone (`:997` to `:1001`), the clip in `paint` (`:1134`) |
 | A render object's regions are read before all of its children or after all of them, whether or not the children are presented, and a sibling's sort key is its own configuration's | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`); keyed siblings sort before unkeyed ones, which keep that order (`by_sort_key`, `:1521`) |
 | A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `reads_by_regions` (`:400`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
 | Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `ShownClip` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
-| The workspace is on Parley 0.14.0 | `Cargo.toml:583` |
+| The workspace is on Parley 0.14.0 | `Cargo.toml:584` |
 
 Flutter gives a span a widget (`WidgetSpan`) and lays its render object out inside the
-paragraph. Its record, read at 3.50.3:
+paragraph. Its record, read at 3.50.4:
 
 | Behaviour | Evidence |
 |---|---|
@@ -148,18 +154,26 @@ method, can separate a chip from its position?
   removes a character has to rewrite the value under the input method that is editing it.
 - A write keeps what it hands back. An input method, an application and assistive technology
   each write text they read: a reconversion confirmed or cancelled writes its range again, and
-  a whole value is set to the old one less a word. A chip whose character is in the text a
-  write brings is there after that write. One write is the unit: a chip whose character one
-  write drops is gone with that write, and a later write that brings a U+FFFC brings a
-  character.
+  a whole value is set to the old one less a word. A chip whose character is in the text an
+  edit brings is there after that edit. The unit is one edit of the document, which for an
+  input session is everything it writes at one place under one lock of the store: a Wayland
+  input method's `done` deletes and commits in separate writes
+  (`text/linux/text_input.rs:529`), and a text service may call TSF's `SetText` more than
+  once under the lock it was granted. A chip whose character an edit drops is gone with that
+  edit, and a later edit that brings a U+FFFC brings a character.
 - Every writer of text gets the same answer. A rule two hosts hold, as the narrowing of a new
   value is held by the web and Android hosts on `main` (`text/ime.rs:82`), leaves the others,
-  an application's `set_text` and a screen reader's set of the value with another.
+  an application's `set_text` and a screen reader's set of the value with another. A rule one
+  host holds for the edits it splits leaves the next host that splits one without it.
 - Text does not say which of two equal characters a writer kept. An identity guessed wrong
   leaves one chip standing under another's id, which an application reads as the wrong
   recipient; a chip that became a character is visible and harms nothing.
-- An id names one placeholder. Two values that hold the same id let an application read one
-  chip's data for another's.
+- A chip's data has one owner. Data an application keeps beside the value, keyed by an id, is
+  a second list: it has to outlive a chip for as long as an undo can bring the chip back, and
+  nothing that reads the value says when that ends.
+- A listener of the controller runs inside the edit that notifies it
+  (`crates/flui-widgets/src/text/controller.rs:1171`), before the caller of that edit has what
+  the edit returns.
 - `flui-painting` is below `flui-view` and cannot hold a view.
 - Text sizing is not one factor (ADR-0183), so there is no scale to give a child.
 - The frame path is synchronous, and the only code a paragraph's layout runs that it does not
@@ -171,10 +185,11 @@ method, can separate a chip from its position?
 
 1. Span children are inline spans; a measured placeholder is the paragraph's child at its
    ordinal and a Parley inline box whose size is edited in place; a field's value is one type
-   holding the text and a list of placeholder positions with their ids, changed by a range
-   replace and an insert. A replace is narrowed to the stretch of its range that the text
-   changes, and a stretch that brings as many U+FFFC as it held leaves each of them what it
-   was.
+   holding the text and a list of placeholder positions, each with its id and the content the
+   application gave it, which is its data and builds the child the field shows for it. The
+   value is changed by a range replace and an insert. A replace is narrowed to the stretch of
+   its range that the text changes, and a stretch that brings as many U+FFFC as it held leaves
+   each of them what it was.
 2. Flutter's form: the widget inside the span, the children extracted by a walk, the
    dimensions and the boxes as lists zipped at each reader, a nullable offset per child, and a
    field whose value is a string beside spans the application builds.
@@ -200,14 +215,26 @@ method, can separate a chip from its position?
     serve only a field without one.
 16. The box sizes are part of what a text is shaped from, so that another size is another
     shaping.
+17. The value of option 1 with each write of an input session read alone, a host folding into
+    one write the edits it splits.
+18. The value of option 1 with ids alone: the application keeps each chip's data in a table of
+    its own keyed by `PlaceholderId`, and gives the field a builder from an id to its child.
+19. The value of option 1 with the content as a type parameter, `EditingText<C>`, carried by
+    the controller, the history, the store and the field.
+20. The value of option 1 with the content as `Rc<dyn Any>` beside the id, and the child still
+    built by a builder the field is given.
+21. A text nested in a paragraph is left out of the selection area around it, or kept as a
+    text of its own after its paragraph, as `main` orders it.
 
 ## Decision
 
 Chosen option: 1, because both lists a reader needs have one entry per placeholder by
 construction, because the shaper Parley 0.14.0 ships already treats a box as one position that
-moves with its line, and because a value that keys its placeholders by position never has to
+moves with its line, because a value that keys its placeholders by position never has to
 change text it was handed and keeps a chip through every write that hands its character back,
-whoever writes and however much of the value the write covers.
+whoever writes and however much of the value the write covers, and because a placeholder that
+carries its content leaves an application no table to keep beside the value: what a chip
+stands for is in the value for as long as the value or its history can show the chip.
 
 It builds on the records the text pipeline follows on `main`. A box's size is edited in a
 shaping that is moved to another box, not shaped again (ADR-0491). The shaping of a cut
@@ -215,10 +242,10 @@ paragraph holds its whole text, so a box is a unit of the cut like a cluster (AD
 text with a box keeps Parley's layout and is never a label (ADR-0533). A field of many lines
 takes its boxes block by block (ADR-0492), and its value is shared and copied on a write as
 its text is (ADR-0492 §6). The children are laid out by one sequence, which is one body under
-ADR-0521. The field's history restores a chip with its id. §9 takes the range replace and the
-one type from the value option 7 describes and reverses its rule for a U+FFFC a write brings;
-"What acceptance writes, and what each change rewrites" lists the spec text that reversal
-rewrites.
+ADR-0521. The field's history restores a chip with its id and its content. §9 takes the range
+replace and the one type from the value option 7 describes and reverses its rule for a U+FFFC
+a write brings; "What acceptance writes, and what each change rewrites" lists the spec text
+that reversal rewrites.
 
 ### Targets
 
@@ -235,11 +262,13 @@ the lines of a text it has shaped (`testing.rs:103`).
 | A layout of a paragraph with children | each child laid out once, and its baseline asked only under `PlaceholderAlignment::Baseline` | `harness_paragraph_lays_each_inline_child_out_once` |
 | An intrinsic width of a paragraph with children | 0 shapings where the painter holds a shaping of the text, the committed layout's or one a question left: the boxes are edited in the copy the painter keeps for questions. One shaping where it holds none | `an_intrinsic_width_asked_with_other_boxes_shapes_nothing` (the minimum and the maximum after a layout, each with its own boxes) and `an_intrinsic_width_asked_first_shapes_once`, over `text_context_shapings` |
 | A placeholder in the text | one position: one scalar, one UTF-16 unit, one grapheme, one caret stop, one deletion | `a_placeholder_takes_one_text_position`, `an_object_replacement_character_is_a_grapheme_and_a_word_of_its_own`, `harness_editable_backspace_removes_an_inline_child_whole` |
+| A mark beside a chip | a comma, a full stop and a closing bracket stay on the chip's line and an opening bracket stays with the chip after it, as beside a word (Parley's builder allows a break on both sides of a box) | `a_box_keeps_the_punctuation_beside_it_on_its_line`, one row for each of the four marks, and `a_line_breaks_beside_an_object_replacement_character_as_uax_14_says` |
 | An edit of a value that holds no placeholder | the allocations of the same edit of a `SharedText` on `main` (`shared_text.rs:19`): none where no other holder keeps the older text, one copy of the text where one does | `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`, under `CountingAllocator` |
-| An edit of a value that holds placeholders | none beyond the text's where no other holder keeps the older value; one more where one does, the copy of the list | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
+| An edit of a value that holds placeholders | none beyond the text's where no other holder keeps the older value; one more where one does, the copy of the list, which shares each content; `insert_placeholder` allocates once, for the content it is given | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
 | A key typed in a long field | the counts of `main`: the narrowing of a write reads its range and its text, never the rest of the value | `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` (`crates/flui-widgets/tests/perf/long_field.rs:76`), with unchanged baselines |
 | A write that hands a chip's character back | the chip kept with its id, and the store's text equal to the text written, whether the write is a range replace, a whole `set_text`, a set by assistive technology or a session's | `a_write_that_hands_a_chips_character_back_keeps_the_chip` (one table: the same text, another text around the character, a `set_text` of the value less one chip, the same set through the semantics action, and each through an input session) |
-| What an application writes | `text.widget(Chip::new("Ada"))` inside the span it styles, and `controller.insert_placeholder()` for a chip in a field; no list to keep in step | `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text`, `a_field_builds_one_inline_child_per_placeholder_in_its_value` |
+| What an application writes | `text.widget(Chip::new("Ada"))` inside the span it styles or links (`styled`, `nested`), and `controller.insert_placeholder(Recipient { name, address })` for a chip in a field, whose data and whose child are that one value: no table keyed by an id, and no list to keep in step | `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text`, `a_field_builds_one_inline_child_per_placeholder_in_its_value`, `a_placeholders_content_is_read_back_from_the_value` |
+| A chip's data | in the value from the notification of the edit that inserts the chip, and for as long as the value or a step of its history holds the chip: a listener reads it inside `insert_placeholder`, and an undo brings it back with the chip | `a_listener_reads_an_inserted_placeholders_content_inside_the_edit`, `undoing_a_deleted_chip_restores_its_id` (the content with it), `a_content_is_dropped_when_nothing_can_show_its_chip` |
 
 ### §1 A span's children are inline spans, and a placeholder states who sizes its box
 
@@ -305,6 +334,7 @@ What the painting change replaces, each with every user in the workspace, in tha
 | `PlaceholderSpan::width`, `height`, `alignment`, `area` and `aspect_ratio` (`:527` to `:555`) | removed: the fields are public, and a measured placeholder has no width, height, area or ratio |
 | `PlaceholderDimensions`' `alignment` and `baseline` and its five-argument `new`, `alignment`, `area` and `aspect_ratio` (`:570` to `:634`) | removed: the span is the one source of alignment and baseline, where Flutter copies both into each dimension |
 | The walkers that read `children` as text spans: `links` (`:126`), `SemanticsPieces` (`:148`), `TextSpan::to_plain_text` (`:416`), `visit` (`:434`), `layout_affecting_eq` (`:112`, `:297`), `for_each_authored` (`measure.rs:407`), the paragraph's single-span test and cursor walk (`paragraph.rs:907`, `:935`) and its link walk (`paragraph/links.rs:214`, `:259`) | walkers of `InlineSpan` children, which the compiler names one by one: `Vec<TextSpan>` and `Vec<InlineSpan>` share no iteration item |
+| `TextSpan::link_covers_text` (`:402`), read by `InlineSpan::links` (`:128`) and the paragraph's link walk (`paragraph/links.rs:235`) | `link_covers_content`: a link covers a placeholder as it covers text (§8) |
 | The tests that build a placeholder (`crates/flui-painting/tests/values.rs:2265`, `tests/text_painter_unit.rs:964`) or match a span's variant (`crates/flui-widgets/tests/text.rs:567`) | the new constructors and the children's type |
 
 None is deprecated: the old forms are deleted in the change that brings the new ones, so no
@@ -326,9 +356,9 @@ pub struct PlaceholderOrdinal(u32);
 impl InlineSpan {
     /// How many measured placeholders the tree holds.
     pub fn measured_placeholders(&self) -> usize;
-    /// The byte offset in `to_plain_text` of each placeholder's character, fixed and measured,
-    /// in text order.
-    pub fn placeholder_offsets(&self) -> Vec<usize>;
+    /// The byte offset in `to_plain_text` of each placeholder's character, in text order, with
+    /// the ordinal of each measured one; `None` for a fixed one.
+    pub fn placeholder_offsets(&self) -> Vec<(usize, Option<PlaceholderOrdinal>)>;
 }
 ```
 
@@ -414,6 +444,45 @@ span's before the lines are broken (`Layout::root_span_metrics`, `src/layout/lay
 The CSS rule costs no second pass and centres a box on lowercase text. `PlaceholderAlignment`
 is `#[non_exhaustive]` (`text_spans.rs:646`), so a variant for the middle of the ascent and
 descent, or one relative to the line, can join it.
+
+**Line breaks beside a box.** Parley's builder gives every box a line break opportunity
+before it and after it, whatever stands there (`break_before: Some(true)`, `break_after:
+Some(true)`, `builder.rs:614`, `:615`, under a note that CSS's rule for an atomic inline is
+not followed yet, `:612`). A comma, a full stop or a closing bracket after a chip may so begin
+the next line, and an opening bracket before one may end a line, where a word in the chip's
+place keeps each of them. The paragraph answers the pairs beside a box itself:
+
+- **The class.** A box breaks as UAX #14 breaks U+FFFC, whose class is CB, a contingent
+  break: LB20 gives it an opportunity on each side, and the rules above LB20 take one away.
+  There is none after a box before a closing bracket, a question or exclamation mark or a
+  slash (LB13), before a comma, a full stop, a colon or a semicolon (the infix separators),
+  before a space (LB7) or a combining mark (LB9), and none before a box after an opening
+  bracket, also across one space (LB14); none on either side beside a quotation mark (LB19),
+  a no-break space (LB12, LB12a) or a word joiner (LB11). A letter, a digit, a hyphen, an
+  ideograph and another box leave the opportunity. `parley_engine` holds the same rule for a
+  side its caller leaves unset (`analyzer.rs:123`, `:147`); Parley's builder sets both sides
+  and offers no way to unset one.
+- **The source.** The answer is ICU4X's, from the module that is the one source of boundaries
+  (ADR-0416 §6): `text_boundaries` gains
+  `line_break_between(before_before: Option<char>, before: char, after: char) -> bool`,
+  which asks the line segmenter about those code points. FLUI keeps no table of classes to
+  move with Unicode's.
+- **The seam.** `RangedBuilder::set_line_break_override` (`builder.rs:121`) takes a function
+  that is asked about each pair of adjacent code points with the one before them
+  (`LineBreakOverrideFn`, `parley_engine-0.14.0/src/break_overrides.rs:40`,
+  `LineBreakContext`, `:11`), and its answer goes before the box's own two flags
+  (`parley_engine-0.14.0/src/analysis.rs:991` to `:1006`). The paragraph's function answers
+  `Some` of `line_break_between` for a pair that holds a U+FFFC and `None` for any other
+  pair, so the text around a box breaks as Parley breaks it. A U+FFFC with no box has the
+  same class and the same answers, from the function or from Parley's own analysis.
+- **Only where a box is.** The function is set where the boxes are pushed, in every pass,
+  and only for a text that holds a box: a text without one is built with no override, as on
+  `main`, and pays no call for each pair. The rule is a function of the text and of where its
+  boxes stand, which the key's first part holds, so the key gains nothing for it.
+- **What it does not hold.** The function sees one code point before the pair, so an opening
+  bracket, two spaces and a box may break before the box, which LB14 forbids. A chip and the
+  mark after it that do not fit on one line together are still split by the break `main`
+  allows inside a word that overflows its line (`shape.rs:1764`).
 
 The rectangles are the ones Parley answers after bidirectional reordering, alignment and
 justification: a box is a cluster of its run, placed at the run's running offset
@@ -628,7 +697,8 @@ What both forms decide alike:
   background does not hide the selection. The editable paints its children inside the clip it
   paints its text in (`editable.rs:1134`).
 - **Hit test.** The shown children from the last to the first, each inside its rectangle, then
-  the object's own answer (`paragraph.rs:1131`). A child inside a link span is hit first, and
+  the object's own answer (`paragraph.rs:1131`). A child inside a link span, which
+  `InlineContentBuilder::nested` builds (§8), is hit first, and
   the paragraph still routes the link, since the placeholder's position is in the link's run.
   A box hit test rejects a point outside the box, so a child of the editable that is scrolled
   out of the field is not hit.
@@ -709,9 +779,14 @@ builds both, with `regions_among_children_are_read_between_them` in `flui-render
 An inline child is kept or walked as any child is (ADR-0483 §2): the regions are formed in the
 paragraph's own walk, and an unchanged child's nodes are taken at its slot.
 
-A paragraph that shows a child reads by regions, as one that routes links does
-(`reads_by_regions`, `paragraph.rs:400`): it is a boundary whose children form their own
-nodes, where a paragraph with neither sets one label (`:1238`).
+A paragraph whose span tree contains a measured placeholder reads by regions, as one that
+routes links does (`reads_by_regions`, `paragraph.rs:400`): it is a boundary whose children
+form their own nodes, where a paragraph with neither sets one label (`:1238`). The test reads
+the span tree and nothing of the layout, as the two tests it joins do on `main` (`:401`,
+`:402`), so the form does not change with the width: a paragraph whose one chip an ellipsis
+hides at a narrow width keeps its regions and their nodes, shows no child (§5), and has the
+same nodes when the window is wide again. A rule that read what the layout shows would trade
+the regions for one label at each such width and take assistive focus with them.
 
 - The text is cut after each measured placeholder's character, beside the cuts a link and an
   accessibility override make today. Each piece is a region of `among_children` whose
@@ -731,7 +806,8 @@ nodes, where a paragraph with neither sets one label (`:1238`).
   hidden link keeps its region (ADR-0503 §5), so cutting a line renumbers nothing.
 - A region's label is its spoken text. `InlineSpan::to_semantics_text` yields nothing for a
   placeholder, where it yields U+FFFC today (`text_spans.rs:163`), so no label holds the
-  replacement character. A piece with no spoken text and no link publishes no region.
+  replacement character. A piece with no spoken text and no link publishes no region; a link
+  that holds only a placeholder publishes its region, named by its span's label (§8).
 - A child's nodes are attached by its slot, so a child that publishes none moves nobody, and a
   hidden child is not visited (§5).
 - An inline child that carries a sort key of its own is ordered by it, as any keyed sibling is
@@ -744,29 +820,141 @@ nodes, where a paragraph with neither sets one label (`:1238`).
   it holds nothing else. A hidden placeholder's character is in the range its ellipsis stands
   for, with the text hidden beside it (`TextPainter::hidden_text`,
   `crates/flui-painting/src/text_painter/paint.rs:160`).
-- A selection across a placeholder includes it. The text a selection area copies leaves it
-  out: the area keeps `placeholder_offsets` (§2) beside each text it shares with a paragraph
-  (`selection_area/mod.rs:1211`) and `joined` (`:898`) skips those characters. A U+FFFC a
-  span's own text holds is not in that list and is copied, as §1 makes it text.
+- A selection across a placeholder includes it, and the text a selection area copies leaves
+  the placeholder's character out. A U+FFFC a span's own text holds is copied, as §1 makes it
+  text. What stands at the placeholder is the next rule's.
+
+**A text nested in a paragraph is selected at its place.** Under a `SelectionArea` every
+`Text` joins the area as a text of its own (`SelectionMembership::follow`,
+`crates/flui-widgets/src/text/selection_area/membership.rs:29`, called at `text.rs:432` and
+`:436`), and a `Text` inside a chip does too. On `main` the area knows a flat list
+(`SelectionRegistry.entries`, `selection_area/mod.rs:1155`) and three of its rules fail for
+a paragraph P that reads "Hello, [Ada], look" with a paragraph Q below it:
+
+| On `main` | With a `Text` in the chip |
+|---|---|
+| `joined` puts a line break between two texts (`mod.rs:898`, the break at `:907`) | P to Q copies "Hello, , look", a line break, "Ada", a line break and Q's text: the name leaves its sentence |
+| `covered` takes the texts ranked between the two ends, by `(rank, byte)` (`:849`, the comparison at `:860`) | a selection whose ends are both in P covers P alone: the chip's text is neither highlighted nor copied |
+| `position_at` takes the nearest text and, of two at the same distance, the first (`input.rs:375`, `min_by` at `:407`) | a pointer over the chip's text is at distance zero from P and from the chip's text, and P answers |
+| the publication lists a document's texts and does not look below a text (`texts_beneath`, `crates/flui-semantics/src/tree.rs:778`, the `continue` at `:797`), and the area leaves out a text the publication does not list (`reading_order`, `mod.rs:986`) | with semantics on, the chip's text is in no order and cannot be selected |
+
+A nested text is selected, highlighted and copied where it stands in its paragraph, with no
+line break on either side of it.
+
+```rust
+// crates/flui-widgets/src/text/selection_area/mod.rs
+/// The text an inline child stands in, and the child's ordinal among that text's measured
+/// placeholders.
+#[derive(Clone, PartialEq)]
+struct InlineHost { text: SemanticsAnchor, ordinal: PlaceholderOrdinal }
+
+pub(super) struct ScopeData {
+    registry: Option<Rc<SelectionRegistry>>,
+    color: Color,
+    /// Set by a `Text` around each inline child it mounts.
+    host: Option<InlineHost>,
+}
+```
+
+- **Who names the host.** A `Text` that belongs to an area wraps each inline child it mounts
+  (the `children` hook, §8) in the area's scope (`SelectionScope`, `mod.rs:1247`, `ScopeData`,
+  `:1254`) with itself and the child's ordinal as the host. A `Text` anywhere below reads the
+  host where it reads the registry, in `follow`, and its entry keeps it
+  (`SelectableEntry`, `:1208`). The scope notifies when the host or the ordinal changes
+  (`update_should_notify`, `:1294`), and `follow` runs again from `did_change_dependencies`
+  (`text.rs:436`), so a chip inserted before another moves the ordinal in the entries in the
+  build that inserts it. A text under `SelectionContainer::disabled` joins nothing, in a chip
+  as elsewhere. A `RichText` joins no area (`mod.rs:13`) and names no host: a `Text` in one of
+  its chips is a text of the area's own, as on `main`.
+- **Where it stands.** The area keeps, beside the text an entry shares with its paragraph
+  (`:1211`), the byte of each placeholder's character and the ordinal of each measured one
+  (`placeholder_offsets`, §2), set in the one call that sets the text
+  (`SelectionMembership::set_text`, `membership.rs:73`, from `text.rs:351`). A nested text
+  stands in the character of its host's placeholder: after the position before that
+  character and before the position after it. With the chip's character at byte `k` of P and
+  N the chip's text, `P:k < N:0 ≤ N:len < P:k+3`. Two texts under one placeholder keep the
+  order `main` gives two texts.
+- **One order.** `reading_order` (`mod.rs:986`) orders the texts that have no host as on
+  `main` and lists each nested text after its host, by ordinal; a nested text whose host is
+  not presented is not presented. `Ordered` (`input.rs:125`) carries the host's place in the
+  order and the placeholder's byte. One function compares two positions by that rule, and
+  the two places that each compare `(rank, byte)` today call it: `covered` (`mod.rs:860`) and
+  `compare` (`input.rs:474`). With semantics on, the order is still the publication's:
+  `texts_beneath` looks below a text for the texts nested in it, where it stops today
+  (`tree.rs:797`), so `document_texts`
+  (`crates/flui-semantics/src/owner.rs:1202`) lists a nested text after its host, and a text
+  the publication leaves out stays out. The node of a nested text is among its host's
+  regions (above), so the publication's order and the area's are one.
+- **`covered`** gives each presented text its part between the two ends in that order. An end
+  inside a text nested in T counts, for T, as the edge of that placeholder away from the
+  selection: after the character for the earlier end, before it for the later one. A
+  selection from P to Q, or between two bytes of P on either side of the chip, so covers the
+  chip's text whole.
+- **The highlight.** P's part covers the placeholder, and P paints that highlight over the
+  chip (§5). A nested text whose placeholder its host's part covers is given no part to
+  paint, so the chip is tinted once. A nested text that holds an end paints its own part,
+  and its host's part stops at the placeholder.
+- **`joined`** writes the parts in that order: a line break between two texts that have no
+  host, a nested text's part at its placeholder with nothing before or after it, one space
+  between two texts under one placeholder, and no placeholder's character. P to Q copies
+  "Hello, Ada, look", a line break and Q's text.
+- **`position_at`** ranks by distance, then by depth: of two texts at the same distance the
+  one nested deeper answers. A pointer over the chip's text hits that text, and a pointer over
+  the chip's padding hits P beside the placeholder.
+- **The keys.** A step by character or by word (`input.rs:744` to `:763`) takes the next
+  unit in that order: from the position before a placeholder into the first text nested
+  there, from a nested text's end to its host after the placeholder, and over a placeholder
+  that holds no text as one character. Crossing between two texts with no host is the step
+  of `main` (`:745`, `:756`). Home, End and the line steps (`line_edge`, `:796`, `line_step`,
+  `:818`) read the lines of the text with no host: a moving end in a nested text is taken
+  from its placeholder there.
+- **A text that leaves.** A nested text that leaves while it holds an end hands the end on
+  as any text does (`keep_what_remains`, `mod.rs:778`): to the edge of what stays
+  highlighted, which is its host's part beside the placeholder. A host that leaves takes
+  its nested texts with it.
+
+**Against Flutter 3.50.4.** Flutter cuts a paragraph's text into one selectable fragment for
+each stretch between two placeholder characters (`_getSelectableFragments`,
+`rendering/paragraph.dart:509`), each with a selection of its own, and gives each `Text` a
+container that holds its fragments and the selectables nested in its widgets
+(`_SelectableTextContainerDelegate`, `widgets/text.dart:1005`). The container finds their
+order by comparing their rectangles on screen within three pixels (`_compareScreenOrder`,
+`:1242`, the threshold at `:1003`), finds a nested text under the pointer in a first pass over
+the nested boxes (`:1028`), and its copy joins every selectable with nothing, two paragraphs
+included (`widgets/selectable_region.dart:2840`, the write at `:2850`). FLUI keeps a
+paragraph one text with one selected range and a selection two ends, so there are no
+fragments to keep in step with the spans. A nested text's place is its ordinal, which the
+span tree states, where Flutter reads it back from geometry: a chip that a baseline moves by
+more than the threshold, or one on a wrapped line of right-to-left text, has its place
+here by construction. And the copy has a line break between two paragraphs and none inside
+one.
 
 In a field the positions are the value's:
 
 - The field's semantics value and the editable's plain text keep one U+FFFC for each
   placeholder (`field_view.rs:234`, `editable.rs:613`). Assistive technology sets a selection
-  in the bytes of the published value (`field_semantics.rs:79`), so the value, the runs, the
+  in the bytes of the published value (`field_semantics.rs:80`), so the value, the runs, the
   store and the platform count the same positions, and the character is the one the
   platforms' own text models give an embedded object (§10).
-- The field mounts each child the builder returns inside a semantics container
+- The field mounts each child a content builds inside a semantics container
   (`Semantics::container`, `crates/flui-widgets/src/semantics/annotation.rs:127`), so a chip is
   a node of its own under the field's node, in ordinal order, and its label joins neither the
   field's label nor its value. The editable authors no regions, so nothing is interleaved.
-- A value set by assistive technology (`on_set_value`, `field_view.rs:246`) is a `set_text`
-  (`field_semantics.rs:71`), which is a `replace` of the whole range and is narrowed like any
-  other (§9). It is performed for every text and answers as it does on `main`: a set to the
-  old value less a word keeps every chip, one that leaves a chip's character out removes that
-  chip, and one that brings no U+FFFC removes them all. This record refuses no set. A
-  replacement of the selected text (`on_replace_selected_text`, `:256`) is a range replace
-  like a typed one.
+- **A value set by assistive technology is a user's edit, and one step of the history.** On
+  `main` the action (`on_set_value`, `field_view.rs:246`) calls the controller's `set_text`
+  (`field_semantics.rs:72`, `:74`), which begins a new history (`controller.rs:692`): one set
+  by a screen reader takes every undo step of the field with it, and with them the only way
+  back to a chip the set removed. The user did not open another document, so the action
+  becomes the controller's range replace (`controller.rs:727`) over the whole range, with
+  the composition ended first as before a paste (`field_semantics.rs:128`). §9 narrows it
+  like any other write, the history records what it changed as one step (§10), and one undo
+  takes it back, chips and their ids included. A set to the text the field holds changes
+  nothing and records no step: the action compares first, as `set_text` does
+  (`controller.rs:685`). It is performed for every text: a set to the old value less a word
+  keeps every chip, one that leaves a chip's character out removes that chip, and one that
+  brings no U+FFFC removes them all. This record refuses no set. A replacement of the
+  selected text (`on_replace_selected_text`, `field_view.rs:256`) is a range replace like a
+  typed one.
 - An obscured field publishes its mask and no child (§11).
 
 ### §7 An inline child is not scaled
@@ -803,19 +991,50 @@ impl InlineContentBuilder {
     ) -> &mut Self;
     /// Appends what `fill` appends as the children of a span with `style`.
     pub fn styled(&mut self, style: TextStyle, fill: impl FnOnce(&mut Self)) -> &mut Self;
-    pub fn build(self) -> InlineContent;
+    /// Appends `span` as authored, with its text, style, link, cursor and label, and what
+    /// `fill` appends as its children, after the children it has.
+    pub fn nested(&mut self, span: TextSpan, fill: impl FnOnce(&mut Self)) -> &mut Self;
+    /// The content appended so far. It leaves the builder empty.
+    pub fn build(&mut self) -> InlineContent;
 }
 ```
+
+Every method takes the builder by `&mut`, `build` included, so a chain on a temporary and a
+builder filled in a loop both compile: `InlineContentBuilder::new().text("a").build()`, and
+`for word in words { text.text(word); }` before `text.build()`. A `build(self)` would refuse
+the chain, whose last link is a `&mut` (E0507). A `fill` closure appends through the builder it
+is handed and returns nothing: `text.styled(bold, |text| { text.widget(Chip::new("Ada")); })`.
 
 `Text::rich` (`text.rs:137`) and `RichText::new` (`rich_text.rs:65`) take
 `impl Into<InlineContent>`, so a call that passes a `TextSpan` compiles as it does today.
 `widget` emits the placeholder and appends the child in one call, so the two counts agree for
-what `text`, `widget`, `widget_aligned` and `styled` append. `span` and the two `From`
-conversions take a tree as authored and add no child: a tree that holds a
-`PlaceholderSize::Measured` placeholder and comes in through them has more measured
-placeholders than children, and its layout is §4's `PlaceholderCount`, with the failure path
-of §12. That error is the contract for a measured placeholder made by hand. `InlineContent`
-has no constructor that pairs a tree with a list of children.
+what `text`, `widget`, `widget_aligned`, `styled` and `nested` append. `span`, the span
+`nested` is handed and the two `From` conversions take a tree as authored and add no child: a
+tree that holds a `PlaceholderSize::Measured` placeholder and comes in through them has more
+measured placeholders than children, and its layout is §4's `PlaceholderCount`, with the
+failure path of §12. That error is the contract for a measured placeholder made by hand.
+`InlineContent` has no constructor that pairs a tree with a list of children.
+
+**A widget inside a span that is more than a style.** A link, a cursor and a spoken label are
+fields of `TextSpan` (`text_spans.rs:272`), and a link and a cursor cover the span's children
+(`:268`). `nested` takes the whole span, so a widget stands under any of them:
+`text.nested(TextSpan::default().with_link(profile).with_semantics_label("Ada's profile"),
+|link| { link.widget(Avatar::new(ada)); })`. `styled` is `nested` with a span that sets a
+style alone. Without `nested` the builder could style the span around a widget and nothing
+else, and §5's child inside a link could not be written.
+
+**A link that holds only a widget is a link.** On `main` a link counts where it covers some
+text (`TextSpan::link_covers_text`, `text_spans.rs:402`), so a link around one icon would take
+no index and route nothing. The test becomes `link_covers_content`: a link covers its own
+text, a descendant's text and a descendant placeholder, fixed or measured, with no other link
+set in between. The placeholder's character is in the link's run, so the link is tapped,
+hovered and focused over the box: a tap the child does not take is the link's (§5), the
+pointer cursor shows over the box, and the focus ring goes round it. Its region is published
+though it has no spoken text (§6) and is named by the span's `semantics_label`: the label of
+a link span with no text of its own is its region's label. On `main` a label stands in place
+of the span's own text alone (`paragraph/links.rs:245` to `:251`), which for such a span is
+no text. A link around a widget with no label is a link nothing names, as an icon button
+without one is: the builder cannot require it, since the label may be the child's own.
 
 **Who mounts the children.** `Text` is one element that owns its paragraph: a render view
 with state whose render object is `RenderParagraph` (`text.rs:397`), and such a view builds
@@ -841,25 +1060,41 @@ children are the same; a `Text` with no child compares as on `main`.
 Every name these changes add to a catalog root is accounted for under ADR-0409, or
 `every_catalog_export_is_shown_or_classified` fails. `InlineContent` and
 `InlineContentBuilder` are shown by a story of the gallery's rich-text page
-(`examples/gallery/src/pages/widgets/text/rich_text.rs`), and `EditableText::inline_child` by
-a story of its editable-text page. `EditingText`, `EditingSnapshot`, `PlaceholderId`,
-`EditingSegment` and the two errors are not views and are classified under `support` in
-`examples/gallery/coverage.toml`, beside `TextEditingController` (`:356`). Each of the three
+(`examples/gallery/src/pages/widgets/text/rich_text.rs`). `EditingText`, `EditingSnapshot`,
+`EditingPlaceholder`, `EditingSegment`, `PlaceholderId`, `PlaceholderContent` and the two
+errors are not views and are classified under `support` in `examples/gallery/coverage.toml`,
+beside `TextEditingController` (`:356`). A story of the editable-text page shows a field with
+chips: it inserts one, removes one by the chip's own button and undoes that, and it is the
+caller `insert_placeholder` and `remove_placeholder` have in the workspace. Each of the three
 changes carries its `changelog.d` fragment: the painting change's lists the span types it
 breaks under `Changed`.
 
-### §9 The editing value is the text and its placeholders, changed by two methods
+### §9 The editing value is the text and its placeholders with their content, changed by two methods
 
 ```rust
 // crates/flui-widgets/src/text/editing_text.rs
-/// A placeholder of an editing value. Minted by `insert_placeholder` and by `duplicate`.
+/// What a placeholder of an editing value stands for: the application's data for it, and
+/// the child the field shows in its place.
+pub trait PlaceholderContent: Any {
+    /// The child that stands at the placeholder `id` names.
+    fn build(&self, id: PlaceholderId) -> BoxedView;
+}
+
+/// A placeholder of an editing value. Minted by `insert_placeholder`, with the content it
+/// names from then on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlaceholderId(NonZeroU64);
 
-/// A field's text and the placeholders it holds. Not `Clone`: see `duplicate`.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct EditingText { /* text: String, placeholders: Vec<(usize, PlaceholderId)>: private */ }
+/// A field's text and the placeholders it holds, each with its content.
+#[derive(Clone, Default)]
+pub struct EditingText {
+    /* text: String,
+    placeholders: Vec<(usize, PlaceholderId, Rc<dyn PlaceholderContent>)>: private */
+}
 
+impl PartialEq for EditingText { /* the text and the ids */ }
+impl Eq for EditingText {}
+impl fmt::Debug for EditingText { /* the text and the ids */ }
 impl From<String> for EditingText { /* no placeholder */ }
 impl From<&str> for EditingText { /* no placeholder */ }
 
@@ -868,33 +1103,50 @@ impl EditingText {
     /// Replaces the bytes of `range` with `text`. A placeholder of the range stays where
     /// `text` hands its character back, and goes otherwise.
     pub fn replace(&mut self, range: Range<usize>, text: &str) -> Result<(), EditRangeError>;
-    /// Writes one U+FFFC at `at` and records a new id for it.
-    pub fn insert_placeholder(&mut self, at: usize) -> Result<PlaceholderId, InsertPlaceholderError>;
-    pub fn placeholder_at(&self, byte: usize) -> Option<PlaceholderId>;
-    /// Each placeholder's byte offset and id, in text order.
-    pub fn placeholders(&self) -> impl ExactSizeIterator<Item = (usize, PlaceholderId)> + '_;
+    /// Writes one U+FFFC at `at` and records `content` for it under a new id.
+    pub fn insert_placeholder(
+        &mut self,
+        at: usize,
+        content: impl PlaceholderContent,
+    ) -> Result<PlaceholderId, InsertPlaceholderError>;
+    pub fn placeholder_at(&self, byte: usize) -> Option<EditingPlaceholder<'_>>;
+    /// The placeholder `id` names, where the value holds it.
+    pub fn placeholder(&self, id: PlaceholderId) -> Option<EditingPlaceholder<'_>>;
+    /// The placeholders, in text order.
+    pub fn placeholders(&self) -> impl ExactSizeIterator<Item = EditingPlaceholder<'_>> + '_;
     /// The text cut at each placeholder.
     pub fn segments(&self) -> impl Iterator<Item = EditingSegment<'_>> + '_;
     /// The text of `range` with each placeholder's character left out.
     pub fn text_without_placeholders(&self, range: Range<usize>) -> Result<String, EditRangeError>;
-    /// The same text with a new id for each placeholder: the n-th placeholder of the copy
-    /// stands where the n-th of this value does.
-    pub fn duplicate(&self) -> Result<Self, IdExhausted>;
 }
 
-pub enum EditingSegment<'a> { Text(&'a str), Placeholder(PlaceholderId) }
+/// One placeholder of a value.
+#[derive(Clone, Copy)]
+pub struct EditingPlaceholder<'a> { /* private */ }
+
+impl<'a> EditingPlaceholder<'a> {
+    /// The byte offset of its U+FFFC.
+    pub fn offset(&self) -> usize;
+    pub fn id(&self) -> PlaceholderId;
+    /// Its content as the type it was inserted as; `None` where it is another type.
+    pub fn content<C: PlaceholderContent>(&self) -> Option<&'a C>;
+}
+
+pub enum EditingSegment<'a> { Text(&'a str), Placeholder(EditingPlaceholder<'a>) }
 
 /// A value as a controller held it: shared, read-only, cheap to clone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditingSnapshot { /* private */ }
 
 impl Deref for EditingSnapshot { type Target = EditingText; }
+impl From<EditingText> for EditingSnapshot { /* the one holder of the value */ }
+impl From<EditingSnapshot> for EditingText { /* the value where nothing else holds it, a copy otherwise */ }
 ```
 
 The invariant: the list is sorted by offset with no offset twice, each offset is the byte
-offset of a U+FFFC of the text, and no id is in it twice. `replace` and `insert_placeholder`
-are the only public writers, and the fields are private. The derived equality compares the
-text and the ids.
+offset of a U+FFFC of the text, no id is in it twice, and an id names the content it was
+minted with. `replace` and `insert_placeholder` are the only public writers, and the fields
+are private.
 
 `replace(range, text)` never changes the text it is given: afterwards the value's text is the
 old text with the range's bytes replaced by `text`, whatever `text` holds. An offset outside
@@ -948,25 +1200,75 @@ before, with the same id and in the same order, so the invariant holds. A U+FFFC
 an input method or `set_text` brings beyond those of its stretch is a character, shown as its
 font draws it.
 
-**An id names one placeholder of one value.** `insert_placeholder` and `duplicate` are the
-ways a placeholder enters a value, and each mints: the id comes from a mint private to the
-module, `static NEXT_PLACEHOLDER: AtomicIdMint<NonZeroU64>`, the form
-`crates/flui-interaction/src/focus/focus_scope.rs:30` uses and ADR-0097 allows; an exhausted
-mint is a typed error and the value is unchanged. The mint is the process's and not a
-controller's, because a value is edited before it has a controller. `EditingText` is not
-`Clone`, so the same ids cannot stand in two values an application holds: a copy is
-`duplicate`, which says in its name and its result that the placeholders are new ones.
-`value()` hands out an `EditingSnapshot`, which shares the controller's value read-only and
-reaches an owned value only through `duplicate`. The copies a field keeps of its own value
-(its history, a session's document, the last report) are that one value at other times; they
-stay inside the crate's shared handle (§10) and are never handed out as an owned value. No
-method joins two values. A value made from a string has no placeholder.
+**A placeholder carries what it stands for.** An application that puts a recipient into a
+field has data for it (a name, an address) and a child to show (a chip). Both are one value
+of the application's own type, given to `insert_placeholder` and held in the list beside the
+id:
 
-A `Clone` that copied the ids was the other shape, with the claim weakened to "an id is
-minted once". It lets `b.set_value(a.value())` put one id into two fields, and an application
-that keys a chip's data by `PlaceholderId` then reads one record for two chips, with nothing
-to tell it. Without `Clone` that line does not compile, and the one that does names what it
-makes. The cost is the mapping an application does after a `duplicate`, by position.
+```rust
+struct Recipient { name: String, address: String }
+
+impl PlaceholderContent for Recipient {
+    fn build(&self, id: PlaceholderId) -> BoxedView {
+        BoxedView::new(RecipientChip::new(self.name.clone(), id))
+    }
+}
+
+controller.insert_placeholder(Recipient { name, address })?;
+// To send the message:
+for placeholder in controller.value().placeholders() {
+    if let Some(recipient) = placeholder.content::<Recipient>() { /* its address */ }
+}
+```
+
+- **It lives as long as something can show its chip.** The content is behind an `Rc` that
+  the value holds, each step of the history that removed or inserted the chip holds (§10),
+  and every other holder of the handle holds with the value (§10). It is dropped when the
+  last of them lets go. The application keeps nothing by id, so it has nothing to delete
+  when a chip leaves the value and nothing missing when an undo brings one back: there is no
+  moment at which "this id will not return" has to be told, because nothing waits for it.
+- **A listener finds it.** `insert_placeholder` stores the character, the id and the content
+  in one edit and notifies after it (`app_edit`, `controller.rs:1171`), so a listener that
+  reads `value()` inside that notification finds the new placeholder with its content. The
+  id the call returns afterwards is for later calls and is not needed to read the chip.
+- **The id is the chip's name in the field, not a key to data.** Two chips may hold equal
+  content, so the field keys each child by its id (§11), and `build` is handed the id so that
+  the child can name its own placeholder to the controller, as a chip's remove button does
+  (`remove_placeholder`, §10). The id comes from a mint private to the module,
+  `static NEXT_PLACEHOLDER: AtomicIdMint<NonZeroU64>`, the form
+  `crates/flui-interaction/src/focus/focus_scope.rs:30` uses and ADR-0097 allows, and not
+  from the address of the `Rc`, which a later content can be given again. The mint is the
+  process's and not a controller's, because a value is edited before it has a controller. An
+  exhausted mint is a typed error: the value is unchanged and the content is dropped with
+  the error.
+- **Equality and `Debug` read the text and the ids.** An id is minted with its content, no
+  method changes the content of a placeholder, and `build` takes `&self`, so two values with
+  the same text and the same ids hold the same contents. The content so needs neither
+  `PartialEq` nor `Debug`, and a comparison never calls application code.
+- **A copy shares the contents.** `Clone` copies the text and the list and counts one more
+  holder of each content. Two values may so hold one id, and both then hold the one content
+  it names. An id is a key among one field's children and nothing else, so nothing reads one
+  record for two chips. `value()` hands out an `EditingSnapshot`, which shares the
+  controller's value read-only, and `set_value` takes one: `b.set_value(a.value())` shows a's
+  chips in b, and the two controllers share one value until either is edited. The owned
+  value an application edits is `EditingText::from(snapshot)`, the value itself where nothing
+  else holds it and a copy otherwise. No method joins two values, so no id is in one value
+  twice. A value made from a string has no placeholder.
+- **No bound for a thread.** Every holder of the value is on the owner thread: the
+  controller is an `Rc<RefCell<_>>` (`controller.rs:354`), the handle an `Rc`
+  (`shared_text.rs:14`), and the store an input session runs in holds `Rc`s and `RefCell`s
+  (`text_store.rs:221` to `:228`). The content is so `Rc<dyn PlaceholderContent>` with no
+  `Send` and no `Sync`, the form ADR-0323 §1 gives state its owner thread alone touches, and
+  an application's content may hold an `Rc` or a signal of its own.
+- **No serialized form.** The handle has none on `main` (`shared_text.rs:13`): a platform
+  reads text, and the journal replays text (`journal/store.rs:474`). An application that
+  stores a draft writes `segments()` in a form of its own, the text and its own content
+  types, and builds the value again with `insert_placeholder`.
+- **Content does not change in a value.** A chip whose data changes is a new content:
+  the application removes the placeholder and inserts another, or its content holds a signal
+  that the child it builds reads. A content that reads a shared cell in `build` shows the old
+  data under a field that compares equal, the case ADR-0412 names for any compared view.
+- **Its `Drop` is application code,** and §12 says where it runs.
 
 Finding the placeholder at an offset is a binary search of the list. A `replace` reads its
 range and its text for the stretch and the count and shifts the entries after the range, so
@@ -994,51 +1296,83 @@ nothing, and an edit copies the text once when another holder keeps the older ve
 rule: its `replace` (`:19`) is `EditingText::replace`, and it copies the text and the list
 when another holder shares them. The holders are the ones of `main`: `ControllerInner.text`
 (`controller.rs:144`), `SessionWrite.text` (`:199`), the history's text
-(`edit_history.rs:36`), `Doc.text` (`text_store.rs:112`) in a session's working copy, the
-`original` it is compared with (`:596`), the record of what was last reported (`:226`) and the
-snapshot a publication freezes (`:123`), the change owed to `on_changed` (`:791`) and the
-field view's text (`field_view.rs:32`). `EditingSnapshot` is the handle's public face.
+(`edit_history.rs:36`), `Doc.text` (`text_store.rs:112`) in the documents the store keeps,
+which are the `original` a lock opened with (`:596`), the record of what was last reported
+(`:226`) and the snapshot a publication freezes (`:123`), the change owed to `on_changed`
+(`:791`) and the field view's text (`field_view.rs:32`). A lock's working copy (`:599`) is
+the text alone until the lock is released (below). `EditingSnapshot` is the handle's public
+face.
 
 The controller's writes are the ones of `main`, each a `replace` of a range: the selection's
 deletion and replacement (`controller.rs:69`, `:79`), an insertion (`:640`, `:659`), and
 `set_text`, which assigns a new text today (`:689`) and becomes a `replace` of the whole
 range, so §9 narrows it. With the text the value already holds it stays the no-op it is
-(`:685`). A session's edits arrive as range replacements (`Doc::replace`, `text_store.rs:193`):
-each is one `EditingText::replace`, so a placeholder outside the range keeps its id through
-the session and through the write-back (`write_session`, `controller.rs:1139`, the assignment
-at `:1151`), and one inside it stays or goes by §9 for that one write. A journal replay
-restores a document by one replace of the whole range
-(`crates/flui-native/src/journal/store.rs:474`), which §9 narrows the same way.
+(`:685`). A session's edits arrive as range replacements (`Doc::replace`, `text_store.rs:193`),
+and the store makes one `EditingText::replace` of the writes of a lock that touch (below), so
+a placeholder outside what a session wrote keeps its id through the session and through the
+write-back (`write_session`, `controller.rs:1139`, the assignment at `:1151`), and one inside
+it stays or goes by §9 for that replace. A journal replay restores a document by one replace
+of the whole range (`crates/flui-native/src/journal/store.rs:474`), which §9 narrows the same
+way.
 
 ```rust
 impl TextEditingController {
-    pub fn with_value(value: EditingText) -> Self;
+    pub fn with_value(value: impl Into<EditingSnapshot>) -> Self;
     /// The value as it is now, shared and read-only.
     pub fn value(&self) -> EditingSnapshot;
-    pub fn set_value(&self, value: EditingText);
-    /// Replaces the selection with a new placeholder and leaves the caret after it.
-    pub fn insert_placeholder(&self) -> Result<PlaceholderId, InsertPlaceholderError>;
+    pub fn set_value(&self, value: impl Into<EditingSnapshot>);
+    /// Replaces the selection with a new placeholder that stands for `content`, and leaves
+    /// the caret after it.
+    pub fn insert_placeholder(
+        &self,
+        content: impl PlaceholderContent,
+    ) -> Result<PlaceholderId, InsertPlaceholderError>;
+    /// Removes the placeholder `id` names and leaves the caret where it stood: one edit, and
+    /// one step of the history. False where the value does not hold it.
+    pub fn remove_placeholder(&self, id: PlaceholderId) -> bool;
 }
 ```
 
-`insert_placeholder` and `set_value` are application edits: each ends the composition and
-advances the generation (`app_edit`, `controller.rs:1171`), so a session that opened before
-one is dropped by `write_session` as for any other application edit. `set_value` begins a new
-history, as `set_text` does (`:692`). Identity is read from `value()`, never by counting
-characters in a string.
+`insert_placeholder`, `remove_placeholder` and `set_value` are application edits: each ends
+the composition and advances the generation (`app_edit`, `controller.rs:1171`), so a session
+that opened before one is dropped by `write_session` as for any other application edit. The
+first two are steps of the history, as an insertion and a deletion are on `main`. Identity
+and content are read from `value()`, never by counting characters in a string, and
+`remove_placeholder` has its caller in the remove button of the gallery story's chip (§8).
+
+**Which writes the field's undo takes back.** A write is a step of the history where the
+controller's write hook hears it (`written`, `controller.rs:170`): a key, a paste, a cut, an
+input session's result and a value set by assistive technology (§6). `set_text` and
+`set_value` are not steps. Each begins a new history, as `set_text` does on `main` (`:692`):
+the application says the field holds another document, and the steps of the old one do not
+apply to it. A chip such a write removes is so gone for the field: no undo, by chord or by
+menu, brings it back. An application that may want the old value again reads `value()`
+before it writes and sets that snapshot again: it holds the chips with their ids and their
+contents.
 
 **The history restores values.** A step holds the stretch an edit removed and the one it
 inserted (`Step`, `edit_history.rs:23`), and `undo` and `redo` put one in place of the other
-(`:102`, `:117`). Each stretch is held with the ids of the placeholders in it, so an undo of a
-deletion puts a chip back under the id it had, the child keyed by that id is the chip the
-user removed, and the application's data for it is still the right one. Putting a stretch
-back is a writer of its own beside `replace`, private to the crate: the ids it restores were
-removed from this value by the step it reverses, so none is in the value twice. A step is
-found by comparing two values (`Step::between`, `:132`), and its ends are where the text and
-the ids both agree, where they are where the text agrees today. Of three adjacent chips with
-the second deleted, the step so holds the second and the third, not the last character alone,
-and its undo leaves the three ids in their places. A change of ids alone is a step for the
-same reason, and the bytes a history is bounded by (`:16`, `:20`) count a step's ids.
+(`:102`, `:117`). Each stretch is held with the placeholders in it, their ids and their
+contents, so an undo of a deletion puts a chip back under the id it had and with the content
+it had: the child keyed by that id is the chip the user removed, and what it stands for was
+never anywhere else. Putting a stretch back is a writer of its own beside `replace`, private
+to the crate: the placeholders it restores were removed from this value by the step it
+reverses, so no id is in the value twice. A step is found by comparing two values
+(`Step::between`, `:132`), and its ends are where the text and the ids both agree, where
+they are where the text agrees today. Of three adjacent chips with the second deleted, the
+first chip agrees from the start and the third from the end, so the step holds the second
+chip alone and its undo puts that id back between the other two. The text alone agrees over
+both characters that are left and would place the removal by the selection (`:133` to
+`:139`). A change of ids alone is a step for the same reason.
+
+**What the history keeps alive, and its bound.** A content lives as long as a step holds it.
+The history keeps at most 1000 steps and a megabyte of their text, the newest step aside
+(`MOST_STEPS`, `MOST_BYTES`, `:16`, `:20`), and a step's size counts each placeholder it
+holds as the size of its list entry. What a content owns on the heap is the application's and
+is not measured, so the bound on contents is the bound on steps: a field keeps the contents
+of the chips its last 1000 steps removed, and lets each go with the step that held it, when
+the step is the oldest and leaves, when a new edit cuts off the steps that could be redone,
+and when `set_text` or `set_value` begins a new history.
 
 Three readers of the text as a string, and what each answers:
 
@@ -1052,32 +1386,69 @@ Three readers of the text as a string, and what each answers:
   value.
 
 A change of ids alone, with the same text, is a change of the value. It comes from
-`set_value`, from a chip removed and another inserted at its offset between two reports, and
-from a session whose writes removed a chip and wrote a character where it stood. Each
-comparison of two documents says what it compares:
+`set_value` and from a chip removed and another inserted at its offset between two reports.
+A session does not make one: writes of one lock that leave a stretch's text as it was change
+nothing (below). Each comparison of two documents says what it compares:
 
 | Comparison | Compares | So an id-only change |
 |---|---|---|
-| A session's working copy against its original (`text_store.rs:604`) | `Doc`'s derived equality, text and ids | is written back |
+| The value a lock leaves against the one it opened with (`text_store.rs:604`) | text and ids | does not arise from a session's own writes, and would be written back |
 | The last report against the controller (`report_app_changes`, `:511`) | the text as a string, for `changed`; the record of what was reported takes the new document either way (`:534`, `:575`) | sends the platform nothing: its document holds characters, and they did not change. No `TextChange` of an empty range is sent |
 | `on_changed` (`write_back`, `:638`, `:664`; `EditObserver::around`, `edit_observer.rs:30`, the comparison at `:49`) | the committed value, text and ids | is reported, with the committed text, and the application reads `value()` for the ids |
 | A cut that waits for the clipboard (`cut_answer`, `clipboard.rs:135`, the guard at `:150`) | the value and the selection the cut wrote | is another value: the cut deletes nothing |
 | The controller's listeners | nothing: every edit notifies them | rebuilds the field from the new value |
 
-`on_changed` hears an id-only change because an application that keeps a chip's data by
-`PlaceholderId` has to learn that the chip is gone when the text did not move.
+`on_changed` hears an id-only change because what an application reads of the value, the
+chips and what each stands for, changed when the text did not move.
 
-A host hands the store one platform edit as one write, since one write is what §9 reads.
-TSF's `SetText`, AppKit's `setMarkedText` and `insertText`, UIKit's `replaceRange`, and an
-Android edit are one `replace` each today (`text/windows/acp.rs:377`,
-`text/apple/client.rs:759`, `:784` and `:873`, `text/apple/ios/responder.rs:424`,
-`text/android.rs:236`), and the web host narrows the element's new value to the range that
-changed (`field_change`, `text/web.rs:363`), so text written back unchanged is no write at
-all. The Linux host is the one that splits an edit: `apply` (`text/linux/text_input.rs:529`)
-removes the last preedit, deletes around the selection, inserts the commit and inserts the
-new preedit as separate writes. The field change folds one `done` into one `replace` of the
-span those writes cover, whose text is the commit followed by the new preedit, so a `done`
-that deletes a chip's character and commits it again keeps the chip.
+**The writes of one lock that touch are one replace.** §9 reads one `replace`, and a
+controller method is one. Most platform edits are one too: TSF's `SetText`, AppKit's
+`setMarkedText` and `insertText`, UIKit's `replaceRange`, and an Android edit are one
+`replace` each today (`text/windows/acp.rs:377`, `text/apple/client.rs:759`, `:784` and
+`:873`, `text/apple/ios/responder.rs:424`, `text/android.rs:236`), and the web host narrows
+the element's new value to the range that changed (`field_change`, `text/web.rs:363`), so
+text written back unchanged is no write at all. Two edits are several writes. The Linux host
+applies one `done` in the protocol's order: `apply` (`text/linux/text_input.rs:529`) removes
+the last preedit, deletes around the selection, inserts the commit and inserts the new
+preedit. A text service under TSF may delete a range and write it again in two `SetText`
+calls of one lock. Read one write at a time, each deletes a chip in its first write and
+brings back a character in its second.
+
+Both run under one lock of the store, which keeps the document the lock opened with
+(`original`, `text_store.rs:596`), hands the platform a working copy (`:599`) and writes back
+once when the lock is released (`:604`, `write_back`, `:619`). The unit is so the lock, and
+the seam holds it for every host:
+
+```rust
+// crates/flui-widgets/src/text/text_store.rs
+/// The stretches of a session's original that its writes replaced, in text order and no two
+/// touching, each with the range it has in the working copy.
+struct Replaced { /* private */ }
+```
+
+`Doc::replace` (`text_store.rs:193`) writes the working copy's text, as today, and records
+its range in `Replaced`: a write whose range overlaps or abuts a recorded stretch widens that
+stretch, and a write that touches none adds one. During the lock the working copy is text,
+which is all a platform reads of it. When the lock is released the store applies each
+stretch, the last first so that the offsets of the others hold, to the original value as one
+`EditingText::replace`, whose text is what the working copy holds there, and the value that
+leaves is what is compared with the original and written back. Identity is so decided once
+for each place a session wrote, when what the session made of it is known.
+
+- A `done` that deletes around the cursor over a chip and commits the chip's character again
+  is one replace that hands the character back, and keeps the chip. The Linux host's `apply`
+  stays as it is.
+- Two `SetText` calls of one lock over one range are one replace with the text the second
+  left.
+- Writes of one lock that do not touch stay apart: a chip deleted in one place and a letter
+  typed in another are two replaces, and neither counts the other's U+FFFC.
+- A range the platform names stays as narrow as it was named: a backspace over the second of
+  three adjacent chips is one stretch of that one character (§9).
+- A typed key is one entry, and a lock's writes are few: the list costs nothing a session
+  can measure.
+
+What one lock drops and a later lock brings back is still two edits: that chip returns as a
+character.
 
 **A composition over a chip.** The composition's origin (`ComposingState.origin`,
 `controller.rs:242`; `Doc.origin`, `text_store.rs:118`; the ledger's removed text,
@@ -1085,11 +1456,11 @@ that deletes a chip's character and commits it again keeps the chip.
 read to build the committed text (`Doc::committed`, `text_store.rs:150`) and no path writes it
 into the value: an input method that cancels writes the old text itself, as a `replace`. So an
 input method that marks a range holding a chip, writes marked text that still holds the
-character, and commits or cancels keeps the chip at each write. One that writes marked text
-without the character removes the chip at that write, when its own document stops holding the
-character too, and a U+FFFC it writes later is a character: the chip returns as a character,
-and the field's undo of the composition puts the chip back. The runs owed on devices show
-whether any host's input method does that.
+character, and commits or cancels keeps the chip at each lock. One that writes marked text
+without the character, and ends its lock so, removes the chip then, when its own document
+stops holding the character too, and a U+FFFC it writes under a later lock is a character:
+the chip returns as a character, and the field's undo of the composition puts the chip back.
+The runs owed on devices show whether any host's input method does that.
 
 **The browser's own undo.** The web host's editor is an element with a history of its own,
 cleared when script replaces the element's value (`text/web.rs:799`). An undo the browser
@@ -1106,29 +1477,22 @@ platform's own text model gives an embedded object: TSF's `TS_CHAR_EMBEDDED` is 
 (`objc2-app-kit-0.3.2/src/generated/NSTextAttachment.rs:13`). An obscured field stays protected
 (ADR-0090).
 
-### §11 The field builds its spans from the value
+### §11 The field builds its spans and its children from the value
 
 The field takes `value()`, then walks its `segments`: a text segment becomes a span, and
-for a placeholder it asks the inline-child builder for the child of that `PlaceholderId` and
-keys the child by the id, so a chip keeps its state when another is deleted before it and
-when an undo puts it back.
+for a placeholder it asks the placeholder's content for its child (`PlaceholderContent::build`)
+and keys the child by the id, so a chip keeps its state when another is deleted before it and
+when an undo puts it back. `EditableText` gains no method for it: a field that is handed a
+value with placeholders shows them, in every catalog that wraps the field.
 
-```rust
-impl EditableText {
-    /// The child of each placeholder of the value.
-    pub fn inline_child(self, build: impl Fn(PlaceholderId) -> BoxedView + 'static) -> Self;
-}
-```
-
-- The application supplies no second text, so a span tree whose text differs from the value
-  cannot be made.
-- The builder is application code. It runs in the field's `build`, after the snapshot, with no
+- The application supplies no second text and no second list, so a span tree whose text
+  differs from the value cannot be made, and a placeholder with no child to show cannot be.
+- `build` is application code. It runs in the field's `build`, after the snapshot, with no
   borrow of the controller held (`with_inner` runs its closure under the borrow,
   `controller.rs:1127`, and is not used for it).
-- A field with no builder shapes a placeholder's character as text, as `main` does.
 - An obscured field masks the value one obscuring character for each grapheme (`obscure`,
   `editable_text/obscuring.rs:55`), a placeholder included, hands the render object that text
-  and no placeholder, and does not call the builder. Offsets count the same positions as in the
+  and no placeholder, and builds no content. Offsets count the same positions as in the
   field shown plain.
 - The caret stands before or after a placeholder and never inside it; beside one it takes the
   line's height, and it can stand after one that ends the text. Backspace removes one whole.
@@ -1147,8 +1511,9 @@ impl EditableText {
   only placeholders, take the primary selection from another application and then answer
   nothing.
 - Paste and a primary-selection paste are a `replace` with the clipboard's text.
-- A controller that turns typed text into chips, what a chip writes to the clipboard and a
-  list of an application's own that follows deletions are catalog work on top of this value.
+- A controller that turns typed text into chips and what a chip writes to the clipboard are
+  catalog work on top of this value. A chip's text form, when a clipboard format carries one,
+  is a method the content trait gains.
 
 ### §12 Failure paths
 
@@ -1170,19 +1535,36 @@ impl EditableText {
 - **The paragraph's paint panics.** Its children are left out of the frame and of the
   semantics tree, and its regions, the ones among the children included, are still read
   (§6, ADR-0478 §4).
-- **The mint is exhausted.** `insert_placeholder` and `duplicate` return the error, and the
-  value is as it was.
-- **The builder panics.** It is a build of the field's subtree and is contained as one. The
-  value is not borrowed and is unchanged.
-- **The builder edits the controller.** The edit is an application edit after the snapshot:
-  listeners hear it and the field builds again from the new value.
+- **The mint is exhausted.** `insert_placeholder` returns the error, the value is as it was,
+  and the content it was given is dropped when the call returns.
+- **A content's `build` panics.** It is a build of the field's subtree and is contained as
+  one. The value is not borrowed and is unchanged.
+- **A content's `build` edits the controller.** The edit is an application edit after the
+  snapshot: listeners hear it and the field builds again from the new value.
+- **A content's `Drop` runs application code.** A content is dropped where its last holder
+  lets go: the controller's value at `set_text` and `set_value`, a step that leaves the
+  history (§10), the copies the store keeps of a session (§10), the snapshot the field's view
+  held. Each of those holders is replaced under a borrow of the controller or of the store
+  today, as `set_text` assigns the text and the history inside `app_edit`'s borrow
+  (`controller.rs:689`, `:692`) and the store assigns what it last reported under its cell
+  (`text_store.rs:659`). A holder that replaces a handle or drops steps so hands what it
+  replaced to the `Outbox` of ADR-0287 (`Outbox::release`,
+  `crates/flui-foundation/src/panic/commit.rs:63`), which drops it once the borrow has ended and
+  the new state is in place. A `Drop` that panics is contained there, the first failure is
+  resumed after the rest ran, and the value is the new one. A `Drop` that edits the
+  controller is an application edit after the write. A panic of a destructor while the
+  thread already unwinds aborts, as in std (ADR-0281).
 - **A session that ends after an application edit** is dropped whole by its generation, with
   the placeholders it would have removed still in the value.
 - **A write whose stretch changes its number of U+FFFC** removes the stretch's placeholders
-  (§9). The text is what was written, `on_changed` reports the change, each removed chip's
-  child unmounts, and the field's undo puts them back.
+  (§9). The text is what was written, `on_changed` reports the change and each removed chip's
+  child unmounts. Where the write is a step of the history (a key, a paste, a cut, an input
+  session, a value set by assistive technology), the field's undo puts the chips back under
+  their ids. Where it is the application's `set_text` or `set_value`, which begin a new
+  history (§10), the loss cannot be undone.
 - **A whole value written without a caret inside a run of chips** removes every chip either
-  reading of the write covers (§9, step 2), and leaves the characters the text brought.
+  reading of the write covers (§9, step 2), and leaves the characters the text brought. A
+  screen reader's set is undone by one undo; an application's `set_text` is not.
 - **A placeholder removed while its child holds focus or a pointer.** The child unmounts with
   its key on the build that follows the edit, as any removed child does.
 
@@ -1191,15 +1573,18 @@ impl EditableText {
 | State | Its one owner | Every copy on `main` | What each copy becomes |
 |---|---|---|---|
 | The span tree | The widget that authored it (`RichText.text`, `rich_text.rs:45`; `Text`'s content, `text.rs:79`), which hands the paragraph's painter the same `Arc` (`TextPainter.text`, `crates/flui-painting/src/text_painter.rs:92`) | The flattened text and merged styles of one measurement (`ResolvedText.spans`, `measure.rs:348`); the shaped text and span records (`Shaping`, `shape_cache.rs:148`); the kept text's key (`TextKey`, `:415`); the paragraph's link and cursor runs and its plain text (`paragraph.rs:79`); the editable's plain text (`editable.rs:613`); the text a selection area shares with a paragraph (`selection_area/mod.rs:1211`) | Each stays written by the one path that writes it today, `set_text` or the measurement walk, and that walk now also yields the placeholders. None is written by a second path |
-| The placeholder list | The span tree: the list is derived by the flattening walk for each measurement. In a field, the value (below), whose offsets the editable is handed with its text | None: a placeholder is the root or absent, and its size is a field of the span | `ParagraphSpec.inline_boxes`, the two parts of the cache's key made from it (§3), and Parley's own list in the layout, each made from the walk's result in one measurement; the offsets a selection area keeps beside each text (§6), read from the same span in the call that reads the text; in a long text, the offsets `set_text` takes with the text, in the one call |
+| The placeholder list | The span tree: the list is derived by the flattening walk for each measurement. In a field, the value (below), whose offsets the editable is handed with its text | None: a placeholder is the root or absent, and its size is a field of the span | `ParagraphSpec.inline_boxes`, the two parts of the cache's key made from it (§3), and Parley's own list in the layout, each made from the walk's result in one measurement; the offsets and ordinals a selection area keeps beside each text (§6), read from the same span in the call that reads the text; in a long text, the offsets `set_text` takes with the text, in the one call |
 | The child list | The element of `Text`, of `RichText` or of the field's view, which reconciles the children | None: both objects are leaves | `InlineContent`'s children, built with the span (§8) or from the value (§11); the render children, in ordinal order |
 | A child's box | The child's layout | None | One `PlaceholderDimensions`, read from the child in each layout and passed to the measurement. The committed set is Parley's own list in the layout (§4), compared at the next layout; neither the painter nor the render object keeps a second one. The painter's copy for questions holds the boxes of the last question, in its own layout |
 | Where the layout put the children | The committed layout, read through the kept line's view | None | The rectangles, built at the first read and dropped where the layout's lines move (§4); a child's parent data, written by the pass that reads them |
 | What a layout showed of the children | The layout pass: the dropped `Laid` of ADR-0521 §3, or `InlineParts`, written by `perform_layout` alone (§5) | None | Paint, hit testing and the semantics visit read that one answer |
 | The regions among the children | The paragraph's layout: `semantics_regions` derives them in each semantics pass (`paragraph.rs:1183`) | The two lists the walk reads (`semantics.rs:958`, `:1084`) | A third list read by the same walk in the same pass (§6); nothing keeps it between passes |
-| The editing value | `ControllerInner` | The shared handle's other holders: `SessionWrite.text` (`controller.rs:199`), the history's text and its steps' stretches (`edit_history.rs:36`, `:23`), `Doc.text` in a session's working copy and its `original` (`text_store.rs:112`, `:599`, `:596`), the last reported document (`:226`), a publication's snapshot (`:123`), the change owed to `on_changed` (`:791`), the field view's text (`field_view.rs:32`); the `String` `text()` returns (`controller.rs:467`) and the one `selected_text()` returns (`:542`); the semantics value (`field_view.rs:234`); the masked text (`obscuring.rs:55`); the editable's plain text (`editable.rs:613`); the composition's origin (`controller.rs:242`, `text_store.rs:118`, `composition_ledger.rs:76`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:363`) | The handle's holders hold the value, text and ids, shared and copied on a write (§10); a step's stretches hold the ids of their placeholders. `text()`, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
+| Which text an inline child's texts stand in, and at which ordinal | The `Text` that mounts the child: the scope it wraps the child in (§6) | None: a nested text is a text of the area's own | The `InlineHost` each nested entry keeps, read from the scope in `follow` and read again when the scope notifies, in the build that moves an ordinal |
+| The order of an area's texts and of two positions in them | Derived at each read by `reading_order` (`selection_area/mod.rs:986`) | The rule `(rank, byte)`, written twice (`mod.rs:860`, `input.rs:474`) | One function, which `covered` and `compare` call (§6) |
+| The editing value | `ControllerInner` | The shared handle's other holders: `SessionWrite.text` (`controller.rs:199`), the history's text and its steps' stretches (`edit_history.rs:36`, `:23`), `Doc.text` in a session's working copy and its `original` (`text_store.rs:112`, `:599`, `:596`), the last reported document (`:226`), a publication's snapshot (`:123`), the change owed to `on_changed` (`:791`), the field view's text (`field_view.rs:32`); the `String` `text()` returns (`controller.rs:467`) and the one `selected_text()` returns (`:542`); the semantics value (`field_view.rs:234`); the masked text (`obscuring.rs:55`); the editable's plain text (`editable.rs:613`); the composition's origin (`controller.rs:242`, `text_store.rs:118`, `composition_ledger.rs:76`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:363`) | The handle's holders hold the value, the text and each placeholder's id and content, shared and copied on a write (§10); a step's stretches hold their placeholders, ids and contents. `text()`, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
 | The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | `Doc` holds the value. The comparison that decides a write-back (`:604`) sees a change of ids as a change, the one that tells the platform (`:511`) compares text, and the mirror takes the new document in both (§10) |
-| A placeholder's id | The value that minted it | None | The key of the field's child for it (§11), derived in each build; a step of the history, which gives it back to the same value (§10). No other value holds it (§9) |
+| What a session wrote, by place | The session of one lock: `Replaced`, written by `Doc::replace` alone (§10) | None: each write is applied to the text and forgotten | Read once, when the lock is released, to make the replaces of the original value; dropped with the session, also one whose generation is stale |
+| A placeholder's id and its content | The value the pair was minted into: `insert_placeholder` makes the pair, and no method changes either half | None on `main`. What this record keeps out is a table of the application's keyed by the id (option 18) | The key of the field's child (§11), derived in each build; the pair again in each holder of the handle and in each step of the history that removed or inserted the chip, which share the one content behind its `Rc` (§9, §10); a value cloned or set into another controller, which holds the same pair. The content is dropped with its last holder (§12) |
 
 ### What acceptance writes, and what each change rewrites
 
@@ -1225,17 +1610,20 @@ ADR-0416 §1 stands: a paragraph is still one Parley layout, which now holds box
 and ADR-0533 stand: a box is a unit of a cut by the rule a cluster is, and a text with a box
 is no label by the test a label has. ADR-0478 §4 stands: the regions among the children are
 the node's own. ADR-0521 stands, and §5 says what each of its forms holds. ADR-0090's
-`TextStoreEdit` keeps its methods and errors. ADR-0214, ADR-0282 and ADR-0487 stand: a
-placeholder's character is a run under their rules. ADR-0183 stands: a placeholder's span is
-sized as any span. ADR-0412 stands: §8 says what a text with children compares.
+`TextStoreEdit` keeps its methods and errors, and a lock is still written back once
+(ADR-0142). ADR-0214, ADR-0282 and ADR-0487 stand: a placeholder's character is a run under
+their rules, and a text nested in a text is one more text of its document, selected by two
+ends as any other. ADR-0183 stands: a placeholder's span is sized as any span. ADR-0412
+stands: §8 says what a text with children compares, and §9 what a field compares of a
+content. ADR-0287 and ADR-0323 are followed as they stand (§9, §12).
 
 **The bullets the accepting change adds to `docs/gaps.md`,** each removed by the change named:
 
 | Bullet | Removed by |
 |---|---|
 | ADR-0452 §1 to §4 and the boundary rule of §9: the span types, the ordinal, the inline box in the shaper and in both painters, the tailoring | the painting change |
-| ADR-0452 §5 to §8 for a paragraph: inline children of `RenderParagraph`, `SemanticsRegions::among_children`, `InlineContent` | the paragraph change |
-| ADR-0452 §5 for the editable, the field's part of §6, and §9 to §11: `EditingText`, its holders, the history's ids, the field's builder | the field change |
+| ADR-0452 §5 to §8 for a paragraph: inline children of `RenderParagraph`, `SemanticsRegions::among_children`, a text nested in a paragraph under a `SelectionArea`, `InlineContent` | the paragraph change |
+| ADR-0452 §5 for the editable, the field's part of §6, and §9 to §11: `EditingText` and the content of a placeholder, its holders, the history's placeholders, one replace for the writes of a lock that touch, the field built from the value | the field change |
 
 **The spec lines the accepting change edits,** under
 `docs/plans/specs/render-object-coverage/`, since this record decides what they left
@@ -1243,21 +1631,22 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 
 | Spec record | What it states | Rewritten to |
 |---|---|---|
-| `requirements.md`, R14's third bullet (`:990` to `:993`) | a U+FFFC in pasted, composed or programmatically replaced text is removed from the incoming text | it stays in the text. It is a character, unless the stretch a write changes holds as many U+FFFC as before, where each stays what it was (§9). "A placeholder enters the value only through the method that inserts one" stands, with `duplicate` beside it |
+| `requirements.md`, R14's third bullet (`:990` to `:993`) | a U+FFFC in pasted, composed or programmatically replaced text is removed from the incoming text | it stays in the text. It is a character, unless the stretch a write changes holds as many U+FFFC as before, where each stays what it was (§9). "A placeholder enters the value only through the method that inserts one" stands: `insert_placeholder`, which takes the content the placeholder stands for |
 | R14's second bullet (`:986` to `:989`) | a placeholder inside a replaced range is gone | it stays where the write hands its character back, and is gone otherwise (§9) |
 | R14's acceptance (`:1011`) | `pasting_an_object_replacement_character_adds_no_placeholder` over paste, `set_text` and an IME commit | the test keeps its name, which is still true, and its table expects the character in the text; `a_write_that_hands_a_chips_character_back_keeps_the_chip`, `a_whole_value_write_removes_only_the_chips_it_leaves_out`, `an_id_only_change_reaches_on_changed_and_not_the_platform` and `undoing_a_deleted_chip_restores_its_id` join the list |
 | R13's acceptance (`:949`) and its #35869 row (`:969`) | `harness_paragraph_places_a_child_after_a_truncated_one`, a paragraph whose first placeholder has no box and whose second has one | the row stands, and its paragraph is one a start ellipsis cuts: ADR-0503 hides a range at the start of a line, so a hidden placeholder stands before a kept one. `harness_paragraph_places_a_child_after_a_fixed_placeholder` joins it |
 | `design.md`, decision 18 (`:880` to `:887`) and the ADR's row (`:746`) | one id per U+FFFC; the alternative fails because a session write carries the whole value | one id per placeholder position and §9's rule; the alternative's reason is corrected, since a session's edits are range replacements (`text_store.rs:193`), and it fails for the reasons option 6 gives below |
-| `design.md`, "Unverified" (`:971`) and `design-parity.md` W14 (`:1089`, `:1091`) | Parley 0.13.0; `parley_text/shape.rs` drops the placed box | 0.14.0 (`Cargo.toml:583`); the three readers that pass a box over (`kept_line.rs:105`, `line_ends.rs:631`, `shape.rs:1257`) |
+| `design.md`, "Unverified" (`:971`) and `design-parity.md` W14 (`:1089`, `:1091`) | Parley 0.13.0; `parley_text/shape.rs` drops the placed box | 0.14.0 (`Cargo.toml:584`); the three readers that pass a box over (`kept_line.rs:105`, `line_ends.rs:631`, `shape.rs:1257`) |
 | W14, the span tree (`:1105`) and `tasks.md`, the painting task (`:296`) | `PlaceholderSpan` keeps its `serde` form | it keeps the derive; its form and that of a `TextSpan` with children change (§1) |
 | W14, the count (`:1112`) | the paragraph refuses a count that differs | the painter checks it once for both objects (§4) |
 | W14, `InlineBoxes` (`:1127`, `:1160`) and `tasks.md`, the paragraph and field tasks (`:319`, `:323`, `:333`) | `InlineBoxes` in `text/inline_boxes.rs`, committing to a `SliverParts` | §5: the dropped `Laid` of ADR-0521, or `shown::InlineParts` while the text family has the form of `main`; a `SliverParts` begins from sliver constraints |
 | W14, layout (`:1133` to `:1136`) and intrinsics (`:1140`) | `Arity` becomes `Variable`; two passes inside one `perform_layout`; children measured by `compute_dry_layout` | §5: one sequence, which is one body under ADR-0521 |
 | W14, semantics (`:1146`) | children take their place by ADR-0226's reading order | by `SemanticsRegions::among_children` (§6): a parent cannot key a child |
 | W14, widgets (`:1158`) | `RichText` mounts a multi-child element | `Text` mounts the children too, through the `children` hook of a render view with state (§8) |
-| W14, the value (`:1170` to `:1174`), `tasks.md`, the record's task (`:281`) and the field task (`:335`) | one `PlaceholderId` per U+FFFC in order; ids from the controller's own `IdMint`; `replace` removes U+FFFC from the incoming text | the position list, the module's process mint, §9's three steps, and a value that is not `Clone` |
+| W14, the value (`:1170` to `:1174`), `tasks.md`, the record's task (`:281`) and the field task (`:335`) | one `PlaceholderId` per U+FFFC in order; ids from the controller's own `IdMint`; `replace` removes U+FFFC from the incoming text | the position list, the module's process mint, §9's three steps, and `insert_placeholder(at, content)`, which records the content the placeholder stands for beside its id |
+| W14, who builds the spans (`:1185` to `:1187`) and `tasks.md`, the field task (`:338` to `:339`, `:345`) | the field asks an inline-child builder for the child of each `PlaceholderId` | the child is built by the placeholder's content, which the value holds (§9, §11): the field takes no builder |
 | W14, the holders (`:1176` to `:1184`) | the controller's text and the session's document are `String`s; `insert_str`, `insert_str_at`, `set_text` and `backspace` become calls of `replace` | the holders share one handle (§10), and the writes of `main` are range replaces already |
-| W14, the history (`:1191`) | "The undo history keeps text alone today; it restores values then" | it restores values: a step holds the ids of its stretches (§10) |
+| W14, the history (`:1191`) | "The undo history keeps text alone today; it restores values then" | it restores values: a step holds the placeholders of its stretches, with their ids and contents (§10) |
 | W14, the rejected alternative (`:1202`) | a session write is the whole value | corrected as in decision 18 |
 | `tasks.md`, the painting task's tests (`:305`) | `a_truncated_placeholder_has_no_box_and_a_later_one_keeps_its_own` | `a_hidden_placeholder_has_no_rect_and_the_others_keep_theirs` and `a_measured_placeholder_after_a_fixed_one_is_found_at_its_own_ordinal` |
 
@@ -1268,7 +1657,7 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 | `crates/flui-painting/src/typography/README.md:14` | lists `PlaceholderDimensions` with no account of what it carries | the painting change |
 | `crates/flui-painting/src/text_painter/measure.rs:361` and `:431` | "the caller tracks placeholder positions separately"; the shaper gives the character a glyph | the painting change |
 | `crates/flui-painting/ARCHITECTURE.md`, "Text" (`:202`) | a measurement combines the shaping scratch and the sizing | the painting change, which adds the boxes |
-| `crates/flui-painting/src/text_boundaries.rs:1` and `crates/flui-painting/ARCHITECTURE.md:27` | the boundaries are those of ICU4X's segmenters, which Parley clusters with | the painting change, which adds the tailoring and the shaping split that keeps the shaper in step |
+| `crates/flui-painting/src/text_boundaries.rs:1` and `crates/flui-painting/ARCHITECTURE.md:27` | grapheme and word boundaries, those of ICU4X's segmenters, which Parley clusters with | the painting change, which adds the tailoring, the shaping split that keeps the shaper in step and the line break beside a box (§3) |
 | `crates/flui-painting/src/text_painter/measurement.rs:53` | "only the box can have changed here" | the painting change: the box and the boxes' sizes |
 | `crates/flui-painting/src/parley_text/line_ends.rs:623` | a line is as tall as the boxes of the spans on it | the painting change: and as an inline box on it |
 | `crates/flui-painting/src/text_painter/long_text.rs:51` | a text with placeholders is a `TextPainter`'s | the painting change |
@@ -1277,13 +1666,14 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 | `crates/flui-objects/src/text/paragraph.rs:19` and `:1208` | inline children are out of scope; the label covers "the plain-text case" | the paragraph change |
 | `crates/flui-objects/ARCHITECTURE.md`, "Spoken span labels preserve rendered text and child content" (`:132`) | the label retains a span's children; nothing on a placeholder | the paragraph change, with a "Mapping decisions" entry for what §5 shows |
 | `crates/flui-widgets/src/text/rich_text.rs:1` | `RichText` lays out a tree of spans | the paragraph change |
+| `crates/flui-widgets/src/text/selection_area/mod.rs:1`, `:71` and `:122`, and `crates/flui-semantics/src/tree.rs:775` | each text beneath an area is a text of its own, the texts a selection spans are joined by a line break and every text between the two ends is selected whole; a document's texts are not looked for below a text | the paragraph change: a text nested in a paragraph (§6) |
 | `crates/flui-view/src/view/stateful_render.rs:129` | a render view with state builds the render object's child | the paragraph change: or its children |
-| `docs/agents/views.md`, "Current forms" | no row for a widget inside text | the paragraph change adds one: `InlineContentBuilder::widget`, not a measured placeholder paired with children by hand; the field change adds `insert_placeholder`, `segments` and `duplicate`, not a scan of a value for U+FFFC or a copy of a value's ids |
+| `docs/agents/views.md`, "Current forms" | no row for a widget inside text | the paragraph change adds one: `InlineContentBuilder::widget`, not a measured placeholder paired with children by hand; the field change adds `insert_placeholder` with the content the chip stands for and `segments`, not a scan of a value for U+FFFC or a table of the application's keyed by `PlaceholderId` |
+| `crates/flui-objects/ARCHITECTURE.md`, the links of a paragraph (`:177` to `:180`) | a link whose children all set their own covers no text and is no link (`TextSpan::link_covers_text`); a textless span's label is bounded by the paragraph | the painting change renames the test (§1), and the paragraph change adds the link that holds only a placeholder, whose region is its box (§8) |
 | `crates/flui-objects/src/text/editable.rs:1` | the editable is text with no children | the field change |
 | `crates/flui-widgets/src/text/controller.rs:1`, `:136` and `:539` | the controller owns a text buffer; `selected_text` is the selected text | the field change |
 | `crates/flui-widgets/src/text/shared_text.rs:10` and `crates/flui-widgets/src/text/text_store.rs:108` | the handle shares a text; the document is the controller's fields in UTF-8 bytes | the field change |
 | `crates/flui-widgets/src/text/editable_text/clipboard.rs:102` and `:254` | a cut deletes what the clipboard took; a claim follows the selection | the field change: a selection of placeholders alone (§11) |
-| `crates/flui-native/src/text/linux/text_input.rs:528` | one `done`'s edits are applied in the protocol's order | the field change: as one write |
 
 ### What each change builds
 
@@ -1294,10 +1684,12 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 - **The paragraph change** builds §5 to §8 for `RenderParagraph`, `Text` and `RichText`: the
   children and what the layout shows of them in the form the text family then has,
   `SemanticsRegions::among_children` in `flui-semantics` with its walk in `flui-rendering`,
-  the `children` hook in `flui-view`, the selection area's copy, and the gallery story.
+  the `children` hook in `flui-view`, the selection area's order, copy and hit for a text nested
+  in a paragraph with the texts `flui-semantics` lists beneath a document (§6), and the gallery
+  story.
 - **The field change** builds §5 for `RenderEditable`, §9 to §11, the field's part of §6 and
-  the Linux host's one write for a `done` (§10), with the gallery story and the
-  `coverage.toml` rows. It owes runs on each host as rows of
+  the store's one replace for the writes of a lock that touch (§10), with the gallery story
+  and the `coverage.toml` rows. It owes runs on each host as rows of
   `crates/flui-native/platform-parity.toml`: composing and deleting beside a placeholder; a
   reconversion over a selection that holds one, committed unchanged, committed as another
   candidate and cancelled; an undo after a deleted chip, by the chord and by the platform's
@@ -1316,38 +1708,68 @@ Each change carries its `changelog.d` fragment (§8).
   an ellipsis cuts too, and in a long field lays out one block.
 - Good, because the shaper, not a second pass of FLUI's, places a box under bidirectional
   reordering and justification.
+- Good, because text inside a chip is selected, highlighted and copied in its sentence, by the
+  ordinal its span tree states and not by where it happens to be drawn.
+- Good, because a mark beside a chip stays on the chip's line by the rule that keeps it beside
+  a word, from the segmenter every other boundary comes from.
+- Good, because a paragraph reads by regions by what its spans hold and not by what a layout
+  shows, so a change of width keeps its nodes.
 - Good, because a store never changes text an input method wrote, and a chip stays through a
   write that hands its character back, by the same rule for a host, an application and
   assistive technology.
+- Good, because what an input session writes at one place under one lock is read as one edit,
+  at the seam: a Wayland `done` and two `SetText` calls keep a chip they write back, and no
+  host folds its own writes.
 - Good, because `text()`, edited and written back with `set_text`, removes only the chips
   whose characters the edit removed.
-- Good, because an undo puts a chip back under its id.
-- Good, because two values cannot hold one id, by the compiler.
+- Good, because an undo puts a chip back under its id, also after a screen reader set the
+  value: that set is one step of the history, where on `main` it ends the history.
+- Good, because a chip's data is in the value: an application keeps no table by id, deletes
+  nothing when a chip leaves and misses nothing when an undo brings it back, and a listener
+  reads the new chip inside the edit that inserted it.
+- Good, because a field that is handed a value shows its chips with no builder passed through
+  the catalog's fields.
 - Bad, because `TextSpan.children` and `PlaceholderSpan`'s fields change, and every constructor
   of either in the workspace moves in one change.
 - Bad, because a paragraph that holds a box has neither a label nor a table of line ends, so
   Parley breaks its lines at each width that moves them.
+- Bad, because the line break beside a box is answered with one code point of context: an
+  opening bracket, two spaces and a chip may break before the chip.
 - Bad, because an intrinsic width of a paragraph with children copies the shaping the first
   time it is asked with other boxes than the layout's, where a paragraph of text reads both
   widths from its layout.
+- Bad, because a selection area's order of texts is a tree where it was a list: `covered`,
+  `joined`, `position_at` and the key steps each learn the nested case, and a `Text` under an
+  area mounts one scope for each inline child.
 - Bad, because a child inserted into a paragraph that reads by regions renumbers the text
   stretches after it, so their nodes are new ones, as after an inserted link.
+- Bad, because a link that holds only a widget is named by a label its author has to give: one
+  without it is published with no name.
 - Bad, because a U+FFFC pasted into a field shows as its font draws it. Removing it is a
   formatter's work, and the controller has none (`controller.rs:291`).
+- Bad, because the application's `set_text` and `set_value` begin a new history, so a chip one
+  of them removes is not brought back by the field's undo.
 - Bad, because a stretch that changes its number of U+FFFC loses every chip in it, also one
   whose character it wrote back, and a whole value written without a caret inside a run of
   chips loses every chip of the run that either reading covers.
 - Bad, because a stretch that holds as many U+FFFC as before keeps its chips also when the
   writer did not copy their characters: a paste of text with one U+FFFC over a selection that
   holds one chip leaves the chip.
-- Bad, because a chip that is cut and pasted, or removed by one write of an input method and
-  written back by a later one, returns as a character; the field's undo is what brings it
+- Bad, because a chip that is cut and pasted, or removed under one lock of an input method and
+  written back under a later one, returns as a character; the field's undo is what brings it
   back. A clipboard format of the field's own or an origin that carries ids would bring it
   back without one.
 - Bad, because the web host's element has an undo history of its own, which puts back a
   character and not a chip.
-- Bad, because a copy of a value has new ids, so an application that keeps data by id maps it
-  by position after a `duplicate`.
+- Bad, because a content is behind `Rc<dyn PlaceholderContent>`: one allocation for each chip,
+  a call through a table to build it, and a read back to its own type that answers `None` for
+  another, which the compiler cannot rule out.
+- Bad, because the history keeps the contents of the chips its steps removed, up to 1000
+  steps, and what a content owns on the heap is outside the history's bound of bytes.
+- Bad, because a content's `Drop` is application code that every holder of the handle has to
+  let run outside its borrow (§12).
+- Bad, because the value has no serialized form: a draft with chips is written by the
+  application from `segments()`.
 - Bad, because the mint of `PlaceholderId` is a process counter, so a test must not assert an
   id's number.
 - Bad, because `Middle` is not where Flutter puts it: a catalog that copies a Flutter layout
@@ -1362,9 +1784,10 @@ Each change carries its `changelog.d` fragment (§8).
 
 - **The compiler.** `EditingText` has no public field, so no other crate writes its text or
   its list outside `replace` and `insert_placeholder`, and inside `flui-widgets` the history's
-  restore is the one writer beside them. `PlaceholderId` has no public constructor.
-  `EditingText` is not `Clone`: a case of `crates/flui-widgets/tests/ui/`, run by
-  `compiler_guards.rs`, clones one and pins the diagnostic. `TextSpan.children` is
+  restore is the one writer beside them. `PlaceholderId` has no public constructor, and
+  `insert_placeholder` has no form without a content, so a placeholder with nothing to show
+  cannot be made. `EditingPlaceholder::content` names its type, so a content read as another
+  type is `None` and not a cast. `TextSpan.children` is
   `Vec<InlineSpan>`, so a walker that reads only text spans does not compile. `TextKey::of`
   names every field of `ParagraphSpec`, so the boxes are in the key or the crate does not
   build. `PlaceholderSize` and `InlineSpan` are matched with no wildcard. `InlineContent` has
@@ -1384,6 +1807,10 @@ Each change carries its `changelog.d` fragment (§8).
   `a_baseline_placeholder_sits_on_the_baseline`,
   `placeholders_in_right_to_left_text_are_ordered_with_their_runs`,
   `a_justified_line_moves_its_placeholders`,
+  `a_box_keeps_the_punctuation_beside_it_on_its_line` (a comma, a full stop and a closing
+  bracket after a box and an opening bracket before one, each at a width that holds the box
+  with its mark and not the word after; a space after a box and a letter before one, where
+  the line breaks; a fixed box and a measured one),
   `a_box_in_a_text_with_a_synthesized_weight_is_placed_once` (the box and a shaping split are
   in the layout the second build leaves),
   `a_text_with_a_box_is_no_label_and_has_no_table_of_line_ends`,
@@ -1409,6 +1836,9 @@ Each change carries its `changelog.d` fragment (§8).
   `crates/flui-widgets/tests/editable_text.rs`) gains a row for a box and one for a U+FFFC
   with no box, each followed by a combining mark. The second row is what holds the shaping
   split's boundary, which Parley documents as its behaviour "currently".
+  `a_line_breaks_beside_an_object_replacement_character_as_uax_14_says`, in the same file, is
+  §3's rule as pairs: none before each of the marks §3 names, none after an opening bracket,
+  with one space between too, and one beside a letter, a digit, a hyphen and another U+FFFC.
 - **§5**, as harness rows in `crates/flui-objects/tests/`:
   `hits_and_publishes_a_child_only_where_it_paints` for `RenderParagraph` and for
   `RenderEditable`, which `every_keeper_of_a_shown_record_runs_the_shared_row` requires where
@@ -1449,20 +1879,53 @@ Each change carries its `changelog.d` fragment (§8).
   `an_inline_widget_without_semantics_leaves_the_others_nodes_in_place`,
   `a_first_inline_widget_keeps_the_identity_of_the_regions_before_it` (a paragraph with a link
   gains a child after it),
+  `a_paragraph_keeps_its_regions_when_its_only_inline_widget_is_hidden` (the node of each
+  region at a width whose ellipsis hides the chip is the node it has at the widths before
+  and after),
   `a_selectable_paragraph_hosts_a_placeholders_run_in_a_region`,
   `a_selection_crosses_an_inline_widget_as_one_position`,
   `text_copied_across_an_inline_widget_leaves_it_out` (a placeholder left out, a U+FFFC of a
-  span's own text copied), `a_chip_in_a_field_is_a_node_under_the_fields_node` and
+  span's own text copied),
+  `a_text_in_a_chip_is_selected_inside_its_paragraph` (a chip that holds a `Text`, both ends
+  in the paragraph on either side of it: the chip's text is covered, the chip is tinted once
+  and the copy is the sentence with the name in its place and no line break; an end inside
+  the chip's text, where that text paints its own part and the paragraph's stops at the
+  placeholder),
+  `a_text_in_a_chip_is_copied_in_its_place_across_two_paragraphs` (the selection runs from
+  the first paragraph into the second: one line break, between the paragraphs; the same with
+  semantics on and off),
+  `a_pointer_over_a_chips_text_hits_that_text` (and over the chip's padding, the paragraph),
+  `the_keys_step_through_a_text_in_a_chip` (by character and by word, in both directions;
+  a chip with no text as one character),
+  `a_chip_inserted_before_another_moves_its_texts_place` (the order follows the ordinal in
+  the build that inserts it),
+  `two_texts_in_one_chip_are_copied_with_a_space`,
+  `a_text_in_a_chip_of_a_rich_text_is_a_text_of_its_own`; in `flui-semantics`' tests,
+  `a_document_lists_a_text_nested_in_a_text_after_it`; and
+  `a_chip_in_a_field_is_a_node_under_the_fields_node` and
   `a_value_set_by_assistive_technology_removes_only_the_chips_it_leaves_out` (the old value
   less a word keeps every id; one chip's character left out removes that chip; no U+FFFC
-  removes all; each set is performed).
+  removes all; each set is performed) and
+  `a_value_set_by_assistive_technology_is_one_step_of_the_history` (one undo after a set that
+  removed a chip restores the text and the chip under its id, the steps made before the set
+  are still undone after it, and a set to the same text records none).
 - **§7 and §8**, in the same place:
   `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text` (through `Text::rich` and through
   `RichText`), `text_inside_an_inline_widget_is_scaled_once`,
   `an_inline_widget_keeps_its_state_when_the_text_around_it_changes`,
   `a_text_with_inline_children_is_rebuilt_when_its_children_are_built_anew`,
-  `a_text_without_inline_children_is_compared_as_before` and
-  `a_measured_placeholder_appended_as_a_span_is_a_layout_error`; and the gallery's
+  `a_text_without_inline_children_is_compared_as_before`,
+  `a_measured_placeholder_appended_as_a_span_is_a_layout_error` (through `span`, through the
+  span `nested` is handed and through `From`),
+  `a_link_around_text_and_a_widget_routes_a_tap_the_widget_does_not_take` (built with
+  `nested`: the tap on the text and the tap on the widget's box each reach the link, and a
+  child that takes the tap keeps it),
+  `a_link_that_holds_only_a_widget_is_a_link` (it is tapped and focused over the box, shows
+  the pointer cursor, and its region carries the span's label) and
+  `an_inline_content_builder_chains_on_a_temporary_and_fills_in_a_loop`; in
+  `crates/flui-painting/tests/`, `a_link_covers_a_placeholder_it_holds` (a link around a
+  fixed placeholder, around a measured one, and around a child span that sets its own link,
+  which it does not cover); and the gallery's
   `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
   over the two stories.
 - **§9 to §11**, in `flui-widgets`: beside the type,
@@ -1475,9 +1938,19 @@ Each change carries its `changelog.d` fragment (§8).
   chips less one U+FFFC over the whole range; a chip and the text up to the next chip
   removed; the same deletions over the one character's range, which remove one chip),
   `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`,
-  `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text` and
-  `a_duplicated_value_has_new_ids_in_the_same_order`; in `tests/`,
+  `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`,
+  `a_cloned_value_shares_its_ids_and_contents` (the clone, a snapshot set into a second
+  controller, and an edit of one that leaves the other as it was) and
+  `two_values_are_equal_by_text_and_ids_without_calling_a_content`; in `tests/`,
   `a_field_builds_one_inline_child_per_placeholder_in_its_value`,
+  `a_placeholders_content_is_read_back_from_the_value` (as its own type; `None` as another;
+  two content types in one value),
+  `a_listener_reads_an_inserted_placeholders_content_inside_the_edit`,
+  `a_content_is_dropped_when_nothing_can_show_its_chip` (alive while the value holds the
+  chip, while a step can undo its removal and while a step can redo its insertion; dropped
+  when a new edit cuts off the redo, when the step is the oldest of 1000 and leaves, and at
+  `set_text`), `a_chip_removes_itself_by_its_id` (`remove_placeholder` from the chip's own
+  button, undone and redone; false for an id the value does not hold),
   `pasting_an_object_replacement_character_adds_no_placeholder` (a paste, `set_text` and an
   input method's commit, one table: the character is text and the store holds what was sent),
   `a_write_that_hands_a_chips_character_back_keeps_the_chip` (the table of its target; the
@@ -1491,6 +1964,8 @@ Each change carries its `changelog.d` fragment (§8).
   through the input session), `deleting_the_first_of_two_chips_keeps_the_seconds_state`,
   `undoing_a_deleted_chip_restores_its_id` (a backspace, a cut and a typed replacement, each
   undone and redone; the child's state is the one it had),
+  `a_set_text_begins_a_new_history_and_its_chips_do_not_return` (`set_text` and `set_value`
+  over a value with chips: nothing is left to undo, and the chips are not in the value),
   `an_edit_through_any_controller_method_keeps_text_and_placeholders_in_step` (the controller's
   write methods, undo, redo and a session write, one table),
   `a_session_that_ends_after_an_inserted_placeholder_is_dropped`,
@@ -1498,18 +1973,25 @@ Each change carries its `changelog.d` fragment (§8).
   `a_cut_removes_the_chips_of_its_selection` (text and chips; chips alone, which writes
   nothing; a chip swapped for another while the clipboard's answer is awaited, which deletes
   nothing), `a_selection_of_chips_alone_claims_no_primary_selection`,
-  `the_inline_child_builder_runs_with_the_controller_released` (a builder that edits the
-  controller) and `an_obscured_field_masks_a_placeholder_and_builds_no_child`. The scenario
+  `a_placeholders_content_runs_with_the_controller_released` (a `build` that edits the
+  controller; a content whose `Drop` edits it, dropped by `set_value`, by a step that leaves
+  the history and by a session's write-back; a `Drop` that panics, after which the value is
+  the new one and the next edit works) and
+  `an_obscured_field_masks_a_placeholder_and_builds_no_child`. The scenario
   `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` keeps its baselines.
-  In `flui-native`, beside the Linux host's model
-  (`crates/flui-native/src/text/linux/text_input/tests.rs`):
-  `a_done_that_deletes_around_the_cursor_and_commits_is_one_write`.
+  Beside the store, `the_writes_of_one_lock_that_touch_are_one_replace` (the writes of a
+  `done`: the preedit removed, a deletion around the cursor over a chip, the commit that brings
+  its character back and a new preedit, after which the chip has its id; two replaces of one
+  range, the second bringing the character back; a chip deleted in one place and a letter typed
+  in another, which removes that chip alone; a backspace over the second of three adjacent
+  chips, which removes that one; and the first two again under two locks, where the chip
+  returns as a character).
 - **Runs owed on devices** are the rows the field change adds to
   `crates/flui-native/platform-parity.toml`.
 
 ## Pros and cons of the options
 
-### 1. Inline span children, a child at its ordinal, a Parley box edited in place, a value with a position list
+### 1. Inline span children, a child at its ordinal, a Parley box edited in place, a value whose position list carries each content
 
 - Good, because each list has one entry per placeholder, present or `None`.
 - Good, because the ordinal is derived and has no lifetime, and the id lives where edits are.
@@ -1520,12 +2002,17 @@ Each change carries its `changelog.d` fragment (§8).
 - Good, because a write that hands a chip's character back keeps the chip, whatever the text
   around it became and however much of the value the write covers, and `set_text(text())`
   changes nothing.
+- Good, because a chip's data and its child are one value of the application's own type, held
+  where the chip is held: there is no table to keep in step and no builder to pass.
 - Bad, because the span types change for every caller.
 - Bad, because a foreign U+FFFC in a field is visible.
 - Bad, because equal counts are read as "the same characters in the same order": a paste that
   holds one U+FFFC over a selection that holds one chip keeps the chip (§9).
 - Bad, because a write the text cannot place inside a run of chips removes the run's chips
   where a guess would have kept all but one.
+- Bad, because the content is a trait object behind an `Rc`, read back by a cast that can
+  answer `None`, and its `Drop` is application code the holders have to let run outside
+  their borrows.
 
 ### 2. Flutter's form
 
@@ -1536,6 +2023,9 @@ Each change carries its `changelog.d` fragment (§8).
 - Bad, because new dimensions build the paragraph again.
 - Bad, because a field's spans come from a method that may return any text (#107432).
 - Bad, because `flui-painting` cannot hold the widget a `WidgetSpan` holds.
+- Bad, because a selectable paragraph is cut into a fragment for each stretch between two
+  placeholders, each with its own selection, and their order with the widgets' texts is read
+  back from rectangles on screen within three pixels (`widgets/text.dart:1242`, `:1003`).
 
 ### 3. An id in the span and a map of children
 
@@ -1660,6 +2150,64 @@ Each change carries its `changelog.d` fragment (§8).
   is what Flutter pays and the first target rules out, and a paragraph kept by the cache
   would be found only at the box sizes it was shaped with.
 
+### 17. Each write of an input session read alone
+
+- Good, because the store applies a write as it arrives and keeps nothing for the lock.
+- Bad, because a `done` of a Wayland input method that deletes around the cursor and commits
+  is then four writes (`text/linux/text_input.rs:529`): the chip it wrote back is a
+  character, unless that host folds them, which is a rule one host holds.
+- Bad, because a text service that calls `SetText` twice under one lock of TSF has no host
+  code between the two calls to fold them, and the next host that splits an edit has to know
+  the rule exists.
+
+### 18. Ids alone, the data in a table of the application's
+
+- Good, because the value is the text and plain ids: it is `Eq` and `Debug` by derive, holds
+  no application code and nothing with a destructor.
+- Bad, because the table has to outlive a chip for as long as an undo can bring it back, and
+  nothing tells the application when that ends: `on_changed` says a chip left, and an
+  application that deletes its record then has an id with no data when the user undoes. The
+  builder from id to child has to return a view for that id. The one rule that works is
+  never to delete, which is a leak the application is asked to write.
+- Bad, because a listener hears `insert_placeholder` before the call returns
+  (`controller.rs:1171`), so it reads a value that holds an id the application has not been
+  given and has no record for. A two-step form, mint then insert, gives the application an id
+  to drop on the floor.
+- Bad, because the table is the second list this record removes everywhere else, and every
+  catalog field has to pass a builder through to the field it wraps.
+
+### 19. The content as a type parameter
+
+- Good, because the content is read without a cast, and a value of one chip type holds no
+  other by the compiler.
+- Bad, because the parameter is on `EditingText`, the handle, the controller, the history,
+  the store's document and session, the field's view and every catalog field that takes a
+  controller, and each is compiled again for each content type an application uses.
+- Bad, because a field with two kinds of chip needs an enum of them anyway, which is the
+  cast again, written by the application.
+- Bad, because a controller without chips is `TextEditingController<()>`, and a default
+  parameter does not let `TextEditingController::new()` infer it at a call that names no
+  type.
+
+### 20. The content as `Rc<dyn Any>`, the child from a builder
+
+- Good, because any type is a content with nothing to implement, and the data lives with the
+  value as in option 1.
+- Bad, because the child is still built somewhere else: a builder on the field has to know
+  every content type it may be handed, and a value set into a field with another builder
+  shows nothing for a chip that builder does not know.
+- Bad, because every catalog field passes the builder through, as in option 18.
+
+### 21. A nested text left out of the area, or kept as a text of its own
+
+- Good, because the area's order stays a flat list and `covered`, `joined` and `position_at`
+  stay as they are.
+- Bad, because left out, a mention's name is missing from the message a user copies, and the
+  chip is a hole in the highlight that the paragraph tints anyway (§5).
+- Bad, because kept as a text of its own, the name is copied on a line after its paragraph, a
+  selection inside the paragraph skips it, and a pointer over it answers for the paragraph:
+  the three results of `main` in §6's table.
+
 ## More information
 
 - Parley: `InlineBox` and its rules (`parley-0.14.0/src/inline_box.rs:15`, the baseline at
@@ -1672,8 +2220,21 @@ Each change carries its `changelog.d` fragment (§8).
   `RangedBuilder::push_shaping_split` (`builder.rs:87`, "Currently, this also introduces a
   grapheme boundary" at `:81`), `AlignmentBaseline` (`src/style/mod.rs:138`) and
   `VerticalAlign` (`:186`); a box as a grapheme of its own in
-  `parley_engine-0.14.0/src/analyzer.rs:126`. The published crate carries no changelog, so
-  each claim about Parley here is one about that source.
+  `parley_engine-0.14.0/src/analyzer.rs:126`. The break on each side of a box that the builder
+  sets (`builder.rs:614`, `:615`, the note at `:612`), the rule `parley_engine` follows for a
+  side left unset (`analyzer.rs:123`, `:147`), `RangedBuilder::set_line_break_override`
+  (`builder.rs:121`), the function it takes and what the function is told
+  (`parley_engine-0.14.0/src/break_overrides.rs:40`, `:11`), and the order of an override, a
+  box's flags and the text's rules (`parley_engine-0.14.0/src/analysis.rs:991` to `:1006`).
+  The published crate carries no changelog, so each claim about Parley here is one about
+  that source.
+- Run on 2026-12-25 in a scratch crate outside the repository, against Parley 0.14.0 and
+  `icu_segmenter` 2.4.0 as `Cargo.lock` resolves them: a function of the type
+  `LineBreakOverrideFn` that asks ICU4X's line segmenter is accepted by
+  `RangedBuilder::set_line_break_override` and a layout with a box builds under it; the
+  segmenter answers the pairs §3 lists as §3 lists them; a builder whose methods and `build`
+  take `&mut self` compiles as a chain on a temporary and in a loop (§8); a content behind
+  `Rc<dyn PlaceholderContent>` is read back as its own type through `Any` (§9).
 - The two platform constants of §10 are read from the bindings the workspace pins:
   `TS_CHAR_EMBEDDED` is 65532, which is U+FFFC
   (`windows-0.62.2/src/Windows/Win32/UI/TextServices/mod.rs:15124`), and
@@ -1685,25 +2246,31 @@ Each change carries its `changelog.d` fragment (§8).
   placeholder. §3 goes by the API's documentation, and the consequence that names the
   difference from Flutter rests on it. No Flutter issue about the dry layout of an inline
   child was looked for: the dry rule of §5 follows from FLUI's own layout contract.
-- Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, a box
-  as a unit of a start or a middle ellipsis, the content widths read after an edited box, the
-  walk of §6 with a region among the children, and a chip's node under a field's. The rows of
-  "Confirmation" settle each; a row that fails for a cause in Parley is reported upstream and
-  listed in `docs/gaps.md`, not worked around with a second placement pass.
-- Not known until a device run: whether an input method removes a chip's character in one
-  write and writes it back in a later one. §9 reads one write, so that chip returns as a
-  character and the field's undo restores it; the remedy without an undo is an origin that
-  carries ids (§10). Also not known: which undo a chord reaches in a browser (§10), what each
-  host's screen reader speaks at the U+FFFC of a field's value, and whether one that sets the
-  value writes the character back. All are rows the field change owes
+  Flutter's selection of a paragraph with widgets was read in the three places §6 cites and
+  not run.
+- Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, a line
+  wrapped beside a box under the override of §3 with a font, a box as a unit of a start or a
+  middle ellipsis, the content widths read after an edited box, the walk of §6 with a region
+  among the children, and a chip's node under a field's. The rows of "Confirmation" settle
+  each; a row that fails for a cause in Parley is reported upstream and listed in
+  `docs/gaps.md`, not worked around with a second placement pass.
+- Not known until a device run: whether an input method removes a chip's character under one
+  lock and writes it back under a later one. The store reads one lock (§10), so that chip
+  returns as a character and the field's undo restores it; the remedy without an undo is an
+  origin that carries ids (§10). Also not known: whether a text service under TSF splits one
+  edit over two locks, which undo a chord reaches in a browser (§10), what each host's
+  screen reader speaks at the U+FFFC of a field's value, and whether one that sets the value
+  writes the character back. All are rows the field change owes
   (`crates/flui-native/platform-parity.toml`).
 - The text family's move to ADR-0521's form and the paragraph change are two changes whose
   order this record does not fix. §5 states what each form holds, and the tests of
   "Confirmation" are written through the harness and hold in both.
 - Revisit when the field gains a clipboard format of its own (a cut chip then has a value to
-  return from), when the controller gains formatters (the place to remove a foreign U+FFFC),
-  when a device run shows an input method that restores a chip's character across two
-  writes, when an application needs a value restored under its old ids, which a restore of
-  a snapshot into the controller that made it would give, or when a paragraph needs a box the
-  text flows around: Parley's `FloatedBox` is the form, and it is a second kind of box, not a
+  return from, and the content trait gains the chip's text form), when the controller gains
+  formatters (the place to remove a foreign U+FFFC), when a device run shows an input method
+  that restores a chip's character across two locks, when an application's contents hold
+  enough memory that the history has to bound them by size, which a size the content trait
+  reports would give, when Parley's builder leaves the sides of a box to UAX #14
+  (`builder.rs:612`), where §3's override goes, or when a paragraph needs a box the text
+  flows around: Parley's `FloatedBox` is the form, and it is a second kind of box, not a
   placeholder.
