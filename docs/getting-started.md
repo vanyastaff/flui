@@ -144,7 +144,7 @@ tracked in [`platform-parity.md`](platform-parity.md); release requirements are 
 
 The simplest entry point is the counter — one piece of state and a button,
 the same shape `flui create`'s `counter` template generates (see the
-[Hello World example in the README](../README.md#hello-world) for the
+[Hello World example in the README](../README.md#hello-flui) for the
 source):
 
 ```bash
