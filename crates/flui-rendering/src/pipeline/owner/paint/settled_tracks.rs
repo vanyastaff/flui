@@ -39,19 +39,13 @@ impl PipelineOwner {
                 continue;
             }
             for (owner, slots) in record.effect_slots() {
-                let rests =
-                    slots
-                        .indices
-                        .iter()
-                        .any(|&index| match record.content.effect_layer(index) {
-                            Some(Layer::Transform(layer)) => {
-                                layer.track().is_some_and(|track| track.is_settled(at))
-                            }
-                            Some(Layer::Opacity(layer)) => {
-                                layer.track().is_some_and(|track| track.is_settled(at))
-                            }
-                            _ => false,
-                        });
+                let rests = slots.indices.iter().any(|&index| {
+                    record
+                        .content
+                        .effect_layer(index)
+                        .and_then(Layer::track_settles_at)
+                        .is_some_and(|settles| at >= settles)
+                });
                 if rests && !settled.contains(owner) {
                     settled.push(*owner);
                 }

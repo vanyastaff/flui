@@ -2,6 +2,7 @@
 
 use crate::page::{Family, Page};
 
+mod animated_blur;
 mod annotated_region;
 mod backdrop_filter;
 mod blend_group;
@@ -25,6 +26,7 @@ pub(super) const FAMILY: Family = Family {
 };
 
 const PAGES: &[&Page] = &[
+    &animated_blur::PAGE,
     &annotated_region::PAGE,
     &backdrop_filter::PAGE,
     &blend_group::PAGE,

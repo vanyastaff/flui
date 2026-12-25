@@ -8,11 +8,11 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
-    BackdropFilterLayer, BoundaryContent, Bounds, ClipRectLayer, CubicBezier, CubicBezierTrack,
-    DamageRect, DamageRegion, Effect, FollowerLayer, FullReason, ImageFilterLayer, Layer,
-    LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch, Region, SceneNodeId,
-    SceneOwner, SceneVersion, Spring, SpringTrack, TrackSample, TrackTime, TransformLayer,
-    TransformTrack,
+    BackdropFilterLayer, BlurTrack, BoundaryContent, Bounds, ClipRectLayer, CubicBezier,
+    CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
+    ImageFilterLayer, Layer, LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch,
+    Region, SceneNodeId, SceneOwner, SceneVersion, Spring, SpringTrack, TrackSample, TrackTime,
+    TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, ImageSampling, ImageTransform};
 
@@ -68,7 +68,7 @@ fn grow(rng: &mut Rng, base: Matrix4) -> TransformLayer {
 /// Every kind of step a chain has, a third of them on a track.
 fn moving_effect(rng: &mut Rng) -> Effect {
     let turn = Matrix4::translation(200.0, 100.0, 0.0) * Matrix4::rotation_z(0.3);
-    match rng.below(15) {
+    match rng.below(16) {
         0 | 1 => Effect::from(slide(rng, Matrix4::IDENTITY)),
         2 => Effect::from(slide(rng, turn)),
         3 => Effect::from(OpacityLayer::tracked(motion(rng, 0.0, 1.0), Offset::ZERO)),
@@ -91,6 +91,11 @@ fn moving_effect(rng: &mut Rng) -> Effect {
             let about = Point::new(rng.coord(600), rng.coord(400));
             let track = TransformTrack::rotation(motion(rng, 0.0, 0.4), about);
             Effect::from(TransformLayer::tracked(turn, track))
+        }
+        10 => {
+            let (from, to) = [(0.0, 6.0), (4.0, 0.0), (2.0, 5.0)][rng.below(3)];
+            let blur = BlurTrack::new(motion(rng, from, to));
+            Effect::from(ImageFilterLayer::tracked(blur))
         }
         _ => effect(rng),
     }
@@ -118,6 +123,9 @@ fn standing(items: &[Item], at: TrackTime) -> Vec<Item> {
             }
             Layer::Opacity(fading) if fading.track().is_some() => {
                 Effect::from(OpacityLayer::new(fading.composite_at(at).alpha()))
+            }
+            Layer::ImageFilter(blurring) if blurring.track().is_some() => {
+                Effect::from(ImageFilterLayer::new(blurring.filter_at(at).into_owned()))
             }
             _ => layer.clone(),
         };
@@ -149,6 +157,17 @@ fn bounds(version: &SceneVersion, node: SceneNodeId) -> Bounds {
         .expect("a live node")
         .subtree_bounds()
         .bounds
+}
+
+/// [`bounds`] with the pixels that the motions and the filters inside add on the surface.
+fn reached(version: &SceneVersion, node: SceneNodeId) -> Bounds {
+    let kernel = (version.node(node).expect("a live node"))
+        .subtree_bounds()
+        .kernel;
+    match bounds(version, node) {
+        Bounds::Finite(rect) if rect.width() > 0.0 => Bounds::Finite(rect.expand(kernel)),
+        drawn => drawn,
+    }
 }
 
 /// Whether what `whole` bounds holds what `part` does, to a rounding.
@@ -197,10 +216,10 @@ pub(crate) fn a_tick_damages_what_its_tracks_changed() {
         show(&mut owner, &mut model, |items| standing(items, to));
         let case = format!("case {case} (seed {seed:#x})");
         for &node in &model.ids {
-            let stored = bounds(&tracked, node);
+            let stored = reached(&tracked, node);
             bounded += u32::from(matches!(stored, Bounds::Finite(_)));
             for (scene, at) in [(&stood, from), (owner.current(), to)] {
-                let drawn = bounds(scene, node);
+                let drawn = reached(scene, node);
                 assert!(
                     holds(stored, drawn),
                     "{case}: {node:?} at {at:?} draws {drawn:?}, past {stored:?}"
@@ -309,7 +328,8 @@ pub(crate) fn a_tick_leaves_out_the_way_between() {
     }
 }
 
-/// A fade damages what it fades, and a clip above a slide cuts what the slide damages.
+/// A fade damages what it fades, a moving blur all the strongest of its motion spreads over,
+/// and a clip above a slide cuts what the slide damages.
 pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
     let fading = scene(|content, version| {
         content.push_effect(
@@ -325,6 +345,24 @@ pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
     );
     assert_eq!(
         tick(&fading, after(100), after(200)),
+        DamageRegion::Unchanged
+    );
+
+    let sharpening = scene(|content, version| {
+        content.push_effect(
+            Effect::from(ImageFilterLayer::tracked(BlurTrack::new(linear(4.0, 0.0)))),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(chunk(2, version, Rect::from_xywh(40.0, 30.0, 20.0, 10.0)));
+    });
+    assert_eq!(
+        tick(&sharpening, START, after(50)),
+        region(&[covering(19.0, 9.0, 81.0, 61.0)]),
+        "five times the strongest deviation and a pixel past the card"
+    );
+    assert_eq!(
+        tick(&sharpening, after(100), after(200)),
         DamageRegion::Unchanged
     );
 

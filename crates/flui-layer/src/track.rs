@@ -6,6 +6,7 @@
 //! lock between them.
 
 mod bezier;
+mod blur;
 mod spring;
 mod transform;
 
@@ -15,6 +16,7 @@ use std::time::Duration;
 use flui_foundation::{FrameStamp, MonotonicClock};
 
 pub use bezier::{CubicBezier, CubicBezierTrack};
+pub use blur::BlurTrack;
 pub use spring::{Spring, SpringTrack};
 pub use transform::TransformTrack;
 pub(crate) use transform::{Moves, scaled_about};

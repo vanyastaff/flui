@@ -29,6 +29,7 @@
 //! | `RenderOpacity` | `harness_opacity_*`, `harness_sliver_opacity_*`, `harness_static_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | box and sliver, queries, compositing, pass-through |
 //! | `RenderVisibility` | `harness_visibility_*` | yes | — | yes | yes | queries |
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
+//! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | — | yes | tick relayout, queries, refused sample |
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
@@ -331,6 +332,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderOpacity",
     "RenderVisibility",
     "RenderAnimatedOpacity",
+    "RenderAnimatedBlur",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedInset",
@@ -4825,6 +4827,100 @@ fn harness_animated_opacity_states_its_fade() {
         "the settled fade taken back"
     );
     assert_eq!(run.paint().pictures(), 0);
+}
+
+/// A blur follows its animation by layer updates, a refused value keeps the last one, and the
+/// child is laid out and hit where it is. A stated track takes the place of the sample until it
+/// rests on it; a rest away from the sample stays drawn, and the same track stated again after its
+/// rest, or taken back, changes nothing.
+fn harness_animated_blur_states_its_sample_and_its_track() {
+    use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
+    use flui_painting::paint::{FilterLength, ImageFilter};
+    use flui_rendering::RenderUpdateImpact as Impact;
+    use flui_rendering::testing::RenderReads;
+    use flui_rendering::testing::inspect::image_filters_at;
+
+    fn change(
+        run: &mut FrameRun,
+        of: impl Fn(&mut RenderAnimatedBlur) -> RenderUpdateImpact,
+    ) -> RenderUpdateImpact {
+        let id = run.only::<RenderAnimatedBlur>().expect("one").render;
+        let impact = Cell::new(RenderUpdateImpact::NONE);
+        update_render_object::<RenderAnimatedBlur>(run.owner_mut(), id, |node| {
+            impact.set(of(node));
+            impact.get()
+        });
+        run.pump();
+        impact.get()
+    }
+    let blur = |sigma| ImageFilter::blur(FilterLength::new(sigma));
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let track = |from, to| -> MotionTrack {
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, from, to)
+            .expect("a track")
+            .into()
+    };
+
+    let controller = AnimationController::builder(Duration::from_millis(100))
+        .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
+        .build();
+    controller.set_value(3.0).expect("no build is running");
+    let mut run = RenderTester::mount(
+        box_node(RenderAnimatedBlur::new(animation_from(&controller)))
+            .label("blur")
+            .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let filters =
+        |run: &FrameRun, at| image_filters_at(run.layer_tree().expect("a painted frame"), at);
+    assert_eq!(run.box_geometry(run.id("blur")), Size::new(40.0, 30.0));
+    assert_eq!(filters(&run, start), [blur(3.0)]);
+    for (sigma, shown) in [(12.0, 12.0), (-1.0, 0.0), (5.0, 5.0)] {
+        controller.set_value(sigma).expect("no build is running");
+        run.pump();
+        assert_eq!(filters(&run, start), [blur(shown)], "a sample of {sigma}");
+    }
+
+    let clears = track(12.0, 5.0);
+    assert_eq!(
+        change(&mut run, |node| node.set_track(Some(clears))),
+        Impact::COMPOSITED_LAYER_UPDATE
+    );
+    assert_eq!(filters(&run, start), [blur(12.0)]);
+    assert_eq!(
+        filters(&run, start.saturating_add(whole / 2)),
+        [blur(8.5)],
+        "the layer carries the track"
+    );
+    let settle = |node: &mut RenderAnimatedBlur| node.track_settled(TrackTime::REST);
+    assert_eq!(
+        change(&mut run, |node| node.track_settled(start)),
+        Impact::NONE,
+        "still on its way"
+    );
+    assert_eq!(change(&mut run, settle), Impact::COMPOSITED_LAYER_UPDATE);
+    assert_eq!(filters(&run, start), [blur(5.0)], "the sample alone");
+    assert_eq!(
+        change(&mut run, |node| node.set_track(Some(clears))),
+        Impact::NONE,
+        "the settled track stated again"
+    );
+    assert_eq!(
+        change(&mut run, |node| node.set_track(None)),
+        Impact::NONE,
+        "the settled track taken back"
+    );
+
+    let away = track(5.0, 9.0);
+    let _ = change(&mut run, |node| node.set_track(Some(away)));
+    assert_eq!(filters(&run, TrackTime::REST), [blur(9.0)]);
+    assert_eq!(
+        change(&mut run, settle),
+        Impact::NONE,
+        "a rest the sample does not hold stays drawn"
+    );
 }
 
 fn harness_animated_opacity_semantics_follow_accepted_visibility() {
@@ -18423,6 +18519,10 @@ fn family_semantics() {
             (
                 "custom_paint_region_barriers_follow_painter_placement_and_updates",
                 harness_custom_paint_region_barriers_follow_painter_placement_and_updates,
+            ),
+            (
+                "animated_blur_states_its_sample_and_its_track",
+                harness_animated_blur_states_its_sample_and_its_track,
             ),
             (
                 "animated_opacity_states_its_fade",
