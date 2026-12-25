@@ -1030,6 +1030,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             slot.faults.reset();
             let mut state = slot.inbox.lock();
             state.surface = state.surface.on(SurfaceEvent::DeviceRebuilt);
+            slot.left_out.device_rebuilt(&mut state.redraw_owed);
         }
         for (id, error) in refused {
             let Some(slot) = self.attached(id) else {

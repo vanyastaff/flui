@@ -28,4 +28,11 @@ impl LeftOutGlyphs {
             *asked = true;
         }
     }
+
+    /// The slot draws on a rebuilt device, whose glyph pages are empty: what the old one left out
+    /// asks for nothing, and the scene may ask again.
+    pub(super) fn device_rebuilt(&mut self, asked: &mut bool) {
+        *self = Self::default();
+        *asked = false;
+    }
 }

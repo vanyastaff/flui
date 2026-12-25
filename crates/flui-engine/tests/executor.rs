@@ -4018,6 +4018,43 @@ fn a_scene_that_left_glyphs_out_asks_for_one_frame_until_a_draw_leaves_none_out(
     assert!(!rig.sender.take_redraw_owed(still.slot), "no other slot's");
 }
 
+/// A rebuilt device starts with empty glyph pages: what a draw on the old one left out asks for
+/// nothing, and the scene that asked before asks again.
+///
+/// Red-check: keep the slot's record over `RasterExecutor::after_rebuild`, and the word of the old
+/// device is taken after it, and the scene drawn on the new one asks for nothing.
+#[test]
+fn a_rebuilt_device_forgets_the_glyphs_the_old_one_left_out() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let slot = at.slot;
+    let shown = scene();
+    let draw = |rig: &mut Rig, at: Attached, epoch: u64| {
+        let scene = Scene::from_version(shown.version().clone());
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene);
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        assert_eq!(drain(&rig.sender, slot).len(), 1);
+    };
+    rig.backend.leave_glyphs_out([true, true]);
+    draw(&mut rig, at, 1);
+    rig.backend.lose_device();
+    draw(&mut rig, at, 2);
+    assert_eq!(rebuilds(&rig.backend), 1);
+    assert!(
+        !rig.sender.take_redraw_owed(slot),
+        "the old device's word is gone"
+    );
+    let at = restamped(&rig, at);
+    draw(&mut rig, at, 3);
+    assert!(
+        rig.sender.take_redraw_owed(slot),
+        "the scene asks on the new device"
+    );
+}
+
 /// A backend whose read of the glyphs left out panics keeps the frame it presented: the frame
 /// settles, the slot holds the panic for its owner, and no frame is asked for.
 ///

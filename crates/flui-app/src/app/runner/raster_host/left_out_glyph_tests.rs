@@ -49,7 +49,7 @@ fn full_draws(slots: &ScriptedSlots, from: usize) -> usize {
 
 /// The frame that left glyphs out is followed by one frame of the scene the window shows, though
 /// nothing in the window changed. A second draw that leaves glyphs out as well ends it: the
-/// window rests, and its next change may ask again.
+/// window rests, and its next change asks again.
 ///
 /// Red-check: take the slot's word in no `RasterSlot::settle_picture`, and the window rests with
 /// its text cut; ask with `mark_primary_needs_full_repaint`, whose frame is a new scene, and the
@@ -62,14 +62,16 @@ fn a_window_whose_frame_left_glyphs_out_draws_its_scene_once_more() {
                 window_placed(&SizedBox::new(10.0, 10.0), placement);
             let what = format!("{placement:?}, {left_out} draws leave glyphs out");
             assert!(frames_until_rest(&mut ui_runtime, &mut slot, 8) < 8);
-            let before = slots.renders().len();
-            assert!(before > 0, "{what}: the window drew");
+            assert!(!slots.renders().is_empty(), "{what}: the window drew");
 
-            slots.leave_glyphs_out(std::iter::repeat_n(true, left_out));
-            ui_runtime.mark_primary_needs_full_repaint();
-            let ran = frames_until_rest(&mut ui_runtime, &mut slot, 8);
-            assert_eq!(ran, 1 + follow, "{what}: the change, then what it lacked");
-            assert_eq!(full_draws(&slots, before + 1), follow, "{what}");
+            for change in ["the first change", "the next change"] {
+                let before = slots.renders().len();
+                slots.leave_glyphs_out(std::iter::repeat_n(true, left_out));
+                ui_runtime.mark_primary_needs_full_repaint();
+                let ran = frames_until_rest(&mut ui_runtime, &mut slot, 8);
+                assert_eq!(ran, 1 + follow, "{what}: {change}, then what it lacked");
+                assert_eq!(full_draws(&slots, before + 1), follow, "{what}: {change}");
+            }
         }
     }
 }
