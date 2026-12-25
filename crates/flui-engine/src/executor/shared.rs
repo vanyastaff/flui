@@ -25,10 +25,13 @@ use super::{
         ExecutorFailure, ExecutorHealth, RasterCommand, RasterSendError, SlotConfig, SlotTarget,
     },
     inbox::{INLINE_DEPTH, SlotInbox},
-    sender::DeviceSnapshot,
     snapshot::SnapshotTicket,
 };
-use crate::{PendingSurface, device::DeviceReport, error::Error};
+use crate::{
+    PendingSurface,
+    device::{DeviceReport, DeviceSnapshot},
+    error::Error,
+};
 
 /// A lifecycle command as it travels the queue: the owner's command plus the
 /// inbox it shares with the executor.

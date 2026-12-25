@@ -55,7 +55,7 @@ use flui_platform::SettledFrames;
 
 pub use crate::device::encoder::GpuWork;
 pub use crate::device::error_scopes::{ScopeEvent, SlotFrameWaker};
-pub use crate::device::request::{DeviceRequestId, DeviceWaker};
+pub use crate::device::request::PainterEpoch;
 pub use crate::frame::protocol::RasterCounters;
 pub use backend::RasterBackend;
 pub(crate) use command::GpuFrameTime;
@@ -64,11 +64,8 @@ pub use command::{
     LateFrameFault, PresentOutcome, RasterCommand, RasterSendError, SendOutcome, SlotChange,
     SlotConfig, SlotTarget, SlotVisibility, WEDGED_AFTER,
 };
-pub use device_health::DeviceHealth;
 pub use inbox::{SlotFailure, SlotPhase, SlotStatus};
-pub use sender::{
-    DeviceReportReader, DeviceRetryStats, DeviceSnapshot, PainterEpoch, RasterSender,
-};
+pub use sender::{DeviceReportReader, RasterSender};
 pub(crate) use slot::SlotMint;
 pub use slot::{SlotDomain, SlotId};
 pub(crate) use snapshot::unpack_mapped_rows;
@@ -78,7 +75,7 @@ pub use snapshot::{
     SnapshotWaker,
 };
 use surface::SurfaceEvent;
-pub use surface::{SlotSize, SlotSurface, SurfaceState};
+pub use surface::{SlotSize, SlotSurface};
 #[cfg(not(target_arch = "wasm32"))]
 pub use thread::ExecutorHandle;
 pub use tracks::Ticks;
@@ -144,7 +141,10 @@ use self::{
     inbox::{InboxState, SlotInbox},
     shared::{Lifecycle, SharedState},
 };
-use crate::error::{DeviceRequestRefusal, Error};
+use crate::{
+    device::{DeviceHealth, DeviceRequestId, DeviceWaker},
+    error::{DeviceRequestRefusal, Error},
+};
 
 /// What one [`RasterExecutor::step`] did.
 #[non_exhaustive]
@@ -770,7 +770,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// the last device it sent, so the context's instance has to be that
     /// device's. The owner sends one only for a device it read given up and
     /// with no retry of its own still unserved (ADR-0267), which the
-    /// device's record counts ([`DeviceRetryStats`]).
+    /// device's record counts ([`DeviceRetryStats`](crate::device::DeviceRetryStats)).
     ///
     /// Adopting drops every window's surface, made on the instance the
     /// device's replaces, so each window slot asks its owner for another;
