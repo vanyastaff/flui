@@ -1846,9 +1846,7 @@ mod cases {
         const CHOSEN: u32 = 123_456;
         let watcher = watch_root();
         let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
-        let platform = CurrentHost::X11
-            .start()
-            .expect("the X11 platform");
+        let platform = CurrentHost::X11.start().expect("the X11 platform");
         let held: Rc<RefCell<Option<Rc<dyn HostWindow>>>> = Rc::default();
         let log = AppLog::new();
         log.bootstrap(move |owner| {
