@@ -56,3 +56,109 @@ bind_java_type! {
         crate::android_sdk::android::content::DialogInterface,
     },
 }
+
+bind_java_type! {
+    pub NotificationActionBuilder => "android.app.Notification$Action$Builder",
+    type_map = {
+        crate::android_sdk::android::app::PendingIntent => "android.app.PendingIntent",
+    },
+    constructors {
+        fn new(arg0: "android.graphics.drawable.Icon", arg1: "java.lang.CharSequence", arg2: crate::android_sdk::android::app::PendingIntent),
+    },
+    methods {
+        fn build() -> "android.app.Notification$Action",
+    },
+}
+
+bind_java_type! {
+    pub NotificationBigTextStyle => "android.app.Notification$BigTextStyle",
+    type_map = {
+        crate::android_sdk::android::app::NotificationBigTextStyle => "android.app.Notification$BigTextStyle",
+    },
+    constructors {
+        fn new(),
+    },
+    methods {
+        fn big_text(arg0: "java.lang.CharSequence") -> crate::android_sdk::android::app::NotificationBigTextStyle,
+    },
+}
+
+bind_java_type! {
+    pub NotificationBuilder => "android.app.Notification$Builder",
+    type_map = {
+        crate::android_sdk::android::app::NotificationBuilder => "android.app.Notification$Builder",
+        crate::android_sdk::android::app::PendingIntent => "android.app.PendingIntent",
+        crate::android_sdk::android::content::Context => "android.content.Context",
+    },
+    constructors {
+        fn new(arg0: crate::android_sdk::android::content::Context),
+    },
+    methods {
+        fn add_action(arg0: "android.app.Notification$Action") -> crate::android_sdk::android::app::NotificationBuilder,
+        fn build() -> "android.app.Notification",
+        fn set_auto_cancel(arg0: jboolean) -> crate::android_sdk::android::app::NotificationBuilder,
+        fn set_content_intent(arg0: crate::android_sdk::android::app::PendingIntent) -> crate::android_sdk::android::app::NotificationBuilder,
+        fn set_content_text(arg0: "java.lang.CharSequence") -> crate::android_sdk::android::app::NotificationBuilder,
+        fn set_content_title(arg0: "java.lang.CharSequence") -> crate::android_sdk::android::app::NotificationBuilder,
+        fn set_small_icon(arg0: jint) -> crate::android_sdk::android::app::NotificationBuilder,
+        fn set_style(arg0: "android.app.Notification$Style") -> crate::android_sdk::android::app::NotificationBuilder,
+    },
+}
+
+bind_java_type! {
+    pub NotificationBuilderApi26 => "android.app.Notification$Builder",
+    type_map = {
+        crate::android_sdk::android::content::Context => "android.content.Context",
+    },
+    constructors {
+        fn new(arg0: crate::android_sdk::android::content::Context, arg1: JString),
+    },
+}
+
+bind_java_type! {
+    pub NotificationChannelApi26 => "android.app.NotificationChannel",
+    constructors {
+        fn new(arg0: JString, arg1: "java.lang.CharSequence", arg2: jint),
+    },
+    methods {
+        fn get_importance() -> jint,
+    },
+}
+
+bind_java_type! {
+    pub NotificationManager => "android.app.NotificationManager",
+    methods {
+        fn cancel(arg0: JString, arg1: jint),
+        fn notify(arg0: JString, arg1: jint, arg2: "android.app.Notification"),
+    },
+}
+
+bind_java_type! {
+    pub NotificationManagerApi24 => "android.app.NotificationManager",
+    methods {
+        fn are_notifications_enabled() -> jboolean,
+    },
+}
+
+bind_java_type! {
+    pub NotificationManagerApi26 => "android.app.NotificationManager",
+    type_map = {
+        crate::android_sdk::android::app::NotificationChannelApi26 => "android.app.NotificationChannel",
+    },
+    methods {
+        fn create_notification_channel(arg0: crate::android_sdk::android::app::NotificationChannelApi26),
+        fn get_notification_channel(arg0: JString) -> crate::android_sdk::android::app::NotificationChannelApi26,
+    },
+}
+
+bind_java_type! {
+    pub PendingIntent => "android.app.PendingIntent",
+    type_map = {
+        crate::android_sdk::android::app::PendingIntent => "android.app.PendingIntent",
+        crate::android_sdk::android::content::Context => "android.content.Context",
+        crate::android_sdk::android::content::Intent => "android.content.Intent",
+    },
+    methods {
+        static fn get_activity(arg0: crate::android_sdk::android::content::Context, arg1: jint, arg2: crate::android_sdk::android::content::Intent, arg3: jint) -> crate::android_sdk::android::app::PendingIntent,
+    },
+}

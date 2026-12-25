@@ -46,6 +46,7 @@ mod grants;
 mod java;
 mod launcher;
 mod message_box;
+mod notifications;
 mod opened;
 mod os;
 #[cfg_attr(

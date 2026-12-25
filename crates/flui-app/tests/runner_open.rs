@@ -289,6 +289,43 @@ pub(crate) fn a_service_opens_the_applications_own_links() {
     assert!(links.open("myapp:///note/5").is_err(), "the run ended");
 }
 
+/// A plugin has the application's links from its registration on, before the
+/// run says them: a press Apple hands over as the launch ends finds them with
+/// no widget having acquired anything.
+pub(crate) fn a_plugin_opens_links_no_widget_asked_for() {
+    #[derive(Clone, Default)]
+    struct Listens(Rc<RefCell<flui_platform::capability::RunAppLinks>>);
+
+    impl flui_platform::capability::Plugin for Listens {
+        fn register(&self, registrar: &mut flui_platform::capability::CapabilityRegistrar) {
+            let links = registrar.app_links().clone();
+            assert!(links.get().is_err(), "no run yet");
+            self.0.replace(links);
+        }
+    }
+
+    let built = Built::default();
+    let listens = Listens::default();
+    let run = HeadlessRun::start(
+        Application::new()
+            .declares(DECLARES)
+            .plugin(listens.clone()),
+        router("main", &built),
+    );
+    turns(&run, 2);
+    let links = listens.0.borrow().get();
+    if cfg!(all(target_os = "linux", not(feature = "single-instance"))) {
+        assert!(links.is_err(), "a desktop would call a name nobody serves");
+        return;
+    }
+    links
+        .expect("the run said them")
+        .open("myapp:///note/6")
+        .expect("the run goes on");
+    turns(&run, 2);
+    assert!(built_page(&built, "main", &Page::Note { id: 6 }));
+}
+
 /// Without a scheme or a page of its own an application has no link a service
 /// could open; neither has a process the desktop does not reach, because the
 /// application runs several instances on Linux or this one runs beside another.

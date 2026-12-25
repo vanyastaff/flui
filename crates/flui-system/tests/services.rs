@@ -112,6 +112,19 @@ fn the_launcher_entry_sends_each_change_once_and_its_handles_share_one_state() {
     assert!(Fraction::try_new(1.5).is_none());
 }
 
+/// An icon keeps the count of the process before, so the first call is sent
+/// even where it takes away what this process never set.
+#[test]
+fn the_first_change_of_the_launcher_entry_is_always_sent() {
+    let scenario = Scenario::new();
+    let (mut host, plugin) = scripted(&scenario);
+    let entry =
+        acquire_on::<TaskbarCapability>(&mut host).expect("the scripted plugin provides it");
+    entry.set_count(None);
+    entry.set_count(None);
+    assert_eq!(plugin.taskbar().shown(), [EntryState::default()]);
+}
+
 #[test]
 fn malformed_shortcuts_end_the_binding_before_the_system_is_asked() {
     let scenario = Scenario::new();

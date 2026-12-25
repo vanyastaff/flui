@@ -94,7 +94,11 @@ impl SystemPlugin {
 
 impl Plugin for SystemPlugin {
     fn register(&self, registrar: &mut CapabilityRegistrar) {
-        platform_providers().register(registrar);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let providers = platform_providers(registrar.app_links());
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let providers = platform_providers();
+        providers.register(registrar);
     }
 }
 

@@ -28,6 +28,7 @@
 
 mod alert;
 mod keystore;
+mod notify;
 mod saf;
 mod starts;
 
@@ -48,6 +49,7 @@ use saf::{JavaPicker, JavaReach};
 pub(crate) use starts::{Started, view};
 
 use super::documents::{self, MAX_NAME_UNITS};
+use super::notifications::AndroidNotifications;
 use super::{CALLBACK_CLASS, DOCUMENTS_CLASS, PROTOCOL};
 use crate::android_sdk::android::content::{Context, Intent};
 use crate::android_sdk::android::os::Environment;
@@ -56,6 +58,8 @@ use crate::android_sdk::java::lang::ClassLoader;
 use crate::android_sdk::java::lang::reflect::Proxy;
 use crate::dialog::{FileDialogCapability, MessageBoxCapability, MessageBoxes};
 use crate::grant::{GrantCapability, Grants};
+use crate::notifications::lane::LaneNotifications;
+use crate::notifications::{NotificationCapability, Notifications};
 use crate::off_owner::OffOwner;
 use crate::os::Os;
 use crate::owner::android::native_call::jni_native;
@@ -659,7 +663,32 @@ pub(crate) fn providers() -> Providers {
                 ctx,
             ))
         }),
-        notifications: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+        notifications: Provision::provided(|ctx: &ProviderContext<'_>| {
+            let (activity, java) = host::<NotificationCapability>(ctx, Reach::FrameworkOnly)?;
+            if notify::declares_the_permission(&activity) == Some(false) {
+                return Err(Unsupported::of::<NotificationCapability>(
+                    UnsupportedReason::NotDeclared {
+                        what: notify::PERMISSION,
+                    },
+                ));
+            }
+            let centre = notify::AndroidCentre::new(java, &activity).ok_or(Unsupported::of::<
+                NotificationCapability,
+            >(
+                UnsupportedReason::Unavailable,
+            ))?;
+            let lane = LaneNotifications::new(
+                ctx,
+                crate::notifications::lane::blocking(
+                    OffOwner::clone(&OffOwner::of(ctx)),
+                    move || centre.clone(),
+                ),
+            );
+            Notifications::try_new(
+                AndroidNotifications::new(ctx, lane, activity, notify::AndroidQuestion),
+                ctx,
+            )
+        }),
         secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
             let (activity, java) = host::<SecretCapability>(ctx, Reach::FrameworkOnly)?;
             let folder = keystore::folder(&activity);

@@ -2,9 +2,7 @@
 //! time ([`crate::lane`]), so a notification posted twice and then withdrawn
 //! is down.
 
-#[cfg(any(windows, target_os = "linux"))]
-use flui_platform::capability::ProviderContext;
-use flui_platform::capability::Resolver;
+use flui_platform::capability::{ProviderContext, Resolver};
 use flui_platform::{Unsupported, UnsupportedReason};
 
 use super::{
@@ -25,6 +23,11 @@ pub(crate) trait NotificationCentre: Send + Sync + 'static {
     ) -> impl Future<Output = NotificationChange> + Send;
     fn withdraw(&self, id: &NotificationId) -> impl Future<Output = NotificationChange> + Send;
     fn permission(&self) -> impl Future<Output = PermissionAnswer> + Send;
+    /// Ask the user, where the system lets this place ask them; then what they
+    /// said. A system that asks nothing answers its permission.
+    fn ask(&self) -> impl Future<Output = PermissionAnswer> + Send {
+        self.permission()
+    }
 }
 
 /// One request, with where its answer goes.
@@ -32,6 +35,7 @@ pub(crate) enum Request {
     Post(NotificationId, Notification, Resolver<NotificationChange>),
     Withdraw(NotificationId, Resolver<NotificationChange>),
     Permission(Resolver<PermissionAnswer>),
+    Ask(Resolver<PermissionAnswer>),
 }
 
 impl Request {
@@ -48,6 +52,9 @@ impl Request {
             Self::Permission(answer) => {
                 let _ = answer.resolve(centre.permission().await);
             }
+            Self::Ask(answer) => {
+                let _ = answer.resolve(centre.ask().await);
+            }
         }
     }
 }
@@ -59,7 +66,7 @@ impl lane::Request for Request {
             Self::Post(_, _, answer) | Self::Withdraw(_, answer) => {
                 let _ = answer.resolve(Err(refusal.into()));
             }
-            Self::Permission(answer) => {
+            Self::Permission(answer) | Self::Ask(answer) => {
                 let _ = answer.resolve(Err(refusal.into()));
             }
         }
@@ -75,7 +82,7 @@ pub(crate) async fn serve(mut service: Service<Request>, centre: impl Notificati
 
 /// How to serve notifications whose calls block: on a thread that holds one of
 /// `places`. `reach` makes the centre there, once a service.
-#[cfg(any(test, windows))]
+#[cfg(any(test, not(target_os = "linux")))]
 pub(crate) fn blocking<C: NotificationCentre>(
     places: crate::off_owner::OffOwner,
     reach: impl Fn() -> C + Send + Sync + 'static,
@@ -85,8 +92,8 @@ pub(crate) fn blocking<C: NotificationCentre>(
     })
 }
 
-/// [`NotificationBackend`] over a [`NotificationCentre`] of a system that asks
-/// its user nothing, asked through the runtime's lane.
+/// [`NotificationBackend`] over a [`NotificationCentre`], asked through the
+/// runtime's lane.
 pub(crate) struct LaneNotifications {
     lane: Lane<Request>,
     start: Box<dyn Fn(Service<Request>)>,
@@ -95,7 +102,6 @@ pub(crate) struct LaneNotifications {
 impl LaneNotifications {
     /// The lane of the runtime acquiring in `ctx`, each turn of it served as
     /// `start` says.
-    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn new(
         ctx: &ProviderContext<'_>,
         start: impl Fn(Service<Request>) + 'static,
@@ -130,7 +136,7 @@ impl NotificationBackend for LaneNotifications {
     }
 
     fn ask(&self, answer: Resolver<PermissionAnswer>) {
-        self.permission(answer);
+        self.send(Request::Ask(answer));
     }
 }
 

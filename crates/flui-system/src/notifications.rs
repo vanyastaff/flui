@@ -34,6 +34,14 @@
 //! answers: the application needs FLUI's `single-instance` feature, and is
 //! refused with `single_instance(false)` or while it runs beside another
 //! instance.
+//!
+//! On Android the application names `android.permission.POST_NOTIFICATIONS` in
+//! `[package.metadata.flui.declares.android] permissions`; without it the
+//! handle is refused with `NotDeclared`.
+//!
+//! On macOS the application runs from the bundle `flui build` makes; its plain
+//! executable is refused with `NotDeclared`, as Apple's notification centre
+//! knows an application by its bundle identifier.
 
 use std::borrow::Cow;
 use std::{fmt, rc::Rc};
@@ -45,7 +53,14 @@ use flui_platform::{SystemFailure, Unsupported};
 
 use crate::stored_name;
 
-#[cfg(all(not(target_arch = "wasm32"), any(test, windows, target_os = "linux")))]
+#[cfg(any(
+    test,
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 pub(crate) mod lane;
 
 /// The notification capability: `ctx.capability::<NotificationCapability>()`
@@ -288,7 +303,9 @@ pub enum NotificationError {
 pub enum NotificationPermission {
     /// They are shown: the user said yes, or the system asks nobody.
     Granted,
-    /// They are not shown, and only the system's settings change that.
+    /// They are not shown: the user said no or turned them off. The system's
+    /// settings change that; [`Notifications::ask`] seldom does, since of the
+    /// systems only Android asks once more, after a first no.
     Denied,
     /// The user was not asked; [`Notifications::ask`] asks them.
     NotAsked,

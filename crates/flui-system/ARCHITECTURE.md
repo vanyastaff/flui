@@ -137,7 +137,7 @@ known by a `NotificationId`: one posted under the id of another takes its place,
 application withdraws what an earlier one posted, a page's reload excepted.
 
 - **The system hears the requests in the order they were made.** They go through a lane of their own
-  (`notifications::lane`), Windows' on a thread and the portal's on the portal's executor, so a
+  (`notifications::lane`), Windows', Apple's and Android's on a thread and the portal's on the portal's executor, so a
   notification posted twice and withdrawn is down, and one place serves them all.
 - **What cannot come back is refused.** The runner says whether the application's links reach it
   (`ProviderContext::app_links`): not where it declares no scheme, and not in a Linux process that does
@@ -150,11 +150,30 @@ application withdraws what an earlier one posted, a page's reload excepted.
   makes (`--flui-unregister-associations`) deletes it.
 - **What the user turned off.** Windows and a browser say so, and a post answers `Denied`. The portal
   says nothing, so a post there answers that the desktop took it.
+- **Android asks its user.** From version 13 a notification needs a permission of the user's, which the
+  manifest names (`android.permission.POST_NOTIFICATIONS` in
+  `[package.metadata.flui.declares.android] permissions`); without it the capability is refused
+  `NotDeclared`. The Activity asks (`android::notifications`, an answer as a picker's) and the lane then
+  reads what the system says. No call tells a user who was never asked from one who said no, so a file
+  beside the secrets records that they answered; an answer that comes after the process ended is
+  recorded by the next one. One question is open at a time and every caller waits for it, since Android
+  answers a second at once, asking nobody. The user can turn off the one channel as well as the
+  application, and either is `Denied`.
+- **Apple has one listener.** The provider's listener stands on the centre from the registration of the plugin
+  on, and hands what is not its own (a push library's) to the one before it, which is back when the run
+  ends or another provider of the capability is chosen.
+- **Apple's buttons are registered first.** A notification names a category, a set of buttons the
+  application registered with the system, so the provider registers one for each set of labels, named by
+  them, and past 64 keeps only those of the notifications still shown. The framework is looked up at run
+  time, since macOS 10.13 has none; a process without a bundle identifier is refused `NotDeclared`, as
+  the framework raises there.
 
 | Platform | How a press comes back | After the application ended |
 |----------|------------------------|----------------------------|
 | Windows | Windows opens the link, and the running instance takes it over | starts it |
 | Linux | the desktop calls `ActivateAction` of the application's bus name, which `flui-native` serves | starts it where a bus service of the name is installed, as in a Flatpak `flui build` makes |
+| Android | the system starts the application's Activity with an `Intent` of the link, from which the host takes the notification down, as Android does not after a button | starts it |
+| macOS, iOS | the system calls the listener `SystemPlugin` puts on the notification centre as it registers, before the launch ends; it opens the link with the run's `AppLinks` (`CapabilityRegistrar::app_links`) | starts it, and then the same |
 | Web | the browser calls a function of the page, which opens the link with `AppLinks` | nothing |
 
 ## Windows (`win32`)
@@ -424,8 +443,11 @@ tested on every host (`ios::*::tests`, `apple::*::tests`), and the UIKit calls a
 `ios`-only `uikit` module, checked by CI's iOS type-check. The owed Simulator runs are in the
 parity rows.
 
+The launcher entry is the count on the application's icon and nothing else of it, not confirmed: the
+system shows it where the user allowed a badge, which `Notifications::ask` asks for with the rest.
+
 Threads, as on macOS: UIKit runs on the main thread, and a runtime whose owner thread is another
-one is refused the launcher, the dialogs, the message box, the share sheet and the system
+one is refused the launcher and its entry, the dialogs, the message box, the share sheet and the system
 information with `NotYetOnThisHost`; judging and reading a picked document, writing the file a
 save exports, checking a shared file and naming a folder run on `apple::queue`. Every
 block, delegate method and work item is one call of `os_entry`, and the picker's delegate keeps
