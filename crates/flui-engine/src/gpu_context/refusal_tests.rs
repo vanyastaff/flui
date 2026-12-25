@@ -149,14 +149,13 @@ impl Rig {
     /// passes and how many entries it left out, or `None` when none was drawn.
     pub(super) fn unchanged_window_frame(&mut self) -> Option<(u64, u64)> {
         let (answered, counters) = self.damaged_frame(Path::Window, DamageRegion::Unchanged);
-        match answered.expect("the frame is answered") {
-            PresentOutcome::Presented => {
-                let counters = counters.expect("a shown frame counts");
-                Some((counters.region_passes, counters.chunks_left_out))
-            }
-            PresentOutcome::NoDamage => None,
-            other => panic!("the window is shown: {other:?}"),
+        let answered = answered.expect("the frame is answered");
+        if answered == PresentOutcome::NoDamage {
+            return None;
         }
+        assert_eq!(answered, PresentOutcome::Presented);
+        let counters = counters.expect("a shown frame counts");
+        Some((counters.region_passes, counters.chunks_left_out))
     }
 
     /// Whether the slot's textures are on the device, so its next frame
