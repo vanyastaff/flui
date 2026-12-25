@@ -16,7 +16,8 @@ const SIDE: u32 = 32;
 
 /// A red page over a green window leaves the window green.
 ///
-/// Red-check: descend into `Layer::Popup` in the walk that records a window's frame.
+/// Two rules leave it out, and either holds alone: the walk that records a frame skips a popup, and
+/// the scene gives what is under one no reach in the window. Red-check: take both out.
 #[test]
 fn a_popup_layer_is_left_out_of_the_window() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
