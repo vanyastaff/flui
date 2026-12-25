@@ -1172,8 +1172,8 @@ each names a form that is gone. Lines are those of `5c8ecb9bc`:
 The six lazy slivers move to the form of ADR-0521 in the change that moves their family (its
 §8), which is no change of this record: §10 says what that change replaces.
 
-**Rules the code tasks carry.** Each is a finding of this record's review that a line of the
-design does not hold by itself, so the task that builds the section holds it:
+**Rules the code tasks carry.** No type and no line of the design holds any of these by itself,
+so the task that builds the section holds it, with the test or the search named:
 
 - **A test that plays several hosts states which.** The harness of flui-objects serves one lazy
   object (`crates/flui-objects/tests/render_object_harness.rs:11756`). A helper that serves a
@@ -1727,8 +1727,8 @@ What this record states from reading and did not measure:
 - The cost of a question to the host, a scan of its residents for each render object created,
   is reasoned and not measured. The two perf scenarios of the two-axis viewport are where it
   would show.
-- The external sources were read at the pins of the header before the first design read and not
-  again for this revision.
+- The external sources were read at the pins of the header on 2026-12-15 and not since; the
+  code of this repository was read at `5c8ecb9bc`.
 
 Found on `main` while this record was grounded, and not decided by it:
 
