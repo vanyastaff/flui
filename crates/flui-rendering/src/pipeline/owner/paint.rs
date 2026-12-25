@@ -335,7 +335,7 @@ impl PipelineOwner {
             if !reached && let Some(render_node) = self.render_tree.get(dirty_node.id) {
                 // What keeps a subtree out of the picture is no bug: a hole on
                 // purpose (ADR-0478 §4), a page another covers, a group at an
-                // opacity of zero.
+                // opacity of zero, a sliver scrolled out of view.
                 if self.under_paint_poison(dirty_node.id) {
                     tracing::debug!(
                         id = dirty_node.id.as_u64(),
@@ -343,12 +343,12 @@ impl PipelineOwner {
                         "run_paint: a dirty node under a render object whose paint panicked \
                          is left out; flag cleared, boundary record dropped"
                     );
-                } else if self.left_out_by_an_ancestor(dirty_node.id) {
+                } else if self.left_out_of_the_picture(dirty_node.id) {
                     tracing::debug!(
                         id = dirty_node.id.as_u64(),
                         depth = dirty_node.depth,
-                        "run_paint: a dirty node under a render object that does not paint it \
-                         is left out; flag cleared, boundary record dropped"
+                        "run_paint: a dirty node is kept out of the picture on purpose; \
+                         flag cleared, boundary record dropped"
                     );
                 } else {
                     tracing::warn!(
@@ -416,23 +416,29 @@ impl PipelineOwner {
         wake
     }
 
-    /// Whether a render object on the way from the root to `id` keeps it out of what it draws: one
-    /// that skips its paint, or whose last paint drew other children than the one on the way.
-    fn left_out_by_an_ancestor(&self, id: RenderId) -> bool {
+    /// Whether the paint keeps `id` out of the picture on purpose: `id` is in the tree of the root,
+    /// and at it or on the way to it there is a node whose subtree the walk does not enter
+    /// ([`paint_walk_draws`](Self::paint_walk_draws)), or one its parent's last paint did not draw
+    /// or its latest layout did not place.
+    fn left_out_of_the_picture(&self, id: RenderId) -> bool {
+        let tree = &self.render_tree;
+        let mut left_out = false;
         let mut at = id;
-        while let Some(parent) = self.render_tree.parent(at) {
-            let Some(node) = self.render_tree.get(parent) else {
-                return false;
+        while let Some(node) = tree.get(at) {
+            left_out |= !self.paint_walk_draws(at, node);
+            let Some(parent_id) = tree.parent(at) else {
+                break;
             };
-            let slot = node.children().iter().position(|&child| child == at);
-            if node.skip_paint()
-                || slot.is_some_and(|slot| !self.last_paint_drew_slot(parent, slot))
-            {
-                return true;
-            }
-            at = parent;
+            let Some(parent) = tree.get(parent_id) else {
+                break;
+            };
+            left_out |= !node.was_placed_by(parent_id, parent.layout_generation())
+                || tree
+                    .child_index(parent_id, at)
+                    .is_some_and(|slot| !self.last_paint_drew_slot(parent_id, slot));
+            at = parent_id;
         }
-        false
+        left_out && self.root_id() == Some(at)
     }
 
     /// Whether `id` or one of its ancestors is in the paint-poison table, so

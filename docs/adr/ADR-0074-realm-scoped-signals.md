@@ -32,9 +32,8 @@
   which stays a target until ADR-0086 §8 step 3 replaces §5.1; the run-time guard of §5.2 stays
   authoritative.
 
-Two limits are part of the decision: a value read by hundreds of cells is an `InheritedView` +
-field-mask concern, not a per-cell signal (§5.10); structural list changes are
-`Memo<V>`/`can_update`'s job (C1, #1251).
+One limit is part of the decision: structural list changes are `Memo<V>`/`can_update`'s job (C1,
+#1251).
 
 ## 1. Context
 
@@ -197,8 +196,8 @@ signal.set(v)                         // owner thread, outside build
 - `schedule` is the entry `RebuildHandle` already uses: the owner's external inbox plus a frame
   request; the depth heap and the mid-drain absorb budget (#1180) apply unchanged. A signal cannot
   create a rebuild path the framework does not already have.
-- Writes coalesce per frame: the inbox dedups by element. One write with R readers is R inbox
-  inserts (#1249: batch under one lock).
+- Writes coalesce per frame: the inbox dedups by element. One write with R readers is one call of
+  `ExternalBuildScheduler::schedule_many`.
 - **Re-entrancy.** A read/write closure runs with no borrow of the graph held (the value is on
   loan, put back if the generation still matches). Touching *another* slot from inside is fine;
   touching the same slot is `SignalError::Reentrant`, never a `RefCell` panic.
@@ -360,7 +359,7 @@ What stays, and what each is for:
 
 - Widget-local, short-lived state read by one element is a field of the state, and the state
   rebuilds its element through the `RebuildHandle` it takes in `create_state`; shared, long-lived
-  state read by a handful of elements is a signal.
+  state is a signal.
 - **A signal, whatever the number of its readers.** A write to a signal of 600 readers and the frame
   after it take 0.68 ms where one `setState` on the readers' common parent takes 0.64 (§8.1): the
   readers are scheduled together (`ExternalBuildScheduler::schedule_many`), about 70 ns each. A value

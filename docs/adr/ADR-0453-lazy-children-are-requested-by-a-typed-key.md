@@ -922,7 +922,7 @@ this replacement:
 | `RecoveredAt::Substituted { slot }`, `crates/flui-view/src/owner/recovered_panic.rs:181-195`, `:442-452` | the tree slot | the variant gains `lazy_slot: Option<LazySlot>`; `slot` is 0 for a lazy child |
 | `RecoveredAt::LazyDelegate { index: Option<usize> }`, `recovered_panic.rs:202-209` | the index the builder was called with | `slot: Option<LazySlot>`, the position the builder was called with |
 | The reconcile event and the observer's `ElementMounted`, `mounting.rs:657-676`; `ElementMoved`, `global_key_retake.rs:380-387`, `:408-414` | the tree slot | 0 for a lazy child. flui-foundation, which defines the observer's events, is below flui-rendering and cannot name a `LazySlot`, so its documentation says what the number is: `crates/flui-foundation/src/observe.rs:34` ("Slot index under `parent`"), `:81` ("Its slot under `parent` after the move") and `:71-72` ("the element's parent/slot edge") gain "0 for a child a lazy host builds on demand, whose position is the host's" |
-| The replay of the mounted tree to a late observer, `element_tree.rs:268-294` | `node.slot()` at `:285-290`, for the children it reaches through `child_ids` at `:292` | it walks a host's owned children too, as the removal walk does (`removal.rs:117-131`), and replays each resident with slot 0, in key order, as the live event reports it. On `main` it reaches no resident: a lazy host's `child_ids` is empty, so an observer attached to a running tree lacks every lazy child that one attached at the start has |
+| The replay of the mounted tree to a late observer, `ElementTree::replay_mounts` in `element_tree.rs` | `node.slot()`, for the listed children and then the children a host owns | it replays each resident of a host with slot 0, in key order, as the live event reports it |
 | The inspector, `crates/flui-view/src/inspect.rs:119` | the tree slot | it prints the host's `lazy_slot_of` beside `slot` for a resident |
 | `Harness::children_of`, `crates/flui-testing/src/widgets/harness.rs:462-473` | sorts the children of a parent by `node.slot()` | under a lazy host every slot is 0 and that order is the order of ids. It sorts by `(lazy_slot_of(child), node.slot())` of the parent, which is the position under a host and the slot elsewhere |
 
@@ -1378,8 +1378,9 @@ so the task that builds the section holds it, with the test or the search named:
 - **`Harness::children_of` reads the position from the host,** and its change comes with a test
   that fails under the sort by tree slot: three residents mounted out of key order, read back
   in key order.
-- **The replay of a mounted tree reaches a host's residents,** with the test
-  `a_late_observer_is_replayed_the_residents_of_a_lazy_host` of flui-view.
+- **The replay of a mounted tree reports a resident's slot as 0,** held by the test
+  `an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list` of flui-view, whose
+  expected slots change with it.
 - **`ElementNode::slot()` reading 0 for a lazy child is in the changelog,** under `Changed`.
 - **A release is coalesced** (§6), held by
   `many_releases_between_two_services_mark_each_host_once`.
@@ -1560,7 +1561,7 @@ By tests of `flui-view`, which owns the map:
 | §4, the mount and the move | `a_moved_lazy_child_is_restamped_with_its_new_key` |
 | §4, the retake and the order of render children | `a_keyed_child_grafted_into_a_lazy_host_takes_the_slot_its_host_states`, which reads the host's render children in key order after the graft; `a_subtree_grafted_under_a_resident_takes_the_residents_slot` |
 | §4, the replacement | the existing `sparse_reconcile_containment_matrix`, and `a_failed_resident_that_moved_is_replaced_where_it_sits` |
-| §4, the readers of the tree slot | `the_tree_slot_of_a_lazy_child_is_zero_and_the_host_answers_its_position`; `a_late_observer_is_replayed_the_residents_of_a_lazy_host` |
+| §4, the readers of the tree slot | `the_tree_slot_of_a_lazy_child_is_zero_and_the_host_answers_its_position`; `an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list` |
 | §5 item 1 | `a_held_child_outside_the_region_is_updated_by_a_reconcile` |
 | §5 item 3 | `two_keyed_children_moved_onto_each_other_are_swapped` |
 | §5 items 4 and 5 | `a_held_child_that_moved_is_held_at_its_new_key`, and the existing `keyed_lazy_items_mount_update_and_move_without_copying_a_key` |

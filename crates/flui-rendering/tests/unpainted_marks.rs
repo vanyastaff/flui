@@ -5,14 +5,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::AxisDirection;
 use flui_foundation::geometry::Size;
-use flui_objects::{RenderColoredBox, RenderOpacity, RenderRepaintBoundary, RenderTheater};
+use flui_objects::{
+    RenderColoredBox, RenderOpacity, RenderRepaintBoundary, RenderSliverToBoxAdapter,
+    RenderTheater, RenderViewport,
+};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
-    DrawList, SceneHost, TreeNode, box_node, tree, update_render_object,
+    DrawList, SceneHost, TreeNode, box_node, sliver_node, tree, update_render_object,
 };
+use flui_rendering::view::ScrollPosition;
 
 /// Counts the warnings of the paint.
 #[derive(Clone, Default)]
@@ -36,7 +41,18 @@ impl tracing::Subscriber for Warnings {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// `hides` over a repaint boundary around a square, beside another square.
+fn square() -> TreeNode {
+    box_node(RenderColoredBox::red(10.0, 10.0))
+}
+
+/// A repaint boundary around a square, which a test marks for paint.
+fn marked() -> TreeNode {
+    box_node(Mounted::new(RenderRepaintBoundary))
+        .child(square())
+        .label("inside")
+}
+
+/// `hides`, which holds [`marked`], beside a square.
 struct Hidden {
     owner: PipelineOwner,
     scene: SceneHost,
@@ -47,11 +63,9 @@ struct Hidden {
 impl Hidden {
     fn new(hides: TreeNode) -> Self {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let square = || box_node(RenderColoredBox::red(10.0, 10.0));
-        let boundary = box_node(Mounted::new(RenderRepaintBoundary)).child(square());
         let root = box_node(flui_objects::RenderStack::new())
             .child(square())
-            .child(hides.label("hides").child(boundary.label("inside")));
+            .child(hides.label("hides"));
         let (root, labels) = tree::mount(&mut owner, root);
         owner.set_root_id(Some(root));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 50.0))));
@@ -86,7 +100,7 @@ impl Hidden {
 /// once the opacity rises, as it is by then.
 #[test]
 fn a_mark_under_a_box_that_hides_its_child_is_not_warned_of() {
-    let mut hidden = Hidden::new(box_node(Mounted::new(RenderOpacity::new(1.0))));
+    let mut hidden = Hidden::new(box_node(Mounted::new(RenderOpacity::new(1.0))).child(marked()));
     assert_eq!(hidden.frame(), (2, 0));
     let fade = |hidden: &mut Hidden, opacity| {
         let hides = hidden.hides;
@@ -106,7 +120,7 @@ fn a_mark_under_a_box_that_hides_its_child_is_not_warned_of() {
 /// So is one in a child its parent does not paint: a page an opaque one covers.
 #[test]
 fn a_mark_under_a_covered_page_is_not_warned_of() {
-    let mut hidden = Hidden::new(box_node(RenderTheater::new()));
+    let mut hidden = Hidden::new(box_node(RenderTheater::new()).child(marked()));
     assert_eq!(hidden.frame(), (2, 0));
     let hides = hidden.hides;
     update_render_object::<RenderTheater>(&mut hidden.owner, hides, |theater| {
@@ -120,4 +134,45 @@ fn a_mark_under_a_covered_page_is_not_warned_of() {
         theater.set_skip_count(0)
     });
     assert_eq!(hidden.frame(), (2, 0), "it is back");
+}
+
+/// So is one in a sliver scrolled out of view, whose viewport names it as it paints and leaves it
+/// out by its geometry.
+#[test]
+fn a_mark_in_a_sliver_scrolled_out_of_view_is_not_warned_of() {
+    let viewport = box_node(RenderViewport::new(AxisDirection::TopToBottom))
+        .child(sliver_node(RenderSliverToBoxAdapter::new()).child(marked()))
+        .child(
+            sliver_node(RenderSliverToBoxAdapter::new())
+                .child(box_node(RenderColoredBox::red(10.0, 400.0))),
+        );
+    let mut hidden = Hidden::new(viewport);
+    assert_eq!(hidden.frame(), (3, 0));
+    let scroll = |hidden: &mut Hidden, to| {
+        let hides = hidden.hides;
+        update_render_object::<RenderViewport>(&mut hidden.owner, hides, |viewport| {
+            viewport.set_offset(ScrollPosition::fixed(to))
+        });
+    };
+    scroll(&mut hidden, 60.0);
+    hidden.owner.mark_needs_paint(hidden.inside);
+    assert_eq!(hidden.frame(), (2, 0), "in the frame that scrolls it out");
+    hidden.owner.mark_needs_paint(hidden.inside);
+    assert_eq!(hidden.frame(), (2, 0), "and while it is out of view");
+    scroll(&mut hidden, 0.0);
+    assert_eq!(hidden.frame(), (3, 0), "it is back");
+}
+
+/// A mark no paint can come to, in a tree beside the one of the root, is a warning.
+#[test]
+fn a_mark_no_paint_reaches_is_warned_of() {
+    let mut shown = Hidden::new(box_node(flui_objects::RenderStack::new()).child(marked()));
+    assert_eq!(shown.frame(), (2, 0));
+    let (stray, _) = tree::mount(
+        &mut shown.owner,
+        box_node(Mounted::new(RenderRepaintBoundary)).child(square()),
+    );
+    shown.owner.mark_needs_paint(stray);
+    shown.owner.mark_needs_paint(shown.inside);
+    assert_eq!(shown.frame(), (2, 1));
 }

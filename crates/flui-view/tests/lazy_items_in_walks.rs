@@ -151,4 +151,14 @@ fn an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list() 
         let known = |parent| told[..at].iter().any(|&(id, ..)| id == parent);
         assert!(parent.is_none_or(known), "a parent comes before its child");
     }
+    let list = told
+        .iter()
+        .map(|&(_, parent, _)| parent)
+        .find(|&parent| told.iter().filter(|told| told.1 == parent).count() == ITEMS)
+        .expect("the list is the parent of the items");
+    let items = told.iter().filter(|told| told.1 == list);
+    assert!(
+        items.map(|told| told.2).eq(0..ITEMS),
+        "the items come in their order"
+    );
 }
