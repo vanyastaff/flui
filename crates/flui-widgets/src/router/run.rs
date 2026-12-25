@@ -23,7 +23,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 use smallvec::SmallVec;
 
-use super::__derive::{Nest, NestSite};
+use super::__derive::Nest;
 use super::routable::Routable;
 use super::router::RouterShared;
 use crate::navigator::lifecycle::Terminal;
@@ -83,8 +83,6 @@ pub(super) struct RunRecord<R: Routable> {
     /// How many runs hold this one's entries, this one included: 1 for a
     /// run the outer navigator shows as a shell.
     pub(super) depth: usize,
-    /// The `#[nest]` variant whose entries the run holds, with its child type.
-    pub(super) site: NestSite<R>,
     /// The `Outlet` that shows the run's entries, once one registered.
     pub(super) outlet: Option<Rc<dyn RunPlacement<R>>>,
     /// Results of pushes into the run made before its `Outlet` registered,
@@ -99,12 +97,10 @@ pub(super) struct RunRecord<R: Routable> {
 }
 
 impl<R: Routable> RunRecord<R> {
-    /// The record of a run of the `#[nest]` variant `site` that no `Outlet`
-    /// shows yet.
-    pub(super) fn new(site: NestSite<R>) -> Self {
+    /// The record of a run at depth 1 that no `Outlet` shows yet.
+    pub(super) fn new() -> Self {
         Self {
             depth: 1,
-            site,
             outlet: None,
             unplaced: Vec::new(),
             waiting: Vec::new(),

@@ -120,7 +120,7 @@ impl<R: Routable> RouterShared<R> {
             return smallvec![run];
         }
         let run = self.keys.run();
-        started.push((run, RunRecord::new(site)));
+        started.push((run, RunRecord::new()));
         smallvec![run]
     }
 
