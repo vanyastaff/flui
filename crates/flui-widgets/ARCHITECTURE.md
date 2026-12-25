@@ -3762,11 +3762,13 @@ user code that panics while a page is built (a route's `Clone`, `to_path` or
 label) leaves the stack and the pages as they were, though the popups `replace`
 and `go` pop first are gone. A page's scope or a popup's that panics as it
 leaves cuts the sync of its navigator and of those after it short: each stays
-marked `Follows::Behind`, and the next edit, a `go` to the same location
-included, ends them all before it moves the stack. What an edit retires
+marked `Follows::Behind`. The next edit, a `go` to the same location
+included, ends them all, and a system Back that takes such a page off does no
+more. What an edit retires
 (entries, runs, the results no page completes) drops after the navigators
 follow, since it runs user code too. A scope may also navigate as its page
 leaves: the sync reads the entries again after each page. The pages shared
+from the bottom stay, one added on top is pushed, a replaced top page is
 replaced, pages above the shared part pop, and any other change replaces the
 tail. A push that continues runs of the top entry is a page of the innermost
 one's `Outlet`, and the shells stay; the popups above them are popped first. A replacement

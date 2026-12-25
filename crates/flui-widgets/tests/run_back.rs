@@ -696,11 +696,21 @@ fn an_edit_ends_the_go_a_panic_cut_short_on_the_outer_pages() {
 /// An edit a page's scope makes as the page leaves.
 type OnLeave = fn(&RouterHandle<AppRoute>);
 
+/// A name, the stack, the location gone to, the edit of the scope, and the
+/// stack after both.
+type EditedGo = (
+    &'static str,
+    Vec<AppRoute>,
+    &'static str,
+    OnLeave,
+    Vec<AppRoute>,
+);
+
 #[test]
 fn an_edit_from_the_scope_of_a_page_a_go_takes_off_is_kept() {
     let [first, second, third] = [0, 1, 2].map(|id| AppRoute::Note { id });
     let more = AppRoute::More { id: 0 };
-    let cases: [(&str, Vec<AppRoute>, &str, OnLeave, Vec<AppRoute>); 3] = [
+    let cases: [EditedGo; 3] = [
         (
             "a push",
             vec![AppRoute::Home, second.clone(), third.clone()],
@@ -738,6 +748,37 @@ fn an_edit_from_the_scope_of_a_page_a_go_takes_off_is_kept() {
         assert!(
             page(&seen.index).is_current(),
             "{name}: the last edit shows"
+        );
+    }
+}
+
+#[test]
+fn a_back_on_a_page_a_panic_left_takes_that_page_alone() {
+    let ways: [(&str, Back); 2] = [
+        ("a system Back", |_, _, app| app.back()),
+        ("its back button", |_, top, _| page(top).maybe_pop()),
+    ];
+    for (name, back) in ways {
+        let seen = Rc::new(Seen::default());
+        let mut stack = vec![AppRoute::Home];
+        stack.extend([0, 1, 2].map(|id| AppRoute::Note { id }));
+        let mut app = open(stack, &seen);
+        *seen.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
+        let router = seen.router();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a page's callback raises in an edit"
+        )]
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/note/0")));
+        assert!(gone.is_err(), "{name}: the page's panic reaches the caller");
+        assert!(back(&seen, &seen.privacy, &mut app), "{name}: handled");
+        settle(&mut app);
+        assert_eq!(page(&seen.privacy).pop(), Err(PageError::Gone), "{name}");
+        assert!(page(&seen.index).is_current(), "{name}");
+        assert_eq!(
+            seen.stack(),
+            [AppRoute::Home, AppRoute::Note { id: 0 }],
+            "{name}"
         );
     }
 }
