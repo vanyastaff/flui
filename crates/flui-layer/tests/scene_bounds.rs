@@ -281,6 +281,28 @@ impl ListScene {
         self.reads_to_show(&[(at, rect)])
     }
 
+    /// Repaints row `at` as a dot inside it turned by `degrees`, and answers what
+    /// [`Self::reads_to_show`] does.
+    fn reads_to_turn(&mut self, at: usize, degrees: f64) -> u64 {
+        let reads = self.owner.bounds_reads();
+        let mut writer = self.owner.writer();
+        let version = writer.next_content_version().expect("a version");
+        let turn =
+            Matrix4::translation(50.0, 10.0, 0.0) * Matrix4::rotation_z(degrees.to_radians());
+        let dot = Rect::from_ltrb(-3.0, -2.0, 3.0, 2.0);
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(TransformLayer::at_rest(turn)),
+            RenderId::new(3),
+            0,
+        );
+        content.chunk(chunk(2, version, dot));
+        content.pop_effect();
+        writer.push(publish(self.rows[at], content.finish()));
+        self.owner.apply(SURFACE).expect("the row turns");
+        self.owner.bounds_reads() - reads
+    }
+
     fn bounds(&self) -> SubtreeBounds {
         bounds(self.owner.current(), self.list)
     }
@@ -630,6 +652,30 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             );
         }
 
+        // A dot that turns on in its row keeps how far a turned pixel stands beside it, so each
+        // angle reads its own effect alone; upright again, it alone held that.
+        let mut list = ListScene::showing(&shown, &[faded(1.0)]);
+        for (degrees, read, named) in [
+            (
+                10.0,
+                2,
+                "begins to turn: the row beside is read, the root folded",
+            ),
+            (45.0, 0, "turns on"),
+            (
+                80.0,
+                0,
+                "turns past the angle that mixes its sides the most",
+            ),
+            (0.0, 8 + entries + 1, "stands upright again"),
+        ] {
+            assert_eq!(
+                list.reads_to_turn(rows / 2, degrees),
+                1 + read,
+                "one of {rows} rows {named}"
+            );
+        }
+
         let mut list = ListScene::showing(&shown, &[faded(1.0)]);
         let slots = u64::try_from(rows).expect("a short list");
         let chains = list.owner.placed_chains();
@@ -749,6 +795,7 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
     let turned_by_a_leader = Effect::from(FollowerLayer::new(LayerLink::new()));
     let follows = ListScene::showing(&[ROW], &[turned_by_a_leader, clip_from(100.5)]).bounds();
     let turns = ListScene::showing(&[ROW], &[turned(), clip_from(100.5)]).bounds();
+    let beside = (follows.turned, turns.turned);
     let (Bounds::Finite(follows), Bounds::Finite(turns)) = (follows.bounds, turns.bounds) else {
         panic!("{follows:?} and {turns:?} are bounded");
     };
@@ -756,6 +803,15 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
         follows.expand(1e-9).contains_rect(&turns) && turns.expand(1e-9).contains_rect(&follows),
         "a follower's turn keeps of the clip what the same turn keeps: {follows:?}, {turns:?}"
     );
+    // A turn over the clip changes nothing it keeps: how far a turned pixel stands beside that is
+    // told in pixels.
+    let strip = Rect::from_ltrb(100.5, 0.0, 101.5, 20.0);
+    let strip = Matrix4::rotation_z(0.3).transform_rect(&strip);
+    assert!(
+        strip.expand(1e-9).contains_rect(&turns) && turns.expand(1e-9).contains_rect(&strip),
+        "{turns:?} is not the turned strip {strip:?}"
+    );
+    assert_eq!(beside, (0.5, 0.5), "half a pixel under a turn at rest");
 }
 
 /// A page boundary holding a card boundary holding a badge boundary, each
