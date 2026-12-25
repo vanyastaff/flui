@@ -961,7 +961,7 @@ this.
 
 | Producer | Why not now | Trigger | Shape when reopened |
 |---|---|---|---|
-| `RenderBackdropFilter` filter/blend (each field -> `PAINT`) | `BackdropFilter` pushes its layer through `with_backdrop_filter` on repaint | animated backdrop-filter property updates without boundary re-record | `backdrop_filter:` field at a fixed position (alpha does not commute, position decided at the field) |
+| `RenderBackdropFilter` filter/blend (each field -> `PAINT`) | `BackdropFilter` pushes its layer through `with_backdrop_filter` on repaint | a backdrop filter animated by its value without boundary re-record (a blur is stated once as a track, ADR-0439 §2) | `backdrop_filter:` field at a fixed position (alpha does not commute, position decided at the field) |
 | `RenderShaderMask` | no widget; its shader is lane-resolved like a path clipper | the `ShaderMask` widget | `shader_mask:` field with a walk-resolved target, as `PathTarget` |
 | `RenderPhysicalModel`/`RenderPhysicalShape` | shadow + fill are display-list content, and a descriptor clip wraps own draws | `Material` implicit elevation/shape animation (`_MaterialInterior`) | seal a drawing scope-owner's own draw runs into a picture of their own and re-record only that picture on a property change; measure the layered shape first; needs an ADR |
 | `RenderFlow` per-child transforms | variable fragment | an animated `Flow` delegate in the catalog | re-record the flow's own fragment (a per-node picture re-record, not a layer patch); the `paint_effects` clip stays the prefix outside it |
@@ -1769,9 +1769,9 @@ where the raster side drew it. A `PointerKind` alone converts to a query at `Tra
 which reads every track at its target.
 
 **Settle.** `PipelineOwner::settle_tracks(at)` hands the raster side's report that a scene came
-to rest to the nodes that stated its tracks (ADR-0439 §6). It reads the effect layers each
-repaint boundary's record holds, so it keeps no list of its own, and tells each node whose
-transform or opacity layer carries a track settled at `at` through
+to rest to the nodes that stated its tracks (ADR-0439 §6). It reads the layers of each
+repaint boundary's record that carry a track (`BoundaryContent::tracked_layers`), so it keeps no list of its own, and tells
+each node that pushed one settled at `at` through
 `RenderObject::track_settled(at)`, then applies the impact the node answers. A node whose track
 still moves at `at` is not told, so a report for an older frame, or for a scene the node has
 since left, changes nothing. Each hook and each impact runs contained; the first panic is resumed

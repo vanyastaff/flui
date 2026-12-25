@@ -6,13 +6,15 @@
 //! the run, and as a checked-in recording in `flui-native`'s
 //! `input_method_recordings_replay_on_the_headless_host`.
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::rc::Rc;
 
 use flui_driver::Driver;
 use flui_driver::protocol::native_recording::Stream;
 use flui_driver::protocol::report::Report;
-use flui_driver::trace::TraceOptions;
+use flui_driver::trace::{TraceOptions, TraceSummary};
 use flui_native::journal::codec::{NativeRecording, ReplayTarget, Replayed, Unsupported};
 use flui_native::journal::store::{RecordedStore, StoreFocus};
 use flui_platform::ImeEvent;
@@ -57,6 +59,27 @@ impl ReplayTarget for Stores {
     }
 }
 
+/// How many rows of each kind every stream holds, and where its gaps are, for a reader to see what took
+/// the room of the rows a recording lost.
+fn rows_of_each_stream(dir: &Path, summary: &TraceSummary) -> String {
+    let mut said = String::new();
+    for stream in &summary.native {
+        let Some(file) = &stream.file else { continue };
+        let text = std::fs::read_to_string(dir.join(file)).expect("the stream's file");
+        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+        for (number, line) in text.lines().enumerate().skip(1) {
+            let row: serde_json::Value = serde_json::from_str(line).expect("a row");
+            let kind = row["row"].as_str().unwrap_or("another line");
+            *kinds.entry(kind.to_owned()).or_default() += 1;
+            if kind == "gap" {
+                writeln!(said, "{file}:{}: {line}", number + 1).expect("a string takes it");
+            }
+        }
+        writeln!(said, "{file}: {kinds:?}").expect("a string takes it");
+    }
+    said
+}
+
 /// Runs `session` on `driver` with the app's journal kept, and replays what the input method did:
 /// every answer of each store is the one the app's gave, and the last text of each store it wrote
 /// in is one of `texts`, in the order the fields were first served.
@@ -85,7 +108,12 @@ pub fn recorded(
         .filter(|stream| stream.journals == Some(Stream::Window));
     let window = windows.next().expect("the app journals its window");
     assert_eq!(windows.next(), None, "the app has one window");
-    assert_eq!(window.lost_rows, 0, "{window:?}");
+    assert_eq!(
+        window.lost_rows,
+        0,
+        "{summary:?}\n{}",
+        rows_of_each_stream(&dir.join("native"), &summary)
+    );
     let file = window.file.as_deref().expect("a journal with rows");
     let text = std::fs::read(dir.join("native").join(file)).expect("the journal's file");
     let mut recording = NativeRecording::read(&text[..]).expect("the journal reads");
