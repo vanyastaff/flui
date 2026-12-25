@@ -506,7 +506,7 @@ fn a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first() {
                 }
                 let (local, below) = (Rc::clone(&local), Rc::clone(&below));
                 Outlet::new(move |_pane: &PaneRoute, ctx: &dyn BuildContext| {
-                    *below.borrow_mut() = PageHandle::of(ctx).ok();
+                    *below.borrow_mut() = PageHandle::of(ctx);
                     HandleProbe {
                         sink: Rc::clone(&local),
                     }
@@ -527,7 +527,7 @@ fn a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first() {
         let removed = Rc::clone(&removed);
         move || removed.set(true)
     }));
-    let _handled = below.pop();
+    assert_eq!(below.pop(), Ok(true));
     settle_tester(&mut t);
     assert!(removed.get(), "the entry went");
     assert!(below.is_current(), "the page stays");
