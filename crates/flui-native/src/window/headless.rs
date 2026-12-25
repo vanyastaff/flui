@@ -912,7 +912,7 @@ impl DesktopFrame {
 
 impl HeadlessHostWindowState {
     /// Shows, moves or takes away a popup, as a window system does: a request
-    /// no newer than the last of its popup is ignored, and a popup of a window
+    /// no newer than the one its popup shows is ignored, and a popup of a window
     /// that is not on the screen is not shown.
     fn take_popup(&mut self, command: PopupCommand) -> Result<(), ApplyError> {
         match command {
@@ -1769,6 +1769,9 @@ impl HeadlessHostWindow {
                 return;
             }
             state.capabilities = capabilities;
+            if !capabilities.popups().is_available() {
+                state.popups.clear();
+            }
         }
         self.publish_state();
     }

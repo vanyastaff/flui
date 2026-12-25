@@ -742,7 +742,9 @@ pub struct CapabilityParts {
     /// [`WindowCommand::Popup`]: the window shows a popup on a surface of its
     /// own, past its edge. Where it is absent the snapshot's
     /// [`popup_area`](crate::WindowState::popup_area) is
-    /// [`Inside`](crate::popup::PopupArea::Inside).
+    /// [`Inside`](crate::popup::PopupArea::Inside), and a window that loses it
+    /// takes the popups it shows away: closing one is then refused as showing
+    /// one is.
     pub popups: WindowCapability,
     /// [`FrameRequest::presented`](crate::FrameRequest::presented): the window
     /// reports when the frames presented into its surface reached the screen,

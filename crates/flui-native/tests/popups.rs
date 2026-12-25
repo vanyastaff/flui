@@ -1,6 +1,9 @@
 //! A headless window's popups: where its snapshot says they may go, and what
 //! its screen shows of them (ADR-0536 §2, §3).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::{IdMint, PopupId};
 use flui_native::Platform as _;
@@ -93,8 +96,17 @@ fn a_changed_display_changes_the_area_of_an_unmoved_window() {
     let platform = desktop();
     let controls = platform.display_controls();
     let turns = platform.owner_turns();
-    let window = open(&platform);
     let displays = platform.display_snapshot().expect("displays");
+    let started = Rc::new(RefCell::new(None));
+    let saved = Rc::clone(&started);
+    Box::new(platform)
+        .run(crate::app::on_ready(move |owner| {
+            *saved.borrow_mut() = Some(owner);
+            Ok(())
+        }))
+        .expect("a headless platform runs");
+    let owner = started.borrow_mut().take().expect("it started");
+    let window = Opened::ready(&owner, WindowOptions::default());
     window.handler.take_calls();
 
     controls
@@ -118,6 +130,13 @@ fn a_window_on_no_desktop_or_without_popups_keeps_them_inside() {
     let mut without = WindowCapabilities::ALL.into_parts();
     without.popups = WindowCapability::NOT_ON_THIS_PLATFORM;
     let window = open(&desktop().with_window_capabilities(without.into_capabilities()));
+    let opened = window.window.state();
+    assert_eq!(opened.popup_area, PopupArea::Inside, "as it opened");
+    assert_eq!(
+        opened.revision,
+        flui_platform::WindowRevision::ZERO,
+        "nothing to correct on the first read"
+    );
     mock(&window).simulate_resize(300.0, 200.0);
     assert_eq!(window.window.state().popup_area, PopupArea::Inside);
 }
@@ -164,6 +183,13 @@ fn a_window_shows_the_newest_request_of_each_popup() {
     do_it(&window, close(first));
     do_it(&window, close(first));
     assert_eq!(mock(&window).popups(), [popup(second, 50.0)]);
+    show(&window, &popup(first, 100.0));
+    assert_eq!(
+        mock(&window).popups(),
+        [popup(second, 50.0), popup(first, 100.0)],
+        "a request after the close opens it again"
+    );
+    do_it(&window, close(first));
     assert_eq!(
         window.window.state().revision,
         revision,
@@ -196,4 +222,20 @@ fn popups_leave_the_screen_with_their_window() {
             );
         }
     }
+}
+
+/// Red-check: leave `popups` alone in `simulate_capabilities`.
+#[test]
+fn a_window_that_loses_the_capability_takes_its_popups_away() {
+    let platform = desktop();
+    let window = open(&platform);
+    let id = IdMint::<PopupId>::new().next().expect("an id");
+    show(&window, &popup(id, 100.0));
+    assert_eq!(mock(&window).popups().len(), 1);
+
+    let mut without = window.window.state().capabilities.into_parts();
+    without.popups = WindowCapability::NOT_ON_THIS_PLATFORM;
+    mock(&window).simulate_capabilities(without.into_capabilities());
+    assert_eq!(window.window.state().popup_area, PopupArea::Inside);
+    assert_eq!(mock(&window).popups(), []);
 }

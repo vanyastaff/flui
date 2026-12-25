@@ -62,7 +62,11 @@ fn a_popup_goes_on_the_area_that_holds_its_anchor_or_the_nearest() {
         ("across the edge, its centre right", at(4.0, 300.0), right),
         ("across the edge, its centre left", at(-4.0, 300.0), left),
         ("under the right one", at(900.0, 700.0), right),
-        ("under the right one, nearer the left", at(20.0, 780.0), left),
+        (
+            "under the right one, nearer the left",
+            at(20.0, 780.0),
+            left,
+        ),
     ] {
         assert_eq!(areas.holding(anchor), area, "{case}");
     }
@@ -117,10 +121,7 @@ fn a_popup_with_no_area_or_no_place_is_refused() {
             .map(drop)
     };
     let refused = |error| Err(AdmissionError::InvalidGeometry(error));
-    let (page, anchor) = (
-        extent(120.0, 80.0),
-        Rect::from_ltrb(10.0, 10.0, 60.0, 30.0),
-    );
+    let (page, anchor) = (extent(120.0, 80.0), Rect::from_ltrb(10.0, 10.0, 60.0, 30.0));
     assert_eq!(admitted(show(page, anchor)), Ok(()));
     assert_eq!(
         admitted(show(page, anchor).at(Point::new(-40.0, 900.0))),
@@ -143,7 +144,10 @@ fn a_popup_with_no_area_or_no_place_is_refused() {
     );
     assert_eq!(
         admitted(show(page, Rect::from_ltrb(10.0, 10.0, 60.0, f64::INFINITY))),
-        refused(InvalidGeometry::Position { x: 10.0, y: 10.0 })
+        refused(InvalidGeometry::Position {
+            x: 60.0,
+            y: f64::INFINITY
+        })
     );
 }
 

@@ -292,10 +292,10 @@ this one path (ADR-0151 §9).
   `WindowState::popup_area` is `PopupArea::Screen` where the window knows its place among the
   monitors (`WorkAreas::around` turns their work areas into the logical pixels of the window's
   content, at the window's scale), `Compositor` where the window system places a popup itself, and
-  `Inside` where `popups` is absent, which `WindowState::successor` holds. `WindowCommand::Popup` is
+  `Inside` where `popups` is absent, which `WindowState::hold_popup_area` holds in every snapshot published. `WindowCommand::Popup` is
   admitted against `popups`; a page with no area or a place that is not finite is refused at
-  admission. A window ignores a `PopupShow` whose `PopupGeneration` is no newer than the last it took
-  for that `PopupId`. A popup is no snapshot fact.
+  admission. A window ignores a `PopupShow` whose `PopupGeneration` is no newer than the one
+  its popup shows, and a hidden or minimized window keeps no request for later. A popup is no snapshot fact.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no

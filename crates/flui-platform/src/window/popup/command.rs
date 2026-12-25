@@ -40,6 +40,9 @@ impl PopupGeneration {
 #[non_exhaustive]
 pub enum PopupCommand {
     /// Show a popup, or move and resize the one shown under the same id.
+    /// A window that is hidden or minimized shows none and keeps no request
+    /// for later: whoever shows the popup asks again once the window is on the
+    /// screen.
     Show(Box<PopupShow>),
     /// Take the popup away. Nothing on a window
     /// that shows no such popup: the window system may have taken it away
@@ -54,8 +57,9 @@ pub enum PopupCommand {
 pub struct PopupShow {
     /// The popup.
     pub id: PopupId,
-    /// Which request of this popup it is. A window ignores one no newer than
-    /// the last it took for the same popup.
+    /// Which request of this popup it is. A window takes requests in the order
+    /// they are sent and ignores one no newer than the one the popup shows;
+    /// after the popup is taken away, the next request opens it again.
     pub generation: PopupGeneration,
     /// The page's size, without the shadow around it.
     pub size: WindowExtent,
@@ -124,7 +128,14 @@ impl PopupShow {
         let position = |x: f64, y: f64| Err(InvalidGeometry::Position { x, y });
         match self.at {
             Some(at) if !(at.x.is_finite() && at.y.is_finite()) => position(at.x, at.y),
-            _ if !is_finite(self.anchor) => position(self.anchor.left(), self.anchor.top()),
+            _ if !is_finite(self.anchor) => {
+                let (left, top) = (self.anchor.left(), self.anchor.top());
+                if left.is_finite() && top.is_finite() {
+                    position(self.anchor.right(), self.anchor.bottom())
+                } else {
+                    position(left, top)
+                }
+            }
             _ => Ok(()),
         }
     }

@@ -475,7 +475,7 @@ pub struct WindowState {
     /// monitors around it, on the output its compositor places it on, or
     /// nowhere but inside it. Always [`PopupArea::Inside`] for a window whose
     /// [`popups`](WindowCapabilities::popups) are absent, which
-    /// [`successor`](Self::successor) holds. The areas are measured from the
+    /// [`hold_popup_area`](Self::hold_popup_area) holds. The areas are measured from the
     /// window's content, so they change as the window moves.
     pub popup_area: PopupArea,
     /// Which commands the window honours. A change in what it honours (a
@@ -678,8 +678,12 @@ impl WindowState {
         self.visible && self.mode != WindowMode::Minimized && !self.occluded
     }
 
-    /// A window that shows no popup offers no area for one.
-    fn hold_popup_area(&mut self) {
+    /// Offer no area for a popup where the window shows none:
+    /// [`popup_area`](Self::popup_area) is [`PopupArea::Inside`] while
+    /// [`popups`](WindowCapabilities::popups) are absent.
+    /// [`successor`](Self::successor) does it; a host that publishes a snapshot
+    /// by another way, or takes capabilities from one, calls it.
+    pub fn hold_popup_area(&mut self) {
         if !self.capabilities.popups().is_available() {
             self.popup_area = PopupArea::Inside;
         }
@@ -897,12 +901,14 @@ impl WindowCommand {
     ///
     /// The command carries the types a snapshot holds ([`WindowPosition`],
     /// [`WindowExtent`], [`SizeConstraints`]), so a number that is not finite
-    /// cannot be asked for at all; what is checked here is what those types
-    /// do not say, and the refusal carries the numbers.
+    /// cannot be asked for at all there; what is checked here is what those types
+    /// do not say, and the plain points of a popup, and the refusal carries the
+    /// numbers.
     ///
     /// # Errors
     /// [`AdmissionError::InvalidGeometry`] for a size, a limit or a resize
-    /// step, or a popup, that encloses no area, constraints whose minimum
+    /// step, or a popup, that encloses no area, a popup whose corner or anchor is
+    /// not finite, constraints whose minimum
     /// exceeds their
     /// maximum in either dimension.
     pub fn validate(&self) -> Result<(), AdmissionError> {
