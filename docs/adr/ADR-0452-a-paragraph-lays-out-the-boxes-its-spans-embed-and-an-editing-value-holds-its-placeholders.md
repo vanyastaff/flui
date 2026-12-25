@@ -85,7 +85,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A composition's origin is read to build the committed text and is never written into the text | `Doc::committed` (`text_store.rs:150`), `CompositionLedger` (`crates/flui-interaction/src/text_input/composition_ledger.rs:1`) |
 | Text leaves a field through `selected_text` | copy and cut (`editable_text/clipboard.rs:105`, the read at `:113`), the primary selection (`claim_primary`, `:256`, the read at `:273`) |
 | A selection area copies slices of each text's plain text | `joined` (`crates/flui-widgets/src/text/selection_area/mod.rs:898`), the text each entry shares with its paragraph (`:1211`) |
-| A field publishes its text as its semantics value, and assistive technology sets that value whole | `crates/flui-widgets/src/text/editable_text/field_view.rs:234` and `:246`, `set_text` (`editable_text/field_semantics.rs:71`) |
+| A field publishes its text as its semantics value, and assistive technology sets that value whole | `crates/flui-widgets/src/text/editable_text/field_view.rs:234` and `:246`, `set_text` (`editable_text/field_semantics.rs:72`), which calls the controller's `set_text` (`:74`) |
 | The editable scrolls its text inside its own layout and clips it to its box | `text_width_constraints` (`editable.rs:778`), `scroll_x` written in `perform_layout` alone (`:997` to `:1001`), the clip in `paint` (`:1134`) |
 | A render object's regions are read before all of its children or after all of them, whether or not the children are presented, and a sibling's sort key is its own configuration's | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`); keyed siblings sort before unkeyed ones, which keep that order (`by_sort_key`, `:1521`) |
 | A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `reads_by_regions` (`:400`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
@@ -802,20 +802,28 @@ In a field the positions are the value's:
 
 - The field's semantics value and the editable's plain text keep one U+FFFC for each
   placeholder (`field_view.rs:234`, `editable.rs:613`). Assistive technology sets a selection
-  in the bytes of the published value (`field_semantics.rs:79`), so the value, the runs, the
+  in the bytes of the published value (`field_semantics.rs:80`), so the value, the runs, the
   store and the platform count the same positions, and the character is the one the
   platforms' own text models give an embedded object (§10).
 - The field mounts each child the builder returns inside a semantics container
   (`Semantics::container`, `crates/flui-widgets/src/semantics/annotation.rs:127`), so a chip is
   a node of its own under the field's node, in ordinal order, and its label joins neither the
   field's label nor its value. The editable authors no regions, so nothing is interleaved.
-- A value set by assistive technology (`on_set_value`, `field_view.rs:246`) is a `set_text`
-  (`field_semantics.rs:71`), which is a `replace` of the whole range and is narrowed like any
-  other (§9). It is performed for every text and answers as it does on `main`: a set to the
-  old value less a word keeps every chip, one that leaves a chip's character out removes that
-  chip, and one that brings no U+FFFC removes them all. This record refuses no set. A
-  replacement of the selected text (`on_replace_selected_text`, `:256`) is a range replace
-  like a typed one.
+- **A value set by assistive technology is a user's edit, and one step of the history.** On
+  `main` the action (`on_set_value`, `field_view.rs:246`) calls the controller's `set_text`
+  (`field_semantics.rs:72`, `:74`), which begins a new history (`controller.rs:692`): one set
+  by a screen reader takes every undo step of the field with it, and with them the only way
+  back to a chip the set removed. The user did not open another document, so the action
+  becomes the controller's range replace (`controller.rs:727`) over the whole range, with
+  the composition ended first as before a paste (`field_semantics.rs:128`). §9 narrows it
+  like any other write, the history records what it changed as one step (§10), and one undo
+  takes it back, chips and their ids included. A set to the text the field holds changes
+  nothing and records no step: the action compares first, as `set_text` does
+  (`controller.rs:685`). It is performed for every text: a set to the old value less a word
+  keeps every chip, one that leaves a chip's character out removes that chip, and one that
+  brings no U+FFFC removes them all. This record refuses no set. A replacement of the
+  selected text (`on_replace_selected_text`, `field_view.rs:256`) is a range replace like a
+  typed one.
 - An obscured field publishes its mask and no child (§11).
 
 ### §7 An inline child is not scaled
@@ -1103,9 +1111,17 @@ impl TextEditingController {
 
 `insert_placeholder` and `set_value` are application edits: each ends the composition and
 advances the generation (`app_edit`, `controller.rs:1171`), so a session that opened before
-one is dropped by `write_session` as for any other application edit. `set_value` begins a new
-history, as `set_text` does (`:692`). Identity is read from `value()`, never by counting
-characters in a string.
+one is dropped by `write_session` as for any other application edit. Identity is read from
+`value()`, never by counting characters in a string.
+
+**Which writes the field's undo takes back.** A write is a step of the history where the
+controller's write hook hears it (`written`, `controller.rs:170`): a key, a paste, a cut, an
+input session's result and a value set by assistive technology (§6). `set_text` and
+`set_value` are not steps. Each begins a new history, as `set_text` does on `main` (`:692`):
+the application says the field holds another document, and the steps of the old one do not
+apply to it. A chip such a write removes is so gone for the field: no undo, by chord or by
+menu, brings it back. An application that may want the old value again reads `value()`
+before it writes.
 
 **The history restores values.** A step holds the stretch an edit removed and the one it
 inserted (`Step`, `edit_history.rs:23`), and `undo` and `redo` put one in place of the other
@@ -1261,10 +1277,14 @@ impl EditableText {
 - **A session that ends after an application edit** is dropped whole by its generation, with
   the placeholders it would have removed still in the value.
 - **A write whose stretch changes its number of U+FFFC** removes the stretch's placeholders
-  (§9). The text is what was written, `on_changed` reports the change, each removed chip's
-  child unmounts, and the field's undo puts them back.
+  (§9). The text is what was written, `on_changed` reports the change and each removed chip's
+  child unmounts. Where the write is a step of the history (a key, a paste, a cut, an input
+  session, a value set by assistive technology), the field's undo puts the chips back under
+  their ids. Where it is the application's `set_text` or `set_value`, which begin a new
+  history (§10), the loss cannot be undone.
 - **A whole value written without a caret inside a run of chips** removes every chip either
-  reading of the write covers (§9, step 2), and leaves the characters the text brought.
+  reading of the write covers (§9, step 2), and leaves the characters the text brought. A
+  screen reader's set is undone by one undo; an application's `set_text` is not.
 - **A placeholder removed while its child holds focus or a pointer.** The child unmounts with
   its key on the build that follows the edit, as any removed child does.
 
@@ -1407,7 +1427,8 @@ Each change carries its `changelog.d` fragment (§8).
   assistive technology.
 - Good, because `text()`, edited and written back with `set_text`, removes only the chips
   whose characters the edit removed.
-- Good, because an undo puts a chip back under its id.
+- Good, because an undo puts a chip back under its id, also after a screen reader set the
+  value: that set is one step of the history, where on `main` it ends the history.
 - Good, because two values cannot hold one id, by the compiler.
 - Bad, because `TextSpan.children` and `PlaceholderSpan`'s fields change, and every constructor
   of either in the workspace moves in one change.
@@ -1424,6 +1445,8 @@ Each change carries its `changelog.d` fragment (§8).
   without it is published with no name.
 - Bad, because a U+FFFC pasted into a field shows as its font draws it. Removing it is a
   formatter's work, and the controller has none (`controller.rs:291`).
+- Bad, because the application's `set_text` and `set_value` begin a new history, so a chip one
+  of them removes is not brought back by the field's undo.
 - Bad, because a stretch that changes its number of U+FFFC loses every chip in it, also one
   whose character it wrote back, and a whole value written without a caret inside a run of
   chips loses every chip of the run that either reading covers.
@@ -1555,7 +1578,10 @@ Each change carries its `changelog.d` fragment (§8).
   span's own text copied), `a_chip_in_a_field_is_a_node_under_the_fields_node` and
   `a_value_set_by_assistive_technology_removes_only_the_chips_it_leaves_out` (the old value
   less a word keeps every id; one chip's character left out removes that chip; no U+FFFC
-  removes all; each set is performed).
+  removes all; each set is performed) and
+  `a_value_set_by_assistive_technology_is_one_step_of_the_history` (one undo after a set that
+  removed a chip restores the text and the chip under its id, the steps made before the set
+  are still undone after it, and a set to the same text records none).
 - **§7 and §8**, in the same place:
   `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text` (through `Text::rich` and through
   `RichText`), `text_inside_an_inline_widget_is_scaled_once`,
@@ -1601,6 +1627,8 @@ Each change carries its `changelog.d` fragment (§8).
   through the input session), `deleting_the_first_of_two_chips_keeps_the_seconds_state`,
   `undoing_a_deleted_chip_restores_its_id` (a backspace, a cut and a typed replacement, each
   undone and redone; the child's state is the one it had),
+  `a_set_text_begins_a_new_history_and_its_chips_do_not_return` (`set_text` and `set_value`
+  over a value with chips: nothing is left to undo, and the chips are not in the value),
   `an_edit_through_any_controller_method_keeps_text_and_placeholders_in_step` (the controller's
   write methods, undo, redo and a session write, one table),
   `a_session_that_ends_after_an_inserted_placeholder_is_dropped`,
