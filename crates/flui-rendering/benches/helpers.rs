@@ -14,6 +14,7 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderColoredBox, RenderFlex, RenderPadding, RenderRepaintBoundary};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     BoxProtocol, RenderObject,
     constraints::BoxConstraints,
@@ -145,7 +146,7 @@ pub fn build_boundary_tree_painted_once(n: usize) -> (PipelineOwner, SceneHost, 
             Some(&label) => leaf.label(label),
             None => leaf,
         };
-        box_node(RenderRepaintBoundary::new()).child(leaf)
+        box_node(Mounted::new(RenderRepaintBoundary)).child(leaf)
     }));
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -181,11 +182,11 @@ pub fn build_nested_boundary_tree_painted_once(n: usize) -> (PipelineOwner, Scen
     let spec = box_node(RenderFlex::row()).children((0..n).map(|i| {
         let caret = box_node(RenderColoredBox::red(1.0, 1.0));
         let caret = if i == 0 { caret.label("caret") } else { caret };
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::row())
                 .child(box_node(RenderColoredBox::red(4.0, 4.0)))
                 .child(box_node(RenderColoredBox::red(4.0, 4.0)))
-                .child(box_node(RenderRepaintBoundary::new()).child(caret)),
+                .child(box_node(Mounted::new(RenderRepaintBoundary)).child(caret)),
         )
     }));
 
@@ -248,16 +249,17 @@ pub fn build_effect_tree(
     let content = box_node(RenderFlex::row()).children((0..subtree).map(|_| {
         let leaf = box_node(RenderColoredBox::red(1.0, 1.0));
         if layered {
-            box_node(RenderRepaintBoundary::new()).child(leaf)
+            box_node(Mounted::new(RenderRepaintBoundary)).child(leaf)
         } else {
             leaf
         }
     }));
 
     let spec = box_node(RenderFlex::row()).children([
-        box_node(RenderRepaintBoundary::new())
+        box_node(Mounted::new(RenderRepaintBoundary))
             .child(box_node(effect).label("effect").child(content)),
-        box_node(RenderRepaintBoundary::new()).child(box_node(RenderColoredBox::red(1.0, 1.0))),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .child(box_node(RenderColoredBox::red(1.0, 1.0))),
     ]);
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());

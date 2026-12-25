@@ -4,7 +4,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderInputRegion;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Asks the OS not to start its own edge gestures — Android's back and home swipes, iOS
 /// screen-edge gestures — inside its child's box, so a drag the application handles there
@@ -61,25 +61,16 @@ impl SystemGestureExclusion {
     }
 }
 
-impl RenderView for SystemGestureExclusion {
+impl ConfiguredView for SystemGestureExclusion {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderInputRegion;
+    type Render = RenderInputRegion;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut region = RenderInputRegion::new(InputRegionKind::SystemGestureExclusion);
-        let _ = region.set_enabled(self.excluding);
-        region
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_enabled(self.excluding)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderInputRegion>,
+    ) -> RenderInputRegion {
+        RenderInputRegion::new(InputRegionKind::SystemGestureExclusion).with_enabled(self.excluding)
     }
 
     flui_view::single_child_view_children!();

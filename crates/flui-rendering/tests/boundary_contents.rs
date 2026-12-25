@@ -49,19 +49,21 @@ fn leaf() -> TreeNode {
 /// Root boundary → row → [boundary "a" → leaf, boundary "b" → leaf].
 fn two_boundaries() -> (PipelineOwner, RenderId, RenderId, RenderId) {
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(RenderFlex::row())
-                .child(
-                    box_node(RenderRepaintBoundary::new())
-                        .label("a")
-                        .child(leaf()),
-                )
-                .child(
-                    box_node(RenderRepaintBoundary::new())
-                        .label("b")
-                        .child(leaf()),
-                ),
-        ),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(RenderFlex::row())
+                    .child(
+                        box_node(Mounted::new(RenderRepaintBoundary))
+                            .label("a")
+                            .child(leaf()),
+                    )
+                    .child(
+                        box_node(Mounted::new(RenderRepaintBoundary))
+                            .label("b")
+                            .child(leaf()),
+                    ),
+            ),
     );
     let get = |name| registry.get(name).expect("labelled");
     (owner, get("root"), get("a"), get("b"))
@@ -121,13 +123,15 @@ fn a_repainted_boundary_republishes() {
 fn an_outer_boundary_keeps_its_content_when_a_nested_one_repaints() {
     let (owner, registry) = mount(
         box_node(RenderFlex::row()).child(
-            box_node(RenderRepaintBoundary::new()).label("outer").child(
-                box_node(RenderFlex::row()).child(leaf()).child(
-                    box_node(RenderRepaintBoundary::new())
-                        .label("inner")
-                        .child(leaf()),
+            box_node(Mounted::new(RenderRepaintBoundary))
+                .label("outer")
+                .child(
+                    box_node(RenderFlex::row()).child(leaf()).child(
+                        box_node(Mounted::new(RenderRepaintBoundary))
+                            .label("inner")
+                            .child(leaf()),
+                    ),
                 ),
-            ),
         ),
     );
     let outer = registry.get("outer").expect("labelled");
@@ -156,7 +160,7 @@ fn a_layer_update_republishes() {
     let (owner, registry) = mount(
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("boundary")
                     .child(
                         box_node(Mounted::new(RenderOpacity::new(0.5)))
@@ -165,7 +169,7 @@ fn a_layer_update_republishes() {
                     ),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("sibling")
                     .child(leaf()),
             ),
@@ -219,12 +223,12 @@ fn a_boundary_holding_a_follower_keeps_its_content() {
     let (owner, registry) = mount(
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("following")
                     .child(box_node(RenderFollowerLayer::new(link)).child(leaf())),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("other")
                     .child(leaf()),
             ),
@@ -251,15 +255,15 @@ fn pipeline_frames_diff_to_the_changed_boundary_rect() {
     // `two_boundaries` with its leaves labelled: a boundary marked with
     // nothing changed keeps its chunk, so each frame recolours a leaf.
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(RenderFlex::row())
                 .child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label("a")
                         .child(leaf().label("a_leaf")),
                 )
                 .child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label("b")
                         .child(leaf().label("b_leaf")),
                 ),
@@ -326,12 +330,12 @@ fn a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version() 
     let (owner, registry) = mount(
         box_node(RenderFlex::row())
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("failing")
                     .child(leaf().label("leaf")),
             )
             .child(
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("other")
                     .child(leaf()),
             ),
@@ -426,11 +430,11 @@ impl flui_rendering::traits::RenderBox for PaintsChildAt {
 fn a_boundary_placed_at_a_non_finite_offset_keeps_its_last_placement() {
     let dx = Arc::new(std::sync::atomic::AtomicU64::new(5.0_f64.to_bits()));
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(PaintsChildAt(Arc::clone(&dx)))
                 .label("parent")
                 .child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label("placed")
                         .child(leaf()),
                 ),
@@ -556,7 +560,7 @@ impl flui_rendering::traits::RenderBox for PaintsChildWhen {
 fn a_parent_painting_its_child_again_drops_the_order_that_left_it_out() {
     let shows = std::rc::Rc::new(std::cell::Cell::new(false));
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).child(
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(PaintsChildWhen(std::rc::Rc::clone(&shows)))
                 .label("parent")
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
@@ -594,12 +598,14 @@ fn chunk_version(content: &BoundaryContent, owner: RenderId) -> flui_layer::Cont
 /// the root's content.
 fn three_leaves() -> (PipelineOwner, RenderId, [RenderId; 3]) {
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(RenderFlex::row())
-                .child(leaf().label("a"))
-                .child(leaf().label("b"))
-                .child(leaf().label("c")),
-        ),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(RenderFlex::row())
+                    .child(leaf().label("a"))
+                    .child(leaf().label("b"))
+                    .child(leaf().label("c")),
+            ),
     );
     let get = |name| registry.get(name).expect("labelled");
     (owner, get("root"), [get("a"), get("b"), get("c")])
@@ -723,17 +729,19 @@ fn a_render_object_above_a_change_keeps_the_chunk_it_records_again() {
 
     let outer_colour = std::rc::Rc::new(std::cell::Cell::new(Color::rgb(0, 128, 0)));
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(Backed(std::rc::Rc::clone(&outer_colour)))
-                .label("outer")
-                .child(
-                    box_node(Backed(std::rc::Rc::new(std::cell::Cell::new(Color::rgb(
-                        128, 128, 128,
-                    )))))
-                    .label("inner")
-                    .child(leaf().label("leaf")),
-                ),
-        ),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(Backed(std::rc::Rc::clone(&outer_colour)))
+                    .label("outer")
+                    .child(
+                        box_node(Backed(std::rc::Rc::new(std::cell::Cell::new(Color::rgb(
+                            128, 128, 128,
+                        )))))
+                        .label("inner")
+                        .child(leaf().label("leaf")),
+                    ),
+            ),
     );
     let get = |name| registry.get(name).expect("labelled");
     let (root, outer, inner, leaf) = (get("root"), get("outer"), get("inner"), get("leaf"));
@@ -805,15 +813,17 @@ fn a_render_object_no_mark_walked_through_keeps_its_chunk_unread() {
 
     let colour = std::rc::Rc::new(std::cell::Cell::new(Color::rgb(0, 128, 0)));
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(RenderFlex::row())
-                .child(
-                    box_node(Backed(std::rc::Rc::clone(&colour)))
-                        .label("unmarked")
-                        .child(leaf()),
-                )
-                .child(leaf().label("sibling")),
-        ),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(RenderFlex::row())
+                    .child(
+                        box_node(Backed(std::rc::Rc::clone(&colour)))
+                            .label("unmarked")
+                            .child(leaf()),
+                    )
+                    .child(leaf().label("sibling")),
+            ),
     );
     let get = |name| registry.get(name).expect("labelled");
     let (root, unmarked, sibling) = (get("root"), get("unmarked"), get("sibling"));
@@ -880,11 +890,13 @@ fn a_chunk_that_moved_in_its_boundary_is_a_new_recording() {
 fn a_chunk_its_parent_paints_elsewhere_is_a_new_recording() {
     let dx = Arc::new(std::sync::atomic::AtomicU64::new(0.0_f64.to_bits()));
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(PaintsChildAt(Arc::clone(&dx)))
-                .label("parent")
-                .child(leaf().label("child")),
-        ),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(PaintsChildAt(Arc::clone(&dx)))
+                    .label("parent")
+                    .child(leaf().label("child")),
+            ),
     );
     let root = registry.get("root").expect("labelled");
     let parent = registry.get("parent").expect("labelled");
@@ -996,11 +1008,11 @@ impl flui_rendering::traits::RenderBox for PlacesChildAtItsAnchor {
 fn a_chunk_that_read_its_paint_anchor_is_a_new_recording() {
     let dx = Arc::new(std::sync::atomic::AtomicU64::new(0.0_f64.to_bits()));
     let (owner, registry) = mount(
-        box_node(flui_objects::RenderPaintAnchor::new()).child(
+        box_node(Mounted::new(flui_objects::RenderPaintAnchor)).child(
             box_node(PaintsChildAt(Arc::clone(&dx)))
                 .label("mover")
                 .child(
-                    box_node(RenderRepaintBoundary::new())
+                    box_node(Mounted::new(RenderRepaintBoundary))
                         .label("boundary")
                         .child(
                             box_node(RenderFlex::row())
@@ -1053,11 +1065,13 @@ fn a_chunk_that_read_its_paint_anchor_is_a_new_recording() {
 #[test]
 fn the_pass_after_one_that_unwound_keeps_no_chunk() {
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(RenderFlex::row())
-                .child(leaf().label("a"))
-                .child(leaf().label("b")),
-        ),
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
+            .child(
+                box_node(RenderFlex::row())
+                    .child(leaf().label("a"))
+                    .child(leaf().label("b")),
+            ),
     );
     let root = registry.get("root").expect("labelled");
     let a = registry.get("a").expect("labelled");
@@ -1128,21 +1142,23 @@ impl flui_rendering::traits::RenderBox for PaintsChildrenAt {
 fn a_chunk_holds_one_paint_of_its_render_object() {
     let color = std::rc::Rc::new(std::cell::Cell::new([0.0, 0.0, 1.0, 1.0]));
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(PaintsChildrenAt(vec![
-                (0, flui_foundation::geometry::Offset::ZERO),
-                (1, flui_foundation::geometry::Offset::ZERO),
-                (0, flui_foundation::geometry::Offset::new(20.0, 0.0)),
-            ]))
-            .child(leaf().label("twice"))
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
             .child(
-                box_node(DrawsEverySecondPaint {
-                    color: std::rc::Rc::clone(&color),
-                    paints: std::cell::Cell::new(0),
-                })
-                .label("between"),
+                box_node(PaintsChildrenAt(vec![
+                    (0, flui_foundation::geometry::Offset::ZERO),
+                    (1, flui_foundation::geometry::Offset::ZERO),
+                    (0, flui_foundation::geometry::Offset::new(20.0, 0.0)),
+                ]))
+                .child(leaf().label("twice"))
+                .child(
+                    box_node(DrawsEverySecondPaint {
+                        color: std::rc::Rc::clone(&color),
+                        paints: std::cell::Cell::new(0),
+                    })
+                    .label("between"),
+                ),
             ),
-        ),
     );
     let root = registry.get("root").expect("labelled");
     let twice = registry.get("twice").expect("labelled");
@@ -1234,19 +1250,21 @@ impl flui_rendering::traits::RenderBox for DrawsEverySecondPaint {
 fn a_render_object_painted_twice_owes_paint_on_both_paints() {
     let color = std::rc::Rc::new(std::cell::Cell::new([1.0, 0.0, 0.0, 1.0]));
     let (owner, registry) = mount(
-        box_node(RenderRepaintBoundary::new()).label("root").child(
-            box_node(PaintsChildrenAt(vec![
-                (0, flui_foundation::geometry::Offset::ZERO),
-                (0, flui_foundation::geometry::Offset::new(20.0, 0.0)),
-            ]))
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .label("root")
             .child(
-                box_node(DrawsEverySecondPaint {
-                    color: std::rc::Rc::clone(&color),
-                    paints: std::cell::Cell::new(0),
-                })
-                .label("child"),
+                box_node(PaintsChildrenAt(vec![
+                    (0, flui_foundation::geometry::Offset::ZERO),
+                    (0, flui_foundation::geometry::Offset::new(20.0, 0.0)),
+                ]))
+                .child(
+                    box_node(DrawsEverySecondPaint {
+                        color: std::rc::Rc::clone(&color),
+                        paints: std::cell::Cell::new(0),
+                    })
+                    .label("child"),
+                ),
             ),
-        ),
     );
     let root = registry.get("root").expect("labelled");
     let child = registry.get("child").expect("labelled");

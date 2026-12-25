@@ -7,8 +7,10 @@
 //! paint drew under the scope.
 
 use flui_foundation::geometry::Offset;
+use flui_foundation::inspect::Inspect;
 use flui_foundation::{RenderId, Single};
 use flui_interaction::pointer::{HitMetadata, TapRegionId, TapRegionMember, TapRegionScopeMark};
+use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Targets, Through};
 use flui_rendering::pipeline::LocalRenderInvalidationHandle;
 use flui_rendering::{context::BoxHitTestContext, parent_data::BoxParentData, traits::RenderBox};
 
@@ -117,48 +119,19 @@ impl RenderBox for RenderTapRegion {
     }
 }
 
-/// A proxy box whose entry marks a tap region scope.
+/// A wrapper whose entry marks a tap region scope.
 ///
 /// A down whose path passes the scope reaches none of the regions the last paint drew under
 /// it. It is on the path of every hit its child takes, blocking or not, and takes none of
 /// its own.
-#[derive(Debug, Clone, Default)]
-pub struct RenderTapRegionScope {
-    has_child: bool,
-}
+#[derive(Debug, RenderConfig, Inspect)]
+pub struct RenderTapRegionScope;
 
-impl RenderTapRegionScope {
-    /// A scope over its child.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { has_child: false }
-    }
-}
+impl Render for RenderTapRegionScope {
+    type Children = Through;
 
-impl flui_foundation::inspect::Inspect for RenderTapRegionScope {
-    fn kind(&self) -> &'static str {
-        "RenderTapRegionScope"
-    }
-
-    fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
-}
-
-impl RenderBox for RenderTapRegionScope {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    /// A translucent descendant's hit passes the scope as a blocking one does.
-    fn joins_hits_below(&self) -> bool {
-        true
-    }
-
-    fn metadata(&self) -> Option<HitMetadata> {
-        Some(HitMetadata::new(TapRegionScopeMark))
-    }
+    // A translucent descendant's hit passes the scope as a blocking one does.
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .hit(|_| Hit::CHILD.joining())
+        .targets(|_| Targets::NONE.with_metadata(Some(HitMetadata::new(TapRegionScopeMark))));
 }

@@ -6,7 +6,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderSliverSemanticsAnnotations;
 use flui_rendering::protocol::SliverProtocol;
 use flui_semantics::SemanticsConfiguration;
-use flui_view::{Child, IntoView, RenderObjectContext, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Annotates an entire sliver subtree while retaining the sliver protocol.
 /// Use [`Semantics`] for individual box children. A supplied configuration may
@@ -79,24 +79,17 @@ impl SliverSemantics {
     }
 }
 
-impl RenderView for SliverSemantics {
+impl ConfiguredView for SliverSemantics {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderSliverSemanticsAnnotations;
+    type Render = RenderSliverSemanticsAnnotations;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut object =
-            RenderSliverSemanticsAnnotations::from_configuration(self.configuration.clone());
-        let _ = object.set_exclude_descendants(self.exclude_descendants);
-        object
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        object.set_configuration(self.configuration.clone())
-            | object.set_exclude_descendants(self.exclude_descendants)
+        _shown: Option<&RenderSliverSemanticsAnnotations>,
+    ) -> RenderSliverSemanticsAnnotations {
+        RenderSliverSemanticsAnnotations::from_configuration(self.configuration.clone())
+            .with_exclude_descendants(self.exclude_descendants)
     }
 
     flui_view::single_child_view_children!();

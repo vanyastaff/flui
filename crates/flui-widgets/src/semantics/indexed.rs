@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderIndexedSemantics;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Annotates its child's semantics node with a zero-based index among its
 /// siblings.
@@ -52,23 +52,16 @@ impl IndexedSemantics {
     }
 }
 
-impl RenderView for IndexedSemantics {
+impl ConfiguredView for IndexedSemantics {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderIndexedSemantics;
+    type Render = RenderIndexedSemantics;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderIndexedSemantics>,
+    ) -> RenderIndexedSemantics {
         RenderIndexedSemantics::new(self.index)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_index(self.index)
     }
 
     flui_view::single_child_view_children!();

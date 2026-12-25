@@ -1,6 +1,6 @@
 //! Rows of the slivers that pass layout through to one child
 //! (`crates/flui-objects/src/sliver/pass_through.rs`): `RenderSliverSemanticsAnnotations`,
-//! `RenderSliverIgnorePointer`, a sliver `RenderOpacity`, `RenderSliverOffstage`,
+//! `RenderIgnorePointer`, a sliver `RenderOpacity`, `RenderSliverOffstage`,
 //! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClipRect`,
 //! `RenderSliverClipRRect`, `RenderDecoratedSliver`, `RenderSliverLayoutBuilder` and
 //! `RenderSliverSubtreeAnchor`. The rows of what each adds stay in the root's families; the rows
@@ -15,9 +15,9 @@ use std::rc::Rc;
 use flui_animation::{ConstantAnimation, ProxyAnimation};
 use flui_foundation::geometry::Size;
 use flui_objects::{
-    RenderColoredBox, RenderDecoratedSliver, RenderOpacity, RenderSliverAnimatedOpacity,
-    RenderSliverClipRRect, RenderSliverClipRect, RenderSliverConstrainedCrossAxis,
-    RenderSliverIgnorePointer, RenderSliverLayoutBuilder, RenderSliverOffstage,
+    RenderColoredBox, RenderDecoratedSliver, RenderIgnorePointer, RenderOpacity,
+    RenderSliverAnimatedOpacity, RenderSliverClipRRect, RenderSliverClipRect,
+    RenderSliverConstrainedCrossAxis, RenderSliverLayoutBuilder, RenderSliverOffstage,
     RenderSliverSemanticsAnnotations, RenderSliverSubtreeAnchor, RenderSliverToBoxAdapter,
     RenderViewport, SliverBuildInput, SliverConstraintsCell, SubtreeAnchor,
 };
@@ -40,12 +40,12 @@ fn passing_proxies() -> [(&'static str, TreeNode, bool); 13] {
     [
         (
             "RenderSliverSemanticsAnnotations",
-            sliver_node(RenderSliverSemanticsAnnotations::default()),
+            sliver_node(Mounted::new(RenderSliverSemanticsAnnotations::default())),
             false,
         ),
         (
-            "RenderSliverIgnorePointer",
-            sliver_node(RenderSliverIgnorePointer::new(false)),
+            "RenderIgnorePointer",
+            sliver_node(Mounted::new(RenderIgnorePointer::new(false))),
             false,
         ),
         (
@@ -116,11 +116,11 @@ fn childless_proxies() -> [(&'static str, TreeNode); 12] {
     [
         (
             "RenderSliverSemanticsAnnotations",
-            sliver_node(RenderSliverSemanticsAnnotations::default()),
+            sliver_node(Mounted::new(RenderSliverSemanticsAnnotations::default())),
         ),
         (
-            "RenderSliverIgnorePointer",
-            sliver_node(RenderSliverIgnorePointer::new(false)),
+            "RenderIgnorePointer",
+            sliver_node(Mounted::new(RenderIgnorePointer::new(false))),
         ),
         (
             "RenderOpacity",

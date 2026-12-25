@@ -2,8 +2,12 @@
 
 use std::fmt;
 
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_interaction::events::PointerKind;
+use flui_semantics::SemanticsConfiguration;
 
+use super::{Hit, Targets};
+use crate::input_regions::InputRegionSink;
 use crate::traits::PaintEffects;
 
 /// What a mounted node shows, lent to the hooks that draw or measure: its configuration and what
@@ -23,6 +27,21 @@ impl<'a, T> Shown<'a, T> {
     }
 }
 
+/// A node's part in how the paint of its subtree is kept and measured. The answer belongs to the
+/// type: it is a constant of its hooks, not a function of the configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Boundary {
+    /// The subtree is recorded apart, so that what is inside and what is outside repaint alone.
+    Repaint,
+    /// A repaint boundary that descendants also measure their paint position from
+    /// ([`PaintContext::paint_anchor`](crate::context::PaintContext::paint_anchor)).
+    PaintAnchor,
+}
+
+/// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
+type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
+
 /// The optional behaviour of a [`Render`](super::Render): a constant built from
 /// [`NONE`](Self::NONE), one method for each hook.
 ///
@@ -41,11 +60,23 @@ impl<'a, T> Shown<'a, T> {
 /// ```
 ///
 /// A hook is a function of its arguments alone: it is asked outside a paint too, and its answer
-/// is kept until an update of the configuration marks what the hook feeds.
+/// is kept until an update of the configuration marks what the hook feeds. The hooks of a hit
+/// test ([`hit`](Self::hit), [`hit_shape`](Self::hit_shape), [`hit_area`](Self::hit_area),
+/// [`targets`](Self::targets)) are asked at every one instead, so a field that feeds them alone
+/// marks nothing.
 pub struct Hooks<T> {
     pub(super) effects: Option<fn(&Shown<'_, T>) -> PaintEffects>,
     pub(super) skip_paint: Option<fn(&T) -> bool>,
+    pub(super) boundary: Option<Boundary>,
+    pub(super) hit: Option<fn(&T) -> Hit>,
+    pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
+    pub(super) hit_area: Option<HitArea<T>>,
+    pub(super) targets: Option<fn(&T) -> Targets>,
+    pub(super) adds_regions: Option<fn(&Shown<'_, T>, &mut InputRegionSink)>,
+    pub(super) passes_presses: Option<fn(&T) -> bool>,
     pub(super) visits: Option<fn(&Shown<'_, T>, usize) -> bool>,
+    pub(super) semantics: Option<fn(&T, &mut SemanticsConfiguration)>,
+    pub(super) excludes_semantics: Option<fn(&T) -> bool>,
 }
 
 impl<T> Hooks<T> {
@@ -53,7 +84,16 @@ impl<T> Hooks<T> {
     pub const NONE: Self = Self {
         effects: None,
         skip_paint: None,
+        boundary: None,
+        hit: None,
+        hit_shape: None,
+        hit_area: None,
+        targets: None,
+        adds_regions: None,
+        passes_presses: None,
         visits: None,
+        semantics: None,
+        excludes_semantics: None,
     };
 
     /// The opacity the node paints its children under. Without the hook,
@@ -73,10 +113,95 @@ impl<T> Hooks<T> {
         self
     }
 
-    /// Whether the child in a slot reaches the semantics tree. Without the hook, each does.
+    /// The node's part in how the paint of its subtree is kept. Without it, none.
+    #[must_use]
+    pub const fn boundary(mut self, boundary: Boundary) -> Self {
+        self.boundary = Some(boundary);
+        self
+    }
+
+    /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`].
+    #[must_use]
+    pub const fn hit(mut self, hook: fn(&T) -> Hit) -> Self {
+        self.hit = Some(hook);
+        self
+    }
+
+    /// Whether a position in the node's own coordinates is in its area, asked of positions
+    /// inside its size. Outside the shape neither the node nor its child is hit. Without the
+    /// hook, the whole box is the area.
+    ///
+    /// A sliver has no such shape, so a type with the hook serves a box tree alone. Mounted in a
+    /// sliver tree it does not compile.
+    #[must_use]
+    pub const fn hit_shape(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
+        self.hit_shape = Some(hook);
+        self
+    }
+
+    /// The area a pointer of a kind reaches the child from beyond the node's size, in its own
+    /// coordinates, or `None` for no area but the box. It contains the box, and never outranks
+    /// what the position lands on
+    /// ([`RenderObject::hit_slop_area`](crate::traits::RenderObject::hit_slop_area)). A type
+    /// with the hook is not held to its size when a hit test looks for the child under a
+    /// position (ADR-0440). In a sliver tree it does not compile, as with
+    /// [`hit_shape`](Self::hit_shape).
+    #[must_use]
+    pub const fn hit_area(mut self, hook: fn(&Shown<'_, T>, PointerKind) -> Option<Rect>) -> Self {
+        self.hit_area = Some(hook);
+        self
+    }
+
+    /// What the node's entry of a hit path carries. Without the hook, nothing.
+    #[must_use]
+    pub const fn targets(mut self, hook: fn(&T) -> Targets) -> Self {
+        self.targets = Some(hook);
+        self
+    }
+
+    /// The input regions the node adds, in its own coordinates. A field that changes them marks
+    /// a paint, whose frame collects them again.
+    ///
+    /// The hook makes the type a source of regions, which the collection walks to: a type
+    /// without it cannot add one.
+    #[must_use]
+    pub const fn adds_regions(mut self, hook: fn(&Shown<'_, T>, &mut InputRegionSink)) -> Self {
+        self.adds_regions = Some(hook);
+        self
+    }
+
+    /// Whether presses in the subtree move the window as the move area around it does
+    /// ([`InputRegionSink::pass_presses_through`]). A field that changes the answer marks a
+    /// paint. The hook adds no region, so it does not make the type a source of them.
+    #[must_use]
+    pub const fn passes_presses(mut self, hook: fn(&T) -> bool) -> Self {
+        self.passes_presses = Some(hook);
+        self
+    }
+
+    /// Whether the child in a slot is presented: a child that is not reaches neither the
+    /// semantics tree nor the collection of input regions. Without the hook, each is.
+    /// [`excludes_semantics`](Self::excludes_semantics) leaves out the semantics alone.
     #[must_use]
     pub const fn visits(mut self, hook: fn(&Shown<'_, T>, usize) -> bool) -> Self {
         self.visits = Some(hook);
+        self
+    }
+
+    /// Describes the node to assistive technology. A field that changes the description marks
+    /// the semantics. Without the hook, the node says nothing of itself.
+    #[must_use]
+    pub const fn semantics(mut self, hook: fn(&T, &mut SemanticsConfiguration)) -> Self {
+        self.semantics = Some(hook);
+        self
+    }
+
+    /// Whether assistive technology loses the node's descendants, which stay presented
+    /// otherwise. A field that changes the answer marks the semantics. Without the hook, it
+    /// keeps them.
+    #[must_use]
+    pub const fn excludes_semantics(mut self, hook: fn(&T) -> bool) -> Self {
+        self.excludes_semantics = Some(hook);
         self
     }
 }
@@ -86,7 +211,16 @@ impl<T> fmt::Debug for Hooks<T> {
         f.debug_struct("Hooks")
             .field("effects", &self.effects.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
+            .field("boundary", &self.boundary)
+            .field("hit", &self.hit.is_some())
+            .field("hit_shape", &self.hit_shape.is_some())
+            .field("hit_area", &self.hit_area.is_some())
+            .field("targets", &self.targets.is_some())
+            .field("adds_regions", &self.adds_regions.is_some())
+            .field("passes_presses", &self.passes_presses.is_some())
             .field("visits", &self.visits.is_some())
+            .field("semantics", &self.semantics.is_some())
+            .field("excludes_semantics", &self.excludes_semantics.is_some())
             .finish()
     }
 }

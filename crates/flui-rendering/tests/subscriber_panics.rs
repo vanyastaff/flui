@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderColoredBox, RenderPadding};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::SceneHost;
 
 /// Panics when a span named `name` opens (`on_close = false`) or exits (`on_close = true`).
@@ -157,7 +158,7 @@ fn a_paint_that_unwinds_lets_go_of_no_boundary() {
         },
         |i, strip| {
             if i == STRIPS - 1 {
-                box_node(RenderRepaintBoundary::new())
+                box_node(Mounted::new(RenderRepaintBoundary))
                     .label("boundary")
                     .child(strip)
             } else {

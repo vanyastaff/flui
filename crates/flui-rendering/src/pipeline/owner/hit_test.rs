@@ -847,7 +847,9 @@ impl PipelineOwner {
         };
 
         let hit = render_object.hit_test_raw(position, children.len(), own_size, &mut hit_child);
-        if hit.add_self {
+        let joins_below =
+            !hit.add_self && render_object.joins_hits_below() && result.len() > entries_before;
+        if hit.add_self || joins_below {
             let entry = flui_interaction::pointer::HitTestEntry::new(id)
                 .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()))
                 .subtree_entries(result.len() - entries_before);
@@ -855,11 +857,6 @@ impl PipelineOwner {
                 Some(annotation) => entry.mouse_annotation(annotation),
                 None => entry,
             };
-            // Attached on the sliver path as well as the box one, with a
-            // matching `RenderSliver::metadata` hook so a sliver can actually
-            // supply one. No shipped sliver does today -- `RenderMetadata` is a
-            // box proxy -- but a walk that reads a hook no implementor can
-            // override is a claim of support that is not there.
             let entry = match render_object.metadata() {
                 Some(payload) => entry.metadata(payload),
                 None => entry,

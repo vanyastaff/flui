@@ -5,17 +5,23 @@
 use std::any::TypeId;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_interaction::events::PointerKind;
+use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_objects::{RenderColoredBox, RenderParagraph, RenderSliverToBoxAdapter, RenderViewport};
 use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
-use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
+use flui_rendering::input_regions::InputRegionKind;
+use flui_rendering::layout::{
+    Boundary, Hit, Hooks, Mounted, Render, RenderConfig, Targets, Through,
+};
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
-use flui_rendering::protocol::{BoxProtocol, SliverProtocol};
+use flui_rendering::protocol::{BoxProtocol, Protocol, SliverProtocol};
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::{PaintEffects, PaintOpacity, RenderObject, TextBaseline};
+use flui_semantics::SemanticsConfiguration;
 
 /// A value equal to every other of its number, whatever its `copy`: which of two equal values a
 /// configuration holds can be seen.
@@ -202,9 +208,7 @@ impl Render for Plain {
 /// the slot asked about; a type without hooks answers each question's default.
 #[test]
 fn a_hook_answers_in_both_trees() {
-    fn answers<P: flui_rendering::protocol::Protocol>(
-        node: &dyn RenderObject<P>,
-    ) -> (Option<f64>, bool, [bool; 2]) {
+    fn answers<P: Protocol>(node: &dyn RenderObject<P>) -> (Option<f64>, bool, [bool; 2]) {
         let size = Size::new(30.0, 20.0);
         (
             node.paint_effects(size).opacity.map(PaintOpacity::alpha),
@@ -352,4 +356,287 @@ fn a_mounted_configuration_is_inspected_as_itself() {
         .run_layout();
     flui_rendering::testing::assert_properties(&run.render_snapshot(), &["down"]);
     assert_eq!(run.render_snapshot().kind, "Veil");
+}
+
+/// Every hook both trees ask that [`Veil`] does not have, each behind a flag where the hook
+/// depends on the configuration.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Ward {
+    #[affects(paint)]
+    up: bool,
+}
+
+impl Render for Ward {
+    type Children = Through;
+
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .boundary(Boundary::Repaint)
+        .hit(|ward| {
+            if ward.up {
+                Hit::ABSORB
+            } else {
+                Hit::CHILD.joining()
+            }
+        })
+        .targets(|ward| Targets::NONE.with_metadata(ward.up.then(|| HitMetadata::new("ward"))))
+        .adds_regions(|shown, regions| {
+            if shown.node.up {
+                regions.add(
+                    InputRegionKind::WindowMove,
+                    Rect::from_origin_size(Point::ZERO, shown.size),
+                );
+            }
+        })
+        .semantics(|ward, semantics| {
+            if ward.up {
+                semantics.set_label("ward");
+            }
+        })
+        .excludes_semantics(|ward| ward.up);
+}
+
+/// A measuring point for the paint below it.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Post {}
+
+impl Render for Post {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.boundary(Boundary::PaintAnchor);
+}
+
+/// What a node says to the walks over the tree, beside what [`Veil`]'s hooks answer.
+#[derive(Debug, Default, PartialEq)]
+struct Said {
+    boundary: bool,
+    anchor: bool,
+    joins: bool,
+    blocks_slop: bool,
+    metadata: Option<&'static str>,
+    reports_regions: bool,
+    label: Option<String>,
+    excludes: bool,
+}
+
+fn said<P: Protocol>(node: &dyn RenderObject<P>) -> Said {
+    let mut semantics = SemanticsConfiguration::new();
+    node.describe_semantics_configuration(&mut semantics);
+    Said {
+        boundary: node.is_repaint_boundary(),
+        anchor: node.is_paint_anchor(),
+        joins: node.joins_hits_below(),
+        blocks_slop: node.blocks_hit_slop(),
+        metadata: node
+            .metadata()
+            .and_then(|mark| mark.downcast_ref::<&'static str>().copied()),
+        reports_regions: node.reports_input_regions(),
+        label: semantics.label().map(str::to_owned),
+        excludes: node.excludes_semantics_subtree(),
+    }
+}
+
+/// The hooks of the walks over the tree answer the same in both trees: a boundary and a source of
+/// input regions by the type, the rest by the configuration. A type without hooks says nothing.
+#[test]
+fn the_walks_over_the_tree_hear_the_same_in_both_trees() {
+    let up = Said {
+        boundary: true,
+        blocks_slop: true,
+        metadata: Some("ward"),
+        reports_regions: true,
+        label: Some("ward".to_owned()),
+        excludes: true,
+        ..Said::default()
+    };
+    let down = Said {
+        boundary: true,
+        joins: true,
+        reports_regions: true,
+        ..Said::default()
+    };
+    for (is_up, expected) in [(true, up), (false, down)] {
+        let ward = Mounted::new(Ward { up: is_up });
+        assert_eq!(said::<BoxProtocol>(&ward), expected, "box, up={is_up}");
+        assert_eq!(
+            said::<SliverProtocol>(&ward),
+            expected,
+            "sliver, up={is_up}"
+        );
+    }
+
+    let post = Mounted::new(Post {});
+    let anchor = Said {
+        boundary: true,
+        anchor: true,
+        ..Said::default()
+    };
+    assert_eq!(said::<BoxProtocol>(&post), anchor);
+    assert_eq!(said::<SliverProtocol>(&post), anchor);
+
+    let plain = Mounted::new(Plain {});
+    assert_eq!(said::<BoxProtocol>(&plain), Said::default());
+    assert_eq!(said::<SliverProtocol>(&plain), Said::default());
+}
+
+/// Meets a position as its field says.
+#[derive(Debug, RenderConfig)]
+struct Meets {
+    #[affects(none)]
+    hit: Hit,
+}
+
+impl Inspect for Meets {
+    fn kind(&self) -> &'static str {
+        "Meets"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Meets {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.hit(|meets| meets.hit);
+}
+
+fn meets(hit: Hit) -> Mounted<Meets> {
+    Mounted::new(Meets { hit })
+}
+
+/// A box and a sliver meet a position alike: each [`Hit`] over a child that is hit, and over one
+/// that lets the position through.
+#[test]
+fn a_position_meets_what_the_hook_says() {
+    let behind = Hit::behind_child;
+    // (the node's hit, the labels of the path over a child that is hit, over one that is not)
+    let table: [(&str, Hit, &[&str], &[&str]); 7] = [
+        ("child", Hit::CHILD, &["leaf", "node"], &[]),
+        ("nothing", Hit::NOTHING, &[], &[]),
+        ("absorb", Hit::ABSORB, &["node"], &["node"]),
+        (
+            "opaque",
+            behind(HitTestBehavior::Opaque),
+            &["leaf", "node"],
+            &["node"],
+        ),
+        (
+            "translucent",
+            behind(HitTestBehavior::Translucent),
+            &["leaf", "node"],
+            &["node"],
+        ),
+        ("joining", Hit::CHILD.joining(), &["leaf", "node"], &[]),
+        ("nothing, joining", Hit::NOTHING.joining(), &[], &[]),
+    ];
+    for (name, hit, over_child, over_gap) in table {
+        for (child, expected) in [(Hit::ABSORB, over_child), (Hit::NOTHING, over_gap)] {
+            let leaf = || box_node(RenderColoredBox::red(100.0, 40.0));
+            let in_box = RenderTester::mount(
+                box_node(meets(hit))
+                    .label("node")
+                    .child(box_node(meets(child)).label("leaf").child(leaf())),
+            )
+            .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+            .run_layout();
+            let in_sliver = in_viewport(
+                sliver_node(meets(hit)).label("node").child(
+                    sliver_node(meets(child))
+                        .label("leaf")
+                        .child(sliver_node(RenderSliverToBoxAdapter::new()).child(leaf())),
+                ),
+            );
+            for (tree, run) in [("box", &in_box), ("sliver", &in_sliver)] {
+                let labelled = ["leaf", "node"].map(|label| (run.id(label), label));
+                let path: Vec<&str> = run
+                    .hit(10.0, 10.0)
+                    .iter()
+                    .filter_map(|id| {
+                        labelled
+                            .iter()
+                            .find_map(|&(labelled, label)| (labelled == *id).then_some(label))
+                    })
+                    .collect();
+                assert_eq!(path, expected, "{tree}: {name} over {child:?}");
+            }
+        }
+    }
+}
+
+/// A node that joins is on the path of a translucent hit below it, which claims no position for
+/// its ancestors; one that does not join is left off. In both trees.
+#[test]
+fn a_joining_node_is_on_the_path_of_a_translucent_hit_below() {
+    for (hit, joins) in [(Hit::CHILD, false), (Hit::CHILD.joining(), true)] {
+        let translucent = || meets(Hit::behind_child(HitTestBehavior::Translucent));
+        let gap =
+            || box_node(meets(Hit::NOTHING)).child(box_node(RenderColoredBox::red(100.0, 40.0)));
+        let in_box = RenderTester::mount(
+            box_node(meets(hit))
+                .label("node")
+                .child(box_node(translucent()).label("glass").child(gap())),
+        )
+        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+        .run_layout();
+        let in_sliver = in_viewport(
+            sliver_node(meets(hit)).label("node").child(
+                sliver_node(translucent())
+                    .label("glass")
+                    .child(sliver_node(RenderSliverToBoxAdapter::new()).child(gap())),
+            ),
+        );
+        for (tree, run) in [("box", &in_box), ("sliver", &in_sliver)] {
+            let path = run.hit(10.0, 10.0);
+            assert!(path.contains(&run.id("glass")), "{tree}, joins={joins}");
+            assert_eq!(path.contains(&run.id("node")), joins, "{tree}");
+        }
+    }
+}
+
+/// Is hit in its left half alone.
+#[derive(Debug, RenderConfig, Inspect)]
+struct LeftHalf {}
+
+impl Render for LeftHalf {
+    type Children = Through;
+    const HOOKS: Hooks<Self> =
+        Hooks::<Self>::NONE.hit_shape(|shown, at| at.dx < shown.size.width / 2.0);
+}
+
+/// Is reached from a margin around it, by touch.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Margin {}
+
+impl Render for Margin {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.hit_area(|shown, kind| {
+        (kind == PointerKind::Touch)
+            .then(|| Rect::from_origin_size(Point::ZERO, shown.size).inflate(8.0, 8.0))
+    });
+}
+
+/// A shape cuts the box it is in, so the node still finds its hits inside its size; an area
+/// reaches past it, so the node does not.
+#[test]
+fn a_shape_cuts_the_box_and_an_area_reaches_past_it() {
+    let shape = Mounted::new(LeftHalf {});
+    let area = Mounted::new(Margin {});
+    assert!(RenderObject::<BoxProtocol>::hit_test_stays_in_size(&shape));
+    assert!(!RenderObject::<BoxProtocol>::hit_test_stays_in_size(&area));
+
+    let size = Size::new(40.0, 30.0);
+    let slop = |node: &dyn RenderObject<BoxProtocol>, kind| node.hit_slop_area(size, kind);
+    assert_eq!(
+        slop(&area, PointerKind::Touch),
+        Some(Rect::from_ltrb(-8.0, -8.0, 48.0, 38.0))
+    );
+    assert_eq!(slop(&area, PointerKind::Mouse), None);
+    assert_eq!(slop(&shape, PointerKind::Touch), None);
+
+    let run = RenderTester::mount(
+        box_node(shape)
+            .label("shape")
+            .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+    .run_layout();
+    assert_eq!(run.hit(19.0, 5.0), [run.id("child"), run.id("shape")]);
+    assert_eq!(run.hit(21.0, 5.0), []);
 }

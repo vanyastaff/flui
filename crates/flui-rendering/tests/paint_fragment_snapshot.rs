@@ -24,6 +24,8 @@ use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_layer::{Layer, LayerTree};
 use flui_objects::{RenderClipRect, RenderColoredBox, RenderPadding, RenderRepaintBoundary};
 use flui_painting::{paint::Paint, styling::Color};
+use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext, FragmentOp, FragmentRecorder, PaintContext},
@@ -220,7 +222,10 @@ pub(crate) fn repaint_boundary_child_splits_into_rebased_offset_layer() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let padding_id = owner.insert(Box::new(RenderPadding::all(5.0)) as BoxedRenderObject);
     let boundary_id = owner
-        .insert_child_render_object(padding_id, Box::new(RenderRepaintBoundary::new()))
+        .insert_child_render_object::<BoxProtocol>(
+            padding_id,
+            Box::new(Mounted::new(RenderRepaintBoundary)),
+        )
         .expect("boundary insert");
     owner
         .insert_child_render_object(boundary_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
