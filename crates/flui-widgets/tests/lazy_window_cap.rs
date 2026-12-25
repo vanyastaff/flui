@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_painting::Paint;
+use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_rendering::context::{BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::BoxParentData;
@@ -172,7 +172,7 @@ fn a_window_past_the_cap_fills_with_every_resident_laid_out() {
     let first = drawn(&mut t);
     assert_eq!(first.len(), 6_000);
     t.pump();
-    assert_eq!(builds_of_services(&log), [], "nothing is built twice");
+    assert_eq!(builds_of_services(&log), [0; 0], "nothing is built twice");
     let second = drawn(&mut t);
     assert_eq!(second.len(), 7_000);
     assert_eq!(second[..first.len()], first[..], "every tile stays drawn");

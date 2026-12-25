@@ -520,7 +520,7 @@ impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdaptor<R> {
     }
 
     fn visit_child_views(&self, _visitor: &mut dyn FnMut(&BoxedView)) {
-        // No dense children to visit — this element only hosts lazy children.
+        // No dense children to visit: this element only hosts lazy children.
     }
 }
 
@@ -1836,7 +1836,7 @@ mod probe_tests {
     #[test]
     fn the_probe_finds_the_exact_end_for_every_small_length() {
         // Exhaustive over the range where the doubling and bisection phases
-        // interleave differently — off-by-one here is the whole risk.
+        // interleave differently: off-by-one here is the whole risk.
         for len in 0..=64 {
             let calls = RefCell::new(Vec::new());
             assert_eq!(

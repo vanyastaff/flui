@@ -155,33 +155,23 @@ pub type BoxChildLayoutCallback<'a> =
 pub(crate) type ErasedBoxChildLayoutCallback<'a> =
     &'a dyn Fn(RenderId, BoxConstraints) -> crate::error::RenderResult<BoxChildSize>;
 
-/// Outcome of an on-demand child-build request (the request strategy — see
-/// `request_child_build` on the sliver layout context).
+/// What a lazy render object may assume of a child it lacks, as
+/// [`DemandPass::want`](crate::lazy::DemandPass::want) answers it.
 ///
-/// - [`Scheduled`](ChildLayout::Scheduled) — the request was recorded and will
-///   be serviced by the element tree's child manager between layout passes,
-///   inside the same frame's layout↔build fixpoint. The consumer uses the
-///   item's *estimate* this pass; the real geometry arrives once the child is
-///   built and a later pass lays it out.
-/// - [`NoChild`](ChildLayout::NoChild) — the builder declined (no item at this
-///   index): the end of an unknown-length data source. The consumer stops.
-/// - [`Unwired`](ChildLayout::Unwired) — this context has no request sink (a
-///   leaf/test context, or a not-yet-wired path). **Distinct from `NoChild` on
-///   purpose**: a production consumer treats `Unwired` as a bug, because folding
-///   it into "end of data" is exactly how a wiring regression silently renders an
-///   empty list.
-///
-/// `#[non_exhaustive]` — the outcome taxonomy may yet gain a state (e.g. a
-/// partial/retry result); a contract whose reason to exist is "do not ossify"
-/// must not foreclose that with an exhaustive enum.
+/// `#[non_exhaustive]`: an outcome may still be added, such as one for a child whose build is
+/// under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ChildLayout {
-    /// Queued to be built before a later pass, inside the frame's fixpoint.
+    /// The child is wanted. Its host builds it before a later pass, in this frame where the
+    /// host's cap allows it, and the object uses its estimate until then.
     Scheduled,
-    /// The builder declined — no item at this index (end of the data source).
+    /// The host has no child for this key: its builder declined it. For a list that is the end
+    /// of its data.
     NoChild,
-    /// No request sink is wired in this context (a bug if reached in production).
+    /// No pipeline lays the object out, so nothing serves what it asks for. It is no
+    /// [`NoChild`](Self::NoChild): an object that took it for the end of the data would show an
+    /// empty list where its wiring is at fault.
     Unwired,
 }
 
@@ -224,8 +214,7 @@ impl BoxChildSize {
     }
 }
 
-/// What the layout walk answers a sliver with beyond [`ErasedLayoutContext`]: its box children,
-/// and the children it asks for and lets go of.
+/// What the layout walk answers a sliver with beyond [`ErasedLayoutContext`]: its box children.
 ///
 /// [`SliverLayoutContext`](crate::context::SliverLayoutContext) is what a render object sees of
 /// it.
@@ -252,18 +241,6 @@ pub trait ErasedSliverLayoutContext: ErasedLayoutContext<SliverProtocol> {
         dimension: IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64>;
-
-    /// Records a request to build the child of `logical_index`.
-    ///
-    /// The element tree decides what to build and at which dense slot to insert it. The request
-    /// waits in the walk's sink; once the walk has released its borrows the pipeline moves it to
-    /// `PipelineOwner::take_pending_child_requests`, which the binding layer serves between two
-    /// layout passes of the same frame.
-    fn request_child_build(&mut self, logical_index: usize) -> ChildLayout;
-
-    /// Records the band `[first, last)` of children this sliver keeps; the element side evicts
-    /// the rest between two layout passes of the frame.
-    fn emit_retain_band(&mut self, first: usize, last: usize);
 }
 
 impl ErasedSliverLayoutContext for LeafLayoutContext<'_, SliverProtocol> {
@@ -287,13 +264,6 @@ impl ErasedSliverLayoutContext for LeafLayoutContext<'_, SliverProtocol> {
     ) -> crate::error::RenderResult<f64> {
         Ok(0.0)
     }
-
-    /// No sink is wired outside the pipeline's walk.
-    fn request_child_build(&mut self, _logical_index: usize) -> ChildLayout {
-        ChildLayout::Unwired
-    }
-
-    fn emit_retain_band(&mut self, _first: usize, _last: usize) {}
 }
 
 /// Per-child layout state with parent-data-erased storage for the sliver
@@ -340,8 +310,8 @@ pub(crate) type DriverSliverChildLayoutCallback<'a> =
         SliverConstraints,
     ) -> crate::error::RenderResult<(SliverGeometry, Option<SliverConstraints>)>;
 
-/// What the layout walk answers a sliver with: the slots of its children, the walk's own routes
-/// to them, and the sinks its requests go to.
+/// What the layout walk answers a sliver with: the slots of its children, and the walk's own routes
+/// to them.
 pub(crate) struct DriverSliverLayoutContext<'ctx> {
     pub(crate) constraints: SliverConstraints,
     pub(crate) children: &'ctx mut [ErasedSliverChildState],
@@ -351,24 +321,15 @@ pub(crate) struct DriverSliverLayoutContext<'ctx> {
     pub(crate) layout_child: DriverSliverChildLayoutCallback<'ctx>,
     pub(crate) layout_box_child: ErasedBoxChildLayoutCallback<'ctx>,
     pub(crate) box_child_intrinsic: BoxChildIntrinsicCallback<'ctx>,
-    /// The sliver being laid out: the parent the two sinks record its requests under.
-    pub(crate) node_id: RenderId,
-    /// `(sliver, logical index)` of the children asked for in this walk.
-    pub(crate) pending_child_requests: &'ctx std::cell::RefCell<Vec<(RenderId, usize)>>,
-    /// `(sliver, first, last)` of the bands kept in this walk. The render side never disposes of
-    /// a child itself: the element side evicts what lies outside the band, so a slot of the arena
-    /// is not removed twice.
-    pub(crate) pending_retain_bands: &'ctx std::cell::RefCell<Vec<(RenderId, usize, usize)>>,
 }
 
 impl std::fmt::Debug for DriverSliverLayoutContext<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The callbacks are live closures over the walk, and a sink may be borrowed; report ids
+        // The callbacks are live closures over the walk; report ids
         // and child state.
         f.debug_struct("DriverSliverLayoutContext")
             .field("constraints", &self.constraints)
             .field("children", &self.children)
-            .field("node_id", &self.node_id)
             .finish_non_exhaustive()
     }
 }
@@ -491,19 +452,6 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
             return Ok(0.0);
         };
         (self.box_child_intrinsic)(child_id, dimension, extent)
-    }
-
-    fn request_child_build(&mut self, logical_index: usize) -> ChildLayout {
-        self.pending_child_requests
-            .borrow_mut()
-            .push((self.node_id, logical_index));
-        ChildLayout::Scheduled
-    }
-
-    fn emit_retain_band(&mut self, first: usize, last: usize) {
-        self.pending_retain_bands
-            .borrow_mut()
-            .push((self.node_id, first, last));
     }
 }
 

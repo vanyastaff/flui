@@ -1604,7 +1604,7 @@ pub(super) fn harness_sliver_padding_cache_offset_stops_at_cache_window_end() {
         );
     }
 
-    // 3. `RenderSliverList` (`constraints_to_scroll_window`) stops its retain band at
+    // 3. `RenderSliverList` (`constraints_to_scroll_window`) stops the region it keeps at
     //    `scroll_offset + cache_origin + remaining_cache_extent`: 20 items x 40 px (800 px) at
     //    s = 150 (cache window [0, 500]) retains items 0..13 ([0..520]), NOT 0..17 ([0..680])!
     let list_children = (0..20).map(|_| sized(TopToBottom, 40.0));

@@ -125,7 +125,7 @@ pub struct ElementOwner<'a> {
     /// `crate::tree::element_tree`.
     pub(crate) global_keys: &'a mut GlobalKeyRegistry,
 
-    /// Keep-alive holds — consulted by a lazy host's eviction to decide
+    /// Keep-alive holds, consulted by a lazy host's eviction to decide
     /// which out-of-band children survive, and cleared as holders unmount.
     /// A clone of the owner's table (one `Rc`), not a borrow, so it does not
     /// contend with the other split-borrow fields.

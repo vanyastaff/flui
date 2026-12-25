@@ -949,9 +949,8 @@ impl WidgetsBinding {
     /// and the pipeline owner is entered inside it, in the order `build_scope`
     /// already uses (tree, then pipeline).
     ///
-    /// On an application without lazy lists the call only finds the two
-    /// pending lists (`pending_child_requests`, `pending_retain_bands`) empty
-    /// and returns.
+    /// On an application without lazy lists the call only finds that no render object
+    /// states a demand, and returns.
     ///
     /// # One path for every frame
     ///

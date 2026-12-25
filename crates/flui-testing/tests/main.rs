@@ -280,11 +280,11 @@ mod headless_host;
 mod input_latency;
 #[path = "inspect.rs"]
 mod inspect;
+mod lazy_children;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
 )]
-mod lazy_children;
 #[path = "lifecycle_panic_containment.rs"]
 mod lifecycle_panic_containment;
 #[path = "log_capture.rs"]

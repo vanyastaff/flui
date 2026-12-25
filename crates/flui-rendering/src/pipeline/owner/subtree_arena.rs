@@ -296,7 +296,8 @@ impl<T: WalkedChild> Drop for LentChildren<'_, '_, T> {
 ///
 /// `SubtreeArena` is `!Send + !Sync` (pinned by `static_assertions::assert_not_impl_any!` in
 /// `tests`, below): the lease's slot pointer, the `RefCell` sinks and the `Cell` counters each
-/// block the auto-traits, so safe code cannot move an arena to another thread.
+/// block the auto-traits, so safe code cannot move an arena to another thread. No borrow of a sink
+/// is held across user code.
 pub(super) struct SubtreeArena<'tree> {
     /// The walk's lease on the render tree: nodes are entered as the walk reaches them, with the
     /// in-flight bit and the parent link in the slot headers, which the walk reads while the
@@ -305,24 +306,6 @@ pub(super) struct SubtreeArena<'tree> {
     /// The node whose walk frame is innermost, the parent of whatever the next
     /// [`LayoutFrame::enter`] is asked to enter. `None` before the dirty root.
     current: Cell<Option<RenderId>>,
-    /// Child-build requests from `RenderSliverList`: `(sliver_id,
-    /// logical_index)` pairs recorded when an absent in-band child is
-    /// encountered.  No render object is pre-built here — the element tree
-    /// decides what to build.  Drained in `layout_dirty_root` and moved into
-    /// `PipelineOwner::pending_child_requests` for the binding layer, which
-    /// services it between layout passes of the same frame's fixpoint.
-    /// A `RefCell`, like every sink here: the arena is `!Send + !Sync`
-    /// (see the pin in `tests`), and no borrow is held across user code.
-    pending_child_requests: RefCell<Vec<(flui_foundation::RenderId, usize)>>,
-    /// Retain-band signals from element-owned slivers.
-    ///
-    /// Each entry is `(sliver_id, cache_first, cache_last)` — the `[first,
-    /// last)` band the sliver retained this pass.  Drained after the walk
-    /// (after `pending_child_requests`, after `drop(arena)`) and moved into
-    /// `PipelineOwner::pending_retain_bands` for the binding layer.  Same
-    /// `RefCell` discipline as the other sinks.  Empty unless an element-owned
-    /// sliver (`RenderSliverList`) completed layout this frame.
-    pending_retain_bands: RefCell<Vec<(flui_foundation::RenderId, usize, usize)>>,
     /// Ids of the repaint BOUNDARIES this walk actually laid out.
     ///
     /// Recorded once the short-circuit has declined to fire, so a boundary
@@ -444,8 +427,6 @@ impl<'tree> SubtreeArena<'tree> {
         Self {
             lease,
             current: Cell::new(None),
-            pending_child_requests: RefCell::new(Vec::new()),
-            pending_retain_bands: RefCell::new(Vec::new()),
             laid_out: RefCell::new(buffers.laid_out.take()),
             laid_out_count: Cell::new(0),
             acquired_count: Cell::new(0),
@@ -462,28 +443,6 @@ impl<'tree> SubtreeArena<'tree> {
             dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
-    }
-
-    /// Takes the child-build requests recorded by request-strategy slivers
-    /// during this walk.  Returns `(sliver_id, logical_index)` pairs
-    /// for the binding layer to service after the frame.  Called in
-    /// `layout_dirty_root` once the walk has returned.
-    pub(super) fn take_pending_child_requests(&self) -> Vec<(flui_foundation::RenderId, usize)> {
-        std::mem::take(&mut *self.pending_child_requests.borrow_mut())
-    }
-
-    /// Takes the retain-band signals recorded by element-owned slivers
-    /// (`RenderSliverList`) during this walk.  Returns `(sliver_id,
-    /// cache_first, cache_last)` triples — the `[first, last)` band each
-    /// element-owned sliver retained this frame.  Called in `layout_dirty_root`
-    /// after `take_pending_child_requests`, once the walk has returned.
-    ///
-    /// Symmetric to [`Self::take_pending_child_requests`].  The binding layer
-    /// drives `SparseChildren::retain_band` from these entries.
-    pub(super) fn take_pending_retain_bands(
-        &self,
-    ) -> Vec<(flui_foundation::RenderId, usize, usize)> {
-        std::mem::take(&mut *self.pending_retain_bands.borrow_mut())
     }
 
     /// Drains the ids this walk actually laid out — see [`Self::laid_out`].
@@ -1626,18 +1585,12 @@ fn layout_sliver_subtree_borrowed_impl(
         arena.laid_out.borrow_mut().push(id);
     }
 
-    // No early-return here for the empty case: a lazy sliver (e.g.
-    // `RenderSliverList`) starts with zero attached children and must
-    // call `request_child_build` on its first frame to schedule
-    // initial requests via `pending_child_requests`.  The
-    // `DriverSliverLayoutContext` path is always taken for slivers so that the
-    // context's `pending_child_requests` / `pending_retain_bands` sinks are
-    // wired in — even when the current child list is empty.
+    // No early return for a sliver without children: a lazy one starts empty, and its layout names
+    // the first keys it wants.
     //
     // Seeded before `perform_layout` runs, as in the Box walk. The lent parent data lets lazy
-    // sliver consumers (e.g. `RenderSliverList`) read the logical index the element tree stamped
-    // on insertion (`stamp_sliver_logical_index` in
-    // `flui-view/src/element/behavior_commons.rs`) on a previous frame.
+    // slivers (e.g. `RenderSliverList`) read the position the element tree stamped on each child
+    // before this pass.
     let mut child_states = LentChildren::new(arena, id, child_states);
     child_states.seed(|cs, child| cs.offset = child.offset_placed_by(id));
 
@@ -1741,9 +1694,6 @@ fn layout_sliver_subtree_borrowed_impl(
             layout_child: &lay_out_sliver,
             layout_box_child: &measure_box,
             box_child_intrinsic: &box_intrinsic,
-            node_id: id,
-            pending_child_requests: &arena.pending_child_requests,
-            pending_retain_bands: &arena.pending_retain_bands,
         };
 
         // See the box twin: the delta over this call is this subtree's.

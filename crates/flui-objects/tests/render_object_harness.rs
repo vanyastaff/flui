@@ -11408,8 +11408,8 @@ fn harness_sliver_fixed_extent_list_geometry() {
 // helpers inside
 // `crates/flui-objects/src/sliver/sliver_fixed_extent_list.rs` (the tolerance
 // nudges are `f64`-scaled there, see that module's mapping decisions).
-// Child-manager residency is covered by the pins above through the request
-// and retain-band sinks.
+// Child-manager residency is covered by the pins above through the demand
+// the walk commits.
 //
 // Non-finite scroll-window edges (`NaN` / `±∞`) cannot be injected through a
 // healthy viewport host; the finite-domain contract and empty-band fallback

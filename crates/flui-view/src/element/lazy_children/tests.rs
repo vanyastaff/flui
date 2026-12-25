@@ -360,7 +360,7 @@ fn a_panicking_activate_removes_the_reactivated_element_instead_of_stranding_it(
     );
 
     item.armed.store(true, std::sync::atomic::Ordering::SeqCst);
-    // Built again at a DIFFERENT index within the same frame — the retake
+    // Built again at a DIFFERENT index within the same frame: the retake
     // still resolves by GlobalKey, not by index.
     let recovered = build_at(
         &mut children,

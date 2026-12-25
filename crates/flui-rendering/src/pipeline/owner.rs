@@ -422,24 +422,6 @@ pub struct PipelineOwner {
     #[cfg(any(test, feature = "testing"))]
     semantics_error_once_for_test: Option<crate::error::RenderError>,
 
-    /// Child-build requests accumulated during the most recent layout pass
-    /// by request-strategy slivers.  Each entry is `(sliver_id,
-    /// logical_index)`.  The binding layer drains this via
-    /// [`Self::take_pending_child_requests`] after the frame to service the
-    /// requests through the element tree.  Empty between frames.
-    pending_child_requests: Vec<(RenderId, usize)>,
-    /// Retain-band signals from element-owned slivers (the removal half).
-    ///
-    /// Each entry is `(sliver_id, cache_first, cache_last)`: the retained
-    /// logical index band `[first, last)` emitted by
-    /// `RenderSliverList::perform_layout` after each walk.  The binding layer
-    /// consumes this via [`Self::take_pending_retain_bands`] after every frame
-    /// to drive `SparseChildren::retain_band` through the element tree,
-    /// evicting out-of-band lazy children. The render side never disposes a
-    /// child itself, which is what avoids double-removing element-owned
-    /// nodes.
-    pending_retain_bands: Vec<(RenderId, usize, usize)>,
-
     /// The lazy render objects with a committed demand their host has not served in full.
     ///
     /// A layout walk records a node here as its pass commits
@@ -516,34 +498,6 @@ impl PipelineOwner {
     /// demand and left no key of it unbuilt.
     pub fn settle_lazy_host(&mut self, id: RenderId) {
         self.pending_lazy_hosts.get_mut().remove(id);
-    }
-
-    /// Takes all child-build requests accumulated during the most recent
-    /// layout pass, leaving the buffer empty.
-    ///
-    /// Each entry is `(sliver_id, logical_index)`: the sliver whose
-    /// `request_child_build` fired, and the logical item index it could not
-    /// materialize synchronously.  The binding layer consumes this
-    /// after every frame to drive the element-tree child manager.
-    ///
-    /// `pub` (not `pub(super)`) because the only caller is external — no
-    /// in-module consumer exists.
-    #[must_use]
-    pub fn take_pending_child_requests(&mut self) -> Vec<(RenderId, usize)> {
-        std::mem::take(&mut self.pending_child_requests)
-    }
-
-    /// Takes all retain-band signals accumulated during the most recent layout
-    /// pass (the removal half), leaving the buffer empty.
-    ///
-    /// Each entry is `(sliver_id, cache_first, cache_last)`.  The binding
-    /// layer calls this to drive `SparseChildren::retain_band` through the
-    /// element tree, evicting out-of-band lazy children. The render side
-    /// never disposes a child itself, which is what avoids an ABA
-    /// double-remove of element-owned render nodes.
-    #[must_use]
-    pub fn take_pending_retain_bands(&mut self) -> Vec<(RenderId, usize, usize)> {
-        std::mem::take(&mut self.pending_retain_bands)
     }
 }
 

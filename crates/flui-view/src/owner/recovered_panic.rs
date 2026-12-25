@@ -13,7 +13,7 @@
 //! lazy host's own delegate: the item builder
 //! (`lazy_children::build_item_or_report`; the count probes in
 //! `sliver_adaptor.rs` stay unreported by design, see `item_exists`'s doc)
-//! and the key lookup (`lazy_children::find_key_or_none`) — catches
+//! and the key lookup (`lazy_children::find_key_or_none`), catches
 //! a user lifecycle-hook panic and applies that seam's local outcome
 //! (substitution, removal cleanup, or declining a lazy move) rather than
 //! letting the unwind abort the containing operation. Recovery is not
@@ -104,7 +104,7 @@ pub enum LifecycleHook {
     /// object is still attached, just before it is removed from the
     /// render tree.
     UnmountRenderObject,
-    /// A lazy host's key lookup (`find_index_by_key` of a list) — a distinct user hook
+    /// A lazy host's key lookup (`find_index_by_key` of a list), a distinct user hook
     /// from the item builder (`Self::Build`): it searches the whole data
     /// source for a key rather than building one item, and a panic there
     /// declines the move (answers `None`, the same outcome a genuine

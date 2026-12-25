@@ -662,12 +662,6 @@ impl PipelineOwner {
             arena.layout_child(id, constraints)
         }));
 
-        // Step 5: drain the arena's request-strategy sinks (the
-        // request-strategy seam's producer/removal halves).
-        // Take both (owned), then DROP `arena` to release the &mut RenderTree
-        // subtree borrow before touching `&mut self`.
-        let pending_child_requests = arena.take_pending_child_requests();
-        let pending_retain_bands = arena.take_pending_retain_bands();
         let layout_failures = arena.take_layout_failures();
         let layout_successes = arena.take_layout_successes();
         let dry_cache_invalidations = arena.take_dry_cache_invalidations();
@@ -690,22 +684,8 @@ impl PipelineOwner {
         }
 
         // Everything the walk produced is committed before the first callout
-        // (ADR-0287): the child requests and retain bands, the poison records,
-        // then the paint and semantics queue entries. The baseline comparison
-        // and the poison reports run after them.
-
-        // Move child-build requests into the owner's observable buffer so the
-        // binding layer can consume them after the frame. No tree mutation
-        // here — the request sits inert until the binding layer's child
-        // manager services it between layout passes of this frame's fixpoint.
-        self.pending_child_requests.extend(pending_child_requests);
-
-        // Move retain-band signals from element-owned slivers into the
-        // owner's observable buffer.  The binding layer drains these via
-        // `take_pending_retain_bands` to drive `SparseChildren::retain_band`
-        // on the element side.  The render side never disposes a child
-        // itself, which is what avoids an ABA double-remove.
-        self.pending_retain_bands.extend(pending_retain_bands);
+        // (ADR-0287): the poison records, then the paint and semantics queue entries. The baseline
+        // comparison and the poison reports run after them.
 
         // A node with a failure record that laid out in this walk recovered.
         let recovered = was_failing || !layout_successes.is_empty();

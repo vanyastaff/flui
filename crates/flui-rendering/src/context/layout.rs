@@ -48,9 +48,7 @@ use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
     lazy::{DemandPass, LazyDemand, LazyKey},
     parent_data::ParentData,
-    protocol::{
-        BoxChildSize, BoxProtocol, ChildLayout, ErasedLayoutContext, Protocol, SliverProtocol,
-    },
+    protocol::{BoxChildSize, BoxProtocol, ErasedLayoutContext, Protocol, SliverProtocol},
     storage::IntrinsicDimension,
 };
 
@@ -527,23 +525,6 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
         self.box_child_intrinsic(index, IntrinsicDimension::MaxWidth, height)
     }
 
-    /// Records a child-build request for `logical_index` under this sliver
-    /// — the producer half of the request-strategy seam.
-    ///
-    /// No render object is supplied — the element tree decides what to build
-    /// and where to insert it. The request is deposited into the arena's
-    /// `pending_child_requests` sink; after the walk releases its borrows, the
-    /// pipeline moves it to
-    /// [`PipelineOwner::take_pending_child_requests`](crate::pipeline::PipelineOwner::take_pending_child_requests)
-    /// for the binding layer, which services it inside the same frame's
-    /// layout↔build fixpoint.
-    ///
-    /// Returns [`ChildLayout::Scheduled`] once the request is recorded, or
-    /// [`ChildLayout::Unwired`] when this context carries no request sink.
-    pub fn request_child_build(&mut self, logical_index: usize) -> ChildLayout {
-        self.walk.request_child_build(logical_index)
-    }
-
     /// When the walk served sliver child `index`'s last committed geometry
     /// instead of laying it out (because the child is layout-poisoned),
     /// returns the constraints that served geometry was computed under;
@@ -552,18 +533,5 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
     #[must_use]
     pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
         self.walk.served_child_constraints(index)
-    }
-
-    /// Emits the retained logical-index band `[first, last)` for this
-    /// element-owned sliver.
-    ///
-    /// `RenderSliverList` calls this once per layout pass after
-    /// `walk_virtualizer_band` returns. The pipeline moves the signal to
-    /// `PipelineOwner::take_pending_retain_bands`; the binding layer drives
-    /// `SparseChildren::retain_band` from it, evicting out-of-band lazy
-    /// children on the element side. The render side never disposes a child
-    /// itself, which is what avoids an ABA double-remove between the two.
-    pub fn emit_retain_band(&mut self, first: usize, last: usize) {
-        self.walk.emit_retain_band(first, last);
     }
 }
