@@ -112,7 +112,7 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
 /// panics: the transition is already committed, so the root's first assembly
 /// is queued and announced, and the panic reaches the caller.
 pub(crate) fn a_failing_semantics_transition_keeps_it() {
-    use parking_lot::Mutex;
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Panics as it is destroyed while armed.
@@ -163,13 +163,13 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
     fn painted(
         teardown: &Arc<AtomicBool>,
         scene: &mut SceneHost,
-    ) -> (flui_rendering::PipelineOwner, Arc<Mutex<Vec<usize>>>) {
-        let published = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&published);
+    ) -> (flui_rendering::PipelineOwner, Rc<RefCell<Vec<usize>>>) {
+        let published = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&published);
         let mut owner =
             flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         owner.set_semantics_update_callback(Rc::new(move |update: &flui_semantics::TreeUpdate| {
-            sink.lock().push(update.nodes.len());
+            sink.borrow_mut().push(update.nodes.len());
         }));
         owner.set_root_render_object(Box::new(ActionLeaf(Arc::clone(teardown))));
         owner.set_root_constraints(Some(constraints()));
@@ -228,7 +228,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let frame = scene.run_frame(&mut owner);
         frame.expect("the next frame runs");
         assert!(
-            published.lock().last().is_some_and(|nodes| *nodes > 0),
+            published.borrow().last().is_some_and(|nodes| *nodes > 0),
             "the next frame publishes the first semantics tree"
         );
     }
@@ -1915,4 +1915,84 @@ pub(crate) fn an_annotation_around_a_control_alone_names_the_controls_node() {
         "an annotation over more than the control is absorbed above it"
     );
     assert_eq!(node_of(open).label(), Some("Open"));
+}
+
+/// A tree two nodes of which share an identity is reported by the frame driver once the pipeline is
+/// free: a subscriber reads the window from the event and is told there is no tree to have. The
+/// read itself reports nothing, so the event is not raised from inside it.
+pub(crate) fn a_subscriber_reads_the_window_while_a_tree_defect_is_reported() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+    use flui_semantics::SemanticsOwner;
+
+    thread_local! {
+        #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
+        static WINDOW: std::cell::RefCell<Option<PipelineCell>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Whether the window at `pipeline` has a tree to read.
+    fn has_a_tree(pipeline: &PipelineCell) -> bool {
+        pipeline.with(|owner| {
+            let semantics = owner.semantics_owner().expect("semantics is enabled");
+            semantics.to_accesskit_tree_update(None).is_some()
+        })
+    }
+
+    /// Reads the window on each event of the semantics crate.
+    struct Reader(Arc<AtomicUsize>);
+    impl tracing::Subscriber for Reader {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target().starts_with("flui_semantics")
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            assert_eq!(*event.metadata().level(), tracing::Level::ERROR);
+            WINDOW.with_borrow(|window| {
+                let pipeline = window.as_ref().expect("the test stashed its window");
+                assert!(pipeline.is_free(), "the event is raised with no borrow");
+                assert!(!has_a_tree(pipeline), "a tree with a defect is no answer");
+            });
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    let node = |index: usize| SemanticsNode::new().with_source_render_id(RenderId::new(index));
+    let mut semantics = SemanticsOwner::new(Rc::new(|_| {}));
+    let root = semantics.insert(node(1));
+    semantics.set_root(Some(root));
+    for _ in 0..2 {
+        let twin = semantics.insert(node(2));
+        semantics.add_child(root, twin);
+    }
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    owner.set_semantics_owner(Some(semantics));
+    owner.set_semantics_enabled(true);
+    let window = PipelineCell::new(owner);
+    WINDOW.set(Some(window.clone()));
+
+    let events = Arc::new(AtomicUsize::new(0));
+    // A second dispatcher keeps the callsites' interest from being cached against another thread's
+    // empty default.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    tracing::subscriber::with_default(Reader(Arc::clone(&events)), || {
+        tracing::callsite::rebuild_interest_cache();
+        window.with_mut(|owner| {
+            let mut frame = owner.layout_pass().into_paint().into_semantics();
+            frame.run_semantics().expect("a defect fails no frame");
+        });
+        assert!(!has_a_tree(&window));
+        assert_eq!(events.load(Ordering::Relaxed), 0, "nothing is raised yet");
+        window.report_semantics_diagnostics();
+    });
+    tracing::callsite::rebuild_interest_cache();
+    WINDOW.set(None);
+    assert_eq!(events.load(Ordering::Relaxed), 1, "the defect is reported");
 }

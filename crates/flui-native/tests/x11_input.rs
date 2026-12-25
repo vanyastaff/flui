@@ -540,6 +540,10 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
     fn back_requested(&self) {
         self.0.back_requested();
     }
+
+    fn popup(&self, id: flui_foundation::PopupId, event: flui_platform::popup::PopupEvent) {
+        self.0.popup(id, event);
+    }
 }
 
 /// The window hears its focus going even when the handler panics at what the

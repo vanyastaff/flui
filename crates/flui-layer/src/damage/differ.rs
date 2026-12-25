@@ -697,16 +697,10 @@ fn allowed(clip: Option<Rect<f64>>, full: Rect<f64>) -> Rect<f64> {
 }
 
 /// The rect of the surface `extent` reaches under `transform`, the pixels that show the cut it may
-/// be at an edge of included. `None` where it bounds none.
+/// be at an edge of included ([`ToSurface::turned`]). `None` where it bounds none.
 fn landed(extent: DamageExtent, transform: &Matrix4) -> Option<Rect<f64>> {
-    let extent = match extent {
-        DamageExtent::Bounded { rect, spread } => DamageExtent::Bounded {
-            rect: ToSurface::of(transform).reached(rect),
-            spread,
-        },
-        DamageExtent::Unbounded => extent,
-    };
-    extent.transformed(transform).covering_rect()
+    let rect = extent.transformed(transform).covering_rect()?;
+    Some(rect.expand(ToSurface::of(transform).turned(0.0)))
 }
 
 /// `extent` in surface pixels under `ctx`, clipped to the surface and, when

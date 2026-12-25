@@ -103,7 +103,7 @@ pub use node::SemanticsNode;
 pub use numeric_range::{NumericRange, NumericRangeError};
 pub use owner::{
     DuplicateIdentifier, InapplicableAttribute, SemanticsActionError, SemanticsActionInvocation,
-    SemanticsDiagnostic, SemanticsOwner, SemanticsUpdateCallback, TextRunsWithheld,
+    SemanticsDiagnostic, SemanticsOwner, SemanticsUpdateCallback, TextRunsWithheld, TreeDefect,
     report_diagnostic,
 };
 pub use properties::{HeadingLevel, SemanticsSortKey};

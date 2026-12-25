@@ -582,6 +582,17 @@ impl<S: Sink> Fingerprint<S> {
                     self.f32(value);
                 }
             }
+            ColorFilter::ModeThenMatrix {
+                color,
+                blend_mode,
+                matrix,
+            } => {
+                self.color(*color);
+                self.tag(blend_mode);
+                for &value in matrix.values() {
+                    self.f32(value);
+                }
+            }
             ColorFilter::LinearToSrgbGamma | ColorFilter::SrgbToLinearGamma => {}
         }
     }

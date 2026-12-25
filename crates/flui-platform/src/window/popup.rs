@@ -23,9 +23,13 @@
 
 mod area;
 mod command;
+mod event;
+mod shown;
 
 pub use area::{PopupArea, WorkAreas};
-pub use command::{PopupCommand, PopupGeneration, PopupShow};
+pub use command::{PopupCommand, PopupGeneration, PopupPage, PopupShow};
+pub use event::{PopupDismissal, PopupEvent};
+pub use shown::ShownPopups;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};

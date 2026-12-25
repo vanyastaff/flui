@@ -181,18 +181,31 @@ impl FramePainter {
         bounds: Option<Rect<f64>>,
         filter: LayerFilter,
     ) {
+        self.save_layer_with_filter_stages(bounds, smallvec![filter]);
+    }
+
+    /// Open a compositing layer routed through `stages` in order, over the
+    /// region and under the clip [`Self::save_layer_with_filter`] takes: the
+    /// lowering of one colour filter that is several stages.
+    pub(crate) fn save_layer_with_filter_stages(
+        &mut self,
+        bounds: Option<Rect<f64>>,
+        stages: LayerFilterChain,
+    ) {
         let region = self.composite_region(bounds);
         let composite_clip = self.composite_clip(bounds);
         self.save_layer_impl(
             Some(region),
             GroupComposite::IDENTITY,
-            LayerFilters::Color(smallvec![filter]),
+            LayerFilters::Color(stages),
             composite_clip,
         );
     }
 
     /// Open a compositing layer routed through a multi-stage
-    /// [`LayerFilterChain`] before compositing.
+    /// [`LayerFilterChain`] before compositing. The layer's region is `bounds`
+    /// as given; [`Self::save_layer_with_filter_stages`] cuts it to the clip
+    /// in force and composites under that clip.
     pub(crate) fn save_layer_with_filter_chain(
         &mut self,
         bounds: Option<Rect<f64>>,

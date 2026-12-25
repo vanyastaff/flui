@@ -17,6 +17,7 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::{
+    accesskit_translation::{Translation, Untranslatable},
     action::{
         ActionCall, ActionOutcome, HandlerIdentity, Reveal, SemanticsAction,
         SemanticsActionHandler, SemanticsActionRequest,
@@ -330,7 +331,7 @@ pub struct SemanticsOwner {
     ///
     /// Keyed by **arena id, not stable id**, so an unpublishable claimant
     /// still counts: ambiguity must match what the full path
-    /// (`tree_to_update`'s `focused_node`) would derive — two claimants
+    /// (`translate_tree`) would derive: two claimants
     /// mean the root, even when only one of them could ever be published.
     /// Addressability is resolved at publish time instead: a single
     /// claimant with no stable identity also falls back to the root,
@@ -380,6 +381,9 @@ pub struct SemanticsOwner {
     /// [`Self::revision`]).
     revision: TreeRevision,
 
+    /// What the last publication found wrong with the tree as a whole, so it is
+    /// reported once for as long as it lasts, and again if it comes back.
+    tree_finding: Option<SemanticsDiagnostic>,
     /// The identifier clashes the last check found, so each is reported once
     /// for as long as it lasts (debug builds only).
     #[cfg(debug_assertions)]
@@ -395,7 +399,8 @@ pub struct SemanticsOwner {
     route_change_sink: Option<crate::platform::RouteChangeSink>,
 }
 
-/// An author error a publication found: published as declared, or left out,
+/// What a publication found wrong in the tree, an author error or a defect of
+/// the assembly: published as declared, left out, or reason to publish nothing,
 /// and reported by the frame driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -407,6 +412,32 @@ pub enum SemanticsDiagnostic {
     /// A text field whose runs have no identities, published without its
     /// runs and selection.
     TextRunsWithheld(TextRunsWithheld),
+    /// The rooted nodes are no tree an adapter could take: nothing is published
+    /// until an assembly mends it.
+    MalformedTree(TreeDefect),
+    /// More than one published node claims focus: the root is published as
+    /// focused.
+    AmbiguousFocus,
+}
+
+/// What makes a rooted semantics tree one AccessKit cannot take, a defect of its
+/// assembly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TreeDefect {
+    /// The root reaches a node twice: a cycle, or a child under two parents.
+    NodeReachedTwice,
+    /// Two rooted nodes publish one accessibility identity.
+    SharedIdentity,
+}
+
+impl std::fmt::Display for TreeDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NodeReachedTwice => "it has a cycle or a shared child",
+            Self::SharedIdentity => "two of its rooted nodes publish one accessibility id",
+        })
+    }
 }
 
 /// A role-dependent attribute a published node declared and its role does
@@ -447,8 +478,9 @@ pub struct TextRunsWithheld {
     pub node: AccessibilityNodeId,
 }
 
-/// Reports `diagnostic` as a warning. Called by the frame driver with no
-/// borrow of the pipeline held, since a `tracing` subscriber is user code.
+/// Reports `diagnostic` as a warning, or as an error where it is a defect of
+/// the assembly. Called by the frame driver with no borrow of the pipeline
+/// held, since a `tracing` subscriber is user code.
 pub fn report_diagnostic(diagnostic: &SemanticsDiagnostic) {
     match diagnostic {
         SemanticsDiagnostic::InapplicableAttribute(finding) => tracing::warn!(
@@ -467,6 +499,12 @@ pub fn report_diagnostic(diagnostic: &SemanticsDiagnostic) {
             node = ?withheld.node,
             "a text field is published without its text runs and selection: they have no identities"
         ),
+        SemanticsDiagnostic::MalformedTree(defect) => {
+            tracing::error!("BUG: the semantics tree is not published: {defect}");
+        }
+        SemanticsDiagnostic::AmbiguousFocus => {
+            tracing::warn!("semantics tree has more than one focused node; publishing the root");
+        }
     }
 }
 
@@ -835,6 +873,7 @@ impl SemanticsOwner {
             diagnostics: std::collections::VecDeque::new(),
             revision: TreeRevision::ZERO,
             agent_tree: crate::agent::KeptTree::default(),
+            tree_finding: None,
             #[cfg(debug_assertions)]
             reported_clashes: Vec::new(),
             announcements: None,
@@ -866,6 +905,7 @@ impl SemanticsOwner {
             diagnostics: std::collections::VecDeque::new(),
             revision: TreeRevision::ZERO,
             agent_tree: crate::agent::KeptTree::default(),
+            tree_finding: None,
             #[cfg(debug_assertions)]
             reported_clashes: Vec::new(),
             announcements: None,
@@ -891,6 +931,7 @@ impl SemanticsOwner {
             diagnostics: std::collections::VecDeque::new(),
             revision: TreeRevision::ZERO,
             agent_tree: crate::agent::KeptTree::default(),
+            tree_finding: None,
             #[cfg(debug_assertions)]
             reported_clashes: Vec::new(),
             announcements: None,
@@ -926,7 +967,13 @@ impl SemanticsOwner {
             self.settle_reach();
         }
         if self.enabled
-            && let Some((update, announced)) = self.full_update(None, None)
+            && let Ok((
+                Translation {
+                    update,
+                    focus_is_ambiguous,
+                },
+                announced,
+            )) = self.full_update(None, None)
         {
             callback(&update);
             let revision = self.next_revision();
@@ -952,6 +999,9 @@ impl SemanticsOwner {
                 .flat_map(findings_of)
                 .collect();
             self.queue_diagnostics(findings);
+            self.note_tree_finding(
+                focus_is_ambiguous.then_some(SemanticsDiagnostic::AmbiguousFocus),
+            );
             #[cfg(debug_assertions)]
             self.check_identifier_clashes();
             self.tree.mark_all_clean();
@@ -1014,14 +1064,17 @@ impl SemanticsOwner {
     /// or an id not present in the tree, falls back to the root, because
     /// AccessKit requires a valid focus target.
     ///
-    /// Returns `None` before the first assembly pass, when the tree has no
-    /// root and no applicable update exists.
+    /// Returns `None` while no applicable update exists: before the first
+    /// assembly pass, when the tree has no root, and for a tree with a
+    /// [`TreeDefect`], which its publication reports.
     #[must_use]
     pub fn to_accesskit_tree_update(
         &self,
         focus: Option<SemanticsId>,
     ) -> Option<accesskit::TreeUpdate> {
-        self.full_update(focus, None).map(|(update, _)| update)
+        self.full_update(focus, None)
+            .ok()
+            .map(|(translation, _)| translation.update)
     }
 
     /// Returns a mutable reference to the semantics tree.
@@ -1866,6 +1919,11 @@ impl SemanticsOwner {
     /// when nothing was delivered. The pipeline's phase counters sum it.
     pub fn flush(&mut self) -> usize {
         if !self.needs_flush() {
+            // An emptied tree has nothing to publish and nothing wrong with it:
+            // the same defect in the next one is another.
+            if self.tree.root().is_none() {
+                self.tree_finding = None;
+            }
             return 0;
         }
         // While two live nodes share an identity, a diff could carry the
@@ -1985,21 +2043,24 @@ impl SemanticsOwner {
 
     /// The whole rooted tree as one update, the announcer nodes included, and
     /// the announcements it would deliver, `transient` among them (see
-    /// `Announcements::prepare`). `None` while the tree has no root.
+    /// `Announcements::prepare`).
+    ///
+    /// # Errors
+    ///
+    /// The tree has no root, or a defect no update can express: a publication
+    /// notes that ([`Self::note_refusal`]), a read answers it.
     fn full_update(
         &self,
         focus: Option<SemanticsId>,
         transient: Option<&str>,
-    ) -> Option<(
-        accesskit::TreeUpdate,
-        Option<crate::announce::PreparedAnnouncements>,
-    )> {
-        let mut update = crate::accesskit_translation::tree_to_scaled_update(
+    ) -> Result<(Translation, Option<crate::announce::PreparedAnnouncements>), Untranslatable> {
+        let mut translation = crate::accesskit_translation::translate_tree(
             &self.tree,
             focus,
             self.device_pixel_ratio,
             |node| self.reach.view(&self.tree, node),
         )?;
+        let update = &mut translation.update;
         let prepared = self.announcements.as_ref().map(|announcements| {
             let prepared = announcements.prepare(transient);
             let root = update
@@ -2015,7 +2076,7 @@ impl SemanticsOwner {
                 .extend(Self::announcer_nodes(announcements, &prepared));
             prepared
         });
-        Some((update, prepared))
+        Ok((translation, prepared))
     }
 
     /// Removes from the queue what a delivered update carried, journaling it
@@ -2055,11 +2116,18 @@ impl SemanticsOwner {
     fn publish_full(&mut self, transient: Option<&str>) -> Option<usize> {
         // Translate before touching the callback so the borrow of `self.tree`
         // ends first.
-        let Some((update, announced)) = self.full_update(None, transient) else {
-            // No root yet — nothing an adapter could apply. Leave the tree
-            // dirty (and any full publish pending) so the next flush retries
-            // once assembly has rooted it, rather than silently swallowing
-            // the first real update.
+        let (
+            Translation {
+                update,
+                focus_is_ambiguous,
+            },
+            announced,
+        ) = match self.full_update(None, transient) {
+            Ok(translated) => translated,
+            // No root yet, or a tree with a defect: there is no update an adapter
+            // could apply. Leave the tree dirty (and any full publish pending)
+            // so the next flush retries once assembly has rooted or mended it,
+            // rather than silently swallowing the first real update.
             //
             // A tree that *loses* its root after publishing takes this path
             // too, and nothing withdraws the tree already sent: the adapter
@@ -2068,7 +2136,10 @@ impl SemanticsOwner {
             // representation for "no tree" — so it is defined with the
             // adapter lifecycle rather than invented here without one. See
             // the teardown item in the Linux bridge issue.
-            return None;
+            Err(refusal) => {
+                self.note_refusal(refusal);
+                return None;
+            }
         };
 
         // Cloned out of `self.callback`, so the call holds no borrow of the
@@ -2109,6 +2180,7 @@ impl SemanticsOwner {
             .flat_map(findings_of)
             .collect();
         self.queue_diagnostics(findings);
+        self.note_tree_finding(focus_is_ambiguous.then_some(SemanticsDiagnostic::AmbiguousFocus));
         #[cfg(debug_assertions)]
         self.check_identifier_clashes();
         self.tree.mark_all_clean();
@@ -2440,10 +2512,10 @@ impl SemanticsOwner {
             };
             return self.publish_full(transient);
         }
-        // Resolution mirrors `tree_to_update`'s `focused_node` + stable-id
+        // Resolution mirrors `translate_tree`'s focus claim and stable-id
         // lookup exactly: dead claimants are dropped (the set is tiny, so
         // the liveness sweep is O(claimants)); one survivor wins if it is
-        // publishable and falls back to the root if not; several warn and
+        // publishable and falls back to the root if not; several are noted and
         // fall back to the root.
         let tree = &self.tree;
         self.focus_claimants.retain(|&sid| tree.contains(sid));
@@ -2460,12 +2532,11 @@ impl SemanticsOwner {
                     .map(|identity| accesskit::NodeId(identity.as_u64()))
                     .filter(|id| held(id).is_some() || sent.contains(id))
             });
+        let mut focus_is_ambiguous = false;
         let focus = match (claimants.next(), claimants.next()) {
             (Some(single), None) => single,
             (Some(_), Some(_)) => {
-                tracing::warn!(
-                    "semantics tree has more than one focused node; publishing the root"
-                );
+                focus_is_ambiguous = true;
                 state.root
             }
             (None, _) => state.root,
@@ -2524,6 +2595,9 @@ impl SemanticsOwner {
             self.agent_tree.settle();
             self.tree.mark_all_clean();
             self.queue_diagnostics(findings);
+            self.note_tree_finding(
+                focus_is_ambiguous.then_some(SemanticsDiagnostic::AmbiguousFocus),
+            );
             if takes_other_arguments {
                 self.revision = self.next_revision();
             }
@@ -2574,6 +2648,7 @@ impl SemanticsOwner {
 
         self.tree.mark_all_clean();
         self.queue_diagnostics(findings);
+        self.note_tree_finding(focus_is_ambiguous.then_some(SemanticsDiagnostic::AmbiguousFocus));
         #[cfg(debug_assertions)]
         if clashes_may_differ {
             self.check_identifier_clashes();
@@ -2592,7 +2667,26 @@ impl SemanticsOwner {
         self.examined_last_flush + self.reach.looked_at()
     }
 
-    /// Queues what a publication left unpublished, once per node and
+    /// Notes why the whole tree was not published; a missing root is no
+    /// finding, since the first assembly makes one.
+    fn note_refusal(&mut self, refusal: Untranslatable) {
+        self.note_tree_finding(match refusal {
+            Untranslatable::NoRoot => None,
+            Untranslatable::Defect(defect) => Some(SemanticsDiagnostic::MalformedTree(defect)),
+        });
+    }
+
+    /// Queues what a publication found wrong with the tree as a whole, unless
+    /// the publication before it found the same: a refused tree is tried again
+    /// by every flush, and two focused nodes stay two over changes elsewhere.
+    fn note_tree_finding(&mut self, found: Option<SemanticsDiagnostic>) {
+        if self.tree_finding != found {
+            self.queue_diagnostics(found.clone());
+            self.tree_finding = found;
+        }
+    }
+
+    /// Queues what a publication found, a node's finding once per node and
     /// attribute within it. Nothing is reported here: a flush runs inside the
     /// pipeline's checkout and the frame driver's locks, and a `tracing`
     /// subscriber is user code that may reach either, so the driver takes the

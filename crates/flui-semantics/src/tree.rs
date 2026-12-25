@@ -638,10 +638,11 @@ impl SemanticsTree {
             told_anew: false,
             children: {
                 // AccessKit requires a child list without repeats; its consumer
-                // panics on one. Only an edge made outside the tree's operations,
-                // or two nodes under one identity, can repeat a child: an
-                // assembly defect, so the first occurrence is kept rather than
-                // the update made invalid.
+                // panics on one. Two nodes under one identity repeat a child. The
+                // publication refuses a tree whose index shows them
+                // (`TreeDefect::SharedIdentity`); a node given its identity
+                // through an escaped borrow is not in the index, so the first
+                // occurrence is kept.
                 let mut children: SmallVec<[crate::AccessibilityNodeId; 4]> = SmallVec::new();
                 let may_repeat = self.unchecked_edges || self.has_aliased_identities();
                 for id in node
@@ -649,9 +650,7 @@ impl SemanticsTree {
                     .iter()
                     .filter_map(|&child| self.get(child).and_then(SemanticsNode::accessibility_id))
                 {
-                    if may_repeat && children.contains(&id) {
-                        tracing::error!(?id, "BUG: a semantics node lists one child id twice");
-                    } else {
+                    if !(may_repeat && children.contains(&id)) {
                         children.push(id);
                     }
                 }

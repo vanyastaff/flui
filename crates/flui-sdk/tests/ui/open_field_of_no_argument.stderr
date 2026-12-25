@@ -90,6 +90,8 @@ error[E0308]: mismatched types
 note: method defined here
   --> $WORKSPACE/crates/flui-semantics/src/arguments.rs
    |
+   | impl<'a, A: Argument> OpenField<'a, A> {
+...
    |     pub fn least(self, bound: A::Bound) -> Self {
    |            ^^^^^
 

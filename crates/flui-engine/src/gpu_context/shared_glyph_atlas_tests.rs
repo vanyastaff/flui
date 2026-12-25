@@ -438,9 +438,12 @@ fn at_the_page_limit_a_frame_takes_older_tiles_and_drops_only_what_its_own_leave
 /// New glyphs find no room between those a window's text still reads of a
 /// full page. The end of that frame makes room, and the window owes a full
 /// repaint: its next frame, over a corner no glyph reaches, draws them.
+/// The context says so of the window's slot until that frame, for the executor
+/// to ask for it.
 ///
 /// Red-check: owe nothing for the glyphs left out, and the next frame draws
-/// the corner alone.
+/// the corner alone; keep the answer of the frame before, and the second
+/// frame's image is said to lack glyphs.
 #[test]
 fn the_frame_after_one_that_left_glyphs_out_draws_them() {
     // Sixteen cells of four glyphs.
@@ -462,7 +465,12 @@ fn the_frame_after_one_that_left_glyphs_out_draws_them() {
         first.evictions > 0,
         "precondition: room was made: {first:?}"
     );
+    assert!(
+        atlas.context.owes_glyphs(window.slot),
+        "glyphs are left out"
+    );
     let second = atlas.draw(&mut window, &changed, corner());
+    assert!(!atlas.context.owes_glyphs(window.slot), "none is left out");
     assert_eq!(second.color_grows, 0, "the room is kept for it: {second:?}");
     let third = atlas.draw(&mut window, &changed, corner());
     assert!(
@@ -474,6 +482,28 @@ fn the_frame_after_one_that_left_glyphs_out_draws_them() {
         (0, 0),
         "none is left out: {third:?}"
     );
+}
+
+/// An offscreen slot says the same of its image, over whole frames.
+///
+/// Red-check: answer `false` for `ContextSlot::Offscreen`, and the second
+/// frame is said to be whole.
+#[test]
+fn an_offscreen_slot_says_which_of_its_frames_left_glyphs_out() {
+    let mut atlas = SharedAtlas::new(400);
+    let slot = atlas.mint.mint().expect("a slot id");
+    (atlas.context)
+        .attach_offscreen(slot, (SIDE, SIDE), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("the slot attaches");
+    let held: String = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
+    let every_third: String = held.chars().step_by(3).collect();
+    let all = atlas.glyphs(&held);
+    let changed = atlas.glyphs(&format!("{every_third}ÀÁÂÃÄÈÉÊËÌÍÎÏÒÓÔÕÖ"));
+    let left_out = [&all, &changed, &changed].map(|scene| {
+        draw_offscreen(&mut atlas.context, slot, scene);
+        atlas.context.owes_glyphs(slot)
+    });
+    assert_eq!(left_out, [false, true, false]);
 }
 
 /// A window frame whose suboptimal texture is presented, configured again

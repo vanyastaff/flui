@@ -4,7 +4,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use flui_foundation::PopupId;
 use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::popup::{PopupDismissal, PopupEvent};
 use flui_platform::{
     Availability, CloseDecision, DispatchEventResult, EventTime, FrameOutcome, FrameRequest,
     ImeEvent, PlatformInput, SurfaceChange, WindowHandler,
@@ -230,6 +232,44 @@ fn every_back_request_reaches_its_route() {
     assert_eq!(backs.get(), 3, "a routed request is heard at once");
 }
 
+/// Reports of popups reach their route in order, one the window system makes
+/// from inside the route after it, and one that failed the route loses none
+/// behind it.
+///
+/// Red-check: call the slot without keeping the report, and the one made from
+/// inside the route is lost.
+fn every_popup_report_reaches_its_route_in_order() {
+    let ids = flui_foundation::IdMint::<PopupId>::new();
+    let (menu, submenu) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+    let system = PopupEvent::Dismissed(PopupDismissal::System);
+
+    let routes = WindowRoutes::new();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let window = Rc::downgrade(&routes);
+    routes.route_popup(move |id, event| {
+        log.borrow_mut().push((id, event));
+        if event == gone {
+            let window = window.upgrade().expect("live routes");
+            window.popup(menu, system);
+            assert_eq!(log.borrow().len(), 1, "not from inside the route");
+            panic!("the route fails");
+        }
+    });
+    routes.popup(submenu, gone);
+    let held = super::super::terminal::take_terminal().expect("the route's panic is held");
+    assert_eq!(
+        flui_foundation::panic::payload_text(held.as_ref()),
+        Some("the route fails")
+    );
+    routes.popup(submenu, system);
+    assert_eq!(
+        *heard.borrow(),
+        [(submenu, gone), (menu, system), (submenu, system)]
+    );
+}
+
 /// A route that sets its successor and then panics is displaced, and
 /// destroyed under containment: a capture whose drop panics too leaves the
 /// route's own failure the one the window holds, and the successor is reached.
@@ -330,6 +370,10 @@ fn window_routes_contract() {
         (
             "every back request reaches its route",
             every_back_request_reaches_its_route,
+        ),
+        (
+            "every popup report reaches its route in order",
+            every_popup_report_reaches_its_route_in_order,
         ),
         (
             "the input route hears everything before it in order",

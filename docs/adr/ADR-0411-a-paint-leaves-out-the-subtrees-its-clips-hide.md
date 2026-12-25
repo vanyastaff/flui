@@ -261,8 +261,7 @@ vector is not pruned.
   boundary above this one, a window whose ratio transform sits above every boundary) is not
   known to a paint. Under one the edge is narrower than a device pixel, a child up to `1/scale`
   units past a clip is left out, and the pixel the clip's antialiased edge shares with it lacks
-  the child's part in every frame
-  ([gaps](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)).
+  the child's part in every frame.
 - Bad, because nothing with ink is left out under a transform that is a node's effect
   (`RenderTransform` and the transitions built on it), while the transform is there.
 - Bad, because a child that holds anything pinned is walked on every repaint of its boundary: a
@@ -298,12 +297,12 @@ first paint under that scroll),
 `a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it`,
 `a_child_left_out_at_one_place_is_painted_with_its_effect_at_another`,
 `a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings`,
-`ink_within_a_device_pixel_of_a_clip_is_not_left_out`,
+`a_clip_hides_what_is_a_unit_past_it_at_every_pixel_ratio`,
 `a_layout_that_fails_below_a_hidden_child_still_owes_its_paint`,
 `a_paint_that_unwinds_forgets_every_reach`,
 `a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again` (§2's rule for the cut),
 `a_clip_that_is_an_effect_leaves_no_child_out` (§2's effect clip) and
-`a_clip_under_a_transform_hides_by_the_device_pixel_there` (§3's edge); the unit tests of
+`a_map_above_a_clip_changes_none_of_the_children_it_hides` (the edge, as ADR-0539 has it); the unit tests of
 `reach.rs`; and `a_content_truncated_to_a_mark_drops_what_followed_it`,
 `a_run_left_out_of_a_content_is_written_as_the_next_run` and
 `runs_left_out_of_a_content_are_kept_up_to_the_spare_chunks` in `flui-layer`.

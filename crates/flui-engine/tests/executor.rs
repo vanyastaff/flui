@@ -3963,3 +3963,120 @@ fn an_idle_release_that_panics_resumes_from_its_turn_and_is_not_retried() {
     assert_eq!(after.idle_release_at, None);
     assert_eq!(transient_reclaims(&rig.backend), 1, "not retried");
 }
+
+/// A slot whose presented draw left out glyphs there is room for now asks its owner for a frame
+/// (ADR-0511 §2). One scene asks once however many of its draws leave glyphs out, so two windows
+/// that take each other's tiles draw no frame for it in turn; it asks again after a draw that left
+/// none out. Such a draw takes back what the owner has not taken, and a frame with nothing to
+/// present leaves it.
+///
+/// Red-check: ask after every draw that left glyphs out, and `the same scene again` asks; keep the
+/// scene asked for past a whole draw, and `after a whole draw` does not; leave the word in the
+/// record after a whole draw, and `a whole draw first` asks for a frame that brings nothing.
+#[test]
+fn a_scene_that_left_glyphs_out_asks_for_one_frame_until_a_draw_leaves_none_out() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let still = attached(&mut rig, 2);
+    let shown = scene();
+    let mut epoch = 0;
+    let mut draw = |rig: &mut Rig, scene: &Scene, out: bool| {
+        rig.backend.leave_glyphs_out([out]);
+        epoch += 1;
+        let scene = Scene::from_version(scene.version().clone());
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene);
+        let slot = at.slot;
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        assert_eq!(drain(&rig.sender, slot).len(), 1);
+    };
+    let asked = |rig: &Rig| rig.sender.take_redraw_owed(at.slot);
+
+    draw(&mut rig, &shown, true);
+    assert!(asked(&rig), "the first draw that left glyphs out");
+    assert!(!asked(&rig), "taken once");
+    draw(&mut rig, &shown, true);
+    assert!(!asked(&rig), "the same scene again");
+    draw(&mut rig, &shown, false);
+    assert!(!asked(&rig), "a whole draw");
+    draw(&mut rig, &shown, true);
+    assert!(asked(&rig), "after a whole draw");
+    draw(&mut rig, &scene(), true);
+    assert!(asked(&rig), "another scene");
+
+    draw(&mut rig, &scene(), true);
+    draw(&mut rig, &scene(), false);
+    assert!(!asked(&rig), "a whole draw first");
+
+    draw(&mut rig, &scene(), true);
+    rig.backend
+        .script_render(ScriptedAnswer::Answer(PresentOutcome::NoDamage));
+    draw(&mut rig, &shown, false);
+    assert!(asked(&rig), "nothing was presented since");
+    assert!(!rig.sender.take_redraw_owed(still.slot), "no other slot's");
+}
+
+/// A rebuilt device starts with empty glyph pages: what a draw on the old one left out asks for
+/// nothing, and the scene that asked before asks again.
+///
+/// Red-check: keep the slot's record over `RasterExecutor::after_rebuild`, and the word of the old
+/// device is taken after it, and the scene drawn on the new one asks for nothing.
+#[test]
+fn a_rebuilt_device_forgets_the_glyphs_the_old_one_left_out() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let slot = at.slot;
+    let shown = scene();
+    let draw = |rig: &mut Rig, at: Attached, epoch: u64| {
+        let scene = Scene::from_version(shown.version().clone());
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene);
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        assert_eq!(drain(&rig.sender, slot).len(), 1);
+    };
+    rig.backend.leave_glyphs_out([true, true]);
+    draw(&mut rig, at, 1);
+    rig.backend.lose_device();
+    draw(&mut rig, at, 2);
+    assert_eq!(rebuilds(&rig.backend), 1);
+    assert!(
+        !rig.sender.take_redraw_owed(slot),
+        "the old device's word is gone"
+    );
+    let at = restamped(&rig, at);
+    draw(&mut rig, at, 3);
+    assert!(
+        rig.sender.take_redraw_owed(slot),
+        "the scene asks on the new device"
+    );
+}
+
+/// A backend whose read of the glyphs left out panics keeps the frame it presented: the frame
+/// settles, the slot holds the panic for its owner, and no frame is asked for.
+///
+/// Red-check: read `owes_glyphs` outside the containment of `draw::draw`, and the panic leaves
+/// the frame unsettled.
+#[test]
+fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let slot = at.slot;
+    rig.backend.panic_in_next_owes_glyphs();
+    let snapshot = snapshot(at, 1, DamageRegion::Unchanged, scene());
+    let _receipt = (rig.sender)
+        .send(RasterCommand::Frame { slot, snapshot })
+        .expect("the frame is accepted");
+    let _ = rig.executor.step();
+    let settled = drain(&rig.sender, slot);
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].status, FrameStatus::Presented);
+    assert!(matches!(
+        rig.sender.take_failure(slot),
+        Some(SlotFailure::Panicked(_))
+    ));
+    assert!(!rig.sender.take_redraw_owed(slot));
+}
