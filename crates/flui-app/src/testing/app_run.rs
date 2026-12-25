@@ -194,15 +194,15 @@ impl AppRun {
         Self::to_next_window(&app).map_err(|error| {
             let mut why = app.failed();
             why.extend(App::end(app));
-            match error {
-                CallError::Failed(refused) if !why.is_empty() => {
-                    CallError::Failed(ErrorObject::new(
-                        refused.code,
-                        format!("{}: {}", refused.message, why.join("; ")),
-                    ))
-                }
-                error => error,
+            if let CallError::Failed(refused) = &error
+                && !why.is_empty()
+            {
+                return CallError::Failed(ErrorObject::new(
+                    refused.code,
+                    format!("{}: {}", refused.message, why.join("; ")),
+                ));
             }
+            error
         })
     }
 
