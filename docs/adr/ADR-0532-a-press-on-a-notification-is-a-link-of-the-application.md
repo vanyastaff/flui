@@ -47,10 +47,13 @@ Chosen option: 3, because it is the only one with no second path for a cold laun
 3. **A press is an opened link.** It enters where the links of the system enter and is admitted,
    routed and refused by the same rules (ADR-0339). Where the system itself can open a link it does:
    Windows by `activationType="protocol"`, a Linux desktop through
-   `org.freedesktop.Application.ActivateAction` on the name the host already serves. Where the press
-   comes back to a provider, as in a browser, the provider opens it with `AppLinks::open`, which
-   `ProviderContext::app_links` hands it: from any thread, for the application and not for the UI
-   runtime that posted, refused with a typed `AppLinkRefused` once the run ends or too many wait.
+   `org.freedesktop.Application.ActivateAction` on the name the host already serves, and Android by an
+   `Intent` of the link. Where the press comes back to a provider, as in a browser, the provider opens
+   it with `AppLinks::open`, which `ProviderContext::app_links` hands it: from any thread, for the
+   application and not for the UI runtime that posted, refused with a typed `AppLinkRefused` once the
+   run ends or too many wait. Apple hands the press that starts the application to the listener there is
+   as the launch ends, before any widget acquired the handle, so its provider listens from the plugin's
+   registration on, with the links of the run to come (`CapabilityRegistrar::app_links`).
 4. **Posting never asks the user.** `Notifications::ask` does, when the application can say why, and a
    post before it answers `Denied`.
 

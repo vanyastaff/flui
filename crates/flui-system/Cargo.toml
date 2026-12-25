@@ -93,6 +93,7 @@ objc2-foundation = { workspace = true, features = [
     "std",
     "block2",
     "NSArray",
+    "NSBundle",
     # A pick's bookmark, the grant that outlasts the process.
     "NSData",
     "NSDictionary",
@@ -103,6 +104,7 @@ objc2-foundation = { workspace = true, features = [
     "NSObject",
     "NSPathUtilities",
     "NSProcessInfo",
+    "NSSet",
     "NSString",
     "NSURL",
     "NSValue",
@@ -154,6 +156,8 @@ block2 = { workspace = true }
 dispatch2 = { workspace = true }
 libc = { workspace = true }
 raw-window-handle = { workspace = true }
+# A pressed notification whose link is refused is logged.
+tracing = { workspace = true }
 
 # The iOS providers: UIKit's document picker, alert and share sheet and
 # `UIApplication`'s `openURL:` on the main thread, a picked document read
@@ -180,6 +184,7 @@ objc2-foundation = { workspace = true, features = [
     "std",
     "block2",
     "NSArray",
+    "NSBundle",
     # A pick's bookmark, the grant that outlasts the process.
     "NSData",
     "NSDictionary",
@@ -190,6 +195,7 @@ objc2-foundation = { workspace = true, features = [
     "NSObject",
     "NSPathUtilities",
     "NSProcessInfo",
+    "NSSet",
     "NSString",
     "NSURL",
     # A picked document's declared size, an `NSNumber`.

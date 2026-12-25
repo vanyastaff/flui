@@ -128,7 +128,7 @@ pub trait TaskbarBackend: 'static {
 #[derive(Clone)]
 pub struct TaskbarEntry {
     backend: Rc<dyn TaskbarBackend>,
-    state: Rc<std::cell::Cell<EntryState>>,
+    state: Rc<std::cell::Cell<Option<EntryState>>>,
 }
 
 impl TaskbarEntry {
@@ -147,7 +147,7 @@ impl TaskbarEntry {
     }
 
     /// Show `count` on the entry's badge, `None` for no badge, keeping the
-    /// progress.
+    /// progress. On iOS 15 no badge also takes down the notifications shown.
     pub fn set_count(&self, count: Option<u64>) {
         self.update(|state| state.count = count);
     }
@@ -155,7 +155,7 @@ impl TaskbarEntry {
     /// What the entry shows, as the handles last set it.
     #[must_use]
     pub fn state(&self) -> EntryState {
-        self.state.get()
+        self.state.get().unwrap_or_default()
     }
 
     /// Which parts of the entry the system shows.
@@ -165,23 +165,25 @@ impl TaskbarEntry {
     }
 
     fn update(&self, change: impl FnOnce(&mut EntryState)) {
-        let mut state = self.state.get();
+        let mut state = self.state();
         change(&mut state);
-        if state != self.state.get() {
-            self.state.set(state);
+        // The first call is always shown: an icon keeps the count an earlier
+        // process left on it.
+        if self.state.replace(Some(state)) != Some(state) {
             self.backend.show(state);
         }
     }
 }
 
-/// The entry's state one UI runtime's handles share.
+/// The entry's state one UI runtime's handles share, `None` until one of them
+/// sets it.
 #[derive(Default)]
-struct SharedEntry(Rc<std::cell::Cell<EntryState>>);
+struct SharedEntry(Rc<std::cell::Cell<Option<EntryState>>>);
 
 impl fmt::Debug for TaskbarEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TaskbarEntry")
-            .field("state", &self.state.get())
+            .field("state", &self.state())
             .finish_non_exhaustive()
     }
 }
