@@ -996,7 +996,8 @@ impl AppConfig {
     /// §3).
     ///
     /// Without an explicit bound, the engine derives its ceiling from the
-    /// shown windows, at least 256 MiB. The bound holds across every window on
+    /// shown windows, at least 256 MiB: 512 MiB on a card with memory of its own,
+    /// 128 MiB on a phone or a tablet. The bound holds across every window on
     /// the application's GPU context and across device rebuilds; a window's
     /// retained target and what the open frame holds are counted toward it and
     /// never evicted while live.

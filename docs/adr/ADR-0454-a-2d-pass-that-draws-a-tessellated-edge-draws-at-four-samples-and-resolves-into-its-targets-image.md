@@ -345,7 +345,7 @@ one-sample draw into a retained target keeps its aliased edges after the budget 
 `Rgba8Unorm` target is 8,294,400 B and its attachment 33,177,600 B; at 3840x2160, 132,710,400 B,
 and a 3840x2160 `Rgba16Float` attachment 265,420,800 B. Each counts toward the ledger's budget,
 and the ledger refuses one only past its hard limit of four budgets with everything else it
-holds (ADR-0461 §3): under the 256 MiB floor that is 1 GiB, so both draw at `Four`, and a budget
+holds (ADR-0461 §3): 512 MiB at the least on any device, so both draw at `Four`, and a budget
 an application sets low enough that the attachment passes the limit draws its passes at `One`.
 Early-Z admits no segment
 holding tessellated geometry (`replay/flush/early_z.rs:497`, `:647`), so it never runs in a

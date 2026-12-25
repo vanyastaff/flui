@@ -37,7 +37,8 @@
   §2 (the crossings a shared value may make)
 - **Revised:** 2026-12-23: the clip masks of the last draws are a cache too, of eight draws (§1, §2,
   [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §6);
-  2026-12-24: §6, what a device takes before a frame asks
+  2026-12-24: §6, what a device takes before a frame asks;
+  2026-12-25: §3, the floor of the budget follows the kind of the device
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; Skia `chrome/m161`; `flutter/flutter@3.50.1`;
   `zed-industries/gpui@72729192`; `linebender/vello@v0.12.1`; Android `ComponentCallbacks2`
   (<https://developer.android.com/reference/android/content/ComponentCallbacks2>) and AOSP HWUI
@@ -194,8 +195,8 @@ and eviction takes only what can be built again, the cache and transient classes
 retained bytes therefore leave the caches less room, as Skia's graphite cache counts every
 budgeted resource in `fBudgetedBytes` at insert and purges purgeable ones while it is over
 (`graphite/ResourceCache.cpp:176-183`, `purgeAsNeeded`), saveLayer textures, the counterpart of
-the layer textures a frame is lent, included. The budget is the larger of 256 MiB (Skia's
-default, `GrResourceCache.h:91`, `graphite/ContextOptions.h:130-133`) and `w × h × b × 12` summed
+the layer textures a frame is lent, included. The budget is the larger of the floor of the
+device's kind and `w × h × b × 12` summed
 over the shown windows, `b` the bytes per pixel of each window's target format, unless the
 application sets one through `AppConfig::memory_budget`, `GpuContext::set_memory_budget` or
 `HeadlessRenderer::set_memory_budget`. The value lives on the context, so every painter it builds,
@@ -203,13 +204,22 @@ the one after a panicked frame and the one on a rebuilt or adopted device includ
 shown windows' share is refreshed whenever a window is shown, hidden, resized, attached or
 detached, not only at the next draw.
 
+The floor (`BudgetFloor`) is what the device can spare whatever its windows show: 256 MiB, Skia's
+default (`GrResourceCache.h:91`, `graphite/ContextOptions.h:130-133`), on a GPU inside a computer's
+memory and wherever the driver does not say; 512 MiB on a card with memory of its own; 128 MiB on a
+phone or a tablet, where every application lives in one memory and HWUI keeps to twelve images of
+the screen, 124 MiB of 1080x2400 (`CacheManager.cpp`). The size of the memory itself is not read:
+wgpu does not tell it, and asking Vulkan, DXGI and Metal through wgpu's hal takes three `unsafe`
+reads, of which DXGI's needs the adapter that an adopted device does not bring, to choose a number
+that no source ties to that size.
+
 A draw that cannot meet the budget without the entries it uses runs over it: what the open frame
 needs is not refused below the hard limit, four budgets (`HARD_LIMIT_BUDGETS`), and the frame's
 report carries the most it held past the budget (`EngineMemory::overrun`). Past the hard limit
 `MemoryLedger::admit` refuses with `Error::PreparedResourceLimit`, naming the resource, the bytes
 asked for and the limit; `GpuResources::admit_foreground_target` asks it for a frame's foreground
 attachments, and `TextureCache` asks it before creating an image texture or atlas page. Four
-budgets is 1 GiB at the floor: room for
+budgets are 1 GiB at the floor of 256 MiB: room for
 a frame's pinned peak over several 4K `Rgba16Float` windows (66 MiB an image), and a bound under
 what a phone's driver gives an application before it fails the device, where a driver's
 out-of-memory is a lost device on some backends (ADR-0460) and a typed refusal fails one frame.

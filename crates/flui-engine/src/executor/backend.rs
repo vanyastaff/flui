@@ -163,7 +163,7 @@ pub trait RasterBackend {
     fn kept_textures(&self, slot: SlotId) -> TextureUpdates;
 
     /// Bounds the engine's cache and transient GPU memory at `budget` bytes;
-    /// `None` derives the bound from the shown windows, at least 256 MiB
+    /// `None` derives the bound from the shown windows and the kind of the device
     /// (ADR-0461 §3).
     fn set_memory_budget(&mut self, budget: Option<u64>) {
         let _ = budget;

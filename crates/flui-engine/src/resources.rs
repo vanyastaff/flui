@@ -159,6 +159,7 @@ impl GpuResources {
         // Built before `texture_cache` consumes `queue` (and `layer_texture_pool`
         // consumes `device`): the uniform pool keeps its own `Arc` clones.
         let uniform_pool = UniformPool::new(device.clone(), queue.clone());
+        let floor = memory::BudgetFloor::on(device.adapter_info().device_type);
         let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
         let sample_attachments = sample_attachments::SampleAttachments::new(Arc::clone(&device));
@@ -166,7 +167,7 @@ impl GpuResources {
 
         Self {
             domain,
-            memory: memory::MemoryLedger::default(),
+            memory: memory::MemoryLedger::new(None).with_floor(floor),
             prepared: Vec::new(),
             prepared_epoch: Some(0),
             pending_external_leases: Vec::new(),

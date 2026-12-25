@@ -922,6 +922,7 @@ mod tests {
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
         real_gpu_completion_releases_charge();
         competing_submit_faults_keep_charges();
+        a_submit_that_fails_in_an_unwind_is_refused();
         bounded_frame_work_is_not_transient_backpressure();
         active_frame_work_is_separate_from_prior_backlog();
         delayed_allocation_retirement_keeps_retry_durable();
@@ -1138,6 +1139,49 @@ mod tests {
         let next = ledger.begin_frame().expect("next bounded frame");
         drop(ledger.submission().expect("next frame progresses"));
         drop(next);
+    }
+
+    /// A submission whose submit fails while the thread unwinds already keeps its charge and is
+    /// refused: the first panic goes on, and a second one would abort.
+    fn a_submit_that_fails_in_an_unwind_is_refused() {
+        struct SubmitsOnDrop<'a>(Arc<Ledger>, &'a CrossThreadMutex<Option<DomainError>>);
+        impl Drop for SubmitsOnDrop<'_> {
+            fn drop(&mut self) {
+                let permit = Arc::new(self.0.reserve(PreparedCost::objects(1)).expect("room"));
+                let holds = CrossThreadMutex::new(Vec::new());
+                let submitted = submit_and_track(
+                    &self.0,
+                    &holds,
+                    smallvec::smallvec![permit],
+                    None,
+                    Vec::new(),
+                    || -> () { panic!("submit fault") },
+                    |_| (),
+                );
+                *self.1.lock() = submitted.err();
+            }
+        }
+        let cost = PreparedCost::objects(1);
+        let ledger = Ledger::new(PreparedIrLimits {
+            cost,
+            submissions: 1,
+            frame_submissions: 1,
+        });
+        let refused = CrossThreadMutex::new(None);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let _owner = SubmitsOnDrop(Arc::clone(&ledger), &refused);
+            panic!("the first fault");
+        }));
+        let first = outcome.expect_err("the frame unwinds");
+        assert_eq!(
+            first.downcast_ref::<&str>().copied(),
+            Some("the first fault")
+        );
+        assert!(matches!(*refused.lock(), Some(DomainError::Unavailable)));
+        assert!(matches!(
+            ledger.reserve(cost),
+            Err(DomainError::Unavailable)
+        ));
     }
 
     fn competing_submit_faults_keep_charges() {

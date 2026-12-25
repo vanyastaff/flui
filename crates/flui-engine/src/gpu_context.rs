@@ -47,7 +47,7 @@ use crate::{
     painter::FramePainter,
     pipelines::registered::ProgramTable,
     resources::external_textures::KeptTextures,
-    resources::memory::MemoryLedger,
+    resources::memory::{BudgetFloor, MemoryLedger},
     surface::factory::{PendingSurface, SurfaceFactory},
     surface::slot::{SlotDevice, WindowSlot},
 };
@@ -930,7 +930,7 @@ impl GpuContext {
     }
 
     /// Bounds the engine's cache and transient GPU memory at `budget` bytes;
-    /// `None` derives the bound from the shown windows, at least 256 MiB
+    /// `None` derives the bound from the shown windows and the kind of the device
     /// (ADR-0461). The bound holds from the next frame on, across device
     /// rebuilds. A window's retained image and what the frame in flight
     /// uses are outside it.
@@ -953,8 +953,12 @@ impl GpuContext {
         if let Some(memory) = self.with_scene_images(FramePainter::memory_snapshot) {
             return memory;
         }
-        self.unlent_memory()
-            .unwrap_or_else(|| MemoryLedger::new(self.memory_budget).snapshot())
+        self.unlent_memory().unwrap_or_else(|| {
+            let floor = BudgetFloor::on(self.domain.device().adapter_info().device_type);
+            MemoryLedger::new(self.memory_budget)
+                .with_floor(floor)
+                .snapshot()
+        })
     }
 
     /// Releases the charges a panicked painter's ledger retired whose

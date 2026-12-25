@@ -28,8 +28,49 @@ use crate::device::domain::SubmissionSerial;
 /// One mebibyte.
 const MIB: u64 = 1024 * 1024;
 
-/// The least budget the ledger holds, whatever the windows show.
-pub(crate) const MIN_BUDGET_BYTES: u64 = 256 * MIB;
+/// The least budget the windows derive, whatever they show: what the device can spare.
+///
+/// The kind of the device stands for its memory, whose size wgpu does not tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BudgetFloor(u64);
+
+impl BudgetFloor {
+    /// A phone or a tablet, whose GPU shares the memory every application lives in. Android's own
+    /// renderer keeps to twelve images of the screen, which are 124 MiB of 1080 by 2400.
+    const HANDHELD: Self = Self(128 * MIB);
+    /// A GPU inside a computer's memory, one that draws on the processor and one that does not say
+    /// what it is: Skia's default.
+    const SHARED: Self = Self(256 * MIB);
+    /// A card with memory of its own, gigabytes of it that nothing but drawing takes.
+    const DISCRETE: Self = Self(512 * MIB);
+
+    /// The floor on a device of `device_type`.
+    pub(crate) const fn on(device_type: wgpu::DeviceType) -> Self {
+        Self::of(
+            device_type,
+            cfg!(any(target_os = "android", target_os = "ios")),
+        )
+    }
+
+    const fn of(device_type: wgpu::DeviceType, is_handheld: bool) -> Self {
+        match device_type {
+            wgpu::DeviceType::DiscreteGpu => Self::DISCRETE,
+            _ if is_handheld => Self::HANDHELD,
+            _ => Self::SHARED,
+        }
+    }
+
+    /// The floor in bytes.
+    pub(crate) const fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for BudgetFloor {
+    fn default() -> Self {
+        Self::SHARED
+    }
+}
 
 /// How many images of a shown window's size the window-derived budget allows.
 const IMAGES_PER_WINDOW: u64 = 12;
@@ -38,7 +79,7 @@ const IMAGES_PER_WINDOW: u64 = 12;
 /// allocation the open frame asks for is refused with a typed error.
 ///
 /// The budget is twelve images of each shown window; a frame whose working
-/// set passes forty-eight of them (1 GiB at the floor) is a degenerate scene,
+/// set passes forty-eight of them (1 GiB at the floor of 256 MiB) is a degenerate scene,
 /// nested masks or filters over the whole window, and refusing its frame is
 /// what the device's 256 MiB prepared cap did before, scaled to the windows
 /// so that a 4K float window is never refused.
@@ -266,6 +307,7 @@ pub(crate) struct MemoryLedger {
     /// The charges: retained images, offscreen targets and retiring bytes.
     charged: EngineMemory,
     explicit_budget: Option<u64>,
+    floor: BudgetFloor,
     window_budget: u64,
     tick: DrawTick,
     /// Charges of objects that submitted work may still read, each released
@@ -321,6 +363,12 @@ impl MemoryLedger {
             explicit_budget: explicit,
             ..Self::default()
         }
+    }
+
+    /// The ledger of a device whose budget the windows derive stays at `floor` or above.
+    pub(crate) fn with_floor(mut self, floor: BudgetFloor) -> Self {
+        self.floor = floor;
+        self
     }
 
     /// Charges `bytes` of `holder` in `class`.
@@ -418,10 +466,10 @@ impl MemoryLedger {
     }
 
     /// The bound on the four classes together: the application's, or the
-    /// larger of [`MIN_BUDGET_BYTES`] and the shown windows' share.
+    /// larger of the device's [`BudgetFloor`] and the shown windows' share.
     pub(crate) fn budget(&self) -> u64 {
         self.explicit_budget
-            .unwrap_or_else(|| self.window_budget.max(MIN_BUDGET_BYTES))
+            .unwrap_or_else(|| self.window_budget.max(self.floor.bytes()))
     }
 
     /// The whole past which an allocation the open frame asks for is
@@ -743,16 +791,37 @@ mod tests {
     #[test]
     fn the_budget_is_the_applications_or_the_larger_of_the_floor_and_the_windows() {
         let mut ledger = MemoryLedger::new(None);
-        assert_eq!(ledger.budget(), MIN_BUDGET_BYTES);
+        assert_eq!(ledger.budget(), BudgetFloor::default().bytes());
         // A 4K window of eight-byte pixels: 3840 * 2160 * 8 * 12 bytes.
         ledger.set_window_budget([(3840, 2160, 8)]);
         assert_eq!(ledger.budget(), 3840 * 2160 * 8 * 12);
         ledger.set_window_budget([(100, 100, 4)]);
-        assert_eq!(ledger.budget(), MIN_BUDGET_BYTES);
+        assert_eq!(ledger.budget(), BudgetFloor::default().bytes());
         ledger.set_explicit_budget(Some(MIB));
         assert_eq!(ledger.budget(), MIB);
         assert_eq!(ledger.snapshot().budget, MIB);
         assert_eq!(ledger.hard_limit(), 4 * MIB);
+    }
+
+    /// What a device can spare follows its kind, and a window that asks for more still gets it.
+    ///
+    /// Red-check: leave the floor out of `budget` and a card of its own memory gets the default.
+    #[test]
+    fn the_floor_of_the_budget_follows_the_kind_of_the_device() {
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        let on = |device_type, is_handheld| {
+            let floor = BudgetFloor::of(device_type, is_handheld);
+            let mut ledger = MemoryLedger::new(None).with_floor(floor);
+            let floor = ledger.budget();
+            ledger.set_window_budget([(3840, 2160, 8)]);
+            assert_eq!(ledger.budget(), floor.max(3840 * 2160 * 8 * 12));
+            floor / MIB
+        };
+        assert_eq!(on(DiscreteGpu, false), 512);
+        for device_type in [IntegratedGpu, VirtualGpu, Cpu, Other] {
+            assert_eq!(on(device_type, false), 256, "{device_type:?}");
+            assert_eq!(on(device_type, true), 128, "{device_type:?}, in a hand");
+        }
     }
 
     /// A holder of entries `(tick, bytes)` of one class, under `kind`; its
