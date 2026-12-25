@@ -80,6 +80,38 @@ impl<C: Connection> Tester<C> {
     }
 }
 
+impl<C: Connection> Tester<C> {
+    /// Drive the window `connection` holds, whatever its size and its scale are: for a test of what holds in
+    /// any window, as a device's own is. A scenario written for one window is [attached](Self::attach) to it.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_attach_any`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn attach_any(connection: C) -> Self {
+        match Self::try_attach_any(connection) {
+            Ok(tester) => tester,
+            Err(error) => error.raise(),
+        }
+    }
+
+    /// [`attach_any`](Self::attach_any), for an application that may show no window.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the application showed no window in time, and [`TestError::Unanswered`] when
+    /// it did not answer.
+    #[track_caller]
+    pub fn try_attach_any(mut connection: C) -> Result<Self, TestError> {
+        let caller = Location::caller();
+        match connection.window() {
+            Ok(window) => Ok(Self::over(connection, window)),
+            Err(error) => Err(unplaced(&connection, caller, error)),
+        }
+    }
+}
+
 /// The error of an attach whose connection could not say what its window is: there is no window
 /// to read, so the diagnosis holds the clock alone.
 fn unplaced(

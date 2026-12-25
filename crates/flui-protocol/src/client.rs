@@ -85,6 +85,42 @@ pub trait Connection {
     }
 }
 
+/// A borrowed connection drives the window its lender does, and gives the connection back with its borrow: a
+/// test that goes on with what only its target has lends it to a tester for the steps between.
+impl<C: Connection> Connection for &mut C {
+    fn window(&mut self) -> Result<WindowId, CallError> {
+        C::window(self)
+    }
+
+    fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
+        C::call::<M>(self, params)
+    }
+
+    fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError> {
+        C::wait(self, condition, limit)
+    }
+
+    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+        C::perform(self, actions)
+    }
+
+    fn now(&self) -> ClockReading {
+        C::now(self)
+    }
+
+    fn end_checks(&self) -> EndChecks {
+        C::end_checks(self)
+    }
+
+    fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
+        C::finish(self, checks)
+    }
+
+    fn write_frame_capture(&mut self, step: u64, directory: &Path) -> FrameCaptureWrite {
+        C::write_frame_capture(self, step, directory)
+    }
+}
+
 /// What [`Connection::write_frame_capture`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
