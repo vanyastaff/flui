@@ -9,14 +9,13 @@
 use super::generated::advanced_blend;
 use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
-// ── Byte-identity gate (generated `BlendUniforms` vs the WGSL block) ──────────
+// ── Layout gate ───────────────────────────────────────────────────────────────
 
-// These const assertions are the layout gate.  If wgsl_bindgen generates a
-// struct whose layout differs from the former hand-written `BlendUniformData`,
-// this file fails to compile — the layout drift must be fixed, not suppressed.
+// The uniform bytes go to the GPU as the Rust struct lays them out, so the
+// generated `BlendUniforms` must place every field where `advanced_blend.wgsl`
+// reads it: a generator or a type map that moves one fails these assertions.
 //
-// Generated `BlendUniforms` must match `BlendUniforms` in `advanced_blend.wgsl`
-// and the former hand-written struct byte-for-byte.  WGSL §13.4.1 alignment:
+// WGSL §13.4.1 alignment:
 // `vec4`→16, `vec2`→8, `f32`/`u32`→4, `vec3`→16 (rounded up); struct size is a
 // multiple of 16.
 //
@@ -68,11 +67,9 @@ const _GENERATED_BLEND_FIELD_OFFSET_CHECKS: () = {
 /// | 2       | FS       | 2D float texture        | Backdrop copy (premultiplied)|
 /// | 3       | FS       | Non-filtering sampler   | Nearest + ClampToEdge        |
 ///
-/// The `Stage` column is the actual shader usage.  The generated
-/// `WgpuBindGroup0` layout marks every binding `VERTEX_FRAGMENT` (wgsl_bindgen
-/// does not derive per-stage visibility); this is wider than the former
-/// hand-written descriptor (bindings 1–3 were FRAGMENT-only) but permissive —
-/// wgpu accepts it and the GPU readback suite confirms bit-identical output.
+/// The `Stage` column is where the shader reads the binding. The generated
+/// layout marks every binding `VERTEX_FRAGMENT`, because `wgsl_bindgen` derives
+/// no per-stage visibility; wgpu accepts a layout wider than its use.
 ///
 /// ## Blend state
 ///

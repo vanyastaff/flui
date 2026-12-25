@@ -52,7 +52,7 @@ pub use text_store::{
 };
 pub use window::{
     Appearance, Availability, Capabilities, Capability, CloseAnswer, CloseCause, CursorGrab,
-    Execution, InsetCurve, InsetMotion, KeyboardInset, SizeConstraints, SystemControls,
+    Execution, InsetCurve, InsetMotion, KeyboardInset, PopupArea, SizeConstraints, SystemControls,
     WindowFrame, WindowGeometry, WindowLevel, WindowMetrics, WindowMode, WindowPosition,
     WindowState,
 };

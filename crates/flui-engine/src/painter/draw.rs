@@ -430,7 +430,7 @@ impl super::FramePainter {
     /// `flush_advanced_shape` can dst-read the backdrop.
     ///
     /// Tessellation quality is governed by the current CTM scale (see
-    /// `current_max_scale`).
+    /// `GpuStateStack::max_scale`).
     ///
     /// A paint with both a shader and a mask filter draws the shader through
     /// the path's blurred coverage, as a rectangle, a rounded rectangle, a

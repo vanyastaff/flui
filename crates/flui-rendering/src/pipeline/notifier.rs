@@ -4,9 +4,13 @@
 //! [`SharedNotifier`]; a wake takes an owned snapshot of the callback and
 //! delivers it after every guard is released.
 
+use std::sync::Arc;
+
+use flui_foundation::sync::CrossThreadMutex;
+
 /// A callback the notifier holds. Shared, so a wake takes
 /// an owned snapshot and runs it after every guard is released.
-type SharedCallback = std::sync::Arc<dyn Fn() + Send + Sync>;
+type SharedCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// An owned snapshot of one notifier callback, taken under the notifier's
 /// lock and delivered after it is released.
@@ -82,8 +86,7 @@ impl VisualUpdateNotifier {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        self.need_visual_update
-            .replace(std::sync::Arc::new(callback))
+        self.need_visual_update.replace(Arc::new(callback))
     }
 }
 
@@ -98,7 +101,7 @@ impl VisualUpdateNotifier {
 /// its replacement for every wake that starts after it returns; a wake already
 /// in flight finishes with the callback it took.
 #[derive(Clone, Default)]
-pub(crate) struct SharedNotifier(std::sync::Arc<parking_lot::RwLock<VisualUpdateNotifier>>);
+pub(crate) struct SharedNotifier(Arc<CrossThreadMutex<VisualUpdateNotifier>>);
 
 impl std::fmt::Debug for SharedNotifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -109,7 +112,7 @@ impl std::fmt::Debug for SharedNotifier {
 impl SharedNotifier {
     /// A snapshot of the visual-update callback.
     pub(crate) fn visual_update(&self) -> DeferredVisualUpdate {
-        let callback = self.0.read().need_visual_update.clone();
+        let callback = self.0.lock().need_visual_update.clone();
         DeferredVisualUpdate(DeferredCallback(callback))
     }
 
@@ -119,6 +122,6 @@ impl SharedNotifier {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        self.0.write().replace_need_visual_update(callback)
+        self.0.lock().replace_need_visual_update(callback)
     }
 }

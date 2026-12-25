@@ -9,6 +9,16 @@ struct ImageSourceFilter {
     padding: vec2<u32>,
 }
 
+// A premultiplied colour as straight RGBA, the space `filter_matrix` and
+// `filter_gamma` read. A transparent colour is black.
+fn straightened(premultiplied: vec4<f32>) -> vec4<f32> {
+    var rgb = vec3<f32>(0.0);
+    if premultiplied.a > 0.0 {
+        rgb = premultiplied.rgb / premultiplied.a;
+    }
+    return vec4<f32>(rgb, premultiplied.a);
+}
+
 fn matrix_channel(straight: vec4<f32>, weights: vec4<f32>, offset: f32) -> f32 {
     // WGSL permits indeterminate results after overflow, even with a later
     // clamp. Bound the dot product and guard rescaling instead. Inputs and
