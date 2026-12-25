@@ -149,13 +149,17 @@ method, can separate a chip from its position?
   removes a character has to rewrite the value under the input method that is editing it.
 - A write keeps what it hands back. An input method, an application and assistive technology
   each write text they read: a reconversion confirmed or cancelled writes its range again, and
-  a whole value is set to the old one less a word. A chip whose character is in the text a
-  write brings is there after that write. One write is the unit: a chip whose character one
-  write drops is gone with that write, and a later write that brings a U+FFFC brings a
-  character.
+  a whole value is set to the old one less a word. A chip whose character is in the text an
+  edit brings is there after that edit. The unit is one edit of the document, which for an
+  input session is everything it writes at one place under one lock of the store: a Wayland
+  input method's `done` deletes and commits in separate writes
+  (`text/linux/text_input.rs:529`), and a text service may call TSF's `SetText` more than
+  once under the lock it was granted. A chip whose character an edit drops is gone with that
+  edit, and a later edit that brings a U+FFFC brings a character.
 - Every writer of text gets the same answer. A rule two hosts hold, as the narrowing of a new
   value is held by the web and Android hosts on `main` (`text/ime.rs:82`), leaves the others,
-  an application's `set_text` and a screen reader's set of the value with another.
+  an application's `set_text` and a screen reader's set of the value with another. A rule one
+  host holds for the edits it splits leaves the next host that splits one without it.
 - Text does not say which of two equal characters a writer kept. An identity guessed wrong
   leaves one chip standing under another's id, which an application reads as the wrong
   recipient; a chip that became a character is visible and harms nothing.
@@ -201,6 +205,8 @@ method, can separate a chip from its position?
     serve only a field without one.
 16. The box sizes are part of what a text is shaped from, so that another size is another
     shaping.
+17. The value of option 1 with each write of an input session read alone, a host folding into
+    one write the edits it splits.
 
 ## Decision
 
@@ -1091,10 +1097,11 @@ The controller's writes are the ones of `main`, each a `replace` of a range: the
 deletion and replacement (`controller.rs:69`, `:79`), an insertion (`:640`, `:659`), and
 `set_text`, which assigns a new text today (`:689`) and becomes a `replace` of the whole
 range, so §9 narrows it. With the text the value already holds it stays the no-op it is
-(`:685`). A session's edits arrive as range replacements (`Doc::replace`, `text_store.rs:193`):
-each is one `EditingText::replace`, so a placeholder outside the range keeps its id through
-the session and through the write-back (`write_session`, `controller.rs:1139`, the assignment
-at `:1151`), and one inside it stays or goes by §9 for that one write. A journal replay
+(`:685`). A session's edits arrive as range replacements (`Doc::replace`, `text_store.rs:193`),
+and the store makes one `EditingText::replace` of the writes of a lock that touch (below), so
+a placeholder outside what a session wrote keeps its id through the session and through the
+write-back (`write_session`, `controller.rs:1139`, the assignment at `:1151`), and one inside
+it stays or goes by §9 for that replace. A journal replay
 restores a document by one replace of the whole range
 (`crates/flui-native/src/journal/store.rs:474`), which §9 narrows the same way.
 
@@ -1150,13 +1157,13 @@ Three readers of the text as a string, and what each answers:
   value.
 
 A change of ids alone, with the same text, is a change of the value. It comes from
-`set_value`, from a chip removed and another inserted at its offset between two reports, and
-from a session whose writes removed a chip and wrote a character where it stood. Each
-comparison of two documents says what it compares:
+`set_value` and from a chip removed and another inserted at its offset between two reports.
+A session does not make one: writes of one lock that leave a stretch's text as it was change
+nothing (below). Each comparison of two documents says what it compares:
 
 | Comparison | Compares | So an id-only change |
 |---|---|---|
-| A session's working copy against its original (`text_store.rs:604`) | `Doc`'s derived equality, text and ids | is written back |
+| The value a lock leaves against the one it opened with (`text_store.rs:604`) | text and ids | does not arise from a session's own writes, and would be written back |
 | The last report against the controller (`report_app_changes`, `:511`) | the text as a string, for `changed`; the record of what was reported takes the new document either way (`:534`, `:575`) | sends the platform nothing: its document holds characters, and they did not change. No `TextChange` of an empty range is sent |
 | `on_changed` (`write_back`, `:638`, `:664`; `EditObserver::around`, `edit_observer.rs:30`, the comparison at `:49`) | the committed value, text and ids | is reported, with the committed text, and the application reads `value()` for the ids |
 | A cut that waits for the clipboard (`cut_answer`, `clipboard.rs:135`, the guard at `:150`) | the value and the selection the cut wrote | is another value: the cut deletes nothing |
@@ -1165,17 +1172,55 @@ comparison of two documents says what it compares:
 `on_changed` hears an id-only change because an application that keeps a chip's data by
 `PlaceholderId` has to learn that the chip is gone when the text did not move.
 
-A host hands the store one platform edit as one write, since one write is what §9 reads.
-TSF's `SetText`, AppKit's `setMarkedText` and `insertText`, UIKit's `replaceRange`, and an
-Android edit are one `replace` each today (`text/windows/acp.rs:377`,
-`text/apple/client.rs:759`, `:784` and `:873`, `text/apple/ios/responder.rs:424`,
-`text/android.rs:236`), and the web host narrows the element's new value to the range that
-changed (`field_change`, `text/web.rs:363`), so text written back unchanged is no write at
-all. The Linux host is the one that splits an edit: `apply` (`text/linux/text_input.rs:529`)
-removes the last preedit, deletes around the selection, inserts the commit and inserts the
-new preedit as separate writes. The field change folds one `done` into one `replace` of the
-span those writes cover, whose text is the commit followed by the new preedit, so a `done`
-that deletes a chip's character and commits it again keeps the chip.
+**The writes of one lock that touch are one replace.** §9 reads one `replace`, and a
+controller method is one. Most platform edits are one too: TSF's `SetText`, AppKit's
+`setMarkedText` and `insertText`, UIKit's `replaceRange`, and an Android edit are one
+`replace` each today (`text/windows/acp.rs:377`, `text/apple/client.rs:759`, `:784` and
+`:873`, `text/apple/ios/responder.rs:424`, `text/android.rs:236`), and the web host narrows
+the element's new value to the range that changed (`field_change`, `text/web.rs:363`), so
+text written back unchanged is no write at all. Two edits are several writes. The Linux host
+applies one `done` in the protocol's order: `apply` (`text/linux/text_input.rs:529`) removes
+the last preedit, deletes around the selection, inserts the commit and inserts the new
+preedit. A text service under TSF may delete a range and write it again in two `SetText`
+calls of one lock. Read one write at a time, each deletes a chip in its first write and
+brings back a character in its second.
+
+Both run under one lock of the store, which keeps the document the lock opened with
+(`original`, `text_store.rs:596`), hands the platform a working copy (`:599`) and writes back
+once when the lock is released (`:604`, `write_back`, `:619`). The unit is so the lock, and
+the seam holds it for every host:
+
+```rust
+// crates/flui-widgets/src/text/text_store.rs
+/// The stretches of a session's original that its writes replaced, in text order and no two
+/// touching, each with the range it has in the working copy.
+struct Replaced { /* private */ }
+```
+
+`Doc::replace` (`text_store.rs:193`) writes the working copy's text, as today, and records
+its range in `Replaced`: a write whose range overlaps or abuts a recorded stretch widens that
+stretch, and a write that touches none adds one. During the lock the working copy is text,
+which is all a platform reads of it. When the lock is released the store applies each stretch,
+the last first so that the offsets of the others hold,
+to the original value as one `EditingText::replace`, whose text is what the working copy
+holds there, and the value that leaves is what is compared with the original and written
+back. Identity is so decided once for each place a session wrote, when what the session made
+of it is known.
+
+- A `done` that deletes around the cursor over a chip and commits the chip's character again
+  is one replace that hands the character back, and keeps the chip. The Linux host's `apply`
+  stays as it is.
+- Two `SetText` calls of one lock over one range are one replace with the text the second
+  left.
+- Writes of one lock that do not touch stay apart: a chip deleted in one place and a letter
+  typed in another are two replaces, and neither counts the other's U+FFFC.
+- A range the platform names stays as narrow as it was named: a backspace over the second of
+  three adjacent chips is one stretch of that one character (§9).
+- A typed key is one entry, and a lock's writes are few: the list costs nothing a session
+  can measure.
+
+What one lock drops and a later lock brings back is still two edits: that chip returns as a
+character.
 
 **A composition over a chip.** The composition's origin (`ComposingState.origin`,
 `controller.rs:242`; `Doc.origin`, `text_store.rs:118`; the ledger's removed text,
@@ -1183,11 +1228,11 @@ that deletes a chip's character and commits it again keeps the chip.
 read to build the committed text (`Doc::committed`, `text_store.rs:150`) and no path writes it
 into the value: an input method that cancels writes the old text itself, as a `replace`. So an
 input method that marks a range holding a chip, writes marked text that still holds the
-character, and commits or cancels keeps the chip at each write. One that writes marked text
-without the character removes the chip at that write, when its own document stops holding the
-character too, and a U+FFFC it writes later is a character: the chip returns as a character,
-and the field's undo of the composition puts the chip back. The runs owed on devices show
-whether any host's input method does that.
+character, and commits or cancels keeps the chip at each lock. One that writes marked text
+without the character, and ends its lock so, removes the chip then, when its own document
+stops holding the character too, and a U+FFFC it writes under a later lock is a character:
+the chip returns as a character, and the field's undo of the composition puts the chip back.
+The runs owed on devices show whether any host's input method does that.
 
 **The browser's own undo.** The web host's editor is an element with a history of its own,
 cleared when script replaces the element's value (`text/web.rs:799`). An undo the browser
@@ -1301,6 +1346,7 @@ impl EditableText {
 | The regions among the children | The paragraph's layout: `semantics_regions` derives them in each semantics pass (`paragraph.rs:1183`) | The two lists the walk reads (`semantics.rs:958`, `:1084`) | A third list read by the same walk in the same pass (§6); nothing keeps it between passes |
 | The editing value | `ControllerInner` | The shared handle's other holders: `SessionWrite.text` (`controller.rs:199`), the history's text and its steps' stretches (`edit_history.rs:36`, `:23`), `Doc.text` in a session's working copy and its `original` (`text_store.rs:112`, `:599`, `:596`), the last reported document (`:226`), a publication's snapshot (`:123`), the change owed to `on_changed` (`:791`), the field view's text (`field_view.rs:32`); the `String` `text()` returns (`controller.rs:467`) and the one `selected_text()` returns (`:542`); the semantics value (`field_view.rs:234`); the masked text (`obscuring.rs:55`); the editable's plain text (`editable.rs:613`); the composition's origin (`controller.rs:242`, `text_store.rs:118`, `composition_ledger.rs:76`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:363`) | The handle's holders hold the value, text and ids, shared and copied on a write (§10); a step's stretches hold the ids of their placeholders. `text()`, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
 | The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | `Doc` holds the value. The comparison that decides a write-back (`:604`) sees a change of ids as a change, the one that tells the platform (`:511`) compares text, and the mirror takes the new document in both (§10) |
+| What a session wrote, by place | The session of one lock: `Replaced`, written by `Doc::replace` alone (§10) | None: each write is applied to the text and forgotten | Read once, when the lock is released, to make the replaces of the original value; dropped with the session, also one whose generation is stale |
 | A placeholder's id | The value that minted it | None | The key of the field's child for it (§11), derived in each build; a step of the history, which gives it back to the same value (§10). No other value holds it (§9) |
 
 ### What acceptance writes, and what each change rewrites
@@ -1385,7 +1431,6 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 | `crates/flui-widgets/src/text/controller.rs:1`, `:136` and `:539` | the controller owns a text buffer; `selected_text` is the selected text | the field change |
 | `crates/flui-widgets/src/text/shared_text.rs:10` and `crates/flui-widgets/src/text/text_store.rs:108` | the handle shares a text; the document is the controller's fields in UTF-8 bytes | the field change |
 | `crates/flui-widgets/src/text/editable_text/clipboard.rs:102` and `:254` | a cut deletes what the clipboard took; a claim follows the selection | the field change: a selection of placeholders alone (§11) |
-| `crates/flui-native/src/text/linux/text_input.rs:528` | one `done`'s edits are applied in the protocol's order | the field change: as one write |
 
 ### What each change builds
 
@@ -1398,8 +1443,8 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
   `SemanticsRegions::among_children` in `flui-semantics` with its walk in `flui-rendering`,
   the `children` hook in `flui-view`, the selection area's copy, and the gallery story.
 - **The field change** builds §5 for `RenderEditable`, §9 to §11, the field's part of §6 and
-  the Linux host's one write for a `done` (§10), with the gallery story and the
-  `coverage.toml` rows. It owes runs on each host as rows of
+  the store's one replace for the writes of a lock that touch (§10), with the gallery story
+  and the `coverage.toml` rows. It owes runs on each host as rows of
   `crates/flui-native/platform-parity.toml`: composing and deleting beside a placeholder; a
   reconversion over a selection that holds one, committed unchanged, committed as another
   candidate and cancelled; an undo after a deleted chip, by the chord and by the platform's
@@ -1425,6 +1470,9 @@ Each change carries its `changelog.d` fragment (§8).
 - Good, because a store never changes text an input method wrote, and a chip stays through a
   write that hands its character back, by the same rule for a host, an application and
   assistive technology.
+- Good, because what an input session writes at one place under one lock is read as one edit,
+  at the seam: a Wayland `done` and two `SetText` calls keep a chip they write back, and no
+  host folds its own writes.
 - Good, because `text()`, edited and written back with `set_text`, removes only the chips
   whose characters the edit removed.
 - Good, because an undo puts a chip back under its id, also after a screen reader set the
@@ -1453,8 +1501,8 @@ Each change carries its `changelog.d` fragment (§8).
 - Bad, because a stretch that holds as many U+FFFC as before keeps its chips also when the
   writer did not copy their characters: a paste of text with one U+FFFC over a selection that
   holds one chip leaves the chip.
-- Bad, because a chip that is cut and pasted, or removed by one write of an input method and
-  written back by a later one, returns as a character; the field's undo is what brings it
+- Bad, because a chip that is cut and pasted, or removed under one lock of an input method and
+  written back under a later one, returns as a character; the field's undo is what brings it
   back. A clipboard format of the field's own or an origin that carries ids would bring it
   back without one.
 - Bad, because the web host's element has an undo history of its own, which puts back a
@@ -1639,9 +1687,13 @@ Each change carries its `changelog.d` fragment (§8).
   `the_inline_child_builder_runs_with_the_controller_released` (a builder that edits the
   controller) and `an_obscured_field_masks_a_placeholder_and_builds_no_child`. The scenario
   `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` keeps its baselines.
-  In `flui-native`, beside the Linux host's model
-  (`crates/flui-native/src/text/linux/text_input/tests.rs`):
-  `a_done_that_deletes_around_the_cursor_and_commits_is_one_write`.
+  Beside the store, `the_writes_of_one_lock_that_touch_are_one_replace` (the writes of a
+  `done`: the preedit removed, a deletion around the cursor over a chip, the commit that brings
+  its character back and a new preedit, after which the chip has its id; two replaces of one
+  range, the second bringing the character back; a chip deleted in one place and a letter typed
+  in another, which removes that chip alone; a backspace over the second of three adjacent
+  chips, which removes that one; and the first two again under two locks, where the chip
+  returns as a character).
 - **Runs owed on devices** are the rows the field change adds to
   `crates/flui-native/platform-parity.toml`.
 
@@ -1798,6 +1850,16 @@ Each change carries its `changelog.d` fragment (§8).
   is what Flutter pays and the first target rules out, and a paragraph kept by the cache
   would be found only at the box sizes it was shaped with.
 
+### 17. Each write of an input session read alone
+
+- Good, because the store applies a write as it arrives and keeps nothing for the lock.
+- Bad, because a `done` of a Wayland input method that deletes around the cursor and commits
+  is then four writes (`text/linux/text_input.rs:529`): the chip it wrote back is a
+  character, unless that host folds them, which is a rule one host holds.
+- Bad, because a text service that calls `SetText` twice under one lock of TSF has no host
+  code between the two calls to fold them, and the next host that splits an edit has to know
+  the rule exists.
+
 ## More information
 
 - Parley: `InlineBox` and its rules (`parley-0.14.0/src/inline_box.rs:15`, the baseline at
@@ -1842,10 +1904,11 @@ Each change carries its `changelog.d` fragment (§8).
   walk of §6 with a region among the children, and a chip's node under a field's. The rows of
   "Confirmation" settle each; a row that fails for a cause in Parley is reported upstream and
   listed in `docs/gaps.md`, not worked around with a second placement pass.
-- Not known until a device run: whether an input method removes a chip's character in one
-  write and writes it back in a later one. §9 reads one write, so that chip returns as a
-  character and the field's undo restores it; the remedy without an undo is an origin that
-  carries ids (§10). Also not known: which undo a chord reaches in a browser (§10), what each
+- Not known until a device run: whether an input method removes a chip's character under one
+  lock and writes it back under a later one. The store reads one lock (§10), so that chip
+  returns as a character and the field's undo restores it; the remedy without an undo is an
+  origin that carries ids (§10). Also not known: whether a text service under TSF splits one
+  edit over two locks, which undo a chord reaches in a browser (§10), what each
   host's screen reader speaks at the U+FFFC of a field's value, and whether one that sets the
   value writes the character back. All are rows the field change owes
   (`crates/flui-native/platform-parity.toml`).
@@ -1854,8 +1917,8 @@ Each change carries its `changelog.d` fragment (§8).
   "Confirmation" are written through the harness and hold in both.
 - Revisit when the field gains a clipboard format of its own (a cut chip then has a value to
   return from), when the controller gains formatters (the place to remove a foreign U+FFFC),
-  when a device run shows an input method that restores a chip's character across two
-  writes, when an application needs a value restored under its old ids, which a restore of
+  when a device run shows an input method that restores a chip's character across two locks,
+  when an application needs a value restored under its old ids, which a restore of
   a snapshot into the controller that made it would give, or when a paragraph needs a box the
   text flows around: Parley's `FloatedBox` is the form, and it is a second kind of box, not a
   placeholder.
