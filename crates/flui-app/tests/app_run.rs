@@ -390,6 +390,12 @@ pub(crate) fn an_application_that_quits_under_the_end_ends_the_test_clean() {
     let app = shared.app.take().expect("the application is up");
     app.request_quit().expect("the loop takes the quit");
     t.finish();
+
+    let (mut run, shared) = start();
+    let app = shared.app.take().expect("the application is up");
+    app.request_quit().expect("the loop takes the quit");
+    let unsettled = run.end_checks().settle(false);
+    assert_eq!(run.finish(&unsettled), [], "nor of an audit alone");
 }
 
 /// The second window of an application, whose state panicked as the user closed it.
@@ -484,6 +490,37 @@ pub(crate) fn a_panic_that_ends_the_run_is_what_the_next_step_says() {
     let report = t.try_finish().expect_err("the run ended with a panic");
     let reasons = failed(&report.unpassed, "run");
     assert_eq!(reasons, ["the run panicked: one note at a time"]);
+}
+
+/// A panic that ended the run fails the end of each connection to it, whichever ends first, and
+/// is no failure of the next run on the thread where nothing ended the first.
+pub(crate) fn a_panic_that_ended_a_run_is_told_of_that_run() {
+    let broken = || {
+        let ready = Rc::new(RefCell::new(None));
+        let windows = Rc::clone(&ready);
+        let application = Application::new()
+            .on_ready(move |_, opens| drop(windows.replace(opens)))
+            .on_open_files(|_: &[OpenedFile], _| panic!("no notes"));
+        let mut run = AppRun::start(application, Text::new("Notes"));
+        let windows: Windows = ready.take().expect("the runner opens windows");
+        let second = windows.open(NewWindow::new(), Text::new("Second"));
+        let other = run.next_window().expect("it opened");
+        let files = [OpenedFile::new("/a.note")];
+        let target = OpenTarget::Application;
+        let app = run.app().expect("the test goes on");
+        app.open(Opened::bounded([], files, target, Launch::Running).0);
+        app.run_owner_turn();
+        drop(second);
+        (run, other)
+    };
+    let (mut first, other) = broken();
+    let unpassed = first.finish(&first.end_checks());
+    assert_eq!(failed(&unpassed, "run"), ["the run panicked: no notes"]);
+    drop(other);
+
+    drop(broken());
+    let run = AppRun::start(Application::new(), Text::new("Hello"));
+    Tester::attach_any(run).finish();
 }
 
 /// The application's own handler of frame failures hears them beside the test, and a check the

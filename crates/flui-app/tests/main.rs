@@ -617,6 +617,10 @@ fn app_run() {
                 app_run::a_panic_that_ends_the_run_is_what_the_next_step_says as fn(),
             ),
             (
+                "app_run::a_panic_that_ended_a_run_is_told_of_that_run",
+                app_run::a_panic_that_ended_a_run_is_told_of_that_run as fn(),
+            ),
+            (
                 "app_run::the_applications_own_handler_still_hears_its_failures",
                 app_run::the_applications_own_handler_still_hears_its_failures as fn(),
             ),

@@ -430,10 +430,11 @@ impl App {
     }
 
     /// Tear the application down, once nothing else holds it: what its code failed with on the
-    /// way, and how the run ended where it did not return.
+    /// way, and how the run ended where it did not return. While another connection holds it, the
+    /// panic that ends it is told already: the test may never end the other.
     fn end(self: Rc<Self>, asking: Option<WindowId>) -> Vec<String> {
         let Some(app) = Rc::into_inner(self) else {
-            return Vec::new();
+            return held_panic().into_iter().collect();
         };
         let ended = match app.run.join() {
             Err(error) => Some(format!("the run failed: {error}")),
@@ -471,9 +472,11 @@ impl Connection for AppRun {
                 None => Err(open.unanswered(!repeats)),
             },
         };
-        // What failed says more than what the call was answered, and is asked last, so that an
-        // unanswered call has let go of its input.
-        open.check()?;
+        // What failed says more than what the call was answered, but an unanswered one is told as
+        // it is: input may still be held, and the test may not go on past that.
+        if !matches!(outcome, Err(CallError::Unanswered { .. })) {
+            open.check()?;
+        }
         outcome
     }
 
@@ -515,6 +518,10 @@ impl Connection for AppRun {
         // settle and no tree to audit, and it may close while it settles.
         if answers(self) {
             let settled = checks.settled(self);
+            // A quit asked for meanwhile has its turn before the audit, which would meet it.
+            if let Some(open) = &self.open {
+                open.app.run.run_owner_turn();
+            }
             if answers(self) {
                 unpassed.extend(settled);
                 unpassed.extend(checks.audited(self));

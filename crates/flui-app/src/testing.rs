@@ -38,8 +38,8 @@ use flui_view::View;
 
 use crate::app::application::{DesktopRun, StartupWindow};
 use crate::app::runner::{
-    RasterFactory, StandInRenderers, StartedLoop, loop_turn_deadline, loop_wake_deadline,
-    start_loop,
+    RasterFactory, StandInRenderers, StartedLoop, forget_unreported_panic, loop_turn_deadline,
+    loop_wake_deadline, start_loop,
 };
 use crate::app::{AppHandle, Application, LaunchError};
 
@@ -187,6 +187,7 @@ impl HeadlessRun {
         V: View + Clone + 'static,
         F: FnMut(&AppHandle) -> V + 'static,
     {
+        forget_unreported_panic();
         let turns = platform.owner_turns();
         let host_events = platform.host_events();
         let windows = platform.open_windows();
