@@ -1128,8 +1128,8 @@ fn a_retry_beside_a_contained_panic_is_retried() {
 
     for withheld in [false, true] {
         let (mut ui_runtime, mut slot, slots) = window_shown();
-        let reports = Rc::new(RefCell::new(Vec::new()));
-        let seen = Rc::clone(&reports);
+        let reports = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&reports);
         ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
             let is_a_panic = matches!(report.kind, FrameFailureKind::CallbackPanic { .. });
             seen.borrow_mut().push((is_a_panic, report.disposition));
