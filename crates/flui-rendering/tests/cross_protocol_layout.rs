@@ -16,10 +16,8 @@
 //!   * `crates/flui-rendering/src/pipeline/owner/subtree_arena.rs` `layout_sliver_subtree_borrowed`
 //!   * `crates/flui-rendering/src/protocol/box_protocol.rs` `ErasedBoxLayoutContext::layout_sliver_child`
 
-use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::geometry::Size;
 use flui_foundation::{Leaf, Variable};
@@ -77,7 +75,7 @@ fn make_sliver_constraints() -> SliverConstraints {
 struct BoxWithSliverChild {
     sliver_constraints: SliverConstraints,
     /// Records the `SliverGeometry` received from `layout_sliver_child`.
-    captured: Arc<Mutex<Option<SliverGeometry>>>,
+    captured: Rc<Cell<Option<SliverGeometry>>>,
 }
 
 impl std::fmt::Debug for BoxWithSliverChild {
@@ -104,7 +102,7 @@ impl RenderBox for BoxWithSliverChild {
     ) -> flui_rendering::RenderResult<Size> {
         Ok({
             let geom = ctx.layout_sliver_child(0, self.sliver_constraints)?;
-            *self.captured.lock() = Some(geom);
+            self.captured.set(Some(geom));
             ctx.constraints().biggest()
         })
     }
@@ -138,11 +136,11 @@ impl RenderBox for BoxWithSliverChild {
 /// - Parent's `NEEDS_LAYOUT` is cleared (poison engaged — bounded retry).
 pub(crate) fn cross_protocol_layout_sliver_child_on_box_child_returns_zero_and_poisons() {
     let sc = make_sliver_constraints();
-    let captured: Arc<Mutex<Option<SliverGeometry>>> = Arc::new(Mutex::new(None));
+    let captured: Rc<Cell<Option<SliverGeometry>>> = Rc::new(Cell::new(None));
 
     let parent_obj: Box<dyn RenderObject<BoxProtocol>> = Box::new(BoxWithSliverChild {
         sliver_constraints: sc,
-        captured: Arc::clone(&captured),
+        captured: Rc::clone(&captured),
     });
     // Deliberately insert a Box child, not a Sliver child.
     let box_child: Box<dyn RenderObject<BoxProtocol>> = Box::new(RenderColoredBox::red(40.0, 40.0));
@@ -166,7 +164,7 @@ pub(crate) fn cross_protocol_layout_sliver_child_on_box_child_returns_zero_and_p
     );
 
     let geom = captured
-        .lock()
+        .get()
         .expect("perform_layout must have called layout_sliver_child");
     assert_eq!(
         geom,

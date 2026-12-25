@@ -583,16 +583,16 @@ mod tests {
     /// the render object's current state through a mark-scoped pass".
     #[derive(Debug)]
     struct MutableLeaf {
-        label: std::sync::Arc<parking_lot::Mutex<String>>,
+        label: std::rc::Rc<std::cell::RefCell<String>>,
         boundary: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl MutableLeaf {
-        fn labeled(text: &str) -> (Self, std::sync::Arc<parking_lot::Mutex<String>>) {
-            let label = std::sync::Arc::new(parking_lot::Mutex::new(text.to_owned()));
+        fn labeled(text: &str) -> (Self, std::rc::Rc<std::cell::RefCell<String>>) {
+            let label = std::rc::Rc::new(std::cell::RefCell::new(text.to_owned()));
             (
                 Self {
-                    label: std::sync::Arc::clone(&label),
+                    label: std::rc::Rc::clone(&label),
                     boundary: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 },
                 label,
@@ -624,7 +624,7 @@ mod tests {
             config: &mut flui_semantics::SemanticsConfiguration,
         ) {
             config.set_semantics_boundary(self.boundary.load(std::sync::atomic::Ordering::Relaxed));
-            config.set_label(self.label.lock().as_str());
+            config.set_label(self.label.borrow().as_str());
         }
     }
 
@@ -763,13 +763,13 @@ mod tests {
     /// last delivered update. Before that diff, every marked-but-unchanged
     /// pass republished the entire tree.
     fn an_identical_second_semantics_pass_publishes_nothing() {
-        let captured = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let sink = std::sync::Arc::clone(&captured);
+        let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&captured);
 
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(
             move |update: &flui_semantics::TreeUpdate| {
-                sink.lock().push(update.clone());
+                sink.borrow_mut().push(update.clone());
             },
         ));
         let root_id = owner.set_root_render_object(Box::new(SemanticBox::labeled("Submit")));
@@ -784,7 +784,7 @@ mod tests {
             .run_semantics()
             .expect("first semantics pass");
         assert_eq!(
-            captured.lock().len(),
+            captured.borrow().len(),
             1,
             "the first pass publishes the initializing full tree"
         );
@@ -800,7 +800,7 @@ mod tests {
             .expect("second semantics pass");
 
         assert_eq!(
-            captured.lock().len(),
+            captured.borrow().len(),
             1,
             "a pass that reassembles an identical tree must publish nothing"
         );
@@ -810,12 +810,12 @@ mod tests {
     /// render nodes, and republishes only the node whose payload changed. The sibling
     /// branch is neither described nor republished.
     fn a_local_change_describes_only_the_changed_path() {
-        let captured = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let sink = std::sync::Arc::clone(&captured);
+        let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&captured);
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(
             move |update: &flui_semantics::TreeUpdate| {
-                sink.lock().push(update.clone());
+                sink.borrow_mut().push(update.clone());
             },
         ));
         let root = owner.set_root_render_object(Box::new(SemanticBox::empty()));
@@ -855,7 +855,7 @@ mod tests {
             "the initializing pass describes all 12 nodes"
         );
 
-        *label.lock() = "changed".to_owned();
+        *label.borrow_mut() = "changed".to_owned();
         owner.mark_needs_semantics(a_leaf);
 
         owner
@@ -872,7 +872,7 @@ mod tests {
              never the 9-node B branch"
         );
 
-        let updates = captured.lock();
+        let updates = captured.borrow();
         assert_eq!(updates.len(), 2, "the change itself is delivered");
         let diff = &updates[1];
         assert_eq!(
@@ -938,7 +938,7 @@ mod tests {
             .run_semantics()
             .expect("first semantics pass");
 
-        *label.lock() = "changed".to_owned();
+        *label.borrow_mut() = "changed".to_owned();
         owner.mark_needs_semantics(changed);
 
         owner

@@ -4,7 +4,8 @@
 //! decided on its own: kept when clean, repainted alone when queued. The oracle for "the retained
 //! output is the painted output" is a fresh owner painting the same tree from scratch.
 
-use parking_lot::Mutex;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -80,14 +81,14 @@ pub(crate) fn fingerprint(t: &LayerTree) -> Vec<(usize, String)> {
 #[derive(Debug, Clone)]
 struct PaintTally {
     paints: Arc<AtomicUsize>,
-    anchor: Arc<Mutex<Option<PaintAnchor>>>,
+    anchor: Rc<Cell<Option<PaintAnchor>>>,
 }
 
 impl PaintTally {
     fn new() -> Self {
         Self {
             paints: Arc::new(AtomicUsize::new(0)),
-            anchor: Arc::new(Mutex::new(None)),
+            anchor: Rc::new(Cell::new(None)),
         }
     }
 
@@ -96,7 +97,7 @@ impl PaintTally {
     }
 
     fn anchor(&self) -> Option<PaintAnchor> {
-        *self.anchor.lock()
+        self.anchor.get()
     }
 }
 
@@ -121,7 +122,7 @@ impl RenderBox for PaintTally {
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
         self.paints.fetch_add(1, Ordering::Relaxed);
-        *self.anchor.lock() = ctx.paint_anchor();
+        self.anchor.set(ctx.paint_anchor());
     }
 
     fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Leaf, BoxParentData>) -> bool {

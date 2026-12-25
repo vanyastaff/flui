@@ -33,17 +33,6 @@ disallowed-methods = [
     # ARCHITECTURE.md). This helper keeps each global the compositor announces in a list
     # that only grows with them.
     { path = "wayland_client::globals::registry_queue_init", reason = "it keeps every global the compositor announces: read the registry through a `Dispatch<WlRegistry, ()>` that binds a global as it is announced and keeps none" },
-    # No lock poisons (ADR-0408): state two threads share is a `flui_foundation::sync::CrossThreadMutex`
-    # (ADR-0418), and a crate not yet moved to it locks with `parking_lot`.
-    # Listing the calls that take a std guard refuses a std lock in production code; test code is
-    # exempt at its crate root (ADR-0303 §5), where a reader holds the rule.
-    { path = "std::sync::Mutex::lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
-    { path = "std::sync::Mutex::try_lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
-    { path = "std::sync::RwLock::read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
-    { path = "std::sync::RwLock::write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
-    { path = "std::sync::RwLock::try_read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
-    { path = "std::sync::RwLock::try_write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
-    { path = "std::sync::Condvar::wait", reason = "ADR-0418: wait with flui_foundation::sync::CrossThreadCondvar on a CrossThreadMutexGuard" },
     # A resolved accessibility action runs through one door, `PresentationState::dispatch_semantics_action`
     # in flui-runtime, which tells the tap regions of an activation before the handler (ADR-0424 §6).
     # That call carries the one `#[expect]`; test code is exempt at its crate root (ADR-0303 §5).
@@ -76,4 +65,10 @@ disallowed-methods = [
 disallowed-types = [
     { path = "std::collections::HashMap", reason = "hash ids with rustc_hash::FxHashMap; per-frame sets over tree ids are flui_foundation::SlotSet" },
     { path = "std::collections::HashSet", reason = "hash ids with rustc_hash::FxHashSet; per-frame sets over tree ids are flui_foundation::SlotSet" },
+    # State two threads share locks with the `CrossThread*` types, which do not poison and say that
+    # a second thread is there (ADR-0418 §4). `deny.toml` refuses `parking_lot` to every other
+    # crate; std's locks need no dependency, so they are named here.
+    { path = "std::sync::Mutex", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex; state one thread touches is a Cell or RefCell" },
+    { path = "std::sync::RwLock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex; a read-write form joins it with the first site that needs one" },
+    { path = "std::sync::Condvar", reason = "ADR-0418: wait with flui_foundation::sync::CrossThreadCondvar on a CrossThreadMutexGuard" },
 ]
