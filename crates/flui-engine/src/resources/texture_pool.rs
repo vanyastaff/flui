@@ -294,18 +294,24 @@ impl TexturePool {
             format,
         };
         let idle = self.shelf.lock().lend(&desc);
+        let created = idle.is_none();
         let texture = idle.unwrap_or_else(|| {
-            tracing::trace!("Creating a pooled texture: {desc:?}");
-            let created = self.create_gpu_texture(&desc);
+            let texture = self.create_gpu_texture(&desc);
             self.creations = self.creations.saturating_add(1);
             self.shelf.lock().lent_bytes += desc.size_bytes();
-            created
+            texture
         });
-        PooledTexture {
+        let handle = PooledTexture {
             texture: Some(texture),
             kept: false,
             shelf: Arc::clone(&self.shelf),
+        };
+        if created {
+            // After the handle, whose drop settles the count if the
+            // subscriber unwinds.
+            tracing::trace!("Created new texture: {desc:?}");
         }
+        handle
     }
 
     /// Whether [`Self::acquire`] of this size and format would take an idle
