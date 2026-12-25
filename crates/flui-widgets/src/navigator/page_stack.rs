@@ -5,7 +5,7 @@
 //! page, or above the page an `Outlet` is built in, is the stack's to
 //! answer. A page asks here before it asks its navigator.
 
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::navigator::NavigatorHandle;
 use super::route::RouteId;
@@ -48,6 +48,19 @@ pub(crate) trait PageStack {
     /// open: above every shell, so a barrier covers what the shells draw too.
     /// `None` once it is gone.
     fn popup_host(&self) -> Option<NavigatorHandle>;
+}
+
+/// Whose the pages of a navigator are.
+#[derive(Default)]
+pub(crate) enum PagesOf {
+    /// The navigator's own: it shows no part of a [`PageStack`].
+    #[default]
+    Navigator,
+    /// A stack's, which may span other navigators.
+    Stack(Weak<dyn PageStack>),
+    /// A stack's that let them go, as a run leaves its Router: they stay on
+    /// the navigator for their exit and open no popup.
+    Released,
 }
 
 /// The stack `route`, on `navigator`, is a page of.

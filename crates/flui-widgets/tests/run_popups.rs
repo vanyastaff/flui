@@ -9,7 +9,8 @@
 //! not current and pops nothing; every way back takes the popup and leaves the
 //! stack; an edit of the Router or of the run that moves an entry takes the
 //! popup with it. Its result reaches the page that opened it, and the focus
-//! returns to the field that had it. A page that has left opens nothing.
+//! returns to the field that had it. A page that has left, or whose run has,
+//! opens nothing, and a swipe released under a popup leaves its page.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,13 +19,13 @@ use std::time::Duration;
 use flui_interaction::focus::FocusNode;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Column, Expanded, Focus, GestureDetector, Nested, Outlet, PageError, PageHandle, PopupRoute,
-    SizedBox,
+    Column, Expanded, Focus, GestureDetector, Nested, Outlet, PageError, PageHandle,
+    PageTransitions, ParallaxPageTransition, PopupRoute, SizedBox,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -273,6 +274,7 @@ fn an_edit_that_moves_an_entry_takes_the_popup_with_it() {
         let (mut t, seen) = open();
         let result = seen.privacy().push_popup(dialog()).expect("a popup");
         settle(&mut t);
+        assert_eq!(seen.routes(), (3, 2), "{name}: above the shell");
         edit(&seen);
         settle(&mut t);
         assert_eq!(seen.router().stack(), left, "{name}");
@@ -295,6 +297,7 @@ fn the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes() {
     });
     let result = seen.privacy().push_popup(popup).expect("a popup");
     settle(&mut t);
+    assert_eq!(seen.routes(), (3, 2));
     assert!(!seen.field.has_primary_focus(), "the popup has the focus");
     let popup = handle.borrow().clone().expect("the popup was built");
     assert_eq!(popup.pop_with(7), Ok(true));
@@ -314,4 +317,59 @@ fn a_page_that_left_its_outlet_opens_no_popup() {
     assert_eq!(seen.router().go("/login"), Ok(()));
     settle(&mut t);
     assert_eq!(page.push_popup(dialog()).err(), Some(PageError::Gone));
+}
+
+/// A way the run of a page leaves the stack.
+type Leave = fn(&Seen, &PageHandle);
+
+#[test]
+fn a_page_whose_run_left_opens_no_popup_while_the_shell_goes() {
+    let ways: [(&str, Leave); 2] = [
+        ("an edit leaves the run", |seen, _| {
+            seen.router().go("/login").expect("a location");
+        }),
+        ("the run's last page pops", |_, page| {
+            assert_eq!(page.pop(), Ok(true));
+        }),
+    ];
+    for (name, leave) in ways {
+        let seen = Seen::new();
+        let mut t = Tester::mount(app(vec![AppRoute::Home, privacy()], &seen));
+        settle(&mut t);
+        let page = seen.privacy();
+        leave(&seen, &page);
+        assert_eq!(
+            page.push_popup(dialog()).err(),
+            Some(PageError::Gone),
+            "{name}"
+        );
+        settle(&mut t);
+    }
+}
+
+#[test]
+fn a_swipe_released_under_a_popup_settles_the_page_back() {
+    let at = |step: u32| LogicalPoint::new(f64::from(step) * 100.0 + 4.0, 200.0);
+    for popup in [false, true] {
+        let seen = Seen::new();
+        let stack = vec![AppRoute::Home, index(), privacy()];
+        let mut t = Tester::mount(
+            PageTransitions::new(app(stack.clone(), &seen))
+                .page(Rc::new(ParallaxPageTransition::new())),
+        );
+        settle(&mut t);
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, at(0));
+        finger.sweep(&mut t, &[at(1), at(2), at(3)]);
+        if popup {
+            drop(seen.privacy().push_popup(dialog()).expect("a popup"));
+            t.pump_for(FRAME);
+        }
+        finger.move_to(&mut t, at(7));
+        finger.release(&mut t);
+        settle(&mut t);
+        settle(&mut t);
+        let left = if popup { &stack[..] } else { &stack[..2] };
+        assert_eq!(seen.router().stack(), left, "popup: {popup}");
+    }
 }

@@ -202,20 +202,25 @@ impl PageHandle {
     /// The popup goes on this route's navigator. From a page inside an `Outlet`
     /// it goes on the outer navigator of the Router, above the shell, so its
     /// barrier covers the shell's own bars too, as `showDialog` does by default
-    /// (`useRootNavigator`). It is built there: what the shell provides to its
-    /// pages (a theme of the section) does not reach it, so a popup that needs
-    /// such a value reads it in the page and captures it.
+    /// (`useRootNavigator`). It is built there, so what the shell provides to
+    /// its pages does not reach it: a theme of the section, or the run's handle
+    /// (`Router::<C>::of(ctx)` in the popup answers no handle). Read such a
+    /// value in the page and move it into the popup's builder.
     ///
     /// # Errors
     ///
     /// [`PageError::DuringBuild`] while the UI runtime builds, and
-    /// [`PageError::Gone`] once this route has left its navigator. The popup
+    /// [`PageError::Gone`] once this route has left its navigator, or its run
+    /// the Router's stack. The popup
     /// is disposed unpushed.
     pub fn push_popup<T: 'static>(
         &self,
         popup: PopupRoute<T>,
     ) -> Result<RouteResult<T>, PageError> {
-        match self.popup_host() {
+        let host = self
+            .editable()
+            .and_then(|navigator| navigator.popup_host().ok_or(PageError::Gone));
+        match host {
             Ok(host) => Ok(host.push(popup)),
             Err(refusal) => {
                 let mut popup = popup;
@@ -223,18 +228,6 @@ impl PageHandle {
                 drop(popup);
                 Err(refusal)
             }
-        }
-    }
-
-    /// The navigator that takes the popups this route opens.
-    fn popup_host(&self) -> Result<NavigatorHandle, PageError> {
-        let navigator = self.editable()?;
-        match navigator.page_stack() {
-            Some(stack) => stack
-                .popup_host()
-                .filter(NavigatorHandle::is_mounted)
-                .ok_or(PageError::Gone),
-            None => Ok(navigator),
         }
     }
 

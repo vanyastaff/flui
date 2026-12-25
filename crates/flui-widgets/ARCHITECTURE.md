@@ -3891,7 +3891,8 @@ second copy of the run's length, stale after any edit that forgets it.
 `the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries`,
 `a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing`,
 `a_swipe_whose_shell_gains_an_entry_settles_back`,
-`a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first` and
+`a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first`,
+`an_entry_of_the_shells_own_history_waits_for_the_runs_last_page` and
 `a_swipe_takes_one_entry_wherever_it_starts`.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
@@ -3909,8 +3910,8 @@ sits below the handle's and popping would not take a Router's last page.
 on an `Outlet`'s navigator, on the Router's outer one, above the shell: the
 barrier covers what the shell draws beside the `Outlet`, and the rules that a
 popup covers the page, goes first and leaves with an edit are those of any
-popup over an outer page. The popup is built there, so an inherited value the
-shell provides does not reach it. Popup and context menus stay on the nearest
+popup over an outer page. The popup is built there, so what the shell provides
+(a theme, the run's `Router::<C>::of`) does not reach it. Popup and context menus stay on the nearest
 navigator, whose overlay they are placed in, as Flutter's `showMenu` does by
 default. While the UI runtime builds, and once the route has left its
 navigator, `push_popup` disposes the popup unpushed and answers `PageError`.
@@ -3944,8 +3945,10 @@ through an internal `NavigatorObserver`, so the location follows it.
 `a_popup_of_a_popup_on_the_outlets_navigator_goes_above_the_shell`,
 `each_way_back_takes_the_popup_and_leaves_the_stack`,
 `an_edit_that_moves_an_entry_takes_the_popup_with_it`,
-`the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes` and
-`a_page_that_left_its_outlet_opens_no_popup`. A `PageRoute` pushed
+`the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes`,
+`a_page_that_left_its_outlet_opens_no_popup`,
+`a_page_whose_run_left_opens_no_popup_while_the_shell_goes` and
+`a_swipe_released_under_a_popup_settles_the_page_back`. A `PageRoute` pushed
 through the facade refused as not addressable, and the doors that remove or
 seed refusing even a popup: **Unasserted:** no test pins this.
 
