@@ -40,13 +40,13 @@ const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 /// The event a list's missing texture raises inside its open scope.
-const AT_FAULT: &str = "a recording scope left out for its own fault";
+pub(super) const AT_FAULT: &str = "a recording scope left out for its own fault";
 /// The event an opacity layer raises as it opens, and the ones it raises as it closes.
 const AT_OPENING: &str = "FramePainter::save_layer: ";
 const AT_CLOSING: &str = "FramePainter::restore_layer: ";
 
 /// A texture nobody registers.
-const MISSING: TextureId = TextureId::new(99_999);
+pub(super) const MISSING: TextureId = TextureId::new(99_999);
 
 /// What a scene is made of, in the order it draws.
 #[derive(Clone)]
@@ -111,7 +111,7 @@ fn filled(rect: Rect<f64>, color: Color) -> DisplayList {
 }
 
 /// `owner`'s square in red, and `textures` over it.
-fn textured(owner: usize, textures: &[TextureId]) -> DisplayList {
+pub(super) fn textured(owner: usize, textures: &[TextureId]) -> DisplayList {
     let mut canvas = Canvas::new();
     let red = Paint::fill(Color::RED).with_anti_alias(false);
     canvas.draw_rect(square(owner), &red);
@@ -290,7 +290,11 @@ fn text_of(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 /// Runs `body` while the recording panics at every event of `marker`, counted into `panics`.
-fn panicking_at<R>(marker: &'static str, panics: &Arc<AtomicUsize>, body: impl FnOnce() -> R) -> R {
+pub(super) fn panicking_at<R>(
+    marker: &'static str,
+    panics: &Arc<AtomicUsize>,
+    body: impl FnOnce() -> R,
+) -> R {
     let subscriber = PanicAtEvent::each(marker, Arc::clone(panics));
     tracing::subscriber::with_default(subscriber, body)
 }
@@ -383,8 +387,8 @@ fn an_effect_that_panics_as_it_closes_fails_its_frame() {
 /// A held list is tried again once anything it is recorded from is another, and only then: it
 /// panics once more after each such change, and after no other.
 ///
-/// Red-check: leave a field out of `RecordedFrom`'s comparison and its row counts no panic; key a
-/// planar transform by its whole matrix and the scroll counts one.
+/// Red-check: leave the content or the transform out of `RecordedFrom`'s comparison and its rows
+/// count no panic; key a planar transform by its whole matrix and the scroll counts one.
 #[test]
 fn a_held_list_is_tried_when_what_it_is_recorded_from_changes() {
     type Change = fn(&mut Stage, &Piece) -> Drawn;

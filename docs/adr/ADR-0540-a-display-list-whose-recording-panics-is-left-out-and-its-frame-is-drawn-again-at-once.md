@@ -214,7 +214,8 @@ would lose the frame whose repeated draw found its surface busy.
 - A held list is tried again once its content, its place on the pixel grid, its scale or one of the
   slot's textures is another, and not after a scroll or a neighbour's repaint
   (`a_held_list_is_tried_when_what_it_is_recorded_from_changes`); a held effect once its track moved
-  it, and not after the track came to rest (`a_held_effect_is_tried_when_its_track_moved_it`).
+  it, and not after the track came to rest (`a_held_effect_is_tried_when_its_track_moved_it`); either on
+  a target of another size (`a_held_list_is_tried_under_another_ambient`).
 - A held list draws in the frame after the texture it waited for came, without a change of the scene
   (`a_held_list_draws_once_the_texture_it_waited_for_is_there`).
 - Of three due lists that panic again a frame tries one, the frames it owes try the others, and then

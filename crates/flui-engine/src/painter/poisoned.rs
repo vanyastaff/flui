@@ -407,6 +407,47 @@ mod tests {
         unreachable!("BUG: a frame draws again until it ends")
     }
 
+    /// Draws `scene` as a slot's frame that comes to the entry at `at` alone, whose recording panics,
+    /// and answers whether it was recorded; once, since the frame that is drawn again leaves it out.
+    fn is_tried_once(
+        entries: &mut PoisonedEntries,
+        scene: &SceneVersion,
+        at: EntryAddress,
+        ambient: AmbientKey,
+        track_time: TrackTime,
+    ) -> bool {
+        entries.begin_frame();
+        let mut is_tried = false;
+        while entries.admits(scene, at, || Ctm::IDENTITY, ambient, track_time) {
+            entries.begin(at);
+            entries.poison(scene).expect("there is room");
+            assert!(!is_tried, "a frame records an entry that panics once");
+            is_tried = true;
+        }
+        is_tried
+    }
+
+    /// A list is recorded for the size of its target and for whether its text takes the stripes of
+    /// the display, so another of either tries it again.
+    ///
+    /// Red-check: leave the ambient out of `RecordedFrom`'s comparison and neither is tried.
+    #[test]
+    fn a_held_list_is_tried_under_another_ambient() {
+        let mut owner = SceneOwner::new();
+        let (scene, at) = lists(&mut owner, 0..1);
+        for (name, ambient, is_tried) in [
+            ("the same", AMBIENT, false),
+            ("another size", AmbientKey::new((64, 65), false), true),
+            ("stripes", AmbientKey::new((64, 64), true), true),
+        ] {
+            let mut entries = PoisonedEntries::default();
+            let mut is_recorded =
+                |ambient| is_tried_once(&mut entries, &scene, at[0], ambient, TrackTime::REST);
+            assert!(is_recorded(AMBIENT), "{name}: precondition");
+            assert_eq!(is_recorded(ambient), is_tried, "{name}");
+        }
+    }
+
     /// An effect layer is recorded from the content it stands in, which has no version for one
     /// layer, and, while its track moves, from the time. At rest the time is nothing to it, nor to
     /// a layer without a track.
@@ -460,16 +501,8 @@ mod tests {
             let scene = owner.current().clone();
 
             let mut entries = PoisonedEntries::default();
-            let mut is_recorded = |scene: &SceneVersion, time| {
-                entries.begin_frame();
-                let mut draws = 0;
-                while entries.admits(scene, at, || Ctm::IDENTITY, AMBIENT, time) {
-                    entries.begin(at);
-                    entries.poison(scene).expect("there is room");
-                    draws += 1;
-                }
-                draws == 1
-            };
+            let mut is_recorded =
+                |scene: &SceneVersion, time| is_tried_once(&mut entries, scene, at, AMBIENT, time);
             assert!(is_recorded(&scene, then), "{name}: precondition");
             assert_eq!(is_recorded(&scene, now), is_tried, "{name}");
 

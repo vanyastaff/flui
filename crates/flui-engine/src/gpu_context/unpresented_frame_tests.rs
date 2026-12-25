@@ -5,6 +5,7 @@
 //!
 //! [`OwedConfigures`]: crate::surface::present::OwedConfigures
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use flui_foundation::FrameStamp;
@@ -14,6 +15,7 @@ use flui_layer::{DamageRegion, FullReason, Scene, SceneBuilder};
 use flui_painting::{Canvas, paint::Paint, styling::Color};
 
 use super::GpuContext;
+use super::poisoned_tests::{AT_FAULT, MISSING, panicking_at, textured};
 use super::tests::{
     configures_refused, drawn_frame, frame_after, noop_context_with_a_scripted_window,
     square_and_glyph, window_frame,
@@ -150,4 +152,30 @@ fn a_frame_that_unwinds_gives_its_image_back_outside_the_unwind() {
         1,
         "the image was lent before the panic"
     );
+}
+
+/// A frame that is drawn again at once without a list whose recording panicked (ADR-0540 §3)
+/// configures its surface for the image its first draw was lent, and is presented. The next
+/// frame leaves the list out from the start and configures nothing.
+///
+/// Red-check: count no image as out at the acquisition and the first frame configures nothing;
+/// resume the first draw's panic from `GpuContext::draw_slot` and no frame is presented.
+#[test]
+fn a_frame_drawn_again_without_a_list_configures_its_surface_once() {
+    let mut window = Lending::open();
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(textured(1, &[MISSING]));
+    let scene = builder.build();
+    let panics = Arc::default();
+    for configures in [1, 0] {
+        let answered = panicking_at(AT_FAULT, &panics, || window.frame(&scene));
+        assert!(
+            matches!(answered, Ok(PresentOutcome::Presented)),
+            "{answered:?}"
+        );
+        assert_eq!(window.configures(), configures);
+    }
+    assert_eq!(panics.load(Ordering::Relaxed), 1);
+    let told = window.context.take_left_out_panic(window.slot);
+    discard_payload(told.expect("the panic is told of"));
 }
