@@ -1161,6 +1161,9 @@ where
             "disposing StatefulElement",
             || state.dispose(),
         );
+        if *flui_foundation::wip_drop::LATER {
+            self.state = None;
+        }
     }
 
     /// Run `ViewState::activate` under the same containment shape as

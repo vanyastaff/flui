@@ -191,6 +191,9 @@ where
             );
         }
         unmount_render_object(&mut self.render_id, core, owner);
+        if *flui_foundation::wip_drop::LATER {
+            self.state = None;
+        }
     }
 
     fn on_activate(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {

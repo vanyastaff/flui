@@ -906,8 +906,18 @@ impl WidgetsBinding {
             ..
         } = *inner;
         build_owner.wip_after_frame(element_tree);
-        crate::tree::wip_empty_bin();
-        flui_rendering::pipeline::wip_empty_bin();
+        if *flui_foundation::wip_drop::LATER {
+            let portion = (*flui_foundation::wip_mode::CHUNK).min(1 << 40);
+            loop {
+                let at = std::time::Instant::now();
+                let some = crate::tree::wip_empty_bin(portion)
+                    | flui_rendering::pipeline::wip_empty_bin(portion);
+                if !some {
+                    break;
+                }
+                eprintln!("WIPCHUNK {}", at.elapsed().as_micros());
+            }
+        }
     }
 
     pub fn rebuild_within_frame(&self) {

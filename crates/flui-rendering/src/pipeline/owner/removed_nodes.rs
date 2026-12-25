@@ -59,6 +59,7 @@ impl RemovedNodes {
 
 thread_local! { static WIP_BIN: std::cell::RefCell<Vec<RemovedNode>> = const { std::cell::RefCell::new(Vec::new()) }; }
 #[doc(hidden)]
-pub fn wip_empty_bin() {
-    drop(WIP_BIN.take());
+pub fn wip_empty_bin(portion: usize) -> bool {
+    let tail = WIP_BIN.with_borrow_mut(|bin| bin.split_off(bin.len().saturating_sub(portion)));
+    !tail.is_empty()
 }
