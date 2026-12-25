@@ -331,3 +331,47 @@ fn a_frame_gives_back_every_buffer_it_recorded_into() {
         }
     }
 }
+
+/// A frame rendered in two passes draws in the second what was recorded after
+/// the first, and nothing twice.
+///
+/// Red-check: leave the draw order as it is at the end of
+/// `FramePainter::render_with_load` and the first veil is drawn again.
+#[test]
+fn a_second_pass_of_a_frame_draws_what_was_recorded_after_the_first() {
+    let (device, queue) = test_device_and_queue();
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "a frame of two passes",
+        SIZE,
+        SIZE,
+        READBACK_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        READBACK_FORMAT,
+        (SIZE, SIZE),
+    );
+    let veil = Paint::fill(Color::WHITE.with_opacity(0.5)).with_anti_alias(false);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter.begin_frame().expect("the frame begins");
+    for (left, load) in [
+        (0.0, wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+        (48.0, wgpu::LoadOp::Load),
+    ] {
+        painter.draw_rect(Rect::from_xywh(left, 0.0, 48.0, 48.0), &veil);
+        painter
+            .render_to_view_with_load(&view, load, &mut encoder)
+            .expect("the pass renders");
+    }
+    painter.submit_encoder(encoder).expect("the frame submits");
+    painter.finish_frame();
+
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE);
+    let [first, second, bare] =
+        [(24, 24), (72, 24), (24, 72)].map(|(x, y)| pixel_at(&pixels, SIZE, x, y));
+    assert_eq!(first, second, "each veil is drawn once");
+    assert_ne!(second, bare, "the second veil is drawn");
+}

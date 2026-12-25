@@ -408,9 +408,8 @@ impl FramePainter {
     ///
     /// Call once, including when rendering failed and the encoder was discarded.
     /// Rewinds the frame's pools and runs the memory ledger's one pass
-    /// (ADR-0461). Do not call between flushes of one frame: `render` runs
-    /// once per pass (backdrop-filter flushes invoke it mid-frame), and later
-    /// passes can still reference resources used by earlier passes.
+    /// (ADR-0461). Do not call between the passes a frame is rendered in: a later
+    /// one can still reference resources an earlier one used.
     pub fn finish_frame(&mut self) {
         // Whatever became of the frame, what its content measured ends with
         // it: the next frame measures its own.
