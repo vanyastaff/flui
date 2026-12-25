@@ -834,6 +834,7 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
 
 /// The keyboard alone, over [`Keys`]: the Tab order, the rows of a list, and a key held down.
 pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
+    driver.main_window()?;
     let _ = report.check("the page shows", || {
         steps(driver, |t| t.try_expect(&find::id("before"), exists()))
     });
