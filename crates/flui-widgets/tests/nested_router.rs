@@ -324,9 +324,17 @@ fn a_replaced_bottom_entry_keeps_its_shell_which_follows_it() {
         settings(PaneRoute::Privacy),
         "the shell is built from the run's bottom entry"
     );
-    let (shown, _, page) = seen.panes.borrow().last().expect("a page built").clone();
-    assert_eq!(shown, PaneRoute::Privacy);
-    assert!(page.is_current());
+    // The replaced page builds too while it runs its exit; the page on top
+    // is the new one.
+    let current: Vec<PaneRoute> = seen
+        .panes
+        .borrow()
+        .iter()
+        .filter(|(_, _, page)| page.is_current())
+        .map(|(pane, _, _)| pane.clone())
+        .collect();
+    assert!(!current.is_empty(), "a page of the run is on top");
+    assert!(current.iter().all(|pane| *pane == PaneRoute::Privacy));
 }
 
 #[test]

@@ -3793,8 +3793,52 @@ run does not pop itself.
 `a_page_of_a_run_builds_again_when_its_shell_is_uncovered`,
 `a_second_outlet_for_one_run_shows_nothing`,
 `an_outlet_under_no_shell_shows_nothing`,
-`an_outlet_of_another_child_type_shows_nothing` and
+`an_outlet_of_another_child_type_shows_nothing`,
+`an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries`,
+`an_outlet_whose_page_fails_to_build_hands_its_run_back`,
+`an_outlet_moved_to_another_shell_shows_that_run_alone`,
+`a_popup_that_navigates_as_an_edit_dismisses_it_is_followed`,
+`a_push_whose_route_opens_an_equal_run_while_its_page_is_built_joins_it` and
 `perf_a_nested_push_allocates_no_more_than_a_flat_push`.
+
+### A run's handle edits that run through the outer Router
+
+**Choice:** `RouterHandle<R>` holds an `Rc<dyn StackCore<R>>`
+(`src/router/stack_core.rs`), so one type serves both levels (ADR-0443 §2).
+The Router's own core is `RouterShared<R>`; a run's is the `NestLevel` its
+`#[nest]` variant builds, the same object the run's `Outlet` registers with.
+A shell page is built under two scopes, `RunScope` for the `Outlet` and
+`RouterScope<C>` for `Router::<C>::of`, so the shell's own controls and every
+page of the run resolve the run's handle.
+
+A run's core keeps no stack. It reads the entries its `RunKey` holds, and an
+edit wraps the child in the run's variant with the run's prefix parameters
+and runs the outer Router's edit `Within` the run (`src/router/edit.rs`): one
+check of the build phase, one announcement, one commit. Within a run a value
+stays in it whatever is replaced, so a replaced bottom entry keeps the shell
+page, which `ShellRoute` hands the new bottom to; the outer Router's `replace`
+of a bottom entry starts a run, as before. A run that does not hold the top
+entry answers `NotCurrent`, checked again after each point that ran user
+code, and one that has left answers `Disposed`, its reads the route its shell
+was last built from. A run's listener is the outer Router's, filtered by the
+keys of the run's entries.
+
+**Rejected:** a `RouterHandle` generic over its outer route type, which every
+page of a nested flow would have to name; and one that pushes a value over the
+entry above the run, which would open a page of a flow the user has left.
+
+**Pinned by:** `tests/nested_router.rs`:
+`a_nested_handle_edits_its_own_run`,
+`a_nested_push_delivers_its_pages_result`,
+`a_nested_handle_under_another_entry_is_not_current`,
+`two_nests_of_one_child_type_edit_their_own_runs`,
+`a_replaced_bottom_entry_keeps_its_shell_which_follows_it`,
+`a_nested_go_reconciles_its_run_alone`,
+`popping_a_runs_last_entry_takes_its_shell`,
+`a_run_opened_again_is_not_the_one_a_handle_names`,
+`a_nested_edit_dismisses_the_popup_above_its_shell`,
+`an_edit_whose_route_covers_the_run_moves_nothing_more` and
+`a_nested_handles_listener_hears_of_its_run_alone`.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
 
@@ -3847,7 +3891,9 @@ it is on top or beneath a popup: `RouterHandle::pop` answers `Ok(false)`, the
 facade's `pop`, `pop_with` and `remove_route[_with]` answer `false`,
 `maybe_pop` bubbles (as a lone route does), and `pop_until` stops
 there, all with the stack unchanged. A top page that handles the pop itself
-(a local-history entry) still pops, since that removes no page.
+(a local-history entry) still pops, since that removes no page. A run's handle
+follows the same rule over the whole stack: its last entry pops with its
+shell, and at the Router's last page its `pop` answers `Ok(false)`.
 
 **Pinned by:** `router_never_pops_its_last_page` (the handle's `pop`, and the
 facade's `pop` and `pop_with`). `pop_until` stopping at the last page, and the
