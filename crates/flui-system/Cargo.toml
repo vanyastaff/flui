@@ -38,10 +38,14 @@ windows = { workspace = true, features = [
     # The share sheet: `DataTransferManager` and its `DataPackage`, with the
     # shared files as `StorageFile`s.
     "ApplicationModel_DataTransfer",
+    # A toast's document.
+    "Data_Xml_Dom",
     "Foundation",
     "Foundation_Collections",
     "Storage",
     "Storage_Streams",
+    # Toasts.
+    "UI_Notifications",
     # `RtlGetVersion`: the real OS build, which the manifest does not shim.
     "Wdk_System_SystemServices",
     "Win32_Foundation",
@@ -239,6 +243,7 @@ tracing = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
 raw-window-handle = { workspace = true }
+tracing = { workspace = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = { workspace = true }
 web-sys = { version = "0.3", features = [
@@ -258,6 +263,9 @@ web-sys = { version = "0.3", features = [
     "HtmlInputElement",
     "Navigator",
     "Node",
+    "Notification",
+    "NotificationOptions",
+    "NotificationPermission",
     "Url",
     "Window",
 ] }
@@ -266,6 +274,8 @@ web-sys = { version = "0.3", features = [
 flui-platform = { workspace = true, features = ["testing"] }
 flui-sdk = { workspace = true }
 flui-testing = { workspace = true }
+# The links a test application declares.
+flui-view = { workspace = true }
 # Reads the crate's own `[package.metadata.flui.capability]` in a test, and
 # its declared dex and their records (`tests/android_dex.rs`).
 toml = { workspace = true }

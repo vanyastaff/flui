@@ -32,6 +32,8 @@ enum User {
     #[default]
     Allows,
     Dismisses,
+    /// Yes, and the collection stays locked all the same.
+    AllowsInVain,
     /// Nothing: the question stays.
     IsAway,
 }
@@ -106,12 +108,14 @@ impl Prompt {
         self.0.asked.fetch_add(1, Ordering::SeqCst);
         let user = self.0.keyring.lock().user;
         let dismissed = match user {
-            User::Allows => false,
+            User::Allows | User::AllowsInVain => false,
             User::Dismisses => true,
             User::IsAway => return,
         };
         let mut answer = Variant::from("");
-        if !dismissed {
+        if matches!(user, User::AllowsInVain) {
+            answer = Variant::from(Vec::<OwnedObjectPath>::new());
+        } else if !dismissed {
             let mut keyring = self.0.keyring.lock();
             keyring.locked = false;
             answer = match self.1 {
@@ -450,6 +454,8 @@ fn locked_collection(hides_locked: bool) {
         .write(&SecretName::from_static("other"), "new".to_owned());
     assert_eq!(desk.done(other), Err(SecretError::Locked));
     assert_eq!(desk.asked(), 4);
+    desk.user(User::AllowsInVain);
+    assert_eq!(desk.read(), Err(SecretError::Locked), "nothing was opened");
 
     desk.user(User::Allows);
     assert_eq!(
@@ -458,7 +464,7 @@ fn locked_collection(hides_locked: bool) {
         "it is still there"
     );
     assert_eq!(desk.remove(), Ok(()));
-    assert_eq!(desk.asked(), 5, "asked once");
+    assert_eq!(desk.asked(), 6, "asked once");
 }
 
 /// A user without a collection gets the default one, once they agree.

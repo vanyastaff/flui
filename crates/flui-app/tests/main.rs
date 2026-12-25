@@ -428,6 +428,18 @@ fn runner_open() {
                 runner_open::an_undeclared_scheme_opens_nothing as fn(),
             ),
             (
+                "runner_open::a_service_opens_the_applications_own_links",
+                runner_open::a_service_opens_the_applications_own_links as fn(),
+            ),
+            (
+                "runner_open::an_application_no_link_reaches_has_none_of_its_own",
+                runner_open::an_application_no_link_reaches_has_none_of_its_own as fn(),
+            ),
+            (
+                "runner_open::a_link_past_the_bound_is_refused",
+                runner_open::a_link_past_the_bound_is_refused as fn(),
+            ),
+            (
                 "runner_open::opened_files_reach_on_open_files",
                 runner_open::opened_files_reach_on_open_files as fn(),
             ),

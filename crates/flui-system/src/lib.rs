@@ -47,8 +47,11 @@ pub mod grant;
 #[cfg(any(target_os = "ios", test))]
 mod ios;
 pub mod jump_list;
+#[cfg(not(target_arch = "wasm32"))]
+mod lane;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+pub mod notifications;
 mod off_owner;
 pub mod os;
 #[cfg(any(target_os = "android", test))]
@@ -60,6 +63,7 @@ pub mod sandbox;
 pub mod secrets;
 pub mod share;
 pub mod shortcuts;
+mod stored_name;
 pub mod taskbar;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

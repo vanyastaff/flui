@@ -441,6 +441,9 @@ pub(crate) struct HeadlessState {
     pub(crate) text_store_host: Option<TextStoreHostFactory>,
     /// What this backend reports implemented ([`HeadlessPlatform::with_input_availability`](crate::testing::HeadlessPlatform::with_input_availability)).
     pub(crate) input_availability: flui_platform::input::capabilities::InputCapabilities,
+    /// Whether this process holds the name a desktop calls the application by
+    /// ([`HeadlessPlatform::beside_another_instance`](crate::testing::HeadlessPlatform::beside_another_instance)).
+    pub(crate) answers_the_desktop: bool,
     /// The attached input devices, as the table made them
     /// ([`HeadlessHost::devices`]).
     pub(crate) devices: Box<dyn SimulatedDevices>,
@@ -561,6 +564,7 @@ impl HeadlessLoop {
             exit_reevaluation_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             text_store_host: None,
             input_availability: default_input_availability(),
+            answers_the_desktop: true,
             devices: H::devices(),
             displays: Arc::new(CrossThreadMutex::new(SimulatedDisplays {
                 snapshot: H::displays(),
@@ -856,6 +860,10 @@ impl host::Launch for HeadlessLoop {
     /// Only a page has an origin.
     fn page_origin(&self) -> Option<String> {
         None
+    }
+
+    fn answers_the_desktop(&self) -> bool {
+        self.with_state(|state| state.answers_the_desktop)
     }
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {

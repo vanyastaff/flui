@@ -12,6 +12,7 @@ use super::LaunchError;
 
 #[cfg(target_os = "android")]
 mod android;
+mod app_links;
 #[cfg(any(windows, test))]
 mod associations;
 #[cfg(all(

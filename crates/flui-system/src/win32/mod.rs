@@ -36,6 +36,8 @@ pub(crate) mod launcher;
 mod message_box;
 #[expect(unsafe_code, reason = "a dialog thread's dismissal window")]
 mod modal;
+#[expect(unsafe_code, reason = "the application's name in the registry")]
+mod notifications;
 #[expect(unsafe_code, reason = "the version and system information calls")]
 mod os;
 #[expect(unsafe_code, reason = "the data protection calls and their memory")]
@@ -69,6 +71,8 @@ use crate::autostart::Autostart;
 use crate::dialog::{FileDialogs, MessageBoxes};
 use crate::grant::Grants;
 use crate::jump_list::JumpList;
+use crate::notifications::Notifications;
+use crate::notifications::lane::LaneNotifications;
 use crate::off_owner::OffOwner;
 use crate::os::Os;
 use crate::providers::{NO_APP_ID, Providers, Provision};
@@ -194,6 +198,20 @@ pub(crate) fn providers() -> Providers {
                 grants::WindowsGrants::new(ctx.runtime_local::<ShellThreads>()),
                 ctx,
             ))
+        }),
+        notifications: Provision::provided(|ctx: &ProviderContext<'_>| {
+            let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
+            let name = ctx.app_name().unwrap_or_else(|| app.as_str().to_owned());
+            Notifications::try_new(
+                LaneNotifications::new(
+                    ctx,
+                    crate::notifications::lane::blocking(
+                        OffOwner::clone(&OffOwner::of(ctx)),
+                        move || notifications::Toasts::new(app.clone(), name.clone()),
+                    ),
+                ),
+                ctx,
+            )
         }),
         secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
             let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;

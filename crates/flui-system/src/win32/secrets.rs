@@ -68,13 +68,16 @@ impl Written {
 
 impl Drop for Written {
     fn drop(&mut self) {
+        if self.0.pbData.is_null() {
+            return;
+        }
         for index in 0..self.0.cbData as usize {
             // SAFETY: `pbData` holds `cbData` bytes that are this value's
             // alone; none is read again.
             unsafe { self.0.pbData.add(index).write_volatile(0) };
         }
         // SAFETY: the memory is the call's `LocalAlloc`, the caller's to free
-        // once; freeing null does nothing.
+        // once.
         let _ = unsafe { LocalFree(Some(HLOCAL(self.0.pbData.cast()))) };
     }
 }

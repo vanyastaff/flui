@@ -1250,6 +1250,10 @@ impl host::Launch for WebLoop {
     fn page_origin(&self) -> Option<String> {
         web_sys::window()?.location().origin().ok()
     }
+
+    fn answers_the_desktop(&self) -> bool {
+        true
+    }
 }
 
 /// The displays position is the loop's: it answers from the screens the table

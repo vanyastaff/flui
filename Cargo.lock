@@ -2672,6 +2672,7 @@ dependencies = [
  "flui-platform",
  "flui-sdk",
  "flui-testing",
+ "flui-view",
  "futures-util",
  "jni",
  "js-sys",

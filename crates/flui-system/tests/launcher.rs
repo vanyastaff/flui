@@ -631,7 +631,7 @@ fn the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refus
         (
             "secrets",
             provided::<flui_system::secrets::SecretCapability>(),
-            [unnamed, unnamed, for_good],
+            [unnamed, unnamed, not_yet],
         ),
     ];
     for (service, answered, [on_windows, on_linux, elsewhere]) in cases {

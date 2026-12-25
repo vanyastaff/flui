@@ -9,7 +9,7 @@
 //!   files (`dialogs`); the message box is a modal `<dialog>` beside the
 //!   canvas (`message_box`); sharing is the Web Share API (`share`); the
 //!   launcher entry is the Badging API's count on an installed application's
-//!   icon (`badge`).
+//!   icon (`badge`); a notification is the browser's own (`notifications`).
 //! - Autostart, global shortcuts, the user's folders, the jump list and the
 //!   system information are not a page's: a page runs while it is open,
 //!   hears keys only while it has focus, has no taskbar button of its own,
@@ -34,6 +34,8 @@ mod dialogs;
 mod launcher;
 #[cfg(target_arch = "wasm32")]
 mod message_box;
+#[cfg(target_arch = "wasm32")]
+mod notifications;
 #[cfg(target_arch = "wasm32")]
 #[expect(unsafe_code, reason = "the canvas a web window's raw handle points at")]
 mod page;
@@ -62,9 +64,11 @@ mod services {
     use super::dialogs::WebDialogs;
     use super::launcher::WebLauncher;
     use super::message_box::WebMessageBoxes;
+    use super::notifications::WebNotifications;
     use super::page::Page;
     use super::share::WebShare;
     use crate::dialog::{FileDialogCapability, FileDialogs, MessageBoxCapability, MessageBoxes};
+    use crate::notifications::{NotificationCapability, Notifications};
     use crate::providers::{Providers, Provision};
     use crate::share::{Share, ShareCapability};
     use crate::taskbar::{TaskbarCapability, TaskbarEntry};
@@ -106,6 +110,10 @@ mod services {
                     WebBadge::try_new(&page::<TaskbarCapability>(ctx)?)?,
                     ctx,
                 ))
+            }),
+            notifications: Provision::provided(|ctx: &ProviderContext<'_>| {
+                let page = page::<NotificationCapability>(ctx)?;
+                Notifications::try_new(WebNotifications::try_new(page, ctx)?, ctx)
             }),
             // A page has no autostart, global shortcut, user's folder, jump
             // list or system information of its own.

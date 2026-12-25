@@ -149,6 +149,7 @@ mod appkit {
                 let version = ctx.runtime_local::<RunningVersion<OnMacOS>>().0;
                 Ok::<_, Unsupported>(Os::new(AppleOs::new("macOS", version.components()), ctx))
             }),
+            notifications: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
             secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
                 let service = app.as_str().to_owned();

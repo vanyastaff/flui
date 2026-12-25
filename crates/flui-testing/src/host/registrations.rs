@@ -98,8 +98,8 @@ pub(super) enum Registry {
 /// application's overrides first (the provided storage among them), then the
 /// scripted built-ins a runner ships in that window system with the host's
 /// storage, then the application's plugins and the
-/// package plugin a test of that package names. Every registry a headless
-/// host builds for itself is built here.
+/// package plugin a test of that package names, all of them handed `bridge`.
+/// Every registry a headless host builds for itself is built here.
 ///
 /// # Panics
 ///
@@ -112,6 +112,7 @@ pub(super) fn compose_registry(
     storage: Option<&KitStorage>,
     application: &AppRegistrations,
     package: Option<&dyn flui_platform::capability::Plugin>,
+    bridge: flui_platform::capability::HostBridge,
 ) -> flui_runtime::capability::CapabilityRegistry {
     let mut overrides = flui_platform::capability::CapabilityRegistrar::new();
     for registration in &application.overrides {
@@ -137,10 +138,6 @@ pub(super) fn compose_registry(
     let plugins = application.plugins.iter().map(AsRef::as_ref).chain(package);
     scripted
         .built_ins(windows, assets, host_storage)
-        .compose(
-            overrides,
-            flui_platform::capability::HostBridge::new(),
-            plugins,
-        )
+        .compose(overrides, bridge, plugins)
         .unwrap_or_else(|conflict| panic!("the application's registrations conflict: {conflict}"))
 }

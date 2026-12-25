@@ -26,6 +26,8 @@ use std::{cell::Cell, ffi::c_void, fmt, num::NonZeroU64, ptr::NonNull, rc::Rc};
 
 use flui_foundation::{IdExhausted, IdMint};
 
+use crate::UnsupportedReason;
+
 use super::{Completion, CompletionSource, MainThreadRefused, PostedWork, Resolver};
 
 /// The identity of one request an [`Activity`] took, minted by the host per
@@ -896,8 +898,8 @@ impl fmt::Debug for Activity {
 }
 
 /// What the host hands a UI runtime's providers beyond the window: the
-/// running Activity's bridge, while one runs (ADR-0154 §9), and the
-/// application's id, when it has one (ADR-0351).
+/// running Activity's bridge, while one runs (ADR-0154 §9), the application's
+/// id, when it has one (ADR-0351), and the way its own links open in it.
 ///
 /// Owner-local and shared: the composition root installs what each run's
 /// host offers, and a provider's context reads it at acquisition, scoped by
@@ -906,6 +908,9 @@ impl fmt::Debug for Activity {
 pub struct HostBridge {
     activity: Rc<std::cell::RefCell<Option<Rc<dyn ActivityBridge>>>>,
     app_id: Rc<std::cell::RefCell<Option<flui_foundation::AppId>>>,
+    app_name: Rc<std::cell::RefCell<Option<String>>>,
+    /// `None` until the composition root says.
+    app_links: Rc<std::cell::RefCell<Option<Result<super::AppLinks, UnsupportedReason>>>>,
 }
 
 impl HostBridge {
@@ -925,6 +930,30 @@ impl HostBridge {
     /// The application's id, as the composition root named it.
     pub(crate) fn app_id(&self) -> Option<flui_foundation::AppId> {
         self.app_id.borrow().clone()
+    }
+
+    /// Show the application to its user as `name` from now on, where a system
+    /// has no name of it: an unpackaged Windows application's notifications.
+    pub fn title_application(&self, name: impl Into<String>) {
+        drop(self.app_name.replace(Some(name.into())));
+    }
+
+    /// The application's name, as the composition root gave it.
+    pub(crate) fn app_name(&self) -> Option<String> {
+        self.app_name.borrow().clone()
+    }
+
+    /// Open the application's own links through `links` from now on, or say
+    /// why none reaches it. Until then a bridge answers that the application
+    /// declares none.
+    pub fn route_app_links(&self, links: Result<super::AppLinks, UnsupportedReason>) {
+        drop(self.app_links.replace(Some(links)));
+    }
+
+    /// How the application's own links open, as the composition root said.
+    pub(crate) fn app_links(&self) -> Result<super::AppLinks, UnsupportedReason> {
+        let links = self.app_links.borrow().clone();
+        links.unwrap_or(Err(super::AppLinks::UNDECLARED))
     }
 
     /// Offer the Activity `activity` bridges from now on, `None` for none;
@@ -960,6 +989,8 @@ impl fmt::Debug for HostBridge {
         f.debug_struct("HostBridge")
             .field("activity", &self.activity.borrow().is_some())
             .field("app_id", &*self.app_id.borrow())
+            .field("app_name", &*self.app_name.borrow())
+            .field("app_links", &self.app_links().is_ok())
             .finish()
     }
 }
