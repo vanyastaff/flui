@@ -580,15 +580,12 @@ impl UiRuntime {
             input,
             PlatformInput::Pointer(_) | PlatformInput::PointerFrame(_)
         );
-        if pointer
-            && let InputSurface::Embedded(embedded) = surface
-            && !presentation.shows_surface(embedded)
-        {
+        if pointer && surface != InputSurface::Window && !presentation.shows_surface(surface) {
             tracing::debug!(
                 { flui_foundation::diagnostics::PRESENTATION_ID } = presentation.id().as_u64(),
-                surface = ?embedded,
+                surface = ?surface,
                 input_kind = input_kind(input),
-                "dropping pointer input on an embedded surface that shows no subtree"
+                "dropping pointer input on a surface that shows no subtree"
             );
             return true;
         }

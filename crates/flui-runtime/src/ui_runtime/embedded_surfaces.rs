@@ -3,7 +3,7 @@
 //! in the local coordinates of the subtree's root (ADR-0207 §5).
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{PopupId, PresentationId, RenderId};
+use flui_foundation::{PresentationId, RenderId};
 use flui_interaction::ids::{EmbeddedSurfaceId, InputSurface};
 
 use super::UiRuntime;
@@ -136,36 +136,6 @@ impl UiRuntime {
         }
         self.end_surface_input(presentation, surface);
         Ok(())
-    }
-
-    /// The surface popup `popup` of `presentation_id`'s window takes its pointer input on: the host
-    /// reports a press on the popup through [`handle_input_on`](Self::handle_input_on) with it, at
-    /// the point in the page's coordinates. The runtime embeds it with the frame that commits the
-    /// popup's page and releases it with the one that commits a tree without the page, which ends
-    /// what it had open; `None` before and after (ADR-0536 §6).
-    #[must_use]
-    pub fn popup_surface(
-        &self,
-        presentation_id: PresentationId,
-        popup: PopupId,
-    ) -> Option<InputSurface> {
-        self.presentations
-            .get(presentation_id)?
-            .popup_surface(popup)
-    }
-
-    /// The surface of `presentation_id`'s window a recording names, for a replay: the window, or the
-    /// embedded surface of that identity while it shows a subtree. A popup's is minted by the
-    /// runtime as its page is committed, so a replay of the same frames finds the same identity.
-    #[must_use]
-    pub fn recorded_surface(
-        &self,
-        presentation_id: PresentationId,
-        recorded: crate::RecordedSurface,
-    ) -> Option<InputSurface> {
-        self.presentations
-            .get(presentation_id)?
-            .recorded_surface(recorded)
     }
 
     /// End what `surface` had open, inside this runtime's owner scope, then

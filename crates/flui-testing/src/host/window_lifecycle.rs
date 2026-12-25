@@ -761,6 +761,10 @@ impl HeadlessHost {
     ) -> flui_interaction::ids::InputSurface {
         match surface {
             flui_runtime::RecordedSurface::Window => flui_interaction::ids::InputSurface::Window,
+            // The runtime refuses one whose page its tree does not hold, as it did when recorded.
+            flui_runtime::RecordedSurface::Popup(popup) => {
+                flui_interaction::ids::InputSurface::Popup(popup)
+            }
             flui_runtime::RecordedSurface::Embedded(raw) => self
                 .embedded
                 .iter()
@@ -769,7 +773,6 @@ impl HeadlessHost {
                     presentation == self.primary.id
                         && matches!(embedded, flui_interaction::ids::InputSurface::Embedded(id) if id.get() == raw)
                 })
-                .or_else(|| self.ui_runtime().recorded_surface(presentation, surface))
                 .unwrap_or_else(|| {
                     panic!("the recording names embedded surface {raw}, which this host has not embedded")
                 }),

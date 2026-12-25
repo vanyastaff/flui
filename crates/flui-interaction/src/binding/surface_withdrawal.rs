@@ -1,6 +1,8 @@
 //! The end of what an embedded surface has open, when the surface stops
 //! showing the subtree its input was routed to (ADR-0207 §5).
 
+use flui_foundation::PopupId;
+
 use super::{GestureBinding, pan_zoom_sequences, terminal_hit_test};
 use crate::{
     containment::{caught, keep_first},
@@ -30,8 +32,21 @@ impl GestureBinding {
     /// The first panic of a handler it runs, once every contact, swipe and
     /// source of the surface has ended.
     pub fn withdraw_surface(&self, surface: EmbeddedSurfaceId) {
-        let id = surface;
-        let surface = InputSurface::Embedded(id);
+        self.withdraw(InputSurface::Embedded(surface));
+    }
+
+    /// [`Self::withdraw_surface`] for the surface of `popup`, whose page left the tree or gave its
+    /// place to another (ADR-0536 §6).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::withdraw_surface`].
+    pub fn withdraw_popup(&self, popup: PopupId) {
+        self.withdraw(InputSurface::Popup(popup));
+    }
+
+    /// Ends everything `surface`, any but the window, has open.
+    fn withdraw(&self, surface: InputSurface) {
         self.dispatch(|| {
             let now = crate::events::interaction_now(self.clock.as_ref());
             // Signal admissions are withdrawn before the first callback runs.
@@ -80,7 +95,7 @@ impl GestureBinding {
             // waiting for its second tap) or open ends with them: its member
             // must not decide later, nor compare a later contact with one
             // reported in the coordinates of the subtree the surface left.
-            let held = self.arena.detach_surface(id);
+            let held = self.arena.detach_surface(surface);
             let abandoned =
                 caught(|| GestureArena::abandon_detached(held, ContestCancel::Abandoned));
             keep_first(&mut first_panic, abandoned, "withdrawn-surface arena");

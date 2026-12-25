@@ -13,12 +13,12 @@ use crate::{
         ContestCancel,
         arena::{DetachedArenaBatch, GestureArena},
     },
-    ids::{EmbeddedSurfaceId, InputSurface, PointerId},
+    ids::{InputSurface, PointerId},
 };
 
 /// Arena entries are keyed by contact, and a contact belongs to the surface
 /// that admitted its Down. A generation held after its contact ended outlives
-/// that key, so the driver also maps the sequences of embedded surfaces'
+/// that key, so the driver also maps the sequences of other surfaces'
 /// contacts to their surface: the arena keeps only a generation's opening
 /// sequence, and a window contact pays nothing for the surface.
 pub(super) struct ArenaDriver {
@@ -26,11 +26,11 @@ pub(super) struct ArenaDriver {
     /// Generations a close detached while a dispatch was in flight; their
     /// members are rejected when the binding drains.
     withdrawn: RefCell<Vec<DetachedArenaBatch>>,
-    /// The surface of each embedded contact's sequence that may open or still
+    /// The surface of each sequence of a contact outside the window that may open or still
     /// holds a generation: the sequence dispatched last, and those of live
     /// generations. Each new sequence first drops the entries no generation
     /// holds, so the map is bounded by the arena.
-    embedded: RefCell<FxHashMap<InputSequenceId, EmbeddedSurfaceId>>,
+    embedded: RefCell<FxHashMap<InputSequenceId, InputSurface>>,
 }
 
 impl ArenaDriver {
@@ -50,9 +50,9 @@ impl ArenaDriver {
     /// generations its sequence opens end with that surface. A window contact
     /// records nothing.
     pub(super) fn note_contact(&self, sequence: InputSequenceId, surface: InputSurface) {
-        let InputSurface::Embedded(surface) = surface else {
+        if surface == InputSurface::Window {
             return;
-        };
+        }
         let mut embedded = self.embedded.borrow_mut();
         if embedded.get(&sequence) == Some(&surface) {
             return;
@@ -63,7 +63,7 @@ impl ArenaDriver {
 
     /// Detach every generation a contact of `surface` opened, held ones
     /// included, and forget the surface's sequences.
-    pub(super) fn detach_surface(&self, surface: EmbeddedSurfaceId) -> DetachedArenaBatch {
+    pub(super) fn detach_surface(&self, surface: InputSurface) -> DetachedArenaBatch {
         let batch = {
             let embedded = self.embedded.borrow();
             self.arena
@@ -75,7 +75,7 @@ impl ArenaDriver {
         batch
     }
 
-    /// The number of sequences mapped to an embedded surface.
+    /// The number of sequences mapped to a surface.
     #[cfg(test)]
     pub(super) fn embedded_sequences(&self) -> usize {
         self.embedded.borrow().len()
