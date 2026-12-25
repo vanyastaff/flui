@@ -9,7 +9,7 @@
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) §3 (every withdrawn
   value is destroyed, each destructor under containment);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (no borrow is held while user code
-  runs); [ADR-0507](ADR-0507-a-runtime-whose-windows-nobody-sees-is-served-by-the-owners-turn-not-by-a-frame.md)
+  runs); [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md)
   (a turn of the owner that carries no frame)
 - **Sources:** `flutter/flutter@3.50.4`, `v8/v8@f9ea745002cc` (Oilpan), `defer-drop` 1.3.0
 
@@ -105,7 +105,8 @@ values. A removal past it pays for the excess at once, so an application that re
 slows down instead of growing.
 
 A view and a render object may own values of the application: a captured `Rc`, a painter. These drop up to
-a few turns later than today. A release that has to be on time belongs in the state, in `detach` or in
+a few turns later than today. A release that has to be on time belongs in the state, in `detach` (where
+render objects already close their subscriptions, `RenderCustomPaint` among them) or in
 `did_unmount_render_object`, and the documentation of `View` and `RenderObject` says so.
 
 ### §3 When it is freed
@@ -115,10 +116,11 @@ values. While something is left it asks its host for a turn of the owner, the wa
 marks no frame demand, so an idle window stays idle on screen. A frame that comes first is served first, and
 frees its own portion at its end. The budget is a constant of the runtime, the same for every host.
 
+`flui_testing`'s `HeadlessHost::pump` gives the turns it is asked for before it returns, on the same path. A
+test sees no value waiting, and a scenario's heap counts stay those of the whole removal.
+
 These free everything that waits:
 
-- `UiRuntime::pump`, the headless frame, before it returns. A test sees no value waiting, and a scenario's
-  heap counts stay those of the whole removal.
 - The close of a presentation and the drop of its owners, before the owners' other fields go.
 - A memory-pressure notice of the host.
 
@@ -218,6 +220,7 @@ object (`v8/v8@f9ea745002cc include/cppgc/README.md:101`).
 ## More information
 
 The prototype is on the branch `claude/project-thread-elz35p-unmount-after-frame-wip` at `b6681b4db`,
-switched by the environment variables `WIP_DEFER`, `WIP_LATER` and `WIP_CHUNK`. It is measurement code and is not to be merged.
+switched by the environment variables `WIP_DEFER`, `WIP_LATER` and `WIP_CHUNK`. It is measurement code and is
+not to be merged.
 
 Revisit option 2 if a table that cannot be lazy misses its frame with this built.
