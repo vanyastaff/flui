@@ -24,10 +24,13 @@ use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 use smallvec::SmallVec;
 
 use super::__derive::Nest;
+use super::placement::RoutedPage;
 use super::routable::Routable;
-use super::router::RouterShared;
+use super::router::{RouterScope, RouterShared};
+use super::stack_core::StackCore;
 use crate::navigator::lifecycle::Terminal;
-use crate::navigator::{NavigatorHandle, NavigatorObserver, RouteTransitionsBuilder};
+use crate::navigator::result::{Completer, RouteResult};
+use crate::navigator::{NavigatorHandle, NavigatorObserver, RouteId, RouteTransitionsBuilder};
 
 /// The identity of one entry of a Router's stack: never a route value, so
 /// two equal values are two entries.
@@ -120,6 +123,98 @@ pub(super) struct RunWaiter {
     parts: Weak<dyn Any>,
     /// Rebuilds the waiting `Outlet` once it holds the run.
     rebuild: RebuildHandle,
+}
+
+/// What a shell page is built from: the bottom entry of its run.
+pub(super) struct ShellFace<R> {
+    route: Rc<R>,
+    label: Option<String>,
+}
+
+impl<R: Routable> ShellFace<R> {
+    pub(super) fn new(route: Rc<R>) -> Self {
+        let label = route.semantics_label();
+        Self { route, label }
+    }
+}
+
+/// The face of one shell page, shared by the page and its run's level. Only
+/// an edit through the run's own handle replaces the bottom entry under a
+/// shell that stays, so that edit alone sets it. The page keeps the last face
+/// while it runs its exit, when no entry of the run is left.
+pub(super) struct ShellRoute<R>(Terminal<RefCell<ShellFace<R>>>);
+
+impl<R: Routable> ShellRoute<R> {
+    pub(super) fn new(route: Rc<R>) -> Self {
+        Self(Terminal::new(RefCell::new(ShellFace::new(route))))
+    }
+
+    pub(super) fn label(&self) -> Option<String> {
+        self.0.borrow().label.clone()
+    }
+
+    /// Show `face` from the next build on, and hand back the one it
+    /// replaces, to be dropped once nothing is borrowed.
+    pub(super) fn set(&self, face: ShellFace<R>) -> ShellFace<R> {
+        self.0.replace(face)
+    }
+}
+
+impl<R> ShellRoute<R> {
+    pub(super) fn route(&self) -> Rc<R> {
+        Rc::clone(&self.0.borrow().route)
+    }
+}
+
+/// Where a push puts the result of the page it places: the core of a
+/// [`RouterHandle`](super::RouterHandle) does not know the result's type.
+pub(super) trait PushedPage {
+    /// Push `page` on `navigator`, calling `commit` once with its id before
+    /// any observer hears of it.
+    fn push(
+        &mut self,
+        navigator: &NavigatorHandle,
+        page: RoutedPage,
+        commit: &mut dyn FnMut(RouteId),
+    );
+
+    /// The entry joins the stack with no page: its result completes with no
+    /// value when the returned guard drops.
+    fn unplaced(&mut self) -> LeaveResult;
+}
+
+/// The result of one push of a page that pops with a `T`.
+pub(super) struct PushedResult<T>(Option<RouteResult<T>>);
+
+impl<T> PushedResult<T> {
+    pub(super) fn new() -> Self {
+        Self(None)
+    }
+
+    pub(super) fn into_result(self) -> RouteResult<T> {
+        self.0
+            .expect("BUG: a push that succeeds places its page or records that none was")
+    }
+}
+
+impl<T: 'static> PushedPage for PushedResult<T> {
+    fn push(
+        &mut self,
+        navigator: &NavigatorHandle,
+        page: RoutedPage,
+        commit: &mut dyn FnMut(RouteId),
+    ) {
+        let ((), result) = navigator.push_page(page.into_route::<T>(), commit);
+        self.0 = Some(result);
+    }
+
+    fn unplaced(&mut self) -> LeaveResult {
+        let (completer, result) = Completer::<T>::new();
+        self.0 = Some(result);
+        LeaveResult::new(move || {
+            completer.complete(Ok(None));
+        })
+    }
 }
 
 /// Completes a push's result with no value when it drops: the entry it was
@@ -256,8 +351,9 @@ pub(super) enum OutletRefusal {
     Waiting,
 }
 
-/// The run an `Outlet<C>` found through its scope, as the `Outlet` sees it.
-pub(super) trait RunLevel<C: Routable> {
+/// One run of a Router at the child type `C`: what its `Outlet` registers
+/// with, and the stack a `RouterHandle<C>` below its shell drives.
+pub(super) trait RunLevel<C: Routable>: StackCore<C> {
     /// Show the run's entries on `parts.navigator`, and place each later
     /// edit of the run there. While another `Outlet` shows the run, record
     /// this one as waiting: `rebuild` rebuilds it once it holds the run.
@@ -278,9 +374,12 @@ pub(super) trait RunLevel<C: Routable> {
 
 /// The run `run` of the Router whose state is `shared`, at the `#[nest]`
 /// variant whose marker is `M`.
-struct NestLevel<R: Routable, M> {
-    shared: Weak<RouterShared<R>>,
-    run: RunKey,
+pub(super) struct NestLevel<R: Routable, M> {
+    pub(super) shared: Weak<RouterShared<R>>,
+    pub(super) run: RunKey,
+    /// What the run's shell is built from: any entry of the run gives the
+    /// prefix parameters a child is wrapped in.
+    pub(super) shell: Rc<ShellRoute<R>>,
     _variant: PhantomData<fn(M)>,
 }
 
@@ -419,6 +518,9 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
     }
 }
 
+/// Builds the level of one run: see [`nest_level`].
+pub(super) type MakeLevel<R> = fn(Weak<RouterShared<R>>, RunKey, Rc<ShellRoute<R>>) -> Rc<dyn Any>;
+
 /// The level an `Outlet` of the child of the `#[nest]` variant whose marker
 /// is `M` reaches the run `run` of `shared` through: an
 /// `Rc<dyn RunLevel<R::Child>>`, erased so a scope that does not know `R`
@@ -426,10 +528,12 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
 pub(super) fn nest_level<R: Nest<M>, M: 'static>(
     shared: Weak<RouterShared<R>>,
     run: RunKey,
+    shell: Rc<ShellRoute<R>>,
 ) -> Rc<dyn Any> {
     let level: Rc<dyn RunLevel<R::Child>> = Rc::new(NestLevel::<R, M> {
         shared,
         run,
+        shell,
         _variant: PhantomData,
     });
     Rc::new(level)
@@ -443,6 +547,27 @@ pub(super) struct RunScopeData {
     pub(super) child_name: &'static str,
     /// An `Rc<dyn RunLevel<C>>` for the run's child type `C`.
     pub(super) level: Rc<dyn Any>,
+    /// Builds the shell under this scope and that of `C`'s handle.
+    pub(super) scope: ShellScope,
+}
+
+/// Builds a shell under the scopes `data` stands for.
+pub(super) type ShellScope = fn(&Rc<RunScopeData>, BoxedView) -> BoxedView;
+
+/// `shell` under the scope its `Outlet<C>` finds its run through, and under
+/// the one `Router::<C>::of` finds the run's handle through: one level
+/// serves both, for the shell's own controls and every page of the run.
+pub(super) fn scope_shell<C: Routable>(data: &Rc<RunScopeData>, shell: BoxedView) -> BoxedView {
+    let level = data
+        .level
+        .downcast_ref::<Rc<dyn RunLevel<C>>>()
+        .expect("BUG: a run's level is of the child type its variant nests");
+    let core: Rc<dyn StackCore<C>> = Rc::<dyn RunLevel<C>>::clone(level);
+    let scope = RunScope {
+        data: Rc::clone(data),
+        child: shell,
+    };
+    RouterScope::new(core, scope.boxed()).boxed()
 }
 
 /// The scope a shell page is built under: the run the `Outlet` below it

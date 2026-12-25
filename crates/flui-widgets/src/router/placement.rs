@@ -22,65 +22,95 @@ use smallvec::smallvec;
 
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{LeaveResult, RunKey, RunPath, RunPlacement, RunRecord, RunScopeData, Shown};
+use super::run::{
+    LeaveResult, PushedPage, RunKey, RunPath, RunPlacement, RunRecord, RunScopeData, ShellRoute,
+    Shown,
+};
 use crate::navigator::lifecycle::Terminal;
-use crate::navigator::result::{Completer, RouteResult};
-use crate::navigator::{NavigatorHandle, PageRoute, RouteId, RouteTransitionsBuilder};
+use crate::navigator::{
+    NavigatorHandle, PageRoute, RouteAnimation, RouteId, RoutePageBuilder, RouteTransitionsBuilder,
+};
 use crate::semantics::Semantics;
 
-/// A page whose content is `content`, named `name`, that scopes a semantics
-/// route (and names it with `label`), and runs `transitions` when they are
-/// set at its build.
-pub(super) fn routed_page<T: 'static>(
-    content: impl Fn(&dyn BuildContext) -> BoxedView + 'static,
-    name: &str,
-    label: Option<String>,
-    transitions: &Rc<RefCell<Option<RouteTransitionsBuilder>>>,
+/// A page a Router places, built before the type of its result is named.
+pub(super) struct RoutedPage {
+    page: RoutePageBuilder,
+    name: String,
+    transitions: Option<RouteTransitionsBuilder>,
     duration: Option<Duration>,
-) -> PageRoute<T> {
-    let mut page = PageRoute::<T>::new(move |ctx, _animation, _secondary| {
-        let mut semantics = Semantics::new()
-            .scopes_route(true)
-            .explicit_child_nodes(true);
-        if let Some(label) = &label {
-            semantics = semantics.names_route(true).label(label.clone());
-        }
-        semantics.child(content(ctx)).boxed()
-    })
-    .named(name);
-    // A level with transitions gives every page it places a builder that
-    // reads them at each build, so new transitions reach this page. A level
-    // with none leaves the page to adopt the ambient `PageTransitions` page
-    // builder when its navigator installs it, as any page given no
-    // transitions does (ADR-0221 D2): under a `MaterialApp` a Router's pages
-    // run the theme's transition.
-    if transitions.borrow().is_some() {
-        let transitions = Terminal::new(Rc::clone(transitions));
-        page = page.transitions(move |ctx, animation, secondary, child| {
-            let current = transitions.borrow().clone();
-            match current {
-                Some(transitions) => transitions(ctx, animation, secondary, child),
-                None => child,
-            }
+}
+
+impl RoutedPage {
+    /// A page whose content is `content`, named `name`, that scopes a
+    /// semantics route (and names it with what `label` answers at each
+    /// build), and runs `transitions` when they are set at its build.
+    pub(super) fn new(
+        content: impl Fn(&dyn BuildContext) -> BoxedView + 'static,
+        name: &str,
+        label: impl Fn() -> Option<String> + 'static,
+        transitions: &Rc<RefCell<Option<RouteTransitionsBuilder>>>,
+        duration: Option<Duration>,
+    ) -> Self {
+        let page: RoutePageBuilder = Rc::new(
+            move |ctx: &dyn BuildContext, _: &RouteAnimation, _: &RouteAnimation| {
+                let mut semantics = Semantics::new()
+                    .scopes_route(true)
+                    .explicit_child_nodes(true);
+                if let Some(label) = label() {
+                    semantics = semantics.names_route(true).label(label);
+                }
+                semantics.child(content(ctx)).boxed()
+            },
+        );
+        // A level with transitions gives every page it places a builder that
+        // reads them at each build, so new transitions reach this page. A
+        // level with none leaves the page to adopt the ambient
+        // `PageTransitions` page builder when its navigator installs it, as
+        // any page given no transitions does (ADR-0221 D2): under a
+        // `MaterialApp` a Router's pages run the theme's transition.
+        let transitions = transitions.borrow().is_some().then(|| {
+            let transitions = Terminal::new(Rc::clone(transitions));
+            let read: RouteTransitionsBuilder = Rc::new(
+                move |ctx: &dyn BuildContext,
+                      animation: &RouteAnimation,
+                      secondary: &RouteAnimation,
+                      child: BoxedView| {
+                    let current = transitions.borrow().clone();
+                    match current {
+                        Some(transitions) => transitions(ctx, animation, secondary, child),
+                        None => child,
+                    }
+                },
+            );
+            read
         });
+        Self {
+            page,
+            name: name.to_owned(),
+            transitions,
+            duration,
+        }
     }
-    if let Some(duration) = duration {
-        page = page.transition_duration(duration);
+
+    /// The route that shows this page and pops with a `T`.
+    pub(super) fn into_route<T: 'static>(self) -> PageRoute<T> {
+        let page = PageRoute::from_builders(self.page, self.transitions).named(self.name);
+        match self.duration {
+            Some(duration) => page.transition_duration(duration),
+            None => page,
+        }
     }
-    page
 }
 
 /// The page for the entry `route` on the navigator of the `Outlet` that
 /// `placement` registered.
-fn inner_page<R: Routable, T: 'static>(
-    placement: &dyn RunPlacement<R>,
-    route: &Rc<R>,
-) -> PageRoute<T> {
+fn inner_page<R: Routable>(placement: &dyn RunPlacement<R>, route: &Rc<R>) -> RoutedPage {
     let content = Terminal::new(placement.content(route));
-    routed_page(
+    let label = placement.label(route);
+    RoutedPage::new(
         move |ctx| content(ctx),
         route.to_path().as_str(),
-        placement.label(route),
+        move || label.clone(),
         &placement.transitions(),
         placement.transition_duration(),
     )
@@ -128,23 +158,42 @@ impl<R: Routable> RouterShared<R> {
     /// The page on the outer navigator that shows `shown`, built from
     /// `route`: the entry itself, or the bottom entry of the run whose shell
     /// it is.
-    pub(super) fn outer_page<T: 'static>(&self, shown: Shown, route: &R) -> PageRoute<T> {
+    pub(super) fn outer_page(&self, shown: Shown, route: &Rc<R>) -> RoutedPage {
         match shown {
-            Shown::Entry(_) => self.page_route(route),
-            Shown::Shell(run) => self.page_route_in(route, self.run_scope(run, route)),
+            Shown::Entry(_) => self.page(route),
+            Shown::Shell(run) => self.shell_page(run, route),
         }
     }
 
-    /// What the `Outlet` in the shell of `run`, whose bottom entry is
-    /// `route`, reads.
-    fn run_scope(&self, run: RunKey, route: &R) -> Option<Rc<RunScopeData>> {
-        let site = route.__nest_site()?;
-        Some(Rc::new(RunScopeData {
+    /// The shell of `run`, whose bottom entry is `route`, built under the
+    /// scopes its `Outlet` and the run's handles read. Its name is that of
+    /// the entry it opened with, whatever entry a nested edit puts there
+    /// later: a route's name is fixed when it is placed.
+    fn shell_page(&self, run: RunKey, route: &Rc<R>) -> RoutedPage {
+        let site = route
+            .__nest_site()
+            .expect("BUG: an entry in a run is a `#[nest]` variant");
+        let shell = Rc::new(ShellRoute::new(Rc::clone(route)));
+        let scope = Rc::new(RunScopeData {
             run,
             variant: site.variant_name(),
             child_name: site.child_type_name(),
-            level: site.level(self.this.clone(), run),
-        }))
+            level: site.level(self.this.clone(), run, Rc::clone(&shell)),
+            scope: site.scope(),
+        });
+        let builder = Terminal::new(Rc::clone(&self.page));
+        let label = Rc::clone(&shell);
+        RoutedPage::new(
+            move |ctx| {
+                let page = builder.borrow().clone();
+                let route = shell.route();
+                (scope.scope)(&scope, page(&route, ctx))
+            },
+            route.to_path().as_str(),
+            move || label.label(),
+            &self.transitions,
+            self.transition_duration.get(),
+        )
     }
 
     /// What the navigator of `level` (`None`: the outer one) shows when the
@@ -201,7 +250,7 @@ impl<R: Routable> RouterShared<R> {
         placement: Option<&dyn RunPlacement<R>>,
         shown: Shown,
         route: &Rc<R>,
-    ) -> PageRoute<()> {
+    ) -> RoutedPage {
         match placement {
             None => self.outer_page(shown, route),
             Some(placement) => inner_page(placement, route),
@@ -262,7 +311,7 @@ impl<R: Routable> RouterShared<R> {
             .count();
         for (shown, route) in &desired[common..] {
             let page = self.level_page(level.map(|(_, placement)| placement), *shown, route);
-            prepared.insert(*shown, page);
+            prepared.insert(*shown, page.into_route());
         }
     }
 
@@ -345,6 +394,7 @@ impl<R: Routable> RouterShared<R> {
         let mut page = |shown: Shown, route: &Rc<R>| -> PageRoute<()> {
             prepared.remove(&shown).unwrap_or_else(|| {
                 self.level_page(level.map(|(_, placement)| placement), shown, route)
+                    .into_route()
             })
         };
         let mut dismissed = false;
@@ -500,11 +550,12 @@ impl<R: Routable> RouterShared<R> {
     ///
     /// Gives `entry` back when `run` no longer holds the top entry: route
     /// code that ran for this push, or for its page, edited the stack.
-    pub(super) fn push_into_run<T: 'static>(
+    pub(super) fn push_into_run(
         &self,
         run: RunKey,
         entry: RouterEntry<R>,
-    ) -> Result<RouteResult<T>, RouterEntry<R>> {
+        pushed: &mut dyn PushedPage,
+    ) -> Result<(), RouterEntry<R>> {
         self.catch_up(run);
         let placement = self
             .runs
@@ -517,25 +568,23 @@ impl<R: Routable> RouterShared<R> {
             .filter(NavigatorHandle::is_mounted);
         if let (Some(placement), Some(navigator)) = (placement, navigator) {
             let key = entry.key;
-            let page = inner_page::<R, T>(&*placement, &entry.route);
+            let page = inner_page(&*placement, &entry.route);
             if !self.tops(run) {
                 return Err(entry);
             }
-            let ((), result) = navigator.push_page(page, |id| {
+            let mut entry = Some(entry);
+            pushed.push(&navigator, page, &mut |id| {
                 self.pages.borrow_mut().insert(id, Shown::Entry(key));
-                self.stack.borrow_mut().push(entry);
+                self.stack.borrow_mut().extend(entry.take());
             });
-            return Ok(result);
+            return Ok(());
         }
         if !self.tops(run) {
             return Err(entry);
         }
-        let (completer, result) = Completer::<T>::new();
+        let leave = pushed.unplaced();
         let key = entry.key;
         self.stack.borrow_mut().push(entry);
-        let leave = LeaveResult::new(move || {
-            completer.complete(Ok(None));
-        });
         let refused = match self.runs.borrow_mut().get_mut(&run) {
             Some(record) => {
                 record.unplaced.push((key, leave));
@@ -545,11 +594,11 @@ impl<R: Routable> RouterShared<R> {
         };
         drop(refused);
         self.sync_run(run);
-        Ok(result)
+        Ok(())
     }
 
     /// Whether `run` holds the top entry.
-    fn tops(&self, run: RunKey) -> bool {
+    pub(super) fn tops(&self, run: RunKey) -> bool {
         self.stack
             .borrow()
             .last()

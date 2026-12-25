@@ -22,6 +22,7 @@
 //! This module sits above `navigator` and below `app`: it drives the
 //! navigator, and the app builds on it.
 
+mod edit;
 mod handle;
 mod nested;
 mod outlet;
@@ -33,6 +34,7 @@ mod routable;
 )]
 mod router;
 mod run;
+mod stack_core;
 
 /// What `#[derive(Routable)]` generates calls to, and the types the hidden
 /// `Routable` methods name: no semver guarantee, and no caller outside the
