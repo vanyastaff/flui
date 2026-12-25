@@ -445,21 +445,18 @@ impl FramePainter {
             };
 
             let mut pass_frames: SmallVec<[FilterFrame; 4]> = SmallVec::new();
-            let mut first_fb: Option<FilterFrame> = None;
-            let mut epoch_start = 0usize;
             // A first blur that carries the edges of its content on reads the part of it nearest to
-            // what it writes, so its input has a frame of its own, as the one of a transform: one frame
-            // over both is past any texture where they are far apart.
-            if let Some(content) = source
+            // what it writes, so its input has a frame of its own, as the one of a transform: one
+            // frame over both is past any texture where they are far apart.
+            let mut first_fb = if let Some(content) = source
                 && !creates_alpha
-                && last_tiled_blur == Some(0)
                 && let blur @ ImageFilterPass::Blur {
                     tile_mode: flui_painting::paint::TileMode::Clamp,
                     ..
                 } = &passes[0]
             {
-                let (across, down) = blur.support_radius().map_err(RecordError::Geometry)?;
-                let read = nearest_part(content, demands[0].shown, [across, down].map(f64::from));
+                let reach = blur.support_radius().map_err(RecordError::Geometry)?;
+                let read = nearest_part(content, demands[0].shown, reach.into());
                 let read = [stage_supports[0].intersect(&read), Some(read_inside)]
                     .into_iter()
                     .flatten()
@@ -467,13 +464,15 @@ impl FramePainter {
                     .reduce(|held, part| held.union(&part))
                     .map(|read| demands[0].held_to_a_texture(read, max_extent))
                     .filter(|read| !read.is_empty());
-                let Some(read) = read else {
+                // Content no frame can be placed over shows nothing, as it does without a filter.
+                let Some(Ok((origin, dim))) = read.map(|read| self.filter_fb_rect(read)) else {
                     return Ok(None);
                 };
-                let (origin, dim) = self.filter_fb_rect(read)?;
-                first_fb = Some(FilterFrame { origin, dim });
-                epoch_start = 1;
-            }
+                Some(FilterFrame { origin, dim })
+            } else {
+                None
+            };
+            let mut epoch_start = usize::from(first_fb.is_some());
             for (idx, pass) in passes.iter().enumerate() {
                 if matches!(
                     pass,
@@ -556,9 +555,9 @@ impl FramePainter {
 /// The part of `content` a blur that carries its edges on reads for what shows in `demand`, which
 /// holds the reach of the kernel already: what lies in it, and no less than a reach along an axis
 /// from the edge nearest to it, past which every read is of that edge.
-fn nearest_part(content: Rect<f64>, demand: Rect<f64>, reach: [f64; 2]) -> Rect<f64> {
-    let along = |content: (f64, f64), demand: (f64, f64), reach: f64| {
-        let least = reach.min(content.1 - content.0);
+fn nearest_part(content: Rect<f64>, demand: Rect<f64>, reach: [u32; 2]) -> Rect<f64> {
+    let along = |content: (f64, f64), demand: (f64, f64), reach: u32| {
+        let least = f64::from(reach).min(content.1 - content.0);
         (
             demand.0.min(content.1 - least).max(content.0),
             demand.1.max(content.0 + least).min(content.1),

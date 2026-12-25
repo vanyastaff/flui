@@ -26,11 +26,11 @@ impl DrawBatcher {
     /// Draws a vertex mesh (ADR-0457 §2), as Flutter's `Canvas.drawVertices` does.
     ///
     /// A strip or a fan is expanded here to the triangle list it stands for, so the
-    /// GPU draws one topology. A paint with an image shader samples it at each
-    /// vertex's texture coordinate (its position where the mesh has none) and
-    /// combines the sample with the vertex colour by `blend_mode`, through the image
-    /// shader's textured-mesh pipeline; any other paint draws the vertex colours, or
-    /// its own colour where the mesh has none.
+    /// GPU draws one topology. A paint with a shader is read per fragment at the
+    /// interpolated texture coordinate (the position where the mesh has none) and
+    /// combined with the vertex colour by `blend_mode` (`Self::draw_shaded_vertices`);
+    /// a paint without one, or whose image is not there yet, draws the vertex colours,
+    /// or its own colour where the mesh has none.
     ///
     /// # Refusals
     ///

@@ -1426,8 +1426,9 @@ and a glyph run is a primitive family of the segment.
   (`a_periodic_blur_tiles_the_whole_period_of_its_input`,
   `a_repeat_blur_over_a_long_strip_still_draws`). A `Clamp` blur that is a chain's first step reads
   a frame of its own, the part of its input nearest to what shows
-  (`a_clamped_blur_fills_the_viewport_however_far_its_content_is`); a later one, or one before a step
-  that colours transparency, shares the frame it writes. Flat and nested inputs
+  (`a_clamped_blur_fills_the_viewport_however_far_its_content_is`); one after another step, or before
+  one that colours transparency, shares its frame
+  ([gaps](../../docs/gaps.md#a-clamped-blur-after-another-step-ends-a-viewport-away)). Flat and nested inputs
   share one signed root-to-attachment mapping; the pixel spaces are types (`pixel_space.rs`:
   `RootRect`, `AttachmentOrigin`, `TexelRect`, which only `RootRect::in_attachment` derives,
   taken by `CountedPass::set_scissor`). Tests: `foreground_filter_viewport_crop_contract`,

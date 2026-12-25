@@ -561,6 +561,72 @@ fn a_programs_uv_spans_the_panel_of_a_backdrop_filter() {
     }
 }
 
+/// A backdrop filter reads as far around its panel in a group of a group as in one: past the panel
+/// there is nothing in the group, and the blur fades into it.
+///
+/// Red-check: leave the arm of `DrawItem::OpacityLayer` out of `backdrop_reads`, and the outer
+/// target ends at the panel.
+#[test]
+fn a_backdrop_filter_reads_past_its_panel_however_deep_its_group_is() {
+    const PANEL: Rect<f64> = Rect::from_ltrb(24.0, 28.0, 56.0, 44.0);
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let faded = |opacity| Effect::from(OpacityLayer::new(opacity));
+    let gray = || image(ImageFilter::matrix(ColorMatrix::grayscale()));
+    for tile_mode in [TileMode::Clamp, TileMode::Decal, TileMode::Mirror] {
+        let frame = |effects: Vec<Effect>| {
+            let mut page = Page::new(&gray(), Matrix4::IDENTITY);
+            page.apply(|parts, writer| {
+                let mut chunk = |id, color| {
+                    let version = writer.next_content_version().expect("a content version");
+                    let mut canvas = Canvas::new();
+                    canvas.draw_rect(PANEL, &Paint::fill(color));
+                    Arc::new(Chunk::new(RenderId::new(id), 0, version, canvas.finish()))
+                };
+                let under = chunk(9, Color::RED);
+                let over = chunk(10, Color::TRANSPARENT);
+                let sigma = FilterLength::new(4.0);
+                let blur = ImageFilter::blur_with_tile_mode(sigma, sigma, tile_mode);
+                let frosted = BackdropFilterLayer::new(blur, BlendMode::Src, PANEL);
+                let mut content = BoundaryContent::builder();
+                for (ordinal, effect) in (0..).zip(&effects) {
+                    content.push_effect(effect.clone(), RenderId::new(2), ordinal);
+                }
+                content.chunk(under);
+                content.push_effect(Effect::from(frosted), RenderId::new(2), 7);
+                content.chunk(over);
+                for _ in 0..=effects.len() {
+                    content.pop_effect();
+                }
+                writer.push(SceneOp::Publish {
+                    node: parts.filtered,
+                    content: Arc::new(content.finish()),
+                });
+            });
+            let mut whole = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+            page.draw(&mut whole, full());
+            whole.read_rgba().expect("readback")
+        };
+        for (case, [one, two]) in [
+            (
+                "a group in a group",
+                [vec![faded(0.25)], vec![faded(0.5), faded(0.5)]],
+            ),
+            (
+                "a group in a filter",
+                [vec![faded(0.5), gray()], vec![gray(), faded(0.5)]],
+            ),
+        ] {
+            let differs = differing(&frame(one), &frame(two), 3);
+            assert!(
+                differs.is_empty(),
+                "{case}, {tile_mode:?}: other pixels at {differs:?}"
+            );
+        }
+    }
+}
+
 /// A filter drawn by the kernel that bounds the stated one says so when it is
 /// first drawn that way, not in each frame, and again after it was drawn as
 /// stated or left the scene.

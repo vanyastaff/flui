@@ -1,25 +1,24 @@
 //! A layer blur that carries the edge of its content on (`TileMode::Clamp`) wherever the content
 //! lies (ADR-0447).
 
+use super::pixel_at;
 use super::textured_vertices::{SIZE, painter, render_with};
-use super::{READBACK_FORMAT, pixel_at};
-use crate::record::command_ir::ImageFilterSpec;
+use crate::record::command_ir::{ImageFilterPass, ImageFilterSpec};
 use flui_foundation::geometry::Rect;
 use flui_painting::{
-    paint::{Paint, TileMode},
+    paint::{Clip, ColorMatrix, Paint, TileMode},
     styling::Color,
 };
 
-/// A box four viewports wide whose half towards the viewport is of two colours, blurred, with
+/// A box four viewports wide, each of its sides of two colours, drawn through `passes` with
 /// `offset` between it and the viewport along each axis.
-fn blurred(sigma: f32, [x, y]: [f64; 2]) -> Vec<u8> {
+fn filtered(passes: &[ImageFilterPass], clip: Option<Rect<f64>>, [x, y]: [f64; 2]) -> Vec<u8> {
     let side = f64::from(SIZE);
     render_with(&mut painter(), |painter| {
-        painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
-            sigma_x: sigma,
-            sigma_y: sigma,
-            tile_mode: TileMode::Clamp,
-        });
+        if let Some(clip) = clip {
+            painter.clip_rect(clip, Clip::HardEdge);
+        }
+        painter.save_layer_with_image_filter(ImageFilterSpec::Chain(passes.into()));
         // The viewport's middle is where the two colours meet along an axis the box is not moved on.
         let content = Rect::from_xywh(x - 1.5 * side, y - 1.5 * side, 4.0 * side, 4.0 * side);
         let middle = [content.left() + 2.0 * side, content.top() + 2.0 * side];
@@ -41,14 +40,37 @@ fn blurred(sigma: f32, [x, y]: [f64; 2]) -> Vec<u8> {
 }
 
 /// Past the kernel's reach from its content the blur shows the edge of it, and shows the same
-/// however far the content goes on: beside the viewport, above it and past its corner.
+/// however far the content goes on: beside the viewport, above it and past its corner, inside a
+/// clip, and under the steps after the blur.
 ///
 /// Red-check: leave out the frame of its own `queue_image_filter` gives the input of a clamped
-/// blur, and the layer is dropped once its content is a viewport away.
+/// blur, and the layer is dropped once its content is a viewport away; give it to a chain of one
+/// tiled blur alone, and the chain of two is.
 #[test]
 fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
-    const { assert!(matches!(READBACK_FORMAT, wgpu::TextureFormat::Rgba8Unorm)) };
-    for sigma in [2.0, 9.0] {
+    let blur = |sigma, tile_mode| ImageFilterPass::Blur {
+        sigma_x: sigma,
+        sigma_y: sigma,
+        tile_mode,
+    };
+    let dimmed = ImageFilterPass::ColorMatrix(ColorMatrix::grayscale());
+    let clip = Rect::from_ltrb(10.0, 6.0, 50.0, 60.0);
+    let cases = [
+        (vec![blur(2.0, TileMode::Clamp)], None),
+        (vec![blur(9.0, TileMode::Clamp)], None),
+        (vec![blur(9.0, TileMode::Clamp)], Some(clip)),
+        (
+            vec![blur(4.0, TileMode::Clamp), blur(2.0, TileMode::Clamp)],
+            None,
+        ),
+        (
+            vec![blur(4.0, TileMode::Clamp), blur(2.0, TileMode::Decal)],
+            Some(clip),
+        ),
+        (vec![blur(4.0, TileMode::Clamp), dimmed], None),
+    ];
+    for (case, (passes, clip)) in cases.iter().enumerate() {
+        let shown = clip.unwrap_or(Rect::from_ltrb(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)));
         for (axis, towards) in [
             ("beside", [-1.0, 0.0]),
             ("on the other side", [1.0, 0.0]),
@@ -60,21 +82,29 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
             // whole steps of 64 keep the texels of a halved level where they are.
             let at = |viewports: f64| {
                 let apart = f64::from(SIZE) * (viewports + 2.5);
-                blurred(sigma, towards.map(|sign| sign * apart))
+                filtered(passes, *clip, towards.map(|sign| sign * apart))
             };
             let near = at(1.0);
-            assert!(
-                near.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
-                "{axis}, sigma {sigma}: the viewport is filled"
-            );
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let is_shown = (shown.left()..shown.right()).contains(&f64::from(x))
+                        && (shown.top()..shown.bottom()).contains(&f64::from(y));
+                    let alpha = pixel_at(&near, SIZE, x, y)[3];
+                    assert_eq!(
+                        alpha,
+                        if is_shown { 255 } else { 0 },
+                        "case {case}, {axis}: ({x}, {y})"
+                    );
+                }
+            }
             if towards.contains(&0.0) {
-                let [first, last] = [pixel_at(&near, SIZE, 0, 0), pixel_at(&near, SIZE, 63, 63)];
-                assert_ne!(first, last, "{axis}: the edge has two colours");
+                let [first, last] = [pixel_at(&near, SIZE, 12, 8), pixel_at(&near, SIZE, 48, 56)];
+                assert_ne!(first, last, "case {case}, {axis}: the edge has two colours");
             }
             for viewports in [2.0, 5.0, 1000.0] {
                 assert!(
                     at(viewports) == near,
-                    "{axis}, sigma {sigma}: another picture {viewports} viewports away"
+                    "case {case}, {axis}: another picture {viewports} viewports away"
                 );
             }
         }

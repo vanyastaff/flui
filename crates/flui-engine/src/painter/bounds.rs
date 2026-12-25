@@ -174,12 +174,17 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
     }
 }
 
-/// The box the backdrop filters among `items` read what is under them in: an
+/// The box the backdrop filters among `items`, and in their groups, read what is under them in: an
 /// attachment that is to hold `items` holds it too, and nothing is drawn there.
 pub(super) fn backdrop_reads(items: &[DrawItem]) -> ContentBounds {
     items.iter().fold(ContentBounds::Empty, |held, item| {
-        let DrawItem::Backdrop(op) = item else {
-            return held;
+        let op = match item {
+            DrawItem::Backdrop(op) => op,
+            // Its texture is cut to the attachment it is composited onto.
+            DrawItem::OpacityLayer(layer) if layer.bounds != layer.content => {
+                return held.union(rect_to_bounds(layer.bounds));
+            }
+            _ => return held,
         };
         let periodic = op.chain.iter().any(|pass| {
             matches!(

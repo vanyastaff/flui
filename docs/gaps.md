@@ -1328,6 +1328,13 @@ The limits of `flui-engine`, each stated where the code holds it:
 - The direction is to keep a lone radius past the far side in the analytic instances rather than to tessellate the ring: `cornerArcInset` of `shadow.wgsl` and the box field of `sdf.wgsl` already intersect the box with each corner, so what is left is to skip the normalization on the CPU (`fitted_rrect`, `fit_shadow_rrect`) and the shader's own `fit` of the inset hole for it. Two radii that overlap on a side still scale together.
 - The entry closes when a readback holds the width of such a border, and the inset shadow's edge at its inner edge, along the whole corner.
 
+### A clamped blur after another step ends a viewport away
+
+> **Environments:** all · **Who it hurts:** An application whose layer filter composes another step under a blur of `TileMode::Clamp`, over content that scrolls out of the window · **Parity:** none (the engine)
+
+- A `Clamp` blur that is the first step of a layer's filter reads a frame of its own over the nearest part of its content. One after another step, or in a chain with a step that colours transparency, shares the frame it writes, which holds the content only within twice the viewport: past that the layer draws nothing (`queue_image_filter`, `crates/flui-engine/src/painter/image_filter.rs`).
+- The step before the blur is then asked for the part of its output nearest to what shows, which a walk from the last pass to the first does not know: the demand has to be planned over the content's box as well. The entry closes when `a_clamped_blur_fills_the_viewport_however_far_its_content_is` has a row for each.
+
 ### Image sampling limits ADR-0457 leaves
 
 > **Environments:** all · **Who it hurts:** An application that draws a panorama, a map or a long screenshot smaller than it is, or samples one through a shader or a mesh · **Parity:** none (the engine)

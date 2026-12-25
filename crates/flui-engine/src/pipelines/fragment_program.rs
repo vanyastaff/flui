@@ -274,8 +274,8 @@ const MESH_VERTEX_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
         attributes: &wgpu::vertex_attr_array![0 => Float32x2],
     })];
 
-/// A [`TexturedMeshVertex`]: its unit position, the point the image is
-/// sampled at and its colour.
+/// A [`TexturedMeshVertex`]: its unit position, the point the shader is
+/// read at and its colour.
 const TEXTURED_MESH_VERTEX_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
     &[Some(wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<TexturedMeshVertex>() as wgpu::BufferAddress,

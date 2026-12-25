@@ -11,6 +11,6 @@
 
 - **`flui-engine`**: a fragment program as an image filter over a backdrop filter draws over the
   panel alone, not over a ring as wide as the backdrop blur's reach around it.
-- **`flui-engine`**: a layer blur that carries its content's edges on (`TileMode::Clamp`) fills what
+- **`flui-engine`**: a layer blur with `TileMode::Clamp`, as the first step of its filter, fills what
   its clips show however far away the content is; it vanished once the content was about a viewport
   away.
