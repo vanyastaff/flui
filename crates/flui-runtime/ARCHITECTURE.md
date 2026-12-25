@@ -1567,9 +1567,10 @@ to draw presents no frame and emits nothing. A subscription names its lease's wi
 that window's events only; one naming another window, or `app.reloaded`, is `invalid_argument`, as
 is one with no filter. A lease holds 16 subscriptions and a window 64 (`TooManySubscriptions`,
 `busy`, retry `soon`). Only events after the registration are delivered, never a replay.
-`input.entry_added` comes from the input journal (above); `window.opened` and
-`window.announcement_added` are accepted as filters and not emitted yet (the second comes from the
-announcement fan-out). Pinned by `src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
+`input.entry_added` comes from the input journal (above), and `window.announcement_added` from the
+announcement journal, after the frame that sent the message. A filter for `window.opened`, which
+nothing emits, is `not_supported`, and for an event sent unasked `invalid_argument`; a wait whose condition
+names either is refused the same. Pinned by `src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
 window's: a conversation subscribes to it on a cursor of its own, which holds nothing in a window,
 and the agent service streams it from one bounded log of the application's events, which
 `Service::code_reloaded` feeds and each such cursor reads from where it subscribed, with an

@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use flui_platform::capability::{ForwardToken, WayBack};
 use flui_platform::{WindowId, WindowIdMint};
 use web_time::Instant;
 
@@ -62,6 +63,9 @@ pub(crate) struct WindowTable {
     /// The activation token the process was launched with, until the
     /// first window is held.
     launch_token: RefCell<Option<ActivationToken>>,
+    /// What the desktop gave the application to come forward with, by a service of
+    /// its own.
+    way_back: RefCell<WayBack>,
 }
 
 impl WindowTable {
@@ -73,6 +77,20 @@ impl WindowTable {
             emptied: Cell::new(false),
             ids: WindowIdMint::new(),
             launch_token: RefCell::new(launch_token),
+            way_back: RefCell::default(),
+        }
+    }
+
+    pub(super) fn keep_way_back(&self, way_back: WayBack) {
+        self.way_back.replace(way_back);
+    }
+
+    /// The token a window comes forward with now, where the user chose something of
+    /// the application's outside its windows a moment ago; once for each choice.
+    pub(crate) fn take_forward(&self) -> Option<ActivationToken> {
+        match self.way_back.borrow().take_forward(Instant::now())? {
+            ForwardToken::Activation(token) => Some(ActivationToken::new(token)),
+            _ => None,
         }
     }
 

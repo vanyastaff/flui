@@ -1155,7 +1155,9 @@ impl SemanticsOwner {
             };
             let window = is_window_root.then_some(placement.window);
             let (nodes, truncated, diagnostics) = walk.tree(&start, id, window);
-            Ok(Tree::new(nodes, truncated).diagnostics(diagnostics))
+            Ok(Tree::new(nodes, truncated)
+                .revision(self.revision())
+                .diagnostics(diagnostics))
         });
         match read {
             Ok(result) => result,

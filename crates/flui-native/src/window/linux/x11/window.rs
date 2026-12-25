@@ -1340,7 +1340,8 @@ impl X11Window {
     /// EWMH (`_NET_ACTIVE_WINDOW`, which also raises it), else from the server
     /// directly.
     fn activate(&self) {
-        self.activate_at(x11rb::CURRENT_TIME);
+        let chosen = (self.windows.upgrade()).and_then(|windows| windows.take_forward());
+        self.activate_at(chosen.unwrap_or(x11rb::CURRENT_TIME));
     }
 
     /// [`activate`](Self::activate) at `time`, the server time of the user

@@ -6,23 +6,20 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
-use flui_protocol::audit::AuditRule;
-use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
+use flui_protocol::client::{
+    Advanced, CallError, ClockReading, Connection, EndChecks, FRAME, Performed, SETTLE_LIMIT,
+    VirtualClock,
+};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
-use flui_protocol::method::{
-    Addressed, AuditAccessibility, InputInject, InputReleaseActions, WaitUntil, WindowMethod,
-};
+use flui_protocol::method::{Addressed, InputInject, InputReleaseActions, WaitUntil, WindowMethod};
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::{ClientRole, WindowParams};
 use flui_protocol::tree::WindowId;
-use flui_protocol::wait::{
-    Condition, SettleScope, UnsettledCause, WaitEnd, WaitOutcome, WaitParams,
-};
+use flui_protocol::wait::{Condition, SettleScope, WaitEnd, WaitOutcome, WaitParams};
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::{BoxedView, IntoView, ViewExt as _};
 
-use super::clock::{Advanced, VirtualClock};
 use super::report::{TestReport, write_report};
 use super::residue::TreeCounts;
 use super::root::RootSlot;
@@ -33,17 +30,10 @@ use crate::drop_ledger::DropLedger;
 use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
 use flui_platform::testing::MemoryStorage;
 
-/// One frame at 60 Hz: what a tester's `pump` advances, and the frame period the host's loop
-/// paces a cause that re-arms at one instant by.
-pub const FRAME: Duration = Duration::from_millis(16);
-
 /// How much of the connection's clock a call that the window serves at once may still take to
 /// be answered, past what its parameters say the window may hold it for
 /// ([`Addressed::holds_for`]).
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
-
-/// How long the end of a test holds out for the application to settle.
-pub(crate) const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The owner turns the end of a test runs for what the unmount and the release queued, at most.
 const RELEASE_TURNS: usize = 16;
@@ -488,10 +478,9 @@ impl<S> Headless<S> {
                             .to_owned(),
                     },
                 );
-                unpassed.extend(UnpassedCheck::try_from_check(naming(
-                    check,
-                    unsettled.causes(),
-                )));
+                unpassed.extend(UnpassedCheck::try_from_check(
+                    check.causes(unsettled.causes()),
+                ));
             }
             if let Some(reason) = TreeCounts::of(host).residue() {
                 unpassed.extend(UnpassedCheck::try_from_check(Check::new(
@@ -524,85 +513,6 @@ impl<S> Headless<S> {
             return Vec::new();
         }
         unpassed
-    }
-}
-
-/// The end's `settle` check from the wait that ran it, the one rule both depths' ends follow:
-/// a wait that failed fails the check with its error, and one that ended other than
-/// [`WaitEnd::Satisfied`] fails it naming each cause still listed. `None` when it passed, or
-/// when the wait panicked, which the end resumes once its cleanup ran.
-fn settle_check(waited: Option<Result<WaitOutcome, CallError>>) -> Option<Check> {
-    match waited? {
-        Err(error) => Some(Check::new("settle", Outcome::of_failure(&error))),
-        Ok(outcome) if outcome.end != WaitEnd::Satisfied => {
-            let check = Check::new(
-                "settle",
-                Outcome::Failed {
-                    reason: format!("the application did not settle within {SETTLE_LIMIT:?}"),
-                },
-            );
-            Some(naming(check, outcome.unsettled.iter()))
-        }
-        Ok(_) => None,
-    }
-}
-
-/// `check` with each of `causes` as its evidence.
-fn naming<'a>(mut check: Check, causes: impl Iterator<Item = &'a UnsettledCause>) -> Check {
-    for cause in causes {
-        check = check.evidence(format!(
-            "{:?}, cleared by {:?}{}",
-            cause.reason,
-            cause.cleared_by,
-            cause
-                .window
-                .map_or_else(String::new, |window| format!(" in {window}"))
-        ));
-    }
-    check
-}
-
-/// `audit.accessibility` of the window's settled frame by `rules`: each finding fails the audit, and a
-/// rule that cannot run is cannot-verify, never a pass.
-fn audit(
-    connection: &mut Headless<Observed>,
-    rules: &[AuditRule],
-    unpassed: &mut Vec<UnpassedCheck>,
-) {
-    let mut params = flui_protocol::audit::AuditParams::new(connection.window);
-    params.rules = rules.to_vec();
-    match connection.call::<AuditAccessibility>(params) {
-        Ok(report) => {
-            if !report.findings.is_empty() {
-                let mut check = Check::new(
-                    "audit",
-                    Outcome::Failed {
-                        reason: format!(
-                            "{} element(s) break an accessibility rule",
-                            report.findings.len()
-                        ),
-                    },
-                );
-                for finding in &report.findings {
-                    check = check.evidence(format!(
-                        "{:?} at {}: {}",
-                        finding.rule, finding.node, finding.detail
-                    ));
-                }
-                unpassed.extend(UnpassedCheck::try_from_check(check));
-            }
-            unpassed.extend(report.not_checked.iter().map(|skipped| {
-                UnpassedCheck::cannot_verify(
-                    format!("audit {:?}", skipped.rule),
-                    skipped.reason.clone(),
-                    None,
-                )
-            }));
-        }
-        Err(error) => unpassed.extend(UnpassedCheck::try_from_check(Check::new(
-            "audit",
-            Outcome::of_failure(&error),
-        ))),
     }
 }
 
@@ -682,12 +592,10 @@ impl Connection for Headless<Observed> {
                 Err(_) if self.window_closed() => self.settle_on_host(SETTLE_LIMIT),
                 waited => waited,
             });
-            if let Some(check) = settle_check(waited) {
-                unpassed.extend(UnpassedCheck::try_from_check(check));
-            }
+            unpassed.extend(waited.as_ref().and_then(EndChecks::judge_settle));
         }
-        if !checks.audit.is_empty() && !self.window_closed() {
-            audit(self, &checks.audit, &mut unpassed);
+        if !self.window_closed() {
+            unpassed.extend(checks.audited(self));
         }
         // A paint panic the test did not take fails its end, the settle's frames included, once
         // the settle and the audit ran.
@@ -751,10 +659,9 @@ impl Ends for Headless<Unobserved> {
         // still runs.
         let mut first = FirstPanic::new();
         self.ending = true;
-        if checks.settle
-            && let Some(check) = settle_check(first.contain(|| self.settle(SETTLE_LIMIT)))
-        {
-            unpassed.extend(UnpassedCheck::try_from_check(check));
+        if checks.settle {
+            let waited = first.contain(|| self.settle(SETTLE_LIMIT));
+            unpassed.extend(waited.as_ref().and_then(EndChecks::judge_settle));
         }
         // A paint panic the test did not take fails its end, the settle's frames included, once
         // the settle and the audit ran.
@@ -794,7 +701,7 @@ impl<S> VirtualClock for Headless<S> {
             left = left.saturating_sub(step);
         }
         let frames = host.sink().submits().saturating_sub(before);
-        Ok(Advanced { frames })
+        Ok(Advanced::new(frames))
     }
 }
 

@@ -109,6 +109,61 @@ fn a_covered_windows_frame_comes_as_it_is_seen_again() {
     assert_eq!(count(), before + 1, "it asked for none");
 }
 
+/// A window with paced frames has one frame at each refresh of the screen however often it
+/// asked, stamped with the refresh's time; one it asks for from inside a frame, as an animated
+/// window does, waits for the next, and one asked for while nobody saw the window waits for a
+/// refresh that shows it.
+/// Red-check: leave the request owed as its frame runs, and the window is drawn at every refresh
+/// for ever; give it as it is asked, and an animated window never lets the owner's turn end.
+fn a_paced_window_has_one_frame_at_each_refresh() {
+    let platform = HeadlessPlatform::new().with_paced_frames();
+    let (screen, turns) = (platform.open_windows(), platform.owner_turns());
+    let opened = crate::Opened::on(&platform, WindowOptions::default()).expect("open");
+    let window = Rc::clone(&opened.window);
+    let animated = Rc::new(Cell::new(false));
+    let runs_on = Rc::clone(&animated);
+    opened.handler.react_to_frame(move |_| {
+        if runs_on.get() {
+            window.request_redraw();
+        }
+    });
+    // Settle what the opening asked for.
+    screen.refresh(EventTime::from_nanos(0));
+    let shown_at = |vsync: u64| {
+        opened.handler.take_calls();
+        screen.refresh(EventTime::from_nanos(vsync));
+        turns.drive();
+        opened
+            .handler
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                HandlerCall::FrameRequested(request) => Some(request.vsync),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(shown_at(1), [], "it asked for none");
+    opened.window.request_redraw();
+    opened.window.request_redraw();
+    assert_eq!(shown_at(2), [EventTime::from_nanos(2)]);
+    assert_eq!(shown_at(3), []);
+
+    animated.set(true);
+    opened.window.request_redraw();
+    assert_eq!(shown_at(4), [EventTime::from_nanos(4)]);
+    animated.set(false);
+    assert_eq!(shown_at(5), [EventTime::from_nanos(5)]);
+
+    headless(&opened).simulate_occlusion(true);
+    opened.window.request_redraw();
+    assert_eq!(shown_at(6), [], "nobody sees it");
+    headless(&opened).simulate_occlusion(false);
+    turns.drive();
+    assert_eq!(shown_at(7), [EventTime::from_nanos(7)]);
+}
+
 /// A headless platform whose windows report presentation.
 fn reporting_platform() -> HeadlessPlatform {
     HeadlessPlatform::new().with_window_capabilities(flui_platform::WindowCapabilities::ALL)
@@ -322,6 +377,10 @@ fn headless_redraw_contracts() {
             (
                 "a_covered_windows_frame_comes_as_it_is_seen_again",
                 a_covered_windows_frame_comes_as_it_is_seen_again,
+            ),
+            (
+                "a_paced_window_has_one_frame_at_each_refresh",
+                a_paced_window_has_one_frame_at_each_refresh,
             ),
             (
                 "a_presentation_report_names_the_present_it_describes",

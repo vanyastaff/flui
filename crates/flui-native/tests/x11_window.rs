@@ -62,6 +62,7 @@ mod cases {
         AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _, WhenRunning,
         WindowRequest, X11Platform,
     };
+    use flui_platform::capability::{ForwardToken, WayBack};
     use flui_platform::{
         Attention, CloseDecision, CursorGrab, IconImage, NormalGeometry, PlatformWindow,
         WindowCommand, WindowHandler, WindowIcon, WindowMode, WindowOptions, WindowPlacement,
@@ -201,6 +202,10 @@ mod cases {
         (
             "the_window_reopened_for_a_later_launch_comes_forward",
             the_window_reopened_for_a_later_launch_comes_forward,
+        ),
+        (
+            "a_window_activated_for_a_choice_comes_forward_at_its_time",
+            a_window_activated_for_a_choice_comes_forward_at_its_time,
         ),
         (
             "a_window_outlives_a_window_manager_that_was_killed",
@@ -1832,6 +1837,46 @@ mod cases {
             activations, 1,
             "the reopened window is brought forward once, as it is mapped"
         );
+    }
+
+    /// A window activated, or shown again, as the user chose something beside the
+    /// clock comes forward at the time of that choice, once: a window manager that
+    /// prevents focus stealing compares it with the user's last input.
+    fn a_window_activated_for_a_choice_comes_forward_at_its_time() {
+        const CHOSEN: u32 = 123_456;
+        let watcher = watch_root();
+        let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
+        let platform = CurrentHost::X11.start().expect("the X11 platform");
+        let held: Rc<RefCell<Option<Rc<dyn HostWindow>>>> = Rc::default();
+        let log = AppLog::new();
+        log.bootstrap(move |owner| {
+            quit_after(owner.proxy(), Duration::from_millis(500));
+            let window = owner
+                .open_window(WindowOptions::default(), RecordingWindowHandler::new())?
+                .try_ready()?;
+            let way_back = WayBack::default();
+            owner.keep_way_back(way_back.clone());
+            let until = web_time::Instant::now() + Duration::from_secs(10);
+            way_back.may_come_forward(ForwardToken::X11Time(CHOSEN), until);
+            for _ in 0..2 {
+                WindowCommand::Activate
+                    .admit_and_apply(&*window)
+                    .expect("an X11 window takes the focus");
+            }
+            way_back.may_come_forward(ForwardToken::X11Time(CHOSEN + 1), until);
+            for command in [WindowCommand::Hide, WindowCommand::Show] {
+                (command.admit_and_apply(&*window)).expect("an X11 window hides and shows");
+            }
+            *held.borrow_mut() = Some(window);
+            Ok(())
+        });
+        platform
+            .run(Rc::clone(&log) as Rc<dyn AppHandler>)
+            .expect("the loop runs");
+        let times: Vec<u32> = asked_of_the_manager(&watcher, active_window)
+            .map(|message| message.data.as_data32()[1])
+            .collect();
+        assert_eq!(times, [CHOSEN, x11rb::CURRENT_TIME, CHOSEN + 1]);
     }
 
     /// An application that keeps one instance and shows no window (it holds

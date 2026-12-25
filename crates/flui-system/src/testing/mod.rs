@@ -28,6 +28,7 @@ pub(crate) mod window;
 mod grants;
 mod notifications;
 mod secrets;
+mod status_icon;
 
 use std::{cell::Cell, cell::RefCell, fmt, rc::Rc};
 
@@ -55,11 +56,13 @@ use crate::share::{Share, ShareBackend, ShareRequest, ShareResult};
 use crate::shortcuts::{
     GlobalShortcuts, Shortcut, ShortcutBackend, ShortcutEvent, ShortcutFeed, ShortcutHold,
 };
+use crate::status_icon::StatusIcons;
 use crate::taskbar::{EntryState, Honoured, TaskbarBackend, TaskbarEntry};
 use crate::user_dirs::{UserDir, UserDirBackend, UserDirResult, UserDirs};
 pub use grants::{GrantStore, ScriptedGrants};
 pub use notifications::ScriptedNotifications;
 pub use secrets::{ScriptedSecrets, SecretVault};
+pub use status_icon::ScriptedStatusArea;
 
 /// One dialog a [`ScriptedFileDialogs`] was asked to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -556,6 +559,7 @@ pub struct ScriptedSystem {
     grants: ScriptedGrants,
     secrets: ScriptedSecrets,
     notifications: ScriptedNotifications,
+    status_icons: ScriptedStatusArea,
 }
 
 impl Default for ScriptedSystem {
@@ -594,6 +598,7 @@ impl ScriptedSystem {
             grants: ScriptedGrants::default(),
             secrets: ScriptedSecrets::default(),
             notifications: ScriptedNotifications::default(),
+            status_icons: ScriptedStatusArea::default(),
         }
     }
 
@@ -674,6 +679,12 @@ impl ScriptedSystem {
     pub fn notifications(&self) -> &ScriptedNotifications {
         &self.notifications
     }
+
+    /// The status area the plugin provides over.
+    #[must_use]
+    pub fn status_icons(&self) -> &ScriptedStatusArea {
+        &self.status_icons
+    }
 }
 
 impl Plugin for ScriptedSystem {
@@ -691,6 +702,7 @@ impl Plugin for ScriptedSystem {
         let grants = self.grants.clone();
         let secrets = self.secrets.clone();
         let notifications = self.notifications.clone();
+        let status_icons = self.status_icons.clone();
         Providers {
             launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(launcher.clone(), ctx))
@@ -730,6 +742,9 @@ impl Plugin for ScriptedSystem {
             }),
             notifications: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Notifications::try_new(notifications.of(ctx), ctx)
+            }),
+            status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(StatusIcons::new(status_icons.clone(), ctx))
             }),
         }
         .register(registrar);

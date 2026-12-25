@@ -501,6 +501,10 @@ pub trait Platform: sealed::Sealed + 'static {
     /// Whether the desktop reaches the application through this process
     /// ([`OwnerPlatform::answers_the_desktop`](crate::OwnerPlatform::answers_the_desktop)).
     fn answers_the_desktop(&self) -> bool;
+
+    /// Bring windows to the front with the right a service of the desktop gave
+    /// ([`OwnerPlatform::keep_way_back`](crate::OwnerPlatform::keep_way_back)).
+    fn keep_way_back(&self, way_back: flui_platform::capability::WayBack);
 }
 
 // A platform stays on the thread that made it: another thread reaches it through its
@@ -729,5 +733,9 @@ impl<H: Host> Platform for HostPlatform<H> {
 
     fn answers_the_desktop(&self) -> bool {
         self.owner.answers_the_desktop()
+    }
+
+    fn keep_way_back(&self, way_back: flui_platform::capability::WayBack) {
+        self.owner.keep_way_back(way_back);
     }
 }

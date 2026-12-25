@@ -82,6 +82,16 @@ impl DisplayHost {
         });
     }
 
+    /// The open windows, each with its presentation, in the order they opened.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fn followed_windows(
+        &self,
+    ) -> Vec<(flui_foundation::PresentationAddress, Rc<dyn PlatformWindow>)> {
+        (self.state.borrow().windows.iter())
+            .filter_map(|followed| Some((followed.dispatcher.address, followed.window.upgrade()?)))
+            .collect()
+    }
+
     /// The runtime's demand for the refresh rate changed: remember it and
     /// pass it to the window of `address`. A presentation nobody follows has
     /// no window to ask.

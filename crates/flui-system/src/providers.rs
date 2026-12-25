@@ -21,6 +21,7 @@ use crate::os::OsCapability;
 use crate::secrets::SecretCapability;
 use crate::share::ShareCapability;
 use crate::shortcuts::GlobalShortcutCapability;
+use crate::status_icon::StatusIconCapability;
 use crate::taskbar::TaskbarCapability;
 use crate::user_dirs::UserDirCapability;
 
@@ -75,6 +76,7 @@ pub(crate) struct Providers {
     pub(crate) grants: Provision<GrantCapability>,
     pub(crate) secrets: Provision<SecretCapability>,
     pub(crate) notifications: Provision<NotificationCapability>,
+    pub(crate) status_icons: Provision<StatusIconCapability>,
 }
 
 impl Providers {
@@ -95,6 +97,7 @@ impl Providers {
             grants,
             secrets,
             notifications,
+            status_icons,
         } = self;
         launcher.register(registrar);
         file_dialogs.register(registrar);
@@ -109,5 +112,6 @@ impl Providers {
         grants.register(registrar);
         secrets.register(registrar);
         notifications.register(registrar);
+        status_icons.register(registrar);
     }
 }

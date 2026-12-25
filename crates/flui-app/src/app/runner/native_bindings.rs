@@ -140,6 +140,17 @@ impl NativeBindings {
         self.0.windows.borrow().contains_address(address)
     }
 
+    /// The presentation the window `id` shows ([`WindowRegistry::resolve`]).
+    #[cfg(all(
+        feature = "testing",
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(super) fn address_of(&self, id: flui_platform::WindowId) -> Option<PresentationAddress> {
+        self.0.windows.borrow().resolve(id)
+    }
+
     /// The presentation registered first ([`WindowRegistry::first_address`]).
     pub(super) fn first_address(&self) -> Option<PresentationAddress> {
         self.0.windows.borrow().first_address()

@@ -62,7 +62,7 @@ impl<C: Connection> Tester<C> {
         });
         let (placement, environment) = match read {
             Ok(read) => read,
-            Err(error) => return Err(unplaced(&connection, caller, error)),
+            Err(error) => return Err(unplaced(&connection, "attach", caller, error)),
         };
         let mut tester = Self::over(connection, placement.window);
         if spec
@@ -79,9 +79,7 @@ impl<C: Connection> Tester<C> {
             diagnosis: Box::new(tester.diagnosis(&step, Vec::new(), Vec::new())),
         })
     }
-}
 
-impl<C: Connection> Tester<C> {
     /// Drive the window `connection` holds, whatever its size and its scale are: for a test of what holds in
     /// any window, as a device's own is. A scenario written for one window is [attached](Self::attach) to it.
     ///
@@ -109,7 +107,7 @@ impl<C: Connection> Tester<C> {
         let caller = Location::caller();
         match connection.window() {
             Ok(window) => Ok(Self::over(connection, window)),
-            Err(error) => Err(unplaced(&connection, caller, error)),
+            Err(error) => Err(unplaced(&connection, "attach_any", caller, error)),
         }
     }
 }
@@ -118,6 +116,7 @@ impl<C: Connection> Tester<C> {
 /// to read, so the diagnosis holds the clock alone.
 fn unplaced(
     connection: &impl Connection,
+    verb: &'static str,
     caller: &'static Location<'static>,
     error: CallError,
 ) -> TestError {
@@ -126,7 +125,7 @@ fn unplaced(
         error,
         Diagnosis {
             step: 1,
-            verb: "attach",
+            verb,
             caller,
             frame: reading.frame,
             time: reading.time,
@@ -254,6 +253,7 @@ mod tests {
             let error = Tester::try_attach_any(window).expect_err("there is no window to drive");
             assert_eq!(error.is_cannot_verify(), capability.is_some(), "{error:?}");
             assert_eq!(error.missing_capability().as_deref(), capability);
+            assert_eq!(error.diagnosis().verb, "attach_any");
         }
     }
 

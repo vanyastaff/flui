@@ -18,8 +18,7 @@ impl SemanticsOwner {
     /// AccessKit's contract.
     pub fn snapshot_wire(&self, placement: Placement) -> Result<TreeSnapshot, WireReadError> {
         let query = ReadQuery::new().max_nodes(SNAPSHOT_NODES);
-        let mut tree = self.read_wire(&query, placement)?;
-        tree.revision = Some(self.revision());
+        let tree = self.read_wire(&query, placement)?;
         Ok(TreeSnapshot::new(placement.window, tree))
     }
 }

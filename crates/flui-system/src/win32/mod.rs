@@ -28,6 +28,8 @@ mod autostart;
 #[expect(unsafe_code, reason = "the common item dialogs are COM objects")]
 mod dialogs;
 mod grants;
+#[expect(unsafe_code, reason = "an icon made of two GDI bitmaps")]
+mod icon;
 #[expect(unsafe_code, reason = "the jump list is a COM object")]
 mod jump_list;
 #[expect(unsafe_code, reason = "the shell's launch, reveal and trash calls")]
@@ -46,6 +48,11 @@ mod secrets;
 mod share;
 #[expect(unsafe_code, reason = "RegisterHotKey and its message-only window")]
 pub(crate) mod shortcuts;
+#[expect(
+    unsafe_code,
+    reason = "Shell_NotifyIcon, a menu and the window that hears them"
+)]
+pub(crate) mod status_icons;
 #[expect(
     unsafe_code,
     reason = "ITaskbarList3, the button's subclass and its icon"
@@ -80,6 +87,7 @@ use crate::secrets::Secrets;
 use crate::secrets::lane::{LaneSecrets, blocking};
 use crate::share::Share;
 use crate::shortcuts::GlobalShortcuts;
+use crate::status_icon::StatusIcons;
 use crate::taskbar::TaskbarEntry;
 use crate::user_dirs::UserDirs;
 
@@ -212,6 +220,14 @@ pub(crate) fn providers() -> Providers {
                 ),
                 ctx,
             )
+        }),
+        status_icons: Provision::provided(|ctx: &ProviderContext<'_>| {
+            Ok::<_, Unsupported>(StatusIcons::new(
+                status_icons::WindowsStatusArea::new(
+                    ctx.runtime_local::<status_icons::StatusThread>(),
+                ),
+                ctx,
+            ))
         }),
         secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
             let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;

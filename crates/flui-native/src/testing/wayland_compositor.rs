@@ -734,6 +734,8 @@ pub struct Heard {
     /// order: whether it named the input the request comes from. One that
     /// named none asks for the user's attention.
     pub activations: Vec<bool>,
+    /// Those handed back that this compositor gave to another client.
+    pub given_tokens: Vec<String>,
     /// The pictures of the icon the toplevel's last commit left it with, in
     /// the order they were added; none while it shows its desktop entry's.
     pub icon: Vec<IconPicture>,
@@ -2064,6 +2066,8 @@ impl Dispatch<XdgActivationV1, ()> for Compositor {
             xdg_activation_v1::Request::Activate { token, .. } => {
                 if let Some((named, _)) = TOKENS.iter().find(|(_, granted)| *granted == token) {
                     state.shared.note(|heard| heard.activations.push(*named));
+                } else {
+                    state.shared.note(|heard| heard.given_tokens.push(token));
                 }
             }
             _ => {}

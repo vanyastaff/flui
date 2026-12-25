@@ -704,6 +704,22 @@ impl FrameFailureHandlerFactory {
         Self(std::sync::Arc::new(make))
     }
 
+    /// A factory whose handlers hand each report to `watch`, then to the handler this one makes:
+    /// how a test hears every runtime of an application beside the application's own handler.
+    #[must_use]
+    pub fn heard_by(
+        self,
+        watch: impl Fn(&FrameFailureReport) + Clone + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(move || {
+            let (watch, handler) = (watch.clone(), (self.0)());
+            FrameFailureHandler::new(move |report| {
+                watch(report);
+                handler.call(report);
+            })
+        })
+    }
+
     /// Register a fresh handler on `runtime` in place of the one it had.
     pub fn install_on(&self, runtime: &crate::ui_runtime::UiRuntime) {
         runtime.set_frame_failure_handler(Some((self.0)()));
