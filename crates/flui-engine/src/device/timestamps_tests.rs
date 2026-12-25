@@ -780,7 +780,7 @@ pub(super) mod frame_tests {
         let mut capture = renderer.retained_capture((16, 16)).expect("capture");
         let scene = square();
         let mut times = Vec::new();
-        let mut draw = |capture: &mut crate::headless::RetainedCapture| {
+        let mut draw = |capture: &mut crate::tests::retained_capture::RetainedCapture| {
             while let Some(time) = capture.take_gpu_time() {
                 times.push(time.epoch.get());
             }

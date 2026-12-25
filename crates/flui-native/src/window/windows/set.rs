@@ -85,7 +85,9 @@ fn display_adapters() -> Vec<DisplayAdapter> {
                 .map_while(|index| unsafe { adapter.EnumOutputs(index) }.ok())
                 // SAFETY: a read of the live output's description, returned
                 // by value.
-                .filter(|output| unsafe { output.GetDesc() }.is_ok_and(|d| d.AttachedToDesktop.as_bool()))
+                .filter(|output| {
+                    unsafe { output.GetDesc() }.is_ok_and(|d| d.AttachedToDesktop.as_bool())
+                })
                 .count();
             Some(DisplayAdapter {
                 vendor_id: description.VendorId,

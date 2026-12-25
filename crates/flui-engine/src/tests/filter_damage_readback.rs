@@ -21,7 +21,7 @@ use flui_painting::{Canvas, styling::Color};
 
 use super::support::{EventCounter, renderer_or_skip};
 use crate::frame::damage::FramePlan;
-use crate::headless::{HeadlessRenderer, RetainedCapture};
+use crate::{headless::HeadlessRenderer, tests::retained_capture::RetainedCapture};
 
 const SIDE: u32 = 128;
 const SURFACE: SurfaceKey = SurfaceKey {

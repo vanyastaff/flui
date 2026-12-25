@@ -569,7 +569,6 @@ impl GpuStateStack {
         op: ClipOp,
         hard: bool,
         budget: &mut crate::record::budget::RecordingBudget,
-        surface_size: (u32, u32),
     ) -> Result<(), crate::record::command_ir::RecordError> {
         let rect = self.fit_rect_bounds(rect);
         let shape =
@@ -577,11 +576,11 @@ impl GpuStateStack {
         let affine = self.append_clip(shape, op, hard, budget)?;
         if op == ClipOp::Intersect {
             if let Some(pixels) = held_pixels(rect, affine, hard) {
-                self.commit_scissor(rect, Self::recorded_scissor(pixels), surface_size);
+                self.commit_scissor(Self::recorded_scissor(pixels));
             } else {
                 self.sdf_clip = ClipForm::slot_of(&ValidatedClip::Rect(rect), affine, hard)
                     .unwrap_or(ClipSlot::NONE);
-                self.clip_rect_enclosing(rect, surface_size);
+                self.clip_rect_enclosing(rect);
             }
         }
         Ok(())
@@ -637,9 +636,9 @@ impl GpuStateStack {
     /// ([`Self::fit_cover`]), so a clip rect the caller has already grown to
     /// whole pixels is re-fractioned by any translation with a fractional
     /// part.
-    pub(crate) fn clip_rect_enclosing(&mut self, rect: Rect<f64>, surface_size: (u32, u32)) {
+    pub(crate) fn clip_rect_enclosing(&mut self, rect: Rect<f64>) {
         let scissor = Self::recorded_scissor(Self::raw(self.fit_cover(rect)));
-        self.commit_scissor(rect, scissor, surface_size);
+        self.commit_scissor(scissor);
     }
 
     /// Preserve signed device coordinates; replay clips against its attachment.
@@ -671,21 +670,19 @@ impl GpuStateStack {
     }
 
     /// Intersect membership without clipping a foreground filter's input halo.
-    fn commit_scissor(&mut self, rect: Rect<f64>, scissor: RootRect, _surface_size: (u32, u32)) {
+    fn commit_scissor(&mut self, scissor: RootRect) {
         let new_scissor = self
             .current_scissor
             .map_or(scissor, |current| scissor.intersection(current));
         self.current_scissor = Some(new_scissor);
         self.clip_opened = true;
         #[cfg(debug_assertions)]
-        tracing::trace!(?rect, ?new_scissor, "Recorded device scissor");
-        #[cfg(not(debug_assertions))]
-        let _ = rect;
+        tracing::trace!(?new_scissor, "recorded device scissor");
     }
 
     /// Clip to a rounded rectangle: its scissor, and the slot of its shape. A
     /// draw carries one slot, so the slot of a clip above is replaced.
-    pub(crate) fn clip_rrect(&mut self, rrect: RRect, surface_size: (u32, u32), hard: bool) {
+    pub(crate) fn clip_rrect(&mut self, rrect: RRect, hard: bool) {
         self.clip_opened = true;
         self.sdf_clip =
             ClipSlot::rrect(rrect, &self.clip_mapping(), hard).unwrap_or(ClipSlot::NONE);
@@ -696,7 +693,7 @@ impl GpuStateStack {
         // not cut the feathered fringe on either side. Snapping the edges here
         // instead drops a half-covered edge column the clip would have
         // feathered.
-        self.clip_rect_enclosing(rrect.rect, surface_size);
+        self.clip_rect_enclosing(rrect.rect);
     }
 
     /// Clip to a rounded superellipse (the iOS squircle): its scissor, and the
@@ -704,7 +701,6 @@ impl GpuStateStack {
     pub(crate) fn clip_rsuperellipse(
         &mut self,
         rse: flui_foundation::geometry::RSuperellipse,
-        surface_size: (u32, u32),
         hard: bool,
     ) {
         self.clip_opened = true;
@@ -712,7 +708,7 @@ impl GpuStateStack {
             ClipSlot::rsuperellipse(rse, &self.clip_mapping(), hard).unwrap_or(ClipSlot::NONE);
 
         // Covering, for the reason spelled out in `clip_rrect`.
-        self.clip_rect_enclosing(rse.outer_rect(), surface_size);
+        self.clip_rect_enclosing(rse.outer_rect());
     }
 
     /// Whether a draw recorded now carries its clip in a slot.
@@ -849,7 +845,7 @@ mod tests {
             let mut budget = crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
             stack.concat(&transform, motion);
             stack
-                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget, (64, 64))
+                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget)
                 .expect("a finite rectangle records");
             assert_eq!(stack.current_scissor(), Some(kept), "{what}");
             let chain = stack.clip_chain_ref();
@@ -871,7 +867,7 @@ mod tests {
             ),
         ] {
             outside
-                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget, (64, 64))
+                .clip_content_rect(rect, ClipOp::Intersect, true, &mut budget)
                 .expect("a finite rectangle records");
             assert_eq!(outside.current_scissor(), Some(kept));
         }
@@ -917,7 +913,7 @@ mod tests {
                 let child = Rect::from_ltrb(0.0, 0.0, f64::from(width), f64::from(height));
                 stack.save();
                 stack
-                    .clip_content_rect(child, ClipOp::Intersect, false, &mut budget, (400, 400))
+                    .clip_content_rect(child, ClipOp::Intersect, false, &mut budget)
                     .expect("a finite rectangle records");
                 let what = format!("{width} by {height}, {turns} turns");
                 assert_eq!(
@@ -963,7 +959,6 @@ mod tests {
         use crate::record::clip_geometry::ValidatedClip;
         use flui_foundation::geometry::{RSuperellipse, Radius};
 
-        const SURFACE: (u32, u32) = (96, 96);
         // 60 by 44 and 44 by 60. The two after them have no area.
         const WIDE: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 72.0, 54.0);
         const TALL: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 56.0, 70.0);
@@ -1138,22 +1133,16 @@ mod tests {
                             crate::record::budget::RecordingBudget::new(1 << 20, 1 << 20);
                         if let Some(outer) = under {
                             stack
-                                .clip_content_rect(
-                                    outer,
-                                    ClipOp::Intersect,
-                                    true,
-                                    &mut budget,
-                                    SURFACE,
-                                )
+                                .clip_content_rect(outer, ClipOp::Intersect, true, &mut budget)
                                 .expect("a finite rectangle records");
                         }
                         stack
                             .append_clip(link.clone(), op, hard, &mut budget)
                             .expect("the link records");
                         if kind == "superellipse" {
-                            stack.clip_rsuperellipse(rse, SURFACE, hard);
+                            stack.clip_rsuperellipse(rse, hard);
                         } else {
-                            stack.clip_rrect(rrect, SURFACE, hard);
+                            stack.clip_rrect(rrect, hard);
                         }
                         stack
                     };
@@ -1234,7 +1223,6 @@ mod tests {
             Skew(f64),
         }
         use Link::{Moving, Quarter, Rounded, Scale, Skew, SoftRect, Squircle, Turn, Upright};
-        const SURFACE: (u32, u32) = (96, 96);
         let rows: [(&str, &[Link], ClipForm); 35] = [
             ("nothing", &[], Unclipped),
             ("a rectangle", &[Upright(4.0)], Scissor),
@@ -1369,7 +1357,6 @@ mod tests {
                                 ClipOp::Intersect,
                                 true,
                                 &mut budget,
-                                SURFACE,
                             )
                             .expect("a finite rectangle records");
                         continue;
@@ -1381,7 +1368,6 @@ mod tests {
                                 ClipOp::Intersect,
                                 false,
                                 &mut budget,
-                                SURFACE,
                             )
                             .expect("a finite rectangle records");
                         continue;
@@ -1419,7 +1405,7 @@ mod tests {
                     }
                     Rounded => {
                         let rrect = RRect::from_rect_and_radius(bounds, Radius::circular(8.0));
-                        stack.clip_rrect(rrect, SURFACE, false);
+                        stack.clip_rrect(rrect, false);
                         ValidatedClip::rrect(rrect)
                     }
                     Squircle => {
@@ -1427,7 +1413,7 @@ mod tests {
                         let rse = RSuperellipse::from_rect_and_corners(
                             bounds, corner, corner, corner, corner,
                         );
-                        stack.clip_rsuperellipse(rse, SURFACE, false);
+                        stack.clip_rsuperellipse(rse, false);
                         ValidatedClip::rsuperellipse(rse)
                     }
                 };
@@ -1466,7 +1452,6 @@ mod tests {
     fn a_slot_follows_its_scope() {
         use flui_foundation::geometry::Radius;
 
-        const SURFACE: (u32, u32) = (96, 96);
         let rounded = |radius: f64| {
             let corner = Radius::circular(radius);
             RRect::from_rect_and_corners(
@@ -1478,12 +1463,12 @@ mod tests {
             )
         };
         let mut stack = identity_stack();
-        stack.clip_rrect(rounded(8.0), SURFACE, false);
+        stack.clip_rrect(rounded(8.0), false);
         let outer = stack.active_clip();
         assert!(stack.has_sdf_clip());
 
         stack.save();
-        stack.clip_rrect(rounded(4.0), SURFACE, true);
+        stack.clip_rrect(rounded(4.0), true);
         assert_ne!(stack.active_clip(), outer);
         stack.restore();
         assert_eq!(

@@ -2,7 +2,7 @@
 //! outcome before the frame commits (ADR-0460 §1), and the debt it took goes
 //! back to the tracker in full (§3).
 //!
-//! Every test drives [`RetainedCapture`](crate::headless::RetainedCapture),
+//! Every test drives [`RetainedCapture`](crate::tests::retained_capture::RetainedCapture),
 //! which runs each frame through the windowed renderer's own `FrameProtocol`.
 
 use flui_foundation::{
@@ -15,7 +15,7 @@ use flui_painting::{Canvas, paint::Paint, styling::Color};
 
 use crate::error::Error;
 use crate::frame::damage::FramePlan;
-use crate::headless::{RefusedCall, RetainedCapture};
+use crate::tests::retained_capture::{RefusedCall, RetainedCapture};
 
 const SIDE: u32 = 64;
 
