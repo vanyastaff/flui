@@ -121,31 +121,44 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
     }
 }
 
-/// A step that shrinks its input past what a texture holds is refused, after a clamped blur as
-/// alone: the limit is an error of the frame, and no layer goes missing without one.
+/// A step that shrinks its input past what a texture or a pixel index holds is refused, after a
+/// clamped blur as alone: the limit is an error of the frame, and no layer goes missing without one.
 ///
-/// Red-check: answer every error of the input's frame with a layer that is not drawn.
+/// Red-check: answer every error of the input's frame with a layer that is not drawn, or leave
+/// `asks_for` out of the one that is.
 #[test]
 fn a_frame_past_the_texture_side_is_refused_under_a_clamped_blur() {
-    let shrink = ImageFilterPass::Resample {
-        map: glam::DAffine2::from_scale(glam::DVec2::splat(2048.0)),
-        filter: ResampleFilter::Nearest,
-    };
     let blur = ImageFilterPass::Blur {
         sigma_x: 4.0,
         sigma_y: 4.0,
         tile_mode: TileMode::Clamp,
     };
-    for passes in [vec![shrink.clone()], vec![blur, shrink]] {
+    let refusal = |scale: f64, passes: &dyn Fn(ImageFilterPass) -> Vec<ImageFilterPass>| {
+        let shrink = ImageFilterPass::Resample {
+            map: glam::DAffine2::from_scale(glam::DVec2::splat(scale)),
+            filter: ResampleFilter::Nearest,
+        };
         let mut painter = painter();
         painter.begin_frame().expect("the frame begins");
-        painter.save_layer_with_image_filter(ImageFilterSpec::Chain(passes.into()));
-        let content = Rect::from_ltrb(0.0, 0.0, 200_000.0, 200_000.0);
-        painter.draw_rect(content, &Paint::fill(Color::BLUE));
+        painter.save_layer_with_image_filter(ImageFilterSpec::Chain(passes(shrink).into()));
+        let side = 2.0 * scale * f64::from(SIZE);
+        painter.draw_rect(
+            Rect::from_ltrb(0.0, 0.0, side, side),
+            &Paint::fill(Color::BLUE),
+        );
         painter.restore_layer();
-        assert!(matches!(
-            painter.recording_result(),
-            Err(crate::Error::PreparedResourceLimit { .. })
-        ));
+        painter.recording_result().err()
+    };
+    let past_a_texture = 2048.0;
+    let past_an_index = f64::from(1 << 19);
+    for scale in [past_a_texture, past_an_index] {
+        let alone = refusal(scale, &|shrink| vec![shrink]);
+        let blurred = refusal(scale, &|shrink| vec![blur.clone(), shrink]);
+        assert!(alone.is_some(), "a step of {scale} alone is refused");
+        assert_eq!(
+            alone.map(|error| std::mem::discriminant(&error)),
+            blurred.map(|error| std::mem::discriminant(&error)),
+            "a step of {scale} after a blur"
+        );
     }
 }

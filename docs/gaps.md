@@ -1333,8 +1333,8 @@ The limits of `flui-engine`, each stated where the code holds it:
 > **Environments:** all · **Who it hurts:** An application whose layer filter composes another step under a blur of `TileMode::Clamp`, over content that scrolls out of the window · **Parity:** none (the engine)
 
 - A `Clamp` blur that is the first step of a layer's filter reads a frame of its own over the nearest part of its content. One after another step, or in a chain with a step that colours transparency, shares the frame it writes, which holds the content only within twice the viewport: past that the layer draws nothing (`queue_image_filter`, `crates/flui-engine/src/painter/image_filter.rs`).
-- Content whose nearest edge lies past 2^24 pixels from the corner of the window draws nothing: no frame can be placed there (`filter_fb_rect`).
 - The step before the blur is then asked for the part of its output nearest to what shows, which a walk from the last pass to the first does not know: the demand has to be planned over the content's box as well. The entry closes when `a_clamped_blur_fills_the_viewport_however_far_its_content_is` has a row for each.
+- One limit stays: content whose nearest edge lies past 2^24 pixels from the corner of the window draws nothing, since no frame can be placed there (`filter_fb_rect`).
 
 ### Image sampling limits ADR-0457 leaves
 

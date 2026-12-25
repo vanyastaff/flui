@@ -469,8 +469,11 @@ impl FramePainter {
                 };
                 let (origin, dim) = match self.filter_fb_rect(read) {
                     Ok(frame) => frame,
-                    // The edge of content past every pixel a frame can be placed at is not known.
-                    Err(RecordError::Geometry(GeometryError::Unrepresentable { .. })) => {
+                    // Content the transforms do not ask for lies past every pixel a frame can be
+                    // placed at: where its edge is, is not known.
+                    Err(RecordError::Geometry(GeometryError::Unrepresentable { .. }))
+                        if !demands[0].asks_for(read) =>
+                    {
                         return Ok(None);
                     }
                     Err(error) => return Err(error),
