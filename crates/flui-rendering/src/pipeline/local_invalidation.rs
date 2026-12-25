@@ -12,7 +12,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_foundation::{RenderId, generation::Generation};
+use flui_foundation::{RenderId, SlotSet, generation::Generation};
 
 use super::{
     handle::{AttachmentEpoch, DirtyKind, SendError},
@@ -130,6 +130,23 @@ impl LocalDirtyInbox {
 
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.borrow().is_empty()
+    }
+
+    /// Adds each node with a pending layout mark to `asked`, and answers whether one was not in it.
+    pub(crate) fn note_layout_marks(&self, asked: &mut SlotSet<RenderId>) -> bool {
+        let attachments = self.attachments.borrow();
+        let mut any_new = false;
+        for &id in self.pending.borrow().iter() {
+            let marks = attachments
+                .get(slot_index(id))
+                .and_then(Option::as_ref)
+                .filter(|attachment| attachment.generation == id.generation())
+                .map_or(0, |attachment| attachment.marks);
+            if marks & bit(DirtyKind::Layout) != 0 {
+                any_new |= asked.insert(id);
+            }
+        }
+        any_new
     }
 
     /// Takes only the mark bits in `mask` of every pending attachment into
