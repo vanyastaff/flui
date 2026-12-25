@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-17
+- **Revised:** 2026-12-24 (§3: a page is called over the DevTools pipes, no longer through WebDriver BiDi)
 - **Supersedes in part:** [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3 as amended on
   acceptance: where the server lives (`flui-devtools` → `flui-app`), who installs it (the host,
   not application code), which hosts drive it (every host, not desktop and iOS only) and the
@@ -47,8 +48,8 @@ that with a binding every test app gets.
    - iOS Simulator: Unix socket on the host filesystem, credentials through `SIMCTL_CHILD_` env.
    - Android: an abstract Unix socket, `adb`-forwarded to loopback by the driver, credentials
      through `am start` intent extras read by the Java view.
-   - Web: a function the web runner exports, called through WebDriver BiDi `script.callFunction`,
-     with events through a BiDi channel. The token is installed by the driver's preload script and
+   - Web: a function the web runner exports, called over the browser's DevTools pipes, with the app's
+     lines through a binding ([ADR-0531](ADR-0531-the-driver-speaks-to-chrome-over-its-own-pipes.md) §6). The token is installed by the driver's preload script and
      is never in a URL.
    - Headless: in-process calls, no transport.
 4. **The agent's operations** are ADR-0238's `Agent` methods, each an owner-inbox job at a frame
@@ -86,7 +87,7 @@ that with a binding every test app gets.
 - **App code installs it (status quo).** Rejected: no example and no third-party app would be
   drivable without editing it, which is exactly what the tool must avoid.
 - **A TCP endpoint for devices.** Rejected: an `adb`-forwarded abstract socket reaches the device
-  without opening a network port. BiDi already reaches the browser.
+  without opening a network port, and Chrome's own pipes reach the browser (ADR-0531).
 
 ## Verification
 

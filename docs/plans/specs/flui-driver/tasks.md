@@ -315,8 +315,7 @@ graph LR
     `flui-cli/src/commands/emulators.rs` reduced to a front end on them, and named device profiles
     in scenario matrices;
   - `--repeat N` with per-check pass rates and worst-outcome verdicts;
-  - `--offline`, which refuses every fetch and prints install hints;
-  - a dependency test that fails on any network client besides the chrome lane's `ureq`.
+  - a check that fails on any network client.
 - **Done when:**
   - accepting a reviewed `.new` rewrites exactly that baseline, and rejecting deletes only the
     `.new`;
@@ -325,8 +324,7 @@ graph LR
   - JUnit and SARIF validate against their schemas;
   - an AVD named in a matrix is created and booted from nothing on A's host;
   - a check that passes 2 of 3 repeats reports `flaky` with its rate and the worst verdict;
-  - `--offline` with no ChromeDriver cached is cannot-verify with the hint;
-  - adding `reqwest` to the crate fails the dependency test.
+  - adding `reqwest` to the crate fails `cargo deny`.
 
 ### FD30. Creation sites and tree context on errors
 

@@ -1,66 +1,84 @@
-//! The Chrome lane's internals its tests reach (ADR-0243): the ChromeDriver resolution and fetch,
-//! with the fetch pointed at stand-in hosts on the loopback, and the page's server. None of it is
-//! the driver's API: a launch reaches them through `Launch::chromedriver` and
+//! The Chrome lane's internals its tests reach (ADR-0243): the page's server, and a page in a real Chrome with
+//! the lane on it and no FLUI app. None of it is the driver's API: a launch reaches them through
 //! `Artifact::WasmBundle`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::time::Duration;
 
-pub use crate::lane::chrome::chromedriver::{
-    Chrome, MAX_ARCHIVE, archive_url, chrome_args, executable_name, extract, is_version,
-    newest_version, reported_port, verify_kept,
-};
+use serde_json::Value;
+
 pub use crate::lane::chrome::page::{
     CONNECTION_DEADLINE, MAX_HEAD, PageServer, READ_TIMEOUT, resolve as page_file,
 };
 
 use crate::error::Result;
-use crate::lane::chrome::chromedriver::{self, ChromeDriver, Fetcher};
+use crate::lane::chrome::ChromeLane;
+use crate::lane::chrome::devtools::{PageLines, Session, returned};
 
-/// The ChromeDriver for `chrome`, as a launch resolves it: `named` when given, else the one kept
-/// in `cache` once its hash matches its record, else, when `archives` names stand-in hosts on the
-/// loopback (`http://127.0.0.1:<port>`, serving `/archives/…` and `/latest/LATEST_RELEASE_…`),
-/// the one fetched from them for `platform`'s archive name.
-///
-/// # Errors
-///
-/// As the launch's resolution; [`crate::Error::InvalidArgument`] for hosts off the loopback.
-pub fn resolve_chromedriver(
-    chrome: &Chrome,
-    cache: &Path,
-    named: Option<PathBuf>,
-    archives: Option<&str>,
-) -> Result<PathBuf> {
-    let fetcher = archives.map(Fetcher::loopback).transpose()?;
-    chromedriver::resolve(chrome, cache, named, fetcher.as_ref())
+/// A page in the Chrome of this host, started and loaded as a launch does.
+pub struct ChromePage {
+    session: Session,
+    _lines: PageLines,
 }
 
-/// Start the ChromeDriver at `path` and open a session in it, as a launch does: what ends both as
-/// it drops, and the address of the session's BiDi WebSocket.
-///
-/// # Errors
-///
-/// As the launch's start of its browser.
-pub fn open_chromedriver(path: &Path) -> Result<(Box<dyn std::any::Any>, String)> {
-    let mut driver = ChromeDriver::start(path)?;
-    let web_socket = driver.open_session(None, (800, 600))?;
-    Ok((Box::new(driver), web_socket))
+impl ChromePage {
+    /// Serve `directory` and open its `index.html` in a tab of `viewport`.
+    ///
+    /// # Errors
+    ///
+    /// As a launch of a web build, up to the page's load.
+    pub fn open(directory: &Path, viewport: (u32, u32)) -> Result<Self> {
+        let token = crate::launch::launch_token()?;
+        let (session, lines) = crate::lane::chrome::launch(directory, viewport, &token)?;
+        Ok(Self {
+            session,
+            _lines: lines,
+        })
+    }
+
+    /// The lane on its tab.
+    #[must_use]
+    pub fn lane(&self) -> ChromeLane {
+        ChromeLane::new(self.session.clone())
+    }
+
+    /// What `function`, called in the page, returns, a promise awaited.
+    ///
+    /// # Errors
+    ///
+    /// What it throws, or the browser's failure.
+    pub fn call(&self, function: &str) -> Result<Value> {
+        let answer = self
+            .session
+            .evaluate(function, &[], Duration::from_secs(10));
+        Ok(returned(answer, "Runtime.evaluate")?
+            .get_mut("value")
+            .map_or(Value::Null, Value::take))
+    }
+
+    /// Sends the tab to `url`, and does not wait for it to load.
+    ///
+    /// # Errors
+    ///
+    /// The browser's.
+    pub fn navigate(&self, url: &str) -> Result<()> {
+        let to = serde_json::json!({ "url": url });
+        self.session
+            .asked("Page.navigate", to, Duration::from_secs(10))
+            .map(drop)
+    }
+
+    /// Crashes the page, as `chrome://crash` does.
+    pub fn crash(&self) {
+        // It leaves its command without an answer.
+        let _ = self
+            .session
+            .command("Page.crash", Value::Null, Duration::from_millis(100));
+    }
 }
 
-/// Put `bytes` at `dir/name` as a fetch puts a cache file, on a filesystem that refuses hard links
-/// (FAT32, exFAT, some SMB and FUSE mounts): created in place, never over another's.
-///
-/// # Errors
-///
-/// As a fetch's write of the cache: [`crate::Error::Lane`] marked as a host that cannot run the
-/// lane when the cache cannot be written or another fetch's file differs.
-pub fn place_without_links(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    chromedriver::place(dir, name, bytes, false, |_, _| {
-        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-    })
-}
-
-/// The Chrome for Testing name of this host's platform, which a stand-in serves its archive under.
-#[must_use]
-pub fn platform() -> Option<&'static str> {
-    chromedriver::platform()
+impl std::fmt::Debug for ChromePage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChromePage").finish_non_exhaustive()
+    }
 }

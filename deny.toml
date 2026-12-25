@@ -161,6 +161,24 @@ deny = [
         "convert_case",
     ], reason = "FLUI segments text through ICU4X (ADR-0416 §6)" },
 
+    # The driver reaches no network: a test run talks to its own app alone
+    # (ADR-0531 §7). A client the workspace does not use yet is named too.
+    { crate = "ureq", wrappers = [
+        "flui-cli",
+        "flui-native",
+    ], reason = "the driver has no network client (ADR-0531 §7)" },
+    { crate = "tungstenite", wrappers = [
+        "flui-cli",
+    ], reason = "the driver has no network client (ADR-0531 §7)" },
+    { crate = "reqwest", wrappers = [
+        "flui-cli",
+        "flui-native",
+    ], reason = "the driver has no network client (ADR-0531 §7)" },
+    { crate = "hyper", wrappers = [
+        "flui-cli",
+        "flui-native",
+    ], reason = "the driver has no network client (ADR-0531 §7)" },
+
     # State two threads share is a `flui_foundation::sync::CrossThreadMutex`
     # (ADR-0418). A FLUI crate leaves this list in the change that moves it off
     # raw locks (docs/gaps.md, "Crates still lock with raw `parking_lot`

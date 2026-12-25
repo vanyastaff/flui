@@ -64,8 +64,6 @@ pub struct Launch {
     connect_wait: Duration,
     #[cfg(feature = "chrome")]
     viewport: (u32, u32),
-    #[cfg(feature = "chrome")]
-    chromedriver: crate::lane::chrome::ChromeDriverSource,
 }
 
 pub(crate) enum Target {
@@ -92,8 +90,6 @@ impl Launch {
             connect_wait: CONNECT_WAIT,
             #[cfg(feature = "chrome")]
             viewport: (800, 600),
-            #[cfg(feature = "chrome")]
-            chromedriver: crate::lane::chrome::ChromeDriverSource::default(),
         }
     }
 
@@ -265,27 +261,11 @@ impl Launch {
         self.viewport
     }
 
-    /// Where a web build's ChromeDriver comes from.
-    #[cfg(feature = "chrome")]
-    pub(crate) fn chromedriver_source(&self) -> &crate::lane::chrome::ChromeDriverSource {
-        &self.chromedriver
-    }
-
     /// Launch a web build into a `width` by `height` CSS-pixel viewport at a device pixel ratio of
     /// one; 800 by 600, the scenarios' window, when not named. Only a web build has a viewport.
     #[cfg(feature = "chrome")]
     pub fn viewport(mut self, width: u32, height: u32) -> Self {
         self.viewport = (width, height);
-        self
-    }
-
-    /// Take a web build's ChromeDriver from `source`. The default,
-    /// [`ChromeDriverSource::Installed`](crate::lane::chrome::ChromeDriverSource::Installed),
-    /// reaches no network; only [`ChromeDriverSource::FetchAllowed`](crate::lane::chrome::ChromeDriverSource::FetchAllowed)
-    /// downloads one.
-    #[cfg(feature = "chrome")]
-    pub fn chromedriver(mut self, source: crate::lane::chrome::ChromeDriverSource) -> Self {
-        self.chromedriver = source;
         self
     }
 }
@@ -326,7 +306,7 @@ pub(crate) struct AppProcess {
     /// `None` once it was ended.
     tree: Option<tree::Tree>,
     /// Where its agent listens: the private directory its socket lives in (Unix), removed with the
-    /// session, after the process ended; none for a process that serves no agent (ChromeDriver).
+    /// session, after the process ended; none for a process that serves no agent (a browser).
     _place: Option<EndpointPlace>,
 }
 
@@ -344,12 +324,6 @@ impl AppProcess {
             tree: Some(tree),
             _place: place,
         })
-    }
-
-    /// The process's standard output, when it was piped and not taken yet.
-    #[cfg(feature = "chrome")]
-    pub(crate) fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
-        self.child.stdout.take()
     }
 
     /// The process id.
