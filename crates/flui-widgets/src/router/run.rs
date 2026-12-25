@@ -626,6 +626,12 @@ pub(super) struct RunScopeData {
     pub(super) level: Rc<dyn Any>,
     /// Builds the shell under this scope and that of `C`'s handle.
     pub(super) scope: ShellScope,
+    /// Whether the end of the frame that first built the shell looks, or has
+    /// looked, for an `Outlet` of the run.
+    pub(super) awaited: Cell<bool>,
+    /// Whether an `Outlet` of another child type reported that it shows
+    /// nothing here: the shell mounts one, so the lack of one is no news.
+    pub(super) mismatched: Cell<bool>,
 }
 
 /// Builds a shell under the scopes `data` stands for.

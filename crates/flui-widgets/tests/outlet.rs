@@ -110,6 +110,9 @@ impl fmt::Display for Fuse {
     }
 }
 
+/// The layout of a shell that places no `Outlet`.
+const NO_OUTLET: u8 = 6;
+
 /// A detour that sends `router` to `/login`.
 fn to_login(router: &RouterHandle<AppRoute>) -> Box<dyn FnOnce()> {
     let router = router.clone();
@@ -139,7 +142,7 @@ struct Seen {
     /// The layout of the next shell build: 0 places its `Outlet`, 1 a
     /// second one after it, 2 the second alone, 3 it under a new parent, 4
     /// two with a `Leaving` on each side of the first, 5 three, each shown
-    /// while `Seen::shown` holds its index.
+    /// while `Seen::shown` holds its index, `NO_OUTLET` none.
     shell_layout: Cell<u8>,
     /// Which `Outlet`s of layout 5 are shown, read by a builder of its own
     /// around each, so hiding one builds no other.
@@ -311,6 +314,7 @@ fn pages(seen: &Rc<Seen>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView 
                         Column::new(vec![sibling(), Expanded::new(first).boxed(), outlet()]).boxed()
                     }
                     2 => Column::new(vec![sibling(), sibling(), outlet()]).boxed(),
+                    NO_OUTLET => sibling(),
                     5 => Column::new(
                         (0..3)
                             .map(|index| one_of_three(&seen, index))
@@ -1768,4 +1772,35 @@ fn an_outlet_moved_to_a_shell_of_another_router_shows_that_routers_run() {
     settle(&mut t);
     let shown = shown.take();
     assert!(shown.contains(&SettingsRoute::Privacy), "shown: {shown:?}");
+}
+
+#[test]
+fn a_shell_that_mounts_no_outlet_is_reported_once() {
+    let reports = |log: &log_capture::CapturedLog| log.count_containing("mounted no `Outlet<");
+    let stack = vec![
+        AppRoute::Home,
+        settings(SettingsRoute::Index),
+        settings(SettingsRoute::Privacy),
+    ];
+    for (layout, expected) in [(NO_OUTLET, 1), (0, 0), (1, 0)] {
+        let ((mut t, seen, rebuild), log) =
+            log_capture::capture(|| open_laid_out(stack.clone(), layout));
+        assert_eq!(reports(&log), expected, "layout {layout}: {log}");
+        assert_eq!(seen.stack(), stack, "layout {layout}: the entries stay");
+        // Building the shell again, and pushing into the run, say no more.
+        let ((), log) = log_capture::capture(|| {
+            rebuild.notify();
+            settle(&mut t);
+            seen.router()
+                .push(settings(SettingsRoute::Security))
+                .expect("the Router takes the push");
+            settle(&mut t);
+        });
+        assert_eq!(reports(&log), 0, "layout {layout}: {log}");
+    }
+    // An `Outlet` of another child type reports itself, and that alone.
+    let (app, log) = log_capture::capture(|| open(vec![AppRoute::Home, other()]));
+    assert_eq!(reports(&log), 0, "{log}");
+    assert_eq!(log.count_containing("is mounted under a run of"), 1);
+    drop(app);
 }

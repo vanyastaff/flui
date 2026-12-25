@@ -863,9 +863,9 @@ pub enum PopOutcome { Popped, Refused }
   `a_swipe_takes_one_entry_wherever_it_starts`. Popups opened from an inner page:
   `a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell`,
   `each_way_back_takes_the_popup_and_leaves_the_stack` and
-  `an_edit_that_moves_an_entry_takes_the_popup_with_it`. The handle per level, the levels below
-  the first and the report of a run without an `Outlet` are confirmed by the tests of the change
-  that builds each.
+  `an_edit_that_moves_an_entry_takes_the_popup_with_it`. A run without an
+  `Outlet`: `a_shell_that_mounts_no_outlet_is_reported_once`. The handle per level and the levels
+  below the first are confirmed by the tests of the change that builds each.
 - §3: `back_pops_the_innermost_entry_first` (rows: two levels, a branch, a popup open, a vetoing
   scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two
   sibling local Routers with no focus, a hidden one; each row driven by the Back key, by

@@ -11,7 +11,7 @@
 //! navigator makes reaches the entries the other way, through its observer
 //! and [`RouterShared::pages`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -180,12 +180,19 @@ impl<R: Routable> RouterShared<R> {
             child_name: site.child_type_name(),
             level: site.level(self.this.clone(), run, Rc::clone(&shell)),
             scope: site.scope(),
+            awaited: Cell::new(false),
+            mismatched: Cell::new(false),
         });
         let label = Rc::clone(&shell);
         let builder = Terminal::new(Rc::clone(&self.page));
+        let (shared, awaited) = (self.this.clone(), Rc::clone(&scope));
         let content: PageContent = Rc::new(move |ctx: &dyn BuildContext| {
             let page = builder.borrow().clone();
-            page(&shell.show(), ctx)
+            let content = page(&shell.show(), ctx);
+            if let Some(shared) = shared.upgrade() {
+                shared.await_outlet(run, &awaited);
+            }
+            content
         });
         RoutedPage::new(
             move |_ctx| {
@@ -199,6 +206,44 @@ impl<R: Routable> RouterShared<R> {
             &self.transitions,
             self.transition_duration.get(),
         )
+    }
+
+    /// Look for an `Outlet` of `run` at the end of the frame that first builds
+    /// its shell, and report once that none mounted: the entries stay on the
+    /// stack with no page to show them.
+    fn await_outlet(&self, run: RunKey, scope: &Rc<RunScopeData>) {
+        if scope.awaited.get() {
+            return;
+        }
+        let Some(post_frame) = self
+            .navigator()
+            .ok()
+            .and_then(|outer| outer.post_frame_handle())
+        else {
+            return;
+        };
+        let (shared, looked) = (self.this.clone(), Rc::clone(scope));
+        let scheduled = post_frame.schedule(move |_timing| {
+            let lacks_one = shared.upgrade().is_some_and(|shared| {
+                shared
+                    .runs
+                    .borrow()
+                    .get(&run)
+                    .is_some_and(|record| record.outlet.is_none() && record.waiting.is_empty())
+            });
+            if lacks_one && !looked.mismatched.get() {
+                tracing::error!(
+                    variant = looked.variant,
+                    child = looked.child_name,
+                    "the shell of a Router's run of `{}` mounted no `Outlet<{}>`: the run's pages \
+                     are on the stack and none is shown",
+                    looked.variant,
+                    looked.child_name,
+                );
+            }
+        });
+        // A build with no frame to follow it leaves the next one to look.
+        scope.awaited.set(scheduled.is_ok());
     }
 
     /// What the navigator of `level` (`None`: the outer one) shows when the

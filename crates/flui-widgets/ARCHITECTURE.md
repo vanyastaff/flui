@@ -3797,6 +3797,7 @@ run does not pop itself.
 `an_outlet_under_no_shell_shows_nothing`,
 `an_outlet_of_another_child_type_shows_nothing`,
 `an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries`,
+`a_shell_that_mounts_no_outlet_is_reported_once`,
 `an_outlet_whose_page_fails_to_build_hands_its_run_back`,
 `an_outlet_moved_to_another_shell_shows_that_run_alone`,
 `a_popup_that_navigates_as_an_edit_dismisses_it_is_followed`,
