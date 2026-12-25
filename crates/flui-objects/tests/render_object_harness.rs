@@ -4927,7 +4927,7 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     );
     let near = track(6.0, 5.0);
     for stated in [Some(near), None] {
-        let _ = change(&mut run, |node| node.set_track(stated.clone()));
+        let _ = change(&mut run, |node| node.set_track(stated));
         assert_eq!(painted(&run), rested, "a motion inside one step");
     }
 
