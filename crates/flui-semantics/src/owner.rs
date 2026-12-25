@@ -418,6 +418,13 @@ pub enum SemanticsDiagnostic {
     /// More than one published node claims focus: the root is published as
     /// focused.
     AmbiguousFocus,
+    /// A custom action was added without its label, and so is not offered.
+    UnlabelledCustomAction {
+        /// The node that declares it.
+        node: AccessibilityNodeId,
+    },
+    /// The tree refused an edit of its assembly, and holds what it held without it.
+    RefusedEdit(crate::RefusedEdit),
 }
 
 /// What makes a rooted semantics tree one AccessKit cannot take, a defect of its
@@ -502,22 +509,34 @@ pub fn report_diagnostic(diagnostic: &SemanticsDiagnostic) {
         SemanticsDiagnostic::MalformedTree(defect) => {
             tracing::error!("BUG: the semantics tree is not published: {defect}");
         }
+        SemanticsDiagnostic::RefusedEdit(edit) => {
+            tracing::error!("BUG: the semantics tree refused an edit: {edit}");
+        }
+        SemanticsDiagnostic::UnlabelledCustomAction { node } => tracing::warn!(
+            ?node,
+            "a custom action without a label is not offered: use add_custom_action"
+        ),
         SemanticsDiagnostic::AmbiguousFocus => {
             tracing::warn!("semantics tree has more than one focused node; publishing the root");
         }
     }
 }
 
-/// What a publication reports about `node`: its inapplicable attributes, and
-/// text runs withheld for want of identities.
+/// What a publication reports about `node`: its inapplicable attributes, text runs withheld for
+/// want of identities, and a custom action without a label.
 fn findings_of(node: &SemanticsNode) -> impl Iterator<Item = SemanticsDiagnostic> + '_ {
     let withheld = node
         .accessibility_id()
         .filter(|_| crate::accesskit_translation::withholds_text(node.config().attributes()))
         .map(|node| SemanticsDiagnostic::TextRunsWithheld(TextRunsWithheld { node }));
+    let unlabelled = node
+        .accessibility_id()
+        .filter(|_| node.config().has_unlabelled_custom_action())
+        .map(|node| SemanticsDiagnostic::UnlabelledCustomAction { node });
     inapplicable_of(node)
         .map(SemanticsDiagnostic::InapplicableAttribute)
         .chain(withheld)
+        .chain(unlabelled)
 }
 
 /// The inapplicable attributes `node` declares, when it is published.
@@ -1651,7 +1670,8 @@ impl SemanticsOwner {
     /// Disposes of the SemanticsOwner.
     ///
     /// This clears all nodes, removes the callback, and disables semantics.
-    /// After calling dispose, the owner should not be used.
+    /// Nothing found in the old tree is reported after it, so a caller takes the diagnostics
+    /// first ([`Self::take_diagnostics`]).
     ///
     /// # Effects
     ///
@@ -1669,6 +1689,10 @@ impl SemanticsOwner {
         self.agent_tree.replace();
         self.full_publish_pending = false;
         self.focus_claimants.clear();
+        self.tree_finding = None;
+        self.diagnostics.clear();
+        #[cfg(debug_assertions)]
+        self.reported_clashes.clear();
     }
 
     // ========== Tree Operations ==========
@@ -2706,13 +2730,21 @@ impl SemanticsOwner {
         }
     }
 
-    /// Takes every diagnostic not yet reported, oldest first. The pipeline
-    /// moves them onto itself after each flush, so they outlive this owner,
+    /// Takes every diagnostic not yet reported: the edits the tree refused, then what its publications
+    /// found, each oldest first. The pipeline moves them onto itself after each flush and before this
+    /// owner retires, so they outlive it,
     /// and its frame driver reports them ([`report_diagnostic`]) with no
     /// lock held.
     #[must_use]
     pub fn take_diagnostics(&mut self) -> Vec<SemanticsDiagnostic> {
-        self.diagnostics.drain(..).collect()
+        // Borrowed for change only with something to take: that borrow has an agent's tree rebuilt.
+        let refused = if self.tree.has_refused_edits() {
+            self.tree.take_refused_edits()
+        } else {
+            Vec::new()
+        };
+        let refused = refused.into_iter().map(SemanticsDiagnostic::RefusedEdit);
+        refused.chain(self.diagnostics.drain(..)).collect()
     }
 
     /// Forces the next flush to publish a self-contained full update, even
