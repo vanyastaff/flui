@@ -29,9 +29,15 @@ impl<T: PartialEq + 'static> MeasuredBy for T {
     }
 }
 
-/// Everything the widths of one record depend on, the cells apart.
+/// Everything the widths of one record depend on, the content of the cells apart.
 struct Inputs {
     columns: Rc<[TrackSize]>,
+    /// None where no column is as wide as its content.
+    cells: Option<CellInputs>,
+}
+
+/// What the cells are laid out by.
+struct CellInputs {
     given: Option<Rc<dyn MeasuredBy>>,
     text: Option<(TextStyle, Option<TextAlign>, Option<u32>)>,
     text_sizing: Option<TextSizing>,
@@ -46,8 +52,26 @@ impl Inputs {
         given: Option<&Rc<dyn MeasuredBy>>,
         ctx: &dyn BuildContext,
     ) -> Self {
+        let is_by_content = columns.iter().any(TrackSize::is_by_content);
         Self {
             columns: Rc::clone(columns),
+            cells: is_by_content.then(|| CellInputs::read(given, ctx)),
+        }
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        self.columns == other.columns
+            && match (&self.cells, &other.cells) {
+                (Some(one), Some(another)) => one.is_same(another),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl CellInputs {
+    fn read(given: Option<&Rc<dyn MeasuredBy>>, ctx: &dyn BuildContext) -> Self {
+        Self {
             given: given.cloned(),
             text: ctx.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient),
             text_sizing: MediaQuery::text_sizing_of(ctx),
@@ -64,7 +88,6 @@ impl Inputs {
             _ => false,
         };
         same_given
-            && self.columns == other.columns
             && self.text == other.text
             && self.text_sizing == other.text_sizing
             && self.font_weight_adjustment == other.font_weight_adjustment
@@ -77,7 +100,7 @@ impl Inputs {
 pub(super) struct WidthRecord(Rc<Shared>);
 
 struct Shared {
-    present: RefCell<Option<(Inputs, Rc<ColumnContent>)>>,
+    present: RefCell<Option<(Rc<Inputs>, Rc<ColumnContent>)>>,
     /// The sliver of the data rows.
     rows: SubtreeAnchor,
     pipeline: Option<PipelineCell>,
@@ -108,16 +131,22 @@ impl WidthRecord {
         ctx: &dyn BuildContext,
     ) -> Rc<ColumnContent> {
         let inputs = Inputs::read(columns, given, ctx);
-        if let Some((measured_by, content)) = &*self.0.present.borrow()
+        // Cloned out, as the comparison runs code of the application.
+        let present = self.0.present.borrow().clone();
+        if let Some((measured_by, content)) = present
             && measured_by.is_same(&inputs)
         {
-            return Rc::clone(content);
+            return content;
         }
         let content = Rc::new(ColumnContent::new());
-        let replaced = self.0.present.replace(Some((inputs, Rc::clone(&content))));
-        // It holds a value of the application, whose drop may reach this table.
-        drop(replaced);
-        self.0.close_once_measured(&content);
+        if inputs.cells.is_some() {
+            self.0.close_once_measured(&content);
+        } else {
+            content.close();
+        }
+        let present = (Rc::new(inputs), Rc::clone(&content));
+        // The value replaced is dropped last: its drop is code of the application.
+        drop(self.0.present.replace(Some(present)));
         content
     }
 }

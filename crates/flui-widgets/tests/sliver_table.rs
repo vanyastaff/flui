@@ -5,19 +5,29 @@ use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
+use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderTable, TrackSize};
+use flui_painting::DrawOp;
 use flui_painting::styling::{
     BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, Color, TableBorder,
 };
-use flui_platform::SystemPreferences;
+use flui_painting::typography::{TextBaseline, TextStyle};
+use flui_platform::{Locale, SystemPreferences};
+use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_testing::fixture::Constrain;
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
+use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
 use flui_view::{RebuildHandle, RebuildReason};
 use flui_widgets::{
-    CustomScrollView, RowExtent, ScrollController, ScrollView, SizedBox, SliverTable,
-    SliverToBoxAdapter, TableRow, Text,
+    BoxedLocalizationsDelegate, CustomScrollView, DefaultTextStyle,
+    DefaultWidgetsLocalizationsDelegate, Directionality, GestureDetector, Localizations, Padding,
+    RowExtent, ScrollController, ScrollView, SizedBox, SliverTable, SliverToBoxAdapter, TableRow,
+    Text,
 };
 
 const CONTENT: TrackSize = TrackSize::Intrinsic { flex: None };
@@ -27,6 +37,15 @@ struct Page {
     /// The width of the first cell of each row, by the row's name.
     rows: RefCell<Vec<(u32, f64)>>,
     header: Cell<f64>,
+    /// The share of the second column.
+    second: Cell<f64>,
+    font_size: Cell<f64>,
+    /// What the user adds to the weight of every text.
+    weight: Cell<i32>,
+    locale: Cell<&'static str>,
+    direction: Cell<TextDirection>,
+    /// What a test does to the table before it is shown.
+    given: RefCell<Option<Box<dyn Fn(SliverTable) -> SliverTable>>>,
     extent: RowExtent,
     /// The height of what stands before the table.
     above: f64,
@@ -40,6 +59,12 @@ impl Page {
         Self {
             rows: RefCell::new(rows.into_iter().collect()),
             header: Cell::new(20.0),
+            second: Cell::new(1.0),
+            font_size: Cell::new(14.0),
+            weight: Cell::new(0),
+            locale: Cell::new("en"),
+            direction: Cell::new(TextDirection::Ltr),
+            given: RefCell::default(),
             extent: RowExtent::fixed(40.0),
             above: 0.0,
             measured_by: Cell::new(0),
@@ -91,21 +116,46 @@ impl ViewState<Shown> for ShownState {
     fn build(&self, view: &Shown, _ctx: &dyn BuildContext) -> impl IntoView {
         let page = Rc::clone(&view.page);
         let rows = page.rows.borrow().clone();
-        let table = SliverTable::new([CONTENT, TrackSize::Flex(1.0)], page.extent, rows.len(), {
-            let page = Rc::clone(&page);
-            move |index| {
-                let (name, width) = rows[index];
-                page.built.borrow_mut().push(name);
-                cells(width, &format!("Row {name}"))
-            }
-        })
+        let table = SliverTable::new(
+            [CONTENT, TrackSize::Flex(page.second.get())],
+            page.extent,
+            rows.len(),
+            {
+                let page = Rc::clone(&page);
+                move |index| {
+                    let (name, width) = rows[index];
+                    page.built.borrow_mut().push(name);
+                    cells(width, &format!("Row {name}"))
+                }
+            },
+        )
         .header(cells(page.header.get(), "Header"))
         .measured_by(page.measured_by.get());
-        CustomScrollView::new((
+        let table = match &*page.given.borrow() {
+            Some(change) => change(table),
+            None => table,
+        };
+        let scroll = CustomScrollView::new((
             SliverToBoxAdapter::new().child(SizedBox::new(10.0, page.above)),
             table,
         ))
-        .controller(view.controller.clone())
+        .controller(view.controller.clone());
+        let locale = Locale::try_new(page.locale.get(), None::<&str>).expect("a language");
+        let media = MediaQueryData {
+            font_weight_adjustment: page.weight.get(),
+            ..MediaQueryData::default()
+        };
+        let style = TextStyle::new().with_font_size(page.font_size.get());
+        Localizations::new(
+            locale,
+            vec![BoxedLocalizationsDelegate::new(
+                DefaultWidgetsLocalizationsDelegate,
+            )],
+            Directionality::new(
+                page.direction.get(),
+                MediaQuery::new(media, DefaultTextStyle::new(style, scroll)),
+            ),
+        )
     }
 }
 
@@ -325,34 +375,25 @@ fn line(width: f64) -> BorderSide {
     BorderSide::new(Color::BLACK, width, BorderStyle::Solid)
 }
 
-/// The sides of the outer border each row draws, by width: top, bottom, left, right, and the
-/// radius of its top and bottom corners.
-fn borders(header: bool, rows: usize) -> Vec<[f64; 6]> {
-    let border = TableBorder::new(
-        line(1.0),
-        line(2.0),
-        line(3.0),
-        line(4.0),
-        line(5.0),
-        line(6.0),
-    )
-    .with_border_radius(BorderRadius::circular(8.0));
+/// What a border of black outer sides and blue lines inside draws around each row, in tree order:
+/// the widths of the outer sides (top, bottom, left, right), the radius of the first top and the
+/// last bottom corner; and the height of each blue line in the row it is drawn by.
+fn borders(header: bool, rows: usize) -> (Vec<[f64; 6]>, Vec<f64>) {
+    let inside = BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid);
+    let border = TableBorder::new(line(1.0), line(2.0), line(3.0), line(4.0), inside, inside)
+        .with_border_radius(BorderRadius::circular(8.0));
     let row = || TableRow::new(vec![SizedBox::new(10.0, 10.0).boxed()]);
-    let mut table = SliverTable::new(
-        [TrackSize::Flex(1.0)],
-        RowExtent::fixed(40.0),
-        rows,
-        move |_| row(),
-    )
-    .border(border);
+    let extent = RowExtent::fixed(40.0);
+    let mut table =
+        SliverTable::new([TrackSize::Flex(1.0)], extent, rows, move |_| row()).border(border);
     if header {
-        table = table.header(row());
+        table = table.header(TableRow::new(vec![SizedBox::new(10.0, 24.0).boxed()]));
     }
     let mut t = Tester::mount(
         Constrain::tight(Size::new(400.0, 400.0)).child(CustomScrollView::new((table,))),
     );
     t.pump();
-    let drawn = t.frame().read_all::<RenderTable, _>(|table| {
+    let outer = t.frame().read_all::<RenderTable, _>(|table| {
         let border = table.border().expect("each row has a border");
         [
             border.top.width,
@@ -363,31 +404,218 @@ fn borders(header: bool, rows: usize) -> Vec<[f64; 6]> {
             border.border_radius.bottom_right.x,
         ]
     });
+    let mut lines = Vec::new();
+    for command in &t.frame().draw_list() {
+        match &command.op {
+            DrawOp::Line { p1, p2, paint } => {
+                assert_eq!(paint.color, Color::BLUE);
+                assert_eq!((p1.x, p2.x, p1.y), (0.0, 400.0, p2.y));
+                lines.push(p1.y);
+            }
+            DrawOp::Rect { paint, .. } | DrawOp::DRRect { paint, .. } => {
+                assert_eq!(paint.color, Color::BLACK, "a line inside is no outer side");
+            }
+            _ => {}
+        }
+    }
     t.finish();
-    drawn.into_iter().map(|(_, sides)| sides).collect()
+    (outer.into_iter().map(|(_, sides)| sides).collect(), lines)
 }
 
 /// Each line of the table's border is one row's, and the line under the header is the header's.
 #[test]
 fn a_border_is_drawn_once_around_and_between_the_rows() {
     let none = BorderSide::NONE.width;
+    let (outer, mut lines) = borders(true, 3);
     assert_eq!(
-        borders(true, 3),
-        [
-            [1.0, 5.0, 4.0, 2.0, 8.0, 0.0],
-            [none, none, 4.0, 2.0, 0.0, 0.0],
-            [5.0, none, 4.0, 2.0, 0.0, 0.0],
-            [5.0, 3.0, 4.0, 2.0, 0.0, 8.0],
-        ]
-    );
-    assert_eq!(
-        borders(false, 2),
+        outer,
         [
             [1.0, none, 4.0, 2.0, 8.0, 0.0],
-            [5.0, 3.0, 4.0, 2.0, 0.0, 8.0],
+            [none, none, 4.0, 2.0, 0.0, 0.0],
+            [none, none, 4.0, 2.0, 0.0, 0.0],
+            [none, 3.0, 4.0, 2.0, 0.0, 8.0],
         ]
     );
-    assert_eq!(borders(true, 0), [[1.0, 3.0, 4.0, 2.0, 8.0, 8.0]]);
+    lines.sort_by(f64::total_cmp);
+    assert_eq!(
+        lines,
+        [0.0, 0.0, 24.0],
+        "two over data rows, one under the header"
+    );
+    let (outer, lines) = borders(false, 2);
+    assert_eq!(
+        outer,
+        [
+            [1.0, none, 4.0, 2.0, 8.0, 0.0],
+            [none, 3.0, 4.0, 2.0, 0.0, 8.0],
+        ]
+    );
+    assert_eq!(lines, [0.0]);
+    assert_eq!(
+        borders(true, 0),
+        (vec![[1.0, 3.0, 4.0, 2.0, 8.0, 8.0]], vec![])
+    );
+}
+
+/// A tap beside the cells of the header does not go through it to the row under it.
+#[test]
+fn a_tap_on_the_header_reaches_no_row_under_it() {
+    let tapped = Rc::new(RefCell::new(Vec::new()));
+    let controller = ScrollController::new();
+    let rows = Rc::clone(&tapped);
+    let table = SliverTable::new([TrackSize::Flex(1.0)], RowExtent::fixed(40.0), 100, {
+        move |index| {
+            let rows = Rc::clone(&rows);
+            TableRow::new(vec![
+                GestureDetector::new()
+                    .behavior(HitTestBehavior::Opaque)
+                    .on_tap(move |_| rows.borrow_mut().push(index))
+                    .child(SizedBox::new(400.0, 40.0))
+                    .boxed(),
+            ])
+        }
+    })
+    .header(TableRow::new(vec![
+        Padding::symmetric(20.0, 20.0)
+            .child(SizedBox::new(10.0, 10.0))
+            .boxed(),
+    ]));
+    let view = CustomScrollView::new((table,)).controller(controller.clone());
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(view));
+    t.pump();
+    controller.jump_to(400.0).expect("no build is running");
+    t.pump();
+    t.perform(&tap_at(LogicalPoint::new(200.0, 5.0)));
+    assert_eq!(*tapped.borrow(), Vec::<usize>::new());
+    t.perform(&tap_at(LogicalPoint::new(200.0, 55.0)));
+    assert_eq!(tapped.borrow().len(), 1, "the row below the header");
+    t.finish();
+}
+
+/// `measured_by` whose value panics as it is replaced: the columns measured after it close.
+#[test]
+fn a_replaced_value_that_panics_leaves_no_column_open() {
+    struct Failing(u32);
+    impl PartialEq for Failing {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Drop for Failing {
+        fn drop(&mut self) {
+            assert!(self.0 != 0, "the first value fails to go");
+        }
+    }
+
+    let page = Rc::new(Page::long(100));
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(Shown {
+        page: Rc::clone(&page),
+        controller: ScrollController::new(),
+    }));
+    page.given
+        .replace(Some(Box::new(|table| table.measured_by(Failing(0)))));
+    page.change();
+    t.pump();
+    page.given
+        .replace(Some(Box::new(|table| table.measured_by(Failing(1)))));
+    page.change();
+    // The frame contains the panic.
+    t.pump();
+    for _ in 0..2 {
+        page.change();
+        t.pump();
+    }
+    page.header.set(120.0);
+    page.change();
+    t.pump();
+    assert_eq!(column(&mut t, "Row 0"), 30.0, "the columns closed");
+    t.finish();
+}
+
+/// Each value the cells are laid out by opens the columns again, and nothing else does.
+#[test]
+fn what_the_cells_are_laid_out_by_measures_them_again() {
+    let changes: [(&str, fn(&Page), bool); 6] = [
+        ("nothing", |_| {}, false),
+        ("the text style", |page| page.font_size.set(20.0), true),
+        ("the text weight", |page| page.weight.set(300), true),
+        ("the locale", |page| page.locale.set("de"), true),
+        (
+            "the text direction",
+            |page| page.direction.set(TextDirection::Rtl),
+            true,
+        ),
+        ("the columns", |page| page.second.set(2.0), true),
+    ];
+    for (what, change, measured) in changes {
+        let (mut t, page, _) = shown(Page::long(100));
+        change(&page);
+        page.header.set(120.0);
+        page.change();
+        t.pump();
+        let header = t.rect(&find::text("Header"));
+        let width = match page.direction.get() {
+            TextDirection::Ltr => header.x,
+            TextDirection::Rtl => 400.0 - header.x - header.width,
+        };
+        assert_eq!(width, if measured { 120.0 } else { 30.0 }, "{what}");
+        t.finish();
+    }
+}
+
+/// A table with no column of its content reads nothing of what the cells are laid out by.
+#[test]
+fn a_table_of_no_content_column_is_not_rebuilt_by_a_text_size() {
+    let built = Rc::new(Cell::new(0));
+    let count = Rc::clone(&built);
+    let columns = [
+        TrackSize::max(TrackSize::Fixed(40.0), TrackSize::Fraction(0.1)),
+        TrackSize::Flex(1.0),
+    ];
+    let table = SliverTable::new(columns, RowExtent::fixed(40.0), 100, move |index| {
+        count.set(count.get() + 1);
+        cells(30.0, &format!("Row {index}"))
+    });
+    let mut t = Tester::mount(CustomScrollView::new((table,)));
+    t.pump();
+    let before = built.replace(0);
+    assert!(before > 0);
+    let preferences = SystemPreferences::default().with_text_scale(2.0);
+    t.platform()
+        .set_system_preferences(preferences.expect("a valid scale"));
+    t.pump();
+    assert_eq!(built.get(), 0);
+    t.finish();
+}
+
+#[test]
+fn cells_align_by_the_baseline_that_the_table_names() {
+    let table = SliverTable::new(
+        [TrackSize::Flex(1.0), TrackSize::Flex(1.0)],
+        RowExtent::fixed(80.0),
+        3,
+        |index| {
+            let sized = |size: f64| TextStyle::new().with_font_size(size);
+            TableRow::new(vec![
+                Text::new(format!("Large {index}"))
+                    .style(sized(40.0))
+                    .boxed(),
+                Text::new(format!("Small {index}"))
+                    .style(sized(10.0))
+                    .boxed(),
+            ])
+        },
+    )
+    .vertical_alignment(TableCellVerticalAlignment::Baseline)
+    .text_baseline(TextBaseline::Alphabetic);
+    let mut t = Tester::mount(CustomScrollView::new((table,)));
+    t.pump();
+    let (large, small) = (
+        t.rect(&find::text("Large 1")).y,
+        t.rect(&find::text("Small 1")).y,
+    );
+    assert!(small > large + 10.0, "{small} under {large}");
+    t.finish();
 }
 
 /// The rows fail their layout, and the frame is shown without them.

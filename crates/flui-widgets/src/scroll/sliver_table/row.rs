@@ -4,10 +4,10 @@
 use std::rc::Rc;
 
 use flui_foundation::ViewKey;
+use flui_foundation::geometry::Radius;
 use flui_objects::{ColumnContent, RenderTable, TrackSize};
-use flui_painting::styling::{
-    BorderRadius, BorderRadiusExt as _, BorderSide, BoxDecoration, TableBorder,
-};
+use flui_painting::styling::{BorderSide, BoxDecoration, TableBorder};
+use flui_painting::typography::TextBaseline;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::protocol::BoxProtocol;
@@ -23,6 +23,7 @@ pub(super) struct Columns {
     pub(super) sizes: Rc<[TrackSize]>,
     pub(super) content: Rc<ColumnContent>,
     pub(super) vertical_alignment: TableCellVerticalAlignment,
+    pub(super) text_baseline: Option<TextBaseline>,
     /// The border of the whole table.
     pub(super) border: Option<TableBorder>,
 }
@@ -34,7 +35,7 @@ pub(super) struct RowOfTable {
     key: Option<Box<dyn ViewKey>>,
     decoration: Option<BoxDecoration>,
     cells: Vec<BoxedView>,
-    border: Option<TableBorder>,
+    border: Option<RowBorder>,
 }
 
 impl RowOfTable {
@@ -53,7 +54,7 @@ impl RowOfTable {
             border: columns
                 .border
                 .as_ref()
-                .map(|border| border_at(border, place)),
+                .map(|border| RowBorder::of(border, place)),
         }
     }
 
@@ -66,7 +67,10 @@ impl RowOfTable {
         table.set_column_count(self.columns.sizes.len())
             | table.set_column_widths(sizes.collect())
             | table.set_default_vertical_alignment(self.columns.vertical_alignment)
-            | table.set_border(self.border)
+            | table.set_text_baseline(self.columns.text_baseline)
+            | table.set_border(self.border.as_ref().map(|border| border.outer))
+            | table.set_line_above(self.border.as_ref().is_some_and(|border| border.line_above))
+            | table.set_line_below(self.border.as_ref().is_some_and(|border| border.line_below))
             | table.set_row_decorations(vec![self.decoration.clone()])
             | table.set_text_direction(Directionality::of_render_object(ctx))
             | table.set_shared_content(Some(Rc::clone(&self.columns.content)))
@@ -130,46 +134,47 @@ pub(super) enum Place {
     },
 }
 
-/// The part of the border of a whole table that the row at `place` draws, so that each line is
-/// drawn once. The line under the header is the header's, which keeps it while it is stuck.
-fn border_at(border: &TableBorder, place: Place) -> TableBorder {
-    let (top, bottom, is_first, is_last) = match place {
-        Place::Header { rows: 0 } => (border.top, border.bottom, true, true),
-        Place::Header { .. } => (border.top, border.horizontal_inside, true, false),
-        Place::Data {
-            index,
-            rows,
-            under_header,
-        } => {
-            let is_first = index == 0 && !under_header;
-            let is_last = index.checked_add(1) == Some(rows);
-            let top = match index {
-                0 if under_header => BorderSide::NONE,
-                0 => border.top,
-                _ => border.horizontal_inside,
-            };
-            let bottom = if is_last {
-                border.bottom
-            } else {
-                BorderSide::NONE
-            };
-            (top, bottom, is_first, is_last)
+/// The lines of a whole table's border that one row draws, so that each is drawn once.
+#[derive(Clone, Debug)]
+struct RowBorder {
+    /// The outer sides that the row reaches.
+    outer: TableBorder,
+    /// The line between rows on the row's top edge, and on its bottom edge.
+    line_above: bool,
+    line_below: bool,
+}
+
+impl RowBorder {
+    /// The line under the header is the header's, which keeps it while it is stuck.
+    fn of(border: &TableBorder, place: Place) -> Self {
+        let (is_first, is_last, line_above, line_below) = match place {
+            Place::Header { rows } => (true, rows == 0, false, rows != 0),
+            Place::Data {
+                index,
+                rows,
+                under_header,
+            } => (
+                index == 0 && !under_header,
+                index.checked_add(1) == Some(rows),
+                index != 0,
+                false,
+            ),
+        };
+        let mut outer = *border;
+        if !is_first {
+            outer.top = BorderSide::NONE;
+            outer.border_radius.top_left = Radius::ZERO;
+            outer.border_radius.top_right = Radius::ZERO;
         }
-    };
-    let mut border_radius = BorderRadius::ZERO;
-    if is_first {
-        border_radius.top_left = border.border_radius.top_left;
-        border_radius.top_right = border.border_radius.top_right;
-    }
-    if is_last {
-        border_radius.bottom_left = border.border_radius.bottom_left;
-        border_radius.bottom_right = border.border_radius.bottom_right;
-    }
-    TableBorder {
-        top,
-        bottom,
-        horizontal_inside: BorderSide::NONE,
-        border_radius,
-        ..*border
+        if !is_last {
+            outer.bottom = BorderSide::NONE;
+            outer.border_radius.bottom_left = Radius::ZERO;
+            outer.border_radius.bottom_right = Radius::ZERO;
+        }
+        Self {
+            outer,
+            line_above,
+            line_below,
+        }
     }
 }

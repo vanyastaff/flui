@@ -7,8 +7,10 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::CreationSite;
+use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::TrackSize;
 use flui_painting::styling::TableBorder;
+use flui_painting::typography::TextBaseline;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_view::element::{SliverFixedExtentList, SliverList, SliverVariedExtentList};
 use flui_view::prelude::*;
@@ -17,6 +19,7 @@ use self::row::{Columns, Place, RowOfTable};
 use self::width_record::{MeasuredBy, WidthRecord};
 use super::{ItemExtentDelegate, ItemExtentDimensions, PinnedHeaderSliver, SliverMainAxisGroup};
 use crate::anchored_box::AnchoredSliver;
+use crate::interaction::Listener;
 use crate::layout::TableRow;
 
 /// A table whose rows are built as the page's viewport reaches them.
@@ -73,6 +76,7 @@ pub struct SliverTable {
     header: Option<TableRow>,
     measured_by: Option<Rc<dyn MeasuredBy>>,
     vertical_alignment: TableCellVerticalAlignment,
+    text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
     #[view(site)]
     site: CreationSite,
@@ -122,6 +126,7 @@ impl SliverTable {
             header: None,
             measured_by: None,
             vertical_alignment: TableCellVerticalAlignment::Top,
+            text_baseline: None,
             border: None,
             site: CreationSite::here(),
         }
@@ -148,6 +153,14 @@ impl SliverTable {
     #[must_use]
     pub fn vertical_alignment(mut self, alignment: TableCellVerticalAlignment) -> Self {
         self.vertical_alignment = alignment;
+        self
+    }
+
+    /// Builder: the baseline that `TableCellVerticalAlignment::Baseline` cells align by. Without one
+    /// they stand at the top.
+    #[must_use]
+    pub fn text_baseline(mut self, baseline: TextBaseline) -> Self {
+        self.text_baseline = Some(baseline);
         self
     }
 
@@ -245,6 +258,7 @@ impl ViewState<SliverTable> for SliverTableState {
                 .widths
                 .content(&view.columns, view.measured_by.as_ref(), ctx),
             vertical_alignment: view.vertical_alignment,
+            text_baseline: view.text_baseline,
             border: view.border,
         };
         let mut slivers = Vec::with_capacity(2);
@@ -253,6 +267,10 @@ impl ViewState<SliverTable> for SliverTableState {
                 rows: view.row_count,
             };
             let header = RowOfTable::new(&columns, header, place);
+            // A tap beside its cells does not reach the row that has scrolled under it.
+            let header = Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .child(header);
             slivers.push(PinnedHeaderSliver::new(header).boxed());
         }
         slivers.push(AnchoredSliver::new(self.widths.rows(), view.rows(&columns)).boxed());

@@ -102,6 +102,16 @@ impl TrackSize {
         TrackSize::Min(Box::new(a), Box::new(b))
     }
 
+    /// Whether the extent depends on the content of the track's cells.
+    #[must_use]
+    pub fn is_by_content(&self) -> bool {
+        match self {
+            Self::Intrinsic { .. } => true,
+            Self::Fixed(_) | Self::Flex(_) | Self::Fraction(_) => false,
+            Self::Max(a, b) | Self::Min(a, b) => a.is_by_content() || b.is_by_content(),
+        }
+    }
+
     /// This track's extent for `query_kind` and its flex factor, against a
     /// parent whose maximum extent is `available` (only `Fraction` reads it).
     ///

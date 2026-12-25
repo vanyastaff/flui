@@ -78,6 +78,8 @@ pub struct RenderTable {
     default_vertical_alignment: TableCellVerticalAlignment,
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
+    line_above: bool,
+    line_below: bool,
     row_decorations: Vec<Option<BoxDecoration>>,
     /// The content widths the columns are laid out by together with other tables.
     shared_content: Option<Rc<ColumnContent>>,
@@ -134,6 +136,8 @@ impl RenderTable {
             default_vertical_alignment: TableCellVerticalAlignment::Top,
             text_baseline: None,
             border: None,
+            line_above: false,
+            line_below: false,
             row_decorations: Vec::new(),
             shared_content: None,
             node: None,
@@ -314,6 +318,26 @@ impl RenderTable {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.border = border;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// Whether the first row follows a row of another table: the border's `horizontal_inside` is
+    /// then drawn on this table's top edge, as between two rows of its own.
+    pub fn set_line_above(&mut self, line_above: bool) -> flui_rendering::RenderUpdateImpact {
+        if self.line_above == line_above {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.line_above = line_above;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// Whether a row of another table follows the last row: the border's `horizontal_inside` is
+    /// then drawn on this table's bottom edge.
+    pub fn set_line_below(&mut self, line_below: bool) -> flui_rendering::RenderUpdateImpact {
+        if self.line_below == line_below {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.line_below = line_below;
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
@@ -1026,11 +1050,9 @@ impl RenderBox for RenderTable {
         if let Some(border) = &self.border {
             let table_height = self.row_tops.last().copied().unwrap_or(0.0);
             let rect = Rect::from_ltrb(0.0, 0.0, self.table_width, table_height);
-            let interior_rows: &[f64] = if self.row_tops.len() > 2 {
-                &self.row_tops[1..self.row_tops.len() - 1]
-            } else {
-                &[]
-            };
+            let first = usize::from(!self.line_above);
+            let end = self.row_tops.len() - usize::from(!self.line_below);
+            let interior_rows = self.row_tops.get(first..end).unwrap_or_default();
             // Precomputed at layout time: which entry is the table's own edge
             // depends on the reading direction, so slicing here would be wrong
             // under `Rtl` (see `interior_column_lefts`).
