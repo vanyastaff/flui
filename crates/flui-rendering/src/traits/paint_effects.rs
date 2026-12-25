@@ -11,8 +11,8 @@
 //! imperatively push and pop it.
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect, Size};
-use flui_layer::Motion;
-use flui_painting::paint::{Clip, Path};
+use flui_layer::{GroupComposite, Motion};
+use flui_painting::paint::{BlendMode, Clip, Path};
 
 use flui_interaction::pointer::PathClipTarget;
 
@@ -30,8 +30,10 @@ use super::PaintFilter;
 /// coordinates instead. The filter is inside the clip, so that a blur does
 /// not spill past the node's clip and a tint of transparent pixels fills the
 /// clip and no more. Opacity is outermost because it is a group alpha over
-/// everything the node contributes: it commutes with a clip and a transform,
-/// and it fades the picture the filter finished (ADR-0447 §2).
+/// everything the node contributes: it fades the picture the filter finished
+/// (ADR-0447 §2). It commutes with the clip only under a mode that keeps what is
+/// behind a transparent group: one that does not reaches all the clips above the
+/// node allow, which the node's own clip does not bound.
 ///
 /// A node that needs opacity *inside* a filter, or a blur that spills past
 /// its clip, says so with another node and never by reordering the fields
@@ -90,9 +92,9 @@ use super::PaintFilter;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct PaintEffects {
-    /// Coordinate-free group opacity applied over everything this node
-    /// paints, including its clip, filter and transform. `None` means the node
-    /// contributes no opacity layer.
+    /// The group everything this node paints is composited as, its clip,
+    /// filter and transform included: an alpha and a blend mode. `None` means
+    /// the node contributes no group of its own.
     pub opacity: Option<PaintOpacity>,
 
     /// The clip scope this node opens around its content, in the node's
@@ -229,33 +231,61 @@ impl PaintTransform {
     }
 }
 
-/// A node's own group opacity, expressed as a paint effect.
+/// A node's own group, expressed as a paint effect: the alpha and the blend mode everything the
+/// node paints is composited with, once.
 ///
-/// Alpha remains continuous until the compositor's output conversion.
-/// Construction guarantees a finite value in `0.0..=1.0`, so equality is
-/// reflexive and callers cannot publish an invalid effect.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// [`Self::new`] states an alpha, source-over. [`Self::with_blend`] and [`Self::isolated`] state
+/// the rest of the [`GroupComposite`] the group's layer holds, which answers every question about
+/// it (ADR-0447 §3).
+///
+/// ```
+/// use flui_painting::paint::BlendMode;
+/// use flui_rendering::traits::PaintOpacity;
+///
+/// let shade = PaintOpacity::new(0.4).with_blend(BlendMode::Multiply);
+/// assert_eq!(shade.alpha(), 0.4);
+/// assert_eq!(shade.composite().blend(), BlendMode::Multiply);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PaintOpacity {
-    alpha: f64,
+    composite: GroupComposite,
 }
 
-// The private field is always finite; NaN is never representable.
-impl Eq for PaintOpacity {}
-
 impl PaintOpacity {
-    /// Creates a group opacity, clamping to `0.0..=1.0`.
+    /// Creates a group opacity, source-over, clamping to `0.0..=1.0`.
     ///
     /// NaN and negative values become zero; positive infinity becomes one.
     /// Both zero signs are canonicalized to positive zero.
     #[must_use]
     pub const fn new(alpha: f64) -> Self {
-        let alpha = if alpha > 0.0 {
-            if alpha < 1.0 { alpha } else { 1.0 }
-        } else {
-            0.0
-        };
-        Self { alpha }
+        Self {
+            composite: GroupComposite::new(alpha, BlendMode::SrcOver),
+        }
+    }
+
+    /// The same group composited in `mode` with what is behind it: the nearest group above it
+    /// that has a target of its own, or the page. An isolated group stays isolated.
+    #[must_use]
+    pub const fn with_blend(self, mode: BlendMode) -> Self {
+        let composite = GroupComposite::new(self.composite.alpha(), mode);
+        Self {
+            composite: if self.composite.is_isolated() {
+                composite.isolated()
+            } else {
+                composite
+            },
+        }
+    }
+
+    /// The same group over a target of its own, also at alpha 1: what blends inside it reads the
+    /// group and not the page. A parent that fades a blending child states it, so that the end
+    /// of the fade changes nothing but the alpha.
+    #[must_use]
+    pub const fn isolated(self) -> Self {
+        Self {
+            composite: self.composite.isolated(),
+        }
     }
 
     /// The normalized alpha applied to everything the node paints.
@@ -264,7 +294,13 @@ impl PaintOpacity {
     /// opacity instead of omitting its opacity effect.
     #[must_use]
     pub const fn alpha(self) -> f64 {
-        self.alpha
+        self.composite.alpha()
+    }
+
+    /// How the group is composited.
+    #[must_use]
+    pub const fn composite(self) -> GroupComposite {
+        self.composite
     }
 }
 

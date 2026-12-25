@@ -16,10 +16,10 @@
 //!   [`SimulatorRecording`], the Simulator's windows as a Mac served them, recorded, and
 //!   [`RecordedWindows`], a recording served again to the lane's screen search and walk; and
 //!   [`wait_for_committed_window`], the wait for an app's first window and semantics tree.
-//! - `ScriptedBrowser` (with the `chrome` feature): a stand-in for a ChromeDriver's WebDriver BiDi session on
-//!   a loopback WebSocket, playing a page whose agent a [`Script`] answers, so the Chrome lane and
-//!   the page's connection run without a browser, and `chrome`, the lane's host side (the page's
-//!   server, the ChromeDriver kept or fetched from stand-in hosts on the loopback).
+//! - `ScriptedBrowser` (with the `chrome` feature): a stand-in for Chrome behind a pair of
+//!   pipes, playing a page whose agent a [`Script`] answers, so the Chrome lane and
+//!   the page's connection run without a browser, and `chrome`, the page's
+//!   server.
 
 #[cfg(feature = "chrome")]
 mod browser;

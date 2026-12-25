@@ -117,7 +117,7 @@ fn an_interrupt_withdraws_the_call_under_way_and_refuses_the_ones_after_it() {
 #[test]
 fn a_call_over_a_page_is_withdrawn() {
     let (begins, begun) = mpsc::channel();
-    let browser = ScriptedBrowser::start(
+    let mut browser = ScriptedBrowser::start(
         &["wait.until", "window.list"],
         Box::new(move |method, _| {
             if method == "window.list" {
@@ -128,8 +128,8 @@ fn a_call_over_a_page_is_withdrawn() {
         }),
         Box::new(|_, _| BrowserReply::Played),
     )
-    .expect("the stand-in binds");
-    let mut driver = Driver::attach_page(browser.url(), browser.token(), SOON).expect("attach");
+    .expect("the stand-in starts");
+    let mut driver = browser.attach(SOON).expect("attach");
     let interrupt = raised_once(begun);
     let started = Instant::now();
     let waited = driver.interruptible(&interrupt, |driver| {
@@ -224,7 +224,7 @@ fn a_wait_in_this_process_ends_as_its_caller_stops() {
 fn a_busy_page_does_not_keep_a_caller_that_stopped_waiting() {
     let (begins, begun) = mpsc::channel();
     let (runs_again, goes_on) = mpsc::channel::<()>();
-    let browser = ScriptedBrowser::start(
+    let mut browser = ScriptedBrowser::start(
         &["element.tap", "window.list"],
         Box::new(move |method, _| {
             if method == "window.list" {
@@ -236,8 +236,8 @@ fn a_busy_page_does_not_keep_a_caller_that_stopped_waiting() {
         }),
         Box::new(|_, _| BrowserReply::Played),
     )
-    .expect("the stand-in binds");
-    let mut driver = Driver::attach_page(browser.url(), browser.token(), SOON).expect("attach");
+    .expect("the stand-in starts");
+    let mut driver = browser.attach(SOON).expect("attach");
     let interrupt = raised_once(begun);
     let started = Instant::now();
     let tapped = driver.interruptible(&interrupt, |driver| {

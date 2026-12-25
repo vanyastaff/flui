@@ -9,13 +9,14 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Size};
 use flui_native::{
-    AppHandler, HostWindow, NativeClipboard, NativePrimarySelection, OpenWindowError, Platform,
-    PlatformError,
+    AppHandler, HostWindow, NativeClipboard, NativePrimarySelection, OpenWindowError,
+    Platform, PlatformError,
 };
 use flui_platform::{
-    AdmittedCommand, ApplyError, Cursor, CursorError, DisplaySnapshot, LaunchKey, PlatformWindow,
-    SystemPreferences, WindowCapabilities, WindowGeometry, WindowHandler, WindowId, WindowIdMint,
-    WindowOptions, WindowState,
+    Cursor, CursorError, DisplaySnapshot, PlatformWindow,
+    LaunchKey, SystemPreferences,
+    AdmittedCommand, ApplyError, WindowCapabilities, WindowGeometry, WindowId, WindowIdMint,
+    WindowHandler, WindowOptions, WindowState,
 };
 use flui_semantics::platform::PlatformAccessibility;
 
@@ -97,9 +98,7 @@ struct OutsideWindow;
 
 impl PlatformWindow for OutsideWindow {
     fn id(&self) -> WindowId {
-        WindowIdMint::new()
-            .next()
-            .expect("a fresh mint issues an id")
+        WindowIdMint::new().next().expect("a fresh mint issues an id")
     }
 
     fn request_redraw(&self) {}
@@ -115,28 +114,11 @@ impl PlatformWindow for OutsideWindow {
     }
 
     fn set_cursor(&self, _: &Cursor) -> Result<(), CursorError> {
-        Err(
-            flui_platform::Unsupported::new(flui_platform::UnsupportedReason::NotOnThisPlatform)
-                .into(),
-        )
+        Err(flui_platform::Unsupported::new(flui_platform::UnsupportedReason::NotOnThisPlatform).into())
     }
 
-    fn set_frame_rate_hint(
-        &self,
-        _: flui_platform::FrameRateHint,
-    ) -> Result<(), flui_platform::Unsupported> {
-        Err(flui_platform::Unsupported::new(
-            flui_platform::UnsupportedReason::NotOnThisPlatform,
-        ))
-    }
-    fn set_input_regions(
-        &self,
-        _: &[flui_platform::input::regions::InputRegion],
-    ) -> Result<(), flui_platform::Unsupported> {
-        Err(flui_platform::Unsupported::new(
-            flui_platform::UnsupportedReason::NotOnThisPlatform,
-        ))
-    }
+    fn set_frame_rate_hint(&self, _: flui_platform::FrameRateHint) -> Result<(), flui_platform::Unsupported> { Err(flui_platform::Unsupported::new(flui_platform::UnsupportedReason::NotOnThisPlatform)) }
+    fn set_input_regions(&self, _: &[flui_platform::input::regions::InputRegion]) -> Result<(), flui_platform::Unsupported> { Err(flui_platform::Unsupported::new(flui_platform::UnsupportedReason::NotOnThisPlatform)) }
     fn gesture_geometry(
         &self,
     ) -> Result<Option<flui_platform::GestureGeometry>, flui_platform::PreferenceQueryError> {

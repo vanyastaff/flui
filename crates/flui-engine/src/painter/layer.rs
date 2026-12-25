@@ -8,6 +8,7 @@
 //! primitive AABB geometry in [`super::bounds`].
 
 use flui_foundation::geometry::{Matrix4, Rect};
+use flui_layer::GroupComposite;
 use flui_painting::paint::{BlendMode, Paint};
 use smallvec::smallvec;
 
@@ -110,14 +111,20 @@ impl FramePainter {
     /// `ColorFilter`), while `paint.blend_mode` composites over the layer's
     /// whole region (ADR-0099).
     pub(crate) fn save_layer(&mut self, bounds: Option<Rect<f64>>, paint: &Paint) {
-        let layer_opacity = paint.color.opacity();
+        self.save_group(
+            bounds,
+            GroupComposite::new(f64::from(paint.color.opacity()), paint.blend_mode),
+        );
+    }
+
+    /// Open a compositing layer for `composite`, over its whole region (ADR-0099).
+    pub(crate) fn save_group(&mut self, bounds: Option<Rect<f64>>, composite: GroupComposite) {
         let region = self.composite_region(bounds);
         let composite_clip = self.composite_clip(bounds);
 
         self.save_layer_impl(
             Some(region),
-            layer_opacity,
-            paint.blend_mode,
+            composite,
             LayerFilters::Color(LayerFilterChain::new()),
             composite_clip,
         );
@@ -141,13 +148,11 @@ impl FramePainter {
         let depth = self.compositor.depth();
         self.save_layer_impl(
             Some(region),
-            1.0,
-            blend,
+            GroupComposite::new(1.0, blend).isolated(),
             LayerFilters::Color(LayerFilterChain::new()),
             None,
         );
         if self.compositor.depth() > depth {
-            self.compositor.force_current_layer_isolation();
             true
         } else {
             self.restore_layer();
@@ -161,17 +166,12 @@ impl FramePainter {
         let region = bounds
             .intersect(&clip_bounds)
             .unwrap_or_else(|| Rect::from_xywh(clip_bounds.left(), clip_bounds.top(), 0.0, 0.0));
-        let depth = self.compositor.depth();
         self.save_layer_impl(
             Some(region),
-            1.0,
-            BlendMode::SrcOver,
+            GroupComposite::IDENTITY.isolated(),
             LayerFilters::Color(LayerFilterChain::new()),
             Some(clip),
         );
-        if self.compositor.depth() > depth {
-            self.compositor.force_current_layer_isolation();
-        }
     }
 
     /// Open a compositing layer routed through a per-pixel [`LayerFilter`]
@@ -185,8 +185,7 @@ impl FramePainter {
         let composite_clip = self.composite_clip(bounds);
         self.save_layer_impl(
             Some(region),
-            1.0,
-            BlendMode::SrcOver,
+            GroupComposite::IDENTITY,
             LayerFilters::Color(smallvec![filter]),
             composite_clip,
         );
@@ -201,8 +200,7 @@ impl FramePainter {
     ) {
         self.save_layer_impl(
             bounds,
-            1.0,
-            BlendMode::SrcOver,
+            GroupComposite::IDENTITY,
             LayerFilters::Color(filters),
             None,
         );
@@ -218,8 +216,7 @@ impl FramePainter {
         }
         self.save_layer_impl(
             None,
-            1.0,
-            BlendMode::SrcOver,
+            GroupComposite::IDENTITY,
             LayerFilters::Image(spec),
             None,
         );
@@ -228,8 +225,7 @@ impl FramePainter {
     fn save_layer_impl(
         &mut self,
         bounds: Option<Rect<f64>>,
-        layer_opacity: f32,
-        layer_blend: BlendMode,
+        composite: GroupComposite,
         filters: LayerFilters,
         composite_clip: Option<GroupClip>,
     ) {
@@ -255,8 +251,7 @@ impl FramePainter {
         };
         let changes_nothing = inherited.is_unclipped()
             && !crate::record::compositor::composites(
-                layer_opacity,
-                layer_blend,
+                composite,
                 &chain,
                 image_filter.is_some(),
                 composite_clip.is_some(),
@@ -294,10 +289,9 @@ impl FramePainter {
         let saved_draw_order = std::mem::take(&mut self.draw_order);
         let saved_segment = self.take_current_segment();
         tracing::trace!(
-            "FramePainter::save_layer: layer_opacity={:.3}, blend={:?}, \
+            "FramePainter::save_layer: composite={:?}, \
              filters={:?}, image_filter={:?}, bounds={:?}",
-            layer_opacity,
-            layer_blend,
+            composite,
             chain,
             image_filter,
             bounds_array
@@ -305,8 +299,7 @@ impl FramePainter {
         self.compositor.push_layer(
             saved_draw_order,
             saved_segment,
-            layer_opacity,
-            layer_blend,
+            composite,
             bounds_array.map(|a| a.map(|v| v as f32)),
             chain,
             composite_clip,
@@ -385,12 +378,10 @@ impl FramePainter {
                 );
             }
             RestoreOutcome::Composite {
-                force_isolation,
                 offscreen_items,
                 mut offscreen_final_segment,
-                layer_opacity,
+                composite,
                 composite_bounds,
-                layer_blend,
                 layer_filter,
                 composite_clip,
                 saved_segment,
@@ -407,21 +398,18 @@ impl FramePainter {
                         bounds = ?composite_bounds,
                         "FramePainter::restore_layer: empty region, layer dropped"
                     );
-                } else if !force_isolation
-                    && try_elide_opacity_segment(
-                        &mut offscreen_final_segment,
-                        OpacityGroup {
-                            opacity: layer_opacity,
-                            blend: layer_blend,
-                            filters: &layer_filter,
-                            composite_clip: composite_clip.as_ref(),
-                            offscreen_items: &offscreen_items,
-                            composite_bounds,
-                            parent_scissor: self.state.current_scissor(),
-                        },
-                    )
-                {
-                    if layer_opacity > 0.0 && !offscreen_final_segment.is_empty() {
+                } else if try_elide_opacity_segment(
+                    &mut offscreen_final_segment,
+                    OpacityGroup {
+                        composite,
+                        filters: &layer_filter,
+                        composite_clip: composite_clip.as_ref(),
+                        offscreen_items: &offscreen_items,
+                        composite_bounds,
+                        parent_scissor: self.state.current_scissor(),
+                    },
+                ) {
+                    if composite.alpha() > 0.0 && !offscreen_final_segment.is_empty() {
                         self.finish_current_segment();
                         self.splice_layer_content(offscreen_final_segment, offscreen_items);
                     } else {
@@ -429,13 +417,13 @@ impl FramePainter {
                         self.segment_pool.park_segment(offscreen_final_segment);
                     }
                     tracing::trace!(
-                        opacity = layer_opacity,
+                        opacity = composite.alpha(),
                         "FramePainter::restore_layer: elided disjoint SrcOver OpacityLayer"
                     );
                 } else {
                     let bounds = offscreen_layer_bounds(
                         composite_bounds,
-                        layer_blend,
+                        composite,
                         &layer_filter,
                         &offscreen_final_segment,
                         &offscreen_items,
@@ -474,9 +462,9 @@ impl FramePainter {
                             PendingOpacityLayer {
                                 items: inner.items,
                                 final_segment: inner.final_segment,
-                                opacity: layer_opacity,
+                                opacity: composite.alpha() as f32,
                                 bounds,
-                                blend: layer_blend,
+                                blend: composite.blend(),
                                 filters: inner.filters,
                                 composite_clip,
                                 stage: None,
@@ -485,9 +473,9 @@ impl FramePainter {
                             PendingOpacityLayer {
                                 items: offscreen_items,
                                 final_segment: offscreen_final_segment.seal_boxed(),
-                                opacity: layer_opacity,
+                                opacity: composite.alpha() as f32,
                                 bounds,
-                                blend: layer_blend,
+                                blend: composite.blend(),
                                 filters: layer_filter,
                                 composite_clip,
                                 stage: None,
@@ -550,16 +538,21 @@ impl FramePainter {
         }
     }
 
+    /// The regions of the groups queued in targets of their own, in draw order.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn queued_group_regions(&self) -> Vec<Rect<f64>> {
+        let region = |item: &DrawItem| match item {
+            DrawItem::OpacityLayer(group) => Some(group.bounds),
+            _ => None,
+        };
+        self.draw_order.iter().filter_map(region).collect()
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn queued_opacity_layer_count(&self) -> usize {
         self.draw_order
             .iter()
             .filter(|item| matches!(item, DrawItem::OpacityLayer(_)))
             .count()
-    }
-
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn force_top_layer_isolation(&mut self) {
-        self.compositor.force_current_layer_isolation();
     }
 }

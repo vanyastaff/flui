@@ -6,14 +6,14 @@
 //! a blur, each at 128 and 512 pixels square. The difference between two depths of one kind
 //! is the cost of that group on the adapter that ran it (ADR-0447 §7).
 //!
-//! The picture is two overlapping rectangles that cover the surface, and no layer has bounds
-//! or a clip, so every group's region is the whole surface. Pixel preconditions run outside
+//! The picture is two overlapping rectangles that cover the surface, so every group's region is the whole surface. Pixel preconditions run outside
 //! timing and fail a row whose layer the renderer skipped.
 use criterion::Criterion;
 use flui_engine::HeadlessRenderer;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_layer::{
-    ColorFilterLayer, ImageFilterLayer, Layer, LayerTree, OffsetLayer, OpacityLayer, PictureLayer,
+    ColorFilterLayer, GroupComposite, ImageFilterLayer, Layer, LayerTree, OffsetLayer,
+    OpacityLayer, PictureLayer,
 };
 use flui_painting::{
     Canvas,
@@ -54,15 +54,13 @@ impl Group {
     fn layer(self) -> Layer {
         match self {
             Self::SrcOver => Layer::from(OpacityLayer::new(0.5)),
-            Self::Multiply => Layer::from(OpacityLayer::with_blend(
-                0.5,
+            Self::Multiply => Layer::from(OpacityLayer::group(
+                GroupComposite::new(0.5, BlendMode::Multiply),
                 Offset::ZERO,
-                BlendMode::Multiply,
             )),
-            Self::DstIn => Layer::from(OpacityLayer::with_blend(
-                1.0,
+            Self::DstIn => Layer::from(OpacityLayer::group(
+                GroupComposite::new(1.0, BlendMode::DstIn),
                 Offset::ZERO,
-                BlendMode::DstIn,
             )),
             Self::Grayscale => Layer::from(ColorFilterLayer::new(ColorFilter::grayscale())),
             Self::Blur => Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(

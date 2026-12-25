@@ -1511,7 +1511,7 @@ Widgets `BlendGroup` and `Mask`.
 Acceptance: readback rows `a_blend_group_blends_as_a_whole_with_what_is_behind_it`,
 `a_half_transparent_blend_group_composites_once_against_the_page` (a multiply group at half
 opacity over a coloured page; the samples are those of one composite with that alpha and mode,
-and the row records one offscreen group),
+in the passes the group takes at full opacity),
 `children_of_a_blend_group_do_not_blend_with_the_backdrop`,
 `a_mask_multiplies_its_content_by_the_masks_alpha`,
 `a_mask_at_a_fractional_offset_leaves_no_edge`; `a_masked_subtree_is_hit_where_its_content_is`,

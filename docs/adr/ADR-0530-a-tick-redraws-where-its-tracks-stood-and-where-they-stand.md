@@ -52,7 +52,7 @@ alone knows what its retained image shows.
 
 `SceneVersion::track_damage(from, to, surface, scratch)` visits the version's tracked nodes, an index
 each patch maintains. A transform whose `sample` differs at the two times adds its subtree's bounds
-at `from` and at `to`; an opacity whose `alpha_at` differs adds its subtree's bounds at `to`. `sample`
+at `from` and at `to`; an opacity whose `composite_at` differs adds its subtree's bounds at `to`. `sample`
 includes whether the layer moves, so the tick a track settles at redraws a layer that lands on the
 pixel grid (ADR-0425). The sum is closed over what filters and destination-reading chunks read, with
 the scene's geometry at both times: glass over the way of a layer is redrawn when the layer leaves it

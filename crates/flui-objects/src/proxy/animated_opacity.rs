@@ -62,7 +62,7 @@ use flui_rendering::{
     context::{BoxHitTestContext, BoxLayoutContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{PaintEffects, PaintOpacity, RenderBox},
+    traits::{PaintEffects, RenderBox},
 };
 
 /// A render object that applies a continuously-animated transparency to its
@@ -215,19 +215,11 @@ impl RenderBox for RenderAnimatedOpacity {
     // through `&dyn RenderObject<BoxProtocol>`; the blanket impl forwards
     // here.
     fn paint_effects(&self, _size: Size) -> PaintEffects {
-        let alpha = self.opacity();
-        // None when fully opaque (1) or fully transparent (0): neither
-        // requires an OpacityLayer.
-        if alpha == 1.0 || alpha == 0.0 {
-            PaintEffects::NONE
-        } else {
-            PaintEffects::NONE.with_opacity(PaintOpacity::new(alpha))
-        }
+        OpacitySample::effects(self.alpha.group())
     }
 
     fn skip_paint(&self) -> bool {
-        // Fully transparent: nothing to paint.
-        self.opacity() == 0.0
+        self.alpha.group().composite().is_hidden()
     }
 
     fn visits_child_for_semantics(&self, _child_slot: usize, _size: Size) -> bool {

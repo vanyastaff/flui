@@ -2,7 +2,9 @@
 //! time ([`crate::lane`]), so a notification posted twice and then withdrawn
 //! is down.
 
-use flui_platform::capability::{ProviderContext, Resolver};
+#[cfg(any(windows, target_os = "linux"))]
+use flui_platform::capability::ProviderContext;
+use flui_platform::capability::Resolver;
 use flui_platform::{Unsupported, UnsupportedReason};
 
 use super::{
@@ -93,6 +95,7 @@ pub(crate) struct LaneNotifications {
 impl LaneNotifications {
     /// The lane of the runtime acquiring in `ctx`, each turn of it served as
     /// `start` says.
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn new(
         ctx: &ProviderContext<'_>,
         start: impl Fn(Service<Request>) + 'static,
