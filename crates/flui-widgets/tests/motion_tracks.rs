@@ -1,5 +1,4 @@
-//! A spring an implicit widget lowers to a motion track (ADR-0439 §2), read through
-//! `Tester`: the raster side draws the track with no frame from the tree, a pointer event hits
+//! A run an implicit widget lowers to a motion track (ADR-0439 §2), read through `Tester`: the raster side draws the track with no frame from the tree, a pointer event hits
 //! the child where the track draws it at the event's time, and the report that the track came
 //! to rest reaches the render object that stated it.
 
@@ -221,13 +220,15 @@ fn tracks(t: &mut Tester) -> usize {
 
 /// Every refresh of a run, one turned back, one sent on to a third place and one whose curve or
 /// duration alone changes: a curve stated as a track draws what the same curve draws as an
-/// animation on the UI thread, whatever slopes it has at its ends.
+/// animation on the UI thread, whatever slopes it has at its ends. So it does where only the run
+/// before the change or only the one after it is a track: neither the velocity, the shortening of a
+/// run turned back nor the time of arrival is lost between them.
 ///
 /// Red-check: leave the arrival term out of `CubicBezierTrack::try_continuing_from`, or the
-/// reversal or the time left out of `TrackedMotion::lay`.
+/// reversal, the velocity or the time left out of `Underway::turn`.
 pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
     // A tick of the raster side and a little: what it shows is the value of that moment.
-    const REFRESH: Duration = Duration::from_nanos(16_667_000);
+    const REFRESH: Duration = Duration::from_micros(16_667);
     let long = Duration::from_millis(300);
     let short = Duration::from_millis(180);
     let straight = Cubic::new(0.0, 0.0, 1.0, 1.0);
@@ -245,22 +246,31 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
             (1.0, second, long),
             (1.0, first, short),
         ] {
-            let told = SharedCurve::new;
-            let untold = |curve| SharedCurve::new(Untold(curve));
-            let run = |make: &dyn Fn(Cubic) -> SharedCurve, animated: bool| {
-                let (one, other) = (make(first), make(curve));
+            let make = |curve, told| {
+                if told {
+                    SharedCurve::new(curve)
+                } else {
+                    SharedCurve::new(Untold(curve))
+                }
+            };
+            // Whether the run before the change and the one after it are told as tracks.
+            let run = |before: bool, after: bool, kept: bool| {
+                let (one, other) = (make(first, before), make(curve, after));
                 // The same handle again is no change of a curve compared by identity.
-                let other = if first == curve { one.clone() } else { other };
+                let other = if kept { one.clone() } else { other };
                 let mut t = Tester::mount(moved_by(0.0, &one, long));
                 t.settle();
                 t.replace_root(moved_by(1.0, &one, long));
-                if animated {
+                if !before {
                     t.pump(); // a track starts with the build, an animation with the next tick
                 }
                 let mut shown = Vec::new();
                 for refresh in 0..24 {
                     if refresh == 4 {
                         t.replace_root(moved_by(then, &other, duration));
+                        if before && !after {
+                            t.pump();
+                        }
                     }
                     t.pump_for(REFRESH);
                     let mut transforms = t.frame().transforms();
@@ -272,24 +282,39 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                 }
                 shown
             };
-            let (stated, animated) = (run(&told, false), run(&untold, true));
-            for (refresh, ((tracks, stated), (none, animated))) in
-                stated.iter().zip(&animated).enumerate()
-            {
-                let case = format!("{first:?} then {then} by {curve:?}, refresh {refresh}");
-                assert_eq!(*none, 0, "{case}");
-                assert!(refresh > 3 || *tracks == 3, "{case}: {tracks} tracks");
-                assert_eq!(stated.len(), animated.len(), "{case}");
-                for (stated, animated) in stated.iter().zip(animated) {
-                    // The first twelve are of the scale and the turn, the rest pixels.
-                    let near = |entry: usize| {
-                        let within = if entry < 12 { 1e-3 } else { 0.05 };
-                        (stated.m[entry] - animated.m[entry]).abs() < within
-                    };
-                    assert!(
-                        (0..16).all(near),
-                        "{case}: {stated:?} as a track, {animated:?} as an animation"
+
+            for (before, after) in [(true, true), (true, false), (false, true)] {
+                let kept = first == curve && before == after;
+                let animated = run(false, false, kept);
+                let stated = run(before, after, kept);
+                for (refresh, ((tracks, stated), (none, animated))) in
+                    stated.iter().zip(&animated).enumerate()
+                {
+                    let case = format!(
+                        "{first:?} then {then} by {curve:?}, tracks {before} then {after}, refresh {refresh}"
                     );
+                    assert_eq!(*none, 0, "{case}");
+                    let expected = match refresh {
+                        0..4 => Some(before),
+                        // A run turned back early may rest within this refresh.
+                        _ if !after || (refresh == 4 && then != 0.0) => Some(after),
+                        _ => None,
+                    };
+                    if let Some(tracked) = expected {
+                        assert_eq!(*tracks, if tracked { 3 } else { 0 }, "{case}");
+                    }
+                    assert_eq!(stated.len(), animated.len(), "{case}");
+                    for (stated, animated) in stated.iter().zip(animated) {
+                        // The first twelve are of the scale and the turn, the rest pixels.
+                        let near = |entry: usize| {
+                            let within = if entry < 12 { 1e-3 } else { 0.05 };
+                            (stated.m[entry] - animated.m[entry]).abs() < within
+                        };
+                        assert!(
+                            (0..16).all(near),
+                            "{case}: {stated:?} as a track, {animated:?} as an animation"
+                        );
+                    }
                 }
             }
         }

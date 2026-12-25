@@ -214,6 +214,7 @@ impl<V: Copy + PartialEq> Reversal<V> {
     ///
     /// The recorded factor is the one the segment actually runs with, after the
     /// one-millisecond floor, so a later reversal shortens the motion that ran.
+    #[must_use]
     pub fn interrupt(
         self,
         seam: V,

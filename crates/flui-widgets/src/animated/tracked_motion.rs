@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use flui_animation::__runtime::Reversal;
+use flui_animation::__runtime::{Reversal, Turn, Underway};
 use flui_animation::{
-    AnimatedValueView, AnimationVector, Curve, MotionSpec, MotionValue, SharedCurve,
-    SpringDescription, Vsync,
+    AnimatedValueView, AnimationVector, MotionSpec, MotionValue, SharedCurve, SpringDescription,
+    Vsync,
 };
 use flui_layer::{
     CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackError, TrackSample,
@@ -52,19 +52,43 @@ struct TrackedRun<V> {
     reversal: Reversal<V>,
 }
 
-impl<V: Copy + PartialEq> TrackedRun<V> {
+impl<V: AnimationVector> TrackedRun<V> {
     fn settles_at(&self) -> TrackTime {
         match &self.track {
             ValueTrack::Scalar(track) => track.settles_at(),
             ValueTrack::Pair(first, second) => first.settles_at().max(second.settles_at()),
         }
     }
-}
 
-/// The value a widget shows and its rate of change per second.
-struct Shown<V> {
-    value: V,
-    velocity: V,
+    /// The run as it stands at `now`.
+    fn underway(&self, now: TrackTime) -> Underway<'_, V> {
+        let (mut value, mut velocity, mut target) = (V::ZERO, V::ZERO, V::ZERO);
+        let mut read = |component: usize, track: &MotionTrack| {
+            let sample = track.evaluate(now);
+            value.as_mut()[component] = sample.value;
+            velocity.as_mut()[component] = sample.velocity;
+            target.as_mut()[component] = track.rest();
+        };
+        match &self.track {
+            ValueTrack::Scalar(track) => read(0, track),
+            ValueTrack::Pair(first, second) => {
+                read(0, first);
+                read(1, second);
+            }
+        }
+        let rests = self.settles_at();
+        Underway {
+            value,
+            velocity,
+            target,
+            motion: &self.motion,
+            reversal: self.reversal,
+            deadline: matches!(self.motion, MotionSpec::Curve { .. })
+                .then(|| rests.saturating_duration_since(self.start)),
+            elapsed: now.saturating_duration_since(self.start),
+            settled: now >= rests,
+        }
+    }
 }
 
 impl<T: MotionValue + 'static> TrackedMotion<T> {
@@ -92,7 +116,7 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
 
     /// The value shown now.
     pub(crate) fn value(&self) -> T {
-        T::from_vector(self.shown(self.now()).value)
+        T::from_vector(self.underway(self.now()).value)
     }
 
     /// The value the motion goes to.
@@ -114,28 +138,23 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
 
     /// Move toward `target` from the value and the velocity shown now; returns whether the
     /// motion admitted it, a refused one leaving the motion as it was. The same target under
-    /// the same motion leaves the run alone; under another curve of the same duration it keeps
-    /// the time of arrival, as an [`AnimatedValue`](flui_animation::AnimatedValue) does.
+    /// the same motion leaves the run alone. A run turned back is shortened, and one whose
+    /// curve alone changes keeps the time of its arrival, also where a track takes over from
+    /// the animation or the animation from a track ([`Underway::turn`]).
     pub(crate) fn retarget(&mut self, target: T, motion: &MotionSpec) -> bool {
         let now = self.now();
-        let same = self.animation.target().to_vector() == target.to_vector();
-        match &self.run {
-            Some(run) if same && (run.motion == *motion || now >= run.settles_at()) => return true,
-            None if same => return self.animation.retarget(target, motion),
-            _ => {}
-        }
-        if let Some(run) = self.lay(&target, same, motion, now) {
+        let goal = target.to_vector();
+        let Some(turn) = self.underway(now).turn(goal, motion) else {
+            return self.run.is_some() || self.animation.retarget(target, motion);
+        };
+        if let Some(run) = self.lay(turn, goal, motion, now) {
             if !self.animation.snap(target) {
                 return false;
             }
             self.run = Some(run);
             return true;
         }
-        if self.run.is_none() {
-            return self.animation.retarget(target, motion);
-        }
-        let origin = T::from_vector(self.shown(now).value);
-        let admitted = self.animation.restart_then(origin, target, motion, || {});
+        let admitted = self.animation.take_turn(turn, target, motion);
         if admitted {
             self.run = None;
         }
@@ -152,67 +171,42 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
             .map_or(TrackTime::REST, |clock| TrackTime::now(clock))
     }
 
-    fn shown(&self, now: TrackTime) -> Shown<T::Vector> {
-        let mut shown = Shown {
-            value: self.animation.value().to_vector(),
-            velocity: self.animation.velocity(),
-        };
-        let mut read = |component: usize, track: &MotionTrack| {
-            let sample = track.evaluate(now);
-            shown.value.as_mut()[component] = sample.value;
-            shown.velocity.as_mut()[component] = sample.velocity;
-        };
-        match self.run.as_ref().map(|run| &run.track) {
-            Some(ValueTrack::Scalar(track)) => read(0, track),
-            Some(ValueTrack::Pair(first, second)) => {
-                read(0, first);
-                read(1, second);
-            }
-            None => {}
+    /// The run that draws the value: the track where there is one, else the animation.
+    fn underway(&self, now: TrackTime) -> Underway<'_, T::Vector> {
+        match &self.run {
+            Some(run) => run.underway(now),
+            None => self.animation.underway(),
         }
-        shown
     }
 
-    /// The run to `target` as a track from what is shown at `now`; `None` where the animation
-    /// is to run it, or refuse it.
+    /// Whether a run may be stated as a track now ([`Vsync::runs_in_real_time`]).
+    fn runs_in_real_time(&self) -> bool {
+        self.clock.is_some() && self.vsync.as_ref().is_some_and(Vsync::runs_in_real_time)
+    }
+
+    /// The run from `turn` to `goal` as a track that starts at `now`; `None` where the
+    /// animation is to run it, or refuse it.
     fn lay(
         &self,
-        target: &T,
-        same: bool,
+        turn: Turn<T::Vector>,
+        goal: T::Vector,
         motion: &MotionSpec,
         now: TrackTime,
     ) -> Option<TrackedRun<T::Vector>> {
-        self.clock.as_ref()?;
-        if !self.vsync.as_ref()?.runs_in_real_time() {
+        if !self.runs_in_real_time() {
             return None;
         }
-        let shown = self.shown(now);
-        let goal = target.to_vector();
-        let mut reversal = Reversal::from_start(shown.value);
         let form = match motion {
             MotionSpec::Spring(spring) => Form::Spring(*spring),
             MotionSpec::Curve { duration, curve } => {
-                let running = self.run.as_ref().filter(|run| now < run.settles_at());
-                if !same && let Some(run) = running {
-                    reversal = run.reversal.interrupt(shown.value, goal, motion, || {
-                        Some((self.animation.target().to_vector(), run.eased(now)?))
-                    });
-                }
-                let left = running.filter(|run| {
-                    same && matches!(&run.motion, MotionSpec::Curve { duration: old, .. } if old == duration)
-                });
-                let length = match left {
-                    Some(run) => run.settles_at().saturating_duration_since(now),
-                    None => reversal.run_length(*duration)?,
-                };
-                Form::Curve(bezier(curve)?, length)
+                Form::Curve(bezier(curve)?, turn.length(*duration)?)
             }
             _ => return None,
         };
         let track = |component: usize| {
             let from = TrackSample {
-                value: shown.value.as_ref()[component],
-                velocity: shown.velocity.as_ref()[component],
+                value: turn.value.as_ref()[component],
+                velocity: turn.velocity.as_ref()[component],
             };
             form.track(now, from, goal.as_ref()[component])
         };
@@ -226,25 +220,13 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
                 track,
                 motion: motion.clone(),
                 start: now,
-                reversal,
+                reversal: turn.reversal,
             }),
             Err(error) => {
                 tracing::debug!(%error, "a motion the raster side cannot draw runs as an animation");
                 None
             }
         }
-    }
-}
-
-impl<V: Copy + PartialEq> TrackedRun<V> {
-    /// The eased fraction of a curve run travelled by `now`.
-    fn eased(&self, now: TrackTime) -> Option<f64> {
-        let MotionSpec::Curve { curve, .. } = &self.motion else {
-            return None;
-        };
-        let whole = self.settles_at().saturating_duration_since(self.start);
-        let travelled = now.saturating_duration_since(self.start);
-        Some(curve.transform(travelled.div_duration_f64(whole).clamp(0.0, 1.0)))
     }
 }
 

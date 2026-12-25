@@ -217,7 +217,7 @@ fn draw(capture: &mut RetainedCapture, scene: &Scene, damage: DamageRegion, at: 
 }
 
 /// Asserts that the picture drawn tick by tick is the full frame's at `at`, and answers it.
-fn alike(ticked: &mut RetainedCapture, whole: &mut RetainedCapture, at: u64) -> Vec<u8> {
+fn alike(ticked: &RetainedCapture, whole: &RetainedCapture, at: u64) -> Vec<u8> {
     let (part, full) = (
         ticked.read_rgba().expect("readback"),
         whole.read_rgba().expect("readback"),
@@ -283,7 +283,7 @@ fn a_tick_over_the_retained_image_draws_what_a_full_frame_does() {
             "at {at} ms: {redrawn:?}"
         );
         draw(&mut whole, &scene, first, after(at));
-        pictures.push(alike(&mut ticked, &mut whole, at));
+        pictures.push(alike(&ticked, &whole, at));
     }
     for pair in pictures.windows(2) {
         assert!(pair[0] != pair[1], "every tick shows something new");
@@ -330,7 +330,7 @@ fn a_tick_of_a_scale_or_a_turn_draws_what_a_full_frame_does() {
             ticked.last_plan()
         );
         draw(&mut whole, &scene, first, after(at));
-        let picture = Some(alike(&mut ticked, &mut whole, at));
+        let picture = Some(alike(&ticked, &whole, at));
         assert!(before != picture, "at {at} ms: nothing moved");
         before = picture;
     }

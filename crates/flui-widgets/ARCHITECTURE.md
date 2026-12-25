@@ -809,8 +809,10 @@ motion track (ADR-0439 §2): the raster side draws the track and the hit test re
 time, so the tree builds and paints nothing while the child moves. It asks for that at each new
 target: in a tree with no runtime, under a curve that is no single cubic, and where a run does not
 move with the frame clock (`Vsync::runs_in_real_time`: a muted subtree, reduced or scaled motion, a
-motion clock at another rate) the animation runs instead. Both follow the retarget rules above, the
-shortened reversal (`Reversal`) and the deadline a curve-only change keeps included.
+motion clock at another rate) the animation runs instead. Both follow the retarget rules above by one function
+(`flui_animation::__runtime::Underway::turn`), the shortened reversal and the deadline a curve-only
+change keeps included, and so does a run that passes from one to the other; an animation that takes
+over from a track shows the value it starts from for one frame, as any animation does.
 `motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation` compares them refresh by
 refresh, `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity` pins the spring
 and `motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track` the choice.

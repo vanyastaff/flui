@@ -10,12 +10,12 @@
   one motion track instead of animating frame by frame: the raster side draws it, a pointer event
   hits the child where the track places it at the event's time, and a new offset given mid-flight
   restates the track from the place and velocity shown.
-- **`RenderAnimatedTransform::set_track`** and **`drawn_track`**: a translation states its whole
-  motion over the animation's value, in the units of that value.
+- **`RenderAnimatedTransform::set_track`** and **`drawn_track`**: the value states its whole motion,
+  in its own units, in place of the animation.
 - **`RenderObject::track_settled`** (and its `RenderBox` twin): the raster side's report that a
   scene's tracks came to rest reaches each render object whose layer carries one, through
   `UiRuntime::settle_tracks` and `PipelineOwner::settle_tracks`.
-- **`MotionTrack::try_scaled`** and **`TransformTrack::try_scaled`**: a track restated in another
+- **`MotionTrack::try_scaled`**: a track restated in another
   unit, such as a slide stated in fractions of a box and drawn in its pixels.
 - **`SpringDescription::natural_frequency`** and **`damping_ratio`**: the spring's ω and ζ.
 - **`TimerHandle::clock`**: the UI runtime's clock, whose epoch a track's times count from.

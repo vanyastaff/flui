@@ -17992,6 +17992,10 @@ fn family_clips_and_effects() {
                 transform_motion::harness_animated_transform_states_its_motion,
             ),
             (
+                "an_animated_transforms_track_follows_its_node",
+                transform_motion::harness_an_animated_transforms_track_follows_its_node,
+            ),
+            (
                 "a_moving_translation_owns_a_layer",
                 transform_motion::harness_a_moving_translation_owns_a_layer,
             ),

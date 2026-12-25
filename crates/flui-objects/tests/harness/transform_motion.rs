@@ -612,3 +612,73 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
         "no track left to move at any time"
     );
 }
+
+/// The track a `RenderAnimatedTransform` draws is told by the node it moves: a spring over a node
+/// of no size, whose child draws outside it, still runs to its rest, and a slide whose direction
+/// turns mid-run goes on along the mirrored way.
+///
+/// Red-check: tell the corner of a small node by its own size, or leave the drawn track as it was
+/// in `set_text_direction`.
+pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
+    use flui_foundation::TextDirection;
+    use flui_layer::{Spring, SpringTrack, TrackTime, TransformTrack};
+    use flui_objects::{TranslationFraction, ValueTrack};
+
+    fn moved(
+        run: &mut FrameRun,
+        change: impl Fn(&mut RenderAnimatedTransform) -> RenderUpdateImpact,
+    ) -> TransformTrack {
+        let id = run.only::<RenderAnimatedTransform>().expect("one").render;
+        update_render_object::<RenderAnimatedTransform>(run.owner_mut(), id, change);
+        run.read_all::<RenderAnimatedTransform, Option<TransformTrack>>(|node| {
+            node.drawn_track().copied()
+        })[0]
+            .1
+            .expect("a drawn track")
+    }
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+    let track = SpringTrack::try_new(spring, start, 0.0, 1.0, 1e-4)
+        .expect("a track")
+        .into();
+
+    for motion in [
+        TransformMotion::Scale {
+            scale: ProxyAnimation::new(Rc::new(ConstantAnimation::new(1.0))),
+        },
+        TransformMotion::Rotation {
+            turns: ProxyAnimation::new(Rc::new(ConstantAnimation::new(1.0))),
+        },
+    ] {
+        let mut run = mounted(
+            box_node(RenderAnimatedTransform::new(motion))
+                .child(box_node(RenderColoredBox::red(0.0, 0.0))),
+        );
+        let drawn = moved(&mut run, |node| {
+            node.set_track(Some(ValueTrack::Scalar(track)))
+        });
+        // Just before it settles a point ten pixels out is a tenth of a pixel from its rest.
+        let rests = drawn.settles_at();
+        let near = TrackTime::from_nanos(rests.as_nanos() - 1);
+        let (x, y) = drawn.matrix_at(near).transform_point(10.0, 0.0);
+        assert!((x - 10.0).hypot(y) < 0.11, "at ({x}, {y}) as it settles");
+    }
+
+    let mut run = mounted(
+        box_node(RenderAnimatedTransform::new(TransformMotion::Slide {
+            offset: ProxyAnimation::new(Rc::new(ConstantAnimation::new(TranslationFraction::ZERO))),
+            text_direction: TextDirection::Ltr,
+        }))
+        .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
+    );
+    let mid = start.saturating_add(Duration::from_millis(60));
+    let across = |track: TransformTrack| track.matrix_at(mid).transform_point(0.0, 0.0).0;
+    let ltr = across(moved(&mut run, |node| {
+        node.set_track(Some(ValueTrack::Pair(track, track)))
+    }));
+    let rtl = across(moved(&mut run, |node| {
+        node.set_text_direction(TextDirection::Rtl)
+    }));
+    assert!(ltr > 1.0, "on its way: {ltr}");
+    assert_eq!(rtl, -ltr);
+}

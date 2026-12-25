@@ -132,10 +132,8 @@ impl Scope {
     pub(crate) fn through_by_side(self, links: &Links<'_>, beside: f64) -> Option<Self> {
         links.steps().iter().rev().try_fold(self, |scope, link| {
             let by_side = match *link {
-                // Its farthest corner is of no one side.
-                Link::Swept(Sweep::Around { .. }) => false,
                 Link::Translate(_)
-                | Link::Swept(_)
+                | Link::Swept(Sweep::Offsets(_) | Sweep::Toward(_))
                 | Link::Extent(_)
                 | Link::Everywhere
                 | Link::Hidden => true,
@@ -151,7 +149,8 @@ impl Scope {
                     let blurs = scope.spread > 0.0 && scope.local != Reach::Nothing;
                     blurs || (shown != Reach::Nothing && (whole || beside == 0.0))
                 }
-                Link::Filter(..) => false,
+                // The farthest corner of a turn is of no one side.
+                Link::Swept(Sweep::Around { .. }) | Link::Filter(..) => false,
             };
             // No clip here cuts a scope away whole, and no map turns it, so nothing
             // kept of one reads the map to the surface.

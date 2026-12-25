@@ -221,8 +221,8 @@ fn a_track_on_its_way_keeps_the_application_unsettled() {
     };
     assert_eq!(track.cleared_by, ClearedBy::Deadline);
     assert!(track.window.is_some());
-    let rest = Duration::from_millis(track.due_in_ms.expect("the track rests"));
-    host.advance(rest - Duration::from_millis(2));
+    let rest = track.due_in_ms.expect("the track rests");
+    host.advance(Duration::from_millis(rest - 2));
     assert_eq!(tickers().len(), 1, "about to rest");
     host.advance(Duration::from_millis(3));
     assert_eq!(tickers(), [], "at rest");

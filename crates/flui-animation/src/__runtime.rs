@@ -8,8 +8,8 @@
 //! intended users are `flui-runtime`, and tests that drive a registry without
 //! a host.
 //!
-//! [`Reversal`] is here for `flui-widgets`, which states a curve run as a motion
-//! track (ADR-0439 §2) and shortens a reversed one by the rule the animation has.
+//! [`Underway`], [`Turn`] and [`take_turn`] are here for `flui-widgets`, which states a run
+//! as a motion track (ADR-0439 §2) and hands it to an animation and back.
 //!
 //! **No semver promise.** Anything here may change or disappear in any
 //! release. The module is `#[doc(hidden)]`, and the whole-crate re-exports in
@@ -17,4 +17,27 @@
 //! and `flui::animation::__runtime` do not resolve.
 
 pub use crate::retarget::Reversal;
+pub use crate::turn::{Turn, Underway};
 pub use crate::vsync::{VsyncDriver, VsyncRetirement};
+
+use crate::{AnimatedValue, AnimationError, AnimationRunFuture, MotionSpec, MotionValue};
+
+/// The run of `value` as it was published last.
+pub fn underway<T: MotionValue + 'static>(value: &AnimatedValue<T>) -> Underway<'_, T::Vector> {
+    value.underway()
+}
+
+/// Moves `value` to `target` by `motion` from `turn`, the hand-over of a run something else
+/// drew, in place of its own run.
+///
+/// # Errors
+/// As [`AnimatedValue::retarget`], and for a turn that is not finite.
+#[track_caller]
+pub fn take_turn<T: MotionValue + 'static>(
+    value: &mut AnimatedValue<T>,
+    turn: Turn<T::Vector>,
+    target: T,
+    motion: MotionSpec,
+) -> Result<AnimationRunFuture, AnimationError> {
+    value.take_turn(turn, target, motion)
+}

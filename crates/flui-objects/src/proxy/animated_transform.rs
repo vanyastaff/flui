@@ -557,6 +557,9 @@ impl RenderAnimatedTransform {
         match self.kind {
             Kind::Slide(current) if current != direction => {
                 self.kind = Kind::Slide(direction);
+                if self.drawn.is_some() {
+                    self.drawn = self.track_over(self.cell.size());
+                }
                 RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
             }
             _ => RenderUpdateImpact::NONE,
@@ -606,8 +609,11 @@ impl RenderAnimatedTransform {
             Ok(TransformTrack::translation(x, y))
         };
         let centre = Point::new(size.width / 2.0, size.height / 2.0);
-        // The corner is the farthest point, and a node of no size is told as one of a pixel.
-        let corner = centre.x.hypot(centre.y).max(1.0);
+        // The corner is the farthest point of the node. What a child draws outside a small one
+        // is taken to reach `OUTSIDE`: told by its own size, a spring over a node of a pixel
+        // would be at rest half-way.
+        const OUTSIDE: f64 = 50.0;
+        let corner = centre.x.hypot(centre.y).max(OUTSIDE);
         let drawn = match (self.kind, *self.track.as_ref()?) {
             (Kind::Slide(direction), ValueTrack::Pair(x, y)) => {
                 let across = match direction {
