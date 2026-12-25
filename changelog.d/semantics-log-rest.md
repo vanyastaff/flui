@@ -1,6 +1,6 @@
 ### Added
 
-- `flui-semantics`: `RefusedEdit`, `SemanticsTree::take_refused_edit` and
+- `flui-semantics`: `RefusedEdit` and
   `SemanticsDiagnostic::RefusedEdit`: an edit the semantics tree refuses is reported as an error by
   the frame driver. `SemanticsDiagnostic::UnlabelledCustomAction` names the node a custom action was
   added to without its label.
@@ -9,6 +9,8 @@
 
 - `flui-testing`: a frame whose semantics refuse an edit, or offer a custom action without a label,
   fails like one that leaves an attribute unpublished.
+- `flui-semantics`: a configuration that only adds a custom action without its label counts as
+  annotated, so it forms the node the report names instead of being passed over.
 
 ### Fixed
 

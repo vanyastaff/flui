@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use flui_protocol::tree::ReadQuery;
 use flui_semantics::{
     AccessibilityNodeId, RefusedEdit, SemanticsAction, SemanticsActionHandler,
-    SemanticsConfiguration, SemanticsDiagnostic, SemanticsNode, SemanticsTree, TreeDefect,
-    TreeUpdate, WireReadError,
+    SemanticsConfiguration, SemanticsDiagnostic, SemanticsNode, TreeDefect, TreeUpdate,
+    WireReadError,
 };
 
 use crate::fixture::{Fixture, placement, render_id};
@@ -292,7 +292,11 @@ fn a_defect_met_again_after_a_disposal_is_queued_again() {
         let first = f.owner.take_diagnostics();
         assert_eq!(first, std::slice::from_ref(&case.finding));
 
+        // Refused and not taken: it goes with the tree it names.
+        let root = f.id_of(1);
+        f.owner.add_child(root, root);
         f.owner.dispose();
+        assert_eq!(f.owner.take_diagnostics(), [], "{}", case.what);
         let mut next = sound();
         (case.break_it)(&mut next);
         std::mem::swap(f.owner.tree_mut(), next.owner.tree_mut());
@@ -303,7 +307,7 @@ fn a_defect_met_again_after_a_disposal_is_queued_again() {
     }
 }
 
-/// An edit the tree refuses is handed on by the owner's next report, once and before a later one,
+/// An edit the tree refuses is handed on by the owner's next report, once, in order and to a bound,
 /// and raises no event.
 #[test]
 fn a_refused_edit_is_reported_with_the_diagnostics_and_never_logged() {
@@ -340,24 +344,31 @@ fn a_refused_edit_is_reported_with_the_diagnostics_and_never_logged() {
             let tree = f.owner.tree_mut();
             tree.get_mut(below).expect("a live node").add_child(node);
             assert!(tree.remove(node).is_none());
-            RefusedEdit::RemovedCycle { node }
+            RefusedEdit::CycleBelow { node }
         },
     ];
     for refusal in refusals {
         let mut f = sound();
         let (events, edit) = events_of(|| {
             let edit = refusal(&mut f);
-            // A second refusal follows from the first and is not kept.
+            // A wrong assembly can refuse one for every node: the first few are kept.
             let root = f.id_of(1);
-            f.owner.add_child(root, root);
+            for _ in 0..100 {
+                f.owner.add_child(root, root);
+            }
             edit
         });
         assert_eq!(events, 0, "an edit logs nothing: {edit}");
-        let refused = [SemanticsDiagnostic::RefusedEdit(edit)];
+        let root = f.id_of(1);
+        let again = RefusedEdit::CyclicLink {
+            parent: root,
+            child: root,
+        };
+        let refused = std::iter::once(edit).chain(std::iter::repeat_n(again, 7));
+        let refused = Vec::from_iter(refused.map(SemanticsDiagnostic::RefusedEdit));
         assert_eq!(f.owner.take_diagnostics(), refused);
         assert_eq!(f.owner.take_diagnostics(), [], "taken once: {edit}");
     }
-    assert_eq!(SemanticsTree::new().take_refused_edit(), None);
 }
 
 /// A custom action added without its label is not offered, and the publication of the node that
@@ -393,11 +404,44 @@ fn a_custom_action_without_a_label_is_reported_by_its_nodes_publication() {
         let id = f.id_of(6);
         let declared = f.owner.tree_mut().get_mut(id).expect("a live node");
         assert!(!declared.config().has_action(SemanticsAction::CustomAction));
-        assert_ne!(*declared.config(), SemanticsConfiguration::new());
         declared
             .config_mut()
             .remove_action(SemanticsAction::CustomAction);
         f.flush();
         assert_eq!(f.owner.take_diagnostics(), [], "it was taken back");
     }
+}
+
+/// The refusal precedes what the publication after it finds, as the cause its effect.
+#[test]
+fn a_refused_edit_is_reported_before_what_the_publication_finds() {
+    let mut f = sound();
+    let [cycle, ..] = cases();
+    (cycle.break_it)(&mut f);
+    let root = f.id_of(1);
+    f.owner.add_child(root, root);
+    f.flush();
+    let refused = RefusedEdit::CyclicLink {
+        parent: root,
+        child: root,
+    };
+    assert_eq!(
+        f.owner.take_diagnostics(),
+        [SemanticsDiagnostic::RefusedEdit(refused), cycle.finding]
+    );
+}
+
+/// A configuration that differs only in the action it could not offer is another one, so the node
+/// that gains the mistake is published and reported again.
+#[test]
+fn a_configuration_with_an_unlabelled_custom_action_is_not_equal_to_one_without() {
+    let mut without = SemanticsConfiguration::new();
+    without.set_label("Send");
+    let mut with = without.clone();
+    with.add_action(
+        SemanticsAction::CustomAction,
+        SemanticsActionHandler::new(|_| {}),
+    );
+    assert_ne!(with, without);
+    assert_eq!(with, with.clone());
 }

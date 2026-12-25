@@ -680,7 +680,8 @@ impl HeadlessHost {
     /// of the pump when nothing was reported before it; after a frame that
     /// failed nothing, when a window's semantics publication found a mistake
     /// (an attribute its node's role does not support, several nodes that
-    /// claim focus, a tree with a defect of its assembly, or in debug
+    /// claim focus, a tree with a defect of its assembly or an edit it refused,
+    /// a custom action without a label, or in debug
     /// builds siblings sharing an identifier), in every open window at once;
     /// a finding about the whole tree fails the first frame that shows it; a
     /// frame that failed otherwise drops its findings with it. See the

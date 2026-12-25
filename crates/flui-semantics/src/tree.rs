@@ -23,6 +23,10 @@ const KEPT_DIRTY_ROOM: usize = 256;
 // SEMANTICS TREE
 // ============================================================================
 
+/// The most refused edits a tree keeps for its owner's next report: a wrong assembly can refuse one
+/// for every node, and the first few name what is wrong.
+const REFUSED_EDITS_KEPT: usize = 8;
+
 /// An edit a [`SemanticsTree`] refused, a defect of the assembly that asked for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -43,7 +47,7 @@ pub enum RefusedEdit {
         child: SemanticsId,
     },
     /// Nothing was removed: a cycle, or a child of two parents, lies below the node.
-    RemovedCycle {
+    CycleBelow {
         /// The node that was to go with everything below it.
         node: SemanticsId,
     },
@@ -62,7 +66,7 @@ impl std::fmt::Display for RefusedEdit {
                     "{child:?} is not put under {parent:?}: it is the node or above it"
                 )
             }
-            Self::RemovedCycle { node } => {
+            Self::CycleBelow { node } => {
                 write!(
                     f,
                     "{node:?} is not removed: a node below it is reached twice"
@@ -164,8 +168,8 @@ pub struct SemanticsTree {
     /// linear duplicate scan.
     unchecked_edges: bool,
 
-    /// The first edit refused since [`Self::take_refused_edit`] was last called.
-    refused: Option<RefusedEdit>,
+    /// The first [`REFUSED_EDITS_KEPT`] edits refused and not yet reported.
+    refused: Vec<RefusedEdit>,
 }
 
 impl SemanticsTree {
@@ -180,7 +184,7 @@ impl SemanticsTree {
             aliased_identities: 0,
             removed_stable: Vec::new(),
             unchecked_edges: false,
-            refused: None,
+            refused: Vec::new(),
         }
     }
 
@@ -195,7 +199,7 @@ impl SemanticsTree {
             aliased_identities: 0,
             removed_stable: Vec::new(),
             unchecked_edges: false,
-            refused: None,
+            refused: Vec::new(),
         }
     }
 
@@ -379,7 +383,7 @@ impl SemanticsTree {
         to_visit.push(id);
         while let Some(current) = to_visit.pop() {
             if !visited.insert(current) {
-                self.refuse(RefusedEdit::RemovedCycle { node: id });
+                self.refuse(RefusedEdit::CycleBelow { node: id });
                 return None;
             }
             worklist.push(current);
@@ -514,6 +518,7 @@ impl SemanticsTree {
         self.stable_index.clear();
         self.aliased_identities = 0;
         self.unchecked_edges = false;
+        self.refused.clear();
     }
 
     /// Whether `ancestor` is a strict ancestor of `descendant` (a node is not
@@ -529,17 +534,22 @@ impl SemanticsTree {
 
     // ========== Tree Operations ==========
 
-    /// Takes the first edit refused since the last call. An assembly runs with the pipeline
-    /// borrowed, where a `tracing` subscriber must not be called, so the tree keeps the refusal and
-    /// [`SemanticsOwner::take_diagnostics`](crate::SemanticsOwner::take_diagnostics) hands it on.
-    /// One is kept: the rest of a wrong assembly's refusals follow from it.
-    #[must_use]
-    pub fn take_refused_edit(&mut self) -> Option<RefusedEdit> {
-        self.refused.take()
+    /// Takes the edits refused and not yet reported, in order. An assembly runs with the pipeline
+    /// borrowed, where a `tracing` subscriber must not be called, so the tree keeps its refusals
+    /// until [`SemanticsOwner::take_diagnostics`](crate::SemanticsOwner::take_diagnostics).
+    pub(crate) fn take_refused_edits(&mut self) -> Vec<RefusedEdit> {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// Whether an edit was refused and not yet reported.
+    pub(crate) fn has_refused_edits(&self) -> bool {
+        !self.refused.is_empty()
     }
 
     fn refuse(&mut self, edit: RefusedEdit) {
-        self.refused.get_or_insert(edit);
+        if self.refused.len() < REFUSED_EDITS_KEPT {
+            self.refused.push(edit);
+        }
     }
 
     /// Adds `child_id` as a child of `parent_id`.

@@ -1670,7 +1670,7 @@ impl SemanticsOwner {
     /// Disposes of the SemanticsOwner.
     ///
     /// This clears all nodes, removes the callback, and disables semantics.
-    /// After calling dispose, the owner should not be used.
+    /// Nothing found in the old tree outlives it; an owner enabled again starts anew.
     ///
     /// # Effects
     ///
@@ -2726,15 +2726,21 @@ impl SemanticsOwner {
         }
     }
 
-    /// Takes every diagnostic not yet reported, oldest first. The pipeline
+    /// Takes every diagnostic not yet reported: the edits the tree refused, then what its publications
+    /// found, each oldest first. The pipeline
     /// moves them onto itself after each flush, so they outlive this owner,
     /// and its frame driver reports them ([`report_diagnostic`]) with no
     /// lock held.
     #[must_use]
     pub fn take_diagnostics(&mut self) -> Vec<SemanticsDiagnostic> {
-        let refused = self.tree.take_refused_edit();
-        let refused = refused.map(SemanticsDiagnostic::RefusedEdit);
-        self.diagnostics.drain(..).chain(refused).collect()
+        // Borrowed for change only with something to take: that borrow has an agent's tree rebuilt.
+        let refused = if self.tree.has_refused_edits() {
+            self.tree.take_refused_edits()
+        } else {
+            Vec::new()
+        };
+        let refused = refused.into_iter().map(SemanticsDiagnostic::RefusedEdit);
+        refused.chain(self.diagnostics.drain(..)).collect()
     }
 
     /// Forces the next flush to publish a self-contained full update, even

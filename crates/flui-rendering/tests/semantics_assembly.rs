@@ -1996,3 +1996,73 @@ pub(crate) fn a_subscriber_reads_the_window_while_a_tree_defect_is_reported() {
     WINDOW.set(None);
     assert_eq!(events.load(Ordering::Relaxed), 1, "the defect is reported");
 }
+
+/// A window whose root is described by `configuration`, with semantics on, before its first semantics pass.
+fn window_over(configuration: SemanticsConfiguration) -> flui_rendering::PipelineOwner {
+    let mut owner =
+        flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    owner.set_root_render_object(Box::new(SemanticsLeaf {
+        configuration: Some(configuration),
+        ..SemanticsLeaf::new(20.0)
+    }));
+    owner.set_root_constraints(Some(constraints()));
+    owner.set_semantics_enabled(true);
+    owner
+}
+
+/// An annotation whose only content is a custom action without its label forms the node the report
+/// names, though the node offers nothing.
+pub(crate) fn a_custom_action_without_a_label_is_reported_on_the_node_it_forms() {
+    use flui_semantics::{SemanticsActionHandler, SemanticsDiagnostic};
+
+    let mut bare = SemanticsConfiguration::new();
+    bare.add_action(
+        SemanticsAction::CustomAction,
+        SemanticsActionHandler::new(|_| {}),
+    );
+    let mut owner = window_over(bare);
+    let root = owner.root_id().expect("the window has a root");
+    owner.layout_pass().run_layout().expect("layout");
+    let mut scene = SceneHost::new();
+    let (painted, _) = scene.drive(&mut owner, |owner, writer| {
+        owner.layout_pass().into_paint().run_paint(writer)
+    });
+    painted.expect("paint");
+    let mut frame = owner.layout_pass().into_paint().into_semantics();
+    frame.run_semantics().expect("semantics");
+    let node = AccessibilityNodeId::from(root);
+    assert_eq!(
+        owner.take_semantics_diagnostics(),
+        [SemanticsDiagnostic::UnlabelledCustomAction { node }]
+    );
+}
+
+/// What a semantics owner found and has not handed on, as after a publication that panicked, is the
+/// pipeline's once the owner is disposed or replaced.
+pub(crate) fn a_retiring_semantics_owner_leaves_its_findings_to_the_pipeline() {
+    use flui_rendering::PipelineOwner;
+    use flui_semantics::{RefusedEdit, SemanticsDiagnostic, SemanticsOwner};
+
+    let retire: [fn(&mut PipelineOwner); 2] = [
+        |owner| owner.set_semantics_enabled(false),
+        |owner| owner.set_semantics_owner(None),
+    ];
+    for retire in retire {
+        let mut owner = window_over(SemanticsConfiguration::new());
+        let mut semantics = SemanticsOwner::new(Rc::new(|_| {}));
+        let node = semantics.insert(SemanticsNode::new());
+        semantics.add_child(node, node);
+        owner.set_semantics_owner(Some(semantics));
+        assert_eq!(owner.take_semantics_diagnostics(), []);
+        retire(&mut owner);
+        let refused = SemanticsDiagnostic::RefusedEdit(RefusedEdit::CyclicLink {
+            parent: node,
+            child: node,
+        });
+        assert_eq!(
+            owner.take_semantics_diagnostics(),
+            std::slice::from_ref(&refused)
+        );
+        assert_eq!(owner.take_unchecked_semantics_diagnostics(), [refused]);
+    }
+}

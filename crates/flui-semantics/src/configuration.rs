@@ -2293,6 +2293,10 @@ impl std::fmt::Debug for SemanticsConfiguration {
             .field("hint", &self.attributes.hint)
             .field("identifier", &self.attributes.identifier)
             .field("actions", &self.actions.keys().collect::<Vec<_>>())
+            .field(
+                "has_unlabelled_custom_action",
+                &self.has_unlabelled_custom_action(),
+            )
             .finish_non_exhaustive()
     }
 }
