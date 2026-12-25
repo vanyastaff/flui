@@ -605,9 +605,8 @@ fn a_router_pop_takes_the_runs_top_entry_and_keeps_the_shell() {
 #[test]
 fn a_router_pop_takes_a_popup_on_the_outlets_navigator_first() {
     let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let index = seen.inner_page(&SettingsRoute::Index);
     let inner = seen.inner();
-    let _dialog = index.push_popup(popup()).expect("the page is current");
+    drop(inner.push(popup()));
     settle(&mut t);
     assert_eq!(
         inner.route_ids().len(),

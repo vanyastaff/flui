@@ -195,9 +195,16 @@ impl PageHandle {
         }
     }
 
-    /// Push `popup` over this route's navigator: a dialog, a menu or a sheet,
+    /// Push `popup` over this route: a dialog, a menu or a sheet,
     /// as Flutter's `showDialog(context:)` pushes a `DialogRoute`. The popup
     /// has no path, so it never enters a Router's stack or URL.
+    ///
+    /// The popup goes on this route's navigator. From a page inside an `Outlet`
+    /// it goes on the outer navigator of the Router, above the shell, so its
+    /// barrier covers the shell's own bars too, as `showDialog` does by default
+    /// (`useRootNavigator`). It is built there: what the shell provides to its
+    /// pages (a theme of the section) does not reach it, so a popup that needs
+    /// such a value reads it in the page and captures it.
     ///
     /// # Errors
     ///
@@ -208,14 +215,26 @@ impl PageHandle {
         &self,
         popup: PopupRoute<T>,
     ) -> Result<RouteResult<T>, PageError> {
-        match self.editable() {
-            Ok(navigator) => Ok(navigator.push(popup)),
+        match self.popup_host() {
+            Ok(host) => Ok(host.push(popup)),
             Err(refusal) => {
                 let mut popup = popup;
                 Route::dispose(&mut popup);
                 drop(popup);
                 Err(refusal)
             }
+        }
+    }
+
+    /// The navigator that takes the popups this route opens.
+    fn popup_host(&self) -> Result<NavigatorHandle, PageError> {
+        let navigator = self.editable()?;
+        match navigator.page_stack() {
+            Some(stack) => stack
+                .popup_host()
+                .filter(NavigatorHandle::is_mounted)
+                .ok_or(PageError::Gone),
+            None => Ok(navigator),
         }
     }
 

@@ -43,6 +43,11 @@ pub(crate) trait PageStack {
     /// [`maybe_pop`](Self::maybe_pop) for the top entry, whichever page
     /// stands for it.
     fn maybe_pop_top(&self) -> bool;
+
+    /// The outermost navigator of the stack, which holds the popups its pages
+    /// open: above every shell, so a barrier covers what the shells draw too.
+    /// `None` once it is gone.
+    fn popup_host(&self) -> Option<NavigatorHandle>;
 }
 
 /// The stack `route`, on `navigator`, is a page of.

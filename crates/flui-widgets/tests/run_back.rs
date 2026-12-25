@@ -455,6 +455,7 @@ fn a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden() {
         assert_eq!(seen.stack(), stack);
     }
 }
+
 #[test]
 fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
     let seen = Rc::new(Seen::default());

@@ -3905,9 +3905,15 @@ route id, not to the top of the stack: `maybe_pop`, `pop` and `pop_with` act
 only while their route is current, so a callback that fires after a popup
 covered its page does not pop the popup. `can_pop` is, for a route no Router placed, whether a present one
 sits below the handle's and popping would not take a Router's last page.
-`push_popup` pushes a `PopupRoute` on the route's navigator; while the UI
-runtime builds, and once the route has left its navigator, it disposes the
-popup unpushed and answers `PageError`.
+`push_popup` pushes a `PopupRoute` on the route's navigator, or, from a page
+on an `Outlet`'s navigator, on the Router's outer one, above the shell: the
+barrier covers what the shell draws beside the `Outlet`, and the rules that a
+popup covers the page, goes first and leaves with an edit are those of any
+popup over an outer page. The popup is built there, so an inherited value the
+shell provides does not reach it. Popup and context menus stay on the nearest
+navigator, whose overlay they are placed in, as Flutter's `showMenu` does by
+default. While the UI runtime builds, and once the route has left its
+navigator, `push_popup` disposes the popup unpushed and answers `PageError`.
 
 A `PageHandle` and a `RouterHandle` hold the navigator weakly; the `Router`'s
 state is the one strong owner beside the `Navigator` view it builds. The
@@ -3932,8 +3938,14 @@ through an internal `NavigatorObserver`, so the location follows it.
 
 **Pinned by:** `popup_routes_are_admitted_and_leave_the_location_alone`,
 `page_handle_pops_only_its_own_route`, `page_handle_can_pop_follows_the_route_below`,
-`a_popup_pushed_from_a_page_resolves_to_its_value` and
-`an_app_dropped_with_a_popup_open_frees_its_builder`. A `PageRoute` pushed
+`a_popup_pushed_from_a_page_resolves_to_its_value`,
+`an_app_dropped_with_a_popup_open_frees_its_builder` and `tests/run_popups.rs`:
+`a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell`,
+`a_popup_of_a_popup_on_the_outlets_navigator_goes_above_the_shell`,
+`each_way_back_takes_the_popup_and_leaves_the_stack`,
+`an_edit_that_moves_an_entry_takes_the_popup_with_it`,
+`the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes` and
+`a_page_that_left_its_outlet_opens_no_popup`. A `PageRoute` pushed
 through the facade refused as not addressable, and the doors that remove or
 seed refusing even a popup: **Unasserted:** no test pins this.
 
