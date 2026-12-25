@@ -1002,6 +1002,11 @@ impl<T: 'static> ModalRoute<T> {
                 let page = NavigatorHandle::maybe_of(ctx)
                     .zip(route)
                     .map(|(navigator, route)| PageHandle::new(&navigator, route));
+                // Above this route's own scope, so the host page of a navigator
+                // built in one: this page is current only while that one is, and
+                // the dependency rebuilds the entry, and its `PageScope` with it,
+                // when the host's answer changes.
+                let _host = PageHandle::of(ctx);
                 // Barrier first: it paints below the page and is hit-tested after
                 // it.
                 let children = vec![

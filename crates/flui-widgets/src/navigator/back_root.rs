@@ -301,6 +301,40 @@ pub(crate) fn take_back(navigator: &NavigatorHandle, act: bool) -> bool {
     }
 }
 
+/// The page `navigator` is built in, with the navigator that page is on,
+/// as its Back placement recorded it; `None` for a navigator built under no
+/// page.
+pub(super) fn host_page(navigator: &NavigatorHandle) -> Option<(NavigatorHandle, RouteId)> {
+    match &*navigator.back().place.borrow() {
+        BackPlace::Inner(registration) => registration
+            .host
+            .upgrade()
+            .map(|host| (host, registration.page)),
+        BackPlace::Unplaced | BackPlace::Root(_) => None,
+    }
+}
+
+/// Whether `route` is on top of `navigator`, and, for a navigator built in
+/// a page, that page is on top of its own navigator, up to the outermost:
+/// a page under a covered host page is not the one the user sees
+/// (ADR-0330 §3).
+pub(super) fn is_shown_on_top(navigator: &NavigatorHandle, route: RouteId) -> bool {
+    let mut navigator = navigator.clone();
+    let mut route = route;
+    loop {
+        if navigator.current() != Some(route) {
+            return false;
+        }
+        match host_page(&navigator) {
+            Some((host, page)) => {
+                navigator = host;
+                route = page;
+            }
+            None => return true,
+        }
+    }
+}
+
 /// The Back root above `navigator`: the outermost navigator its Back
 /// placement leads to. It follows the hosts `place` recorded rather than
 /// the enclosing navigator `build` records, so a navigator that has just

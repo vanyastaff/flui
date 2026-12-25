@@ -17,7 +17,7 @@ use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, Point, Rect, Size, device_size, snap};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
-use flui_platform::popup::{PopupArea, PopupCommand, PopupEvent, PopupShow, WorkAreas};
+use flui_platform::popup::{PopupArea, PopupEvent, PopupShow, ShownPopups, WorkAreas};
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, Cursor, CursorError, CursorGrab, DispatchEventResult,
@@ -859,7 +859,7 @@ struct HeadlessHostWindowState {
     /// Where the accessibility bridge was last told the window lies.
     bridge_bounds: Option<ScreenBounds>,
     /// The popups on the screen, in the order they opened.
-    popups: Vec<PopupShow>,
+    popups: ShownPopups,
     /// The open window that owned this window at open, if any.
     owner: Option<WindowId>,
 }
@@ -912,31 +912,6 @@ impl DesktopFrame {
 }
 
 impl HeadlessHostWindowState {
-    /// Shows, moves or takes away a popup, as a window system does: a request
-    /// no newer than the one its popup shows is ignored, and a popup of a window
-    /// that is not on the screen is not shown.
-    fn take_popup(&mut self, command: PopupCommand) -> Result<(), ApplyError> {
-        match command {
-            PopupCommand::Show(show) => {
-                if !self.visible || self.mode == WindowMode::Minimized {
-                    return Ok(());
-                }
-                match self.popups.iter_mut().find(|shown| shown.id == show.id) {
-                    Some(shown) if show.generation > shown.generation => *shown = *show,
-                    Some(_) => {}
-                    None => self.popups.push(*show),
-                }
-            }
-            PopupCommand::Close(id) => self.popups.retain(|shown| shown.id != id),
-            other => {
-                return Err(crate::window::state::not_carried_out(
-                    &WindowCommand::Popup(other),
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// Whether the window is covered, minimized or suspended. A window that is
     /// only hidden is not one: a host opens a window hidden and shows it with
     /// its first frame.
@@ -1255,7 +1230,7 @@ impl HeadlessHostWindow {
             reported: None,
             interaction: WindowInteraction::None,
             bridge_bounds: None,
-            popups: Vec::new(),
+            popups: ShownPopups::default(),
             owner,
         };
         model.size = model.clamp_size(opening.content.get(), &limits);
@@ -1570,7 +1545,7 @@ impl HeadlessHostWindow {
     /// leave as the window is hidden, minimized or closed.
     #[must_use]
     pub fn popups(&self) -> Vec<PopupShow> {
-        self.state.borrow().popups.clone()
+        self.state.borrow().popups.as_slice().to_vec()
     }
 
     /// Every frame-rate hint the window took, oldest first.
@@ -1781,14 +1756,8 @@ impl HeadlessHostWindow {
     /// handler hears `event`, and a popup dismissed is on the screen no more.
     /// A popup the window does not show has nothing to report.
     pub fn simulate_popup(&self, id: PopupId, event: PopupEvent) {
-        {
-            let mut state = self.state.borrow_mut();
-            let Some(at) = state.popups.iter().position(|shown| shown.id == id) else {
-                return;
-            };
-            if matches!(event, PopupEvent::Dismissed(_)) {
-                state.popups.remove(at);
-            }
+        if !self.state.borrow_mut().popups.report(id, &event) {
+            return;
         }
         self.delivery.dispatch_popup(id, event);
     }
@@ -2007,7 +1976,9 @@ impl PlatformWindow for HeadlessHostWindow {
                 WindowCommand::KeepScreenOn(on) => state.screen_on = on,
                 WindowCommand::Popup(command) => {
                     // No fact of the snapshot.
-                    return state.take_popup(command);
+                    let on_screen = state.visible && state.mode != WindowMode::Minimized;
+                    state.popups.take(command, on_screen);
+                    return Ok(());
                 }
                 // `Close` returned above; a command the contract gained
                 // before this host learnt it is not carried out, and says so.

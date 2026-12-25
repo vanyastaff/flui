@@ -9,7 +9,7 @@ use flui_foundation::{IdMint, PopupId};
 use flui_native::Platform as _;
 use flui_native::testing::{DisplaySpec, HeadlessHostWindow, HeadlessPlatform};
 use flui_platform::popup::{
-    PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration,
+    PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow,
 };
 use flui_platform::{
@@ -139,13 +139,12 @@ fn a_window_on_no_desktop_or_without_popups_keeps_them_inside() {
 }
 
 fn popup(id: PopupId, width: f64) -> PopupShow {
-    PopupShow::new(
-        id,
+    let page = PopupPage::new(
         WindowExtent::try_new(Size::new(width, 80.0)).expect("an extent"),
         Rect::from_ltrb(10.0, 10.0, 60.0, 30.0),
         PopupPlacement::new(PlacementSide::Below),
-    )
-    .at(Point::new(10.0, 790.0))
+    );
+    PopupShow::new(id, page.at(Point::new(10.0, 790.0)))
 }
 
 fn show(window: &Opened, popup: &PopupShow) {

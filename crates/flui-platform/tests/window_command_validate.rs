@@ -1605,13 +1605,15 @@ fn a_refusal_answers_the_reason_the_capability_holds() {
 }
 
 fn popup_shown() -> WindowCommand {
-    use flui_platform::popup::{PlacementSide, PopupCommand, PopupPlacement, PopupShow};
+    use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
     WindowCommand::Popup(PopupCommand::Show(Box::new(PopupShow::new(
         popup_id(),
-        flui_platform::WindowExtent::try_new(flui_foundation::geometry::Size::new(10.0, 10.0))
-            .expect("an extent"),
-        flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 10.0, 10.0),
-        PopupPlacement::new(PlacementSide::Below),
+        PopupPage::new(
+            flui_platform::WindowExtent::try_new(flui_foundation::geometry::Size::new(10.0, 10.0))
+                .expect("an extent"),
+            flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 10.0, 10.0),
+            PopupPlacement::new(PlacementSide::Below),
+        ),
     ))))
 }
 

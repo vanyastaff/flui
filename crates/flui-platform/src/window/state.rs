@@ -916,7 +916,7 @@ impl WindowCommand {
             Self::SetSize(size) => size.area().map(drop),
             Self::SetConstraints(constraints) => constraints.asked().map(drop),
             Self::SetResizeIncrements(step) => step.map_or(Ok(()), |step| step.area().map(drop)),
-            Self::Popup(PopupCommand::Show(show)) => show.validate(),
+            Self::Popup(PopupCommand::Show(show)) => show.page.validate(),
             Self::SetPosition(_)
             | Self::SetTitle(_)
             | Self::SetResizable(_)

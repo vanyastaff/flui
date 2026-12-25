@@ -1666,6 +1666,12 @@ impl NavigatorHandle {
         self.shared.history.borrow().current()
     }
 
+    /// The present routes, bottom to top: a route leaving with its exit
+    /// transition is not among them.
+    pub(crate) fn present_route_ids(&self) -> Vec<RouteId> {
+        self.shared.history.borrow().present_ids().collect()
+    }
+
     /// The route stack, bottom → top.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
