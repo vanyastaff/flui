@@ -2665,6 +2665,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "flui-showcase"
+version = "0.1.0-dev"
+dependencies = [
+ "flui",
+]
+
+[[package]]
 name = "flui-system"
 version = "0.1.0-dev"
 dependencies = [
