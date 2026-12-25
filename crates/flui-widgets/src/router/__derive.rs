@@ -5,7 +5,7 @@
 use std::any::{Any, TypeId};
 use std::fmt::Display;
 use std::mem::Discriminant;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::str::FromStr;
 
 // The route vocabulary the generated signatures name, at the path the derive
@@ -13,9 +13,9 @@ use std::str::FromStr;
 use flui_view::navigation::RouteSegment;
 pub use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 
+use super::level::{LevelHost, NestedValue};
 use super::nested::Nested;
 use super::routable::Routable;
-use super::router::RouterShared;
 use super::run::{MakeLevel, RunKey, ShellRoute, ShellScope};
 
 /// The first `N` segments of a location, read in place as its text spells
@@ -259,6 +259,8 @@ pub struct NestSite<R: Routable> {
     child: TypeId,
     child_name: &'static str,
     prefix: fn(&R) -> Option<RoutePath>,
+    /// The child, for the runs below this one.
+    child_value: fn(&R) -> Option<&dyn NestedValue>,
     /// Whether every value of the variant prints the same prefix.
     literal: bool,
     /// Builds the level an `Outlet` of the child type reaches a run of this
@@ -282,6 +284,9 @@ impl<R: Routable> NestSite<R> {
             child: TypeId::of::<<R as Nest<M>>::Child>(),
             child_name: std::any::type_name::<<R as Nest<M>>::Child>(),
             prefix: <R as Nest<M>>::prefix,
+            child_value: |route| {
+                <R as Nest<M>>::child(route).map(|child| child as &dyn NestedValue)
+            },
             literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
             level: super::run::nest_level::<R, M>,
             scope: super::run::scope_shell::<<R as Nest<M>>::Child>,
@@ -326,15 +331,20 @@ impl<R: Routable> NestSite<R> {
         self.literal || self.prefix(a) == self.prefix(b)
     }
 
-    /// The level the run `run` of the Router whose state is `shared` is read,
+    /// The child of `route`, when `route` is this site's variant.
+    pub(super) fn child<'a>(&self, route: &'a R) -> Option<&'a dyn NestedValue> {
+        (self.child_value)(route)
+    }
+
+    /// The level a run of this variant, whose own level is `host`, is read,
     /// edited and placed through, its shell being built from `shell`.
     pub(super) fn level(
         &self,
-        shared: Weak<RouterShared<R>>,
+        host: Rc<dyn LevelHost<R>>,
         run: RunKey,
-        shell: Rc<ShellRoute<R>>,
+        shell: Rc<ShellRoute>,
     ) -> Rc<dyn Any> {
-        (self.level)(shared, run, shell)
+        (self.level)(host, run, shell)
     }
 
     /// What builds a shell of this variant under its scopes.

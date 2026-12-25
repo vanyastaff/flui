@@ -576,7 +576,7 @@ impl PresentationDispatcher {
     }
 
     /// [`dispatch`](Self::dispatch) platform input a surface of this
-    /// presentation's window reported: the window itself, or a surface
+    /// presentation's window reported: the window itself, a popup of it, or a surface
     /// embedded in it that its gesture binding minted, whose contacts, hover
     /// and latches stay its own (ADR-0207 §5). The same owner FIFO admits it.
     ///

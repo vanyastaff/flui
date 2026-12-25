@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a popup's surface shows a box
+error[E0080]: evaluation panicked: a render object with a `popup` hook stands in a box tree alone: a popup's surface shows a box
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
@@ -7,9 +7,9 @@ error[E0080]: evaluation panicked: a render object whose `boundary` is `Boundary
  ::: src/layout/through.rs
   |
   | /             assert!(
-  | |                 !matches!(T::HOOKS.boundary, Some(Boundary::Popup)),
-  | |                 "a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a \
-  | |                  popup's surface shows a box"
+  | |                 T::HOOKS.popup.is_none(),
+  | |                 "a render object with a `popup` hook stands in a box tree alone: a popup's surface \
+  | |                  shows a box"
   | |             );
   | |_____________- in this macro invocation
 
@@ -18,15 +18,15 @@ note: erroneous constant encountered
   |
   | /         const {
   | |             assert!(
-  | |                 !matches!(T::HOOKS.boundary, Some(Boundary::Popup)),
-  | |                 "a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a \
-  | |                  popup's surface shows a box"
+  | |                 T::HOOKS.popup.is_none(),
+  | |                 "a render object with a `popup` hook stands in a box tree alone: a popup's surface \
+  | |                  shows a box"
   | |             );
   | |         }
   | |_________^
 
 note: the above error was encountered while instantiating `fn layout::through::<impl RenderObject<SliverProtocol> for Mounted<Popup>>::hit_test_raw`
-  --> tests/compile_fail/a_sliver_shows_no_popup.rs:16:52
+  --> tests/compile_fail/a_sliver_shows_no_popup.rs:22:52
    |
-16 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Popup {}));
-   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+22 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Popup { id }));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

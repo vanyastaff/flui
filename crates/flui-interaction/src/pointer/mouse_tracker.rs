@@ -724,11 +724,12 @@ impl MouseTracker {
 
     /// The source `pointer` left `surface`: a pen lifted out of range, a
     /// mouse's own `Leave`. It exits every region it hovered there and is
-    /// forgotten; leaving the window leaves every surface embedded in it.
+    /// forgotten; leaving the window leaves every surface embedded in it, and no popup of it.
     pub(crate) fn dispatch_source_left(&self, surface: InputSurface, pointer: &PointerSource) {
         let source = SourceKey::from_pointer(pointer);
         self.remove_sources(|(on, key)| {
-            *key == source && (surface == InputSurface::Window || *on == surface)
+            *key == source
+                && (*on == surface || (surface == InputSurface::Window && on.is_left_with_window()))
         });
     }
 
@@ -785,9 +786,9 @@ impl MouseTracker {
         ))
     }
 
-    /// Fires exit callbacks for every region every device currently hovers,
+    /// Fires exit callbacks for every region every device currently hovers but on a popup,
     /// clears that hover state, and resets the cursor — the cursor has left
-    /// the window, so nothing is hovered any more.
+    /// the window, so nothing in it is hovered any more.
     ///
     /// The window-leave signal is not a pointer remove event, so it calls this
     /// directly. Without it, a widget hovered at the moment the cursor
@@ -806,12 +807,19 @@ impl MouseTracker {
                 return;
             }
             let inner = &mut *inner;
-            if let CursorOwner::Physical(_, pointer) = inner.cursor_owner {
+            if let CursorOwner::Physical(surface, pointer) = inner.cursor_owner
+                && surface.is_left_with_window()
+            {
                 inner.cursor_owner = CursorOwner::Removed(pointer);
                 inner.cursor_publication.pending |= inner.cursor_publication.published != ARROW;
             }
             let mut sweeps: SmallVec<[DeviceWork; 1]> = SmallVec::new();
-            let keys: SmallVec<[TrackedSource; 2]> = inner.devices.keys().copied().collect();
+            let keys: SmallVec<[TrackedSource; 2]> = inner
+                .devices
+                .keys()
+                .copied()
+                .filter(|(surface, _)| surface.is_left_with_window())
+                .collect();
             for key in keys {
                 let state = inner
                     .devices
@@ -837,7 +845,7 @@ impl MouseTracker {
                     exit_callbacks,
                 ));
             }
-            // Nothing is hovered any more: every region is released.
+            // Every region no device on a popup hovers is released.
             (sweeps, inner.take_unheld())
         };
         // Every device is swept even if an earlier device's callback

@@ -1,6 +1,7 @@
-//! How a Router's entries become pages: one page per entry in no run and
-//! one shell per run on the outer navigator, and one page per entry of a run
-//! on the navigator of the run's `Outlet` (ADR-0443 §2).
+//! How a Router's entries become pages: the outer navigator shows one page
+//! per entry in no run and one shell per run, and the navigator of a run's
+//! `Outlet` one page per entry of the run in no run inside it and one shell
+//! per run inside it (ADR-0443 §2).
 //!
 //! An edit builds the pages it adds ([`RouterShared::prepare`]), commits the
 //! entries, then brings each navigator to what the entries say it shows
@@ -11,20 +12,22 @@
 //! navigator makes reaches the entries the other way, through its observer
 //! and [`RouterShared::pages`].
 
-use std::cell::{Cell, RefCell};
+use std::any::Any;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
+use super::level::{LevelHost, NestedValue, RootLevel, RouteValue};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
 use super::run::{
-    LeaveResult, PageContent, PushedPage, RunKey, RunPath, RunPlacement, RunRecord, RunScopeData,
-    ShellContent, ShellRoute, Shown,
+    LeaveResult, LevelPage, PageContent, PushedPage, RunKey, RunPath, RunPlacement, RunRecord,
+    RunScopeData, ShellContent, ShellRoute, Shown,
 };
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::page_stack::PagesOf;
@@ -103,109 +106,162 @@ impl RoutedPage {
     }
 }
 
-/// The page for the entry `route` on the navigator of the `Outlet` that
-/// `placement` registered.
-fn inner_page<R: Routable>(placement: &dyn RunPlacement<R>, route: &Rc<R>) -> RoutedPage {
-    let content = Terminal::new(placement.content(route));
-    let label = placement.label(route);
-    RoutedPage::new(
-        move |ctx| content(ctx),
-        route.to_path().as_str(),
-        move || label.clone(),
-        &placement.transitions(),
-        placement.transition_duration(),
-    )
-}
-
 /// The runs an edit starts, recorded when it commits: an edit refused or
 /// unwound before its commit leaves no record behind.
-pub(super) type StartedRuns<R> = Vec<(RunKey, RunRecord<R>)>;
+pub(super) type StartedRuns = Vec<(RunKey, RunRecord)>;
 
 /// The pages an edit places, built before it commits, each under what it
 /// shows: a route's `Clone`, `to_path` or label that panics while they are
 /// built leaves the stack and every navigator as they were.
 pub(super) type PreparedPages = FxHashMap<Shown, PageRoute<()>>;
 
+const OWN_TYPE: &str = "BUG: a Router's entries hold values of its own route type";
+
 impl<R: Routable> RouterShared<R> {
-    /// The runs an entry for `route` placed above `below` is held by: the
-    /// run of `below` when `route` is the same `#[nest]` variant with the
-    /// same printed prefix, a new run, added to `started`, when `route` is a
-    /// `#[nest]` variant, and none otherwise. A prefix with parameters is
-    /// printed, with nothing borrowed; one without is not printed.
-    ///
-    /// Only the outer route's variant is read: an entry's runs below the
-    /// first level are not built yet.
+    /// The runs an entry for `route` placed above `below` is held by, one for
+    /// each `#[nest]` variant on the way down the value: those of `held`, the
+    /// run of `below` while `route` is the same variants with the same
+    /// printed prefixes, and new runs, added to `started`, from there on.
     pub(super) fn runs_for(
         &self,
         route: &R,
         below: Option<&RouterEntry<R>>,
-        started: &mut StartedRuns<R>,
+        held: &[RunKey],
+        started: &mut StartedRuns,
     ) -> RunPath {
-        let Some(site) = route.__nest_site() else {
-            return RunPath::new();
+        let mut runs = RunPath::new();
+        let mut value: &dyn NestedValue = route;
+        // The value of `below` at the same level, while every run so far is
+        // one of its own.
+        let mut under = below.map(|below| &*below.route as &dyn NestedValue);
+        while let Some(child) = value.child() {
+            let depth = runs.len();
+            let theirs = below.and_then(|below| below.runs.get(depth).copied());
+            let continued = match held.get(depth) {
+                Some(&run) => theirs == Some(run),
+                None => under.is_some_and(|under| value.continues(under)),
+            };
+            under = under.filter(|_| continued).and_then(NestedValue::child);
+            let run = held.get(depth).copied().or(theirs.filter(|_| continued));
+            runs.push(run.unwrap_or_else(|| {
+                let run = self.keys.run();
+                started.push((run, RunRecord::new(depth + 1)));
+                run
+            }));
+            value = child;
+        }
+        runs
+    }
+
+    /// The page that shows `shown` on the outer navigator (`placement`
+    /// `None`) or on the one `placement` registered, built from `route`: the
+    /// entry itself, or the bottom entry of the run whose shell it is.
+    pub(super) fn level_page(
+        &self,
+        placement: Option<&dyn RunPlacement>,
+        shown: Shown,
+        route: &Rc<R>,
+    ) -> RoutedPage {
+        match (placement, shown) {
+            (_, Shown::Shell(run)) => self.shell_page(placement, run, route),
+            (None, Shown::Entry(_)) => self.page(route),
+            (Some(placement), Shown::Entry(_)) => {
+                let page = Terminal::new(placement.page());
+                let label = placement.label(&**route);
+                let shown = Rc::clone(route);
+                RoutedPage::new(
+                    move |ctx| page(&*shown, ctx),
+                    route.to_path().as_str(),
+                    move || label.clone(),
+                    &placement.transitions(),
+                    placement.transition_duration(),
+                )
+            }
+        }
+    }
+
+    /// The shell of `run`, whose bottom entry is `route`, on the navigator
+    /// `placement` registered or on the outer one, built under the scopes its
+    /// `Outlet` and the run's handles read. Its name is that of the entry it
+    /// opened with, whatever entry a nested edit puts there later: a route's
+    /// name is fixed when it is placed.
+    fn shell_page(
+        &self,
+        placement: Option<&dyn RunPlacement>,
+        run: RunKey,
+        route: &Rc<R>,
+    ) -> RoutedPage {
+        let shell = Rc::new(ShellRoute::new(
+            self.this.clone(),
+            run,
+            Rc::clone(route) as RouteValue,
+        ));
+        let name = route.to_path();
+        let Some(placement) = placement else {
+            let host: Rc<dyn LevelHost<R>> = Rc::new(RootLevel(self.this.clone()));
+            let scope = RunScopeData::new(host.clone(), &**route, run, &shell);
+            let builder = Terminal::new(Rc::clone(&self.page));
+            let level = Rc::clone(&host);
+            let page: LevelPage = Rc::new(move |route: &dyn Any, ctx: &dyn BuildContext| {
+                let page = builder.borrow().clone();
+                page(level.value(route).expect(OWN_TYPE), ctx)
+            });
+            let label = Rc::clone(&shell);
+            return RoutedPage::new(
+                self.scoped_shell(run, &shell, scope, page),
+                name.as_str(),
+                move || {
+                    host.value(&*label.route())
+                        .expect(OWN_TYPE)
+                        .semantics_label()
+                },
+                &self.transitions,
+                self.transition_duration.get(),
+            );
         };
-        if let Some(below) = below
-            && let Some(&run) = below.runs.first()
-            && std::mem::discriminant(&*below.route) == site.variant()
-            && site.same_prefix(&below.route, route)
-        {
-            return smallvec![run];
-        }
-        let run = self.keys.run();
-        started.push((run, RunRecord::new()));
-        smallvec![run]
+        let scope = placement.nested_scope(run, &**route, &shell);
+        let label = placement.shell_label(&shell);
+        RoutedPage::new(
+            self.scoped_shell(run, &shell, scope, placement.page()),
+            name.as_str(),
+            label,
+            &placement.transitions(),
+            placement.transition_duration(),
+        )
     }
 
-    /// The page on the outer navigator that shows `shown`, built from
-    /// `route`: the entry itself, or the bottom entry of the run whose shell
-    /// it is.
-    pub(super) fn outer_page(&self, shown: Shown, route: &Rc<R>) -> RoutedPage {
-        match shown {
-            Shown::Entry(_) => self.page(route),
-            Shown::Shell(run) => self.shell_page(run, route),
-        }
-    }
-
-    /// The shell of `run`, whose bottom entry is `route`, built under the
-    /// scopes its `Outlet` and the run's handles read. Its name is that of
-    /// the entry it opened with, whatever entry a nested edit puts there
-    /// later: a route's name is fixed when it is placed.
-    fn shell_page(&self, run: RunKey, route: &Rc<R>) -> RoutedPage {
-        let site = route
-            .__nest_site()
-            .expect("BUG: an entry in a run is a `#[nest]` variant");
-        let shell = Rc::new(ShellRoute::new(self.this.clone(), run, Rc::clone(route)));
-        let scope = Rc::new(RunScopeData {
-            variant: site.variant_name(),
-            child_name: site.child_type_name(),
-            level: site.level(self.this.clone(), run, Rc::clone(&shell)),
-            scope: site.scope(),
-            looked: Cell::new(false),
-            mismatched: Cell::new(false),
-        });
-        let label = Rc::clone(&shell);
-        let builder = Terminal::new(Rc::clone(&self.page));
-        let (shared, scoped) = (self.this.clone(), Rc::clone(&scope));
+    /// The content of the shell of `run`: `page` for the run's bottom entry,
+    /// under `scope`.
+    fn scoped_shell(
+        &self,
+        run: RunKey,
+        shell: &Rc<ShellRoute>,
+        scope: Rc<RunScopeData>,
+        page: LevelPage,
+    ) -> impl Fn(&dyn BuildContext) -> BoxedView + 'static {
+        let page = Terminal::new(page);
+        let (shared, shell, scoped) = (self.this.clone(), Rc::clone(shell), Rc::clone(&scope));
         let content: PageContent = Rc::new(move |ctx: &dyn BuildContext| {
-            let page = builder.borrow().clone();
-            let content = page(&shell.show(), ctx);
+            let content = page(&*shell.show(), ctx);
             if let Some(shared) = shared.upgrade() {
                 shared.await_outlet(run, &scoped);
             }
             content
         });
-        RoutedPage::new(
-            move |_ctx| {
-                let content = ShellContent {
-                    build: Rc::clone(&content),
-                };
-                (scope.scope)(&scope, content.boxed())
-            },
-            route.to_path().as_str(),
-            move || label.route().semantics_label(),
-            &self.transitions,
-            self.transition_duration.get(),
-        )
+        move |_ctx| {
+            let content = ShellContent {
+                build: Rc::clone(&content),
+            };
+            (scope.scope)(&scope, content.boxed())
+        }
+    }
+
+    /// The mounted navigator of the `Outlet` that shows `run`.
+    pub(super) fn outlet_of(&self, run: RunKey) -> Option<NavigatorHandle> {
+        let runs = self.runs.borrow();
+        let placement = runs.get(&run)?.outlet.clone();
+        drop(runs);
+        placement?.navigator().filter(NavigatorHandle::is_mounted)
     }
 
     /// The shell of `run` built under `scope`: look, once, whether it mounts
@@ -293,15 +349,23 @@ impl<R: Routable> RouterShared<R> {
             .iter()
             .find(|(_, shown)| **shown == Shown::Shell(run))
             .map(|(id, _)| *id);
-        let Ok(outer) = self.navigator() else {
-            return false;
-        };
-        page.and_then(|page| outer.route_subtree(page))
-            .zip(outer.render_tree())
-            .is_some_and(|(subtree, tree)| {
-                tree.with(|owner| owner.box_size(subtree.render_id))
-                    .is_some()
+        let host = {
+            let stack = self.stack.borrow();
+            let entry = stack.iter().find(|entry| entry.runs.contains(&run));
+            entry.and_then(|entry| {
+                let level = entry.runs.iter().position(|held| *held == run)?;
+                level.checked_sub(1).map(|above| entry.runs[above])
             })
+        };
+        // The shell is on the navigator of the level above.
+        let shows = host.map_or_else(|| self.navigator().ok(), |above| self.outlet_of(above));
+        let laid_out = |page, navigator: &NavigatorHandle| {
+            let shell = navigator.route_subtree(page)?;
+            let tree = navigator.render_tree()?;
+            tree.with(|owner| owner.box_size(shell.render_id))
+        };
+        page.zip(shows)
+            .is_some_and(|(page, navigator)| laid_out(page, &navigator).is_some())
     }
 
     /// What the navigator of `level` (`None`: the outer one) shows when the
@@ -317,16 +381,21 @@ impl<R: Routable> RouterShared<R> {
             if level.is_some() && entry.runs.get(depth - 1).copied() != level {
                 continue;
             }
-            let page = match entry.runs.get(depth) {
-                Some(&run) => Shown::Shell(run),
-                None => Shown::Entry(entry.key),
-            };
+            let page = entry.page_at(depth);
             if shown.last().is_some_and(|(last, _)| *last == page) {
                 continue;
             }
             shown.push((page, Rc::clone(&entry.route)));
         }
         shown
+    }
+
+    /// The depth of `run`: how many runs hold its entries, itself included.
+    fn depth_of(&self, run: RunKey) -> usize {
+        let runs = self.runs.borrow();
+        runs.get(&run)
+            .expect("BUG: the pages asked for are those of a recorded run")
+            .depth
     }
 
     /// What the navigator of `level` (`None`: the outer one) shows, bottom
@@ -351,20 +420,6 @@ impl<R: Routable> RouterShared<R> {
             .collect()
     }
 
-    /// The page that shows `shown`, built from `route`, on the outer
-    /// navigator (`placement` `None`) or on the one `placement` registered.
-    fn level_page(
-        &self,
-        placement: Option<&dyn RunPlacement<R>>,
-        shown: Shown,
-        route: &Rc<R>,
-    ) -> RoutedPage {
-        match placement {
-            None => self.outer_page(shown, route),
-            Some(placement) => inner_page(placement, route),
-        }
-    }
-
     /// Build every page the navigators lack to show `entries`, before they
     /// are committed: on each navigator, the pages above the part it shares
     /// with them from the bottom. A run's `Outlet` registered later builds
@@ -376,10 +431,10 @@ impl<R: Routable> RouterShared<R> {
         }
         let mut placed: Vec<RunKey> = Vec::new();
         for entry in entries {
-            if let Some(&run) = entry.runs.first()
-                && !placed.contains(&run)
-            {
-                placed.push(run);
+            for &run in &entry.runs {
+                if !placed.contains(&run) {
+                    placed.push(run);
+                }
             }
         }
         for run in placed {
@@ -403,13 +458,13 @@ impl<R: Routable> RouterShared<R> {
         &self,
         navigator: &NavigatorHandle,
         entries: &[RouterEntry<R>],
-        level: Option<(RunKey, &dyn RunPlacement<R>)>,
+        level: Option<(RunKey, &dyn RunPlacement)>,
         prepared: &mut PreparedPages,
     ) {
         let desired = Self::desired_in(
             entries,
             level.map(|(run, _)| run),
-            usize::from(level.is_some()),
+            level.map_or(0, |(run, _)| self.depth_of(run)),
         );
         let current = self.shown_on(navigator);
         let common = current
@@ -428,7 +483,6 @@ impl<R: Routable> RouterShared<R> {
     /// `prepared` holds.
     pub(super) fn sync(&self, prepared: &mut PreparedPages) -> Result<(), super::RouterError> {
         let outer = self.navigator()?;
-        self.sync_level(&outer, None, prepared);
         let mut placed: Vec<RunKey> = Vec::new();
         for entry in self.stack.borrow().iter() {
             for &run in &entry.runs {
@@ -437,6 +491,12 @@ impl<R: Routable> RouterShared<R> {
                 }
             }
         }
+        // All are behind until each is synced: a panic in one leaves those
+        // after it for the next edit to end.
+        for &run in &placed {
+            self.set_behind(run, true);
+        }
+        self.sync_level(&outer, None, prepared);
         for run in placed {
             self.sync_run_with(run, prepared);
         }
@@ -458,18 +518,18 @@ impl<R: Routable> RouterShared<R> {
             .borrow()
             .get(&run)
             .and_then(|record| record.outlet.clone());
-        let Some(placement) = placement else {
-            return;
-        };
-        let Some(navigator) = placement.navigator() else {
-            return;
-        };
-        if !navigator.is_mounted() {
-            placement.rebuild();
-            return;
+        let shows = placement
+            .as_ref()
+            .and_then(|placement| Some((placement, placement.navigator()?)));
+        match shows {
+            Some((placement, navigator)) if navigator.is_mounted() => {
+                self.set_behind(run, true);
+                self.sync_level(&navigator, Some((run, &**placement)), prepared);
+            }
+            Some((placement, _)) => placement.rebuild(),
+            // The `Outlet` that registers builds the run's pages.
+            None => {}
         }
-        self.set_behind(run, true);
-        self.sync_level(&navigator, Some((run, &*placement)), prepared);
         self.set_behind(run, false);
     }
 
@@ -539,7 +599,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// Whether `level` still places its run: another `Outlet` may have taken
     /// the run over, or the run left, while user code ran.
-    fn places(&self, level: Option<(RunKey, &dyn RunPlacement<R>)>) -> bool {
+    fn places(&self, level: Option<(RunKey, &dyn RunPlacement)>) -> bool {
         let Some((run, placement)) = level else {
             return true;
         };
@@ -562,7 +622,7 @@ impl<R: Routable> RouterShared<R> {
     fn sync_level(
         &self,
         navigator: &NavigatorHandle,
-        level: Option<(RunKey, &dyn RunPlacement<R>)>,
+        level: Option<(RunKey, &dyn RunPlacement)>,
         prepared: &mut PreparedPages,
     ) {
         let mut dismissed = false;
@@ -656,7 +716,7 @@ impl<R: Routable> RouterShared<R> {
     pub(super) fn commit(
         &self,
         entries: Vec<RouterEntry<R>>,
-        started: StartedRuns<R>,
+        started: StartedRuns,
     ) -> RouterRetiredValues<RouterEntry<R>> {
         let old = std::mem::replace(&mut *self.stack.borrow_mut(), entries);
         {
@@ -665,8 +725,10 @@ impl<R: Routable> RouterShared<R> {
             runs.extend(started);
             // Route code the edit ran before this commit may have made an
             // edit of its own that dropped a run this one keeps.
-            for &run in stack.iter().flat_map(|entry| &entry.runs) {
-                runs.entry(run).or_insert_with(RunRecord::new);
+            for entry in stack.iter() {
+                for (level, &run) in entry.runs.iter().enumerate() {
+                    runs.entry(run).or_insert_with(|| RunRecord::new(level + 1));
+                }
             }
         }
         self.prune_runs();
@@ -685,7 +747,7 @@ impl<R: Routable> RouterShared<R> {
                 .collect();
             let present: FxHashSet<_> = stack.iter().map(|entry| entry.key).collect();
             let mut runs = self.runs.borrow_mut();
-            let released: Vec<RunRecord<R>> = runs
+            let released: Vec<RunRecord> = runs
                 .extract_if(|run, _| !held.contains(run))
                 .map(|(_, record)| record)
                 .collect();
@@ -712,7 +774,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// Stop observing `placement`'s navigator and forget its pages: its
     /// `Outlet` unmounted, or its run left the stack.
-    pub(super) fn release_placement(&self, placement: &dyn RunPlacement<R>) {
+    pub(super) fn release_placement(&self, placement: &dyn RunPlacement) {
         let Some(navigator) = placement.navigator() else {
             return;
         };
@@ -725,20 +787,28 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// Push `entry`, which continues `run`, onto the navigator of the run's
-    /// `Outlet`. Before an `Outlet` places the run, the entry joins the
-    /// stack alone and the `Outlet` places it when it registers; its result
-    /// then completes with no value when the entry leaves.
+    /// Push `entry`, whose first `shared` runs hold the top entry, onto the
+    /// navigator of the `Outlet` of the innermost of them. Before an `Outlet`
+    /// places that run, the entry joins the stack alone and the `Outlet`
+    /// places it when it registers; its result then completes with no value
+    /// when the entry leaves.
     ///
-    /// Gives `entry` back when `run` no longer holds the top entry: route
-    /// code that ran for this push, or for its page, edited the stack.
+    /// Gives `entry` back when `holds` says that the runs it was given are no
+    /// longer the ones to take: route code that ran for this push, or for its
+    /// page, edited the stack.
     pub(super) fn push_into_run(
         &self,
-        run: RunKey,
+        shared: usize,
         entry: RouterEntry<R>,
+        started: &mut StartedRuns,
         pushed: &mut dyn PushedPage,
+        holds: &dyn Fn() -> bool,
     ) -> Result<(), RouterEntry<R>> {
-        self.catch_up(run);
+        let runs = RunPath::from_slice(&entry.runs[..shared]);
+        for &run in &runs {
+            self.catch_up(run);
+        }
+        let run = *runs.last().expect("BUG: the push continues a run");
         let placement = self
             .runs
             .borrow()
@@ -749,24 +819,26 @@ impl<R: Routable> RouterShared<R> {
             .and_then(|placement| placement.navigator())
             .filter(NavigatorHandle::is_mounted);
         if let (Some(placement), Some(navigator)) = (placement, navigator) {
-            let key = entry.key;
-            let page = inner_page(&*placement, &entry.route);
-            if !self.tops(run) {
+            let shown = entry.page_at(shared);
+            let page = self.level_page(Some(&*placement), shown, &entry.route);
+            if !holds() || !self.tops(run) {
                 return Err(entry);
             }
             let mut entry = Some(entry);
             pushed.push(&navigator, page, &mut |id| {
-                self.pages.borrow_mut().insert(id, Shown::Entry(key));
+                self.pages.borrow_mut().insert(id, shown);
                 self.stack.borrow_mut().extend(entry.take());
+                self.runs.borrow_mut().extend(started.drain(..));
             });
             return Ok(());
         }
-        if !self.tops(run) {
+        if !holds() || !self.tops(run) {
             return Err(entry);
         }
         let leave = pushed.unplaced();
         let key = entry.key;
         self.stack.borrow_mut().push(entry);
+        self.runs.borrow_mut().extend(started.drain(..));
         let refused = match self.runs.borrow_mut().get_mut(&run) {
             Some(record) => {
                 record.unplaced.push((key, leave));
@@ -775,7 +847,11 @@ impl<R: Routable> RouterShared<R> {
             None => Some(leave),
         };
         drop(refused);
-        self.sync_run(run);
+        // The `Outlet` of a level above may not have mounted its navigator
+        // either: its build places the shell this run is shown in.
+        for run in runs {
+            self.sync_run(run);
+        }
         Ok(())
     }
 
@@ -819,9 +895,11 @@ impl<R: Routable> RouterShared<R> {
     /// it builds run route code that may navigate: the run on top then is
     /// caught up too.
     fn end_cut_sync(&self) {
-        while let Some(run) = self.top_entry().and_then(|top| top.runs.first().copied()) {
-            self.catch_up(run);
-            if self.tops(run) {
+        while let Some(top) = self.top_entry() {
+            for &run in &top.runs {
+                self.catch_up(run);
+            }
+            if top.runs.iter().all(|&run| self.tops(run)) {
                 return;
             }
         }
@@ -832,50 +910,81 @@ impl<R: Routable> RouterShared<R> {
         self.stack
             .borrow()
             .last()
-            .is_some_and(|entry| entry.runs.first() == Some(&run))
+            .is_some_and(|entry| entry.runs.contains(&run))
     }
 
-    /// The navigator of the `Outlet` that shows the top entry, when a popup
-    /// is above its top page or it holds a page below the top entry's: a pop
-    /// there takes the popup or the top entry, and leaves the shell.
-    pub(super) fn inner_pop_target(&self) -> Option<NavigatorHandle> {
-        let navigator = self.top_placement()?;
-        let popup_on_top = navigator
-            .current()
-            .is_some_and(|id| !self.pages.borrow().contains_key(&id));
-        (popup_on_top || self.shown_on(&navigator).len() > 1).then_some(navigator)
+    /// The outermost `Outlet`'s navigator, of those that show the top entry,
+    /// with a popup above its top page: it covers every level below.
+    pub(super) fn covering_popup(&self) -> Option<NavigatorHandle> {
+        let mut placements = self.top_placements().into_iter().rev();
+        placements.find(|inner| self.popup_on_top(inner))
     }
 
-    /// The mounted navigator of the `Outlet` that shows the top entry.
-    pub(super) fn top_placement(&self) -> Option<NavigatorHandle> {
-        let run = *self.top_entry()?.runs.first()?;
-        let placement = self
-            .runs
-            .borrow()
-            .get(&run)
-            .and_then(|record| record.outlet.clone())?;
-        placement.navigator().filter(NavigatorHandle::is_mounted)
+    /// What a pop takes, when no popup is on the outer navigator: the popup
+    /// that covers the levels below it, else the top entry, off the innermost
+    /// `Outlet` that has a page below its top one, so the shells that hold
+    /// another entry stay.
+    pub(super) fn pop_target(&self) -> PopTarget {
+        if let Some(covered) = self.covering_popup() {
+            return PopTarget::Inner(covered);
+        }
+        let Some(top) = self.top_entry() else {
+            return PopTarget::Outer;
+        };
+        for (level, &run) in top.runs.iter().enumerate().rev() {
+            if let Some(inner) = self.outlet_of(run)
+                && self.shown_on(&inner).len() > 1
+            {
+                return PopTarget::Inner(inner);
+            }
+            if self.is_unplaced(&top, level + 1) {
+                return PopTarget::Unplaced;
+            }
+        }
+        PopTarget::Outer
     }
 
-    /// Take the top entry off the stack when its run's `Outlet` has not
-    /// placed it and the run holds another entry, so no page shows it.
+    /// The navigators of the `Outlet`s that show the top entry, innermost
+    /// first.
+    pub(super) fn top_placements(&self) -> SmallVec<[NavigatorHandle; 3]> {
+        let top = self.top_entry();
+        let runs = top.as_ref().map_or(&[][..], |top| &top.runs[..]);
+        runs.iter()
+            .rev()
+            .filter_map(|&run| self.outlet_of(run))
+            .collect()
+    }
+
+    /// Whether the run at `depth` that holds `top`, the top entry, holds
+    /// another below it and its `Outlet` shows no page for `top`.
+    fn is_unplaced(&self, top: &RouterEntry<R>, depth: usize) -> bool {
+        let shares = {
+            let stack = self.stack.borrow();
+            matches!(&stack[..], [.., below, _] if below.shared_depth(top) >= depth)
+        };
+        let page = top.page_at(depth);
+        shares && !self.pages.borrow().values().any(|shown| *shown == page)
+    }
+
+    /// Take the top entry off the stack when no page shows it: an `Outlet` of
+    /// a run that holds another entry has not placed it.
     pub(super) fn take_unplaced_top(&self) -> Option<RouterRetiredValues<RouterEntry<R>>> {
         let top = self.top_entry()?;
-        let run = *top.runs.first()?;
-        let placed = self
-            .pages
-            .borrow()
-            .values()
-            .any(|shown| *shown == Shown::Entry(top.key));
-        let below_in_run = {
-            let stack = self.stack.borrow();
-            stack.len() > 1 && stack[stack.len() - 2].runs.first() == Some(&run)
-        };
-        if placed || !below_in_run {
+        if !(1..=top.runs.len()).any(|depth| self.is_unplaced(&top, depth)) {
             return None;
         }
         let mut entries = self.stack.borrow().clone();
         entries.pop();
         Some(self.commit(entries, StartedRuns::new()))
     }
+}
+
+/// Where a pop of the Router's stack goes: see [`RouterShared::pop_target`].
+pub(super) enum PopTarget {
+    /// The navigator of an `Outlet`.
+    Inner(NavigatorHandle),
+    /// The top entry has no page, and leaves the stack alone.
+    Unplaced,
+    /// The outer navigator's top page.
+    Outer,
 }

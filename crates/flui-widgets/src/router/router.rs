@@ -452,7 +452,7 @@ impl<R: Routable> RouterState<R> {
             announcer: StackAnnouncer::default(),
             on_unknown: RefCell::new(router.on_unknown.clone()),
             unknown_depth: Cell::new(0),
-            first_shell_pops: Cell::new(false),
+            first_shells_popping: Cell::new(0),
         });
         let observer = shared.observer();
         let url_owner: Rc<dyn UrlOwner> = Rc::new(RouterUrlOwner {
@@ -557,29 +557,27 @@ impl<R: Routable> RouterState<R> {
         for route in std::mem::take(&mut self.initial) {
             let below = self.shared.top_entry();
             let mut started = StartedRuns::new();
-            let runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
-            let route = Rc::new(route);
-            let key = self.shared.keys.entry();
+            let runs = self
+                .shared
+                .runs_for(&route, below.as_ref(), &[], &mut started);
+            let entry = RouterEntry {
+                key: self.shared.keys.entry(),
+                route: Rc::new(route),
+                runs,
+            };
             let continues = below
                 .as_ref()
-                .is_some_and(|below| !runs.is_empty() && below.runs.first() == runs.first());
+                .is_some_and(|below| entry.shared_depth(below) > 0);
             let page = (!continues).then(|| {
-                let shown = runs
-                    .first()
-                    .map_or(Shown::Entry(key), |&run| Shown::Shell(run));
-                (
-                    shown,
-                    self.shared.outer_page(shown, &route).into_route::<()>(),
-                )
+                let shown = entry.page_at(0);
+                let page = self.shared.level_page(None, shown, &entry.route);
+                (shown, page.into_route::<()>())
             });
             if let Some((shown, page)) = page {
                 let id = self.navigator.seed_page(page);
                 self.shared.pages.borrow_mut().insert(id, shown);
             }
-            self.shared
-                .stack
-                .borrow_mut()
-                .push(RouterEntry { key, route, runs });
+            self.shared.stack.borrow_mut().push(entry);
             self.shared.runs.borrow_mut().extend(started);
         }
     }
@@ -709,6 +707,27 @@ pub(super) struct RouterEntry<R> {
     pub(super) runs: RunPath,
 }
 
+impl<R> RouterEntry<R> {
+    /// What the navigator at `depth` shows for this entry: the shell of the
+    /// run that starts there, or the entry itself. The outer navigator is at
+    /// depth 0, and the one of an `Outlet` at its run's depth.
+    pub(super) fn page_at(&self, depth: usize) -> Shown {
+        self.runs
+            .get(depth)
+            .map_or(Shown::Entry(self.key), |&run| Shown::Shell(run))
+    }
+
+    /// How many runs hold both this entry and `other`: those of the levels
+    /// above them, outermost first.
+    pub(super) fn shared_depth(&self, other: &Self) -> usize {
+        self.runs
+            .iter()
+            .zip(&other.runs)
+            .take_while(|(run, other)| run == other)
+            .count()
+    }
+}
+
 impl<R> Clone for RouterEntry<R> {
     /// The same entry: its key, its shared route and its runs. Runs no user
     /// code.
@@ -748,7 +767,7 @@ pub(super) struct RouterShared<R: Routable> {
     /// commits.
     pub(super) pages: RefCell<FxHashMap<RouteId, Shown>>,
     /// The runs the stack holds, each with the `Outlet` registered for it.
-    pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord<R>>>,
+    pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord>>,
     pub(super) keys: Keys,
     /// Shared with every page's builder, so a new builder reaches pages
     /// already on the stack.
@@ -772,9 +791,9 @@ pub(super) struct RouterShared<R: Routable> {
     /// Active nesting depth of `on_unknown` hook invocations, bounded so a
     /// hook that redirects to an unknown path cannot recurse indefinitely.
     unknown_depth: Cell<u8>,
-    /// Whether the bottom shell's run holds an entry to go back to, as the
-    /// outer pages last built were told.
-    first_shell_pops: Cell<bool>,
+    /// How many shells of the bottom entry have an entry to go back to, as the
+    /// pages that show them were last told.
+    first_shells_popping: Cell<usize>,
 }
 
 /// One running edit of a router, counted while it lives: see
@@ -870,12 +889,12 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
             match op {
                 NavigationOp::Push(path) => match R::from_path(&path) {
                     Ok(route) => shared
-                        .push(route, None, &mut PushedResult::<()>::new())
+                        .push(Rc::new(route), None, &mut PushedResult::<()>::new())
                         .map_err(Refusal::Edit),
                     Err(_) => Err(Refusal::Unknown(path)),
                 },
                 NavigationOp::Replace(path) => match R::from_path(&path) {
-                    Ok(route) => shared.replace(route, None).map_err(Refusal::Edit),
+                    Ok(route) => shared.replace(Rc::new(route), None).map_err(Refusal::Edit),
                     Err(_) => Err(Refusal::Unknown(path)),
                 },
                 NavigationOp::Go(path) => shared.go_path(&path).map_err(|error| match error {
@@ -934,7 +953,7 @@ impl<R: Routable> Drop for RouterShared<R> {
         let runs = RetiredValues(
             std::mem::take(self.runs.get_mut())
                 .into_values()
-                .collect::<Vec<RunRecord<R>>>(),
+                .collect::<Vec<RunRecord>>(),
         );
         let page = self.page.withdraw();
         let transitions = self.transitions.withdraw();
@@ -1096,26 +1115,33 @@ impl<R: Routable> RouterShared<R> {
         drop(finished);
     }
 
-    /// Build the outer pages again when the bottom shell gains or loses a
-    /// page to go back to: its navigator hears nothing of an entry its run
-    /// gained, and its back button shows by it.
+    /// Build the pages that show the shells of the bottom entry again when one
+    /// of them gains or loses a page to go back to: the navigator a shell is on
+    /// hears nothing of an entry its run gained, and its back button shows by
+    /// it.
     fn refresh_first_shell(&self) {
         let Ok(stack) = self.stack.try_borrow() else {
             return;
         };
-        let pops = stack
-            .first()
-            .and_then(|first| first.runs.first())
-            .is_some_and(|run| {
-                stack
-                    .get(1)
-                    .is_some_and(|second| second.runs.first() == Some(run))
-            });
+        let depth = match &stack[..] {
+            [first, second, ..] => first.shared_depth(second),
+            _ => 0,
+        };
+        let runs = stack.first().map(|first| first.runs.clone());
         drop(stack);
-        if self.first_shell_pops.replace(pops) != pops
-            && let Ok(outer) = self.navigator()
-        {
+        let told = self.first_shells_popping.replace(depth);
+        if told == depth {
+            return;
+        }
+        // The shell of the outermost run is on the outer navigator, and each
+        // other on that of the run above it.
+        if let Ok(outer) = self.navigator() {
             outer.rebuild_pages();
+        }
+        for run in runs.into_iter().flatten().take(depth.max(told) - 1) {
+            if let Some(inner) = self.outlet_of(run) {
+                inner.rebuild_pages();
+            }
         }
     }
 
