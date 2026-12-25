@@ -5,7 +5,7 @@
 //! Every behavior that owns a render object goes through these
 //! functions, so the insertion order, the panic containment and the removal
 //! are written once. What differs between behaviors is only who answers the
-//! hooks: a [`RenderView`](crate::RenderView) itself, or the state of a
+//! hooks: a [`RenderView`] itself, or the state of a
 //! [`StatefulRenderView`](crate::StatefulRenderView).
 
 use std::any::TypeId;
