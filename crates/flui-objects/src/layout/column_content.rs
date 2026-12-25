@@ -46,10 +46,9 @@ impl ContentWidths {
         true
     }
 
-    fn is_finite(&self) -> bool {
-        self.0
-            .iter()
-            .all(|width| width.min.is_finite() && width.max.is_finite())
+    fn has_finite_sum(&self) -> bool {
+        let sum = |of: fn(&ContentWidth) -> f64| self.0.iter().map(of).sum::<f64>();
+        sum(|width| width.min).is_finite() && sum(|width| width.max).is_finite()
     }
 }
 
@@ -60,6 +59,8 @@ impl ContentWidths {
 /// While it is open, each table that is laid out widens it by its own cells, and marks the others
 /// for layout when a column grew. Once it is [closed](Self::close), a table asks none of its cells
 /// for an intrinsic width.
+///
+/// The tables of one record are in one render tree.
 pub struct ColumnContent {
     widths: RefCell<ContentWidths>,
     open: Cell<bool>,
@@ -95,28 +96,27 @@ impl ColumnContent {
     }
 
     /// Widens the columns to `measured`, and marks each table but `by` for layout if one grew. A
-    /// measurement that is not finite widens none.
-    ///
-    /// # Panics
-    ///
-    /// With the first panic of a host's frame request, once every table is marked.
+    /// width that is not finite widens nothing, and neither does a measurement past which the
+    /// columns would have no finite sum.
     pub(super) fn widen(&self, measured: &ContentWidths, by: Option<RenderId>) {
-        if !self.is_open() || !measured.is_finite() {
+        if !self.is_open() {
             return;
         }
-        let grew = {
-            let mut widths = self.widths.borrow_mut();
-            let mut grew = false;
-            for (column, width) in measured.0.iter().enumerate() {
-                grew |= widths.widen(column, IntrinsicQuery::Min, width.min);
-                grew |= widths.widen(column, IntrinsicQuery::Max, width.max);
+        let mut wider = self.widths.borrow().clone();
+        let mut grew = false;
+        for (column, width) in measured.0.iter().enumerate() {
+            for (kind, extent) in [
+                (IntrinsicQuery::Min, width.min),
+                (IntrinsicQuery::Max, width.max),
+            ] {
+                grew |= extent.is_finite() && wider.widen(column, kind, extent);
             }
-            grew
-        };
-        if !grew {
+        }
+        if !grew || !wider.has_finite_sum() {
             return;
         }
-        // Marking asks the host for a frame, which is code that may detach a table.
+        self.widths.replace(wider);
+        // Marking wakes the host, whose code may detach a table.
         let others: SmallVec<[LocalRenderInvalidationHandle; 8]> = self
             .tables
             .borrow()
@@ -124,12 +124,14 @@ impl ColumnContent {
             .filter(|table| Some(table.id()) != by)
             .cloned()
             .collect();
-        let mut failure = FirstPanic::new();
         for table in others {
+            // This runs in the layout of the table that grew, which a panic of the host's wake would
+            // fail for no defect of its own. The mark is kept before the wake, and the frame being
+            // laid out lays it out.
+            let mut wake = FirstPanic::new();
             // Refused by a table that left since: it has no columns to lay out.
-            let _ = failure.contain(|| table.mark_needs_layout());
+            let _ = wake.contain(|| table.mark_needs_layout());
         }
-        failure.resume();
     }
 
     /// Adds an attached table to those told when a column grows.

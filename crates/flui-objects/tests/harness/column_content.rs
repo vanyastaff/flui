@@ -3,6 +3,8 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
@@ -11,7 +13,7 @@ use flui_objects::{ColumnContent, RenderStack, RenderTable, TrackSize};
 use flui_rendering::RenderResult;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext};
-
+use flui_rendering::error::RenderError;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::testing::{
     BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, edit_render_object,
@@ -19,10 +21,22 @@ use flui_rendering::testing::{
 };
 use flui_rendering::traits::RenderBox;
 
+/// How a cell fails to answer for its width.
+#[derive(Debug, Clone, Copy)]
+enum Failure {
+    /// The walk of the layout answers zero for the cell.
+    Contained,
+    /// The error leaves the layout of the table.
+    EndsTheLayout,
+}
+
 /// What a test asks of a cell and reads from it.
 #[derive(Debug, Default)]
 struct Knobs {
     width: Cell<f64>,
+    /// The minimum intrinsic width, where it is not `width`.
+    least: Cell<Option<f64>>,
+    fails: Cell<Option<Failure>>,
     asked: Cell<usize>,
 }
 
@@ -35,14 +49,20 @@ impl Knobs {
     }
 }
 
-/// A cell 10 tall whose intrinsic widths are its knob's.
+/// A cell 10 tall whose intrinsic widths are its knobs'.
 #[derive(Debug)]
 struct Measured(Rc<Knobs>);
 
 impl Measured {
-    fn answer(&self) -> f64 {
+    fn answer(&self, width: f64) -> RenderResult<f64> {
         self.0.asked.set(self.0.asked.get() + 1);
-        self.0.width.get()
+        match self.0.fails.get() {
+            None => Ok(width),
+            Some(Failure::Contained) => {
+                Err(RenderError::contract_violation("Measured", "told to fail"))
+            }
+            Some(Failure::EndsTheLayout) => Err(RenderError::TextContextBusy),
+        }
     }
 }
 
@@ -78,7 +98,7 @@ impl RenderBox for Measured {
         _: f64,
         _: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
-        Ok(self.answer())
+        self.answer(self.0.least.get().unwrap_or(self.0.width.get()))
     }
 
     fn compute_max_intrinsic_width(
@@ -86,7 +106,7 @@ impl RenderBox for Measured {
         _: f64,
         _: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
-        Ok(self.answer())
+        self.answer(self.0.width.get())
     }
 }
 
@@ -155,10 +175,18 @@ fn tables_of_one_record_line_up_whichever_of_them_grew_it() {
     assert_eq!(columns(&run, "a"), (70.0, 120.0));
     assert_eq!(columns(&run, "b"), (70.0, 120.0));
 
+    // The table that grew is not marked by its own cells.
+    cells[2].width.set(75.0);
+    mark_cells(&mut run, "b");
+    run.pump();
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 1, "the other alone");
+    run.pump();
+    assert_eq!(columns(&run, "a"), (75.0, 125.0));
+
     // A narrower cell narrows no column.
     cells[0].width.set(5.0);
     lay_out_again(&mut run, "a");
-    assert_eq!(columns(&run, "a"), (70.0, 120.0));
+    assert_eq!(columns(&run, "a"), (75.0, 125.0));
     assert!(run.is_clean(), "nothing grew, so nothing is marked");
 }
 
@@ -170,24 +198,99 @@ fn a_width_no_column_can_have_widens_none() {
         row(Some(&content), &cells[0], &cells[1]),
         row(Some(&content), &cells[2], &cells[3]),
     ]);
-    for second in [f64::INFINITY, f64::MAX] {
-        cells[0]
-            .width
-            .set(if second.is_finite() { f64::MAX } else { 90.0 });
+    // The stack gives a table 400, so the first one is laid out whatever its cells would like.
+    for (first, second, starts) in [
+        (90.0, f64::INFINITY, 90.0),
+        (f64::MAX, f64::MAX, 90.0),
+        (100.0, 20.0, 100.0),
+    ] {
+        cells[0].width.set(first);
         cells[1].width.set(second);
+        cells[0].least.set(Some(10.0));
+        cells[1].least.set(Some(10.0));
+        lay_out_again(&mut run, "a");
+        let (dx, width) = columns(&run, "b");
+        assert_eq!(
+            (dx, width),
+            (starts, starts + 20.0),
+            "after {first} beside {second}"
+        );
+    }
+}
+
+/// A failure the layout walk contains counts the cell as zero; one that ends the layout of the
+/// table, which waits for its text, tells nobody of any cell.
+#[test]
+fn a_cell_that_fails_to_measure_widens_no_column() {
+    for (failure, starts) in [(Failure::Contained, 90.0), (Failure::EndsTheLayout, 30.0)] {
+        let content = Rc::new(ColumnContent::new());
+        let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
+        let mut run = shown([
+            row(Some(&content), &cells[0], &cells[1]),
+            row(Some(&content), &cells[2], &cells[3]),
+        ]);
+        cells[0].width.set(90.0);
+        cells[1].width.set(80.0);
+        cells[1].fails.set(Some(failure));
         mark_cells(&mut run, "a");
         let _ = run.try_pump();
-        lay_out_again(&mut run, "b");
-        assert_eq!(columns(&run, "b"), (30.0, 50.0), "beside {second}");
+        cells[0].width.set(30.0);
+        cells[1].width.set(20.0);
+        cells[1].fails.set(None);
+        lay_out_again(&mut run, "a");
+        assert_eq!(columns(&run, "b"), (starts, starts + 20.0), "{failure:?}");
     }
-    cells[0].width.set(90.0);
-    cells[1].width.set(20.0);
+}
+
+/// The host's wake runs in the layout of the table that grew a column: its panic fails no table.
+#[test]
+fn a_wake_that_panics_fails_no_table() {
+    let content = Rc::new(ColumnContent::new());
+    let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
+    let mut run = shown([
+        row(Some(&content), &cells[0], &cells[1]),
+        row(Some(&content), &cells[2], &cells[3]),
+    ]);
+    cells[0].width.set(70.0);
+    mark_cells(&mut run, "a");
+    let armed = Arc::new(AtomicBool::new(true));
+    let wakes = armed.clone();
+    run.owner_mut().set_on_need_visual_update(move || {
+        assert!(
+            !wakes.swap(false, Ordering::Relaxed),
+            "the host's wake panics"
+        );
+    });
+    run.pump();
+    assert!(!armed.load(Ordering::Relaxed), "the mark woke the host");
+    assert_eq!(columns(&run, "a"), (70.0, 90.0));
+    run.pump();
+    assert_eq!(columns(&run, "b"), (70.0, 90.0), "its mark was kept");
+}
+
+/// A table moved with its element, as a `GlobalKey` moves it, is told of a column again.
+#[test]
+fn a_table_moved_in_the_tree_joins_its_record_again() {
+    let content = Rc::new(ColumnContent::new());
+    let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
+    let mut run = shown([
+        row(Some(&content), &cells[0], &cells[1]),
+        row(Some(&content), &cells[2], &cells[3]),
+    ]);
+    let (root, b) = (run.root(), run.id("b"));
+    let token = run
+        .owner_mut()
+        .detach_render_subtrees(&[b])
+        .expect("the table detaches");
+    assert_eq!(told(&content), "1");
+    flui_rendering::testing::append_child(run.owner_mut(), root, b);
+    run.owner_mut()
+        .attach_render_subtrees(token)
+        .expect("the table attaches");
+    run.pump();
+    cells[0].width.set(70.0);
     lay_out_again(&mut run, "a");
-    assert_eq!(
-        columns(&run, "b"),
-        (90.0, 110.0),
-        "the next measurement does"
-    );
+    assert_eq!(columns(&run, "b"), (70.0, 90.0));
 }
 
 #[test]
@@ -294,17 +397,21 @@ fn another_record_moves_the_table_to_it() {
 fn a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record() {
     use flui_rendering::parent_data::TableCellVerticalAlignment::Bottom;
     let content = Rc::new(ColumnContent::new());
-    for (content, top) in [(Some(&content), 38.0), (None, 0.0)] {
-        let cells = [30.0, 20.0].map(Knobs::wide);
-        let mut table = RenderTable::new(2).with_default_vertical_alignment(Bottom);
+    for (content, rows, top) in [
+        (Some(&content), 1, 38.0),
+        (None, 1, 0.0),
+        (Some(&content), 2, 0.0),
+    ] {
+        let mut table = RenderTable::new(1).with_default_vertical_alignment(Bottom);
         let _ = table.set_shared_content(content.cloned());
-        let run = RenderTester::mount(
-            box_node(table)
-                .child(box_node(Measured(cells[0].clone())).label("cell"))
-                .child(box_node(Measured(cells[1].clone()))),
-        )
-        .with_size(Size::new(100.0, 48.0))
-        .run_layout();
-        assert_eq!(run.offset(run.id("cell")).dy, top);
+        let cell = || box_node(Measured(Knobs::wide(30.0)));
+        let mut node = box_node(table).child(cell().label("cell"));
+        for _ in 1..rows {
+            node = node.child(cell());
+        }
+        let run = RenderTester::mount(node)
+            .with_size(Size::new(100.0, 48.0))
+            .run_layout();
+        assert_eq!(run.offset(run.id("cell")).dy, top, "{rows} rows");
     }
 }
