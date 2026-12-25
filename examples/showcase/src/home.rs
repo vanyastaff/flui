@@ -47,7 +47,7 @@ const RED: Color = Color::rgb(255, 59, 48);
 const ORANGE: Color = Color::rgb(255, 149, 0);
 const INDIGO: Color = Color::rgb(88, 86, 214);
 
-/// How long a switch and the light it controls take to change.
+/// How long the room takes to dim, and to light up again.
 const DIMMING: Duration = Duration::from_millis(450);
 
 /// The remote's living-room screen.

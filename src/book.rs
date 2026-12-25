@@ -104,6 +104,20 @@ mod tests {
         );
     }
 
+    /// The info string of the fence `line` opens, or an empty one where it closes a sample. A
+    /// fence may sit in a block quote or a list item, and open with backticks or tildes.
+    fn fence(line: &str) -> Option<&str> {
+        let fenced = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
+        fenced
+            .strip_prefix("```")
+            .or_else(|| fenced.strip_prefix("~~~"))
+    }
+
+    /// A fence's attributes: rustdoc splits them on commas, spaces, braces and quotes.
+    fn attributes(info: &str) -> impl Iterator<Item = &str> {
+        info.split(|c: char| matches!(c, ',' | '{' | '}' | '"') || c.is_whitespace())
+    }
+
     #[test]
     fn no_rust_sample_in_the_book_is_ignored() {
         let mut ignored = Vec::<String>::new();
@@ -112,21 +126,11 @@ mod tests {
                 "BUG: every listed chapter exists, as mdBook's create-missing = false checks",
             );
             for (index, line) in text.lines().enumerate() {
-                // a fence may sit in a block quote or a list item, and open
-                // with backticks or tildes
-                let fenced = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
-                let Some(info) = fenced
-                    .strip_prefix("```")
-                    .or_else(|| fenced.strip_prefix("~~~"))
-                else {
-                    continue;
-                };
-                // rustdoc splits a fence's attributes on commas, spaces, braces and
-                // quotes, and `ignore-<target>` skips the sample on that target
-                if info
-                    .split(|c: char| matches!(c, ',' | '{' | '}' | '"') || c.is_whitespace())
-                    .any(|attribute| attribute == "ignore" || attribute.starts_with("ignore-"))
-                {
+                // `ignore-<target>` skips the sample on that target
+                if fence(line).is_some_and(|info| {
+                    attributes(info)
+                        .any(|attribute| attribute == "ignore" || attribute.starts_with("ignore-"))
+                }) {
                     ignored.push(format!("{chapter}:{}", index + 1));
                 }
             }
@@ -148,21 +152,29 @@ mod tests {
                 .replace("\r\n", "\n")
         };
         let readme = read("README.md");
-        let samples = readme
-            .split("```rust\n")
-            .skip(1)
-            .map(|rest| rest.split("```").next().unwrap_or(rest))
-            .collect::<Vec<&str>>();
-        assert!(!samples.is_empty(), "the README shows Rust");
-        for sample in samples {
-            let (path, body) = sample
-                .strip_prefix("// ")
-                .and_then(|named| named.split_once('\n'))
-                .unwrap_or_else(|| panic!("the first line names a file: {sample}"));
+        let mut lines = readme.lines();
+        let mut samples = 0;
+        while let Some(line) = lines.next() {
+            let Some(info) = fence(line) else { continue };
+            let sample = lines
+                .by_ref()
+                .take_while(|line| fence(line).is_none())
+                .collect::<Vec<&str>>();
+            if !attributes(info).any(|attribute| matches!(attribute, "rust" | "rs")) {
+                continue;
+            }
+            samples += 1;
+            let path = sample
+                .first()
+                .and_then(|first| first.strip_prefix("// "))
+                .unwrap_or_else(|| panic!("the first line names a file: {sample:?}"));
+            let body = sample[1..].join("\n");
+            assert!(!body.trim().is_empty(), "the sample of {path} shows code");
             assert!(
-                read(path).contains(body),
+                read(path).contains(&body),
                 "the sample is not in {path}:\n{body}"
             );
         }
+        assert!(samples > 0, "the README shows Rust");
     }
 }
