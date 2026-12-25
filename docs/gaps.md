@@ -920,6 +920,38 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - **§8, the rest of the Through family,** still `RenderBox` and `RenderSliver` types whose setters compute their impact: the animated opacities, `RenderAnimatedBlur`, `RenderAnimatedBackdropBlur`, `RenderInteractive`, whose parts are configurations already, the physical model and shape, the sliver clips, `RenderMask`, the shimmer mask, the animated and the sliver decoration, the custom paint, offstage and transforms. With them come the hooks they need, the regions of `semantics`, and `Tracked`. A sliver has no `clip` until the hook is given the rectangle its layout painted.
   - **§1 to §5, §7, a type that lays its children out itself:** `BoxLayout`, `SliverLayout`, `Halt`, `Room`, `Cx`, the kinds of children other than `Through`, `Out`, `Memory`, drafts, and the one question walk. `Mounted` answers intrinsic sizes, dry layout and dry baselines by the old queries of its child until then. The other families of §8 wait for it.
 - **[ADR-0536](adr/ADR-0536-a-popup-is-a-subtree-of-its-window-drawn-on-a-surface-past-its-edge.md), a menu past its window's edge.** Built: the placement values of §1 (`flui_platform::popup`), which the overlay places by, `PopupId`, `WindowState::popup_area` (§2) and `WindowCommand::Popup` (§3), which the headless host alone carries out, `WindowHandler::popup` (§4, §9), which it alone reports through, and `WindowHandle::open_popup`, whose popup sends the one and hears the other through the runner and the UI runtime, with nothing in the framework opening one yet. Also built: `RenderPopup` (§5, §6), whose page is recorded under a `PopupLayer` from the origin, is left out of the window's picture, hits and input regions, and is published whole to a screen reader; a follower still takes a scale or a turn above a popup that stands between it and its leader, which the surface of the popup does not. Not built: the area each native host reports (§2), the frame that places a popup and shows it (§3), the answers a compositor gives and what the frame does with them (§4), the popup's surface in the engine with damage split by surface (§5), so a change under a popup alone presents nothing, the input surface bound at `RenderPopup` (§6), the grab and the press it names (§7, §8), the dismissals (§9), `PopupRoute::inside_window` (§10) and every host's surface (§11), so a menu stays in its window's overlay.
+- **ADR-0452 §1–§4, and §9's boundary rule, inline boxes in text.** Not built: a `TextSpan`'s
+  children are text spans, a measured placeholder has no ordinal, the shaper is given no inline
+  box in either painter, and the boundaries have no tailoring for U+FFFC. The change of the span
+  types and the shaping in `flui-painting` builds it.
+- **ADR-0452 §5–§8, inline children of a paragraph.** Not built: `RenderParagraph` is a leaf,
+  `SemanticsRegions` has no list among the children, a `SelectionArea` reads no text nested in a
+  paragraph, and there is no `InlineContent`. The change that gives a paragraph its inline
+  children builds it.
+- **ADR-0452 §5, §6 and §9–§11, a field that holds placeholders.** Not built: `RenderEditable`
+  is a leaf (§5, and the field's part of §6). There is no `EditingText` and no content of a
+  placeholder, its holders and the history keep strings, the writes of a lock that touch are not
+  one replace, and the field is not built from the value (§9–§11). The change that gives the
+  editable its inline children builds it.
+- **ADR-0453 §1, the index forms.** Not built: `LazyKey`, `KeyRegion` and the keys it shows, and
+  `IndexBand`. The change that gives the request strategy a key type builds it.
+- **ADR-0453 §2, the demand of a render object.** Not built: the demand, its bound, the set of
+  hosts and the declined keys. The change that gives the request strategy a key type builds it.
+- **ADR-0453 §3, the host's map.** Not built: `LazyChildren<K>`, `LazyRender`, a `ChildManager`
+  that names no key and the cap of a service. The change that gives the request strategy a key
+  type builds it.
+- **ADR-0453 §4, the slot of a lazy child.** Not built: `LazySlot`, `ChildPlace`, a lazy child's
+  tree slot and the host's `lazy_slot_of`. The change that gives the request strategy a key type
+  builds it.
+- **ADR-0453 §5, state that follows an item.** Not built: `FindKey<K>` and the reconcile over a
+  key. The change that gives the request strategy a key type builds it.
+- **ADR-0453 §6, leases and pins.** Not built: the watch, the release of a hold, `set_pinned` and
+  the kept key in the region. The change that gives the request strategy a key type builds it.
+- **ADR-0453 §1 and §4, the cell forms.** `CellIndex`, `CellRegion` and `LazySlot::Cell` have no
+  render object. The change that adds the two-axis viewport builds it.
+- **ADR-0453 §10, the demand of a render object written as its configuration.** Not built: the
+  demand held by `Mounted` and lent by `Rows`. The change that moves the slivers and the
+  viewports to the form of ADR-0521 (its §8) builds it.
 
 ### A turning track between scales far apart
 
