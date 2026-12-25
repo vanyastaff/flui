@@ -130,7 +130,7 @@ impl LineBoxes {
             }
         }
         let of_root = |of_style: &LineBox| *of_style == root;
-        let one = set_one_line_box(paragraph) && of_styles.iter().all(of_root);
+        let one = in_text.is_none() && set_one_line_box(paragraph) && of_styles.iter().all(of_root);
         (!one).then(|| Self {
             of_styles: of_styles.into(),
             in_text: in_text.map(Into::into),

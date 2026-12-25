@@ -1783,10 +1783,11 @@ pub(crate) fn a_double_tap_selects_the_word_under_it() {
 fn differing_clusters(text: &str) -> Option<String> {
     use flui_foundation::TextDirection;
     use flui_painting::text_boundaries::graphemes;
+    use flui_painting::typography::TextCharacter;
     use flui_painting::typography::{InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextSpan};
     use flui_painting::{FontCollection, TextContext, TextPainter};
 
-    let boxed = {
+    let boxed = |text: &str| {
         let mut pieces = text.split('\u{FFFC}');
         let first = TextSpan::new(pieces.next().unwrap_or_default());
         pieces.fold(first, |text, piece| {
@@ -1796,23 +1797,36 @@ fn differing_clusters(text: &str) -> Option<String> {
         })
     };
     let expected: Vec<_> = graphemes(text).collect();
-    let forms = [("no box", TextSpan::new(text)), ("a box", boxed)];
-    forms.into_iter().find_map(|(form, span)| {
-        assert_eq!(InlineSpan::from(span.clone()).to_plain_text(), text);
+    let laid_out = |span: TextSpan| -> Vec<TextCharacter> {
         let mut painter = TextPainter::new()
             .with_text(span)
             .with_text_direction(TextDirection::Ltr);
         painter
             .layout(&mut TextContext::new(&FontCollection::new()), 0.0, 1000.0)
             .expect("lays out");
-        let clusters: Vec<_> = painter
-            .line_layouts()
+        let lines = painter.line_layouts().iter();
+        lines
+            .flat_map(|line| line.runs.iter().flat_map(|run| run.characters.clone()))
+            .collect()
+    };
+    let plain = |text: &str| TextSpan::new(text);
+    type Form<'a> = (&'static str, &'a dyn Fn(&str) -> TextSpan);
+    let forms: [Form<'_>; 2] = [("no box", &plain), ("a box", &boxed)];
+    forms.into_iter().find_map(|(form, of)| {
+        assert_eq!(InlineSpan::from(of(text)).to_plain_text(), text);
+        let width = |character: &TextCharacter| character.right - character.left;
+        let characters = laid_out(of(text));
+        let painted: Vec<_> = characters.iter().map(|one| one.range.clone()).collect();
+        // A cluster shared with what follows would give the character a part of its width.
+        let alone = width(&laid_out(of("\u{FFFC}"))[0]);
+        let shares = characters
             .iter()
-            .flat_map(|line| line.runs.iter().flat_map(|run| &run.characters))
-            .map(|character| character.range.clone())
-            .collect();
-        (clusters != expected)
-            .then(|| format!("{text:?} with {form}: painted {clusters:?}, stepped {expected:?}"))
+            .any(|one| &text[one.range.clone()] == "\u{FFFC}" && (width(one) - alone).abs() > 0.01);
+        (painted != expected || shares).then(|| {
+            format!(
+                "{text:?} with {form}: painted {characters:?}, {alone} alone, stepped {expected:?}"
+            )
+        })
     })
 }
 

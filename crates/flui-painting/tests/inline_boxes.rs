@@ -547,16 +547,15 @@ fn a_box_keeps_the_punctuation_beside_it_on_its_line() {
 fn a_box_in_a_text_with_a_synthesized_weight_is_placed_once() {
     // A mark behind the character, which UAX #29 has in its cluster.
     let words = "\u{FFFC}\u{301} bold";
+    let style = TextStyle::new()
+        .with_font_size(SIZE)
+        .with_font_weight(FontWeight::W900);
     let text = TextSpan::with_children(vec![
         InlineSpan::from(TextSpan::new(words)),
         measured().into(),
         TextSpan::new(" text").into(),
     ])
-    .with_style(
-        TextStyle::new()
-            .with_font_size(SIZE)
-            .with_font_weight(FontWeight::W900),
-    );
+    .with_style(style.clone());
     let painter = laid_out(text, WIDE, &[sized(40.0, 10.0)]);
     let shaped = painted(&painter);
     let is_bolder = |run: flui_painting::ShapedRun<'_>| run.synthesis().embolden_weight > 0;
@@ -565,17 +564,10 @@ fn a_box_in_a_text_with_a_synthesized_weight_is_placed_once() {
     assert!(near(rect.left(), caret(&painter, words.len()).dx));
     let after = words.len() + '\u{FFFC}'.len_utf8();
     assert!(near(caret(&painter, after).dx, rect.right()));
-    let characters: Vec<_> = painter.line_layouts()[0]
-        .runs
-        .iter()
-        .flat_map(|run| {
-            run.characters
-                .iter()
-                .map(|character| character.range.clone())
-        })
-        .collect();
+    // As wide as it is alone: a cluster shared with the mark would halve it.
     let object = '\u{FFFC}'.len_utf8();
-    assert_eq!(characters[..2], [0..object, object..object + 2]);
+    let alone = laid_out(root("\u{FFFC}").with_style(style), WIDE, &[]);
+    assert!(near(caret(&painter, object).dx, alone.width()));
 }
 
 /// A label is shaped again where its box breaks it, and a text with a table of its lines' ends

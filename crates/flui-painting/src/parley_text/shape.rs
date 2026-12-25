@@ -909,11 +909,8 @@ fn summed_height(line_heights: impl Iterator<Item = f32>) -> f32 {
 /// Whether no span of `paragraph` gives the line it is on a box of its own but by the
 /// font of its glyphs: they set one line height, and one that holds hard breaks alone,
 /// which have no glyph, is laid out as the nearest one before it that has some or as any
-/// after it. A text with a box of its own in it does not: that is as tall as it is.
+/// after it.
 fn set_one_line_box(paragraph: &ParagraphSpec<'_>) -> bool {
-    if !paragraph.inline_boxes.is_empty() {
-        return false;
-    }
     let height = |style: Option<&TextStyle>| {
         let of = |style: Option<&TextStyle>| style.and_then(TextStyle::height);
         of(style).or_else(|| of(paragraph.default_style))
