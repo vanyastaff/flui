@@ -9,8 +9,7 @@
 
 use web_time::{Duration, Instant};
 
-use super::DeviceRequestId;
-pub use crate::device::request::DeviceHealth;
+use crate::device::request::{DeviceHealth, DeviceRequestId};
 
 /// The first wait after a failed rebuild: about one frame at 60 Hz.
 pub(crate) const REBUILD_BASE: Duration = Duration::from_millis(16);
