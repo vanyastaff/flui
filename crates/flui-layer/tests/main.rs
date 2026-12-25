@@ -730,6 +730,10 @@ fn scene_bounds_follow_the_scene() {
                 b::a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts,
             ),
             (
+                "how_far_a_turned_pixel_stands_is_kept_in_pixels",
+                b::how_far_a_turned_pixel_stands_is_kept_in_pixels,
+            ),
+            (
                 "an_effect_update_still_holds_its_children",
                 b::an_effect_update_still_holds_its_children,
             ),

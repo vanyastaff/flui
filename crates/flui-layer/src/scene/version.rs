@@ -181,6 +181,7 @@ impl<'a> SceneNode<'a> {
             bounds: drawn.local.bounds(),
             spread: drawn.spread,
             kernel: drawn.kernel,
+            turned: drawn.turned,
         }
     }
 }
@@ -199,6 +200,9 @@ pub struct SubtreeBounds {
     /// The device pixels its filters and moving translations add to it on the surface, past what
     /// `bounds` holds of a filter's lengths.
     pub kernel: f64,
+    /// The device pixels at which one that shows what a clip left can stand beside `bounds`, where a
+    /// map in the node turned the two.
+    pub turned: f64,
 }
 
 /// The users of one link, each in the order it entered the index.
