@@ -130,13 +130,10 @@ pub(super) fn append_row(
 /// are premultiplied where `premultiply` asks and one of them is translucent, and any others stay
 /// as they are.
 pub(super) fn alpha_uploaded(pixels: ImagePixels, bytes: &[u8], premultiply: bool) -> TexelAlpha {
-    if opaque_pixels(pixels, bytes) {
-        TexelAlpha::Opaque
-    } else if premultiply && pixels == ImagePixels::Rgba8 {
-        TexelAlpha::Premultiplied
-    } else {
-        TexelAlpha::Straight
-    }
+    TexelAlpha::uploaded(
+        opaque_pixels(pixels, bytes),
+        premultiply && pixels == ImagePixels::Rgba8,
+    )
 }
 
 /// Multiplies the colour of each `RGBA8` texel by its alpha, rounded to the nearest code. Two
