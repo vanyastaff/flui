@@ -15,7 +15,6 @@
 mod bidi;
 mod cdp;
 pub(crate) mod launch;
-mod message;
 #[cfg(unix)]
 mod pipe;
 pub(crate) mod relay;

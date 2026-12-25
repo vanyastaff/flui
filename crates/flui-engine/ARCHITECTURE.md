@@ -388,7 +388,7 @@ end when none is left (ADR-0513 §4), one asks for a lost device's replacement
 [ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md):
 `RasterBackend::render` takes the time a scene's tracks are sampled at, which the painter holds
 for the frame (`FramePainter::sample_tracks_at`); `open_transform_layer` lowers
-`TransformLayer::sample` and an opacity layer `alpha_at` at it. A reader that names no time (the
+`TransformLayer::sample` and an opacity layer `composite_at` at it. A reader that names no time (the
 headless renderer, a lent scene) samples at `TrackTime::REST`.
 
 A frame with a cadence and a track is drawn at its own time in an owner's own turn, and in a raster
@@ -1167,6 +1167,12 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   interpolated sample, as a filter layer does (`a_filtered_image_is_what_the_filter_layer_over_it_draws`).
   Every image, composited layer, offscreen read and 3D card binds `samplers::LINEAR`; none filters
   anisotropically by itself.
+- **Small images share pages.** An `RGBA8` image of at most 256 texels a side is packed into an atlas
+  page: of one level where the draw reads it at `None` or `Low`, and of five at `Medium` and `High`,
+  whose levels the CPU averages as it packs the image (`resources::atlas::PageLevels`, ADR-0501 §7,
+  `different_small_images_share_a_call_at_every_quality`). There each level of an image is whole texels
+  of the page, and the texels past its edge repeat it. A page past the fourth of its kind is not made:
+  the image has a texture of its own.
 - **Colour encoding.** The contract is extended-range sRGB encoding blended in encoded space: an
   image wider than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8 atlas
   (ADR-0470 §3, `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a downsample
@@ -1232,8 +1238,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   drawn, and a `Critical` reclaim drops them
   ([ADR-0474](../../docs/adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md));
   `RasterCounters::ktx2_levels_decoded` and `ktx2_images_refused` count both. A newly uploaded
-  texture is marked used for its upload frame, and `TextureKey` separates mipmapped standalone
-  entries from atlas entries.
+  texture is marked used for its upload frame, and `TextureKey` separates the entries with levels
+  from those without.
 
 Readback families: `painter_images_and_offscreen_results_read_back_as_specified`,
 `gradients_read_back_as_specified`, `layer_effects_capture_as_specified`.
@@ -1385,7 +1391,7 @@ and a glyph run is a primitive family of the segment.
   `a_removed_destination_affecting_layer_leaves_nothing_behind`,
   `a_change_beside_a_viewport_compositing_layer_matches_a_full_frame`.
 - **A layer that changes nothing splices.** A layer `layers::compositor::composites` reads as
-  inert (opacity 1, no tint, `SrcOver`, no filter or clip, no inherited coverage) splices its
+  inert (opacity 1, `SrcOver`, not isolated, no tint, filter or clip, no inherited coverage) splices its
   children into the parent under the scissor in force, so a partial frame makes no offscreen a
   full frame does not (`a_backdrop_filter_in_a_clipped_layer_reads_only_inside_the_clip`). Any
   other layer leaves its children unscissored and cuts its composite.

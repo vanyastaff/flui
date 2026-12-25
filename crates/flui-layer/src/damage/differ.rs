@@ -425,11 +425,10 @@ impl Frame {
             }
 
             // Whether this extent is cut by the clips above it. The renderer
-            // composites an offscreen effect's result (a shader mask, a
-            // backdrop filter) and a save layer whose blend changes pixels a
-            // transparent source covers inside the ancestor clips, but the
-            // unclipped answer is kept for them: it is a superset of what the
-            // composite writes, and can only repaint more.
+            // composites the result of a shader mask and of a backdrop filter
+            // inside the ancestor clips, but the unclipped answer is kept for
+            // them: it is a superset of what the composite writes, and can only
+            // repaint more.
             let mut clipped = true;
             let extent = match layer {
                 Layer::Picture(picture) => {
@@ -453,12 +452,9 @@ impl Frame {
                     clipped = false;
                     Some(DamageExtent::rect(mask.bounds()))
                 }
-                // Such a layer composites over the whole viewport within its
-                // clip, and every pixel of it can change.
-                Layer::Opacity(opacity)
-                    if !opacity.blend().keeps_destination_under_transparent_source() =>
-                {
-                    clipped = false;
+                // Such a group composites over all its clips allow, and every pixel of it can
+                // change.
+                Layer::Opacity(opacity) if opacity.composite().reaches_past_its_content() => {
                     Some(DamageExtent::Unbounded)
                 }
                 // It changes every pixel its clips allow, those its children

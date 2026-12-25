@@ -229,6 +229,9 @@ struct LoadedImage {
     route: TexelRoute,
     /// Whether the image has a range, which its sample passes through.
     ranged: bool,
+    /// The texels that hold the image from its first one on: its own, and on an atlas page of
+    /// levels the ones after them that repeat its edges (`CachedTexture::texels_held`).
+    held: [u32; 2],
     sampling: ImageSampling,
     tiles: Option<TileLayout>,
 }
@@ -277,15 +280,27 @@ impl LoadedImage {
             // Whole texels in the atlas page, or in the image's own texture.
             let left = f64::from(self.atlas[0]) * f64::from(self.size[0]);
             let top = f64::from(self.atlas[1]) * f64::from(self.size[1]);
+            let (left, top) = (left.round(), top.round());
             let window = TexelWindow::new(
                 self.size,
                 [
-                    left.round() + texels[0],
-                    top.round() + texels[1],
-                    left.round() + texels[2],
-                    top.round() + texels[3],
+                    left + texels[0],
+                    top + texels[1],
+                    left + texels[2],
+                    top + texels[3],
                 ],
             );
+            // A source that ends with the image may read what repeats its end: an odd last
+            // texel is a part of one at the next level, whose other part repeats it.
+            let end = |axis: usize, first: f64, side: u32| {
+                if texels[axis + 2] >= f64::from(side) {
+                    first as u32 + self.held[axis]
+                } else {
+                    window.end[axis]
+                }
+            };
+            let window =
+                window.repeated_to([end(0, left, image.width()), end(1, top, image.height())]);
             return append_image(
                 segment,
                 (self.key.clone(), self.generation),
@@ -362,7 +377,7 @@ impl LoadedImage {
 }
 
 /// Loads `image` for a draw with `paint`. `FilterQuality::Medium` and `High` load the
-/// image's mip chain, which the cache generates on the first such draw and keeps; `Low`
+/// image's mip chain, which the cache makes on the first such draw and keeps; `Low`
 /// and `None` load a decoded image's one level, so an image never drawn above `Low` pays for
 /// no chain. A `KTX2` image keeps its own levels at every quality, and the sampling below
 /// decides whether they are read.
@@ -420,6 +435,7 @@ fn load_image(
         atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         route: cached.route(),
         ranged: cached.range.is_some(),
+        held: cached.texels_held([image.width(), image.height()]),
         sampling: ImageSampling::new(quality, levels),
         tiles: cached.tiles.as_ref().map(|grid| grid.layout()),
     })

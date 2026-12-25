@@ -1,0 +1,103 @@
+error[E0080]: evaluation panicked: a render object with a `hit_shape`, a `hit_self` or a `hit_area` hook, or that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in its hit test extent
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Shaped>>::hit_test_raw::{constant#0}` failed here
+  |
+ ::: src/layout/through.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.hit_shape.is_none()
+  | |                     && T::HOOKS.hit_self.is_none()
+  | |                     && T::HOOKS.hit_area.is_none()
+... |
+  | |                  test extent"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/through.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 T::HOOKS.hit_shape.is_none()
+  | |                     && T::HOOKS.hit_self.is_none()
+... |
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::through::<impl RenderObject<SliverProtocol> for Mounted<Shaped>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_refuses_box_hit_hooks.rs:45:52
+   |
+45 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Shaped {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: a render object with a `hit_shape`, a `hit_self` or a `hit_area` hook, or that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in its hit test extent
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Reaching>>::hit_test_raw::{constant#0}` failed here
+  |
+ ::: src/layout/through.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.hit_shape.is_none()
+  | |                     && T::HOOKS.hit_self.is_none()
+  | |                     && T::HOOKS.hit_area.is_none()
+... |
+  | |                  test extent"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: the above error was encountered while instantiating `fn layout::through::<impl RenderObject<SliverProtocol> for Mounted<Reaching>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_refuses_box_hit_hooks.rs:46:52
+   |
+46 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Reaching {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: a render object with a `hit_shape`, a `hit_self` or a `hit_area` hook, or that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in its hit test extent
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<HitInPart>>::hit_test_raw::{constant#0}` failed here
+  |
+ ::: src/layout/through.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.hit_shape.is_none()
+  | |                     && T::HOOKS.hit_self.is_none()
+  | |                     && T::HOOKS.hit_area.is_none()
+... |
+  | |                  test extent"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: the above error was encountered while instantiating `fn layout::through::<impl RenderObject<SliverProtocol> for Mounted<HitInPart>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_refuses_box_hit_hooks.rs:47:52
+   |
+47 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(HitInPart {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: a render object with a `hit_shape`, a `hit_self` or a `hit_area` hook, or that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in its hit test extent
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<ShownElsewhere>>::hit_test_raw::{constant#0}` failed here
+  |
+ ::: src/layout/through.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.hit_shape.is_none()
+  | |                     && T::HOOKS.hit_self.is_none()
+  | |                     && T::HOOKS.hit_area.is_none()
+... |
+  | |                  test extent"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: the above error was encountered while instantiating `fn layout::through::<impl RenderObject<SliverProtocol> for Mounted<ShownElsewhere>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_refuses_box_hit_hooks.rs:48:52
+   |
+48 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(ShownElsewhere {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

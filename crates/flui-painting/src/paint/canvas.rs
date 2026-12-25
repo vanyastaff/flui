@@ -57,7 +57,8 @@ pub enum FilterQuality {
     /// longer axis of a pixel's footprint.
     ///
     /// A decoded image is sampled through a mip chain the engine builds on its
-    /// first draw at this quality, which adds a third to its texture memory. A
+    /// first draw at this quality, which adds about a third to its texture memory (a
+    /// small one shares a texture with others, in cells of 16 texels). A
     /// draw that shows a texel over at least one pixel reads level zero
     /// bilinearly.
     Medium,

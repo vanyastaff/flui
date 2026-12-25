@@ -1,19 +1,18 @@
 //! The conversation with a web app's agent through its page export (ADR-0239 §3, ADR-0288 §6),
-//! carried by the Chrome lane's WebDriver BiDi session.
+//! carried by the Chrome lane's session with the browser.
 //!
 //! The page defines its agent's export as a global (`__flui_agent`, the launch's endpoint):
 //! `connect(onLine)` opens a connection and answers `{ version, send(line), close() }`. The driver
-//! calls it with a BiDi channel as `onLine`, so each line the app writes reaches the driver as a
-//! `script.message` on that channel, and `onLine(null)` as the app ending the connection; it sends
-//! a line by calling `send` on the connection the page answered (`script.callFunction`). The
+//! calls it with a function that reports each line the app writes to the session, `null` as the app
+//! ending the connection, and sends a line by calling `send` on the connection the page answered. The
 //! lines are the same as over a socket: a hello, then one request at a time, each answered by the
 //! line that carries its id, and a payload is handed over as base64 right behind the line that
 //! announces it ([`Frame::of_page_message`]).
 //!
-//! The session's thread hands the page's lines over in order, bounded (`lane::chrome::bidi`), and
-//! the first reason the conversation broke is recorded once: a broken socket, the tab closed, the
-//! app ending the connection, more lines than the driver reads. Every later call fails at once with
-//! it, as the app gone.
+//! The session's thread hands the page's lines over in order, bounded (`lane::chrome::devtools`), and
+//! the first reason the conversation broke is recorded once: the browser gone, the page's document
+//! ended, the app ending the connection, more lines than the driver reads. Every later call fails at
+//! once with it, as the app gone.
 
 use std::time::{Duration, Instant};
 
@@ -26,8 +25,8 @@ use serde_json::{Value, json};
 use super::waiting::{self, LOOK, Wire};
 use super::{Call, Events, Heard, PendingReply, Reply, Requests, Transport};
 use crate::error::{Error, Result};
-use crate::lane::chrome::bidi::{
-    COMMAND_TIMEOUT, Failure, PageEvent, PageLines, Posted, Session, returned,
+use crate::lane::chrome::devtools::{
+    COMMAND_TIMEOUT, Connected, Failure, PageEvent, PageLines, Posted, Session, returned,
 };
 
 /// The global a web app defines its agent's export as: the endpoint a launch names.
@@ -42,7 +41,7 @@ const CLOSE_BUDGET: Duration = Duration::from_secs(2);
 /// How often the page is asked again for its export while it is still loading.
 const CONNECT_RETRY: Duration = Duration::from_millis(100);
 
-/// Opens a connection to the export named by its first argument, its second the channel each line
+/// Opens a connection to the export named by its first argument, its second the function each line
 /// is reported on; `null` while the page defines no export yet.
 const CONNECT: &str = "(name, onLine) => {
     const page = globalThis[name];
@@ -62,7 +61,7 @@ const SEND: &str = "function (line) { this.send(line); }";
 const CLOSE: &str = "function () { this.close(); }";
 
 /// A conversation over a page export.
-pub(crate) struct BidiConnection {
+pub(crate) struct PageConnection {
     session: Session,
     lines: PageLines,
     /// The page's connection object, by the browser's handle.
@@ -74,7 +73,7 @@ pub(crate) struct BidiConnection {
     opened: Instant,
 }
 
-impl BidiConnection {
+impl PageConnection {
     /// Connect to the page's export through `session`, asking again while the page still loads
     /// until `wait` has passed, and present `token`.
     pub(crate) fn connect(
@@ -87,26 +86,22 @@ impl BidiConnection {
         let deadline = now.checked_add(wait).unwrap_or(now + COMMAND_TIMEOUT);
         let connect = CONNECT.replace("VERSION", &PAGE_EXPORT_VERSION.to_string());
         let remote = loop {
-            let result = session.call_function(
-                &connect,
-                None,
-                vec![
-                    json!({ "type": "string", "value": PAGE_EXPORT }),
-                    json!({ "type": "channel", "value": { "channel": session.channel() } }),
-                ],
-                "root",
-            )?;
-            if let Some(handle) = result.get("handle").and_then(Value::as_str) {
-                break handle.to_owned();
-            }
+            let why = match session.connect(&connect, PAGE_EXPORT, COMMAND_TIMEOUT)? {
+                Connected::To(connection) => break connection,
+                Connected::NoExport => None,
+                // The page may load itself again as it starts.
+                Connected::NoDocument(why) => Some(why),
+            };
             if Instant::now() >= deadline {
-                return Err(Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "the page defined no agent export `{PAGE_EXPORT}` within {} ms",
-                        wait.as_millis()
-                    ),
-                )));
+                return Err(why.unwrap_or_else(|| {
+                    Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "the page defined no agent export `{PAGE_EXPORT}` within {} ms",
+                            wait.as_millis()
+                        ),
+                    ))
+                }));
             }
             std::thread::sleep(CONNECT_RETRY);
         };
@@ -160,16 +155,15 @@ impl BidiConnection {
                 message: "a request is not UTF-8".into(),
             })?
             .trim_end_matches('\n');
-        let line = vec![json!({ "type": "string", "value": text })];
         self.session
-            .post_function(SEND, &self.remote, line)
-            .map_err(|failure| self.lost(&failure.into_error("script.callFunction")))
+            .post_call(SEND, &self.remote, Some(text), COMMAND_TIMEOUT)
+            .map_err(|failure| self.lost(&failure.into_error("Runtime.callFunctionOn")))
     }
 
     /// Whether the page took the line `answer` is about; [`Error::Timeout`] when the browser did not
     /// say, and the line may be in the app.
     fn taken(&mut self, answer: std::result::Result<Value, Failure>) -> Result<()> {
-        match returned(answer) {
+        match returned(answer, "Runtime.callFunctionOn") {
             Ok(_) => Ok(()),
             Err(error @ Error::Timeout { .. }) => Err(error),
             Err(error) => Err(self.lost(&error)),
@@ -189,30 +183,23 @@ impl BidiConnection {
         if let Some(why) = &self.broken {
             return Err(why.clone());
         }
-        loop {
-            let why = match self.lines.next(deadline) {
-                Ok(Some(PageEvent::Line(message))) => {
-                    match Frame::of_page_message(&message, MAX_PAYLOAD) {
-                        Ok(frame) => return Ok(Some(frame)),
-                        Err(error) => format!("the page sent what the driver cannot read: {error}"),
-                    }
+        let why = match self.lines.next(deadline) {
+            Ok(Some(PageEvent::Line(message))) => {
+                match Frame::of_page_message(&message, MAX_PAYLOAD) {
+                    Ok(frame) => return Ok(Some(frame)),
+                    Err(error) => format!("the page sent what the driver cannot read: {error}"),
                 }
-                Ok(Some(PageEvent::ContextGone(context))) if context != self.session.context() => {
-                    continue;
-                }
-                Ok(Some(PageEvent::ContextGone(_))) => "the page's tab closed".to_owned(),
-                Ok(Some(PageEvent::Ended)) => "the app closed the connection".to_owned(),
-                Ok(Some(PageEvent::Broken(why))) => why,
-                Ok(None) => return Ok(None),
-                Err(()) => "the browser session ended".to_owned(),
-            };
-            self.broken = Some(why.clone());
-            return Err(why);
-        }
+            }
+            Ok(Some(PageEvent::Ended)) => "the app closed the connection".to_owned(),
+            Ok(None) => return Ok(None),
+            Err(why) => why,
+        };
+        self.broken = Some(why.clone());
+        Err(why)
     }
 }
 
-impl Wire for BidiConnection {
+impl Wire for PageConnection {
     fn withdraw(&mut self, line: &[u8]) {
         // The page takes it behind the request, once it runs again; its answer says so.
         let _ = self.post(line);
@@ -227,7 +214,7 @@ impl Wire for BidiConnection {
     }
 }
 
-impl Transport for BidiConnection {
+impl Transport for PageConnection {
     fn call(&mut self, call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
         let posted = self.post(&line)?;
@@ -270,7 +257,7 @@ impl Transport for BidiConnection {
     }
 }
 
-impl Drop for BidiConnection {
+impl Drop for PageConnection {
     fn drop(&mut self) {
         // The driver leaves: the page's connection is closed and its handle let go. A session
         // that already broke has nothing to close.
@@ -281,18 +268,14 @@ impl Drop for BidiConnection {
         // `CLOSE_BUDGET`, not a command timeout each.
         let deadline = Instant::now() + CLOSE_BUDGET;
         let left = || deadline.saturating_duration_since(Instant::now());
-        let _ = self.session.call_function_within(
-            CLOSE,
-            Some(&self.remote),
-            Vec::new(),
-            "none",
-            left(),
-        );
+        if let Ok(closed) = self.session.post_call(CLOSE, &self.remote, None, left()) {
+            let _ = closed.answer();
+        }
         let left = left();
         if !left.is_zero() {
             let _ = self.session.command(
-                "script.disown",
-                json!({ "handles": [self.remote], "target": { "context": self.session.context() } }),
+                "Runtime.releaseObject",
+                json!({ "objectId": self.remote }),
                 left,
             );
         }

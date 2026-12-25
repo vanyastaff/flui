@@ -29,7 +29,9 @@
   instrument of a closed table, and the tier is `control`; and
   [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   for §5 and §9 only: a lease in the window's runtime holds what a client's call leaves, and
-  resending and tool hints follow each method's `leaves` (ADR-0421 §12).
+  resending and tool hints follow each method's `leaves` (ADR-0421 §12); and
+  [ADR-0531](ADR-0531-the-driver-speaks-to-chrome-over-its-own-pipes.md)
+  for §12 only: Chrome alone is needed, no ChromeDriver, and the driver has no network client
 - **Settles:** the still-Proposed items of [ADR-0095](ADR-0095-agent-protocol-schema-crate.md)
   §1 (finder criteria, handle kinds, `effect` as a schema type, event shapes), §3 (`flui mcp` and
   the handle table across windows) and §5 (one finder shared by tests and agents). §4's projection
@@ -195,7 +197,7 @@ API, a CLI and MCP.
 - **Grow desktop-mcp.** Rejected: it sees from outside only, has no widget, render or frame
   knowledge, and an MCP-shaped core would make Rust tests speak MCP.
 - **JSON-RPC 2.0 end to end.** Rejected: the app would carry MCP-adjacent framing for no client
-  but the adapter. BiDi's shape is what the web lane speaks already.
+  but the adapter.
 - **Client-side locator resolution over a fetched tree.** Rejected: waits would poll, a tree read
   per check is large, and check-then-act would span frames.
 - **Regex in `TextMatch`.** Rejected: it brings a regex engine into every debug app for little a

@@ -22,6 +22,8 @@ mod baseline_reads;
 mod bounded_drawings;
 #[path = "box_predictions.rs"]
 mod box_predictions;
+#[path = "composite_scopes.rs"]
+mod composite_scopes;
 #[path = "cross_protocol_layout.rs"]
 mod cross_protocol_layout;
 #[path = "custom_paint_text.rs"]

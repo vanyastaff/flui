@@ -38,6 +38,7 @@
 //! - **Failures** are typed ([`Error`]), one variant per wire code, and a check that could not be
 //!   made is `cannot_verify` in the [`Report`](protocol::report::Report), never a pass.
 
+pub mod browser;
 mod client;
 mod compose;
 mod connection;
@@ -79,6 +80,7 @@ pub use flui_protocol::session::Isolation;
 pub use flui_protocol::wire::{ActionName, Role};
 pub use interrupt::Interrupt;
 pub use lane::Lane;
+pub use launch::tree as process_tree;
 pub use launch::{Artifact, Launch};
 pub use scenario::{Scenario, WindowSpec};
 pub use window::{Element, ElementLocator, Window};

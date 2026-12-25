@@ -779,7 +779,8 @@ fn overlapping_24px_icon() -> flui_painting::DisplayList {
 fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_region() {
     use flui_foundation::geometry::Offset;
     use flui_layer::{
-        ColorFilterLayer, ImageFilterLayer, Layer, LayerTree, OpacityLayer, PictureLayer, Scene,
+        ColorFilterLayer, GroupComposite, ImageFilterLayer, Layer, LayerTree, OpacityLayer,
+        PictureLayer, Scene,
     };
     use flui_painting::paint::{ColorAdjustment, ColorFilter, ColorLut, ColorMatrix, ImageFilter};
 
@@ -801,10 +802,9 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
     painter.release_frame_graph_for_test();
 
     // 2. BlendMode::Src of the same 24x24 icon keeps the full 3840x2160 region.
-    let mut src_tree = LayerTree::new(Layer::from(OpacityLayer::with_blend(
-        0.5,
+    let mut src_tree = LayerTree::new(Layer::from(OpacityLayer::group(
+        GroupComposite::new(0.5, BlendMode::Src),
         Offset::ZERO,
-        BlendMode::Src,
     )));
     src_tree.push_child(
         src_tree.root(),

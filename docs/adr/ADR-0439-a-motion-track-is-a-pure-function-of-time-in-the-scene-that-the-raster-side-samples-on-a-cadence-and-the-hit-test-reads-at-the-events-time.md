@@ -135,7 +135,7 @@ impl TransformLayer {
 }
 impl OpacityLayer {
     pub fn tracked(track: impl Into<Arc<MotionTrack>>, offset: Offset<f64>) -> Self;
-    pub fn alpha_at(&self, at: TrackTime) -> f64;
+    pub fn composite_at(&self, at: TrackTime) -> GroupComposite;
 }
 ```
 

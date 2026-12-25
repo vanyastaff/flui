@@ -97,10 +97,10 @@ impl Layer {
             | Self::AnnotatedRegion(_) => EffectReach::Ink,
             Self::Transform(_) | Self::Follower(_) => EffectReach::Moved,
             Self::Opacity(opacity) => {
-                if opacity.blend().keeps_destination_under_transparent_source() {
-                    EffectReach::Ink
-                } else {
+                if opacity.composite().reaches_past_its_content() {
                     EffectReach::Everywhere
+                } else {
+                    EffectReach::Ink
                 }
             }
             Self::ColorFilter(filter) => {

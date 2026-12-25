@@ -601,8 +601,8 @@ impl RenderNode {
     /// contract — pure in `(self, size)`, no user code, safe to call outside
     /// a paint walk.
     ///
-    /// A filter is left out while the node has no child and draws nothing itself
-    /// ([`RenderObject::draws_itself`]).
+    /// The opacity and the filter are left out while the node has no child and draws nothing itself
+    /// ([`RenderObject::draws_itself`]): some of them colour or clear pixels nothing is drawn on.
     #[inline]
     pub fn paint_effects(&self) -> crate::traits::PaintEffects {
         let mut effects = match self {
@@ -618,8 +618,10 @@ impl RenderNode {
                 entry.render_object().paint_effects(size)
             }
         };
-        if effects.filter.is_some() && self.children().is_empty() && !self.draws_itself() {
+        let layers = effects.filter.is_some() || effects.opacity.is_some();
+        if layers && self.children().is_empty() && !self.draws_itself() {
             effects.filter = None;
+            effects.opacity = None;
         }
         effects
     }

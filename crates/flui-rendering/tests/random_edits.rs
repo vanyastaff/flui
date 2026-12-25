@@ -1,4 +1,4 @@
-//! Random trees of clips, repaint boundaries, scales, opacities, blurs and tints under random edits:
+//! Random trees of clips, repaint boundaries, scales, opacities, blurs, tints and groups under random edits:
 //! a scrolled window, a faded group, another blur, a strip that draws farther, a subtree taken out,
 //! put in or moved to another parent. Each frame shows what a fresh owner's of the same tree does,
 //! and once the owner owes no frame its scene is the fresh one's: the same layers, the same rects, as
@@ -22,7 +22,8 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{Layer, ResyncReason};
 use flui_objects::{
-    RenderColorFiltered, RenderImageFiltered, RenderOpacity, RenderRepaintBoundary, RenderTransform,
+    RenderBlendGroup, RenderColorFiltered, RenderImageFiltered, RenderOpacity,
+    RenderRepaintBoundary, RenderTransform,
 };
 use flui_painting::DrawOp;
 use flui_painting::paint::{BlendMode, BlurAxis, ColorFilter, FilterLength, ImageFilter, TileMode};
@@ -76,6 +77,8 @@ enum Kind {
     Blurred { sigma: f64, tiled: bool },
     /// A tint of one child, which paints every pixel its clips show if it `fills`.
     Tinted { fills: bool },
+    /// A group of one child in a mode that multiplies, or in one that `erases` what its clips show.
+    Grouped { alpha: f64, erases: bool },
     /// A box that paints its children `top` px down. The cell is the live render object's.
     Lowered { top: Rc<Cell<f64>> },
 }
@@ -118,6 +121,14 @@ fn tint(fills: bool) -> ColorFilter {
         BlendMode::SrcIn
     };
     ColorFilter::mode(Color::rgba(0, 0, 255, 128), mode)
+}
+
+fn mode(erases: bool) -> BlendMode {
+    if erases {
+        BlendMode::DstIn
+    } else {
+        BlendMode::Multiply
+    }
 }
 
 fn strip(rise: f64, stated: Option<f64>) -> Strip {
@@ -192,9 +203,14 @@ impl Model {
         (self.one_of(SIGMAS), self.rng.next(4) == 0)
     }
 
+    /// How a node groups: [`Kind::Grouped`].
+    fn grouped(&mut self) -> (f64, bool) {
+        (self.one_of(ALPHAS), self.rng.next(2) == 0)
+    }
+
     /// A random subtree at most `depth` levels above its strips, attached to nothing.
     fn subtree(&mut self, depth: usize) -> usize {
-        let roll = if depth == 0 { 0 } else { self.rng.next(11) };
+        let roll = if depth == 0 { 0 } else { self.rng.next(12) };
         let (kind, children) = match roll {
             0 | 1 if self.rng.next(4) == 0 => (Kind::Fill, 0),
             0 | 1 => {
@@ -221,6 +237,10 @@ impl Model {
             9 => {
                 let fills = self.rng.next(2) == 0;
                 (Kind::Tinted { fills }, 1)
+            }
+            10 => {
+                let (alpha, erases) = self.grouped();
+                (Kind::Grouped { alpha, erases }, 1)
             }
             _ => {
                 let top = Rc::new(Cell::new(self.one_of(TOPS)));
@@ -253,6 +273,9 @@ impl Model {
             Kind::Tinted { fills } => {
                 box_node(Mounted::new(RenderColorFiltered::new(tint(*fills))))
             }
+            Kind::Grouped { alpha, erases } => box_node(Mounted::new(
+                RenderBlendGroup::new(mode(*erases)).with_opacity(*alpha),
+            )),
             Kind::Window { scroll } => box_node(Window {
                 scroll: *scroll,
                 ..Window::new()
@@ -353,7 +376,7 @@ impl Retained {
 
     /// Makes one random edit, of the model and of the retained owner alike.
     fn edit(&mut self) {
-        let roll = self.model.rng.next(33);
+        let roll = self.model.rng.next(35);
         let done = match roll {
             0..=2 => self.mark(),
             3..=5 => self.scroll(),
@@ -368,6 +391,7 @@ impl Retained {
             23 => Some(self.renew()),
             24..=27 => self.blur(),
             28 | 29 => self.tint(),
+            33 | 34 => self.regroup(),
             _ => self.scale(),
         };
         if let Some(done) = done {
@@ -444,6 +468,19 @@ impl Retained {
             node.update(&mut RenderColorFiltered::new(tint(fills)))
         });
         Some(format!("tint {item}, filling {fills}"))
+    }
+
+    fn regroup(&mut self) -> Option<String> {
+        let item = self
+            .model
+            .pick(|item| matches!(item.kind, Kind::Grouped { .. }))?;
+        let (alpha, erases) = self.model.grouped();
+        self.model.items[item].kind = Kind::Grouped { alpha, erases };
+        let id = self.model.live(item);
+        update_render_object::<Mounted<RenderBlendGroup>>(&mut self.owner, id, |group| {
+            group.update(&mut RenderBlendGroup::new(mode(erases)).with_opacity(alpha))
+        });
+        Some(format!("group {item} at {alpha}, erasing {erases}"))
     }
 
     fn lower(&mut self) -> Option<String> {
@@ -542,6 +579,7 @@ impl Retained {
                     | Kind::Scaled { .. }
                     | Kind::Blurred { .. }
                     | Kind::Tinted { .. }
+                    | Kind::Grouped { .. }
             )
         })?;
         let child = self.model.items[holder].children[0];
@@ -623,7 +661,7 @@ fn shown_of(drawn: Rect<f64>, around: &[Around]) -> Option<Rect<f64>> {
 }
 
 /// Every rect of `scene`'s frame of which anything shows, in paint order: a rect drawn, or what a
-/// tint fills.
+/// tint or a group that erases writes.
 fn seen(scene: &SceneHost, owner: &PipelineOwner) -> Vec<Seen> {
     let mut out = Vec::new();
     let Some(layers) = scene.frame_tree(owner) else {
@@ -666,7 +704,12 @@ fn seen(scene: &SceneHost, owner: &PipelineOwner) -> Vec<Seen> {
             Layer::ColorFilter(layer) if layer.color_filter().modifies_transparent_black() => {
                 show(EVERYTHING, &around);
             }
-            Layer::Opacity(layer) => faded *= layer.alpha(),
+            Layer::Opacity(layer) => {
+                if layer.composite().reaches_past_its_content() {
+                    show(EVERYTHING, &around);
+                }
+                faded *= layer.alpha();
+            }
             Layer::Transform(layer) => below = at * layer.transform().flattened(),
             _ => {}
         }

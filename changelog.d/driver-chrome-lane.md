@@ -1,8 +1,9 @@
 ### Added
 
-- `flui-driver`'s Chrome lane (feature `chrome`): `Driver::launch` of an `Artifact::WasmBundle` serves the web build on the loopback (for its own `Host` alone), starts ChromeDriver, opens Chrome headless at `Launch::viewport` and reaches the page's agent through its export; `Driver::attach_page` attaches to a BiDi session already open. OS input goes through WebDriver BiDi `input.performActions`, one command of one instant action an event, and an input method's composition through Chrome's DevTools input domain; `Window::capture(CaptureSource::Os)` captures the canvas, decoded by the driver's one PNG decoder.
-- `Launch::chromedriver` and `ChromeDriverSource`: by default a launch takes the `CHROMEDRIVER` file, the directory `CHROMEWEBDRIVER` names, or a cached ChromeDriver whose SHA-256 matches its record, and reaches no network; `ChromeDriverSource::FetchAllowed` fetches the installed Chrome's ChromeDriver (or, when that patch is not published, the newest of its build) over HTTPS from Chrome for Testing and records its SHA-256.
-- `testing::ScriptedBrowser`, a stand-in BiDi session playing a page whose agent a script answers, and `testing::chrome`, the lane's host side for its tests.
+- `flui-driver`'s Chrome lane (feature `chrome`): `Driver::launch` of an `Artifact::WasmBundle` serves the web build on the loopback (for its own `Host` alone), starts the Chrome of the host headless at `Launch::viewport` and reaches the page's agent through its export. It needs Chrome alone, draws by the processor where the host has no GPU, listens on no port but the page's, and reaches no network: the driver speaks the DevTools protocol over two pipes nobody else holds. The mouse, touch and pen pointers, the wheel, keys and an input method's composition arrive in the page as trusted events; `Window::capture(CaptureSource::Os)` captures the canvas, decoded by the driver's one PNG decoder.
+- `lane::Lane::waited`: a lane hears of each pause of a sequence, which only the driver waits out; the Chrome lane counts a double click by it.
+- `flui_driver::browser`: the command that starts a Chromium on two pipes on Unix (`on_pipes`), and the reader of its messages (`parse`).
+- `testing::ScriptedBrowser`, a stand-in for Chrome behind a pair of pipes, playing a page whose agent a script answers, and `testing::chrome`: the page's server, and a page in a real Chrome with the lane on it.
 
 ### Changed
 

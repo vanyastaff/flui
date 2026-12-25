@@ -124,8 +124,9 @@ impl<T> Hooks<T> {
     /// Without the hook, [`PaintEffects::NONE`]. A clip or a transform here would change the
     /// picture alone: hits and semantics do not read this hook.
     ///
-    /// A filter can colour pixels nothing is drawn on, up to the clip around the node, so the
-    /// pipeline leaves it out while the node has no child and no [`paint`](Self::paint) hook.
+    /// A filter and some blend modes change pixels nothing is drawn on, up to the clip around the
+    /// node, so the pipeline leaves both out while the node has no child and no
+    /// [`paint`](Self::paint) hook.
     #[must_use]
     pub const fn effects(mut self, hook: fn(&Shown<'_, T>) -> PaintEffects) -> Self {
         self.effects = Some(hook);
@@ -196,23 +197,7 @@ impl<T> Hooks<T> {
     /// hook, the whole box is the area.
     ///
     /// A sliver has no such shape, so a type with the hook serves a box tree alone. Mounted in a
-    /// sliver tree it does not compile:
-    ///
-    /// ```compile_fail
-    /// # use flui_foundation::geometry::Offset;
-    /// # use flui_foundation::inspect::Inspect;
-    /// # use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
-    /// # use flui_rendering::{RenderObject, protocol::SliverProtocol};
-    /// # #[derive(RenderConfig, Inspect)]
-    /// # struct LeftHalf {}
-    /// impl Render for LeftHalf {
-    ///     type Children = Through;
-    ///     const HOOKS: Hooks<Self> =
-    ///         Hooks::<Self>::NONE.hit_shape(|shown, at: Offset| at.dx < shown.size.width / 2.0);
-    /// }
-    ///
-    /// let node: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(LeftHalf {}));
-    /// ```
+    /// sliver tree it does not compile.
     #[must_use]
     pub const fn hit_shape(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
         self.hit_shape = Some(hook);
@@ -225,23 +210,7 @@ impl<T> Hooks<T> {
     /// answers, unlike with [`hit_shape`](Self::hit_shape). Without the hook, the node is hit in
     /// its whole area.
     ///
-    /// A sliver has no such shape, so a type with the hook does not compile in a sliver tree:
-    ///
-    /// ```compile_fail
-    /// # use flui_foundation::geometry::Offset;
-    /// # use flui_foundation::inspect::Inspect;
-    /// # use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
-    /// # use flui_rendering::{RenderObject, protocol::SliverProtocol};
-    /// # #[derive(RenderConfig, Inspect)]
-    /// # struct LeftHalf {}
-    /// impl Render for LeftHalf {
-    ///     type Children = Through;
-    ///     const HOOKS: Hooks<Self> =
-    ///         Hooks::<Self>::NONE.hit_self(|shown, at: Offset| at.dx < shown.size.width / 2.0);
-    /// }
-    ///
-    /// let node: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(LeftHalf {}));
-    /// ```
+    /// A sliver has no such shape, so a type with the hook does not compile in a sliver tree.
     #[must_use]
     pub const fn hit_self(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
         self.hit_self = Some(hook);
@@ -254,21 +223,7 @@ impl<T> Hooks<T> {
     /// to its size when a hit test looks for the child under a position (ADR-0440).
     ///
     /// A sliver is entered at a position in its hit test extent alone, so a type with the flag
-    /// does not compile in a sliver tree:
-    ///
-    /// ```compile_fail
-    /// # use flui_foundation::inspect::Inspect;
-    /// # use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
-    /// # use flui_rendering::{RenderObject, protocol::SliverProtocol};
-    /// # #[derive(RenderConfig, Inspect)]
-    /// # struct Elsewhere {}
-    /// impl Render for Elsewhere {
-    ///     type Children = Through;
-    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.asks_child_outside_size();
-    /// }
-    ///
-    /// let node: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Elsewhere {}));
-    /// ```
+    /// does not compile in a sliver tree.
     #[must_use]
     pub const fn asks_child_outside_size(mut self) -> Self {
         self.asks_child_outside_size = true;

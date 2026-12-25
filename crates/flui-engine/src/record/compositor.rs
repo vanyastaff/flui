@@ -19,7 +19,7 @@
 //! unwind and abort the process.
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::BlendMode;
+use flui_layer::GroupComposite;
 
 use crate::record::command_ir::{
     DrawItem, DrawSegment, ImageFilterSpec, LayerFilterChain, SavedLayer,
@@ -32,27 +32,20 @@ use crate::record::command_ir::{
 /// can mutate its own fields after the compositor call returns — no aliasing.
 // `DrawSegment` / `Vec<DrawItem>` contain `wgpu::TextureView` which is not `Debug`.
 pub(crate) enum RestoreOutcome {
-    /// The layer needs a premultiplied offscreen composite (opacity ≠ 1.0, a
-    /// blend mode other than `SrcOver`, a filter or a
-    /// composite clip) and either has content or a mode that replaces the
-    /// destination under its empty, transparent offscreen.  The painter
-    /// should finalize the parent segment, then queue a `DrawItem::OpacityLayer`.
+    /// The layer needs a premultiplied offscreen composite (a composite that is
+    /// not the identity, a filter or a composite clip) and either has content or a
+    /// mode that replaces the destination under its empty, transparent offscreen.
+    /// The painter should finalize the parent segment, then queue a
+    /// `DrawItem::OpacityLayer`.
     Composite {
-        /// Whether the opener asked for an isolated offscreen explicitly.
-        force_isolation: bool,
         /// Offscreen draw items accumulated inside the layer.
         offscreen_items: Vec<DrawItem>,
         /// Final offscreen segment accumulated after the last draw item.
         offscreen_final_segment: Box<DrawSegment>,
-        /// Effective layer opacity in `[0, 1]`.
-        layer_opacity: f32,
+        /// How the offscreen composites onto the parent.
+        composite: GroupComposite,
         /// Compositing bounds (provided or viewport-derived, pre-resolved by the painter).
         composite_bounds: Rect<f64>,
-        /// Blend mode to apply when compositing this layer onto its parent.
-        ///
-        /// `SrcOver` for plain opacity layers; the paint's mode, Porter-Duff
-        /// or advanced, for layers opened with one via `save_layer`.
-        layer_blend: BlendMode,
         /// Color-filter chain to apply before compositing.
         ///
         /// Forwarded from [`SavedLayer::filters`] so the painter can pass it into
@@ -223,34 +216,24 @@ impl LayerCompositor {
     /// fields via `mem::take`/`mem::replace` before calling this, then passes
     /// the owned values in so the compositor can store them in the `SavedLayer`.
     ///
-    /// `layer_blend` is `SrcOver` for plain opacity layers and the paint's
-    /// mode for `saveLayer` calls with an explicit one. `bounds` is the
-    /// layer's device region, already mapped and clipped by the painter.
+    /// `bounds` is the layer's device region, already mapped and clipped by the
+    /// painter.
     ///
     /// Children inside the layer draw at full opacity, and the layer's
     /// opacity is applied when it composites.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "all arguments are load-bearing: draw-order snapshot, opacity, blend, \
-                  bounds, filter, and composite clip must all be stored on the SavedLayer; the \
-                  alternative (a builder struct) adds complexity without a semantic boundary"
-    )]
     pub(crate) fn push_layer(
         &mut self,
         saved_draw_order: Vec<DrawItem>,
         saved_segment: Box<DrawSegment>,
-        layer_opacity: f32,
-        layer_blend: BlendMode,
+        composite: GroupComposite,
         bounds: Option<[f32; 4]>,
         filters: LayerFilterChain,
         composite_clip: Option<crate::record::command_ir::GroupClip>,
     ) {
         let saved = SavedLayer {
-            force_isolation: false,
             saved_draw_order,
             saved_segment,
-            layer_opacity,
-            layer_blend,
+            composite,
             bounds,
             filters,
             image_filter: None, // set by save_layer_impl after the push
@@ -303,12 +286,6 @@ impl LayerCompositor {
             }
         }
         Ok(bounds)
-    }
-
-    pub(crate) fn force_current_layer_isolation(&mut self) {
-        if let Some(layer) = self.layer_stack.last_mut() {
-            layer.force_isolation = true;
-        }
     }
 
     /// Return the `bounds` field of the top-of-stack `SavedLayer` without popping.
@@ -387,9 +364,7 @@ impl LayerCompositor {
 
         if !has_offscreen_content
             && !filter_modifies_transparent
-            && saved
-                .layer_blend
-                .keeps_destination_under_transparent_source()
+            && !saved.composite.reaches_past_its_content()
         {
             return RestoreOutcome::Empty {
                 saved_segment: saved.saved_segment,
@@ -408,26 +383,17 @@ impl LayerCompositor {
             };
         }
 
-        // `force_isolation` is set after the push (a shader mask, which also
-        // carries a clip), so the painter's own reading of `composites` at
-        // save time already sees that layer composite.
-        let needs_composite = saved.force_isolation
-            || composites(
-                saved.layer_opacity,
-                saved.layer_blend,
-                &saved.filters,
-                false,
-                saved.composite_clip.is_some(),
-            );
-
-        if needs_composite {
+        if composites(
+            saved.composite,
+            &saved.filters,
+            false,
+            saved.composite_clip.is_some(),
+        ) {
             RestoreOutcome::Composite {
-                force_isolation: saved.force_isolation,
                 offscreen_items,
                 offscreen_final_segment,
-                layer_opacity: saved.layer_opacity,
+                composite: saved.composite,
                 composite_bounds,
-                layer_blend: saved.layer_blend,
                 layer_filter: saved.filters,
                 composite_clip: saved.composite_clip,
                 saved_segment: saved.saved_segment,
@@ -447,9 +413,9 @@ impl LayerCompositor {
 /// Whether a layer with these composite parameters renders its children to an
 /// offscreen and composites it, rather than splicing them into the parent.
 ///
-/// Any mode but `SrcOver` composites even at opacity 1, since the splice would draw the children `SrcOver`; that holds for the
-/// advanced modes and the Porter-Duff ones alike (`Src` replaces its region,
-/// `DstOver` puts the layer under the backdrop). A color-filter chain or an
+/// The splice draws the children source-over into the parent's target, so only
+/// an identity composite may take it: not an alpha below 1, not another mode, and
+/// not an isolated group, inside which a blend reads the group alone. A color-filter chain or an
 /// image filter runs on the rendered offscreen before its pixels reach the
 /// parent. A composite clip is applied to the composite, and
 /// `Clip::AntiAliasWithSaveLayer` asks for the offscreen by name: splicing
@@ -460,16 +426,10 @@ impl LayerCompositor {
 /// keeps the inherited scissor; every other layer folds that coverage and
 /// scissor into its clip, so [`LayerCompositor::pop_layer`] composites it.
 pub(crate) fn composites(
-    layer_opacity: f32,
-    layer_blend: BlendMode,
+    composite: GroupComposite,
     filters: &LayerFilterChain,
     image_filtered: bool,
     clipped: bool,
 ) -> bool {
-    layer_opacity.is_nan()
-        || layer_opacity < 1.0
-        || layer_blend != BlendMode::SrcOver
-        || !filters.is_empty()
-        || image_filtered
-        || clipped
+    !composite.is_identity() || !filters.is_empty() || image_filtered || clipped
 }

@@ -15,6 +15,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod annotations;
 #[path = "clipped_ink.rs"]
 mod clipped_ink;
+#[path = "composite.rs"]
+mod composite;
 #[path = "external_surface.rs"]
 mod external_surface;
 #[path = "filter_closure.rs"]
@@ -655,6 +657,10 @@ fn filter_damage_contract() {
             (
                 "damage_beside_a_clipped_tiled_blur_stays_partial",
                 f::damage_beside_a_clipped_tiled_blur_stays_partial,
+            ),
+            (
+                "a_repaint_inside_a_mask_damages_the_masks_box_alone",
+                f::a_repaint_inside_a_mask_damages_the_masks_box_alone,
             ),
             (
                 "damage_that_meets_a_tiled_blur_takes_its_clips",

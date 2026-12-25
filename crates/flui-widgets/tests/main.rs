@@ -80,6 +80,8 @@ mod back_root;
 )]
 #[path = "binding_animation.rs"]
 mod binding_animation;
+#[path = "blend_group.rs"]
+mod blend_group;
 #[path = "block_semantics.rs"]
 mod block_semantics;
 #[path = "carousel.rs"]
