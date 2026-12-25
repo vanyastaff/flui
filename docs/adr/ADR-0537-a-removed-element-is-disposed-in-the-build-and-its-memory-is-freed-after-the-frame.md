@@ -68,6 +68,20 @@ later on a noisier machine: 25.1 ms today against 15.9 ms (the fastest runs: 21.
 portion of 1.2 ms. It dropped the state before the hooks, which §1 does not. Both runs put option 3 at about
 two thirds of today's time.
 
+A change of the whole page gains much less. Medians of 15 to 21 interleaved runs of the switch's frame at 3 000
+orders (`perf_dashboard_messages_open_over_3000_orders` and `perf_dashboard_overview_returns_with_3000_orders`),
+before the scene is handed over:
+
+| Option | Overview to messages | Messages to overview |
+|---|---|---|
+| Today | 171.9 ms, of which removal 66.4 | 131.5 ms, of which removal 24.5 |
+| 2. In portions of 100 rows | 136.1 ms | 110.4 ms |
+| 3. In portions of 1 500 nodes | 157.9 ms | 130.5 ms |
+
+Option 3 takes 30 ms out of the removal on the way there and 14 ms of it come back elsewhere in the frame:
+today the page that is built is given the memory the old one has just freed, and with the freeing postponed it
+is given new pages.
+
 ## Decision
 
 Chosen option: 3, because it takes about a third off the frame and changes nothing an author is likely to
@@ -190,7 +204,8 @@ nothing can retake it.
   that builds this lists every `Drop` in the workspace reachable from a view or a render object, and moves
   to §1 each that releases something another part of the program can see.
 - Bad, because `flui-native` gains a position in the loop of every backend, and each runner serves it.
-- Bad, because the memory of removed rows is held for some turns more.
+- Bad, because the memory of removed rows is held for some turns more, and a page that replaces another cannot
+  reuse it: a page switch gains 8 % one way and nothing the other.
 - Bad, because one value whose own destructor is long (a painter holding a large buffer) still runs whole.
 - Neutral, because ADR-0040, ADR-0050 and ADR-0507 stand as written.
 
