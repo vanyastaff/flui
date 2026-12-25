@@ -86,7 +86,10 @@ impl Inspect for Layer {
             }
             Layer::BackdropFilter(layer) => {
                 #[expect(deprecated, reason = "ImageFilter is a composite with no typed value")]
-                out.value("filter", Value::Debug(Untyped::new(layer.filter())));
+                out.value(
+                    "filter",
+                    Value::Debug(Untyped::new(&layer.filter_at(TrackTime::REST))),
+                );
                 out.field("blend_mode", &layer.blend_mode());
                 out.value(
                     "group",
