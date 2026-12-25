@@ -185,57 +185,63 @@ fn window_screenshot_answers_through_the_runtime() {
 }
 
 /// A capture leaves the runtime as 8-bit sRGB whatever format the host drew
-/// in, a channel past the narrow range cut at its end (ADR-0470, ADR-0472 §4).
+/// in: every channel of every pixel in its place and rounded, one past the
+/// narrow range cut at its end (ADR-0470, ADR-0472 §4). Bytes that are not
+/// the image's size are refused, short or long.
 #[test]
 fn a_snapshot_of_every_format_converts_to_rgba8_srgb() {
-    let halves = |channels: [f32; 4]| -> Vec<u8> {
-        channels
-            .into_iter()
-            .flat_map(|channel| flui_foundation::half_float::encode(channel).to_le_bytes())
-            .collect()
-    };
-    // Red 1023, green 512, blue 0, alpha 2 of 3.
-    let packed: u32 = 1023 | (512 << 10) | (2 << 30);
+    let half = flui_foundation::half_float::encode;
+    // `encode` cuts an infinity at the greatest finite half, so the bits of
+    // what a target can hold past it are written out.
+    let (infinity, minus_infinity, not_a_number) = (0x7C00_u16, 0xFC00_u16, 0x7E00_u16);
+    let halves: Vec<u8> = [
+        half(-0.25),
+        half(0.5),
+        half(1.75),
+        half(1.0),
+        not_a_number,
+        infinity,
+        minus_infinity,
+        half(0.25),
+    ]
+    .into_iter()
+    .flat_map(u16::to_le_bytes)
+    .collect();
+    let packed: Vec<u8> = [[701_u32, 512, 300, 1], [1023, 0, 1023, 3]]
+        .into_iter()
+        .flat_map(|[r, g, b, a]| (r | (g << 10) | (b << 20) | (a << 30)).to_le_bytes())
+        .collect();
+    let bytes = vec![10, 20, 30, 40, 50, 60, 70, 80];
     for (format, bytes, expected) in [
         (
             WindowSnapshotFormat::Rgba8Srgb,
-            vec![10, 20, 30, 40],
-            [10, 20, 30, 40],
+            bytes.clone(),
+            bytes.clone(),
         ),
         (
             WindowSnapshotFormat::Bgra8Srgb,
-            vec![10, 20, 30, 40],
-            [30, 20, 10, 40],
+            bytes,
+            vec![30, 20, 10, 40, 70, 60, 50, 80],
         ),
         (
             WindowSnapshotFormat::Rgba16Float,
-            halves([-0.25, 0.5, 1.75, 1.0]),
-            [0, 128, 255, 255],
-        ),
-        (
-            WindowSnapshotFormat::Rgba16Float,
-            halves([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0]),
-            [0, 255, 0, 0],
+            halves,
+            vec![0, 128, 255, 255, 0, 255, 0, 64],
         ),
         (
             WindowSnapshotFormat::Rgb10a2Unorm,
-            packed.to_le_bytes().to_vec(),
-            [255, 128, 0, 170],
+            packed,
+            vec![175, 128, 75, 85, 255, 0, 255, 255],
         ),
     ] {
-        let name = format!("{format:?} {bytes:?}");
+        let converted = |bytes| WindowSnapshotPixels::new(format, 2, 1, bytes, 1).to_rgba8_srgb();
         let mut short = bytes.clone();
         short.pop();
-        assert_eq!(
-            WindowSnapshotPixels::new(format, 1, 1, bytes, 1).to_rgba8_srgb(),
-            Some(expected.to_vec()),
-            "{name}"
-        );
-        assert_eq!(
-            WindowSnapshotPixels::new(format, 1, 1, short, 1).to_rgba8_srgb(),
-            None,
-            "{name}: a row that is cut short is refused"
-        );
+        let mut long = bytes.clone();
+        long.push(0);
+        assert_eq!(converted(bytes), Some(expected), "{format:?}");
+        assert_eq!(converted(short), None, "{format:?}: a byte short");
+        assert_eq!(converted(long), None, "{format:?}: a byte long");
     }
 }
 

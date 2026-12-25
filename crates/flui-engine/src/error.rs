@@ -507,10 +507,10 @@ pub enum Error {
     ///
     /// Apart from [`Error::SurfaceCreation`], because the first often passes
     /// (the window resumes) and a refusal of the driver usually does not, and
-    /// wgpu cannot say which it met: its `CreateSurfaceError` keeps the
-    /// `raw_window_handle::HandleError` as text and never as a `source()`
-    /// (`wgpu-31.0.1/src/api/surface.rs`). So the engine asks the target for
-    /// its handles before it asks wgpu for a surface.
+    /// wgpu does not say which it met: its `CreateSurfaceError` holds the
+    /// `raw_window_handle::HandleError` in a private field, shows its text, and
+    /// never answers it as a `source()` (`wgpu-31.0.1/src/api/surface.rs`). So the
+    /// engine asks the target for its handles before it asks wgpu for a surface.
     #[error(
         "surface target unavailable: the window owner reports its native handle is gone or \
          suspended: {source}"
