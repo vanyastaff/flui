@@ -205,7 +205,7 @@ enum Delivery {
     /// unless an input already carried it, or a change since.
     Capabilities,
     /// An input, and for a key that waited in the FIFO what the platform does with
-    /// one the handler left ([`WindowDelivery::dispatch_key`]).
+    /// one the handler left (`WindowDelivery::dispatch_key`).
     Input(PlatformInput, Option<KeyLeft>),
     Frame(FrameRequest),
     StateChanged,
@@ -984,7 +984,7 @@ impl WindowDelivery {
     /// result is not known until the running method returns (ADR-0207 §7): a
     /// key gets [`DispatchEventResult::DEFERRED_UNHANDLED`], so its platform
     /// default runs now, unless the host waits for the answer
-    /// ([`Self::dispatch_key`]); any other input gets [`DispatchEventResult::DEFERRED`], which suppresses a
+    /// (`Self::dispatch_key`); any other input gets [`DispatchEventResult::DEFERRED`], which suppresses a
     /// default (Win32 mouse promotion) its queued delivery replaces. A
     /// [`PlatformInput::Capabilities`] is a capability change
     /// ([`Self::set_input_capabilities`]).
