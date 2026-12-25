@@ -1872,3 +1872,40 @@ fn an_uncovered_shell_that_does_not_build_again_is_still_asked_for_its_outlet() 
     assert_eq!(builds.get(), built, "the shell was not built again");
     assert_eq!(log.count_containing("mounted no `Outlet<"), 1, "{log}");
 }
+
+#[test]
+fn a_shell_uncovered_with_the_page_that_holds_its_router_is_asked_for_its_outlet() {
+    let host = Rc::new(RefCell::new(None::<RouterHandle<AppRoute>>));
+    let builds = Rc::new(Cell::new(0));
+    let pages = {
+        let (host, builds) = (Rc::clone(&host), Rc::clone(&builds));
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            if *route == AppRoute::Login {
+                *host.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+                return SizedBox::new(10.0, 10.0).boxed();
+            }
+            let builds = Rc::clone(&builds);
+            let shell = move |_route: &AppRoute, _ctx: &dyn BuildContext| {
+                builds.set(builds.get() + 1);
+                SizedBox::new(10.0, 10.0).boxed()
+            };
+            Router::from_stack(vec![settings(SettingsRoute::Index)], shell)
+                .expect("a stack")
+                .boxed()
+        }
+    };
+    let stack = vec![AppRoute::Home, AppRoute::Login];
+    let (mut t, log) = log_capture::capture(|| {
+        let mut t = Tester::mount(Router::from_stack(stack, pages).expect("a stack"));
+        settle(&mut t);
+        t
+    });
+    assert!(builds.get() > 0, "the covered shell was built");
+    assert_eq!(log.count_containing("mounted no `Outlet<"), 0, "{log}");
+    let handle = host.borrow().clone().expect("Login was built");
+    let ((), log) = log_capture::capture(|| {
+        assert_eq!(handle.pop(), Ok(true));
+        settle(&mut t);
+    });
+    assert_eq!(log.count_containing("mounted no `Outlet<"), 1, "{log}");
+}
