@@ -104,8 +104,9 @@ impl Default for WaitingLinks {
 pub struct RunAppLinks(Arc<CrossThreadMutex<Option<Result<AppLinks, UnsupportedReason>>>>);
 
 impl RunAppLinks {
-    /// The links, or why none reaches the application, as it is before the
-    /// run says anything: it declares none.
+    /// The links, or why none reaches the application. Before the run says,
+    /// the application declares none, or the links are those of a run that
+    /// ended on this thread, which open nothing.
     ///
     /// # Errors
     ///
