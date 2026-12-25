@@ -1,9 +1,8 @@
 //! Shared adapter/device acquisition policy for the production GPU stacks.
 //!
 //! Every production `request_adapter`/`request_device` in this crate follows
-//! the same policy; before this module, each site restated it inline and each
-//! wgpu API migration (most recently wgpu 30 adding `apply_limit_buckets`)
-//! had to touch all of them. The policy now lives here once:
+//! one policy, held here, so a wgpu migration that adds a request option
+//! touches one file:
 //!
 //! - `trusted_adapter_options`: the `RequestAdapterOptions` used everywhere.
 //! - `adapter_for` and `device_on`: the adapter a
@@ -96,7 +95,7 @@ impl GpuCapabilities {
 
 /// The one `RequestAdapterOptions` policy for this engine.
 ///
-/// `apply_limit_buckets` is wgpu 30's anti-fingerprinting knob, for embedders
+/// `apply_limit_buckets` is wgpu's anti-fingerprinting knob, for embedders
 /// that expose a GPU to untrusted content (a browser). `false` — this engine's
 /// callers ARE the trusted application, and bucketing would round the
 /// adapter's real limits down to a coarse tier the pipelines would then have

@@ -550,18 +550,16 @@ fn a_wide_grant_snapshot_reports_its_format() {
     };
     assert_eq!(pixels.format, wgpu::TextureFormat::Rgba16Float);
     assert_eq!(pixels.bytes.len(), (size.0 * size.1 * 8) as usize);
-    let srgb = pixels
-        .to_rgba8_srgb()
-        .expect("Rgba16Float converts to 8-bit sRGB RGBA");
-    assert_eq!(srgb.len(), (size.0 * size.1 * 4) as usize);
-    assert!(srgb[0] >= 250, "red channel: {}", srgb[0]);
-    assert!(
-        (srgb[1] as i32 - 128).abs() <= 2,
-        "green channel: {}",
-        srgb[1]
-    );
-    assert!(srgb[2] <= 2, "blue channel: {}", srgb[2]);
-    assert_eq!(srgb[3], 255, "alpha channel");
+    let halves = pixels.bytes.as_chunks::<2>().0;
+    let channel =
+        |index: usize| flui_foundation::half_float::decode(u16::from_le_bytes(halves[index]));
+    for (index, expected) in [1.0, 128.0 / 255.0, 0.0, 1.0].into_iter().enumerate() {
+        let read = channel(index);
+        assert!(
+            (read - expected).abs() <= 1.0 / 255.0,
+            "channel {index}: {read}"
+        );
+    }
 }
 
 /// `ScriptedSlots` can script every refusal kind and pending/timeout/device-loss

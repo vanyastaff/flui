@@ -343,7 +343,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
 
         let shared_clip = RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), 8.0);
         state.save();
-        state.clip_rrect(shared_clip, (64, 64), false);
+        state.clip_rrect(shared_clip, false);
         crate::record::batches::DrawBatcher::draw_image(
             &mut target,
             &state,
@@ -385,7 +385,6 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         state.save();
         state.clip_rrect(
             RRect::from_rect_circular(Rect::from_xywh(2.0, 2.0, 60.0, 60.0), 12.0),
-            (64, 64),
             false,
         );
         state.translate(flui_foundation::geometry::Offset::new(-ulp_boundary, 0.0));

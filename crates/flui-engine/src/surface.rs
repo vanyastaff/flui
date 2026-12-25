@@ -17,7 +17,7 @@ pub(crate) use crate::device::color;
 pub use color::SurfaceColor;
 pub use factory::{PendingSurface, SurfaceFactory};
 pub use pacing::FrameLatency;
-pub use slot::FontReset;
+pub(crate) use slot::FontReset;
 
 /// Whether a window slot has a surface to present to. An offscreen slot's
 /// target is always attached.

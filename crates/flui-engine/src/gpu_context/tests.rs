@@ -891,7 +891,7 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
 fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     use flui_foundation::{ManualClock, MonotonicClock};
 
-    use crate::executor::DeviceHealth;
+    use crate::device::DeviceHealth;
 
     let instances = || INSTANCES_CREATED.with(std::cell::Cell::get);
     let before = instances();
@@ -1680,7 +1680,7 @@ fn noop_context_with_a_wide_gamut_window(
 fn an_answer_nobody_asked_for_is_refused_by_name() {
     use std::num::NonZeroU64;
 
-    use crate::{error::DeviceRequestRefusal, executor::DeviceRequestId};
+    use crate::{device::DeviceRequestId, error::DeviceRequestRefusal};
 
     let (mut context, _factory) = noop_context();
     let ticket = DeviceRequestId::new(NonZeroU64::MIN);
@@ -4022,7 +4022,7 @@ fn a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device() {
-    use crate::executor::DeviceHealth;
+    use crate::device::DeviceHealth;
 
     let Some(context) = context_or_skip() else {
         return;

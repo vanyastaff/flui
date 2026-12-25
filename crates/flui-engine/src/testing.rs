@@ -475,10 +475,11 @@ use flui_platform::{DisplayColor, SubpixelOrder};
 
 use crate::{
     FrameLatency, PendingSurface,
+    device::{DeviceRequestId, DeviceWaker},
     error::{Error, Result},
     executor::{
-        DeviceRequestId, DeviceWaker, FontReset, PresentOutcome, RasterBackend, ScopeEvent,
-        SlotConfig, SlotFrameWaker, SlotId, SlotTarget,
+        FontReset, PresentOutcome, RasterBackend, ScopeEvent, SlotConfig, SlotFrameWaker, SlotId,
+        SlotTarget,
     },
 };
 

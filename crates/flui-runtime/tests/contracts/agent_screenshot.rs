@@ -184,6 +184,61 @@ fn window_screenshot_answers_through_the_runtime() {
     }
 }
 
+/// A capture leaves the runtime as 8-bit sRGB whatever format the host drew
+/// in, a channel past the narrow range cut at its end (ADR-0470, ADR-0472 §4).
+#[test]
+fn a_snapshot_of_every_format_converts_to_rgba8_srgb() {
+    let halves = |channels: [f32; 4]| -> Vec<u8> {
+        channels
+            .into_iter()
+            .flat_map(|channel| flui_foundation::half_float::encode(channel).to_le_bytes())
+            .collect()
+    };
+    // Red 1023, green 512, blue 0, alpha 2 of 3.
+    let packed: u32 = 1023 | (512 << 10) | (2 << 30);
+    for (format, bytes, expected) in [
+        (
+            WindowSnapshotFormat::Rgba8Srgb,
+            vec![10, 20, 30, 40],
+            [10, 20, 30, 40],
+        ),
+        (
+            WindowSnapshotFormat::Bgra8Srgb,
+            vec![10, 20, 30, 40],
+            [30, 20, 10, 40],
+        ),
+        (
+            WindowSnapshotFormat::Rgba16Float,
+            halves([-0.25, 0.5, 1.75, 1.0]),
+            [0, 128, 255, 255],
+        ),
+        (
+            WindowSnapshotFormat::Rgba16Float,
+            halves([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0]),
+            [0, 255, 0, 0],
+        ),
+        (
+            WindowSnapshotFormat::Rgb10a2Unorm,
+            packed.to_le_bytes().to_vec(),
+            [255, 128, 0, 170],
+        ),
+    ] {
+        let name = format!("{format:?} {bytes:?}");
+        let mut short = bytes.clone();
+        short.pop();
+        assert_eq!(
+            WindowSnapshotPixels::new(format, 1, 1, bytes, 1).to_rgba8_srgb(),
+            Some(expected.to_vec()),
+            "{name}"
+        );
+        assert_eq!(
+            WindowSnapshotPixels::new(format, 1, 1, short, 1).to_rgba8_srgb(),
+            None,
+            "{name}: a row that is cut short is refused"
+        );
+    }
+}
+
 /// Over a conversation each `window.screenshot` is its answer's line and, right behind it, the
 /// payload that line announces: numbered from 1, as long as it says, and holding the host's pixels.
 /// An answer to a later request comes after both.

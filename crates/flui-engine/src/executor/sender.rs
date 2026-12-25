@@ -26,7 +26,7 @@ use crate::{
     error::{Error, Result},
 };
 
-pub use crate::device::request::{DeviceRetryStats, DeviceSnapshot, PainterEpoch};
+use crate::device::request::{DeviceRetryStats, DeviceSnapshot, PainterEpoch};
 
 /// Reads the report of the device an executor draws on, from any thread
 /// ([`RasterSender::device_report_reader`]).
@@ -891,8 +891,8 @@ mod speculation {
     use super::{Lifecycle, RasterSender, SharedState};
     use crate::executor::{
         LIFECYCLE_CAPACITY, RasterCommand, RasterSendError, SlotConfig, SlotTarget, SurfaceEvent,
-        SurfaceState,
     };
+    use crate::surface::SurfaceState;
 
     /// A raster thread that drops a slot's surface while the owner's release
     /// is being refused does not have the drop undone by the release's

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use flui_foundation::panic::contain_os_entry;
 
 use crate::{
-    device::{domain::DeviceDomain, recipe::GpuDevice},
+    device::{DeviceRequestId, DeviceWaker, domain::DeviceDomain, recipe::GpuDevice},
     error::{DeviceRequestRefusal, Error, Result},
-    executor::{DeviceRequestId, DeviceWaker, SlotId},
+    executor::SlotId,
     frame::painter_reports::PainterReports,
     gpu_context::{GpuContext, offscreen_texture, slot_device, slots::ContextSlot},
 };

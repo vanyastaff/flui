@@ -85,7 +85,7 @@ pub enum RasterCommand {
     Trim(MemoryPressureLevel),
     /// Adopt `device` in place of the context's device. The owner sends it
     /// after the rebuild was given up
-    /// ([`DeviceHealth::GivenUp`](super::DeviceHealth::GivenUp)), having run
+    /// ([`DeviceHealth::GivenUp`](crate::device::DeviceHealth::GivenUp)), having run
     /// ADR-0244's probe again in fresh instances
     /// ([`GpuContext::probe`](crate::GpuContext::probe)), since the backend
     /// whose rebuilds exhausted the backoff may be the cause (ADR-0305 §8).
