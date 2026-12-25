@@ -818,8 +818,8 @@ impl HeroHandle {
         use flui_rendering::pipeline::PipelineOwner;
         let handle = Self::new(view, None);
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        owner.set_root_render_object(Box::new(flui_objects::RenderSubtreeAnchor::new(
-            handle.inner.seat.anchor(),
+        owner.set_root_render_object(Box::new(flui_rendering::layout::Mounted::new(
+            flui_objects::RenderSubtreeAnchor::new(handle.inner.seat.anchor()),
         )));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(10.0, 10.0))));
         owner

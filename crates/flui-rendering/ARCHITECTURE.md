@@ -118,6 +118,10 @@ What an entry of a hit path carries is one value, `Targets`, that `RenderObject:
 a wrapper and for every other object. Both walks build the entry from it (`Targets::into_entry`), so
 a new kind of target is a field and not a method on three traits.
 
+A node whose configuration names a `SubtreeAnchor` (the hook `identity`) is named there from its
+insertion to its removal. `Mounted` keeps the id, so an update that brings another anchor moves the
+name with nothing marked, and one that keeps the slot leaves it to a node that took it since.
+
 The `clip` hook answers one `PaintClip`, and `Mounted` cuts the picture, the hits and the semantics
 by it (`PaintClip::contains`, `PaintClip::approximate_bounds`), so a type cannot cut one of them and
 leave another. The path a function of the application gives is kept beside that function in the owner

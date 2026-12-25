@@ -8,6 +8,7 @@ use flui_interaction::events::PointerKind;
 use flui_painting::paint::Clip;
 use flui_semantics::SemanticsConfiguration;
 
+use super::hooks::Outside;
 use super::{Boundary, Hit, Line, Mounted, Render, Shown, Targets, Through};
 use crate::RenderResult;
 use crate::constraints::{BoxConstraints, SliverGeometry};
@@ -21,7 +22,7 @@ use crate::context::{
 };
 use crate::input_regions::InputRegionSink;
 use crate::parent_data::{BoxParentData, SliverPhysicalParentData};
-use crate::pipeline::TextSource;
+use crate::pipeline::{LocalRenderInvalidationHandle, TextSource};
 use crate::protocol::{BoxProtocol, ChildRects, MainAxisPosition, Protocol, SliverProtocol};
 use crate::storage::IntrinsicDimension;
 use crate::traits::{HitTestOutcome, PaintClip, PaintEffects, RenderObject, TextBaseline};
@@ -172,6 +173,14 @@ macro_rules! answers_of_both_protocols {
             }
         }
 
+        fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+            self.mount(handle.id());
+        }
+
+        fn detach(&mut self) {
+            self.unmount();
+        }
+
         fn excludes_semantics_subtree(&self) -> bool {
             T::HOOKS
                 .excludes_semantics
@@ -211,7 +220,7 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
             hit_child,
         );
         let in_size = ctx.is_within_own_size();
-        if (!in_size && !T::HOOKS.asks_child_outside_size)
+        if (!in_size && matches!(T::HOOKS.outside, Outside::Misses))
             || self
                 .cut(size)
                 .is_some_and(|clip| !clip.contains(Point::new(position.dx, position.dy)))
@@ -235,11 +244,12 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         })
     }
 
-    /// The hit test misses outside the size but for the two hooks that reach past it (ADR-0440):
-    /// [`Hooks::hit_area`](super::Hooks::hit_area) and
+    /// The hit test misses outside the size but for the hooks that reach past it (ADR-0440):
+    /// [`Hooks::hit_area`](super::Hooks::hit_area),
+    /// [`Hooks::bounds_no_hits`](super::Hooks::bounds_no_hits) and
     /// [`Hooks::asks_child_outside_size`](super::Hooks::asks_child_outside_size).
     fn hit_test_stays_in_size(&self) -> bool {
-        T::HOOKS.hit_area.is_none() && !T::HOOKS.asks_child_outside_size
+        T::HOOKS.hit_area.is_none() && matches!(T::HOOKS.outside, Outside::Misses)
     }
 
     fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {
@@ -328,7 +338,7 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
                     && T::HOOKS.hit_shape.is_none()
                     && T::HOOKS.hit_self.is_none()
                     && T::HOOKS.hit_area.is_none()
-                    && !T::HOOKS.asks_child_outside_size,
+                    && !matches!(T::HOOKS.outside, Outside::ChildShownElsewhere),
                 "a render object with a `clip`, a `hit_shape`, a `hit_self` or a `hit_area` hook, or \
                  that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in \
                  its hit test extent"

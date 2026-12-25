@@ -22,9 +22,10 @@ use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{
-    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Targets, Through,
+    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, SubtreeAnchor, Targets, Through,
 };
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
+use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::{BoxProtocol, Protocol, SliverProtocol};
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::{PaintEffects, PaintFilter, PaintOpacity, RenderObject, TextBaseline};
@@ -941,4 +942,112 @@ fn a_box_without_a_line_has_no_baseline() {
     );
     let node = Mounted::new(Lineless {});
     assert!(!RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(&node));
+}
+
+/// Names itself where it is told to, if anywhere.
+#[derive(Debug, RenderConfig)]
+struct Landmark {
+    #[affects(none)]
+    anchor: Option<SubtreeAnchor>,
+}
+
+impl Inspect for Landmark {
+    fn kind(&self) -> &'static str {
+        "Landmark"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Landmark {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.identity(|node| node.anchor.as_ref());
+}
+
+/// A node is named from its insertion to its removal, and an update moves the name. An update
+/// that keeps the anchor leaves it to a node that took it since, and so does a removal.
+#[test]
+fn a_mounted_node_is_named_in_the_anchor_of_its_configuration() {
+    let (first, second) = (SubtreeAnchor::new(), SubtreeAnchor::new());
+    let named = |anchor: Option<&SubtreeAnchor>| Landmark {
+        anchor: anchor.cloned(),
+    };
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let insert = |owner: &mut PipelineOwner, anchor| {
+        owner.insert::<BoxProtocol>(Box::new(Mounted::new(named(Some(anchor)))))
+    };
+    let update = |owner: &mut PipelineOwner, id, anchor| {
+        let impact = owner
+            .update_render_object::<Mounted<Landmark>>(id, |node| node.update(&mut named(anchor)));
+        assert_eq!(impact, Some(Impact::NONE));
+    };
+
+    let node = insert(&mut owner, &first);
+    assert_eq!(first.get(), Some(node));
+    update(&mut owner, node, Some(&second));
+    assert_eq!((first.get(), second.get()), (None, Some(node)));
+    update(&mut owner, node, None);
+    assert_eq!(second.get(), None);
+    update(&mut owner, node, Some(&first));
+    assert_eq!(first.get(), Some(node));
+
+    let newer = insert(&mut owner, &first);
+    assert_eq!(first.get(), Some(newer));
+    update(&mut owner, node, Some(&first));
+    assert_eq!(first.get(), Some(newer), "kept by the newer node");
+    owner.remove_render_object(node);
+    assert_eq!(
+        first.get(),
+        Some(newer),
+        "a removal takes its own name alone"
+    );
+    owner.remove_render_object(newer);
+    assert_eq!(first.get(), None);
+}
+
+/// Its last field fails when it is compared.
+#[derive(Debug, RenderConfig)]
+struct Faulty {
+    #[affects(none)]
+    anchor: SubtreeAnchor,
+    #[affects(by = fails)]
+    fault: u8,
+}
+
+fn fails(_: &u8, _: &u8) -> Impact {
+    panic!("compared")
+}
+
+impl Inspect for Faulty {
+    fn kind(&self) -> &'static str {
+        "Faulty"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Faulty {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.identity(|node| Some(&node.anchor));
+}
+
+/// An update that panics after it replaced the anchor leaves the node named in the one its
+/// configuration holds, so its removal leaves no name behind.
+#[test]
+fn an_update_that_fails_half_way_leaves_no_stale_name() {
+    let (first, second) = (SubtreeAnchor::new(), SubtreeAnchor::new());
+    let faulty = |anchor: &SubtreeAnchor| Faulty {
+        anchor: anchor.clone(),
+        fault: 0,
+    };
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let node = owner.insert::<BoxProtocol>(Box::new(Mounted::new(faulty(&first))));
+    let mut next = faulty(&second);
+    let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        owner.update_render_object::<Mounted<Faulty>>(node, |shown| shown.update(&mut next))
+    }));
+    assert!(updated.is_err());
+    assert_eq!((first.get(), second.get()), (None, Some(node)));
+    owner.remove_render_object(node);
+    assert_eq!((first.get(), second.get()), (None, None));
 }

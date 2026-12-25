@@ -50,12 +50,15 @@ pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() 
         box_node(RenderStack::new())
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("below"))
             .child(
-                box_node(RenderTapRegion::new(region.id(), anchor.clone()))
-                    .label("region")
-                    .child(
-                        box_node(Mounted::new(RenderIgnorePointer::new(true)))
-                            .child(box_node(RenderColoredBox::green(100.0, 100.0))),
-                    ),
+                box_node(Mounted::new(RenderTapRegion::new(
+                    region.id(),
+                    anchor.clone(),
+                )))
+                .label("region")
+                .child(
+                    box_node(Mounted::new(RenderIgnorePointer::new(true)))
+                        .child(box_node(RenderColoredBox::green(100.0, 100.0))),
+                ),
             ),
     )
     .with_size(Size::new(200.0, 200.0))
@@ -87,18 +90,21 @@ pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() 
     );
 
     let translucent = RenderTester::mount(
-        box_node(RenderTapRegion::new(region.id(), SubtreeAnchor::new()))
-            .label("region")
+        box_node(Mounted::new(RenderTapRegion::new(
+            region.id(),
+            SubtreeAnchor::new(),
+        )))
+        .label("region")
+        .child(
+            box_node(Mounted::new(RenderListener::new(
+                HitTestBehavior::Translucent,
+            )))
+            .label("listener")
             .child(
-                box_node(Mounted::new(RenderListener::new(
-                    HitTestBehavior::Translucent,
-                )))
-                .label("listener")
-                .child(
-                    box_node(Mounted::new(RenderIgnorePointer::new(true)))
-                        .child(box_node(RenderColoredBox::green(100.0, 100.0))),
-                ),
+                box_node(Mounted::new(RenderIgnorePointer::new(true)))
+                    .child(box_node(RenderColoredBox::green(100.0, 100.0))),
             ),
+        ),
     )
     .with_size(Size::new(100.0, 100.0))
     .run_frame();
@@ -116,8 +122,10 @@ pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() 
 
     let anchor = SubtreeAnchor::new();
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let mounted =
-        owner.insert::<BoxProtocol>(Box::new(RenderTapRegion::new(region.id(), anchor.clone())));
+    let mounted = owner.insert::<BoxProtocol>(Box::new(Mounted::new(RenderTapRegion::new(
+        region.id(),
+        anchor.clone(),
+    ))));
     assert_eq!(anchor.get(), Some(mounted));
     owner.remove_render_object(mounted);
     assert_eq!(anchor.get(), None, "a detached region publishes no id");

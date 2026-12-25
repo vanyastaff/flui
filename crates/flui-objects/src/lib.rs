@@ -18,7 +18,7 @@
 //!   delegates, layout builder, container, toolbar items
 //! - `proxy` — paint-effect and annotation proxies (opacity, clips, decoration, color, custom
 //!   paint, backdrop filter, shader mask, physical model, repaint boundary, leader/follower,
-//!   paint and subtree anchors including [`RenderSliverSubtreeAnchor`], semantics annotations,
+//!   paint and subtree anchors, semantics annotations,
 //!   annotated region, visibility, skeleton and shimmer mask, ignore baseline, error box)
 //! - `interaction` — hit-test and visibility proxies (absorb/ignore pointer, listener, mouse
 //!   region, hit slop, content shape, input region, interactive, press pass-through, offstage,
@@ -28,7 +28,7 @@
 //! - `image`: [`RenderImage`] and the [`DisplayDemand`] its layout writes, [`RenderTexture`]
 //! - `scene3d`: [`RenderScene3dView`], a 3D scene over its box, hit where a mesh is, its child
 //!   shown on a mesh
-//! - `sliver` — the `RenderSliver*` objects other than [`RenderSliverSubtreeAnchor`], and
+//! - `sliver`: the `RenderSliver*` objects, and
 //!   the Box viewports: [`RenderViewport`] and [`RenderShrinkWrappingViewport`], which drive them,
 //!   and [`RenderSingleChildViewport`], which scrolls one box
 //!
@@ -95,8 +95,8 @@ pub use proxy::{
     RenderErrorBox, RenderFollowerLayer, RenderIgnoreBaseline, RenderImageFiltered,
     RenderLeaderLayer, RenderMask, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel,
     RenderPhysicalShape, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask,
-    RenderShimmerMask, RenderSkeleton, RenderSliverSubtreeAnchor, RenderSubtreeAnchor,
-    RenderVisibility, SubtreeAnchor, TransformMotion, ValueTrack,
+    RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility, TransformMotion,
+    ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
@@ -104,6 +104,8 @@ pub use proxy::{
 };
 pub use proxy::{PhysicalClipShape, PhysicalClipSource, RenderPhysicalClip, SurfaceOutline};
 pub use shimmer::{ShimmerBand, ShimmerSweep};
+
+pub use flui_rendering::layout::SubtreeAnchor;
 
 // --- flat re-exports (interaction) ---
 pub use interaction::{

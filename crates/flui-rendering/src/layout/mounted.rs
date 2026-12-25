@@ -1,8 +1,9 @@
 //! A configuration as the render tree holds it.
 
+use flui_foundation::RenderId;
 use flui_foundation::inspect::{Fields, Inspect};
 
-use super::{Children, Hooks, RenderConfig};
+use super::{Children, Hooks, RenderConfig, SubtreeAnchor};
 use crate::RenderUpdateImpact;
 
 /// A render object, written as the struct it is configured with.
@@ -28,13 +29,18 @@ pub trait Render: RenderConfig + Inspect + Sized + 'static {
 #[derive(Debug)]
 pub struct Mounted<T> {
     configuration: T,
+    /// The node, from its insertion to its removal.
+    id: Option<RenderId>,
 }
 
 impl<T: Render> Mounted<T> {
     /// A node of `configuration`, to be inserted into a render tree.
     #[must_use]
     pub const fn new(configuration: T) -> Self {
-        Self { configuration }
+        Self {
+            configuration,
+            id: None,
+        }
     }
 
     /// The configuration the node shows.
@@ -48,7 +54,50 @@ impl<T: Render> Mounted<T> {
     /// The replaced values are left in `next`. Their `Drop` is user code: drop `next` once the
     /// render tree is no longer borrowed and the impact is applied.
     pub fn update(&mut self, next: &mut T) -> RenderUpdateImpact {
-        self.configuration.update(next)
+        // A comparison is user code. Where one panics after the anchor was replaced, the node is
+        // still named in the anchor its configuration holds by then.
+        let update = Renaming {
+            from: self.anchor().cloned(),
+            node: self,
+        };
+        update.node.configuration.update(next)
+    }
+
+    /// Names the inserted node to whoever its configuration says.
+    pub(super) fn mount(&mut self, id: RenderId) {
+        self.id = Some(id);
+        if let Some(anchor) = self.anchor() {
+            anchor.publish(id);
+        }
+    }
+
+    /// Takes back the name of the node that leaves the tree.
+    pub(super) fn unmount(&mut self) {
+        if let Some(id) = self.id.take()
+            && let Some(anchor) = self.anchor()
+        {
+            anchor.withdraw(id);
+        }
+    }
+
+    fn anchor(&self) -> Option<&SubtreeAnchor> {
+        T::HOOKS
+            .identity
+            .and_then(|identity| identity(&self.configuration))
+    }
+}
+
+/// An update of a node named in `from`, which its drop names in the anchor the update left.
+struct Renaming<'a, T: Render> {
+    from: Option<SubtreeAnchor>,
+    node: &'a mut Mounted<T>,
+}
+
+impl<T: Render> Drop for Renaming<'_, T> {
+    fn drop(&mut self) {
+        if let Some(id) = self.node.id {
+            SubtreeAnchor::hand_over(self.from.as_ref(), self.node.anchor(), id);
+        }
     }
 }
 

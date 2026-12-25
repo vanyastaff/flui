@@ -63,14 +63,14 @@ impl RenderMouseRegion {
 
     /// The same; one that is not `opaque` hides nothing below it from the pointer.
     #[must_use]
-    pub fn with_opaque(mut self, opaque: bool) -> Self {
+    pub const fn with_opaque(mut self, opaque: bool) -> Self {
         self.opaque = opaque;
         self
     }
 
     /// The same, hit as `behavior` says where its child is not.
     #[must_use]
-    pub fn with_behavior(mut self, behavior: HitTestBehavior) -> Self {
+    pub const fn with_behavior(mut self, behavior: HitTestBehavior) -> Self {
         self.behavior = behavior;
         self
     }

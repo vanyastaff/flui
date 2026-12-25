@@ -3,7 +3,7 @@
 //! `RenderIgnorePointer`, a sliver `RenderOpacity`, `RenderSliverOffstage`,
 //! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClipRect`,
 //! `RenderSliverClipRRect`, `RenderDecoratedSliver`, `RenderSliverLayoutBuilder` and
-//! `RenderSliverSubtreeAnchor`. The rows of what each adds stay in the root's families; the rows
+//! `RenderSubtreeAnchor`. The rows of what each adds stay in the root's families; the rows
 //! here hold what they share: a childless one takes no extent, and one that does not gate its
 //! child reports the child's geometry, a scroll-offset correction included, and finds hits where
 //! the child was laid out.
@@ -18,7 +18,7 @@ use flui_objects::{
     RenderColoredBox, RenderDecoratedSliver, RenderIgnorePointer, RenderOpacity,
     RenderSliverAnimatedOpacity, RenderSliverClipRRect, RenderSliverClipRect,
     RenderSliverConstrainedCrossAxis, RenderSliverLayoutBuilder, RenderSliverOffstage,
-    RenderSliverSemanticsAnnotations, RenderSliverSubtreeAnchor, RenderSliverToBoxAdapter,
+    RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderSubtreeAnchor,
     RenderViewport, SliverBuildInput, SliverConstraintsCell, SubtreeAnchor,
 };
 use flui_painting::styling::{BoxDecoration, Color};
@@ -82,8 +82,8 @@ fn passing_proxies() -> [(&'static str, TreeNode, bool); 13] {
             true,
         ),
         (
-            "RenderSliverSubtreeAnchor",
-            sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())),
+            "RenderSubtreeAnchor",
+            sliver_node(Mounted::new(RenderSubtreeAnchor::new(SubtreeAnchor::new()))),
             false,
         ),
         (
@@ -146,8 +146,8 @@ fn childless_proxies() -> [(&'static str, TreeNode); 12] {
             ),
         ),
         (
-            "RenderSliverSubtreeAnchor",
-            sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())),
+            "RenderSubtreeAnchor",
+            sliver_node(Mounted::new(RenderSubtreeAnchor::new(SubtreeAnchor::new()))),
         ),
         ("RenderSliverLayoutBuilder", sliver_node(layout_builder())),
         (

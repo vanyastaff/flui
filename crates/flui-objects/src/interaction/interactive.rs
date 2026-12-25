@@ -159,7 +159,10 @@ impl RenderInteractive {
             .invalidation
             .as_ref()
             .map(LocalRenderInvalidationHandle::id);
-        SubtreeAnchor::rebind(&mut self.anchor, anchor, mounted);
+        if let Some(id) = mounted {
+            SubtreeAnchor::hand_over(self.anchor.as_ref(), anchor.as_ref(), id);
+        }
+        self.anchor = anchor;
     }
 }
 
@@ -311,7 +314,7 @@ impl RenderBox for RenderInteractive {
 
     fn detach(&mut self) {
         if let (Some(anchor), Some(handle)) = (&self.anchor, self.invalidation.take()) {
-            anchor.clear(handle.id());
+            anchor.withdraw(handle.id());
         }
         self.invalidation = None;
         if let Some(semantics) = &mut self.semantics {

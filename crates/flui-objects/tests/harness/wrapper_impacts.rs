@@ -119,7 +119,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let (seven, other_seven) = (Arc::new(7), Arc::new(7));
     let annotated = |value: &Arc<u32>| RenderAnnotatedRegion::new(Arc::clone(value));
 
-    let table: [(&str, [Impact; 4], Impact); 49] = [
+    let table: [(&str, [Impact; 4], Impact); 51] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -444,6 +444,24 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
                 |cursor| RenderMouseRegion::new().with_cursor(cursor),
                 CursorRequest::Defer,
                 CursorRequest::Show(CursorIcon::Pointer.into())
+            ),
+            NONE,
+        ),
+        (
+            "RenderMouseRegion.opaque",
+            marks!(
+                |opaque| RenderMouseRegion::new().with_opaque(opaque),
+                true,
+                false
+            ),
+            NONE,
+        ),
+        (
+            "RenderMouseRegion.behavior",
+            marks!(
+                |behavior| RenderMouseRegion::new().with_behavior(behavior),
+                opaque,
+                HitTestBehavior::DeferToChild
             ),
             NONE,
         ),
