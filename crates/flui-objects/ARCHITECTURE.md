@@ -174,8 +174,8 @@ tells its `ShownLinksListener` which links have a glyph that is shown, so a link
 `max_lines`, an ellipsis or the edge of the box hides can stop taking focus;
 `set_text` asks for a layout when
 the links change, even where the glyphs do not, since the listener is told by
-a link's place in the text. A link whose children all set their own links covers no text
-(`TextSpan::link_covers_text`): it is no link at all, neither numbered nor
+a link's place in the text. A link whose children all set their own links covers no content
+(`TextSpan::link_covers_content`): it is no link at all, neither numbered nor
 routed. A textless span's semantics label has no glyphs of its own, so its
 node is bounded by the paragraph and still read in its place. The widget rows
 `a_tap_on_a_link_reaches_on_link_at_the_current_text_scale`,

@@ -26,8 +26,9 @@ pub enum InlineSpan {
     /// rich text can carry many child spans. The `Arc` indirection also keeps
     /// the enum small (no `large_enum_variant`).
     Text(Arc<TextSpan>),
-    /// An inline placeholder reserving space for an embedded box.
-    Placeholder(PlaceholderSpan),
+    /// A box in the line. Behind an `Arc` as a text span is, so that a span takes two words in
+    /// its parent's children and in a painter, whichever it is.
+    Placeholder(Arc<PlaceholderSpan>),
 }
 
 impl InlineSpan {
@@ -65,13 +66,13 @@ impl InlineSpan {
     /// This does not change shaping, selection offsets or painted text.
     #[must_use]
     pub fn to_semantics_text(&self) -> String {
-        SemanticsPieces::of(self).collect()
+        semantics_pieces(self).collect()
     }
 
     /// Whether [`Self::to_semantics_text`] is empty, without building it.
     #[must_use]
     pub fn semantics_text_is_empty(&self) -> bool {
-        SemanticsPieces::of(self).all(str::is_empty)
+        semantics_pieces(self).all(str::is_empty)
     }
 
     /// Whether `self` and `other` speak the same [`Self::to_semantics_text`], compared
@@ -84,9 +85,9 @@ impl InlineSpan {
         {
             return true;
         }
-        SemanticsPieces::of(self)
+        semantics_pieces(self)
             .flat_map(str::bytes)
-            .eq(SemanticsPieces::of(other).flat_map(str::bytes))
+            .eq(semantics_pieces(other).flat_map(str::bytes))
     }
 
     /// Returns true if this span has semantic labels.
@@ -112,88 +113,128 @@ impl InlineSpan {
     pub fn layout_affecting_eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Text(a), Self::Text(b)) => a.layout_affecting_eq(b),
-            // Placeholder geometry IS layout: any change re-shapes.
+            // A placeholder's box is layout: any change of it lays the text out again.
             (Self::Placeholder(a), Self::Placeholder(b)) => a == b,
             _ => false,
         }
     }
 
     /// The links of this span tree in document order: each span whose link
-    /// covers some text ([`TextSpan::link_covers_text`]), before its
+    /// covers some content ([`TextSpan::link_covers_content`]), before its
     /// children. A link's position in this list is the identity a paragraph
     /// routes that link's taps, focus and activation by.
     #[must_use]
     pub fn links(&self) -> Vec<&TextLink> {
-        fn collect<'a>(span: &'a TextSpan, links: &mut Vec<&'a TextLink>) {
-            if span.link_covers_text() {
-                links.extend(span.link.as_ref());
-            }
-            for child in &span.children {
-                collect(child, links);
+        DocumentOrder::of(self)
+            .filter_map(|span| match span {
+                Self::Text(span) if span.link_covers_content() => span.link.as_ref(),
+                Self::Text(_) | Self::Placeholder(_) => None,
+            })
+            .collect()
+    }
+
+    /// How many measured placeholders the tree holds: one box is given for each
+    /// ([`TextMeasurement::placeholders`](crate::TextMeasurement::placeholders)).
+    #[must_use]
+    pub fn measured_placeholders(&self) -> usize {
+        DocumentOrder::of(self)
+            .filter(
+                |span| matches!(span, Self::Placeholder(placeholder) if placeholder.is_measured()),
+            )
+            .count()
+    }
+
+    /// The byte offset in [`Self::to_plain_text`] of each placeholder's character, in text
+    /// order, with the ordinal of each measured one; `None` for a fixed one.
+    #[must_use]
+    pub fn placeholder_offsets(&self) -> Vec<(usize, Option<PlaceholderOrdinal>)> {
+        let mut offsets = Vec::new();
+        let mut offset = 0;
+        let mut ordinals = PlaceholderOrdinal::in_order();
+        for span in DocumentOrder::of(self) {
+            match span {
+                Self::Text(span) => offset += span.text.as_deref().map_or(0, str::len),
+                Self::Placeholder(placeholder) => {
+                    let ordinal = placeholder.is_measured().then(|| ordinals.next()).flatten();
+                    offsets.push((offset, ordinal));
+                    offset += OBJECT_REPLACEMENT.len();
+                }
             }
         }
-        let mut links = Vec::new();
-        if let Self::Text(root) = self {
-            collect(root, &mut links);
-        }
-        links
+        offsets
     }
 }
 
-/// What a placeholder contributes to a paragraph's plain and spoken text.
-const OBJECT_REPLACEMENT: &str = "\u{FFFC}";
+/// What a placeholder contributes to a paragraph's plain and spoken text, and the character it
+/// is shaped as.
+pub(crate) const OBJECT_REPLACEMENT: &str = "\u{FFFC}";
+
+/// The spans of a tree in document order: a span before its children, the children in order.
+/// Text offsets, links, spoken text and placeholder ordinals are all counted in it.
+struct DocumentOrder<'a> {
+    /// The root, not yet yielded.
+    root: Option<&'a InlineSpan>,
+    /// The children still to visit, innermost span last. Inline up to a
+    /// nesting depth no authored paragraph reaches, so a walk allocates nothing.
+    pending: SmallVec<[std::slice::Iter<'a, InlineSpan>; 8]>,
+}
+
+impl<'a> DocumentOrder<'a> {
+    fn of(root: &'a InlineSpan) -> Self {
+        Self {
+            root: Some(root),
+            pending: SmallVec::new(),
+        }
+    }
+
+    /// The spans beneath `span`, without itself.
+    fn beneath(span: &'a TextSpan) -> Self {
+        Self {
+            root: None,
+            pending: smallvec::smallvec![span.children.iter()],
+        }
+    }
+}
+
+impl<'a> Iterator for DocumentOrder<'a> {
+    type Item = &'a InlineSpan;
+
+    fn next(&mut self) -> Option<&'a InlineSpan> {
+        let span = match self.root.take() {
+            Some(root) => root,
+            None => loop {
+                match self.pending.last_mut()?.next() {
+                    Some(span) => break span,
+                    None => {
+                        self.pending.pop();
+                    }
+                }
+            },
+        };
+        if let InlineSpan::Text(text) = span
+            && !text.children.is_empty()
+        {
+            self.pending.push(text.children.iter());
+        }
+        Some(span)
+    }
+}
+
+/// What `span` itself adds to the plain text, without its children.
+fn plain_piece(span: &InlineSpan) -> &str {
+    match span {
+        InlineSpan::Text(span) => span.text.as_deref().unwrap_or_default(),
+        InlineSpan::Placeholder(_) => OBJECT_REPLACEMENT,
+    }
+}
 
 /// The pieces of [`InlineSpan::to_semantics_text`] in order: each span's
 /// authored label, or else its text, before its children's.
-struct SemanticsPieces<'a> {
-    /// The root's piece, not yet yielded.
-    root: Option<&'a str>,
-    /// The children still to visit, innermost span last. Inline up to a
-    /// nesting depth no authored paragraph reaches, so a walk allocates nothing.
-    pending: SmallVec<[std::slice::Iter<'a, TextSpan>; 8]>,
-}
-
-impl<'a> SemanticsPieces<'a> {
-    fn of(span: &'a InlineSpan) -> Self {
-        match span {
-            InlineSpan::Text(root) => Self {
-                root: Self::piece(root),
-                pending: smallvec::smallvec![root.children.iter()],
-            },
-            InlineSpan::Placeholder(_) => Self {
-                root: Some(OBJECT_REPLACEMENT),
-                pending: SmallVec::new(),
-            },
-        }
-    }
-
-    fn piece(span: &TextSpan) -> Option<&str> {
-        span.semantics_label.as_deref().or(span.text.as_deref())
-    }
-}
-
-impl<'a> Iterator for SemanticsPieces<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-        if let Some(root) = self.root.take() {
-            return Some(root);
-        }
-        loop {
-            let siblings = self.pending.last_mut()?;
-            match siblings.next() {
-                Some(span) => {
-                    self.pending.push(span.children.iter());
-                    if let Some(piece) = Self::piece(span) {
-                        return Some(piece);
-                    }
-                }
-                None => {
-                    self.pending.pop();
-                }
-            }
-        }
-    }
+fn semantics_pieces(span: &InlineSpan) -> impl Iterator<Item = &str> {
+    DocumentOrder::of(span).filter_map(|span| match span {
+        InlineSpan::Text(span) => span.semantics_label.as_deref().or(span.text.as_deref()),
+        InlineSpan::Placeholder(_) => Some(OBJECT_REPLACEMENT),
+    })
 }
 
 impl From<TextSpan> for InlineSpan {
@@ -206,7 +247,7 @@ impl From<TextSpan> for InlineSpan {
 impl From<PlaceholderSpan> for InlineSpan {
     #[inline]
     fn from(span: PlaceholderSpan) -> Self {
-        Self::Placeholder(span)
+        Self::Placeholder(Arc::new(span))
     }
 }
 
@@ -275,7 +316,7 @@ pub struct TextSpan {
     /// Style for this span.
     pub style: Option<TextStyle>,
     /// Child spans.
-    pub children: Vec<TextSpan>,
+    pub children: Vec<InlineSpan>,
     /// Semantic label for accessibility.
     pub semantics_label: Option<String>,
     /// Mouse cursor over this span's text. Unset, a link that something
@@ -346,10 +387,10 @@ impl TextSpan {
     /// Creates a span with only children (no direct text).
     #[must_use]
     #[inline]
-    pub fn with_children(children: Vec<TextSpan>) -> Self {
+    pub fn with_children(children: Vec<impl Into<InlineSpan>>) -> Self {
         Self {
             text: None,
-            children,
+            children: children.into_iter().map(Into::into).collect(),
             ..Default::default()
         }
     }
@@ -365,8 +406,8 @@ impl TextSpan {
     /// Adds a child span.
     #[must_use]
     #[inline]
-    pub fn with_child(mut self, child: TextSpan) -> Self {
-        self.children.push(child);
+    pub fn with_child(mut self, child: impl Into<InlineSpan>) -> Self {
+        self.children.push(child.into());
         self
     }
 
@@ -394,42 +435,35 @@ impl TextSpan {
         self
     }
 
-    /// Whether this span sets a link that covers some text: its own, or a
-    /// descendant's that sets no link in between. A link whose children
-    /// all set their own, or carry no text, links nothing a reader could
-    /// see, tap or focus.
+    /// Whether this span sets a link that covers some content: its own text or a
+    /// descendant's, or a placeholder of either form, with no other link in
+    /// between. A link whose children all set their own, or hold neither, links
+    /// nothing a reader could see, tap or focus.
     #[must_use]
-    pub fn link_covers_text(&self) -> bool {
-        fn has_unlinked_text(span: &TextSpan) -> bool {
+    pub fn link_covers_content(&self) -> bool {
+        fn has_unlinked_content(span: &TextSpan) -> bool {
             span.text.as_deref().is_some_and(|text| !text.is_empty())
-                || span
-                    .children
-                    .iter()
-                    .any(|child| child.link.is_none() && has_unlinked_text(child))
+                || span.children.iter().any(|child| match child {
+                    InlineSpan::Text(child) => child.link.is_none() && has_unlinked_content(child),
+                    InlineSpan::Placeholder(_) => true,
+                })
         }
-        self.link.is_some() && has_unlinked_text(self)
+        self.link.is_some() && has_unlinked_content(self)
     }
 
     /// Returns the plain text content of this span and all children.
     #[must_use]
-    #[inline]
     pub fn to_plain_text(&self) -> String {
-        let mut result = String::new();
-        let mut stack = vec![self];
-        while let Some(span) = stack.pop() {
-            if let Some(text) = &span.text {
-                result.push_str(text);
-            }
-            for child in span.children.iter().rev() {
-                stack.push(child);
-            }
-        }
+        let mut result = self.text.clone().unwrap_or_default();
+        result.extend(DocumentOrder::beneath(self).map(plain_piece));
         result
     }
 
-    /// Visits this span and its children.
+    /// Visits this text span and the text spans beneath it; a placeholder has no
+    /// text and is not visited.
     ///
-    /// The visitor returns false to stop traversal.
+    /// The visitor returns false to leave out the spans beneath the one it was
+    /// given.
     #[inline]
     pub fn visit<F>(&self, visitor: &mut F)
     where
@@ -439,7 +473,10 @@ impl TextSpan {
             return;
         }
         for child in &self.children {
-            child.visit(visitor);
+            match child {
+                InlineSpan::Text(child) => child.visit(visitor),
+                InlineSpan::Placeholder(_) => {}
+            }
         }
     }
 
@@ -479,183 +516,120 @@ impl TextSpan {
     }
 }
 
-/// Placeholder for inline objects (images, widgets, etc.) in text.
+/// Who gives a placeholder its box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "text layout handles each form, and a `_` arm would give a placeholder no box"
+)]
+pub enum PlaceholderSize {
+    /// The span states it, in logical pixels.
+    Fixed {
+        /// Width of the box.
+        width: f64,
+        /// Height of the box.
+        height: f64,
+        /// From the box's top down to its baseline; `None` is the bottom edge.
+        baseline_offset: Option<f64>,
+    },
+    /// The owner of the paragraph's children measures it, and gives its
+    /// [`PlaceholderDimensions`] with each measurement of the text.
+    Measured,
+}
+
+/// A box in a line of text: an image, a chip or a widget between the words.
 ///
-/// Reserves space in a text layout for non-text content with specified
-/// dimensions and alignment.
+/// The box takes one position in the text, a U+FFFC of
+/// [`InlineSpan::to_plain_text`], and is aligned against the font of the span
+/// that holds it.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlaceholderSpan {
-    /// Width of the placeholder.
-    pub width: f64,
-    /// Height of the placeholder.
-    pub height: f64,
-    /// Alignment of the placeholder.
+    /// Who gives the box its size.
+    pub size: PlaceholderSize,
+    /// Where the box stands against the span that holds it.
     pub alignment: PlaceholderAlignment,
-    /// Baseline to align to.
-    pub baseline: Option<TextBaseline>,
-    /// Offset from baseline.
-    pub baseline_offset: f64,
+    /// The baseline of a measured box that [`PlaceholderAlignment::Baseline`] reads.
+    pub baseline: TextBaseline,
 }
 
 impl PlaceholderSpan {
-    /// Creates a new placeholder span.
+    /// A box of the stated size whose baseline is its bottom edge.
     #[must_use]
-    #[inline]
-    pub fn new(width: f64, height: f64, alignment: PlaceholderAlignment) -> Self {
+    pub fn fixed(width: f64, height: f64, alignment: PlaceholderAlignment) -> Self {
         Self {
-            width,
-            height,
+            size: PlaceholderSize::Fixed {
+                width,
+                height,
+                baseline_offset: None,
+            },
             alignment,
-            baseline: None,
-            baseline_offset: 0.0,
+            baseline: TextBaseline::Alphabetic,
         }
     }
 
-    /// Sets the baseline alignment.
+    /// A box the paragraph's child at its ordinal sizes.
     #[must_use]
-    #[inline]
-    pub fn with_baseline(mut self, baseline: TextBaseline, offset: f64) -> Self {
-        self.baseline = Some(baseline);
-        self.baseline_offset = offset;
-        self
-    }
-
-    /// Returns the width.
-    #[must_use]
-    #[inline]
-    pub const fn width(&self) -> f64 {
-        self.width
-    }
-
-    /// Returns the height.
-    #[must_use]
-    #[inline]
-    pub const fn height(&self) -> f64 {
-        self.height
-    }
-
-    /// Returns the alignment.
-    #[must_use]
-    #[inline]
-    pub const fn alignment(&self) -> PlaceholderAlignment {
-        self.alignment
-    }
-
-    /// Returns the area (width * height).
-    #[must_use]
-    #[inline]
-    pub const fn area(&self) -> f64 {
-        self.width * self.height
-    }
-
-    /// Returns the aspect ratio (width / height).
-    #[must_use]
-    #[inline]
-    pub fn aspect_ratio(&self) -> f64 {
-        if self.height == 0.0 {
-            f64::INFINITY
-        } else {
-            self.width / self.height
+    pub fn measured(alignment: PlaceholderAlignment) -> Self {
+        Self {
+            size: PlaceholderSize::Measured,
+            alignment,
+            baseline: TextBaseline::Alphabetic,
         }
+    }
+
+    fn is_measured(&self) -> bool {
+        matches!(self.size, PlaceholderSize::Measured)
     }
 }
 
-/// Computed dimensions for a placeholder in laid-out text.
-///
-/// Similar to `PlaceholderSpan`, but used to represent the actual
-/// computed dimensions after text layout.
-#[derive(Debug, Clone, PartialEq)]
+/// What the owner of a measured placeholder's box measured, in logical pixels: the span states
+/// the alignment and the baseline it is read at.
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlaceholderDimensions {
-    /// Width of the placeholder.
+    /// Width of the box.
     pub width: f64,
-    /// Height of the placeholder.
+    /// Height of the box.
     pub height: f64,
-    /// Alignment of the placeholder.
-    pub alignment: PlaceholderAlignment,
-    /// Baseline to align to.
-    pub baseline: Option<TextBaseline>,
-    /// Offset from baseline.
-    pub baseline_offset: f64,
+    /// From the box's top down to its baseline; `None` is the bottom edge.
+    pub baseline_offset: Option<f64>,
 }
 
-impl PlaceholderDimensions {
-    /// Creates new placeholder dimensions.
-    #[must_use]
-    #[inline]
-    pub fn new(
-        width: f64,
-        height: f64,
-        alignment: PlaceholderAlignment,
-        baseline: Option<TextBaseline>,
-        baseline_offset: f64,
-    ) -> Self {
-        Self {
-            width,
-            height,
-            alignment,
-            baseline,
-            baseline_offset,
-        }
-    }
+/// The place of a measured placeholder among the measured placeholders of a span tree, in
+/// document order: a span before its children, the children in order.
+///
+/// The n-th belongs to the paragraph's n-th child. It is derived from the tree
+/// ([`InlineSpan::placeholder_offsets`]) and names nothing beyond it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PlaceholderOrdinal(u32);
 
-    /// Returns the width.
-    #[must_use]
-    #[inline]
-    pub const fn width(&self) -> f64 {
-        self.width
-    }
-
-    /// Returns the height.
-    #[must_use]
-    #[inline]
-    pub const fn height(&self) -> f64 {
-        self.height
-    }
-
-    /// Returns the alignment.
-    #[must_use]
-    #[inline]
-    pub const fn alignment(&self) -> PlaceholderAlignment {
-        self.alignment
-    }
-
-    /// Returns the area (width * height).
-    #[must_use]
-    #[inline]
-    pub const fn area(&self) -> f64 {
-        self.width * self.height
-    }
-
-    /// Returns the aspect ratio (width / height).
-    #[must_use]
-    #[inline]
-    pub fn aspect_ratio(&self) -> f64 {
-        if self.height == 0.0 {
-            f64::INFINITY
-        } else {
-            self.width / self.height
-        }
+impl PlaceholderOrdinal {
+    /// The ordinals from the first on.
+    pub(crate) fn in_order() -> impl Iterator<Item = Self> {
+        (0..=u32::MAX).map(Self)
     }
 }
 
-/// Vertical alignment for placeholders in text.
+/// Where a placeholder's box stands against the span that holds it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum PlaceholderAlignment {
-    /// Align to baseline.
+    /// The box's baseline on the span's baseline; a box without one sits on it with its
+    /// bottom edge.
     #[default]
     Baseline,
-    /// Align above baseline.
+    /// Its bottom edge on the baseline.
     AboveBaseline,
-    /// Align below baseline.
+    /// Its top edge on the baseline.
     BelowBaseline,
-    /// Align to top of text.
+    /// Its top edge at the top of the span's ascent.
     Top,
-    /// Align to bottom of text.
+    /// Its bottom edge at the bottom of the span's descent.
     Bottom,
-    /// Align to middle of text.
+    /// Its middle half an x-height above the baseline, as CSS centres an inline box: on the
+    /// lowercase letters rather than on the middle of the ascent and descent.
     Middle,
 }

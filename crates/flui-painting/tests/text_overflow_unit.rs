@@ -468,7 +468,7 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
     } = TextSpan {
         text: Some("narrow".to_owned()),
         style: Some(TextStyle::new().with_font_size(30.0)),
-        children: vec![TextSpan::new("!")],
+        children: vec![TextSpan::new("!").into()],
         semantics_label: Some("a label".to_owned()),
         mouse_cursor: Some(CursorIcon::Pointer),
         link: Some(TextLink::new("https://example.com")),

@@ -923,7 +923,7 @@ impl Inspect for RenderParagraph {
     }
 }
 
-/// The text of every run of a span tree, in reading order.
+/// The text of every run of a span tree, in reading order: a placeholder is its one character.
 struct TextRuns<'a>(&'a TextSpan);
 
 impl Seq for TextRuns<'_> {
@@ -933,7 +933,10 @@ impl Seq for TextRuns<'_> {
                 item(Value::Str(text));
             }
             for child in &span.children {
-                walk(child, item);
+                match child {
+                    InlineSpan::Text(child) => walk(child, item),
+                    InlineSpan::Placeholder(_) => item(Value::Str(links::PLACEHOLDER)),
+                }
             }
         }
         walk(self.0, item);

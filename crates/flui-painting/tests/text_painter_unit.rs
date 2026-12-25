@@ -961,7 +961,7 @@ fn a_placeholder_root_lays_out_as_an_object_replacement_character() {
             .expect("valid fixture lays out");
         painter.size()
     };
-    let placeholder = laid_out(InlineSpan::from(PlaceholderSpan::new(
+    let placeholder = laid_out(InlineSpan::from(PlaceholderSpan::fixed(
         4.0,
         4.0,
         PlaceholderAlignment::Middle,

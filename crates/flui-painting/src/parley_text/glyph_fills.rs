@@ -12,7 +12,7 @@ use super::ParagraphLayout;
 use crate::display_list::{GlyphFill, OwnFill, PlacedFills, UNFILLED};
 use crate::styling::{Color, Gradient};
 use crate::text_layout::span_fill;
-use crate::typography::{InlineSpan, TextFill, TextSpan};
+use crate::typography::{InlineSpan, OBJECT_REPLACEMENT, TextFill, TextSpan};
 
 /// What each span's glyphs are painted with, in shaping order, where it is not
 /// what the paragraph is drawn with. Two texts of one shaping paint alike when theirs are equal,
@@ -150,6 +150,11 @@ fn shaped_under(root: &TextSpan, drawn: Option<Color>) -> Shaped {
         differ: false,
     };
     for child in &root.children {
+        let InlineSpan::Text(child) = child else {
+            // A placeholder is shaped as one span, whose box takes no fill.
+            shaped.count += 1;
+            continue;
+        };
         let own = child.style.as_ref().and_then(span_fill);
         let under = shaped_under(child, drawn);
         shaped.count += under.count;
@@ -201,6 +206,11 @@ impl Collected {
             self.bytes += text.len();
         }
         for child in &span.children {
+            let InlineSpan::Text(child) = child else {
+                self.own.spans.push(None);
+                self.bytes += OBJECT_REPLACEMENT.len();
+                continue;
+            };
             self.add(child, child.style.as_ref().and_then(span_fill), has);
         }
         let place = own.and_then(|own| own.place.get());
