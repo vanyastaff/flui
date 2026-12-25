@@ -1381,14 +1381,13 @@ The limits of `flui-engine`, each stated where the code holds it:
   interpolated by a bilinear read of its own: a minified crop of the first and a crop with the second can
   take a share of a neighbour's texel there (ADR-0501 §2).
 
-### A glyph dropped for room waits for the window's next frame
+### A glyph page at its limit can leave a glyph out
 
 > **Environments:** all · **Who it hurts:** An application whose windows show more text at once than the largest glyph page holds, and one that stops drawing while its pages are at their fullest · **Parity:** none (the engine)
 
 What ADR-0511's pages of tiles leave open:
 
-- A glyph that finds no room is left out of its frame. The end of that frame makes room where cleaning is certain to regain it, and the window owes the full repaint that draws the glyph (`FrameProtocol`), but nothing asks the host for that frame: a window with no other reason to draw shows the text without the glyph until it has one. Closed when the frame's report asks the scheduler for the next frame.
-- Two windows whose glyphs overflow even the largest page together take each other's tiles, and with them the kept recordings that name those tiles, on every frame. A second texture for the overflow is the next step ADR-0511 names, once a device shows the case.
+- Two windows whose glyphs overflow even the largest page together take each other's tiles, and with them the kept recordings that name those tiles, on every frame. A scene asks for one more draw of itself and no second (ADR-0511 §2), so such a window at rest can show its text without a glyph until something in it changes. A second texture for the overflow is the next step ADR-0511 names, once a device shows the case.
 - What a draw reads of a tile is counted once for each recording, so a few letters that many recordings share can count as the whole tile. Where every tile of a full page holds such letters, the page is not packed anew, and a new glyph stays out until the text changes. Closed when a tile knows which of its glyphs a draw read.
 - Cleaning counts on tiles half full, the least a page packed anew is sure to reach, though the glyphs fill them by 72 to 82 percent (ADR-0511). So where one draw reads more than half of every tile of a full page, a new glyph stays out until the text changes. On the largest page that is eight million texels of glyphs, as many as a 4K screen has, in one draw.
 - A glyph taller or wider than 508 texels needs cells side by side. On a page at its limit it can stay out although as many cells are free or unread, where no such place is left without another large glyph or tiles the text needs back. And a frame that takes cells already taken (ADR-0511 §2, step 4) goes by age alone, so of two windows that draw in turn, each with such a glyph, one can rasterize its glyph anew on every draw. Closed when a full page can move a tile.
