@@ -11,7 +11,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::act::{ActOutcome, Effect, JournalSpan};
-
 use crate::error::{ErrorCode, ErrorObject};
 use crate::input::{ActionSequence, InputPath};
 use crate::method::WindowMethod;

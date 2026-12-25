@@ -601,6 +601,26 @@ fn app_run() {
                 app_run::an_application_that_does_not_start_says_why as fn(),
             ),
             (
+                "app_run::an_application_that_quits_under_the_end_ends_the_test_clean",
+                app_run::an_application_that_quits_under_the_end_ends_the_test_clean as fn(),
+            ),
+            (
+                "app_run::a_failure_names_the_window_it_happened_in",
+                app_run::a_failure_names_the_window_it_happened_in as fn(),
+            ),
+            (
+                "app_run::a_timer_rings_in_a_covered_window",
+                app_run::a_timer_rings_in_a_covered_window as fn(),
+            ),
+            (
+                "app_run::a_panic_that_ends_the_run_is_what_the_next_step_says",
+                app_run::a_panic_that_ends_the_run_is_what_the_next_step_says as fn(),
+            ),
+            (
+                "app_run::the_applications_own_handler_still_hears_its_failures",
+                app_run::the_applications_own_handler_still_hears_its_failures as fn(),
+            ),
+            (
                 "app_run::a_run_ends_with_its_last_connection",
                 app_run::a_run_ends_with_its_last_connection as fn(),
             ),

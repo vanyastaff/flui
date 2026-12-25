@@ -5,14 +5,18 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_app::testing::AppRun;
 use flui_app::{AppConfig, AppHandle, Application, ExitPolicy};
 use flui_native::testing::HeadlessPlatform;
+use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
 use flui_protocol::client::{Connection as _, FRAME, VirtualClock as _};
 use flui_protocol::report::{Outcome, UnpassedCheck};
 use flui_protocol::wait::Condition;
+use flui_runtime::frame_failure::{FrameFailureHandler, FrameFailureHandlerFactory};
 use flui_scheduler::{AsyncDriver, TaskToken, TimerHandle};
 use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::{
@@ -33,6 +37,36 @@ struct Shared {
     app: Rc<RefCell<Option<AppHandle>>>,
     /// Whether the state panics as it is disposed of.
     breaks: Rc<Cell<bool>>,
+    /// The same of the second window's state.
+    settings_break: Rc<Cell<bool>>,
+}
+
+/// The view of the second window.
+#[derive(Clone, StatefulView)]
+struct Settings {
+    dark: Rc<dyn Fn(&str)>,
+    breaks: Rc<Cell<bool>>,
+}
+
+struct SettingsState(Rc<Cell<bool>>);
+
+impl StatefulView for Settings {
+    type State = SettingsState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> SettingsState {
+        SettingsState(Rc::clone(&self.breaks))
+    }
+}
+
+impl ViewState<Settings> for SettingsState {
+    fn dispose(&mut self) {
+        assert!(!self.0.get(), "the settings broke");
+    }
+
+    fn build(&self, view: &Settings, _ctx: &dyn BuildContext) -> impl IntoView {
+        let dark = Rc::clone(&view.dark);
+        RawButton::new(Text::new("Dark mode")).on_pressed(move |_| dark("Dark"))
+    }
 }
 
 #[derive(Clone, StatefulView)]
@@ -101,14 +135,15 @@ impl ViewState<Home> for HomeState {
         };
         let open = {
             let (windows, opened) = (self.windows.clone(), Rc::clone(&self.shared.opened));
+            let breaks = Rc::clone(&self.shared.settings_break);
             Box::new(move || {
                 let window = windows
                     .open(
                         NewWindow::new().title("Settings"),
-                        RawButton::new(Text::new("Dark mode")).on_pressed({
-                            let say = Rc::clone(&say);
-                            move |_| say("Dark")
-                        }),
+                        Settings {
+                            dark: Rc::clone(&say) as Rc<dyn Fn(&str)>,
+                            breaks: Rc::clone(&breaks),
+                        },
                     )
                     .expect("the runner admits the open");
                 opened.replace(Some(window));
@@ -336,4 +371,126 @@ pub(crate) fn a_run_ends_with_its_last_connection() {
 
     let (again, _shared) = start();
     Tester::attach_any(again).finish();
+}
+
+/// The application quits, and its window closes, on its own once the last step is over: neither
+/// is a failure of the end that meets it halfway.
+pub(crate) fn an_application_that_quits_under_the_end_ends_the_test_clean() {
+    let (run, shared) = start();
+    let t = Tester::attach_any(run);
+    let app = shared.app.take().expect("the application is up");
+    app.request_quit().expect("the loop takes the quit");
+    t.finish();
+}
+
+/// A step fails for what broke in any window of the application, and says which window it was
+/// where that is not the step's own.
+pub(crate) fn a_failure_names_the_window_it_happened_in() {
+    let (run, shared) = start();
+    let mut main = Tester::attach_any(run);
+    main.tap(&find::button("Settings"));
+    let mut settings = main
+        .connection_mut()
+        .next_window()
+        .expect("the button opened a window");
+    let window = settings.window().expect("it is connected");
+    shared.settings_break.set(true);
+    let native = settings.native_window().expect("it is open");
+    assert!(native.simulate_close(), "nothing holds the window");
+
+    let error = main
+        .try_tap(&find::button("Fade"))
+        .expect_err("the settings broke as they closed");
+    let why = format!(
+        "the application failed: in window {window}: a callback panicked: the settings broke"
+    );
+    assert!(error.to_string().contains(&why), "{error}");
+    assert_eq!(settings.finish(&settings.end_checks()), [], "told once");
+    main.finish();
+}
+
+/// A timer rings in a window nobody sees, which has no frames: the loop gives the application its
+/// turn when the timer is due.
+pub(crate) fn a_timer_rings_in_a_covered_window() {
+    let (run, shared) = start();
+    let mut t = Tester::attach_any(run);
+    t.tap(&find::button("Later"));
+    let native = t.connection_mut().native_window().expect("it is open");
+    native.simulate_occlusion(true);
+    t.pump_for(LATER * 2);
+    assert_eq!(*shared.status.borrow(), "Rang");
+    native.simulate_occlusion(false);
+    t.expect(&find::text("Status: Rang"), matcher::exists());
+    t.finish();
+}
+
+/// What the operating system opens the application with reaches it as it does a running one, and
+/// a panic there, which ends the run, is what the next step fails with.
+pub(crate) fn a_panic_that_ends_the_run_is_what_the_next_step_says() {
+    let opened = Rc::new(Cell::new(0));
+    let count = Rc::clone(&opened);
+    let application = Application::new().on_open_files(move |files: &[OpenedFile], _| {
+        count.set(count.get() + files.len());
+        assert!(files.len() == 1, "one note at a time");
+    });
+    let mut t = Tester::attach_any(AppRun::start(application, Text::new("Notes")));
+    let open = |t: &mut Tester<AppRun>, files: &[&str]| {
+        let files = files.iter().map(OpenedFile::new);
+        let target = OpenTarget::Application;
+        let app = t.connection_mut().app().expect("the test goes on");
+        app.open(Opened::bounded([], files, target, Launch::Running).0);
+    };
+    open(&mut t, &["/a.note"]);
+    t.pump();
+    assert_eq!(opened.get(), 1);
+
+    open(&mut t, &["/b.note", "/c.note"]);
+    let error = t
+        .try_expect(&find::text("Notes"), matcher::exists())
+        .expect_err("the application's own code ended it");
+    let why = "the application failed: the run panicked: one note at a time";
+    assert!(error.to_string().contains(why), "{error}");
+    drop(error);
+    let report = t.try_finish().expect_err("the run ended with a panic");
+    let reasons = failed(&report.unpassed, "run");
+    assert_eq!(reasons, ["the run panicked: one note at a time"]);
+}
+
+/// The application's own handler of frame failures hears them beside the test, and a check the
+/// run cannot make is not passed over.
+pub(crate) fn the_applications_own_handler_still_hears_its_failures() {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&heard);
+    let handlers = FrameFailureHandlerFactory::new(move || {
+        let count = Arc::clone(&count);
+        FrameFailureHandler::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        })
+    });
+    let application = Application::new().config(AppConfig::new().frame_failure_handler(handlers));
+    let root =
+        RawButton::new(Text::new("Break")).on_pressed(|_| -> () { panic!("the button broke") });
+    let mut t = Tester::attach_any(AppRun::start(application, root));
+    t.try_tap(&find::button("Break"))
+        .expect_err("the button's handler panicked");
+    assert_eq!(heard.load(Ordering::Relaxed), 1);
+
+    let run = t.connection_mut();
+    let asked = run.end_checks().drop_ledger(true).left_behind(true);
+    let unread: Vec<_> = run
+        .finish(&asked)
+        .iter()
+        .map(|unpassed| {
+            let check = unpassed.check();
+            let unread = matches!(check.outcome, Outcome::CannotVerify { .. });
+            (check.name.clone(), unread)
+        })
+        .collect();
+    assert_eq!(
+        unread,
+        [
+            ("drop_ledger".to_owned(), true),
+            ("left_behind".to_owned(), true)
+        ]
+    );
 }

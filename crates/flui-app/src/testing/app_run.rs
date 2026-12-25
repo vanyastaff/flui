@@ -26,7 +26,7 @@ use flui_runtime::frame_failure::{
     FrameFailureHandler, FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport,
 };
 use flui_view::View;
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
+use flui_view::dev_agent::{AgentWindow, DevAgentHook, WindowLease};
 
 use super::{HeadlessRun, HeadlessRunHandle, RunExit, StandInRenderer};
 use crate::app::Application;
@@ -82,6 +82,8 @@ pub struct AppRun {
 
 /// What a connection holds until the end of its test.
 struct Open {
+    /// The test is at its end: what fails now is the end's to report, not a step's.
+    ending: bool,
     lease: WindowLease,
     /// A clone keeps the window's semantics collected while it lives.
     _window: AgentWindow,
@@ -94,9 +96,35 @@ struct App {
     clock: ManualClock,
     opened: Receiver<AgentWindow>,
     /// What the application's code failed with and its runtimes contained.
-    failures: Receiver<String>,
+    failures: Receiver<Failure>,
     /// The windows that opened and no connection has taken, in the order they opened.
     waiting: RefCell<VecDeque<AgentWindow>>,
+}
+
+/// One failure of the application's code, and the window whose runtime contained it.
+struct Failure {
+    window: Option<WindowId>,
+    what: String,
+}
+
+impl Failure {
+    fn of(report: &FrameFailureReport) -> Option<Self> {
+        Some(Self {
+            window: WindowId::from_u64(report.address.presentation_id.as_u64()),
+            what: failure_of(&report.kind)?,
+        })
+    }
+
+    /// What failed, with its window where that is not `asking`, the window of the test that is
+    /// told of it.
+    fn told_to(self, asking: Option<WindowId>) -> String {
+        match (self.window, asking) {
+            (Some(window), Some(asking)) if window != asking => {
+                format!("in window {window}: {}", self.what)
+            }
+            _ => self.what,
+        }
+    }
 }
 
 /// Hands the windows of the application to its connections. The hook is `Send`, and they read it
@@ -158,8 +186,8 @@ impl AppRun {
         let (hook, opened) = channel();
         let (contained, failures) = channel();
         let heard = move |report: &FrameFailureReport| {
-            if let Some(failure) = failure_of(&report.kind) {
-                // As a window: the application outlives its connections by its teardown.
+            if let Some(failure) = Failure::of(report) {
+                // Nobody listens any more once the run was joined and its failures read.
                 let _ = contained.send(failure);
             }
         };
@@ -192,17 +220,9 @@ impl AppRun {
     fn connect(app: App) -> Result<Self, CallError> {
         let app = Rc::new(app);
         Self::to_next_window(&app).map_err(|error| {
-            let mut why = app.failed();
-            why.extend(App::end(app));
-            if let CallError::Failed(refused) = &error
-                && !why.is_empty()
-            {
-                return CallError::Failed(ErrorObject::new(
-                    refused.code,
-                    format!("{}: {}", refused.message, why.join("; ")),
-                ));
-            }
-            error
+            let mut why = app.failed(None);
+            why.extend(App::end(app, None));
+            because(error, &why)
         })
     }
 
@@ -213,9 +233,14 @@ impl AppRun {
     /// # Errors
     ///
     /// [`CallError::Failed`] when none did within five seconds of the run's clock, or the
-    /// application ended.
+    /// application ended, with what the application's code failed with meanwhile.
     pub fn next_window(&mut self) -> Result<Self, CallError> {
-        Self::to_next_window(&self.open()?.app)
+        let app = &self.open()?.app;
+        Self::to_next_window(app).map_err(|error| {
+            let mut why = app.failed(Some(self.window));
+            why.extend(app.run.held_panic());
+            because(error, &why)
+        })
     }
 
     /// What the connection holds, unless its test ended.
@@ -237,6 +262,7 @@ impl AppRun {
         let connection = Self {
             window: window.id(),
             open: Some(Open {
+                ending: false,
                 lease,
                 _window: window,
                 app: Rc::clone(app),
@@ -279,6 +305,29 @@ impl AppRun {
 }
 
 impl Open {
+    /// Whether the window still answers its test.
+    fn answers(&self) -> bool {
+        !self.lease.is_ended() && self.app.run.is_running()
+    }
+
+    /// An error with what the application's code failed with since this was last asked, or with
+    /// the panic that ended the application; nothing where neither is, or at the test's end,
+    /// which reports them itself.
+    fn check(&self) -> Result<(), CallError> {
+        if self.ending {
+            return Ok(());
+        }
+        let mut failed = self.app.failed(Some(self.lease.window()));
+        failed.extend(self.app.run.held_panic());
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(CallError::Failed(ErrorObject::new(
+            ErrorCode::Platform,
+            format!("the application failed: {}", failed.join("; ")),
+        )))
+    }
+
     /// The call had no answer: the input the lease holds is asked to be released, and whether
     /// the agent answered that it did is read, never assumed.
     fn unanswered(&self, may_have_run: bool) -> CallError {
@@ -371,27 +420,18 @@ impl App {
         flui_foundation::MonotonicClock::now(&self.clock)
     }
 
-    /// What the application's code failed with since this was last asked.
-    fn failed(&self) -> Vec<String> {
-        self.failures.try_iter().collect()
-    }
-
-    /// An error with what the application's code failed with since this was last asked, unless
-    /// that is nothing.
-    fn check(&self) -> Result<(), CallError> {
-        let failed = self.failed();
-        if failed.is_empty() {
-            return Ok(());
-        }
-        Err(CallError::Failed(ErrorObject::new(
-            ErrorCode::Platform,
-            format!("the application failed: {}", failed.join("; ")),
-        )))
+    /// What the application's code failed with since this was last asked, in any of its windows,
+    /// as the test of the window `asking` is told it.
+    fn failed(&self, asking: Option<WindowId>) -> Vec<String> {
+        self.failures
+            .try_iter()
+            .map(|failure| failure.told_to(asking))
+            .collect()
     }
 
     /// Tear the application down, once nothing else holds it: what its code failed with on the
     /// way, and how the run ended where it did not return.
-    fn end(self: Rc<Self>) -> Vec<String> {
+    fn end(self: Rc<Self>, asking: Option<WindowId>) -> Vec<String> {
         let Some(app) = Rc::into_inner(self) else {
             return Vec::new();
         };
@@ -402,7 +442,11 @@ impl App {
                 RunExit::Panicked { message } => Some(format!("the run panicked: {message}")),
             },
         };
-        app.failures.try_iter().chain(ended).collect()
+        let failed = app.failures.try_iter();
+        failed
+            .map(|failure| failure.told_to(asking))
+            .chain(ended)
+            .collect()
     }
 }
 
@@ -419,15 +463,18 @@ impl Connection for AppRun {
         // A call that does not repeat may have run when its answer does not come (ADR-0421 §4).
         let repeats = M::repeats(&params);
         let open = self.open()?;
-        let mut answer: AgentAnswer<M::Output> =
-            open.lease.call::<M>(params).map_err(CallError::Failed)?;
-        let answered = open.app.run_until(limit, || answer.try_take());
-        open.app.check()?;
-        match answered {
-            Some(answered) => answered.map_err(CallError::Failed),
-            None if !open.app.run.is_running() => Err(gone("the application ended")),
-            None => Err(open.unanswered(!repeats)),
-        }
+        let outcome = match open.lease.call::<M>(params) {
+            Err(refused) => Err(CallError::Failed(refused)),
+            Ok(mut answer) => match open.app.run_until(limit, || answer.try_take()) {
+                Some(answered) => answered.map_err(CallError::Failed),
+                None if !open.app.run.is_running() => Err(gone("the application ended")),
+                None => Err(open.unanswered(!repeats)),
+            },
+        };
+        // What failed says more than what the call was answered, and is asked last, so that an
+        // unanswered call has let go of its input.
+        open.check()?;
+        outcome
     }
 
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError> {
@@ -458,17 +505,20 @@ impl Connection for AppRun {
     }
 
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
-        let Some(open) = &self.open else {
+        let Some(open) = &mut self.open else {
             return Vec::new();
         };
-        // What failed since the last step is the run's, not the settle's.
-        let mut failed = open.app.failed();
+        open.ending = true;
+        let answers = |run: &Self| run.open.as_ref().is_some_and(Open::answers);
         let mut unpassed = Vec::new();
         // A window the application closed, or one of an application that ended, has nothing to
-        // settle and no tree to audit.
-        if !open.lease.is_ended() && open.app.run.is_running() {
-            unpassed.extend(checks.settled(self));
-            unpassed.extend(checks.audited(self));
+        // settle and no tree to audit, and it may close while it settles.
+        if answers(self) {
+            let settled = checks.settled(self);
+            if answers(self) {
+                unpassed.extend(settled);
+                unpassed.extend(checks.audited(self));
+            }
         }
         let unread = [
             (checks.drop_ledger, "drop_ledger"),
@@ -487,7 +537,9 @@ impl Connection for AppRun {
                 }),
         );
         self.ended = self.now();
+        let mut failed = Vec::new();
         if let Some(Open {
+            ending: _,
             lease,
             _window: window,
             app,
@@ -496,8 +548,8 @@ impl Connection for AppRun {
             // The owner lets go of what the lease holds at its next turn.
             drop((lease, window));
             app.run.run_owner_turn();
-            failed.extend(app.failed());
-            failed.extend(App::end(app));
+            failed.extend(app.failed(Some(self.window)));
+            failed.extend(App::end(app, Some(self.window)));
         }
         if !failed.is_empty() {
             unpassed.extend(UnpassedCheck::try_from_check(Check::new(
@@ -514,11 +566,11 @@ impl Connection for AppRun {
 impl VirtualClock for AppRun {
     fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
         let before = self.frames();
-        let app = &self.open()?.app;
-        let ran = app.run_until(by, || None::<()>);
+        let open = self.open()?;
+        let ran = open.app.run_until(by, || None::<()>);
         debug_assert!(ran.is_none(), "nothing answers an advance but its end");
-        app.check()?;
-        if !app.run.is_running() {
+        open.check()?;
+        if !open.app.run.is_running() {
             return Err(gone("the application ended"));
         }
         // A window that closed on the way presented what nobody counts any more.
@@ -532,6 +584,17 @@ impl VirtualClock for AppRun {
 /// What a connection answers of a window or an application that is no more.
 fn gone(why: &str) -> CallError {
     CallError::Failed(ErrorObject::new(ErrorCode::Gone, why))
+}
+
+/// `error` with `why` beside it, where anything says why.
+fn because(error: CallError, why: &[String]) -> CallError {
+    match error {
+        CallError::Failed(refused) if !why.is_empty() => CallError::Failed(ErrorObject::new(
+            refused.code,
+            format!("{}: {}", refused.message, why.join("; ")),
+        )),
+        CallError::Failed(_) | CallError::Unanswered { .. } | _ => error,
+    }
 }
 
 /// What `kind` says the application's code failed with. A lost device and work the GPU refused
