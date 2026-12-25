@@ -1069,7 +1069,7 @@ fn a_blur_too_small_to_show_leaves_its_content_as_it_is() {
         let past = f64::from((at % (32 * 4) / 4) as u32) + 0.5 - 16.0;
         let share = 0.5 - past / (BlurAxis::MAX_SIGMA * std::f64::consts::TAU.sqrt());
         let expected = ground + (inside - ground) * share;
-        (f64::from(spread[at]) - expected).abs() > 3.0
+        (f64::from(spread[at]) - expected).abs() > 2.0
     });
     assert_eq!(
         miss, None,
