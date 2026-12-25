@@ -196,8 +196,7 @@ fn premultiply_rgba16f(texels: &mut [u8]) {
 
 /// Multiplies the colour of each `RGBA8` texel by its alpha, rounded to the nearest code. Two
 /// channels share a word, sixteen bits each, which no product of two bytes overflows: the
-/// compiler then takes a vector of texels at once. The operations wrap, though none ever does: a
-/// check for it, which a development build makes, would take them one by one.
+/// compiler then takes a vector of texels at once.
 fn premultiply_rgba8(texels: &mut [u8]) {
     const PAIR: u32 = 0x00FF_00FF;
     for texel in texels.as_chunks_mut::<4>().0 {
@@ -205,8 +204,8 @@ fn premultiply_rgba8(texels: &mut [u8]) {
         let alpha = word >> 24;
         // `product / 255`, rounded, for every product of two bytes.
         let scaled = |pair: u32| {
-            let product = pair.wrapping_mul(alpha).wrapping_add(0x0080_0080);
-            (product.wrapping_add((product >> 8) & PAIR) >> 8) & PAIR
+            let product = pair * alpha + 0x0080_0080;
+            ((product + ((product >> 8) & PAIR)) >> 8) & PAIR
         };
         let red_blue = scaled(word & PAIR);
         // 255 in the alpha's place, so that its product is the alpha itself.
