@@ -342,15 +342,26 @@ impl<B: RasterBackend> RasterExecutor<B> {
         first: &mut FirstPanic,
     ) -> Ticked {
         let ended = match drawn {
-            Drawn::Shown { outcome, .. } => {
+            Drawn::Shown {
+                outcome,
+                owes_glyphs,
+                ..
+            } => {
                 let presented = outcome == PresentOutcome::Presented;
                 let passed_over = slot.shows_tracks(tracked.cadence, at, tracked.settles);
+                let rests = at >= tracked.settles;
                 // A tick that changed nothing on the screen hides no late one before it.
                 if presented {
                     slot.full_redraw = None;
-                    slot.inbox.lock().count_ticks(1, passed_over);
+                    let mut state = slot.inbox.lock();
+                    state.count_ticks(1, passed_over);
+                    // The next tick draws the scene again; the last one asks the owner.
+                    slot.left_out.presented(
+                        tracked.frame.scene.version().id(),
+                        owes_glyphs && rests,
+                        &mut state.redraw_owed,
+                    );
                 }
-                let rests = at >= tracked.settles;
                 if rests {
                     // The last track rests in what the slot shows now: the ticks end.
                     slot.tracks_rest(tracked.frame.stamp, at, tracked.settles);

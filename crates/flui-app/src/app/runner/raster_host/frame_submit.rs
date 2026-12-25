@@ -570,6 +570,15 @@ impl RasterHost {
         })
     }
 
+    /// Take the executor's report that the image `address`'s window shows lacks glyphs the next
+    /// draw of its scene has (ADR-0511 §2), once.
+    pub(super) fn take_redraw_owed(&self, address: PresentationAddress) -> bool {
+        self.placed.as_ref().is_some_and(|placed| {
+            let slot = placed.slots.get(&address);
+            slot.is_some_and(|slot| placed.sender.take_redraw_owed(slot.slot))
+        })
+    }
+
     /// Take the raster counters of `address`'s last inline frame, if any.
     pub(super) fn take_last_counters(
         &mut self,

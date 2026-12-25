@@ -79,6 +79,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Rect, Size, WindowMetrics};
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
+use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
 use flui_platform::{
     AdmissionError, AppTitleBar, ApplyError, AspectRatio, Attention, Availability, CursorGrab,
     EventTime, FrameRateHint, FrameRequest, IconImage, PlatformWindow, SizeConstraints,
@@ -315,6 +316,9 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
                 .expect("BUG: the sample position is finite"),
         )
     });
+    let popup = flui_foundation::IdMint::new()
+        .next()
+        .expect("BUG: a fresh mint issues its first id");
     let mut commands = vec![
         WindowCommand::SetTitle("window conformance".to_owned()),
         WindowCommand::SetSize(extent(640.0, 480.0)),
@@ -368,6 +372,15 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
         WindowCommand::ExcludeFromCapture(false),
         WindowCommand::KeepScreenOn(true),
         WindowCommand::KeepScreenOn(false),
+        WindowCommand::Popup(PopupCommand::Show(Box::new(PopupShow::new(
+            popup,
+            PopupPage::new(
+                extent(120.0, 80.0),
+                Rect::from_ltrb(0.0, 0.0, 10.0, 10.0),
+                PopupPlacement::new(PlacementSide::Below),
+            ),
+        )))),
+        WindowCommand::Popup(PopupCommand::Close(popup)),
     ];
     commands.splice(1..1, position);
     commands

@@ -237,6 +237,14 @@ pub enum FragmentScope {
         /// The box the scene is drawn over, in node-local coordinates.
         viewport: Rect<f64>,
     },
+    /// Popup (`RenderPopup`): everything inside is drawn on the surface of a popup of the
+    /// window, and nowhere in the window's picture (ADR-0536 §5).
+    Popup {
+        /// The popup whose surface shows the scope.
+        id: flui_foundation::PopupId,
+        /// The page's box, in node-local coordinates.
+        page: Rect<f64>,
+    },
 }
 
 /// An immutable recorded paint fragment — the output of one render
@@ -947,6 +955,17 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             id,
             bounds: Rect::from_origin_size(Point::ZERO, surface),
             viewport: Rect::from_origin_size(Point::ZERO, self.size),
+        });
+        f(self);
+        self.rec.pop_scope();
+    }
+
+    /// Records everything painted inside `f` for the surface of popup `id`, whose page is this
+    /// node's box, instead of at its place in the window (`RenderPopup`, ADR-0536 §5).
+    pub fn with_popup(&mut self, id: flui_foundation::PopupId, f: impl FnOnce(&mut Self)) {
+        self.rec.push_scope(FragmentScope::Popup {
+            id,
+            page: Rect::from_origin_size(Point::ZERO, self.size),
         });
         f(self);
         self.rec.pop_scope();

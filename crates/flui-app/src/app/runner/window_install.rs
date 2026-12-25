@@ -345,6 +345,14 @@ impl WindowInstall {
                 RuntimeTask::Event(RuntimeEvent::SystemBack),
             );
         });
+        WindowRoutes::of(&*window).route_popup(move |id, event| {
+            // A refused delivery means the presentation is gone, and its
+            // popups with it.
+            let _ = dispatch_platform_ui_runtime(
+                dispatcher,
+                RuntimeTask::Event(RuntimeEvent::Popup(id, event)),
+            );
+        });
         // Bound to this host's owner now, so a late change after a replacement
         // wakes the retired owner only (a cheap defence; nothing pins it).
         let proxy = super::host::with_owner_platform(flui_native::OwnerPlatform::proxy);

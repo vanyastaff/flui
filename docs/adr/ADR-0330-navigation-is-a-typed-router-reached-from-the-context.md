@@ -14,6 +14,11 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `api/flui.txt` snapshot and the `xtask send-positions` gate only (§4, Confirmation): the
   rule stands and its reader confirms it.
+  [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md)
+  for §1's "Nesting" bullet and the refusal of every tuple variant, §2's "Dialogs" bullet for a
+  popup opened from a page inside an `Outlet`, §3's `can_pop` for a page in a run, its
+  typed-result block and its sentence on the Back key, §4's "whose Router owns the app's only
+  navigator", and the guard sketched in "More information".
 - **Related:** [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6 (the
   router's stack restored from the application's own document),
   [ADR-0254](ADR-0254-window-contract.md) (the URLs the platform opens reach `AppHandler`),

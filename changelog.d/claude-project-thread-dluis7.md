@@ -10,8 +10,8 @@
 
 - **`flui-rendering`**: a paint leaves out of the scene the children a clip of their parent's
   fragment hides, and does not walk the clean ones (ADR-0490). A hover over one row of a
-  scrolled 3 000-row column repaints the rows in view. Under a transform that is a render
-  object's effect nothing is left out, and neither is a child whose paint sets or reads the
+  scrolled 3 000-row column repaints the rows in view. A clip leaves out no child with a
+  transform effect of its own between them, and none whose paint sets or reads the
   canvas transform.
 - **`flui-rendering`**: a render object above a change in its repaint boundary keeps its recording
   when it records the same commands again (ADR-0304 §2), so the change damages what changed and

@@ -358,6 +358,22 @@ impl UiRuntime {
         self.mark_needs_full_repaint_for(self.presentations.primary());
     }
 
+    /// Asks for a frame that draws the primary presentation's held scene over
+    /// its whole window: the image the window shows lacks something the next
+    /// draw of the same scene has, as a glyph that found no room on its page
+    /// (ADR-0511 §2). Nothing in the tree is painted again, as after the
+    /// platform discarded what the window showed
+    /// ([`FrameRequest::content_lost`](flui_platform::FrameRequest::content_lost)).
+    /// A window that cannot be seen draws it once it is.
+    // Primary-addressed for the same reason as
+    // `mark_primary_needs_full_repaint`.
+    pub fn redraw_primary_scene(&self) {
+        let presentation = self.presentations.primary();
+        presentation.lose_content();
+        // The debt is held before the platform wake, which is user code and can unwind.
+        self.request_redraw_for(presentation);
+    }
+
     /// Where the rebuild of the primary presentation's lost GPU device
     /// stands; `None` while its device is healthy. The renderer's owner reads
     /// this to learn that the application asked for a new device after a

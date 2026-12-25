@@ -55,6 +55,8 @@ pub struct LeaderGeometry {
     /// pinned sliver header over a row included, does not narrow it, so it
     /// can be wider than the approximate paint clip
     /// `PipelineOwner::presented_placement` reports for the leader's node.
+    /// Under a popup it is the popup's page cut by the clips below that alone, which may lie past
+    /// the window.
     /// `Rect::ZERO` when the clips leave nothing, clips that only touch the
     /// window or each other included, and when [`Self::transform`] is
     /// `None`.
@@ -361,14 +363,19 @@ fn leader_geometry(
             return None;
         }
         let window = Rect::from_origin_size(Point::ZERO, window);
-        let clip = match placement.clip {
-            None => Some(window),
-            Some(clip) => window.intersect(&Rect::from_ltrb(
+        let clip = placement.clip.map(|clip| {
+            Rect::from_ltrb(
                 logical(clip.left()),
                 logical(clip.top()),
                 logical(clip.right()),
                 logical(clip.bottom()),
-            )),
+            )
+        });
+        let clip = match clip {
+            // A popup's surface ends at its page, not at the window's edge.
+            Some(clip) if placement.on_popup => Some(clip),
+            Some(clip) => window.intersect(&clip),
+            None => Some(window),
         }
         .filter(|clip| clip.width() > 0.0 && clip.height() > 0.0)
         .unwrap_or(Rect::ZERO);

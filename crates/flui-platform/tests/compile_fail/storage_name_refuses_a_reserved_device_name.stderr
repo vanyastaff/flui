@@ -1,12 +1,17 @@
 error[E0080]: evaluation panicked: a storage name must not be a name Windows reserves for a device
  --> tests/compile_fail/storage_name_refuses_a_reserved_device_name.rs:6:34
   |
+3 | fn main() {
+...
 6 |     const CONSOLE: StorageName = StorageName::from_static("con");
   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `main::CONSOLE` failed inside this call
   |
 note: inside `StorageName::from_static`
  --> src/storage.rs
   |
+  | impl StorageName {
+...
+  |     pub const fn from_static(name: &'static str) -> Self {
   |         Self::checked(name, Scope::Roaming)
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: inside `StorageName::checked`
@@ -17,5 +22,9 @@ note: inside `StorageName::checked`
   |
  ::: src/storage.rs
   |
+  | impl StorageName {
+...
+  |     const fn checked(name: &'static str, scope: Scope) -> Self {
+  |         if let Err(reason) = validate(name.as_bytes()) {
   |             panic!("{}", reason);
   |             -------------------- in this macro invocation

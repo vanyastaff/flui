@@ -7,6 +7,8 @@ error[E0061]: this method takes 2 arguments but 1 argument was supplied
 note: method defined here
  --> src/reactive/mod.rs
   |
+  | pub trait SignalWriteExt<T: 'static>: Copy + sealed::Sealed {
+...
   |     fn set<W: WriteTarget + ?Sized>(self, w: &W, value: T) -> Result<(), SignalError>;
   |        ^^^
 help: provide the argument

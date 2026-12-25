@@ -234,6 +234,16 @@ pub struct Capabilities {
         )
     )]
     pub keeps_screen_on: Capability,
+    /// Showing a popup on a surface of its own past the window's edge; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub popups: Capability,
     /// Reporting that its frames reached the screen.
     pub reports_presentation: Capability,
     /// Reporting where the soft keyboard covers it; a recording made before
@@ -517,6 +527,13 @@ pub struct WindowState {
         serde(default, skip_serializing_if = "std::ops::Not::not")
     )]
     pub backdrop: bool,
+    /// Where a popup of it may go; absent while that is inside it alone, and
+    /// in recordings older than the fact.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub popup_area: Option<PopupArea>,
     /// Which commands it honours.
     pub capabilities: Capabilities,
 }
@@ -547,6 +564,30 @@ vocabulary! {
         /// Below every normal window.
         AlwaysOnBottom => "always_on_bottom",
     }
+}
+
+/// Where a popup of a window may go past the window's edge, in the logical
+/// pixels of its content.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "on", rename_all = "snake_case"))]
+#[cfg_attr(
+    feature = "schemars",
+    derive(schemars::JsonSchema),
+    schemars(rename = "NativePopupArea")
+)]
+#[non_exhaustive]
+pub enum PopupArea {
+    /// On the monitors.
+    Screen {
+        /// Their work areas as edges: left, top, right, bottom.
+        areas: Vec<[f64; 4]>,
+    },
+    /// On the output the window is on, where the compositor puts it.
+    Compositor {
+        /// The output's width and height.
+        output: [f64; 2],
+    },
 }
 
 /// Whether all four insets are zero, which a writer leaves out.

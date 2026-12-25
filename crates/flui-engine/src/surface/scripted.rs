@@ -2,6 +2,10 @@
 //! no-op backend (ADR-0462 §1).
 
 use std::collections::VecDeque;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 /// What one acquisition of a test's window slot answers instead of its
 /// surface, which on wgpu's no-op backend hands out no texture.
@@ -32,6 +36,8 @@ pub enum ScriptedAcquire {
 pub struct AcquireScript {
     first: VecDeque<ScriptedAcquire>,
     rest: ScriptedAcquire,
+    /// The images it lent that a panicking thread dropped.
+    dropped_by_an_unwind: Arc<AtomicUsize>,
 }
 
 impl AcquireScript {
@@ -41,12 +47,48 @@ impl AcquireScript {
         Self {
             first: first.into_iter().collect::<VecDeque<ScriptedAcquire>>(),
             rest,
+            dropped_by_an_unwind: Arc::default(),
         }
     }
 
     /// The next acquisition's answer.
     pub(crate) fn answer(&mut self) -> ScriptedAcquire {
         self.first.pop_front().unwrap_or(self.rest)
+    }
+
+    /// The image an acquisition that answers with one lends, of the size, format, usage and
+    /// view formats of `config`, the slot's surface configuration.
+    pub(crate) fn lend(
+        &self,
+        device: &wgpu::Device,
+        config: &wgpu::SurfaceConfiguration,
+        extra_usage: wgpu::TextureUsages,
+    ) -> ScriptedImage {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scripted surface texture"),
+            size: wgpu::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: config.format,
+            usage: config.usage | extra_usage,
+            view_formats: &config.view_formats,
+            texture_binding_view_dimension: None,
+        });
+        ScriptedImage {
+            texture,
+            dropped_by_an_unwind: Arc::clone(&self.dropped_by_an_unwind),
+        }
+    }
+
+    /// Counts the images lent from here on that a panicking thread drops.
+    #[cfg(test)]
+    pub(crate) fn dropped_by_an_unwind(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.dropped_by_an_unwind)
     }
 }
 
@@ -109,27 +151,24 @@ impl ScriptedConfigure {
     }
 }
 
-/// The texture a scripted acquisition hands a window slot in place of its
-/// surface's: an offscreen one of the size, format, usage and view formats
-/// of `config`, the slot's surface configuration. No surface shows it.
-pub(crate) fn scripted_surface_texture(
-    device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
-    extra_usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("scripted surface texture"),
-        size: wgpu::Extent3d {
-            width: config.width,
-            height: config.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: config.format,
-        usage: config.usage | extra_usage,
-        view_formats: &config.view_formats,
-        texture_binding_view_dimension: None,
-    })
+/// The image a scripted acquisition lends a window slot in place of its
+/// surface's: an offscreen texture, which no surface shows.
+pub(crate) struct ScriptedImage {
+    texture: wgpu::Texture,
+    dropped_by_an_unwind: Arc<AtomicUsize>,
+}
+
+impl ScriptedImage {
+    pub(crate) const fn texture(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+}
+
+/// wgpu gives no image back to its swap chain that a panicking thread drops.
+impl Drop for ScriptedImage {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.dropped_by_an_unwind.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }

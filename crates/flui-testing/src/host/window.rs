@@ -90,6 +90,10 @@ pub struct HeadlessWindow {
     pub(super) chrome: RefCell<KitChrome>,
     /// Whether the host closed the window: its commands answer `Closed`.
     pub(super) closed: Cell<bool>,
+    /// Where a popup of the window may go ([`HeadlessWindow::with_popups`]).
+    popup_area: flui_platform::popup::PopupArea,
+    /// The popups on the window's simulated screen.
+    pub(super) popups: RefCell<flui_platform::popup::ShownPopups>,
     /// How the window is named to a portal, when it plays an exported
     /// Wayland window ([`HeadlessWindow::with_portal_export`]).
     pub(super) portal_exports: Option<HeadlessPortalExports>,
@@ -226,10 +230,21 @@ impl HeadlessWindow {
         let mut chrome = self.chrome.borrow_mut();
         match command {
             flui_platform::WindowCommand::SetFrame(frame) => chrome.frame = frame,
-            flui_platform::WindowCommand::SetMode(mode) => chrome.mode = mode,
+            flui_platform::WindowCommand::SetMode(mode) => {
+                chrome.mode = mode;
+                if mode == flui_platform::WindowMode::Minimized {
+                    self.popups.borrow_mut().clear();
+                }
+            }
             // No fact of the snapshot, so the window is where it was.
             flui_platform::WindowCommand::KeepScreenOn(on) => {
                 chrome.screen_kept_on = on;
+                return Ok(());
+            }
+            // The kit's window is hidden never, and minimized by its mode.
+            flui_platform::WindowCommand::Popup(command) => {
+                let on_screen = chrome.mode != flui_platform::WindowMode::Minimized;
+                self.popups.borrow_mut().take(command, on_screen);
                 return Ok(());
             }
             other => {
@@ -352,6 +367,8 @@ impl HeadlessWindow {
             capabilities: Self::published_capabilities(),
             chrome: RefCell::default(),
             closed: Cell::new(false),
+            popup_area: flui_platform::popup::PopupArea::Inside,
+            popups: RefCell::default(),
             portal_exports: None,
             fails_cursor_images: false,
             close_request_handler: None,
@@ -554,6 +571,27 @@ impl HeadlessWindow {
         self.capabilities = Self::publish(parts);
         self.occluded_surface = flui_platform::OccludedSurface::Kept;
         self
+    }
+
+    /// Play a window system that shows a window's popups on surfaces of their
+    /// own, within `area` around the window (ADR-0536 §2): the window's
+    /// capabilities say so and its state reports the area. What it shows is
+    /// [`Self::popups`], and [`HeadlessHost::report_popup`] is its word on
+    /// them. Without it the window shows none, and its popups stay inside.
+    #[must_use]
+    pub fn with_popups(mut self, area: flui_platform::popup::PopupArea) -> Self {
+        let mut parts = self.capabilities.into_parts();
+        parts.popups = flui_platform::WindowCapability::Native;
+        self.capabilities = Self::publish(parts);
+        self.popup_area = area;
+        self
+    }
+
+    /// The popups of the window on its simulated screen, in the order they
+    /// opened, each as it was last shown.
+    #[must_use]
+    pub fn popups(&self) -> Vec<flui_platform::popup::PopupShow> {
+        self.popups.borrow().as_slice().to_vec()
     }
 
     /// Play a platform that shows no application's cursor image (a Wayland
@@ -787,7 +825,9 @@ impl PlatformWindow for HeadlessWindow {
             )
             .ok(),
         );
-        state = state.with_capabilities(self.capabilities());
+        state = state
+            .with_capabilities(self.capabilities())
+            .with_popup_area(self.popup_area.clone());
         let chrome = self.chrome.borrow();
         state.frame = chrome.frame;
         state.mode = chrome.mode;

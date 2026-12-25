@@ -498,19 +498,17 @@ pub(crate) fn readback_pixels(
 ///
 /// Reads `FLUI_REQUIRE_GPU`. CI's `test` job sets it so adapter or
 /// device initialization failures cannot turn the GPU readbacks into successful
-/// skips. Direct test runs may leave it unset, as `FLUI_REQUIRE_EMOJI_FONT`
-/// does for the font-fallback fixture.
+/// skips. Direct test runs may leave it unset.
 pub(crate) fn is_gpu_required() -> bool {
     demanded_by(std::env::var_os("FLUI_REQUIRE_GPU").as_deref())
 }
 
-/// The rule [`require_gpu`] applies, as a pure function of the variable.
+/// The rule [`is_gpu_required`] applies, as a pure function of the variable.
 ///
 /// PRESENCE is the signal, not truthiness: `FLUI_REQUIRE_GPU=0` still demands
-/// an adapter, matching `FLUI_REQUIRE_EMOJI_FONT`'s existing shape. Separated
-/// so a test can pin that without mutating the process environment — which is
-/// `unsafe` since the 2024 edition, and which the production path calls through
-/// rather than around.
+/// an adapter. Separated so a test can pin that without mutating the process
+/// environment, which is `unsafe` since the 2024 edition; the production path
+/// calls through it.
 fn demanded_by(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some()
 }

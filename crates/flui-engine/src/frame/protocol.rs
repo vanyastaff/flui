@@ -274,6 +274,9 @@ pub(crate) struct FrameProtocol {
     /// over each pass that committed (a re-present after a suboptimal
     /// present is a second pass of the same frame); `None` while none has.
     counters: Option<RasterCounters>,
+    /// Whether the last pass that committed left out a glyph there is room for
+    /// now (ADR-0511 §2): the next frame is owed in full and draws it.
+    owes_glyphs: bool,
     /// The shape every region is redrawn in whatever it is predicted to cost.
     #[cfg(any(test, feature = "testing"))]
     pinned_shape: Option<RegionShape>,
@@ -301,6 +304,7 @@ impl FrameProtocol {
             redraw: flui_layer::RedrawScratch::default(),
             font_source: FontSource::Ordinary,
             counters: None,
+            owes_glyphs: false,
             #[cfg(any(test, feature = "testing"))]
             pinned_shape: None,
             overlays: DebugOverlays::NONE,
@@ -731,7 +735,8 @@ impl FrameProtocol {
         );
         *self.counters.get_or_insert_default() += recorded;
         drop(cleanup);
-        if steps.painter().owes_glyphs() {
+        self.owes_glyphs = steps.painter().owes_glyphs();
+        if self.owes_glyphs {
             owed.owe_next(RASTER_RESET);
         }
         Ok((presented, owed))
@@ -749,6 +754,12 @@ impl FrameProtocol {
     /// failed).
     pub(crate) fn counters(&self) -> Option<RasterCounters> {
         self.counters
+    }
+
+    /// Whether the image drawn last lacks a glyph the next frame draws (ADR-0511
+    /// §2).
+    pub(crate) const fn owes_glyphs(&self) -> bool {
+        self.owes_glyphs
     }
 
     /// The region a partial frame would redraw now: `None` when the frame

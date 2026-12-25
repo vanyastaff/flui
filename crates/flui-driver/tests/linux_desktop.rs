@@ -97,7 +97,7 @@ impl Desktop {
             .tempdir()
             .expect("a runtime directory");
         let mut children = Children(Vec::new());
-        let (server, display) = flui_native::testing::xvfb::start(|command| {
+        let (server, display) = flui_platform::testing::xvfb::start(|command| {
             command
                 .args(["-screen", "0", "1280x1024x24"])
                 .process_group(0);

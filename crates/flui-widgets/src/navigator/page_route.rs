@@ -47,7 +47,9 @@ use flui_view::{BoxedView, BuildContext};
 
 use super::binding::{RouteBindingSlot, TransitionGroup};
 use super::modal_route::{BarrierName, ModalRoute};
-use super::overlay_route::{NavigatorRoute, RouteAnimation, RouteContentBuilder, RoutePageBuilder};
+use super::overlay_route::{
+    NavigatorRoute, RouteAnimation, RouteContentBuilder, RoutePageBuilder, RouteTransitionsBuilder,
+};
 use super::page_transitions::{PageTransitionBuilder, chrome_of, transitions_of};
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 
@@ -222,12 +224,24 @@ impl<T: 'static> PageRoute<T> {
     where
         F: Fn(&dyn BuildContext, &RouteAnimation, &RouteAnimation) -> BoxedView + 'static,
     {
-        Self {
-            modal: ModalRoute::new(DEFAULT_TRANSITION_DURATION, page_builder(page))
-                .opaque(true)
-                // Coordinates transitions only with other `PageRoute`s.
-                .group(TransitionGroup::Page),
+        Self::from_builders(page_builder(page), None)
+    }
+
+    /// [`new`](Self::new) and [`transitions`](Self::transitions) from closures
+    /// already erased: the Router builds a page before it knows the page's
+    /// result type.
+    pub(crate) fn from_builders(
+        page: RoutePageBuilder,
+        transitions: Option<RouteTransitionsBuilder>,
+    ) -> Self {
+        let mut modal = ModalRoute::new(DEFAULT_TRANSITION_DURATION, page)
+            .opaque(true)
+            // Coordinates transitions only with other `PageRoute`s.
+            .group(TransitionGroup::Page);
+        if let Some(transitions) = transitions {
+            modal = modal.transitions(transitions);
         }
+        Self { modal }
     }
 
     /// Wrap the page in its entrance and exit animation.

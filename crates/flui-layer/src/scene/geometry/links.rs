@@ -46,6 +46,9 @@ pub(crate) enum Link<'v> {
     Extent(Rect<f64>),
     /// The effect itself changes every pixel the clips outside it allow.
     Everywhere,
+    /// The page of a popup, over this rect of the inner space: drawn on a surface of its own and
+    /// nowhere on this one, yet it has a place here (ADR-0536 §5).
+    Popup(Rect<f64>),
     /// Nothing inside is drawn: a follower that resolves to nothing.
     Hidden,
 }
@@ -123,6 +126,7 @@ impl<'v> Links<'v> {
             | Link::Filter(..)
             | Link::Extent(_)
             | Link::Everywhere
+            | Link::Popup(_)
             | Link::Hidden => None,
         }
     }
@@ -260,6 +264,8 @@ pub(super) fn layer_links<'v>(
             out.push(Link::Clip(surface.viewport()));
             out.push(Link::Extent(surface.viewport()));
         }
+        // Drawn on a surface of its own: this one shows nothing of it (ADR-0536 §5).
+        Layer::Popup(popup) => out.push(Link::Popup(popup.page())),
         _ => {}
     }
 }
@@ -268,6 +274,7 @@ pub(super) fn layer_links<'v>(
 mod tests {
     use std::sync::Arc;
 
+    use flui_foundation::IdMint;
     use flui_foundation::geometry::{Point, RRect, RSuperellipse, Size};
     use flui_painting::DisplayList;
     use flui_painting::paint::{
@@ -284,7 +291,8 @@ mod tests {
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
         ClipSuperellipseLayer, ColorFilterLayer, EffectReach, FollowerLayer, GroupComposite,
         ImageFilterLayer, LayerLink, LeaderLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer,
-        PictureLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime, TransformTrack,
+        PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime,
+        TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -311,6 +319,7 @@ mod tests {
             Layer::Follower(_) => 13,
             Layer::AnnotatedRegion(_) => 14,
             Layer::MeshSurface(_) => 15,
+            Layer::Popup(_) => 16,
         }
     }
 
@@ -333,6 +342,7 @@ mod tests {
             | Link::Swept(_)
             | Link::Resolved(_)
             | Link::Carried(_)
+            | Link::Popup(_)
             | Link::Hidden => EffectReach::Moved,
             Link::Everywhere | Link::Extent(_) => EffectReach::Everywhere,
             Link::Filter(filter, _) => {
@@ -451,6 +461,7 @@ mod tests {
             Layer::from(FollowerLayer::new(link)),
             Layer::from(AnnotatedRegionLayer::new(BOX, Arc::new(1_u8))),
             Layer::from(MeshSurfaceLayer::new(MeshSurfaceId::mint(), BOX, BOX)),
+            Layer::from(PopupLayer::new(IdMint::new().next().expect("an id"), BOX)),
         ];
         layers.extend(
             filters()
@@ -465,7 +476,7 @@ mod tests {
     /// kind of layer, stage of a filter and tile mode.
     #[test]
     fn effect_reach_is_the_coarse_form_of_each_layers_links() {
-        let mut kinds = [false; 16];
+        let mut kinds = [false; 17];
         for layer in layers() {
             kinds[kind(&layer)] = true;
             let answers: &[_] = match layer {
@@ -493,6 +504,6 @@ mod tests {
                 assert_eq!(layer.effect_reach(), widest, "{layer:?}");
             }
         }
-        assert_eq!(kinds, [true; 16], "a kind of layer has no row");
+        assert_eq!(kinds, [true; 17], "a kind of layer has no row");
     }
 }

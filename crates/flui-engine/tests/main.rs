@@ -10,5 +10,7 @@ mod retained_version;
 mod scene3d_instancing;
 mod thin_shape_coverage;
 mod tracks;
+#[cfg(target_os = "linux")]
+mod window_present;
 mod window_slots;
 mod window_snapshot;

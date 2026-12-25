@@ -46,6 +46,15 @@ impl ContextSlot {
         }
     }
 
+    /// Whether the image the slot drew last lacks a glyph its next frame draws
+    /// (ADR-0511 §2).
+    pub(crate) fn owes_glyphs(&self) -> bool {
+        match self {
+            Self::Offscreen(slot) => slot.owes_glyphs(),
+            Self::Window(slot) => slot.owes_glyphs(),
+        }
+    }
+
     /// Marks bounds owed by newly registered external textures on this slot's
     /// damage tracker (ADR-0463 §3).
     pub(crate) fn mark_owed_pixel_rects(
