@@ -58,23 +58,48 @@ pub(super) fn is_terminal() -> bool {
     not(target_arch = "wasm32")
 ))]
 pub(crate) fn held_panic_text() -> Option<String> {
-    APP_RUNTIME.with(|slot| {
-        let state = slot.try_borrow().ok()?;
-        let held = state.terminal.as_deref()?;
-        flui_foundation::panic::payload_text(held).map(str::to_owned)
-    })
+    APP_RUNTIME
+        .try_with(|slot| {
+            let state = slot.try_borrow().ok()?;
+            let held = state.terminal.as_deref()?;
+            flui_foundation::panic::payload_text(held).map(str::to_owned)
+        })
+        .ok()
+        .flatten()
 }
 
-/// Let go of the terminal failure of an earlier run on this thread that was dropped before its end
-/// was reported: it is no failure of the run that starts now.
+/// A started loop's hold on its terminal failure, dropped once the loop is torn down: a failure
+/// nobody took by then, of a loop dropped before its end was reported, goes with it and is none of
+/// the next loop's on the thread.
 #[cfg(all(
-    feature = "testing",
     not(target_os = "android"),
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-pub(crate) fn forget_unreported_panic() {
-    drop(take_terminal());
+pub(super) struct TerminalOwner;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+impl TerminalOwner {
+    /// Take the failure to resume it, the loop's exit order having run.
+    pub(super) fn take(self) -> Option<Box<dyn Any + Send>> {
+        take_terminal()
+    }
+}
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+impl Drop for TerminalOwner {
+    fn drop(&mut self) {
+        // The slot keeps text, so nothing of the application runs here.
+        drop(take_terminal());
+    }
 }
 
 /// Take the loop's terminal failure, to resume once the exit order ran or,
@@ -87,11 +112,10 @@ pub(crate) fn forget_unreported_panic() {
     )
 )]
 pub(super) fn take_terminal() -> Option<Box<dyn Any + Send>> {
-    APP_RUNTIME.with(|slot| {
-        slot.try_borrow_mut()
-            .ok()
-            .and_then(|mut state| state.terminal.take())
-    })
+    APP_RUNTIME
+        .try_with(|slot| slot.try_borrow_mut().ok()?.terminal.take())
+        .ok()
+        .flatten()
 }
 
 /// `Platform::run` for a test, which raises the panic the run held as its
