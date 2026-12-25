@@ -723,3 +723,68 @@ fn a_nested_handles_listener_hears_of_its_run_alone() {
         "a run that left tells nobody, so it keeps no listener"
     );
 }
+
+#[test]
+fn a_handle_whose_router_unmounted_refuses_every_edit() {
+    let (mut t, seen) = open_two_panes();
+    let (run, router) = (seen.settings(), seen.router());
+    assert!(format!("{run:?}").contains("mounted: true"), "{run:?}");
+    assert!(format!("{run:?}").contains("/privacy"), "{run:?}");
+    assert!(format!("{router:?}").contains("mounted: true"));
+    t.replace_root(SizedBox::new(10.0, 10.0));
+    settle(&mut t);
+    for (name, edit, _) in edits() {
+        assert_eq!(edit(&run), Err(RouterError::Disposed), "{name}");
+    }
+    assert_eq!(run.pop(), Err(RouterError::Disposed));
+    assert_eq!(router.push(AppRoute::Login), Err(RouterError::Disposed));
+    assert_eq!(router.replace(AppRoute::Login), Err(RouterError::Disposed));
+    assert_eq!(router.go("/login"), Err(RouterError::Disposed));
+    assert_eq!(router.pop(), Err(RouterError::Disposed));
+    assert!(format!("{run:?}").contains("mounted: false"), "{run:?}");
+    assert!(format!("{router:?}").contains("mounted: false"));
+}
+
+#[test]
+fn a_location_that_names_no_route_moves_nothing() {
+    let (mut t, seen) = open_two_panes();
+    let (run, router) = (seen.settings(), seen.router());
+    let before = seen.stack();
+    for location in ["no slash", "/nowhere"] {
+        assert!(
+            matches!(run.go(location), Err(RouterError::Parse(_))),
+            "{location}"
+        );
+        assert!(
+            matches!(router.go(location), Err(RouterError::Parse(_))),
+            "{location}"
+        );
+    }
+    settle(&mut t);
+    assert_eq!(seen.stack(), before);
+}
+
+#[test]
+fn an_edit_of_the_router_from_build_is_refused() {
+    let outcome = Rc::new(RefCell::new(None));
+    let refused = Rc::clone(&outcome);
+    let mut t = Tester::mount(Router::new(
+        AppRoute::Home,
+        move |_route: &AppRoute, ctx: &dyn BuildContext| {
+            let router = Router::<AppRoute>::of(ctx).expect("a page of a Router");
+            *refused.borrow_mut() = Some([
+                router.push(AppRoute::Login),
+                router.replace(AppRoute::Login),
+                router.go("/login"),
+                router.pop().map(drop),
+            ]);
+            SizedBox::new(10.0, 10.0).boxed()
+        },
+    ));
+    settle(&mut t);
+    let refusal = || Err(RouterError::DuringBuild);
+    assert_eq!(
+        outcome.take(),
+        Some([refusal(), refusal(), refusal(), refusal()])
+    );
+}
