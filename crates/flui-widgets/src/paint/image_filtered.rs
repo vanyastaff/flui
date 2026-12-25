@@ -4,7 +4,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderImageFiltered;
 use flui_painting::{Alignment, AlignmentGeometry, paint::ImageFilter};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
 
@@ -80,24 +80,18 @@ impl ImageFiltered {
     }
 }
 
-impl RenderView for ImageFiltered {
+impl ConfiguredView for ImageFiltered {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderImageFiltered;
+    type Render = RenderImageFiltered;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderImageFiltered::new(self.filter.clone())
+    fn configure(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        shown: Option<&RenderImageFiltered>,
+    ) -> RenderImageFiltered {
+        RenderImageFiltered::updating(shown, &self.filter)
             .with_alignment(Directionality::resolve_alignment(ctx, self.alignment))
             .with_enabled(self.enabled)
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_filter(self.filter.clone())
-            | render_object.set_alignment(Directionality::resolve_alignment(ctx, self.alignment))
-            | render_object.set_enabled(self.enabled)
     }
 
     flui_view::single_child_view_children!();

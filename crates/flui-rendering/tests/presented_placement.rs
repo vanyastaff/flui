@@ -73,14 +73,14 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row())
                     .child(
-                        box_node(RenderLeaderLayer::new(link))
+                        box_node(Mounted::new(RenderLeaderLayer::new(link)))
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
                     )
                     .child(
                         box_node(Mounted::new(RenderRepaintBoundary)).child(
-                            box_node(
+                            box_node(Mounted::new(
                                 RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
-                            )
+                            ))
                             .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("follower")),
                         ),
                     ),
@@ -191,14 +191,14 @@ fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
             .child(
                 box_node(RenderFlex::row())
                     .child(
-                        box_node(RenderLeaderLayer::new(link))
+                        box_node(Mounted::new(RenderLeaderLayer::new(link)))
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
                     )
                     .child(
                         box_node(Mounted::new(RenderRepaintBoundary)).child(
-                            box_node(
+                            box_node(Mounted::new(
                                 RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
-                            )
+                            ))
                             .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("follower")),
                         ),
                     ),

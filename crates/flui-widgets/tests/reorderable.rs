@@ -28,6 +28,7 @@ use flui_painting::styling::Color;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_semantics::Urgency;
 use flui_testing::a11y::{A11yTree, Action, ActionData, ActionRequest, NodeId, TreeId};
 use flui_testing::gesture_alternatives::{
@@ -650,7 +651,7 @@ pub(crate) fn a_drag_shows_the_feedback_and_never_a_second_copy_of_the_row() {
 pub(crate) fn a_drag_of_an_unlabelled_row_shows_a_plate_of_its_size() {
     /// The decorated boxes of the frame, and how many of them are the size of a row.
     fn plates(t: &mut Tester) -> (usize, usize) {
-        let plates = t.frame().render_all::<RenderDecoratedBox>();
+        let plates = t.frame().render_all::<Mounted<RenderDecoratedBox>>();
         let sized = plates
             .iter()
             .filter(|plate| plate.size == Some(Size::new(400.0, ROW)))

@@ -324,7 +324,7 @@ fn a_warm_leader_watch_check_allocates_nothing() {
                     box_node(Mounted::new(RenderOpacity::new(0.5)))
                         .label("over the leader")
                         .child(
-                            box_node(RenderLeaderLayer::new(link))
+                            box_node(Mounted::new(RenderLeaderLayer::new(link)))
                                 .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
                         ),
                 )
@@ -391,7 +391,7 @@ fn a_frame_lets_go_of_the_leaders_nobody_watches() {
     // The bytes a frame that fades a box beside the leaders leaves on the heap.
     let frame_after = |own_boundaries: bool, watches_end: bool| {
         let leader = |&link| {
-            let leader = box_node(RenderLeaderLayer::new(link))
+            let leader = box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .child(box_node(RenderSizedBox::fixed(1.0, 10.0)));
             if own_boundaries {
                 box_node(Mounted::new(RenderRepaintBoundary)).child(leader)

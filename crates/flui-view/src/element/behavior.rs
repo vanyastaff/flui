@@ -1370,7 +1370,7 @@ impl<V: RenderView> RenderBehavior<V> {
     }
 
     /// Push the current view's configuration onto the live render object
-    /// through `RenderView::update_render_object` (`render_custody::push`).
+    /// through `RenderView::update_render_object` (`render_custody::push_view`).
     ///
     /// It runs from `build_into_views`: a render element that took a new view
     /// (the dispatch marks it dirty, and every update caller schedules a dirty
@@ -1390,14 +1390,7 @@ impl<V: RenderView> RenderBehavior<V> {
         let Some(render_id) = self.render_id else {
             return;
         };
-        super::render_custody::push(
-            render_id,
-            core,
-            owner,
-            |ctx, render_object: &mut V::RenderObject| {
-                core.view().update_render_object(ctx, render_object)
-            },
-        );
+        super::render_custody::push_view(render_id, core, owner);
     }
 }
 

@@ -4,7 +4,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderColorFiltered;
 use flui_painting::paint::ColorFilter;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Recolours every pixel its child paints, through one [`ColorFilter`]: a tint, a colour matrix, a
 /// transfer curve.
@@ -50,23 +50,16 @@ impl ColorFiltered {
     }
 }
 
-impl RenderView for ColorFiltered {
+impl ConfiguredView for ColorFiltered {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderColorFiltered;
+    type Render = RenderColorFiltered;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderColorFiltered::new(self.filter)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_filter(self.filter)
+        _ctx: &RenderObjectContext<'_>,
+        shown: Option<&RenderColorFiltered>,
+    ) -> RenderColorFiltered {
+        RenderColorFiltered::updating(shown, &self.filter)
     }
 
     flui_view::single_child_view_children!();

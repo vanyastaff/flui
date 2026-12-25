@@ -13,6 +13,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::animation::{Curve, curves};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{BlurSigma, DrawOp};
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{ColoredBox, Routable, Router, RouterHandle, Text};
 use flui_testing::frame::{DrawList, RenderGeometry};
@@ -198,7 +199,7 @@ fn pushed_primary_slide_dx(t: &mut Tester<Headless<Unobserved>>) -> f64 {
         "the home page and the pushed page each mount a primary and a secondary SlideTransition"
     );
     let page = *frame
-        .render_all::<RenderDecoratedBox>()
+        .render_all::<Mounted<RenderDecoratedBox>>()
         .last()
         .expect("the pushed page's fill is laid out");
     let placed = |geometry: &RenderGeometry| {

@@ -226,8 +226,8 @@ a track. A coordinate query that builds the value to read `transform` allocates 
 
 A filter lowers to `ColorFilterLayer` or `ImageFilterLayer` at the node's origin, with a zero
 layer offset. `RenderColorFiltered` and `RenderImageFiltered` are proxies whose `paint_effects`
-returns the field. A setter that changes the filter's value reports
-`COMPOSITED_LAYER_UPDATE`. A setter that adds or removes the field (`enabled`) reports `PAINT`,
+returns the field. An update that changes the filter's value reports
+`COMPOSITED_LAYER_UPDATE`. An update that adds or removes the field (`enabled`) reports `PAINT`,
 since the layer count changes, and so does a change from a colour filter to an image filter,
 which the walk's layer-kind compare refuses to patch.
 
@@ -1196,7 +1196,7 @@ Three rules follow:
   // The sample of the author's curve is a computed value.
   match FilterLength::try_new(sample) {
       // COMPOSITED_LAYER_UPDATE: the child is not painted (§1).
-      Ok(sigma) => self.set_filter(ImageFilter::blur(sigma)),
+      Ok(sigma) => node.update(&mut RenderImageFiltered::new(ImageFilter::blur(sigma))),
       // The filter of the step before stays.
       Err(NonFiniteParameter) => RenderUpdateImpact::NONE,
   }

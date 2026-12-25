@@ -18,6 +18,7 @@ use flui_objects::{RenderDecoratedBox, RenderImage};
 use flui_painting::paint::{BlendMode, Image};
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::{Alignment, BoxFit, ImagePlacement};
+use flui_rendering::layout;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -78,7 +79,10 @@ impl Mounted {
         let backdrop = Color::rgba(BACKDROP[0], BACKDROP[1], BACKDROP[2], BACKDROP[3]);
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderDecoratedBox::new(BoxDecoration::with_color(backdrop))).child(
+            box_node(layout::Mounted::new(RenderDecoratedBox::new(
+                BoxDecoration::with_color(backdrop),
+            )))
+            .child(
                 box_node(RenderImage::from_image(
                     half_transparent(),
                     ImagePlacement::fitted(BoxFit::Fill, Alignment::CENTER),

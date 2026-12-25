@@ -62,35 +62,35 @@ fn named(label: &'static str, node: TreeNode) -> TreeNode {
         .child(node)
 }
 
-/// A change of the group, as a rebuild of its widget makes it.
-type Step = fn(&mut RenderBlendGroup) -> RenderUpdateImpact;
+/// The mode and the alpha a rebuild of the widget configures.
+type Step = (BlendMode, f64);
 
 /// The group is stated at the identity too, so a step between two values that show it, under modes that
 /// keep to its content, is one layer and no paint of the child.
 pub(super) fn harness_blend_group_changes_its_composite_without_a_paint_of_the_child() {
-    let group = box_node(RenderBlendGroup::new(BlendMode::SrcOver)).label("group");
+    let group = box_node(Mounted::new(RenderBlendGroup::new(BlendMode::SrcOver))).label("group");
     let mut run = mounted(group.child(child()));
     assert_eq!(effects(&run).1, [isolated(1.0, BlendMode::SrcOver)]);
 
     let steps: [(&str, Step, GroupComposite); 4] = [
         (
             "another mode",
-            |group| group.set_blend_mode(BlendMode::Multiply),
+            (BlendMode::Multiply, 1.0),
             isolated(1.0, BlendMode::Multiply),
         ),
         (
             "an alpha",
-            |group| group.set_opacity(0.5),
+            (BlendMode::Multiply, 0.5),
             isolated(0.5, BlendMode::Multiply),
         ),
         (
             "both",
-            |group| group.set_opacity(0.25) | group.set_blend_mode(BlendMode::Screen),
+            (BlendMode::Screen, 0.25),
             isolated(0.25, BlendMode::Screen),
         ),
         (
             "the identity again",
-            |group| group.set_opacity(1.0) | group.set_blend_mode(BlendMode::SrcOver),
+            (BlendMode::SrcOver, 1.0),
             isolated(1.0, BlendMode::SrcOver),
         ),
     ];
@@ -100,22 +100,18 @@ pub(super) fn harness_blend_group_changes_its_composite_without_a_paint_of_the_c
         assert_eq!(painted, 0, "{what} paints no node");
         assert_eq!(effects(&run).1, [composite], "{what}");
     }
-    let same = updated(&mut run, |group| {
-        group.set_opacity(1.0) | group.set_blend_mode(BlendMode::SrcOver)
-    });
+    let same = updated(&mut run, (BlendMode::SrcOver, 1.0));
     assert_eq!(same, (RenderUpdateImpact::NONE, 0));
 }
 
 /// Updates the group as a rebuild of its widget does and runs a frame: what it asked for and how many
 /// nodes the frame painted.
-fn updated(
-    run: &mut FrameRun,
-    update: impl FnOnce(&mut RenderBlendGroup) -> RenderUpdateImpact,
-) -> (RenderUpdateImpact, u64) {
+fn updated(run: &mut FrameRun, (blend_mode, opacity): Step) -> (RenderUpdateImpact, u64) {
     let id = run.id("group");
+    let mut next = RenderBlendGroup::new(blend_mode).with_opacity(opacity);
     let mut asked = RenderUpdateImpact::NONE;
-    update_render_object::<RenderBlendGroup>(run.owner_mut(), id, |group| {
-        asked = update(group);
+    update_render_object::<Mounted<RenderBlendGroup>>(run.owner_mut(), id, |group| {
+        asked = group.update(&mut next);
         asked
     });
     let before = run.owner().counters().nodes_painted;
@@ -126,11 +122,11 @@ fn updated(
 /// At alpha 0 the group is not painted or published and is still hit, unless its mode changes the page
 /// where it is transparent: then it is composited like any other.
 pub(super) fn harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_it() {
-    let group = box_node(RenderBlendGroup::new(BlendMode::Multiply)).label("group");
+    let group = box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply))).label("group");
     let mut run = mounted(group.child(named("inside", child())));
     assert_eq!(published(&run), ["inside"]);
 
-    let (asked, _) = updated(&mut run, |group| group.set_opacity(0.0));
+    let (asked, _) = updated(&mut run, (BlendMode::Multiply, 0.0));
     assert_eq!(
         asked,
         RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
@@ -143,10 +139,10 @@ pub(super) fn harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_
         "a hidden child is hit"
     );
 
-    let (asked, _) = updated(&mut run, |group| group.set_blend_mode(BlendMode::Screen));
+    let (asked, _) = updated(&mut run, (BlendMode::Screen, 0.0));
     assert_eq!(asked, RenderUpdateImpact::NONE, "hidden in both modes");
 
-    let (asked, _) = updated(&mut run, |group| group.set_blend_mode(BlendMode::DstIn));
+    let (asked, _) = updated(&mut run, (BlendMode::DstIn, 0.0));
     assert_eq!(
         asked,
         RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
@@ -156,7 +152,9 @@ pub(super) fn harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_
 
 /// With no child there is nothing to composite: a mode that erases would take the window.
 pub(super) fn harness_blend_group_with_no_child_pushes_no_layer() {
-    let run = mounted(box_node(RenderBlendGroup::new(BlendMode::Clear)));
+    let run = mounted(box_node(Mounted::new(RenderBlendGroup::new(
+        BlendMode::Clear,
+    ))));
     assert!(run.layer_tree().is_none() || effects(&run).1.is_empty());
 }
 

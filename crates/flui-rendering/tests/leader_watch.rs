@@ -42,7 +42,7 @@ impl Scene {
             box_node(RenderFlex::row())
                 .child(box_node(RenderSizedBox::fixed(0.0, 10.0)).label("lead"))
                 .child(
-                    box_node(RenderLeaderLayer::new(link))
+                    box_node(Mounted::new(RenderLeaderLayer::new(link)))
                         .child(box_node(RenderSizedBox::fixed(10.0, height)).label("sized")),
                 ),
         );
@@ -321,9 +321,11 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderAnnotatedRegion::new(Arc::new(DropProbe)))
-                .label("region")
-                .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
+            box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::new(
+                DropProbe,
+            ))))
+            .label("region")
+            .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
         );
         owner.set_root_id(Some(root));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(50.0, 50.0))));
@@ -340,8 +342,8 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
                 .renew(flui_layer::ResyncReason::RasterReset),
         );
         cell.with_mut(|owner| {
-            update_render_object::<RenderAnnotatedRegion>(owner, region, |region| {
-                region.set_value(Arc::new(DropProbe))
+            update_render_object::<Mounted<RenderAnnotatedRegion>>(owner, region, |region| {
+                region.update(&mut RenderAnnotatedRegion::new(Arc::new(DropProbe)))
             });
         });
         frame(&mut host, &cell);
@@ -373,9 +375,11 @@ fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
     let (root, registry) = tree::mount(
         &mut owner,
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderAnnotatedRegion::new(Arc::new(DropProbe)))
-                .label("region")
-                .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
+            box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::new(
+                DropProbe,
+            ))))
+            .label("region")
+            .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
         ),
     );
     owner.set_root_id(Some(root));
@@ -386,8 +390,8 @@ fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
     WATCHED.with(|watched| *watched.borrow_mut() = (Some(cell.downgrade()), Vec::new()));
     let replace = || {
         cell.with_mut(|owner| {
-            update_render_object::<RenderAnnotatedRegion>(owner, region, |region| {
-                region.set_value(Arc::new(DropProbe))
+            update_render_object::<Mounted<RenderAnnotatedRegion>>(owner, region, |region| {
+                region.update(&mut RenderAnnotatedRegion::new(Arc::new(DropProbe)))
             });
         });
     };
@@ -498,7 +502,7 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
     let (root, registry) = tree::mount(
         &mut owner,
         box_node(RenderOffstage::new(false)).label("gate").child(
-            box_node(RenderLeaderLayer::new(link))
+            box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
         ),
     );
@@ -567,7 +571,7 @@ fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
             .label("clip")
             .child(
                 box_node(RenderTransform::identity()).label("turn").child(
-                    box_node(RenderLeaderLayer::new(link))
+                    box_node(Mounted::new(RenderLeaderLayer::new(link)))
                         .child(box_node(RenderColoredBox::red(80.0, 60.0))),
                 ),
             ),
@@ -697,7 +701,7 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
     }
 
     let leader = |link: LayerLink| {
-        box_node(RenderLeaderLayer::new(link))
+        box_node(Mounted::new(RenderLeaderLayer::new(link)))
             .label("leader")
             .child(box_node(RenderColoredBox::red(80.0, 60.0)))
     };
@@ -917,7 +921,7 @@ fn geometry_in(
     let (root, _registry) = tree::mount(
         &mut owner,
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(
-            box_node(RenderLeaderLayer::new(link))
+            box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .child(box_node(RenderColoredBox::red(80.0, 60.0))),
         )),
     );
@@ -1077,7 +1081,7 @@ impl Watched {
                         .label("clip")
                         .child(
                             box_node(RenderTransform::new(shift)).label("shift").child(
-                                box_node(RenderLeaderLayer::new(link))
+                                box_node(Mounted::new(RenderLeaderLayer::new(link)))
                                     .child(box_node(RenderColoredBox::red(80.0, 60.0))),
                             ),
                         ),
@@ -1443,7 +1447,8 @@ impl RowOfLeaders {
             }
         };
         let square = || box_node(RenderColoredBox::red(2.0, 2.0));
-        let leader = |&link| turning(box_node(RenderLeaderLayer::new(link)).child(square()));
+        let leader =
+            |&link| turning(box_node(Mounted::new(RenderLeaderLayer::new(link))).child(square()));
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(
             &mut owner,

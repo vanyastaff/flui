@@ -6,7 +6,7 @@ use std::{fmt, sync::Arc};
 use flui_foundation::CreationSite;
 use flui_objects::RenderAnnotatedRegion;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext};
 
 /// Attaches `value` to the box its child occupies, for readers of the
 /// composited scene.
@@ -54,29 +54,24 @@ impl<T: fmt::Debug> fmt::Debug for AnnotatedRegion<T> {
     }
 }
 
-impl<T> RenderView for AnnotatedRegion<T>
+impl<T> ConfiguredView for AnnotatedRegion<T>
 where
     T: PartialEq + fmt::Debug + Send + Sync + 'static,
 {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnnotatedRegion;
+    type Render = RenderAnnotatedRegion;
 
-    fn create_render_object(
+    /// A value equal to the shown one keeps the shown one, so it is no change.
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderAnnotatedRegion::new(Arc::clone(&self.value))
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if render_object.value().downcast_ref::<T>() == Some(&*self.value) {
-            return flui_rendering::RenderUpdateImpact::NONE;
+        _ctx: &RenderObjectContext<'_>,
+        shown: Option<&RenderAnnotatedRegion>,
+    ) -> RenderAnnotatedRegion {
+        let shown = shown.map(RenderAnnotatedRegion::value);
+        match shown.filter(|value| value.downcast_ref::<T>() == Some(&*self.value)) {
+            Some(value) => RenderAnnotatedRegion::new(value.clone()),
+            None => RenderAnnotatedRegion::new(Arc::clone(&self.value)),
         }
-        render_object.set_value(Arc::clone(&self.value))
     }
 
     flui_view::single_child_view_children!();

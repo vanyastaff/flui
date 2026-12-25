@@ -24,6 +24,7 @@ use common::{lay_out_animated, tight};
 use flui_material::{Drawer, DrawerHandle, Scaffold, ScaffoldScope, TextButton, Theme, ThemeData};
 use flui_objects::{RenderDecoratedBox, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_sdk::animation::Vsync;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
@@ -122,7 +123,9 @@ fn drawer_panels(t: &mut Tester) -> Vec<RenderGeometry> {
 
 /// Whether the scrim, the one decorated box these scaffolds mount, is up.
 fn scrim_mounted(t: &mut Tester) -> bool {
-    !t.frame().render_all::<RenderDecoratedBox>().is_empty()
+    !t.frame()
+        .render_all::<Mounted<RenderDecoratedBox>>()
+        .is_empty()
 }
 
 /// The one mounted panel is `expected` wide and lies inside the `viewport`

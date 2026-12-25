@@ -47,6 +47,7 @@ use flui_platform::input::pointer::{
     PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
 };
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_semantics::{DocumentPosition, DocumentSelection};
 use flui_testing::replay::PointerScript;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, tap_at};
@@ -149,7 +150,10 @@ impl Scene {
 
     /// The handles in the overlay.
     fn handles(&mut self) -> usize {
-        self.t.frame().render_all::<RenderFollowerLayer>().len()
+        self.t
+            .frame()
+            .render_all::<Mounted<RenderFollowerLayer>>()
+            .len()
     }
 
     /// The leader layers the paragraph pushes at its selection's ends.

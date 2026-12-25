@@ -343,7 +343,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// [`RenderObject::forwards_baseline_to_only_child`].
     ///
     /// An object that overrides `compute_distance_to_actual_baseline` to a real
-    /// value — or, like `RenderIgnoreBaseline`, deliberately to `None` — must
+    /// value, or deliberately to `None`, must
     /// leave this `false`.
     fn forwards_baseline_to_only_child(&self) -> bool {
         false
