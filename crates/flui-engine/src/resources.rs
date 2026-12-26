@@ -1,7 +1,7 @@
 //! What a painter keeps on the device, and the book that counts it.
 //!
 //! [`GpuResources`] owns the pools and caches behind [`crate::painter::FramePainter`]: the image
-//! cache, the pool of offscreen textures, the four-sample attachments, the vertex, index and uniform
+//! cache, the pool of offscreen textures, the attachments of one pass, the vertex, index and uniform
 //! buffers, the external textures of the slot being drawn, and the [`memory::MemoryLedger`] each of
 //! them charges (ADR-0461). The glyph atlas, the path cache and the replay's caches are of the same
 //! kind and belong to the modules that fill them.
@@ -19,8 +19,8 @@ pub(crate) mod glyph_coverage;
 pub(crate) mod image_range;
 pub(crate) mod memory;
 pub(crate) mod mipmap;
+pub(crate) mod pass_attachments;
 pub(crate) mod recency;
-pub(crate) mod sample_attachments;
 pub(crate) mod small_lru;
 pub(crate) mod texture_cache;
 pub(crate) mod texture_pool;
@@ -62,9 +62,8 @@ pub(crate) struct GpuResources {
     /// goes back to it as the handle drops.
     layer_texture_pool: TexturePool,
 
-    /// The four-sample attachments of the passes that draw tessellated
-    /// geometry (ADR-0454 §3), a holder of `memory`.
-    sample_attachments: sample_attachments::SampleAttachments,
+    /// The attachments one pass alone touches (ADR-0542 §2), a holder of `memory`.
+    pass_attachments: pass_attachments::PassAttachments,
 
     /// Registry for externally-managed textures (video, camera, platform).
     ///
@@ -88,8 +87,6 @@ pub(crate) struct GpuResources {
     frame_clip_work: usize,
     /// Cumulative per-frame offscreen filter sampling work (reset each frame).
     frame_effect_work: usize,
-    /// Frame-path textures created outside a sub-pool's own counter.
-    texture_creations: u64,
     /// Frame-path bind groups created outside a sub-pool's own counter.
     bind_group_creations: u64,
     /// Image shader or fragment program draws refused because a referenced
@@ -128,7 +125,7 @@ impl GpuResources {
         let memory = memory::MemoryLedger::on(&device, None);
         let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
-        let sample_attachments = sample_attachments::SampleAttachments::new(Arc::clone(&device));
+        let pass_attachments = pass_attachments::PassAttachments::new(Arc::clone(&device));
         let layer_texture_pool = TexturePool::with_capacity(device, texture_pool::MAX_IDLE);
 
         Self {
@@ -140,13 +137,12 @@ impl GpuResources {
             buffer_pool,
             texture_cache,
             layer_texture_pool,
-            sample_attachments,
+            pass_attachments,
             external_texture_registry,
             uniform_pool,
             content_phases: crate::device::phases::ContentPhases::default(),
             frame_clip_work: 0,
             frame_effect_work: 0,
-            texture_creations: 0,
             bind_group_creations: 0,
             shader_images_missing: 0,
         }
@@ -425,21 +421,21 @@ impl GpuResources {
     /// opening now, one for each of `formats`, all or none (ADR-0454 §3,
     /// ADR-0481 §3): those the cache holds, and those it creates once the
     /// memory ledger admits their bytes together under the hard limit.
-    pub(crate) fn take_sample_attachments<const N: usize>(
+    pub(crate) fn take_pass_attachments<const N: usize>(
         &mut self,
         width: u32,
         height: u32,
         formats: [wgpu::TextureFormat; N],
         samples: crate::device::samples::Samples,
-    ) -> Result<[wgpu::TextureView; N], sample_attachments::AttachmentRefused> {
-        self.sample_attachments
+    ) -> Result<[wgpu::TextureView; N], pass_attachments::AttachmentRefused> {
+        self.pass_attachments
             .take(&mut self.memory, width, height, formats, samples)
     }
 
-    /// Read-only access to the sample attachment cache for tests.
+    /// The attachments one pass alone touches.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn sample_attachments(&self) -> &sample_attachments::SampleAttachments {
-        &self.sample_attachments
+    pub(crate) fn pass_attachments(&self) -> &pass_attachments::PassAttachments {
+        &self.pass_attachments
     }
 
     /// Exclusive access to the memory ledger for tests.
@@ -483,11 +479,6 @@ impl GpuResources {
         self.reserve_prepared(crate::device::domain::PreparedCost::objects(2))
     }
 
-    /// Tallies one texture created on the frame path.
-    pub(crate) fn count_texture_creation(&mut self) {
-        self.texture_creations = self.texture_creations.saturating_add(1);
-    }
-
     /// Tallies one bind group created on the frame path.
     pub(crate) fn count_bind_group_creation(&mut self) {
         self.bind_group_creations = self.bind_group_creations.saturating_add(1);
@@ -496,9 +487,9 @@ impl GpuResources {
     /// The textures created for the frame since the last call, which a frame
     /// reports as `GpuWork::texture_creations`.
     pub(crate) fn take_texture_creations(&mut self) -> u64 {
-        std::mem::take(&mut self.texture_creations)
-            .saturating_add(self.layer_texture_pool.take_creations())
-            .saturating_add(self.sample_attachments.take_creations())
+        self.layer_texture_pool
+            .take_creations()
+            .saturating_add(self.pass_attachments.take_creations())
             .saturating_add(self.texture_cache.take_creations())
             .saturating_add(self.external_texture_registry.take_creations())
     }
@@ -554,7 +545,7 @@ impl GpuResources {
             &mut self.memory,
             [
                 &mut self.layer_texture_pool,
-                &mut self.sample_attachments,
+                &mut self.pass_attachments,
                 &mut self.buffer_pool,
                 &mut self.uniform_pool,
                 &mut self.texture_cache,
@@ -563,9 +554,9 @@ impl GpuResources {
         )
     }
 
-    /// The frame ended: no pass holds a multisample attachment.
-    pub(crate) fn end_sample_attachments(&mut self) {
-        self.sample_attachments.end_frame();
+    /// The frame ended: no pass holds an attachment.
+    pub(crate) fn end_pass_attachments(&mut self) {
+        self.pass_attachments.end_frame();
     }
 
     /// Idle bytes of the pooled offscreen textures and capacity bytes of the

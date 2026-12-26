@@ -15,7 +15,7 @@ use crate::{
         samples::Samples,
         timestamps::PassStamp,
     },
-    resources::{GpuResources, sample_attachments::AttachmentRefused},
+    resources::{GpuResources, pass_attachments::AttachmentRefused},
 };
 
 use super::{
@@ -161,7 +161,7 @@ pub(super) struct SceneShape {
 /// What the passes of a scene draw into beside its image.
 ///
 /// A target one pass alone touches comes from the painter's
-/// [`SampleAttachments`](crate::resources::sample_attachments), which hold no
+/// [`PassAttachments`](crate::resources::pass_attachments), which hold no
 /// memory on a tile-based GPU; a target a later pass reads is one of the
 /// scenes' own, kept across frames. The depth is of the first kind until
 /// something translucent tests against it in a second pass.
@@ -213,7 +213,7 @@ impl SceneTargets {
             };
         }
         let (width, height) = shape.px;
-        let depth = resources.take_sample_attachments(width, height, [DEPTH_FORMAT], Samples::One);
+        let depth = resources.take_pass_attachments(width, height, [DEPTH_FORMAT], Samples::One);
         Self {
             color: None,
             depth: match depth {
@@ -245,7 +245,7 @@ impl SceneTargets {
         if !shape.translucent {
             let formats = [shape.format, DEPTH_FORMAT];
             let [color, depth] =
-                resources.take_sample_attachments(width, height, formats, Samples::Four)?;
+                resources.take_pass_attachments(width, height, formats, Samples::Four)?;
             return Ok(Self {
                 color: Some(color),
                 depth,
@@ -256,7 +256,7 @@ impl SceneTargets {
         // colour of the accumulation format is the same texture.
         let formats = [shape.format, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT];
         let [color, accum_4x, weight_4x] =
-            resources.take_sample_attachments(width, height, formats, Samples::Four)?;
+            resources.take_pass_attachments(width, height, formats, Samples::Four)?;
         let depth = scenes.kept_depth(device, shape.px, Samples::Four);
         let [accum, weight] = scenes.wboit_targets(device, shape.px);
         Ok(Self {
@@ -458,7 +458,7 @@ mod tests {
         /// The bytes of a texel the shared attachments and the scenes' own
         /// targets hold, every sample counted.
         fn texel_bytes(&self) -> (u64, u64) {
-            let shared = self.resources.sample_attachments().held_bytes();
+            let shared = self.resources.pass_attachments().held_bytes();
             let kept = self.scenes.kept_targets.bytes();
             assert_eq!((shared % TEXELS, kept % TEXELS), (0, 0));
             (shared / TEXELS, kept / TEXELS)

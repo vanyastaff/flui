@@ -2,7 +2,7 @@
 //! (ADR-0454 §3), over the whole target or over a rect of it (ADR-0482).
 //!
 //! A pass whose runs hold tessellated geometry draws at four samples into an
-//! attachment of the [`SampleAttachments`](crate::resources::sample_attachments)
+//! attachment of the [`PassAttachments`](crate::resources::pass_attachments)
 //! cache that loads `Clear`, stores `Discard` and resolves into the target's
 //! image at the pass's end. A four-sample pass that loads is seeded first:
 //! the image is copied into a single-sample pool scratch and drawn into the
@@ -22,7 +22,7 @@ use crate::{
     },
     pixel_space::AttachmentOrigin,
     replay::pipeline_set::PipelineSet,
-    resources::{GpuResources, sample_attachments::AttachmentRefused, texture_pool::PooledTexture},
+    resources::{GpuResources, pass_attachments::AttachmentRefused, texture_pool::PooledTexture},
 };
 
 /// Size quantum in texels of a rect-sized four-sample attachment (ADR-0454 §3).
@@ -456,7 +456,7 @@ impl RenderTargetPass for RenderTarget<'_> {
         if stroke_depth == StrokeDepth::Present {
             let image = self.view.texture();
             let (width, height) = (image.width(), image.height());
-            match resources.take_sample_attachments(
+            match resources.take_pass_attachments(
                 width,
                 height,
                 [wgpu::TextureFormat::Depth16Unorm],
@@ -514,12 +514,12 @@ fn take_four_samples(
         StrokeDepth::Present => {
             let formats = [format, wgpu::TextureFormat::Depth16Unorm];
             let [color, depth] =
-                resources.take_sample_attachments(width, height, formats, Samples::Four)?;
+                resources.take_pass_attachments(width, height, formats, Samples::Four)?;
             (color, Some(depth))
         }
         StrokeDepth::Absent => {
             let [color] =
-                resources.take_sample_attachments(width, height, [format], Samples::Four)?;
+                resources.take_pass_attachments(width, height, [format], Samples::Four)?;
             (color, None)
         }
     })

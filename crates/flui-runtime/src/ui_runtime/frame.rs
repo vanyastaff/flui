@@ -1670,7 +1670,6 @@ impl UiRuntime {
             memory_layer_textures_bytes = held(MemoryHolderKind::LayerTextures),
             memory_buffers_bytes = held(MemoryHolderKind::Buffers),
             memory_uniforms_bytes = held(MemoryHolderKind::Uniforms),
-            memory_depth_attachments_bytes = held(MemoryHolderKind::DepthAttachments),
             memory_scene_attachments_bytes = held(MemoryHolderKind::SceneAttachments),
             memory_recordings_bytes = held(MemoryHolderKind::Recordings),
             memory_paths_bytes = held(MemoryHolderKind::Paths),
@@ -1680,8 +1679,7 @@ impl UiRuntime {
             memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
-            memory_multisample_attachments_bytes =
-                held(MemoryHolderKind::MultisampleAttachments),
+            memory_pass_attachments_bytes = held(MemoryHolderKind::PassAttachments),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),

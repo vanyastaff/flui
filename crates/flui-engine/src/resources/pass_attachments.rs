@@ -5,11 +5,11 @@
 //!
 //! An attachment never outlives its pass: it loads `Clear` and stores
 //! `Discard`, and what the pass leaves is in the image it writes or resolves
-//! into. So it is created with `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT`,
-//! which a tile-based GPU backs with no memory, and one texture of a size,
-//! format and sample count serves every pass that asks for it in turn. A pass
-//! takes its entries when it is prepared; the passes of one frame run one after
-//! another whichever encoder records them, so two of them share an entry.
+//! into. So its texture is transient ([`attachment_usage`]), which a tile-based
+//! GPU backs with no memory, and one texture of a size, format and sample count
+//! serves every pass that asks for it in turn. A pass takes its entries when it
+//! is prepared; the passes of one frame run one after another whichever encoder
+//! records them, so two of them share an entry.
 //!
 //! The cache is a holder of the memory ledger (ADR-0461) with no byte bound
 //! of its own: an entry the open frame's passes took is pinned until the
@@ -69,9 +69,37 @@ pub(crate) struct AttachmentRefused {
     pub(crate) limit: u64,
 }
 
+/// The usage of a texture no pass loads or stores: an attachment, transient
+/// where the device can say so. Every native backend can.
+fn attachment_usage(device: &wgpu::Device) -> wgpu::TextureUsages {
+    let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    #[cfg(target_arch = "wasm32")]
+    if device.adapter_info().backend == wgpu::Backend::BrowserWebGpu
+        && !names_transient_attachments(&js_sys::global())
+    {
+        return attachment;
+    }
+    attachment | wgpu::TextureUsages::TRANSIENT_ATTACHMENT
+}
+
+/// Whether the WebGPU of the page whose global object is `global` has the usage
+/// of a transient attachment. Chrome has it since 146, Firefox since 157 and
+/// Safari not yet, and a browser refuses a texture whose usage has a bit it
+/// does not know, which wgpu passes on as it is.
+#[cfg(target_arch = "wasm32")]
+fn names_transient_attachments(global: &js_sys::Object) -> bool {
+    js_sys::Reflect::get(global, &js_sys::JsString::from("GPUTextureUsage"))
+        .and_then(|usages| {
+            js_sys::Reflect::has(&usages, &js_sys::JsString::from("TRANSIENT_ATTACHMENT"))
+        })
+        .unwrap_or(false)
+}
+
 /// The attachments the passes of a painter take in turn.
-pub(crate) struct SampleAttachments {
+pub(crate) struct PassAttachments {
     device: Arc<wgpu::Device>,
+    /// The usage of every entry's texture.
+    usage: wgpu::TextureUsages,
     entries: Vec<Entry>,
     /// The bytes of `entries`.
     held_bytes: u64,
@@ -86,9 +114,10 @@ pub(crate) struct SampleAttachments {
     creations: u64,
 }
 
-impl SampleAttachments {
+impl PassAttachments {
     pub(crate) fn new(device: Arc<wgpu::Device>) -> Self {
         Self {
+            usage: attachment_usage(&device),
             device,
             entries: Vec::new(),
             held_bytes: 0,
@@ -132,11 +161,7 @@ impl SampleAttachments {
                 .and_then(|bytes| missing.checked_add(bytes))
                 .ok_or_else(|| refused(u64::MAX))?;
         }
-        if missing > 0
-            && ledger
-                .admit("multisample attachment bytes", missing)
-                .is_err()
-        {
+        if missing > 0 && ledger.admit("pass attachment bytes", missing).is_err() {
             return Err(refused(missing));
         }
         let now = self.now;
@@ -170,8 +195,7 @@ impl SampleAttachments {
             sample_count: key.samples.count(),
             dimension: wgpu::TextureDimension::D2,
             format: key.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+            usage: self.usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -215,28 +239,19 @@ impl SampleAttachments {
         self.entries.len()
     }
 
-    /// Number of `Depth16Unorm` entries currently held.
+    /// The entries held in `format`, at any sample count.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn depth_entries(&self) -> usize {
+    pub(crate) fn entries_of(&self, format: wgpu::TextureFormat) -> usize {
         self.entries
             .iter()
-            .filter(|e| e.key.format == wgpu::TextureFormat::Depth16Unorm)
-            .count()
-    }
-
-    /// Number of colour (non-depth) entries currently held at `samples`.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn color_entries(&self, samples: Samples) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| !e.key.format.is_depth_stencil_format() && e.key.samples == samples)
+            .filter(|entry| entry.key.format == format)
             .count()
     }
 }
 
-impl MemoryHolder for SampleAttachments {
+impl MemoryHolder for PassAttachments {
     fn report(&mut self, report: &mut HolderReport<'_>) {
-        let kind = MemoryHolderKind::MultisampleAttachments;
+        let kind = MemoryHolderKind::PassAttachments;
         let pinned = self
             .entries
             .iter()
@@ -309,14 +324,14 @@ mod tests {
     const MIB: u64 = 1024 * 1024;
 
     /// Begins the next draw of `cache` on `ledger`'s clock.
-    fn next_draw(ledger: &mut MemoryLedger, cache: &mut SampleAttachments) {
+    fn next_draw(ledger: &mut MemoryLedger, cache: &mut PassAttachments) {
         cache.end_frame();
         ledger.advance_tick();
         cache.begin_draw(ledger.tick());
     }
 
     #[test]
-    fn sample_attachments_are_shared_aged_and_bounded() {
+    fn pass_attachments_are_shared_aged_and_bounded() {
         // Four times the colour bytes: 1920x1080 `Rgba8Unorm` is 8,294,400 B.
         let key = |width, height, format, samples| AttachmentKey {
             width,
@@ -346,7 +361,7 @@ mod tests {
         );
 
         let ledger = &mut MemoryLedger::default();
-        let mut cache = SampleAttachments::new(crate::tests::support::noop_device());
+        let mut cache = PassAttachments::new(crate::tests::support::noop_device());
         cache.begin_draw(ledger.tick());
 
         // Two passes of one size take one texture; another format takes another.
@@ -373,10 +388,7 @@ mod tests {
         // Taken by the open frame they are pinned; once it ends, transient.
         let memory = ledger.measure(&mut [&mut cache]);
         assert_eq!((memory.pinned, memory.transient), (both, 0));
-        assert_eq!(
-            memory.holder(MemoryHolderKind::MultisampleAttachments),
-            both
-        );
+        assert_eq!(memory.holder(MemoryHolderKind::PassAttachments), both);
         cache.end_frame();
         let memory = ledger.measure(&mut [&mut cache]);
         assert_eq!((memory.pinned, memory.transient), (0, both));
@@ -474,6 +486,26 @@ mod tests {
         assert_eq!(cache.take_creations(), 2);
     }
 
+    /// A colour a pass resolves and a depth it tests against ask for no memory
+    /// where the GPU can do without.
+    #[test]
+    fn every_attachment_is_transient() {
+        let ledger = &mut MemoryLedger::default();
+        let mut cache = PassAttachments::new(crate::tests::support::noop_device());
+        for (format, samples) in [
+            (RGBA, Samples::Four),
+            (wgpu::TextureFormat::Depth16Unorm, Samples::Four),
+            (crate::pipelines::unit_quad::EARLY_Z_DEPTH, Samples::One),
+        ] {
+            let [view] = cache.take(ledger, 64, 32, [format], samples).expect("fits");
+            assert_eq!(
+                view.texture().usage(),
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+                "{format:?}"
+            );
+        }
+    }
+
     /// The colour of a scene's opaque pass and the accumulation target of its
     /// translucent one are one texture where their formats are the same: the
     /// passes run in turn, and each clears it.
@@ -482,7 +514,7 @@ mod tests {
         let half = wgpu::TextureFormat::Rgba16Float;
         let weight = wgpu::TextureFormat::R16Float;
         let ledger = &mut MemoryLedger::default();
-        let mut cache = SampleAttachments::new(crate::tests::support::noop_device());
+        let mut cache = PassAttachments::new(crate::tests::support::noop_device());
         cache.begin_draw(ledger.tick());
         let [color, accum, weights] = cache
             .take(ledger, 64, 32, [half, half, weight], Samples::Four)
@@ -497,7 +529,7 @@ mod tests {
         let ledger = &mut MemoryLedger::default();
         ledger.set_explicit_budget(Some(bytes / 4));
         assert_eq!(ledger.hard_limit(), bytes);
-        let mut cache = SampleAttachments::new(crate::tests::support::noop_device());
+        let mut cache = PassAttachments::new(crate::tests::support::noop_device());
         let refused = cache
             .take(ledger, 64, 33, [half, half, weight], Samples::Four)
             .expect_err("a row past the limit");
@@ -506,5 +538,42 @@ mod tests {
         cache
             .take(ledger, 64, 32, [half, half, weight], Samples::Four)
             .expect("the limit to the byte");
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser_tests {
+    use js_sys::{JsString, Object, Reflect};
+
+    use super::names_transient_attachments;
+
+    /// The global object of a page whose `GPUTextureUsage` has `usages`.
+    fn page(usages: &[(&str, u32)]) -> Object {
+        let constants = Object::new();
+        for &(name, bit) in usages {
+            Reflect::set(
+                &constants,
+                &JsString::from(name),
+                &js_sys::Number::from(bit),
+            )
+            .expect("a plain object takes a property");
+        }
+        let global = Object::new();
+        Reflect::set(&global, &JsString::from("GPUTextureUsage"), &constants)
+            .expect("a plain object takes a property");
+        global
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn a_page_has_transient_attachments_where_its_webgpu_names_them() {
+        let attachment = ("RENDER_ATTACHMENT", 0x10);
+        let pages = [
+            (page(&[attachment, ("TRANSIENT_ATTACHMENT", 0x20)]), true),
+            (page(&[attachment]), false),
+            (Object::new(), false),
+        ];
+        for (index, (global, names)) in pages.iter().enumerate() {
+            assert_eq!(names_transient_attachments(global), *names, "page {index}");
+        }
     }
 }
