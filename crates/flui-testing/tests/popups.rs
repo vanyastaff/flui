@@ -97,6 +97,51 @@ fn a_window_with_a_screen_shows_popups_and_reports_of_them() {
     assert_eq!(on_screen(&host), [], "a minimized window keeps no request");
 }
 
+/// A window minimized and restored before the UI runtime reads its state tells of every popup it
+/// took away or did not show, though the first to hear fails.
+///
+/// Red-check: report a popup outside the containment.
+#[test]
+fn every_popup_a_window_left_behind_is_told_of() {
+    let area = PopupArea::Screen(
+        WorkAreas::try_new([Rect::from_ltrb(-100.0, -100.0, 900.0, 700.0)]).expect("an area"),
+    );
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40).with_popups(area));
+    let window = Rc::new(RefCell::new(None::<WindowHandle>));
+    host.attach(&Root(Rc::clone(&window)))
+        .expect("a fresh host has no root");
+    let _ = host.pump(TICK);
+    let handle = window.borrow().clone().expect("the root has a window");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let open = |name: &'static str| {
+        let log = Rc::clone(&heard);
+        let popup = handle.open_popup(move |event| {
+            log.borrow_mut().push((name, event));
+            assert_ne!(name, "failing", "no luck");
+        });
+        let popup = popup.expect("the window shows popups");
+        let page = PopupPage::new(
+            WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent"),
+            Rect::from_ltrb(10.0, 10.0, 30.0, 30.0),
+            PopupPlacement::new(PlacementSide::Below),
+        );
+        popup.show(page).expect("the window takes the request");
+        popup
+    };
+    let _shown = (open("failing"), open("shown"));
+    handle.set_mode(WindowMode::Minimized).expect("minimizes");
+    let _refused = open("refused");
+    handle.set_mode(WindowMode::Normal).expect("restores");
+    let pump = std::panic::AssertUnwindSafe(|| host.pump(TICK));
+    assert!(std::panic::catch_unwind(pump).is_err(), "it is raised");
+    let _ = host.pump(TICK);
+    let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+    assert_eq!(
+        *heard.borrow(),
+        [("refused", gone), ("failing", gone), ("shown", gone)]
+    );
+}
+
 /// The page of a popup, over `child`.
 #[derive(Clone)]
 struct Page {
