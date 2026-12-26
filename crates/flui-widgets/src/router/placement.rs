@@ -851,8 +851,8 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// Make `entries` the stack, record the runs they hold, `started` among them,
-    /// and drop the runs none of them holds. What the edit retires comes back, to be
-    /// dropped once the navigators follow: it runs user code.
+    /// and take out the runs none of them holds. What the edit retires comes
+    /// back, to be dropped once the navigators follow: it runs user code.
     pub(super) fn commit(
         &self,
         entries: Vec<RouterEntry<R>>,
@@ -875,9 +875,9 @@ impl<R: Routable> RouterShared<R> {
         (runs, RouterRetiredValues(old))
     }
 
-    /// Drop the record of each run no entry holds, releasing its `Outlet`,
-    /// and take the results of pushes into a run whose entries have
-    /// left before its `Outlet` placed them, which complete as they drop.
+    /// Take out the record of each run no entry holds, releasing its `Outlet`,
+    /// and the results of pushes into a run whose entries have left before its
+    /// `Outlet` placed them, which complete as they drop.
     pub(super) fn prune_runs(&self) -> RetiredRuns {
         let (released, left) = {
             let stack = self.stack.borrow();
