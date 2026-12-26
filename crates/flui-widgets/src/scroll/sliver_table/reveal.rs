@@ -264,9 +264,6 @@ impl RevealedTable {
         let Some(corrections_left) = reveal.corrections_left.checked_sub(1) else {
             return;
         };
-        if reveal.row >= self.row_count.get() {
-            return;
-        }
         let Some(page) = self.page.borrow().clone() else {
             return;
         };
