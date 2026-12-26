@@ -623,10 +623,10 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   `Router::new` takes, kept apart from every stack it opens with: a cold link and a
   restore (`Router::restore`) replace the stack the Router opens with and never the floor. So the
   floor is never the linked or restored bottom, and a refused restored bottom does not fall back to
-  itself. At mount the guard runs over the stack the Router opens with (a cold link, cause `Link`;
+  itself; `Router::from_location` has no other value to fall back to, so its floor is the bottom of
+  the stack it derives. At mount the guard runs over the stack the Router opens with (a cold link, cause `Link`;
   a restored stack or the one `Router::from_location` derives, `Restore`; the floor's back stack,
-  `Floor`), bottom to top: a refused entry
-  above the bottom cuts the stack below it, so its pages and the ones above are never built; a
+  `Floor`), bottom to top: a refused entry above the bottom cuts the stack below it, so its pages and the ones above are never built; a
   refused bottom entry, or a chain that loops, opens the floor's back stack instead, guarded with
   `Floor` and cut the same way. An empty restored stack restores nothing, so the Router opens as
   it would without it (ADR-0262 §6). go_router reaches the same state and answers it in
@@ -636,6 +636,13 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   `BlockedInitialNavigationException` since 17.4.0, which the application recovers from in
   `onException` (`parser.dart:121-144`, `misc/errors.dart:35` at `ba64ee8`). A FLUI Router always
   has a floor, so the application's recovery is the floor.
+- **The root does not hold back what is above it.** Every location has the page at `/` below it, so
+  a guard that protects that page and redirects to a sign-in one would meet it again under the
+  target: `/login` opens over `/`, which redirects to `/login`, a loop. When the guard refuses or
+  redirects the page at `/` under another entry, the edit goes on without it, and the guard is
+  asked about the rest: a signed-out application opens on `[Login]`. It holds for every stack an
+  edit goes to and for what the Router opens with. An entry at any other location keeps what is
+  above it from opening.
 - **The floor opens once.** A mount or a `recheck` opens the floor at most once, and its pass
   (cause `Floor`) is the last: nothing that pass meets opens the floor again. In it a refused entry
   above the bottom cuts as at mount, and a `Redirect` of the bottom entry goes to the target's back
@@ -921,6 +928,7 @@ pub enum PopOutcome { Popped, Refused }
   `recheck_of_a_refused_bottom_opens_the_floor`, `recheck_prunes_parked_runs`,
   `a_recheck_cut_of_a_parked_run_resolves_its_results_to_none`, `guard_map_wraps_a_child_redirect`,
   `a_redirected_push_for_result_resolves_with_the_targets_value`,
+  `a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone`,
   `a_redirect_out_of_a_run_leaves_the_run`, `an_intent_the_guard_refuses_is_refused`;
   `a_redirected_push_for_result_of_another_type_resolves_to_none` comes with §6.
 - §6, `crates/flui-widgets/tests/router.rs`: `push_for_result_of_another_type_is_refused_before_the_push`,

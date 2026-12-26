@@ -14,7 +14,7 @@
 //!   Router's.
 //! - **Pops and removals that leave a page.** `pop`, `pop_with`, `maybe_pop`,
 //!   `remove_route` and `pop_until` never take the Router's last page, whether
-//!   it is on top or under a popup: a Router always has a location.
+//!   it is on top or under a popup: a Router with a location keeps one.
 //!
 //! A refused typed push cannot answer with a `Result` without changing a
 //! public signature, so it returns a [`RouteResult`] already completed with

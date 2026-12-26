@@ -31,8 +31,9 @@ use flui_view::navigation::{
 use flui_widgets::__test_access::{NavigatorHandle, NavigatorObserver};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Guard, Navigation, NavigationCause, Nested, Outlet, PageHandle, PopupRoute, Restore, RouteId,
-    RouterError, SizedBox, ValueListenableBuilder,
+    Guard, Navigation, NavigationCause, Nested, Outlet, PageHandle, PageTransitionBuilder,
+    PageTransitions, PopupRoute, Restore, RouteAnimation, RouteId, RouterError, SizedBox,
+    ValueListenableBuilder,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -686,9 +687,9 @@ fn a_refused_floor_leaves_no_entry_and_is_reported() {
         let guarded = router(Home, &seen, refusing(&[Home, Admin]));
         let (mut app, log) = log_capture::capture(|| App::open(url, &guarded));
         assert_eq!(log.count_containing(VACANT), 1, "{log}");
-        assert_eq!(log.count_containing("refuses /"), 1, "{log}");
         // The floor is asked about once, whatever opened first.
-        assert_eq!(seen.asked().len(), 1 + usize::from(url.is_some()));
+        let link: &[AppRoute] = if url.is_some() { &[Home, Admin] } else { &[] };
+        assert_eq!(seen.asked(), [link, &[Home]].concat());
         assert!(seen.built.borrow().is_empty(), "no entry's page is built");
         assert_eq!(
             app.navigate(NavigationOp::Pop),
@@ -822,4 +823,141 @@ fn an_intent_the_guard_refuses_is_refused() {
         ]))
     );
     assert_eq!(seen.stack(), [Home]);
+}
+
+/// Sends every page but the sign-in to it, the root included.
+fn only_login(navigation: &Navigation<'_, AppRoute>) -> Guard<AppRoute> {
+    match navigation.to() {
+        Login => Guard::Allow,
+        _ => Guard::Redirect(Login),
+    }
+}
+
+#[test]
+fn a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone() {
+    for (floor, url, restore) in [
+        (Home, None, None),
+        (Home, Some("myapp:///"), None),
+        (Home, Some("myapp:///admin/users"), None),
+        (Home, Some("myapp:///login"), None),
+        (Home, None, Some(vec![Home, Admin])),
+        (Login, None, None),
+    ] {
+        let seen = Rc::new(Seen::default());
+        let mut guarded = router(floor.clone(), &seen, only_login);
+        if let Some(stack) = &restore {
+            guarded = guarded.restore(Restore::new(stack.clone()));
+        }
+        let (mut app, log) = log_capture::capture(|| App::open(url, &guarded));
+        let case = format!("{floor:?} {url:?} {restore:?}");
+        assert_eq!(seen.stack(), [Login], "{case}");
+        assert_eq!(log.count_containing("loop"), 0, "{case}: {log}");
+        assert_eq!(log.count_containing(VACANT), 0, "{case}: {log}");
+        assert!(!seen.built.borrow().contains(&Home), "{case}");
+
+        // The same of a navigation once it runs.
+        for op in ["/", "/admin/users", "/login"] {
+            let applied = app.navigate(NavigationOp::Go(path(op)));
+            assert_eq!(applied, Ok(()), "{case}, then {op}");
+            assert_eq!(seen.stack(), [Login], "{case}, then {op}");
+        }
+    }
+}
+
+#[test]
+fn a_root_that_is_refused_leaves_the_pages_above_it_to_the_guard() {
+    let seen = Rc::new(Seen::default());
+    let guarded = router(Page { n: 1 }, &seen, refusing(&[Home, Admin]));
+    let mut app = App::open(None, &guarded);
+    assert_eq!(seen.stack(), [Page { n: 1 }]);
+    // `Admin` is no root: what is above it is not opened without it.
+    let go = NavigationOp::Go(path("/admin/users"));
+    let refused = NavigationRefused::Refused(path("/admin"));
+    assert_eq!(app.navigate(go), Err(refused));
+    assert_eq!(seen.stack(), [Page { n: 1 }]);
+    let root = NavigationRefused::Refused(path("/"));
+    assert_eq!(app.navigate(NavigationOp::Go(path("/"))), Err(root));
+    assert_eq!(app.navigate(NavigationOp::Go(path("/login"))), Ok(()));
+    assert_eq!(seen.stack(), [Login]);
+}
+
+#[test]
+fn a_vacant_router_answers_no_location_and_takes_a_handles_push() {
+    /// Keeps the handle of the Router whose pages it wraps.
+    struct Finds(Rc<Seen>);
+    impl PageTransitionBuilder for Finds {
+        fn duration(&self) -> Duration {
+            Duration::from_millis(100)
+        }
+
+        fn build(
+            &self,
+            ctx: &dyn BuildContext,
+            _primary: &RouteAnimation,
+            _secondary: &RouteAnimation,
+            child: BoxedView,
+        ) -> BoxedView {
+            *self.0.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            child
+        }
+    }
+    let seen = Rc::new(Seen::default());
+    let guarded = router(Home, &seen, refusing(&[Home]));
+    let view = PageTransitions::new(guarded).page(Rc::new(Finds(Rc::clone(&seen))));
+    let mut app = App::open(None, &view);
+    let router = seen.router();
+    assert_eq!(router.stack(), []);
+    assert_eq!(router.location(), None);
+    assert_eq!(router.current(), None);
+    assert!(!router.can_pop());
+    assert_eq!(router.pop(), Ok(false));
+    assert_eq!(router.push(Home), Err(refused("/")));
+    assert_eq!(router.location(), None);
+
+    let result = router.push_for_result::<u32>(Login).expect("admitted");
+    app.settle();
+    assert_eq!(router.location(), Some(path("/login")));
+    assert_eq!(router.current(), Some(Login));
+    assert_eq!(router.pop(), Ok(false), "it is the last page");
+    assert_eq!(router.replace(Admin), Ok(()));
+    app.settle();
+    let mut result = std::pin::pin!(result);
+    let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
+    assert_eq!(
+        result.as_mut().poll(&mut poll),
+        std::task::Poll::Ready(Ok(None)),
+        "the push has a result of its own"
+    );
+}
+
+#[test]
+fn an_unmounted_router_lets_go_of_its_guard() {
+    let held = Rc::new(());
+    let released = Rc::downgrade(&held);
+    let seen = Rc::new(Seen::default());
+    let shown = Rc::new(Cell::new(true));
+    let rebuild = Rc::new(ValueNotifier::new(()));
+    let guarded = RefCell::new(Some(router(Home, &seen, move |_| {
+        let _held = &held;
+        Guard::Allow
+    })));
+    let shows = Rc::clone(&shown);
+    let view = ValueListenableBuilder::new(
+        Rc::clone(&rebuild) as Rc<dyn ValueListenable<()>>,
+        move |_ctx, (), _child| {
+            if shows.get() {
+                guarded.borrow().clone().expect("the Router").boxed()
+            } else {
+                drop(guarded.take());
+                SizedBox::new(1.0, 1.0).boxed()
+            }
+        },
+    );
+    let mut app = App::open(None, &view);
+    let handle = seen.router();
+    shown.set(false);
+    rebuild.notify();
+    app.settle();
+    assert_eq!(handle.push(Login), Err(RouterError::Disposed));
+    assert_eq!(released.strong_count(), 0, "the handle keeps no guard");
 }

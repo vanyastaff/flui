@@ -1,6 +1,7 @@
 //! The guard of a [`Router`](super::Router): one function that decides each
 //! entry an edit adds, before the edit moves the stack (ADR-0443 §5).
 
+use std::borrow::Borrow;
 use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
@@ -25,7 +26,7 @@ pub enum NavigationCause {
     /// [`RouterHandle::go`](super::RouterHandle::go).
     Go,
     /// A URL the platform opened, the one that launched the application
-    /// included.
+    /// included, or a location asked of the presentation.
     Link,
     /// The stack the Router opens with, given by
     /// [`Router::restore`](super::Router::restore) or
@@ -83,7 +84,9 @@ pub enum Guard<R> {
     Allow,
     /// The edit starts again at this route, and the guard decides what that
     /// adds: a push pushes it, a replacement puts it on top, and any other
-    /// edit opens it with the pages below it that its path derives.
+    /// edit opens it with the pages below it that its path derives. The redirect
+    /// of an edit a run's handle makes leaves the run: it is an edit of the whole
+    /// stack.
     Redirect(R),
     /// The edit moves nothing.
     Refuse,
@@ -140,12 +143,20 @@ impl Redirects {
     }
 }
 
-/// Why the entries an edit adds do not all join the stack.
-pub(super) enum Stopped<R> {
-    /// The guard refused the entry at this place among them.
-    Refused(usize),
-    /// The guard sent the edit to this route.
-    Redirected(R),
+/// The first entry among those an edit adds that the guard does not admit.
+pub(super) struct Stopped<R> {
+    /// Its place among them.
+    pub(super) at: usize,
+    /// Where the guard sends the edit; `None` when it refuses the entry.
+    pub(super) redirect: Option<R>,
+}
+
+/// Whether an edit to `stack` goes on without its bottom entry, which the
+/// guard does not admit: the page at `/`, under another. Every location has
+/// that page below it, so it says nothing of the ones above, and a sign-in
+/// page opens where the root is protected.
+pub(super) fn leaves_out_root<R: Routable>(stack: &[impl Borrow<R>]) -> bool {
+    matches!(stack, [bottom, _, ..] if bottom.borrow().to_path() == RoutePath::root())
 }
 
 /// Marks a guard as running; it ends by an unwind too.
@@ -184,8 +195,13 @@ impl<R: Routable> RouterShared<R> {
         for (at, to) in added.into_iter().enumerate() {
             match guard(&Navigation { from, to, cause }) {
                 Guard::Allow => {}
-                Guard::Redirect(route) => return Some(Stopped::Redirected(route)),
-                Guard::Refuse => return Some(Stopped::Refused(at)),
+                Guard::Redirect(route) => {
+                    return Some(Stopped {
+                        at,
+                        redirect: Some(route),
+                    });
+                }
+                Guard::Refuse => return Some(Stopped { at, redirect: None }),
             }
         }
         None
@@ -208,12 +224,14 @@ impl<R: Routable> RouterShared<R> {
         loop {
             match self.decide(&guard, from.as_deref(), [&*route], cause) {
                 None => return Ok((route, within)),
-                Some(Stopped::Refused(_)) => {
+                Some(Stopped { redirect: None, .. }) => {
                     return Err(RouterError::Refused {
                         to: route.to_path(),
                     });
                 }
-                Some(Stopped::Redirected(to)) => {
+                Some(Stopped {
+                    redirect: Some(to), ..
+                }) => {
                     redirects.follow(|| route.to_path(), to.to_path())?;
                     route = Rc::new(to);
                     within = None;
@@ -247,7 +265,9 @@ impl<R: Routable> RouterShared<R> {
                          Router opens on its floor"
                     );
                 }
-                Err(_) => {}
+                Err(refused) => {
+                    tracing::debug!(?cause, %refused, "a Router opens on its floor");
+                }
             }
             floor()
         });
@@ -267,7 +287,8 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// `opening` cut below the first entry the guard refuses, or the same of
-    /// the stack it redirects to.
+    /// the stack it redirects to, either [without the root](leaves_out_root)
+    /// when that is not admitted.
     ///
     /// # Errors
     ///
@@ -282,19 +303,31 @@ impl<R: Routable> RouterShared<R> {
         let mut stack = RetiredValues(opening);
         let mut redirects = Redirects::default();
         loop {
-            match self.decide(guard, None, &stack.0, cause) {
-                None => return Ok(std::mem::take(&mut stack.0)),
-                Some(Stopped::Refused(0)) => {
+            let Some(stopped) = self.decide(guard, None, &stack.0, cause) else {
+                return Ok(std::mem::take(&mut stack.0));
+            };
+            if stopped.at == 0 && leaves_out_root::<R>(&stack.0) {
+                drop(stopped);
+                drop(stack.0.remove(0));
+                continue;
+            }
+            match stopped {
+                Stopped {
+                    at: 0,
+                    redirect: None,
+                } => {
                     return Err(RouterError::Refused {
                         to: stack.0[0].to_path(),
                     });
                 }
-                Some(Stopped::Refused(at)) => {
+                Stopped { at, redirect: None } => {
                     let refused = RetiredValues(stack.0.split_off(at));
                     drop(refused);
                     return Ok(std::mem::take(&mut stack.0));
                 }
-                Some(Stopped::Redirected(to)) => {
+                Stopped {
+                    redirect: Some(to), ..
+                } => {
                     let at = || stack.0.last().map_or_else(RoutePath::root, R::to_path);
                     redirects.follow(at, to.to_path())?;
                     stack = RetiredValues(stack_of(&to));

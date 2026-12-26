@@ -349,6 +349,10 @@ impl<R: Routable> Router<R> {
     /// [`RouterError::Refused`]; one it redirects more than five times, or back
     /// to a location it was at, answers [`RouterError::RedirectLoop`].
     ///
+    /// The page at `/` is below every location. When it is not admitted, an edit
+    /// to a location above it goes on without it, so a guard may protect the
+    /// root and redirect to a sign-in page, which then opens alone.
+    ///
     /// As the router mounts there is no stack to keep. The stack it opens with
     /// is cut below the first entry refused; when that is the bottom one, or
     /// the redirects loop, the router opens on its floor, guarded the same way.

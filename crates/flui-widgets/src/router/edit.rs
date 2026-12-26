@@ -9,7 +9,7 @@ use flui_foundation::MutatedDuringBuild;
 use flui_view::navigation::{RouteParseError, RoutePath};
 use smallvec::SmallVec;
 
-use super::guard::{NavigationCause, Redirects, Stopped};
+use super::guard::{NavigationCause, Redirects, Stopped, leaves_out_root};
 use super::handle::RouterError;
 use super::placement::{PopTarget, StartedRuns};
 use super::routable::Routable;
@@ -331,15 +331,24 @@ impl<R: Routable> RouterShared<R> {
             let prefix = self.kept_by(&target.0, within);
             let (kept, matched, current) = prefix;
             if let Some(guard) = guard.as_ref().filter(|_| matched < admitted) {
-                let added = &target.0[matched..admitted];
-                match self.decide(guard, from.as_deref(), added.iter().map(|to| &**to), cause) {
+                let added = target.0[matched..admitted].iter().map(|to| &**to);
+                match self.decide(guard, from.as_deref(), added, cause) {
                     None => admitted = matched,
-                    Some(Stopped::Refused(at)) => {
+                    Some(Stopped { at: 0, .. })
+                        if matched == 0 && leaves_out_root::<R>(&target.0) =>
+                    {
+                        drop(target.0.remove(0));
+                        admitted = target.0.len();
+                        continue;
+                    }
+                    Some(Stopped { at, redirect: None }) => {
                         return Err(RouterError::Refused {
-                            to: added[at].to_path(),
+                            to: target.0[matched + at].to_path(),
                         });
                     }
-                    Some(Stopped::Redirected(to)) => {
+                    Some(Stopped {
+                        redirect: Some(to), ..
+                    }) => {
                         let at = || {
                             target
                                 .0

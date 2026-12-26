@@ -123,7 +123,7 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn pop(&self, route: RouteId, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> bool {
-        // An edit refused because the Router unmounted, or builds, moves
+        // An edit refused because the Router unmounted, builds or decides, moves
         // nothing.
         let Ok(_editing) = self.editable() else {
             return false;
@@ -140,7 +140,7 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn maybe_pop_top(&self) -> bool {
-        // An edit refused because the Router unmounted, or builds, handles
+        // An edit refused because the Router unmounted, builds or decides, handles
         // nothing.
         self.ask_top().unwrap_or(false)
     }
