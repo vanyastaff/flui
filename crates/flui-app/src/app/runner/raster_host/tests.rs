@@ -1407,7 +1407,7 @@ fn a_refused_window_costs_no_texture_frame() {
             texture.submit_frame(pixel());
             let _ = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);
             assert!(
-                !ui_runtime.has_pending_work(),
+                !ui_runtime.has_pending_tree_work(),
                 "{refusal:?}: a texture frame leaves no frame owed"
             );
         }
@@ -4839,7 +4839,7 @@ fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
         "window is idle before debug overlays change"
     );
     assert!(!ui_runtime.needs_redraw());
-    assert!(!ui_runtime.has_pending_work());
+    assert!(!ui_runtime.has_pending_tree_work());
     let baseline_calls = slots.calls().len();
 
     // 1. Turn overlays ON while idle: draining the agent command requests a
@@ -4863,7 +4863,7 @@ fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
         "setting debug overlays on an idle window requests a redraw"
     );
     assert!(
-        ui_runtime.has_pending_work(),
+        ui_runtime.has_pending_tree_work(),
         "the presentation owes a republication frame for the overlay change"
     );
 
@@ -4881,7 +4881,7 @@ fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
         "slot receives DebugOverlays ahead of an Unchanged republication render"
     );
     assert!(!ui_runtime.needs_redraw());
-    assert!(!ui_runtime.has_pending_work());
+    assert!(!ui_runtime.has_pending_tree_work());
     assert!(
         !slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
         "window returns to idle once the overlay frame is shown"
