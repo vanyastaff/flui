@@ -21,7 +21,7 @@ use flui_view::element::{
 use flui_view::prelude::*;
 
 use self::row::{Columns, Place, RowOfTable};
-use self::width_record::{MeasuredBy, WidthRecord};
+use self::width_record::{MeasuredBy, WidthRecord, is_by_content};
 use super::{
     ItemExtentDelegate, ItemExtentDimensions, PinnedHeaderSliver, SliverMainAxisGroup,
     SliverToBoxAdapter,
@@ -56,7 +56,7 @@ type FindIndex = Rc<dyn Fn(&dyn ViewKey) -> Option<usize>>;
 /// # Rows
 ///
 /// A row that carries a [`key`](TableRow::key) keeps its state while it stays near the window, and
-/// where the data moves it once [`find_index_by_key`](Self::find_index_by_key) is given. A row
+/// [`find_index_by_key`](Self::find_index_by_key) says more about one that the data moves. A row
 /// whose cells do not match the columns in number is squared up, with a warning in the log.
 ///
 /// # Examples
@@ -163,8 +163,10 @@ impl SliverTable {
     /// each from the row where that column is widest. A page that knows its widest values keeps the
     /// columns from cutting a row that is not in the first window.
     ///
-    /// They are measured while the columns are. Name the version of the data they come from in
-    /// [`measured_by`](Self::measured_by), and other cells are measured when it changes.
+    /// They are measured while the columns are, and their first appearance measures the columns again.
+    /// Name the version of the data they come from in
+    /// [`measured_by`](Self::measured_by), and other cells are measured when it changes. A table with no
+    /// [`TrackSize::Intrinsic`] column builds none of them.
     #[must_use]
     pub fn widest(mut self, cells: TableRow) -> Self {
         self.widest = Some(cells);
@@ -204,8 +206,9 @@ impl SliverTable {
     }
 
     /// Builder: where the row that carries a key is in the data now, `None` for one that left. A row
-    /// that a sort or an insertion moves then keeps its state, where without this it is matched by
-    /// its index.
+    /// that moves among the rows near the window keeps its state without it. With it, so does one that
+    /// moves to where no row was built, if the page shows that place in the same frame. A row that moves
+    /// away from the window is dropped with its state.
     #[must_use]
     pub fn find_index_by_key(
         mut self,
@@ -331,17 +334,22 @@ impl fmt::Debug for SliverTableState {
 
 impl ViewState<SliverTable> for SliverTableState {
     fn build(&self, view: &SliverTable, ctx: &dyn BuildContext) -> impl IntoView {
+        // Measured where a column is as wide as its content, and there alone.
+        let widest = view.widest.clone().filter(|_| is_by_content(&view.columns));
         let columns = Columns {
             sizes: Rc::clone(&view.columns),
-            content: self
-                .widths
-                .content(&view.columns, view.measured_by.as_ref(), ctx),
+            content: self.widths.content(
+                &view.columns,
+                view.measured_by.as_ref(),
+                widest.is_some(),
+                ctx,
+            ),
             vertical_alignment: view.vertical_alignment,
             text_baseline: view.text_baseline,
             border: view.border,
         };
         let mut slivers = Vec::with_capacity(3);
-        if let Some(widest) = view.widest.clone() {
+        if let Some(widest) = widest {
             // Laid out at the table's width, for the columns to be measured by.
             let measured = RowOfTable::new(&columns, widest, Place::Measured);
             let hidden = Offstage::new().child(ExcludeFocus::new(measured));

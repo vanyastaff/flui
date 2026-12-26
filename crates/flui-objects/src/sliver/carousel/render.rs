@@ -165,7 +165,6 @@ pub struct RenderSliverCarousel {
     shown: SliverParts,
     axis: Axis,
     warned_unbounded: bool,
-    /// The accessible set the items announce, when it differs from the item count.
     /// What the children are announced as.
     announced: AnnouncedSet,
     /// The pinned residents outside the window (`set_pinned_indices`).

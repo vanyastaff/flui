@@ -29,6 +29,11 @@ impl<T: PartialEq + 'static> MeasuredBy for T {
     }
 }
 
+/// Whether a column is as wide as its content.
+pub(super) fn is_by_content(columns: &[TrackSize]) -> bool {
+    columns.iter().any(TrackSize::reads_content)
+}
+
 /// Everything the widths of one record depend on, the content of the cells apart.
 struct Inputs {
     columns: Rc<[TrackSize]>,
@@ -39,6 +44,8 @@ struct Inputs {
 /// What the cells are laid out by.
 struct CellInputs {
     given: Option<Rc<dyn MeasuredBy>>,
+    /// Whether there are cells that are only measured. They are views, which nothing compares.
+    has_widest: bool,
     text: Option<(TextStyle, Option<TextAlign>, Option<u32>)>,
     text_sizing: Option<TextSizing>,
     font_weight_adjustment: Option<i32>,
@@ -50,12 +57,13 @@ impl Inputs {
     fn read(
         columns: &Rc<[TrackSize]>,
         given: Option<&Rc<dyn MeasuredBy>>,
+        has_widest: bool,
         ctx: &dyn BuildContext,
     ) -> Self {
-        let is_by_content = columns.iter().any(TrackSize::reads_content);
+        let is_by_content = is_by_content(columns);
         Self {
             columns: Rc::clone(columns),
-            cells: is_by_content.then(|| CellInputs::read(given, ctx)),
+            cells: is_by_content.then(|| CellInputs::read(given, has_widest, ctx)),
         }
     }
 
@@ -70,9 +78,10 @@ impl Inputs {
 }
 
 impl CellInputs {
-    fn read(given: Option<&Rc<dyn MeasuredBy>>, ctx: &dyn BuildContext) -> Self {
+    fn read(given: Option<&Rc<dyn MeasuredBy>>, has_widest: bool, ctx: &dyn BuildContext) -> Self {
         Self {
             given: given.cloned(),
+            has_widest,
             text: ctx.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient),
             text_sizing: MediaQuery::text_sizing_of(ctx),
             font_weight_adjustment: MediaQuery::font_weight_adjustment_of(ctx),
@@ -88,6 +97,7 @@ impl CellInputs {
             _ => false,
         };
         same_given
+            && self.has_widest == other.has_widest
             && self.text == other.text
             && self.text_sizing == other.text_sizing
             && self.font_weight_adjustment == other.font_weight_adjustment
@@ -129,9 +139,10 @@ impl WidthRecord {
         &self,
         columns: &Rc<[TrackSize]>,
         given: Option<&Rc<dyn MeasuredBy>>,
+        has_widest: bool,
         ctx: &dyn BuildContext,
     ) -> Rc<ColumnContent> {
-        let inputs = Inputs::read(columns, given, ctx);
+        let inputs = Inputs::read(columns, given, has_widest, ctx);
         // Cloned out, as the comparison runs code of the application.
         let present = self.0.present.borrow().clone();
         if let Some((measured_by, content)) = present

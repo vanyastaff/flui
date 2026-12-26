@@ -23,7 +23,7 @@ use flui_testing::a11y::{A11yNode, A11yTree, Role};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
 use flui_view::{RebuildHandle, RebuildReason};
@@ -875,63 +875,144 @@ fn widest_cells_are_not_painted_hit_focused_or_announced() {
     t.finish();
 }
 
-/// A cell that says which row it was created for.
+/// Cells only measured that come or go after the columns closed are a change of what the columns
+/// are measured by, and a table that measures no column builds none of them.
+#[test]
+fn widest_cells_are_measured_when_they_first_appear() {
+    let widest = |width: f64| -> Option<ChangeTable> {
+        Some(Box::new(move |table| table.widest(cells(width, "Widest"))))
+    };
+    let (mut t, page, _) = shown(Page::long(100));
+    assert_eq!(column(&mut t, "Row 0"), 30.0);
+    page.given.replace(widest(150.0));
+    page.change();
+    t.pump();
+    assert_eq!(column(&mut t, "Row 0"), 150.0);
+    page.given.replace(None);
+    page.change();
+    t.pump();
+    assert_eq!(column(&mut t, "Row 0"), 30.0);
+    t.finish();
+
+    let created = Rc::new(RefCell::new(Vec::new()));
+    let widest = Born {
+        row: 0,
+        created: Rc::clone(&created),
+    };
+    let table = SliverTable::new([TrackSize::Flex(1.0)], RowExtent::fixed(40.0), 1, |_| {
+        TableRow::new(vec![Text::new("Row").boxed()])
+    })
+    .widest(TableRow::new(vec![widest.boxed()]));
+    let mut t = Tester::mount(CustomScrollView::new((table,)));
+    t.pump();
+    assert_eq!(*created.borrow(), Vec::<usize>::new());
+    t.finish();
+}
+
+/// A cell that tells of each state created for its row.
 #[derive(Clone, StatefulView)]
 struct Born {
     row: usize,
+    created: Rc<RefCell<Vec<usize>>>,
 }
 
-struct BornState {
-    row: usize,
-}
+struct BornState;
 
 impl StatefulView for Born {
     type State = BornState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> BornState {
-        BornState { row: self.row }
+        self.created.borrow_mut().push(self.row);
+        BornState
     }
 }
 
 impl ViewState<Born> for BornState {
     fn build(&self, view: &Born, _ctx: &dyn BuildContext) -> impl IntoView {
-        Text::new(format!("Row {} born {}", view.row, self.row))
+        Text::new(format!("Row {}", view.row))
     }
 }
 
-/// A row that the data moved to another index, in and out of what is shown, keeps its state.
+/// A row that the data moves far away, to where the page scrolls in the same frame, keeps its
+/// state. Without `find_index_by_key` nothing says that the row is at the new index, and it is
+/// created again there.
 #[test]
 fn a_keyed_row_keeps_its_state_where_the_data_moves_it() {
-    let order: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new((0..100).collect()));
-    let created = Rc::new(Cell::new(0));
-    let page = Page::long(1);
-    let data = Rc::clone(&order);
-    let births = Rc::clone(&created);
-    page.given.replace(Some(Box::new(move |_| {
-        let rows = data.borrow().clone();
-        let now = rows.clone();
-        let births = Rc::clone(&births);
-        SliverTable::new(
-            [CONTENT],
-            RowExtent::fixed(40.0),
-            rows.len(),
-            move |index| {
-                births.set(births.get() + 1);
+    for (extent, finds, states) in [
+        (RowExtent::fixed(40.0), true, 1),
+        (RowExtent::content(40.0), true, 1),
+        (RowExtent::fixed(40.0), false, 2),
+    ] {
+        let order: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new((0..100).collect()));
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let page = Page::long(1);
+        let (data, log) = (Rc::clone(&order), Rc::clone(&created));
+        page.given.replace(Some(Box::new(move |_| {
+            let rows = data.borrow().clone();
+            let now = rows.clone();
+            let created = Rc::clone(&log);
+            let table = SliverTable::new([CONTENT], extent, rows.len(), move |index| {
                 let row = rows[index];
-                TableRow::new(vec![Born { row }.boxed()]).key(ValueKey::new(row))
-            },
-        )
-        .find_index_by_key(move |key| {
-            let key = (key as &dyn Any).downcast_ref::<ValueKey<usize>>()?;
-            now.iter().position(|row| row == key.value())
-        })
-    })));
-    let (mut t, page, _) = shown(page);
-    assert!(created.get() > 0);
-    order.borrow_mut().swap(0, 5);
-    page.change();
-    t.pump();
-    assert_eq!(t.rect(&find::text("Row 0 born 0")).y, 200.0);
-    assert_eq!(t.rect(&find::text("Row 5 born 5")).y, 0.0);
-    t.finish();
+                let created = Rc::clone(&created);
+                let cell = SizedBox::new(100.0, 40.0).child(Born { row, created });
+                TableRow::new(vec![cell.boxed()]).key(ValueKey::new(row))
+            });
+            if !finds {
+                return table;
+            }
+            table.find_index_by_key(move |key| {
+                let key = (key as &dyn Any).downcast_ref::<ValueKey<usize>>()?;
+                now.iter().position(|row| row == key.value())
+            })
+        })));
+        let (mut t, page, controller) = shown(page);
+        let row = order.borrow_mut().remove(1);
+        order.borrow_mut().insert(60, row);
+        controller
+            .jump_to(58.0 * 40.0)
+            .expect("no build is running");
+        page.change();
+        t.pump();
+        assert_eq!(t.rect(&find::text("Row 1")).y, 80.0, "{extent:?}");
+        let of_row = created.borrow().iter().filter(|&&row| row == 1).count();
+        assert_eq!(of_row, states, "{extent:?}, found by key: {finds}");
+        t.finish();
+    }
+}
+
+/// A row that stays while a header comes or a row is inserted above it is told its new place.
+#[test]
+fn a_row_that_stays_is_announced_at_its_new_place() {
+    let table = |names: &[&'static str], header: bool| {
+        let names = names.to_vec();
+        let table = SliverTable::new([CONTENT], RowExtent::fixed(40.0), names.len(), move |at| {
+            let name = Text::new(names[at]).boxed();
+            TableRow::new(vec![name]).key(ValueKey::new(names[at]))
+        });
+        let table = if header {
+            table.header(TableRow::new(vec![Text::new("Name").boxed()]))
+        } else {
+            table
+        };
+        CustomScrollView::new((table,))
+    };
+    let mut laid = lay_out(table(&["A", "B"], false), tight(400.0, 400.0));
+    laid.enable_semantics();
+    laid.tick();
+    // Counted from zero, the table and its cell.
+    let place_of_b = |laid: &LaidOut| {
+        let tree = laid.a11y_tree().expect("semantics are enabled");
+        let table = tree.find_all(Role::Table)[0].row_count();
+        let is_b = |node: &A11yNode<'_>| node.label() == Some("B");
+        let cell = tree.nodes().find(is_b).expect("a cell").row_index();
+        let of_b = |node: &A11yNode<'_>| children(&tree, node).iter().any(is_b);
+        let rows = tree.find_all(Role::Row);
+        let row = rows.iter().find(|row| of_b(row)).expect("a row");
+        (table, row.row_index(), cell)
+    };
+    assert_eq!(place_of_b(&laid), (Some(2), Some(1), Some(1)));
+    laid.pump_widget(table(&["A", "B"], true));
+    assert_eq!(place_of_b(&laid), (Some(3), Some(2), Some(2)));
+    laid.pump_widget(table(&["New", "A", "B"], true));
+    assert_eq!(place_of_b(&laid), (Some(4), Some(3), Some(3)));
 }

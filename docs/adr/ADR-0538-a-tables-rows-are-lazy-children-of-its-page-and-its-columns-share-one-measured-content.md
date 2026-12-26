@@ -209,8 +209,9 @@ measures nothing, and reads nothing of what the cells are laid out by.
   ellipsis. An application that knows its widest values passes them to `widest`, one cell per column,
   each from the row where it is widest. Those are views made to be measured, in a sliver of no extent
   at the head of the group, under `Offstage` and `ExcludeFocus`: laid out, not painted, hit, focused
-  or announced. They are views, which nothing compares, so `measured_by` names the version of the data
-  they come from.
+  or announced. They are views, which nothing compares, so their coming and going starts a new record
+  and other cells do not: `measured_by` names the version of the data they come from. A table that
+  measures nothing builds none.
 - **The record belongs to what was measured.** With a content column, the state reads the columns,
   the text scaler, the font weight adjustment, the default text style, the locale and the text
   direction, and a change of any starts a new open record, which the rows of the band measure. What
