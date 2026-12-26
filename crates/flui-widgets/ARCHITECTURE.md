@@ -3760,9 +3760,14 @@ An edit builds every page it adds first, then commits the entries, then
 brings each navigator to what they say it shows (`src/router/placement.rs`):
 user code that panics while a page is built (a route's `Clone`, `to_path` or
 label) leaves the stack and the pages as they were, though the popups `replace`
-and `go` pop first are gone. A sync of an
-`Outlet`'s navigator that such a panic cuts short is ended by the next push or
-pop. The pages shared
+and `go` pop first are gone. A page's scope or a popup's that panics as it
+leaves cuts the sync of its navigator and of those after it short: each stays
+marked `Follows::Behind`. The next edit, a `go` to the same location
+included, ends them all, and a system Back that takes such a page off does no
+more. What an edit retires (entries, runs, the results no page completes)
+runs user code too: it drops after the navigators follow, or in the unwind of
+a sync that was cut short. A scope may also navigate as its page
+leaves: the sync reads the entries again after each page. The pages shared
 from the bottom stay, one added on top is pushed, a replaced top page is
 replaced, pages above the shared part pop, and any other change replaces the
 tail. A push that continues runs of the top entry is a page of the innermost
