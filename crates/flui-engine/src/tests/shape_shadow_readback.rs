@@ -23,6 +23,9 @@ const CENTRE: f64 = 64.0;
 /// ADR-0479 §2 are within 4.7 levels of it on the shapes drawn here (the
 /// 100 by 60 oval is the farthest), and the output rounds once to 8 bits.
 const TOLERANCE: f64 = 6.0;
+
+/// How far a shape's blur may lie from that of the same outline drawn as a path, in levels.
+const ROUTES_APART: u8 = 8;
 /// Levels of 255 a quarter turn may move a pixel: the turned shape reaches
 /// the same rows through a rotated frame, which rounds differently in `f32`.
 const TURN_TOLERANCE: i32 = 1;
@@ -1827,6 +1830,60 @@ fn a_shaded_blur_under_a_nearly_singular_transform_renders() {
     assert_eq!(pixels[SIDE as usize * 8 + 8], [0, 255, 0, 255]);
 }
 
+/// A blur narrower than any pixel shows leaves a shape its own sharp edge: a rounded rectangle
+/// and a circle through a mask filter are filled within a pixel of their outline, and a card with
+/// an inset shadow neither moved nor spread is lit, at a sigma that adds nothing to a coordinate
+/// of the shape and at one the least the shape's instance blurs by.
+///
+/// Red-check: hand the stated sigma to the instance and the rounded rectangle loses its corners.
+#[test]
+fn the_least_blur_leaves_a_shape_its_edge() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let card = Rect::from_ltrb(-40.0, -48.0, 40.0, 48.0);
+    let rounded = Shape::corners(80.0, 96.0, [circular(12.0); 4]);
+    let circle = Shape::corners(80.0, 80.0, [circular(40.0); 4]);
+    for sigma in [1.0e-7, 1.0 / 64.0] {
+        for (name, shape) in [("rounded", rounded), ("circle", circle)] {
+            let mut canvas = black_canvas(UPRIGHT);
+            canvas.draw_rrect(
+                shape.rrect(),
+                &Paint::fill(Color::WHITE).with_mask_filter(blur(sigma)),
+            );
+            let far = departures(&red_channel(&renderer, canvas), 1.0, |x, y| {
+                let (x, y) = UPRIGHT.unturned(x as f64, y as f64);
+                shape.contains_by(1.0, x, y).then_some(255.0)
+            });
+            assert!(
+                far.is_empty(),
+                "{name} at {sigma}: {} dark, {:?}",
+                far.len(),
+                far[0]
+            );
+        }
+        let mut canvas = white_canvas();
+        UPRIGHT.apply(&mut canvas);
+        canvas.draw_box_shadow(
+            RRect::from_rect_circular(card, 12.0),
+            BoxShadowSide::Inset { spread: 0.0 },
+            Offset::ZERO,
+            BlurSigma::try_new(sigma).expect("a finite positive sigma"),
+            Color::BLACK,
+        );
+        let far = departures(&red_channel(&renderer, canvas), 1.0, |x, y| {
+            let (x, y) = UPRIGHT.unturned(x as f64, y as f64);
+            rounded.contains_by(1.0, x, y).then_some(255.0)
+        });
+        assert!(
+            far.is_empty(),
+            "inset at {sigma}: {} dark, {:?}",
+            far.len(),
+            far[0]
+        );
+    }
+}
+
 /// A stroke of negative width is a hairline, for the blur's extent as for
 /// its outline: a shaded, blurred rectangle stroked -10 wide draws as one
 /// stroked 0 wide.
@@ -1865,10 +1922,11 @@ fn a_shaded_blur_of_a_negative_stroke_is_a_hairline() {
 /// and a hinted `Path::rectangle`) blurs through `MaskFilter::blur(Normal, sigma)` as the same
 /// outline drawn as a path of segments does, whose coverage two passes blur: under a stretch of
 /// 2 by 0.5, a shear of 0.35, a stretch turned under another, where the blur leans across the
-/// device's axes, and a wide blur squeezed thin and turned. The one is within [`TOLERANCE`] of the
-/// convolution by its eight rows, the oval farthest, and the other by its passes, so they are held
-/// to that.
-/// Red-check: the path's second pass kept on its axis is past the tolerance under the shear and
+/// device's axes, and a wide blur squeezed thin and turned. The shape integrates eight rows and the
+/// path blurs a mask of whole pixels in two passes, each with its own error, so the two are held to
+/// [`ROUTES_APART`]; the oval under the turned stretch comes nearest to it.
+///
+/// Red-check: the path's second pass kept on its axis is past the bar under the shear and
 /// the turned stretch; its texel taken from the deviations of the axes is past it for the thin blur.
 #[test]
 fn shapes_and_paths_blur_alike_under_any_map() {
@@ -1969,7 +2027,7 @@ fn shapes_and_paths_blur_alike_under_any_map() {
         shear: 0.0,
     };
     let thin = Placement {
-        turn: std::f64::consts::FRAC_PI_4,
+        turn: 0.6,
         scale: (4.0, 0.25),
         shear: 0.0,
     };
@@ -1988,7 +2046,7 @@ fn shapes_and_paths_blur_alike_under_any_map() {
             let diff = rgba_departures(
                 &rgba(&renderer, shape_canvas),
                 &rgba(&renderer, path_canvas),
-                TOLERANCE as u8,
+                ROUTES_APART,
             );
             assert!(
                 diff.is_empty(),

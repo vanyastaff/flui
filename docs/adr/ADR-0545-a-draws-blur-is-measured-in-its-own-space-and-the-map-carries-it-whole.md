@@ -1,6 +1,6 @@
 # ADR-0545: A draw's blur is measured in its own space, and the map carries it whole
 
-- **Status:** Accepted (2026-12-26)
+- **Status:** Implemented (2026-12-26)
 - **Date:** 2026-12-26
 - **Supersedes:**
   [ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)
@@ -142,7 +142,7 @@ child begins to blur, or draws a blur in, is refitted as for any other change of
   through a mask filter and as an elevation, under a stretch, a shear of 1, a turned stretch and a
   mirrored shear, against the convolution computed in the test.
 - `shape_shadow_readback::shapes_and_paths_blur_alike_under_any_map`: the shape's instance and the path's
-  passes within 6 levels under a stretch, a shear, a turned stretch and a turned thin one.
+  passes within 8 levels under a stretch, a shear, a turned stretch and a turned thin one.
 - `shape_shadow_readback::a_box_shadow_is_the_convolution_of_its_silhouette`: a box's shadow, under a
   turned stretch too.
 - `replay::path_shadow::two_passes_hold_the_covariance_of_a_leaning_blur`: the two passes'

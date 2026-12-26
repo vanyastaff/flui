@@ -507,19 +507,35 @@ mod tests {
         let sheared = Matrix4::skew_2d(0.6, 0.0);
         let turned = Matrix4::rotation_z(0.6) * Matrix4::scaling(2.0, 0.5, 1.0);
         let across = Matrix4::rotation_z(-0.6) * Matrix4::scaling(0.5, 2.0, 1.0);
-        for (map, line_along) in [(sheared, 0), (turned, 0), (across, 1)] {
+        let wide = Matrix4::skew_2d(1.4, 0.0) * Matrix4::scaling(6.0, 3.0, 1.0);
+        for (map, line_along, pixels) in [
+            (sheared, 0, true),
+            (turned, 0, true),
+            (across, 1, true),
+            (wide, 0, false),
+        ] {
             let blur = carried([3.0; 2], &map);
             let [x, y] = blur.lengths();
             let tile = ShadowTile::plan(silhouette, blur, [0.0, 0.0], VISIBLE, 8192)
                 .expect("a visible shadow has a tile");
-            assert_eq!(tile.texel, [1.0, 1.0], "precondition: a texel is a pixel");
+            assert_eq!(
+                tile.texel == [1.0; 2],
+                pixels,
+                "precondition: {:?}",
+                tile.texel
+            );
+            assert!(
+                pixels || tile.texel[0] != tile.texel[1],
+                "precondition: {:?}",
+                tile.texel
+            );
             let sum = |a: usize, b: usize| {
                 tile.passes
                     .iter()
                     .map(|pass| {
                         f64::from(pass.sigma).powi(2)
-                            * f64::from(pass.step[a])
-                            * f64::from(pass.step[b])
+                            * (f64::from(pass.step[a]) * tile.texel[a])
+                            * (f64::from(pass.step[b]) * tile.texel[b])
                     })
                     .sum::<f64>()
             };
@@ -527,7 +543,7 @@ mod tests {
             let held = [sum(0, 0), sum(1, 1), sum(0, 1)];
             for (held, stated) in held.into_iter().zip(stated) {
                 assert!(
-                    (held - stated).abs() < 1.0e-4,
+                    (held - stated).abs() < 1.0e-4 * stated.abs().max(1.0),
                     "{held} for {stated} of {blur:?}"
                 );
             }

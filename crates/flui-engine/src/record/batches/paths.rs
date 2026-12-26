@@ -389,7 +389,7 @@ impl DrawBatcher {
         if !(rrect.rect.width() > 0.0
             && rrect.rect.height() > 0.0
             && rrect.rect.is_finite()
-            && sigma.is_finite()
+            && (sigma as f32).is_finite()
             && sigma > 0.0)
         {
             return false;
