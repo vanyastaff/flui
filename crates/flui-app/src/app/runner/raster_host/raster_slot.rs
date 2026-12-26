@@ -191,9 +191,10 @@ impl RasterSlot {
             .try_with(|host| host.take_frame_panics(address))
             .unwrap_or_default();
         for payload in panics.into_iter().flatten() {
-            let _reported =
-                caught.contain(|| ui_runtime.report_contained_panic(address, &*payload));
-            flui_foundation::panic::discard_payload(payload);
+            let _reported = caught.contain(|| {
+                ui_runtime.report_contained_panic(address, payload.payload(), payload.location());
+            });
+            drop(payload);
         }
         caught.absorb(self.host.take_deferred_panic());
         caught.resume();
@@ -231,6 +232,9 @@ impl RasterSlot {
             return (settled, caught);
         }
         let address = self.address;
+        let _settled = self
+            .host
+            .try_with(|host| host.settle_popups(address, crate::app::runner::run_now()));
         let mut drained = self
             .host
             .settled
@@ -544,6 +548,11 @@ impl RasterSlot {
             })
             .unwrap_or(false);
 
+        // After the window's own frame, whose scene they show; before the reports, which a panic
+        // in one joins.
+        first.contain(|| {
+            let _drawn = self.host.try_with(|host| host.draw_popups(address, now));
+        });
         // Before the report, so a hook's panic is resumed with the frame's: an inline turn of
         // the frame drew the tick the report came with.
         first.absorb(self.settle_picture(ui_runtime));

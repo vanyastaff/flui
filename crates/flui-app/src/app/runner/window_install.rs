@@ -261,6 +261,11 @@ impl WindowInstall {
         use super::owner_dispatch::RuntimeEvent;
 
         let dispatcher = self.dispatcher();
+        let raster_of_popups = raster.clone();
+        let address = dispatcher.address;
+        WindowRoutes::of(&**self.window.native()).route_popup_surface(move |popup, change| {
+            raster_of_popups.change_popup(address, popup, change);
+        });
         WindowRoutes::of(&**self.window.native()).route_surface_changed(move |change| {
             let available = change == flui_platform::SurfaceChange::Rebuild;
             if raster.set_surface(dispatcher.address, available) {

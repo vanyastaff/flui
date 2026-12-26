@@ -24,12 +24,16 @@
 mod area;
 mod command;
 mod event;
+mod positioner;
 mod shown;
+mod surface;
 
 pub use area::{PopupArea, WorkAreas};
 pub use command::{PopupCommand, PopupGeneration, PopupPage, PopupShow};
 pub use event::{PopupDismissal, PopupEvent};
+pub use positioner::{Corner, Positioner};
 pub use shown::ShownPopups;
+pub use surface::{PopupSurface, PopupSurfaceChange};
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
@@ -371,7 +375,7 @@ impl PopupPlacement {
 }
 
 /// A side resolved against the reading direction.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Edge {
     Top,
     Bottom,

@@ -56,7 +56,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     sp_painter.begin_frame().expect("begin frame");
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut sp_painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             sp_scene.version(),
             None,
             crate::record::cache::CachePolicy::Enabled,

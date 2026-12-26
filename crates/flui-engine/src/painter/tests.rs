@@ -1952,6 +1952,7 @@ fn foreground_filter_renders_within_recording_allowance() {
     painter.save_layer_with_image_filter(crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x: 1.0,
         sigma_y: 1.0,
+        correlation: 0.0,
         tile_mode: flui_painting::paint::TileMode::Decal,
     });
     painter.draw_rect(
@@ -4414,7 +4415,7 @@ fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths
     );
     let record = |painter: &mut FramePainter, owner: &SceneOwner| {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             owner.current(),
             None,
             crate::record::cache::CachePolicy::Bypass,
@@ -4588,7 +4589,7 @@ fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget()
     let _ = painter.memory_mut().take_held_peak();
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             owner.current(),
             None,
             crate::record::cache::CachePolicy::Bypass,
@@ -4654,7 +4655,7 @@ fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
     painter.begin_frame().expect("the frame begins");
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             scene.version(),
             None,
             crate::record::cache::CachePolicy::Enabled,

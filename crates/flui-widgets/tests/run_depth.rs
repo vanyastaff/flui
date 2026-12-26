@@ -801,7 +801,7 @@ fn go_cut_short(app: &mut App, on: &str, location: &str) {
             .1
             .push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
                 PopScope::new(square())
-                    .on_pop_invoked(|_ctx, _did_pop| fails())
+                    .on_pop_invoked(|_ctx, _| fails())
                     .boxed()
             })),
     );

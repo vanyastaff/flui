@@ -9,7 +9,8 @@ use flui_layer::{
     SceneNodeId, SceneOwner, TransformLayer, read_closure,
 };
 use flui_painting::paint::{
-    BlendMode, Clip, ColorFilter, ColorMatrix, FilterLength, FragmentProgram, ImageFilter, TileMode,
+    BlendMode, BlurKernel, Clip, ColorFilter, ColorMatrix, FilterLength, FragmentProgram,
+    ImageFilter, TileMode,
 };
 use flui_painting::styling::Color;
 
@@ -131,21 +132,28 @@ fn centred() -> Matrix4 {
 }
 
 /// A walk of the rects at the edge of a boundary's bound comes to the boundary where its filter
-/// draws, the reach the renderer's kernels have under the map above it, though the bound it stores
+/// shows, the reach the renderer's kernels have under the map above it less what a blur off the device's
+/// axes reads past five sigma, which weighs under a level, though the bound it stores
 /// knows no map above it; and steps over it past what that bound says there.
 pub(crate) fn a_stored_bound_covers_a_blur_under_any_map_above_it() {
     let blur = ImageFilter::blur_directional(FilterLength::new(6.0), FilterLength::new(2.0));
     let magnifier = ImageFilter::try_magnify(BOX.center(), 1.5).expect("a finite magnifier");
-    for (filter_of, filter) in [
-        ("a blur", blur.clone()),
-        ("a dilation", ImageFilter::dilate(FilterLength::new(5.0))),
+    for (filter_of, filter, blurred) in [
+        ("a blur", blur.clone(), Some(([6.0, 2.0], 1.0))),
+        (
+            "a dilation",
+            ImageFilter::dilate(FilterLength::new(5.0)),
+            None,
+        ),
         (
             "a blur, then a magnifier",
             ImageFilter::Compose(vec![blur.clone(), magnifier.clone()]),
+            Some(([6.0, 2.0], 1.5)),
         ),
         (
             "a magnifier, then a blur",
             ImageFilter::Compose(vec![magnifier, blur]),
+            Some(([6.0, 2.0], 1.5)),
         ),
     ] {
         for (map_of, map) in maps() {
@@ -159,7 +167,10 @@ pub(crate) fn a_stored_bound_covers_a_blur_under_any_map_above_it() {
             // The slot the root's content holds under its transform.
             let slot = address(owner.current().root(), 1);
             let stepped_over = |rect| owner.current().subtree_cull(rect).missed(slot);
-            for edge in along(writes.inflate(-1.0, -1.0)) {
+            let [across, down] = blurred.map_or([0.0; 2], |(sigma, enlarged)| {
+                past_five_sigma(sigma, enlarged, &map)
+            });
+            for edge in along(writes.inflate(-1.0 - across, -1.0 - down)) {
                 assert_eq!(
                     stepped_over(edge),
                     0,
@@ -180,6 +191,20 @@ pub(crate) fn a_stored_bound_covers_a_blur_under_any_map_above_it() {
             }
         }
     }
+}
+
+/// How far along each device axis a blur of `sigma` under `map` reads past five sigma and a pixel,
+/// where no axis holds its kernel, in a chain with a magnifier that draws `enlarged` times larger.
+fn past_five_sigma(sigma: [f64; 2], enlarged: f64, map: &Matrix4) -> [f64; 2] {
+    let drawn = ImageFilter::device_sigma(sigma.map(FilterLength::new), map);
+    let kernel = BlurKernel::of(drawn);
+    if kernel.line().is_none() {
+        return [0.0; 2];
+    }
+    [0, 1].map(|axis| {
+        let shown = ImageFilter::BLUR_REACH_PER_SIGMA * drawn.lengths()[axis];
+        enlarged * (kernel.reach()[axis] - shown) - 1.0
+    })
 }
 
 /// The four strips a pixel wide just outside the sides of `rect`.

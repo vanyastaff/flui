@@ -26,7 +26,7 @@ A menu (`MenuAnchor`) and a context menu (`ContextMenuArea`) are pages of a `Pop
 their window's overlay, placed by `flui_widgets::overlay::AnchoredLayout` over `PopupPlacement` against
 the overlay less the keyboard and the safe area (`PlacementArea::of`). A menu opened near the window's
 edge is moved inside it, shrunk or laid over its anchor, where every desktop toolkit shows it past the
-edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-stay-inside-their-window)).
+edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-leave-their-window-on-wayland-alone)).
 
 Each desktop has a surface for this, and each differs in who places it, how it is dismissed and where its
 keys go:
@@ -128,7 +128,9 @@ hands placement to the system.
    reading direction applied first: the first side is the anchor edge with the gravity away from it
    (the frame lists the side the popup is on first, so the remembered side is kept), the alignment is
    the anchor's corner along that edge with a slide, a fallback on the opposite side of the same axis is
-   a flip, and `NoFit::Shrink` is a resize. A fallback on the other axis, the margin and the slack before
+   a flip, the gap is held by the anchor rectangle on both sides (a flip leaves the offset as it was, so
+   the offset holds only what the edge of the window cuts off it), `NoFit::Shrink` is a resize, and `NoFit::Overlap` a slide on both axes. A fallback on the other
+   axis, the choice of the roomiest side for a page that fits on none, the margin and the slack before
    flipping back (`FLIP_BACK_SLACK`) have no positioner field: the host drops them, and the parity row
    says so. The size requested is the one the page takes in its layout under the output's limit, so a page
    whose content changes asks again, and until the answer stands at its own size where it was placed. A page
@@ -253,7 +255,9 @@ hands placement to the system.
 - `flui-platform`: `a_placement_takes_its_preferred_side_when_it_fits`, `a_placement_falls_back_in_order`,
   `a_placement_that_shrinks_fits_on_its_roomiest_side`,
   `a_placement_that_overlaps_reports_that_it_covers_its_anchor` and
-  `a_placement_maps_to_the_positioner_it_means` over every side, alignment and direction, naming each
+  `a_placement_maps_to_the_positioner_it_means` over every side, alignment and direction,
+  `a_flipped_popup_keeps_its_gap`, and
+  `a_positioner_says_what_may_change_and_drops_the_rest`, naming each
   field a positioner drops.
 - `flui-widgets`, through scenarios over the headless host with a named screen:
   `a_menu_at_the_window_edge_opens_past_it` (the page on a surface, past the edge, in the opening
@@ -283,7 +287,12 @@ hands placement to the system.
   position measured on another display, which dismisses nothing.
 - `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles`.
 - `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
-  `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`.
+  `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`,
+  `a_press_on_a_popup_chooses_the_item_under_it`,
+  `a_menu_is_drawn_on_the_surface_of_its_popup`, `a_page_is_drawn_for_its_own_changes_and_for_its_surface`,
+  `a_page_that_was_not_shown_is_drawn_again_at_its_deadline`,
+  `a_page_is_drawn_again_on_a_new_device`, `a_popup_follows_its_window`,
+  `a_released_surface_is_let_go_of_before_the_windows` and `a_release_waits_for_the_raster_thread`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,
   `a_press_elsewhere_survives_a_popup_that_fails_to_hear`.
 - `flui-layer`: `a_version_finds_the_page_of_a_popup`, `damage_under_a_popup_counts_toward_its_surface`,
@@ -292,9 +301,12 @@ hands placement to the system.
   `a_page_changes_as_a_recording_leaves_its_effect`.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
-- `flui-native`: `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
-  `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs` and
-  `a_window_closes_its_popups_before_itself` over the
+- `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
+  `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
+  `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs`,
+  `a_window_closes_its_popups_before_itself`, `a_press_on_the_surface_of_a_popup_is_its_input`,
+  `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
+  `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
   nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside` under Xvfb.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the

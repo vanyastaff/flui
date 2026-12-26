@@ -92,13 +92,12 @@ time a program by, the capture of a view apart (§2).
 Everything an application can observe, children before parents, in today's order: the element's inherited and
 signal reads are released; it unmounts (`ViewState::dispose`, `did_unmount_render_object`); its unmount hooks
 run; `ElementUnmounted` is emitted; its slot is freed with the generation advanced, so no ID resolves to it.
-Then its `State` is dropped, with the values it published for its descendants and the data an inherited view
-copied out. The render objects of a subtree are detached and leave the render tree together, when the element
-of the topmost one unmounts.
+Then its `State` is dropped, with the values it published for its descendants. The render objects of a
+subtree are detached and leave the render tree together, when the element of the topmost one unmounts.
 
-Today that last step drops the whole node. It becomes a step of its own, `ElementBase::drop_state`, because
-Rust authors release through `Drop` as well as through `dispose`. It stays after the hooks: a state holds the
-`UnmountHook` tokens that keep its hooks registered.
+That drop is a step of its own, `ElementBase::drop_state`, because Rust authors release through `Drop` as well
+as through `dispose`. It stays after the hooks: a state holds the `UnmountHook` tokens that keep its hooks
+registered.
 
 ### §2 What waits
 
@@ -177,8 +176,9 @@ The close of a presentation, the drop of its owners and a memory-pressure notice
 
 ### §4 A panic
 
-- A panic of `dispose`, of a hook or of a render object's `detach` is recorded in the build, and a panic of the
-  `State`'s destructor goes on out of the removal once the subtree has left, all as today.
+- A panic of `dispose`, of a hook or of a render object's `detach` is recorded in the build. A panic of a destructor of
+  the `State` or of a value it published goes on out of the removal once the subtree has left, the first of
+  several, and each of them drops under `FirstPanic::retire`.
 - A late destructor runs under `FirstPanic::retire`, one value at a time. The rest of the batch is destroyed,
   and the first panic is reported at once through `UiRuntime::report_contained_panic`, with the type of the
   view or render object that raised it. It does not join the build's recovered panics, which the next frame

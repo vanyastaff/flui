@@ -585,7 +585,9 @@ impl Drop for CursorOverride {
             }
             inner.cursor_override = None;
         }
-        publish_shown(&tracker, self.pointer);
+        if !std::thread::panicking() {
+            publish_shown(&tracker, self.pointer);
+        }
     }
 }
 
@@ -648,12 +650,15 @@ impl MouseTracker {
             }
             token
         };
-        publish_shown(&self.inner, pointer);
-        CursorOverride {
+        // Construct the guard before `publish_shown` so a panicking cursor
+        // callback rolls back `cursor_override` on unwind instead of leaking it.
+        let guard = CursorOverride {
             tracker: Rc::downgrade(&self.inner),
             token,
             pointer,
-        }
+        };
+        publish_shown(&self.inner, pointer);
+        guard
     }
 
     /// A handle that reaches this tracker without keeping it alive.
@@ -966,6 +971,16 @@ impl MouseTracker {
 
         let work = {
             let mut inner = self.inner.borrow_mut();
+            // A tracing subscriber above may have closed the tracker.
+            if inner.closed {
+                drop(inner);
+                let mut failure = crate::close::ClosePanic::new();
+                for (_, annotation) in annotations {
+                    failure.retire(annotation);
+                }
+                failure.finish();
+                return;
+            }
             if pointer.kind == PointerKind::Mouse {
                 inner.mouse_connected = true;
             }
@@ -1558,5 +1573,40 @@ mod tests {
             1,
             "a later mouse callback must still run before the first panic resumes"
         );
+    }
+
+    #[test]
+    fn override_cursor_rolls_back_when_cursor_callback_panics() {
+        let tracker = MouseTracker::new();
+        let fail = Rc::new(Cell::new(true));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let fail_cb = Rc::clone(&fail);
+        let seen_cb = Rc::clone(&seen);
+        tracker.set_cursor_change_callback(Rc::new(move |_pointer, cursor| {
+            seen_cb.borrow_mut().push(cursor.clone());
+            assert!(!fail_cb.get(), "cursor callback failure");
+        }));
+
+        let pointer = PointerSource::new(
+            crate::ids::PointerId::try_from(1).expect("nonzero pointer"),
+            PointerKind::Mouse,
+        );
+        let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            let _override = tracker.override_cursor(pointer, CursorIcon::Grabbing);
+        }));
+        assert!(
+            panicked.is_err(),
+            "panicking cursor callback must propagate from override_cursor"
+        );
+        assert!(
+            tracker.inner.borrow().cursor_override.is_none(),
+            "cursor_override must be rolled back on unwind instead of leaking"
+        );
+
+        fail.set(false);
+        let guard = tracker.override_cursor(pointer, CursorIcon::Pointer);
+        assert!(tracker.inner.borrow().cursor_override.is_some());
+        drop(guard);
+        assert!(tracker.inner.borrow().cursor_override.is_none());
     }
 }

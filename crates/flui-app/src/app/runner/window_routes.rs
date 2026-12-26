@@ -36,7 +36,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
-use flui_platform::popup::PopupEvent;
+use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
     SurfaceChange, WindowHandler, WindowId,
@@ -130,7 +130,7 @@ struct Held {
     ///
     /// `every_runner_path_routes_input_by_the_end_of_its_installing_turn`
     /// holds this for the paths the headless platform runs.
-    inputs: VecDeque<PlatformInput>,
+    inputs: VecDeque<WindowInput>,
     /// A state change is owed.
     state_changed: bool,
     /// The newest frame request.
@@ -146,11 +146,18 @@ struct Held {
     popups: VecDeque<(PopupId, PopupEvent)>,
 }
 
+/// Input of a window, with the popup of it that reported it or `None` for the window itself: one
+/// queue, since a popup and its window share the order of what the user does.
+type WindowInput = (Option<PopupId>, PlatformInput);
+
+/// What follows the surfaces of a window's popups.
+type PopupSurfaceRoute = Rc<dyn Fn(PopupId, PopupSurfaceChange)>;
+
 /// The runner's handler of one window: what each obligation does, pointed at
 /// the window's presentation once it exists. See the module doc.
 #[derive(Default)]
 pub(crate) struct WindowRoutes {
-    input: Slot<PlatformInput, DispatchEventResult>,
+    input: Slot<WindowInput, DispatchEventResult>,
     state_changed: Slot<(), ()>,
     frame_requested: Slot<FrameRequest, FrameOutcome>,
     close_requested: Slot<(), CloseDecision>,
@@ -164,6 +171,9 @@ pub(crate) struct WindowRoutes {
     surface_changed: Slot<SurfaceChange, ()>,
     back_requested: Slot<(), ()>,
     popup: Slot<(PopupId, PopupEvent), ()>,
+    /// Shared, not taken out for a call: a popup may lose its surface from inside the call that
+    /// gives another one its own, and is destroyed as this returns.
+    popup_surface: RefCell<Option<PopupSurfaceRoute>>,
     held: RefCell<Held>,
 }
 
@@ -200,13 +210,36 @@ impl WindowRoutes {
         super::discard_contained(|| drop(closed));
     }
 
-    /// Route the window's input; the input heard before goes first, in order.
+    /// Route the input of the window and of its popups; the input heard before goes first, in order.
     pub(crate) fn route_input(
         &self,
-        route: impl FnMut(PlatformInput) -> DispatchEventResult + 'static,
+        mut route: impl FnMut(Option<PopupId>, PlatformInput) -> DispatchEventResult + 'static,
     ) {
-        self.input.set(Box::new(route));
+        self.input
+            .set(Box::new(move |(popup, input)| route(popup, input)));
         self.deliver_held_inputs();
+    }
+
+    /// Hand over input of the window, or of its `popup`, or hold it while no route takes it.
+    fn take_input(&self, popup: Option<PopupId>, event: PlatformInput) -> DispatchEventResult {
+        // A key whose handler panicked counts as handled: the platform does
+        // not act on it in the application's stead.
+        let handled = DispatchEventResult::resolved(false, true);
+        contained(handled, "window input", || {
+            // A set route that is not out for a call (the replay of what was
+            // held takes it out) hears the input now.
+            if self.held.borrow().inputs.is_empty() && self.input.is_set() {
+                return self
+                    .input
+                    .call((popup, event))
+                    .expect("BUG: a set input route is there for its call");
+            }
+            // No route yet, or input still waiting for it: kept behind that,
+            // and handed over now when the route is there to take it.
+            self.held.borrow_mut().inputs.push_back((popup, event));
+            self.deliver_held_inputs();
+            DispatchEventResult::DEFERRED
+        })
     }
 
     /// Hand the held input to the input route, in order. Popped one at a time
@@ -328,6 +361,20 @@ impl WindowRoutes {
         self.deliver_held_popups();
     }
 
+    /// Route the surfaces of the window's popups. None is there before the route: a popup is shown
+    /// by what the presentation mounts.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page shows no popup past its canvas")
+    )]
+    pub(crate) fn route_popup_surface(
+        &self,
+        route: impl Fn(PopupId, PopupSurfaceChange) + 'static,
+    ) {
+        let replaced = self.popup_surface.replace(Some(Rc::new(route)));
+        drop(replaced);
+    }
+
     /// Hand the held reports to the popup route, in order, as
     /// [`Self::deliver_held_inputs`] does input.
     fn deliver_held_popups(&self) {
@@ -346,24 +393,11 @@ impl WindowRoutes {
 // exception: its failure is answered `FrameOutcome::Failed`.
 impl WindowHandler for WindowRoutes {
     fn input(&self, event: PlatformInput) -> DispatchEventResult {
-        // A key whose handler panicked counts as handled: the platform does
-        // not act on it in the application's stead.
-        let handled = DispatchEventResult::resolved(false, true);
-        contained(handled, "window input", || {
-            // A set route that is not out for a call (the replay of what was
-            // held takes it out) hears the input now.
-            if self.held.borrow().inputs.is_empty() && self.input.is_set() {
-                return self
-                    .input
-                    .call(event)
-                    .expect("BUG: a set input route is there for its call");
-            }
-            // No route yet, or input still waiting for it: kept behind that,
-            // and handed over now when the route is there to take it.
-            self.held.borrow_mut().inputs.push_back(event);
-            self.deliver_held_inputs();
-            DispatchEventResult::DEFERRED
-        })
+        self.take_input(None, event)
+    }
+
+    fn popup_input(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult {
+        self.take_input(Some(id), event)
     }
 
     fn state_changed(&self) {
@@ -424,6 +458,15 @@ impl WindowHandler for WindowRoutes {
         contained((), "window surface", || {
             if self.surface_changed.call(change).is_none() {
                 self.held.borrow_mut().surface = Some(change);
+            }
+        });
+    }
+
+    fn popup_surface_changed(&self, id: PopupId, change: PopupSurfaceChange) {
+        contained((), "popup surface", || {
+            let route = self.popup_surface.borrow().clone();
+            if let Some(route) = route {
+                route(id, change);
             }
         });
     }
@@ -517,7 +560,7 @@ impl RouteBook {
 /// runs, which is how a test reaches a panic of the routing's own.
 #[cfg(test)]
 pub(crate) struct Jammed<'a> {
-    _input: std::cell::RefMut<'a, Option<Route<PlatformInput, DispatchEventResult>>>,
+    _input: std::cell::RefMut<'a, Option<Route<WindowInput, DispatchEventResult>>>,
     _state_changed: std::cell::RefMut<'a, Option<Route<(), ()>>>,
     _frame_requested: std::cell::RefMut<'a, Option<Route<FrameRequest, FrameOutcome>>>,
     _close_requested: std::cell::RefMut<'a, Option<Route<(), CloseDecision>>>,

@@ -349,7 +349,7 @@ impl Scoped {
             let square = SizedBox::new(10.0, 10.0);
             if scoped.as_ref() == Some(route) {
                 PopScope::new(square)
-                    .on_pop_invoked(|_ctx, _did_pop| fails())
+                    .on_pop_invoked(|_ctx, _| fails())
                     .boxed()
             } else {
                 square.boxed()
@@ -414,7 +414,7 @@ fn a_popup_that_fails_as_a_recheck_dismisses_it_keeps_no_refused_entry() {
     let mut scoped = Scoped::open(None, no_admin);
     let popup = PopupRoute::<()>::new(|_, _, _| {
         PopScope::new(SizedBox::new(5.0, 5.0))
-            .on_pop_invoked(|_ctx, _did_pop| fails())
+            .on_pop_invoked(|_ctx, _| fails())
             .boxed()
     });
     let popup = scoped
@@ -477,7 +477,7 @@ fn a_page_pushed_as_a_recheck_dismisses_a_popup_stays() {
     let popup = PopupRoute::<()>::new(move |_, _, _| {
         let (pushes, answered) = (pushes.clone(), Rc::clone(&answered));
         PopScope::new(SizedBox::new(5.0, 5.0))
-            .on_pop_invoked(move |_ctx, _did_pop| {
+            .on_pop_invoked(move |_ctx, _| {
                 let edits = (pushes.push(Users).is_ok(), pushes.push(Login).is_ok());
                 answered.set(Some(edits));
             })
@@ -505,7 +505,7 @@ fn popup_that(popped: Option<Rc<dyn Fn()>>) -> PopupRoute<u32> {
             return square.boxed();
         };
         PopScope::new(square)
-            .on_pop_invoked(move |_ctx, _did_pop| popped())
+            .on_pop_invoked(move |_ctx, _| popped())
             .boxed()
     })
 }

@@ -80,13 +80,13 @@ impl UnmountHooks {
     }
 
     /// Run `element`'s hooks in registration order, each contained. Returns
-    /// the payload of the first that panicked; the later ones still run, and
-    /// the payloads after the first are retained.
+    /// the first that panicked, with where it was raised; the later ones still run, and
+    /// the payloads after the first are discarded under containment.
     ///
     /// Each hook is taken out of the table only when its turn comes, so a
     /// hook that drops a later hook's token unregisters it as at any other
     /// time, and that hook does not run.
-    pub(crate) fn run(&self, element: ElementId) -> Option<Box<dyn std::any::Any + Send>> {
+    pub(crate) fn run(&self, element: ElementId) -> Option<flui_foundation::panic::CaughtPanic> {
         {
             let mut inner = self.inner.borrow_mut();
             if !inner.hooks.contains_key(&element) {
@@ -100,7 +100,7 @@ impl UnmountHooks {
         while let Some(hook) = self.take_next(element) {
             first.contain(hook);
         }
-        first.into_payload()
+        first.into_caught()
     }
 
     /// Take `element`'s oldest registered hook out of the table.

@@ -210,6 +210,7 @@ mod tests {
         painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
             sigma_x: 4.0,
             sigma_y: 4.0,
+            correlation: 0.0,
             tile_mode: TileMode::Decal,
         });
         painter.save();

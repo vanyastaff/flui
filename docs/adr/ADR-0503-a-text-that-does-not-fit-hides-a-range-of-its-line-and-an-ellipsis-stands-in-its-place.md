@@ -225,9 +225,9 @@ A cut line is aligned as wide as what it shows. It ends at a hard break, so just
 - Bad, because in a text whose lines sums do not tell (ADR-0491 §1) Parley breaks the lines above the cut at each
   width, as it does where nothing is cut.
 - Neutral, because the text of a custom painter that asks for a line limit and an ellipsis now fills its last line.
-- Two things an application may want stay open ([gaps](../gaps.md)): no ambient value sets the overflow of the
-  texts below a point of the tree (a component's `DefaultTextStyle`, inserted for its style, would unset one held
-  there), and `Text` does not tell its application that it is cut (116790).
+- Two things an application may want stay open ([gaps](../gaps.md)): the ambient overflow of a
+  `DefaultTextStyle` is unset by the one a component inserts for its style, and `Text` does not tell its
+  application that it is cut (116790).
 
 ### Confirmation
 

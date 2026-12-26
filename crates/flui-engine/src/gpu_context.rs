@@ -17,6 +17,7 @@
 //! every window's surface with on the same instance.
 //!
 //! Sub-concerns live in sibling modules:
+//! - [`draw`]: the sequence of a slot's frame and its steps
 //! - [`slots`]: slot table and device-rebuild refusal tracking
 //! - [`offscreen`]: an offscreen slot and the steps of its frame
 //! - [`rebuild`]: [`DeviceRecipe`], loss diagnostics, and ADR-0305 §8 rebuild/adoption
@@ -43,8 +44,7 @@ use crate::{
     error::{Error, Result},
     executor::{PresentOutcome, RedrawOwed},
     executor::{RasterBackend, SlotConfig, SlotId, SlotTarget},
-    frame::painter_reports::{PainterReports, SlotFrame, SlotReport},
-    frame::protocol::FrameMeasure,
+    frame::painter_reports::PainterReports,
     gpu_context::pipeline_warmup::PipelineWarmup,
     painter::FramePainter,
     pipelines::registered::ProgramTable,
@@ -65,6 +65,7 @@ thread_local! {
     pub(crate) static INSTANCES_CREATED: Cell<usize> = const { Cell::new(0) };
 }
 
+mod draw;
 #[cfg(test)]
 mod faults;
 mod offscreen;
@@ -79,6 +80,7 @@ mod snapshot;
 mod textures;
 mod warmup;
 
+use draw::SlotDraw;
 #[cfg(test)]
 use faults::ContextFaults;
 use offscreen::OffscreenSlot;
@@ -546,19 +548,6 @@ impl GpuContext {
             .map(|p| p.atlas_occupancies_permille().0)
     }
 
-    /// Notes that `slot` draws `scene` with `painter`, which drops the
-    /// recordings of the lineage the slot drew before once no slot draws it.
-    fn note_lineage(
-        &mut self,
-        slot: SlotId,
-        scene: &flui_layer::SceneVersion,
-        painter: &mut FramePainter,
-    ) {
-        if let Some(dead) = self.lineages.draws(slot, Some(scene)) {
-            painter.drop_recordings_of(dead);
-        }
-    }
-
     /// Draws `scene` into the whole of offscreen `slot`, cleared to the
     /// scene's background, as a headless capture does: untimed, every track
     /// at rest, replaying kept recordings. It runs the sequence of every
@@ -581,374 +570,6 @@ impl GpuContext {
             .get(slot)
             .and_then(|record| record.unread_counters)
             .unwrap_or_default()
-    }
-
-    /// Draws `scene` into `slot` as `draw` asks ([`Self::draw_once`]). A frame that unwinds in
-    /// a display list or an effect layer is drawn again at once without it, by a painter made
-    /// anew, and that draw's answer is the frame's (ADR-0540 §3). A capture and a lent scene
-    /// leave nothing out: their caller waits for the pixels of this scene.
-    ///
-    /// # Errors
-    /// As [`Self::draw_once`].
-    ///
-    /// # Panics
-    /// As [`Self::draw_once`].
-    fn draw_slot(&mut self, slot: SlotId, scene: &Scene, draw: SlotDraw) -> Result<PresentOutcome> {
-        if let SlotDraw::Frame { .. } = draw
-            && let Some(record) = self.slots.get_mut(slot)
-        {
-            record.poisoned.begin_frame();
-        }
-        loop {
-            if let Some(outcome) = self.draw_once(slot, scene, draw)? {
-                return Ok(outcome);
-            }
-            // Many draws may take longer than an owner waits for a thread that shows nothing.
-            crate::pulse::beat();
-        }
-    }
-
-    /// One draw of `scene` into `slot` as `draw` asks. Every frame of a slot runs
-    /// this one sequence: a window's frame and tick, a scene lent to a
-    /// window, an offscreen slot's frame and tick and a headless capture.
-    ///
-    /// 1. A device lost or being rebuilt, a slot not attached and a draw the
-    ///    slot does not take are refused before any work; a window with no surface to
-    ///    draw into answers [`PresentOutcome::NotShown`].
-    /// 2. With texture writes waiting, a frame the submission ledger
-    ///    refuses is refused before it writes them.
-    /// 3. The slot's uploads and the setup of the painter and the
-    ///    presentation blitter run under an error window of their own
-    ///    ([`Self::prepare_frame`]).
-    /// 4. The slot draws through its [`FrameProtocol::run`]: its submission
-    ///    scope holds the frame's error window, whose fault is read before
-    ///    anything commits, and its cleanup finishes the painter's frame on
-    ///    every exit. A frame that returned reports what it did.
-    /// 5. The slot's external textures come back from the painter on every
-    ///    exit. A frame that unwound lets the painter go; one the device
-    ///    refused also lets the slot's textures go (ADR-0460 §2); any other
-    ///    puts the painter back. Texture writes no presented frame carried
-    ///    are flushed.
-    ///
-    /// # Errors
-    /// [`Error::DeviceLost`] on a lost device; [`Error::InvalidRenderTarget`]
-    /// for a slot not attached or one `draw` does not reach;
-    /// [`Error::InvalidTargetSize`] for an offscreen slot without a target;
-    /// the ledger's refusal; [`Error::Gpu`] when the device refused the
-    /// frame's setup or work; the frame's own errors.
-    ///
-    /// # Panics
-    /// A panic of the frame is resumed once its cleanup ran (ADR-0305 §7).
-    ///
-    /// [`FrameProtocol::run`]: crate::frame::protocol::FrameProtocol::run
-    fn draw_once(
-        &mut self,
-        slot: SlotId,
-        scene: &Scene,
-        draw: SlotDraw,
-    ) -> Result<Option<PresentOutcome>> {
-        if self.rebuilding || self.domain.is_lost() {
-            return Err(Error::DeviceLost);
-        }
-        let mut window_formats = None;
-        let target = match (self.slots.get(slot).map(|record| &record.target), draw) {
-            (Some(ContextSlot::Window(window)), SlotDraw::Frame { .. } | SlotDraw::Lent { .. }) => {
-                window_formats = window.formats();
-                window.target_format()
-            }
-            (Some(ContextSlot::Offscreen(entry)), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
-                Some(entry.target_format()?)
-            }
-            (Some(ContextSlot::Window(_)), SlotDraw::Capture) => {
-                return Err(Error::InvalidRenderTarget {
-                    reason: "the slot is a window slot, which is not read back",
-                });
-            }
-            (Some(ContextSlot::Offscreen(_)), SlotDraw::Lent { .. }) | (None, _) => {
-                return Err(not_attached());
-            }
-        };
-        let Some((format, size)) = target else {
-            return Ok(Some(PresentOutcome::NotShown));
-        };
-        // Ordered before the frame asks: what it does not get to itself, a
-        // thread builds beside it.
-        if let Some(formats) = window_formats {
-            self.warm_frame(slot, formats);
-        }
-        // Check admission ahead of `prepare_textures` only when texture writes
-        // are pending: under a saturated ledger an unsubmitted `write_texture`
-        // would accumulate unflushable staging bytes, whereas with no pending
-        // writes `WindowSlot`'s protocol still returns its skip/`NotShown`
-        // outcome first.
-        if self
-            .slots
-            .get(slot)
-            .and_then(|record| record.textures.as_ref())
-            .is_some_and(|kept| kept.has_pending_writes(&self.domain))
-        {
-            self.domain.admits_frame()?;
-        }
-        let mut scope_collector = match draw {
-            SlotDraw::Frame { frame, .. } if self.domain.uses_error_scopes() => {
-                self.slots.get(slot).map(|record| {
-                    crate::device::error_scopes::FrameScopeCollector::new(
-                        Arc::clone(&record.scope_answers),
-                        frame.epoch,
-                    )
-                })
-            }
-            _ => None,
-        };
-        let prepared = self.prepare_frame(slot, format, size, scope_collector.as_mut());
-        let refusal::PreparedFrame {
-            wrote,
-            mut painter,
-            mut blit,
-        } = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                if let Some(mut collector) = scope_collector {
-                    collector.mark_not_presented();
-                    #[cfg(all(test, not(target_arch = "wasm32")))]
-                    self.faults
-                        .pending_scope_tasks
-                        .extend(collector.take_tasks());
-                    let _ = &mut collector;
-                }
-                return Err(error);
-            }
-        };
-        if let SlotDraw::Frame { .. } = draw {
-            self.swap_poisoned(slot, &mut painter);
-        }
-        // From here the painter is out of `self`: a panic before its frame
-        // returns it through `drop_torn_painter`, which keeps its ledger.
-        let mut caught = FirstPanic::new();
-        let lent = caught.contain(|| {
-            // Lent before the draw begins, so the draw's tick stamps them.
-            scene_images::lend(&mut self.slots, &mut painter, Some(slot));
-            self.begin_draw(&mut painter);
-            #[cfg(test)]
-            assert!(
-                !self.faults.take_draw_setup_panic(),
-                "injected panic between the painter's checkout and its frame"
-            );
-            painter.sample_tracks_at(match draw {
-                SlotDraw::Frame { at, .. } => at,
-                SlotDraw::Capture | SlotDraw::Lent { .. } => flui_layer::TrackTime::REST,
-            });
-            self.note_lineage(slot, scene.version(), &mut painter);
-            painter.set_active_slot(Some(slot));
-            self.lend_textures(slot, &mut painter)
-        });
-        let Some(own_textures) = lent else {
-            if let SlotDraw::Frame { .. } = draw {
-                self.swap_poisoned(slot, &mut painter);
-            }
-            painter.set_active_slot(None);
-            scene_images::take_back(&mut self.slots, &mut painter);
-            if let Some(mut collector) = scope_collector {
-                collector.mark_not_presented();
-                #[cfg(all(test, not(target_arch = "wasm32")))]
-                self.faults
-                    .pending_scope_tasks
-                    .extend(collector.take_tasks());
-                let _ = &mut collector;
-            }
-            self.blit = Some(blit);
-            let _went = self.drop_torn_painter(painter, &mut caught);
-            self.after_unwound_fault(slot, &mut caught);
-            if wrote {
-                let _flushed = caught.contain(|| self.flush_texture_writes());
-            }
-            caught.resume();
-            unreachable!("BUG: a contained call that did not return holds its panic")
-        };
-        #[cfg(test)]
-        self.lend_submit_faults(&mut painter);
-        #[cfg(feature = "testing")]
-        let armed = self.pass_scopes_armed;
-        #[cfg(not(feature = "testing"))]
-        let armed = false;
-        let Self {
-            adapter,
-            domain,
-            slots,
-            painter_reports,
-            ..
-        } = self;
-        let Some(SlotRecord {
-            target, timestamps, ..
-        }) = slots.get_mut(slot)
-        else {
-            unreachable!("BUG: the slot was found above and nothing removed it");
-        };
-        // One clock for this draw alone (ADR-0459 §2): a lent frame, or a
-        // frame that was not shown, keeps its steps out of the report of the
-        // frame after it.
-        let mut clock = crate::device::phases::PhaseClock::default();
-        let rendered = caught.contain(|| {
-            let _frame = match draw {
-                SlotDraw::Frame { frame, .. } => tracing::info_span!(
-                    target: "flui.raster",
-                    "frame",
-                    %slot,
-                    epoch = frame.epoch.get()
-                ),
-                SlotDraw::Lent { .. } | SlotDraw::Capture => {
-                    tracing::info_span!(target: "flui.raster", "frame", %slot)
-                }
-            }
-            .entered();
-            painter.resize(size.0, size.1);
-            let (drawn, rendered) = match (&mut *target, draw) {
-                (ContextSlot::Window(window), SlotDraw::Frame { damage, frame, .. }) => {
-                    let mut ring = slot_timestamps(timestamps, domain, armed, true);
-                    let rendered = window.render(
-                        &slot_device(adapter, domain),
-                        (&mut painter, &mut blit),
-                        scene,
-                        damage,
-                        frame,
-                        ring.as_deref_mut(),
-                        scope_collector.as_mut(),
-                        &mut clock,
-                    );
-                    if let Some(ring) = ring {
-                        ring.collect();
-                    }
-                    (SlotFrame::Managed, rendered)
-                }
-                (ContextSlot::Window(window), SlotDraw::Lent { font_reset }) => (
-                    SlotFrame::Lent,
-                    window.render_immediate(
-                        &slot_device(adapter, domain),
-                        &mut painter,
-                        &mut blit,
-                        scene,
-                        font_reset,
-                        &mut clock,
-                    ),
-                ),
-                (ContextSlot::Offscreen(entry), SlotDraw::Frame { damage, frame, .. }) => {
-                    let mut ring = slot_timestamps(timestamps, domain, armed, true);
-                    let rendered = entry.render(
-                        domain,
-                        (&mut painter, &mut blit),
-                        scene,
-                        damage,
-                        FrameMeasure {
-                            timestamps: ring.as_deref_mut().map(|ring| (ring, frame.epoch)),
-                            error_scopes: scope_collector.as_mut(),
-                            clock: &mut clock,
-                        },
-                    );
-                    if matches!(rendered, Ok(PresentOutcome::Presented)) {
-                        entry.last_frame = Some(frame);
-                    }
-                    if let Some(ring) = ring {
-                        ring.collect();
-                    }
-                    (SlotFrame::Managed, rendered)
-                }
-                (ContextSlot::Offscreen(entry), SlotDraw::Capture) => {
-                    // A capture owes its whole target and may replay what the
-                    // painter keeps. It is timed only while the pass scopes
-                    // are armed, under no epoch of the owner's.
-                    let mut ring = slot_timestamps(timestamps, domain, armed, false);
-                    let rendered = entry.render(
-                        domain,
-                        (&mut painter, &mut blit),
-                        scene,
-                        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
-                        FrameMeasure {
-                            timestamps: ring
-                                .as_deref_mut()
-                                .map(|ring| (ring, flui_foundation::FrameEpoch::ZERO)),
-                            error_scopes: None,
-                            clock: &mut clock,
-                        },
-                    );
-                    if let Some(ring) = ring {
-                        ring.collect();
-                    }
-                    (SlotFrame::Managed, rendered)
-                }
-                (ContextSlot::Window(_), SlotDraw::Capture)
-                | (ContextSlot::Offscreen(_), SlotDraw::Lent { .. }) => {
-                    unreachable!("BUG: a draw the slot does not take was refused above")
-                }
-            };
-            // Every draw closes its memory once, on every kind of slot: a
-            // frame that ended before its content closes it here.
-            painter.close_draw_memory();
-            rendered.map(|outcome| {
-                painter_reports.count_pipeline_builds(blit.take_pipeline_builds());
-                let decided = SlotReport::of(drawn, outcome, target.counters().as_ref());
-                (outcome, painter_reports.deliver(&mut painter, &decided))
-            })
-        });
-        if let Some(mut collector) = scope_collector {
-            if !matches!(rendered, Some(Ok((PresentOutcome::Presented, _)))) {
-                collector.mark_not_presented();
-            }
-            #[cfg(all(test, not(target_arch = "wasm32")))]
-            self.faults
-                .pending_scope_tasks
-                .extend(collector.take_tasks());
-            let _ = &mut collector;
-        }
-        self.blit = Some(blit);
-        #[cfg(test)]
-        self.take_back_submit_faults(&mut painter);
-        self.take_back_textures(slot, &mut painter, own_textures);
-        if let SlotDraw::Frame { .. } = draw {
-            self.swap_poisoned(slot, &mut painter);
-        }
-        scene_images::take_back(&mut self.slots, &mut painter);
-        self.hold_cut_panic(slot, draw, &mut painter, &mut caught);
-        let Some(rendered) = rendered else {
-            let mut clean = self.drop_torn_painter(painter, &mut caught);
-            self.after_unwound_fault(slot, &mut caught);
-            clean &= self.domain.frame_errors().unwound().is_none();
-            if wrote {
-                clean &= caught.contain(|| self.flush_texture_writes()).is_some();
-            }
-            if clean
-                && matches!(draw, SlotDraw::Frame { .. })
-                && self.leave_out_poisoned(slot, scene.version(), &mut caught)
-            {
-                return Ok(None);
-            }
-            caught.resume();
-            unreachable!("BUG: a contained call that did not return holds its panic")
-        };
-        if let Err(Error::Gpu { fault, .. }) = &rendered {
-            let fault = *fault;
-            self.reset_faulted_painter(slot, painter, &mut caught, fault);
-            if wrote {
-                let _flushed = caught.contain(|| self.flush_texture_writes());
-            }
-            self.resume_refused(caught, fault);
-            return rendered.map(|(outcome, _)| Some(outcome));
-        }
-        self.painter = Some(painter);
-        if wrote && !matches!(rendered, Ok((PresentOutcome::Presented, _))) {
-            self.flush_texture_writes();
-        }
-        // Of a tessellation in a capture, or of a subscriber told of one.
-        caught.resume();
-        let (outcome, counters) = rendered?;
-        if let Some(mut counters) = counters
-            && let Some(record) = self.slots.get_mut(slot)
-        {
-            // Written after the present, which `FrameProtocol::run` has
-            // folded no counters for: the draw's clock covers it.
-            counters.phases = clock.phases();
-            record.unread_counters = Some(counters);
-        }
-        Ok(Some(outcome))
     }
 
     /// Arms or disarms the pass scopes of every slot's timestamp ring from
@@ -1105,34 +726,6 @@ impl GpuContext {
         }
     }
 
-    /// Begins a draw of `painter`, checked out for a frame: the windows'
-    /// released images reach its ledger, the budget follows the shown
-    /// windows, and the draw tick advances once per turn, or per frame for
-    /// a draw outside a turn. A painter built inside a turn draws at the
-    /// turn's tick, and in a turn the memory pass waits for its end.
-    fn begin_draw(&mut self, painter: &mut FramePainter) {
-        let (advance, per_turn) = match &mut self.draw_clock {
-            DrawClock::PerFrame => (true, false),
-            DrawClock::PerTurn { advanced } => (!std::mem::replace(advanced, true), true),
-        };
-        // The painter is checked out: the slots' shares go to its ledger.
-        let ledger = painter.memory_mut();
-        ledger.set_window_budget(self.slots.iter().filter_map(
-            |(_, record)| match &record.target {
-                ContextSlot::Window(window) => window.budget_share(),
-                ContextSlot::Offscreen(_) => None,
-            },
-        ));
-        ledger.hold_offscreen_targets(offscreen_bytes(&self.slots));
-        for (_, record) in self.slots.iter_mut() {
-            if let Some(window) = record.target.window_mut() {
-                window.settle_memory(ledger);
-            }
-        }
-        painter.defer_memory_pass(per_turn);
-        painter.begin_draw_at(advance);
-    }
-
     /// The pixels offscreen `slot` holds, tightly packed, top row first,
     /// four bytes a pixel in the slot format's channel order.
     pub(crate) fn read_slot(&self, slot: SlotId) -> Result<Vec<u8>> {
@@ -1278,29 +871,6 @@ pub(super) fn slot_device<'a>(
         #[cfg(test)]
         any_surface: false,
     }
-}
-
-/// The slot's timestamp ring, made on its first timed frame and armed as the
-/// context's pass scopes are; `None` while the device offers no timestamp
-/// queries, and asked again on the next frame. A draw that is not timed of
-/// itself (`timed` false, a capture) has a ring only while the pass scopes
-/// are armed.
-fn slot_timestamps<'t>(
-    ring: &'t mut Option<Box<crate::device::timestamps::GpuTimestamps>>,
-    domain: &DeviceDomain,
-    armed: bool,
-    timed: bool,
-) -> Option<&'t mut crate::device::timestamps::GpuTimestamps> {
-    if !(timed || armed) {
-        return None;
-    }
-    if ring.is_none() {
-        *ring = crate::device::timestamps::GpuTimestamps::try_new(domain.device(), domain.queue());
-    }
-    let ring = ring.as_deref_mut()?;
-    #[cfg(feature = "testing")]
-    ring.arm_pass_scopes(armed);
-    Some(ring)
 }
 
 pub(super) fn not_attached() -> Error {
@@ -1744,27 +1314,6 @@ impl RasterBackend for GpuContext {
     fn has_pending_snapshots(&self) -> bool {
         !self.pending_snapshots.is_empty()
     }
-}
-
-/// What a slot's frame draws ([`GpuContext::draw_slot`]).
-#[derive(Clone, Copy)]
-enum SlotDraw {
-    /// A frame or a tick the executor settles, of either kind of slot:
-    /// `frame` stamps it, `damage` is what it owes on top of the slot's debt,
-    /// and its tracks are sampled at `at`.
-    Frame {
-        damage: DamageRegion,
-        frame: FrameStamp,
-        at: flui_layer::TrackTime,
-    },
-    /// A headless capture into an offscreen slot: drawn whole, untimed,
-    /// every track at rest.
-    Capture,
-    /// A scene lent to a window outside its frames
-    /// (`RasterExecutor::render_immediate`), with the fonts it carries.
-    Lent {
-        font_reset: crate::executor::FontReset,
-    },
 }
 
 fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {

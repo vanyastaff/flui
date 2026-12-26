@@ -285,7 +285,7 @@ impl RasterHost {
             _ => match placed.sender.take_failure(slot) {
                 Some(SlotFailure::Refused(error)) => Some(error),
                 Some(SlotFailure::Panicked(payload)) => {
-                    caught.record(payload);
+                    caught.absorb(FirstPanic::from(payload));
                     Some(refused("attaching the slot panicked"))
                 }
                 // A failure added later is a refusal until this match names it.
@@ -316,6 +316,8 @@ impl RasterHost {
         placed.slots.insert(
             address,
             HostSlot {
+                config: slot_config,
+                popup_scene: None,
                 slot,
                 surface_target,
                 base,
@@ -447,6 +449,7 @@ impl RasterHost {
                 .map_err(EngineError::surface_creation)?;
                 let handle = Rc::new(handle);
                 *self.link.borrow_mut() = ThreadLink {
+                    popups: Vec::new(),
                     thread: Some((Rc::downgrade(&handle), sender.clone(), redraws.clone())),
                     slots: rustc_hash::FxHashMap::default(),
                 };
@@ -604,6 +607,7 @@ impl RasterHost {
     /// (a target's `Drop` is not ours) is held in `caught` once the slot is
     /// gone.
     pub(super) fn detach_held(&mut self, address: PresentationAddress, caught: &mut FirstPanic) {
+        self.detach_popups_of(address, caught);
         let unreported = self.take_frame_panics(address);
         let Some(placed) = self.placed.as_mut() else {
             return;
@@ -624,11 +628,10 @@ impl RasterHost {
             // window has no handler left to tell, and its close must not
             // throw a panic that is not the close's.
             tracing::error!(
-                panic =
-                    flui_foundation::panic::payload_text(&*payload).unwrap_or("<non-text payload>"),
+                panic = payload.text().unwrap_or("<non-text payload>"),
                 "raster host: a closing window's GPU panic was never reported"
             );
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
         // A slot the busy path's wait already took down answers stale; any
         // other stale answer is a fault the log keeps.

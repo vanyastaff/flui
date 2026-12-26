@@ -200,6 +200,7 @@ support = [
     "MagnifierInfo",
     "MagnifierScale",
     "MagnifierShape",
+    "MaybePopped",
     "MemoryImage",
     "MenuAnchorState",
     "MenuCause",
@@ -249,7 +250,8 @@ support = [
     "PlacementSide",
     "PlainMagnifier",
     "PlainSelectionMenu",
-    "PopInvokedCallback",
+    "PopInvoked",
+    "PopOutcome",
     "PopupOrigin",
     "PopupPlacement",
     "PopupRoute",
@@ -499,6 +501,7 @@ scroll = [
     "PinnedHeaderSliver",
     "RefreshIndicator",
     "RefreshIndicatorStyle",
+    "RefusedPop",
     "ScrollConfiguration",
     "ScrollPositionScope",
     "Scrollable",
@@ -609,6 +612,7 @@ support = [
     "RadioState",
     "RadioThemeData",
     "RippleConfiguration",
+    "RowSelection",
     "ScaffoldMessengerHandle",
     "ScaffoldMessengerState",
     "ScaffoldState",
@@ -649,8 +653,6 @@ carousel_view = ["CarouselView"]
 checkbox = ["Checkbox"]
 
 chip = ["Chip", "FilterChip"]
-
-data_table = ["DataTable"]
 
 dialog = ["AlertDialog", "Dialog"]
 

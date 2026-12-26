@@ -1,20 +1,21 @@
 //! A headless window's popups: where its snapshot says they may go, and what
 //! its screen shows of them (ADR-0536 §2, §3).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::{IdMint, PopupId};
 use flui_native::Platform as _;
 use flui_native::testing::{DisplaySpec, HeadlessHostWindow, HeadlessPlatform};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
-    PopupPlacement, PopupShow,
+    PopupPlacement, PopupShow, PopupSurfaceChange,
 };
 use flui_platform::{
-    WindowCapabilities, WindowCapability, WindowCommand, WindowExtent, WindowMode, WindowOptions,
-    WindowPosition,
+    DispatchEventResult, EventTime, ImeEvent, PlatformInput, WindowCapabilities, WindowCapability,
+    WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::HandlerCall;
@@ -276,6 +277,7 @@ fn a_window_says_what_became_of_the_popups_it_shows() {
         window.handler.take_calls(),
         [
             HandlerCall::Popup(shown, placed),
+            HandlerCall::PopupSurfaceChanged(shown, PopupSurfaceChange::Release),
             HandlerCall::Popup(shown, gone)
         ],
         "each once, and nothing of a popup not shown"
@@ -345,4 +347,168 @@ fn a_handler_that_fails_still_hears_of_every_popup_taken_away() {
     let raised = std::panic::catch_unwind(hide).expect_err("it is raised");
     assert_eq!(raised.downcast_ref(), Some(&"the state"));
     assert_eq!(*heard.borrow(), [first, second]);
+}
+
+/// The surface of each popup reaches the handler as the popup is shown and again at another size
+/// or scale, and is taken back, the last shown first, before the popup is reported gone and before
+/// the window is.
+///
+/// Red-check: leave `follow_popup_surfaces` out of `report_left_popups` or of `simulate_popup`.
+#[test]
+fn a_popup_has_a_surface_for_as_long_as_it_is_shown() {
+    let platform = desktop();
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+    let moved = |id, by: f64| {
+        let mut show = popup(id, 120.0).generation(PopupGeneration::FIRST.next().next());
+        show.page.at = Some(Point::new(by, 0.0));
+        show
+    };
+    let said = |window: &Opened| {
+        let calls = window.handler.take_calls().into_iter();
+        let said = calls.filter_map(|call| match call {
+            HandlerCall::PopupSurfaceChanged(id, PopupSurfaceChange::Shown(surface)) => {
+                let (size, scale) = (surface.size, surface.scale.get());
+                Some((id, Said::Has(size.width, size.height, scale)))
+            }
+            HandlerCall::PopupSurfaceChanged(id, PopupSurfaceChange::Release) => {
+                Some((id, Said::Loses))
+            }
+            HandlerCall::Popup(id, PopupEvent::Dismissed(_)) => Some((id, Said::Gone)),
+            HandlerCall::Closed => Some((first, Said::Closed)),
+            _ => None,
+        });
+        said.collect::<Vec<_>>()
+    };
+
+    let window = open(&platform);
+    show(&window, &popup(first, 100.0));
+    assert_eq!(said(&window), [(first, Said::Has(100, 80, 1.0))]);
+    let wider = popup(first, 120.0).generation(PopupGeneration::FIRST.next());
+    show(&window, &wider);
+    assert_eq!(said(&window), [(first, Said::Has(120, 80, 1.0))]);
+    show(&window, &moved(first, 5.0));
+    assert_eq!(said(&window), [], "the same surface at another place");
+    mock(&window).simulate_scale_factor_change(2.0);
+    assert_eq!(said(&window), [(first, Said::Has(240, 160, 2.0))]);
+    mock(&window).simulate_popup(first, gone);
+    assert_eq!(said(&window), [(first, Said::Loses), (first, Said::Gone)]);
+    show(&window, &popup(first, 100.0));
+    do_it(&window, WindowCommand::Popup(PopupCommand::Close(first)));
+    let last = said(&window);
+    assert_eq!(last.last(), Some(&(first, Said::Loses)), "{last:?}");
+
+    for (away, told) in [(WindowCommand::Hide, true), (WindowCommand::Close, false)] {
+        let window = open(&platform);
+        show(&window, &popup(first, 100.0));
+        show(&window, &popup(second, 50.0));
+        said(&window);
+        do_it(&window, away);
+        let mut expected = vec![(second, Said::Loses), (first, Said::Loses)];
+        if told {
+            expected.extend([(first, Said::Gone), (second, Said::Gone)]);
+        } else {
+            expected.push((first, Said::Closed));
+        }
+        assert_eq!(said(&window), expected);
+    }
+}
+
+/// What a handler heard of a popup: its surface's size and scale, that it loses it, that the
+/// popup is gone, or that the window is closed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Said {
+    Has(i32, i32, f64),
+    Loses,
+    Gone,
+    Closed,
+}
+
+/// A popup that the handler closes while it hears of the surface of another is given none, so
+/// every surface handed out is taken back.
+///
+/// Red-check: hand out the surfaces listed before the handler ran, whatever it did since.
+#[test]
+fn a_popup_closed_as_another_gets_its_surface_is_given_none() {
+    let platform = desktop();
+    let window = open(&platform);
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    show(&window, &popup(first, 100.0));
+    show(&window, &popup(second, 50.0));
+    window.handler.take_calls();
+    let host = Rc::downgrade(&window.window);
+    window.handler.react_to_popup_surface(move |id, change| {
+        let shown = matches!(change, PopupSurfaceChange::Shown(_));
+        if let Some(host) = host.upgrade().filter(|_| id == first && shown) {
+            let close = WindowCommand::Popup(PopupCommand::Close(second));
+            host.admit_and_apply(close).expect("the window takes it");
+        }
+    });
+
+    // Both get another surface at another scale.
+    mock(&window).simulate_scale_factor_change(2.0);
+    let calls = window.handler.take_calls().into_iter();
+    let mut last = calls.filter_map(|call| match call {
+        HandlerCall::PopupSurfaceChanged(id, change) if id == second => Some(change),
+        _ => None,
+    });
+    assert!(matches!(
+        last.next_back(),
+        Some(PopupSurfaceChange::Release)
+    ));
+}
+
+/// Input of a popup is heard as the popup's, behind the window's own that runs, until the popup is
+/// taken away. A key is answered as a key of the window is: not taken while it waits, and its
+/// follow-up is not heard again.
+///
+/// Red-check: hand it to the handler's `input`, call the handler past the window's FIFO, or ask
+/// nothing of the popup in `inject_popup_event`.
+#[test]
+fn a_popup_reports_its_input_while_it_is_shown() {
+    let window = open(&desktop());
+    let id = IdMint::<PopupId>::new().next().expect("an id");
+    let key = || {
+        let down = KeyState::Down(KeyPress::First);
+        let enter = Key::Named(NamedKey::Enter);
+        PlatformInput::Keyboard(KeyEvent::new(
+            down,
+            enter,
+            Code::Enter,
+            EventTime::from_nanos(1),
+        ))
+    };
+    let inputs = || -> Vec<HandlerCall> {
+        (window.handler.take_calls().into_iter())
+            .filter(|call| matches!(call, HandlerCall::Input(_) | HandlerCall::PopupInput(..)))
+            .collect()
+    };
+    let window_input = || PlatformInput::Ime(ImeEvent::Enabled);
+    let on_popup = || HandlerCall::PopupInput(id, key());
+    show(&window, &popup(id, 120.0));
+    mock(&window).inject_event(window_input());
+    inputs();
+
+    let (opened, answer) = (Rc::clone(&window.window), Rc::new(Cell::new(None)));
+    let answered = Rc::clone(&answer);
+    window.handler.react_to_input(move |_| {
+        let native = (&*opened as &dyn std::any::Any).downcast_ref::<HeadlessHostWindow>();
+        let native = native.expect("headless");
+        answered.set(Some(native.inject_popup_event(id, key())));
+        DispatchEventResult::default()
+    });
+    mock(&window).inject_event(window_input());
+    assert_eq!(answer.get(), Some(DispatchEventResult::DEFERRED_UNHANDLED));
+    assert_eq!(inputs(), [HandlerCall::Input(window_input()), on_popup()]);
+    mock(&window).inject_popup_event(id, key());
+    assert_eq!(inputs(), [], "the follow-up of the key that waited");
+    mock(&window).inject_popup_event(id, key());
+    assert_eq!(inputs(), [on_popup()], "another key");
+
+    do_it(&window, WindowCommand::Popup(PopupCommand::Close(id)));
+    inputs();
+    mock(&window).inject_popup_event(id, key());
+    assert_eq!(inputs(), [], "the popup is gone");
 }

@@ -181,10 +181,6 @@ impl<T> Completer<T> {
         )
     }
 
-    pub(crate) fn is_completed(&self) -> bool {
-        self.shared.borrow().value.is_done()
-    }
-
     /// Complete with `value`. Returns `false` if it was already completed, in
     /// which case `value` is dropped outside the shared borrow and nothing is
     /// woken.

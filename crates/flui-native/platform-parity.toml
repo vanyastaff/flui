@@ -441,7 +441,7 @@ id = "owned-modal-and-popup-windows-always-on-top"
 nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", wayland = "an_owned_window_names_its_owner_to_the_compositor", x11 = "a_window_keeps_the_level_it_asks_for" }
 feature = 'Owned, modal and popup windows; always on top'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
-note = "Always-on-top (`WindowLevel`) and owned/transient top-level windows (`WindowOptions::owner`: Win32 owner `HWND`, AppKit `addChildWindow`, Wayland `xdg_toplevel.set_parent`, X11 `WM_TRANSIENT_FOR`, headless `HeadlessHostWindow::owner`) are wired; anchored OS popup sub-surfaces (`xdg_popup` + `xdg_positioner`) and modal disabling remain open, so menus, tooltips and dropdowns still stay inside their parent window."
+note = "Always-on-top (`WindowLevel`) and owned/transient top-level windows (`WindowOptions::owner`: Win32 owner `HWND`, AppKit `addChildWindow`, Wayland `xdg_toplevel.set_parent`, X11 `WM_TRANSIENT_FOR`, headless `HeadlessHostWindow::owner`) are wired; a menu leaves its window on Wayland alone (an `xdg_popup` of xdg-shell 3 or later, ADR-0536), where the compositor places it without a fallback on the other axis, the choice of the roomiest side, a margin to the edge of the output and the slack before it flips back. On the other desktops menus stay inside their window, tooltips and dropdowns do on every one, and modal disabling remains open."
 
 [[group.section.row]]
 id = "window-icon"

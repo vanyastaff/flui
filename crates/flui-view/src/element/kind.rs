@@ -28,6 +28,7 @@
 //! blanket-impl line, not a new variant in this enum (the variant set
 //! is closed at the BEHAVIOR FAMILY level, not at the per-`V` level).
 
+use flui_foundation::panic::FirstPanic;
 use flui_rendering::lazy::LazySlot;
 use std::fmt;
 use std::rc::Rc;
@@ -502,6 +503,10 @@ impl ElementBase for ElementKind {
 
     fn unmount(&mut self, owner: &mut crate::ElementOwner<'_>) {
         self.element_mut().unmount(owner);
+    }
+
+    fn drop_state(&mut self, failure: &mut FirstPanic) {
+        self.element_mut().drop_state(failure);
     }
 
     fn activate(&mut self, owner: &mut crate::ElementOwner<'_>) {
