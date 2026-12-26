@@ -358,7 +358,7 @@ pub(crate) fn a_hidden_texture_repaints_nothing() {
         feed(&fixture.shared, shade);
         fixture.ui_runtime.render_frame(&mut sink);
         assert!(
-            !fixture.ui_runtime.has_pending_work(),
+            !fixture.ui_runtime.has_pending_tree_work(),
             "a hidden texture's frame owes no frame"
         );
     }
@@ -420,7 +420,10 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
     assert_eq!(seen.len(), 3, "{seen:?}");
     assert_eq!(seen[2].version, seen[0].version, "the held version again");
     assert_eq!(seen[2].frames, [(texture_id(&fixture), 10)]);
-    assert!(!fixture.ui_runtime.has_pending_work(), "and nothing more");
+    assert!(
+        !fixture.ui_runtime.has_pending_tree_work(),
+        "and nothing more"
+    );
 }
 
 /// A window that refuses the version costs no frame per texture frame
@@ -436,7 +439,7 @@ pub(crate) fn a_refused_window_costs_no_texture_frame() {
         feed(&fixture.shared, shade);
         fixture.ui_runtime.render_frame(&mut sink);
         assert!(
-            !fixture.ui_runtime.has_pending_work(),
+            !fixture.ui_runtime.has_pending_tree_work(),
             "a refused window owes no texture frame"
         );
     }
@@ -526,7 +529,7 @@ pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
         "the new size's layout waits for input"
     );
     assert!(
-        !fixture.ui_runtime.has_pending_work(),
+        !fixture.ui_runtime.has_pending_tree_work(),
         "the texture frame owes no frame under the new size"
     );
     let seen = seen.borrow().clone();
