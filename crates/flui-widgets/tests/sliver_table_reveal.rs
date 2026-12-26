@@ -296,7 +296,11 @@ fn a_controller_drives_the_table_that_holds_it() {
 #[test]
 fn a_focused_row_outlives_the_band() {
     let nodes: Nodes = Rc::default();
-    for extent in [RowExtent::fixed(40.0), RowExtent::content(20.0)] {
+    for (extent, shrink_wrap) in [
+        (RowExtent::fixed(40.0), false),
+        (RowExtent::content(20.0), false),
+        (RowExtent::fixed(40.0), true),
+    ] {
         nodes.borrow_mut().clear();
         let scroll = ScrollController::new();
         let made = Rc::clone(&nodes);
@@ -308,7 +312,9 @@ fn a_focused_row_outlives_the_band() {
         })
         .header(TableRow::new(vec![cell(HEADER, "Header")]))
         .focusable(true);
-        let mut t = mounted(CustomScrollView::new((rows,)).controller(scroll.clone()));
+        let bar = PinnedHeaderSliver::new(SizedBox::new(400.0, 56.0));
+        let page = CustomScrollView::new((bar, rows)).shrink_wrap(shrink_wrap);
+        let mut t = mounted(page.controller(scroll.clone()));
         let focused = || {
             let nodes = nodes.borrow();
             let of_focus: Vec<_> = nodes.iter().filter(|(_, node)| node.has_focus()).collect();
@@ -323,7 +329,8 @@ fn a_focused_row_outlives_the_band() {
         t.press_keys(&["ArrowDown"]);
         t.wait_settled();
         assert_eq!(focused(), Some(3), "{extent:?}");
-        assert_eq!(top(&mut t, 3), HEADER, "{extent:?}: clear of the header");
+        let clear = 56.0 + HEADER;
+        assert_eq!(top(&mut t, 3), clear, "{extent:?}, {shrink_wrap}");
         t.press_keys(&["End"]);
         t.wait_settled();
         assert_eq!(focused(), Some(999), "{extent:?}");

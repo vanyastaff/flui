@@ -284,24 +284,33 @@ extent that is not finite and positive fails the table's layout with a typed err
 
 ### §5 The table goes to a row by its index, and focus stays where it is
 
-`SliverTableController::reveal(row, alignment)` scrolls the enclosing scroll view so that the row
-sits in the part of the viewport the header leaves free. It answers `Ok`, or a typed refusal: no
-table holds the controller, the index is past the count, the table has not been laid out, the page
-is being built.
+```rust
+impl SliverTableController {
+    pub fn reveal(&self, row: usize, alignment: RevealAlignment) -> Result<(), RevealRowError>;
+}
 
-`list_focus` goes to an unbuilt row for the arrow keys today, with an offset it computes itself, and
-then focuses the row (`crates/flui-widgets/src/scroll/list_focus.rs`, `reach_row`, `row_mounted`).
-A search that reveals a match must not lose the focus of its field. So the offset becomes a function
-of its own, without focus, that both call:
+pub enum RevealAlignment { Nearest, Leading, Center, Trailing }
+```
+
+`reveal` scrolls the enclosing scroll view so that the row sits in the part of the viewport that the
+header and what is pinned before the table leave free. `RevealRowError` says why it did not: no table
+holds the controller, the index is past the count, the table has not been laid out in a scroll view,
+the page is being built. A controller drives one table at a time, as a `TreeSliverController` does:
+the first live one given it, and the next when that one lets go.
+
+The offset of a row is a function without focus (`scroll/row_place.rs`), which `list_focus` calls for
+the arrow keys and the controller for a reveal, so that a search that reveals a match keeps the focus
+of its field:
 
 - it starts from the list's own place in the scroll view, whether or not a row of it is built;
-- it reads the row's offset from the list, `RenderSliverFixedExtentList` included, which has no such
-  answer today;
-- it leaves out what stays over the rows: the header before the list in the group, and the pinned
-  slivers before the table, such as an app bar, which the group reads as its overlap.
+- it reads the row's offset from the list, fixed, varied or measured;
+- the controller leaves out what stays over the rows, by the walk a focus reveal takes
+  (`place_in_viewport`): the header before the list in the group, and the pinned slivers before the
+  table, such as an app bar.
 
-With fixed rows one jump lands on the row. With content rows the jump goes to the estimated place
-and the pass that measures the row corrects it.
+With fixed rows one jump lands on the row. With content rows the jump goes to an estimated place, and
+after each of the next frames, eight at most, the page goes to where the rows measured by then put the
+row. A page that something else moved in between is left where it is.
 
 Search over the data is the application's: it finds the index in its own data and reveals it. FLUI
 has no find-in-page, and a later one that reads the mounted tree would miss the unbuilt rows of every
@@ -311,7 +320,7 @@ lazy list.
 
 | What | Where it lives | Outside the band |
 |---|---|---|
-| Focus | the row, under `focusable(true)`: one Tab stop, arrows between rows (`FocusableSliver`) | kept: the focused row is pinned and announced (ADR-0265) |
+| Focus | the row, under `focusable(true)`: one Tab stop, arrows between rows (the list node of `FocusableSliver`), none for a table with no rows | kept: the focused row is pinned and announced (ADR-0265) |
 | Selection of rows | the application's data, by row key, read by the row builder | kept |
 | A half-written editor, an expanded cell | the row's state, under a `KeepAliveHandle` the cell takes | kept while the cell holds it |
 | Any other state of a row | the row | lost: hover, a ripple, an animation |
@@ -388,9 +397,12 @@ reaches it by scrolling the page's node or by the arrow keys of §6.
   `a_row_is_built_once_by_a_frame_that_shows_it`, `a_tap_on_the_header_reaches_no_row_under_it`, `widest_cells_are_not_painted_hit_focused_or_announced`,
   `a_resize_builds_no_row`, `a_border_is_drawn_once_around_and_between_the_rows`,
   `reveal_puts_an_unbuilt_row_below_the_header_and_keeps_the_focus`,
+  `a_row_of_an_estimated_height_reaches_its_place`, `a_reveal_gives_way_to_what_moves_the_page_next`,
+  `reveal_reaches_a_table_that_grows_in_reverse`, `a_controller_drives_the_table_that_holds_it`,
   `reveal_reaches_a_table_below_the_window`, `reveal_clears_a_pinned_app_bar`, `each_refusal_of_reveal_is_answered`,
   `a_focused_row_outlives_the_band`, `a_row_that_holds_its_editor_outlives_the_band`,
-  `the_semantics_tree_is_a_table_of_rows_of_cells`, with and without a header,
+  `the_semantics_tree_is_a_table_of_rows_of_cells`, with and without a header and
+  focusable rows,
   `widest_cells_are_measured_when_they_first_appear`,
   `a_frame_that_failed_to_measure_a_cell_leaves_the_columns_open`,
   `a_keyed_row_keeps_its_state_where_the_data_moves_it` and
