@@ -1070,7 +1070,7 @@ fn a_value_nobody_awaits_drops_once_its_page_has_left() {
         (
             vec![index.clone(), gate()],
             false,
-            vec![AppRoute::Home, index.clone(), security.clone()],
+            vec![AppRoute::Home, index, security.clone()],
         ),
     ];
     for (pushed, placed, left) in cases {

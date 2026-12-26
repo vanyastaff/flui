@@ -421,9 +421,7 @@ type SeenPop = fn(&Seen) -> bool;
 /// `[Home, Index, Privacy]`, both pages of the run awaited, and `below` run
 /// from the scope of `Privacy` as it pops with 1: what `Index` and `Privacy`
 /// resolve to, and what `below` answered.
-fn popped_below_a_page_that_leaves(
-    below: fn(&Seen) -> bool,
-) -> (Option<Option<u8>>, Option<Option<i32>>, bool) {
+fn popped_below_a_page_that_leaves(below: fn(&Seen) -> bool) -> (Option<u8>, Option<i32>, bool) {
     let seen = Rc::new(Seen::default());
     let mut app = open(vec![AppRoute::Home], &seen);
     let router = seen.router();
@@ -439,13 +437,15 @@ fn popped_below_a_page_that_leaves(
     assert_eq!(router.pop_with(1), Ok(true));
     settle(&mut app);
     assert_eq!(seen.stack(), [AppRoute::Home]);
-    (first.try_take(), second.try_take(), popped.get())
+    let first = first.try_take().expect("Index has left");
+    let second = second.try_take().expect("Privacy has left");
+    (first, second, popped.get())
 }
 
 #[test]
 fn a_scope_that_pops_again_does_not_lose_the_result() {
     let resolved = popped_below_a_page_that_leaves(|seen| seen.router().pop() == Ok(true));
-    assert_eq!(resolved, (Some(None), Some(Some(1)), true));
+    assert_eq!(resolved, (None, Some(1), true));
 }
 
 #[test]
@@ -457,7 +457,7 @@ fn a_shell_pops_with_a_value_of_the_entry_below_the_one_that_leaves() {
     ];
     for way in ways {
         let resolved = popped_below_a_page_that_leaves(way);
-        assert_eq!(resolved, (Some(Some(5)), Some(Some(1)), true));
+        assert_eq!(resolved, (Some(5), Some(1), true));
     }
 }
 
