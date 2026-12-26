@@ -423,11 +423,16 @@ impl RenderTable {
         {
             return Ok(content.width(x, kind));
         }
-        let own = widest_cell(x, self.column_count, row_count, kind, cell_width)?;
         let Some(content) = shared else {
-            return Ok(own);
+            return widest_cell(x, self.column_count, row_count, kind, cell_width);
         };
-        let own = shared_extent(own);
+        let own = widest_cell(
+            x,
+            self.column_count,
+            row_count,
+            kind,
+            &mut |cell, extent, kind| cell_width(cell, extent, kind).map(shared_extent),
+        )?;
         if let Some(measured) = measured {
             measured.widen(x, kind, own);
         }

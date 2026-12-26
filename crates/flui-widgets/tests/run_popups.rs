@@ -25,7 +25,7 @@ use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Column, Expanded, Focus, GestureDetector, Nested, Outlet, PageError, PageHandle,
-    PageTransitions, ParallaxPageTransition, PopupRoute, SizedBox,
+    PageTransitions, ParallaxPageTransition, PopupRoute, Restore, SizedBox,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -113,35 +113,38 @@ impl Seen {
 
 fn app(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
     let seen = Rc::clone(seen);
-    Router::from_stack(stack, move |route: &AppRoute, ctx: &dyn BuildContext| {
-        *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-        *seen.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
-        if !matches!(route, AppRoute::Settings(_)) {
-            return SizedBox::new(10.0, 10.0).boxed();
-        }
-        let tapped = Rc::clone(&seen);
-        let bar = GestureDetector::new()
-            .on_tap(move |_ctx| tapped.bar_taps.set(tapped.bar_taps.get() + 1))
-            .child(ColoredBox::new(Color::rgb(10, 20, 30)));
-        let seen = Rc::clone(&seen);
-        let outlet = Outlet::new(move |pane: &PaneRoute, ctx: &dyn BuildContext| {
-            *seen.run.borrow_mut() = Router::<PaneRoute>::of(ctx).ok();
-            *seen.inner.borrow_mut() = NavigatorHandle::maybe_of(ctx);
-            if *pane == PaneRoute::Index {
+    Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            *seen.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+            if !matches!(route, AppRoute::Settings(_)) {
                 return SizedBox::new(10.0, 10.0).boxed();
             }
-            *seen.privacy.borrow_mut() = PageHandle::of(ctx);
-            Focus::new(SizedBox::new(10.0, 10.0))
-                .focus_node(Rc::clone(&seen.field))
-                .boxed()
-        });
-        Column::new(vec![
-            SizedBox::new(800.0, 40.0).child(bar).boxed(),
-            Expanded::new(outlet).boxed(),
-        ])
-        .boxed()
-    })
-    .expect("a stack that is not empty")
+            let tapped = Rc::clone(&seen);
+            let bar = GestureDetector::new()
+                .on_tap(move |_ctx| tapped.bar_taps.set(tapped.bar_taps.get() + 1))
+                .child(ColoredBox::new(Color::rgb(10, 20, 30)));
+            let seen = Rc::clone(&seen);
+            let outlet = Outlet::new(move |pane: &PaneRoute, ctx: &dyn BuildContext| {
+                *seen.run.borrow_mut() = Router::<PaneRoute>::of(ctx).ok();
+                *seen.inner.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+                if *pane == PaneRoute::Index {
+                    return SizedBox::new(10.0, 10.0).boxed();
+                }
+                *seen.privacy.borrow_mut() = PageHandle::of(ctx);
+                Focus::new(SizedBox::new(10.0, 10.0))
+                    .focus_node(Rc::clone(&seen.field))
+                    .boxed()
+            });
+            Column::new(vec![
+                SizedBox::new(800.0, 40.0).child(bar).boxed(),
+                Expanded::new(outlet).boxed(),
+            ])
+            .boxed()
+        },
+    )
+    .restore(Restore::new(stack))
 }
 
 /// The app on `[Home, Index, Privacy]`.
