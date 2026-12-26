@@ -105,6 +105,7 @@ recording's map and in the quad's `uv` alike, so the card's edge lies on a texel
 
 The shown part has at most four texels for each device pixel of the scene's box, or the texels the box's own scale
 gives it where those are more, as they are for a plane that runs off to the horizon. No window has a side
+past the device's limit or 4 096 texels, and a whole card has at most 65 536 texels on a side, where the
 quad's `f32` coordinates still tell a hundredth of a texel. A density over a bound is the one that
 fits it, not the step below, and the bound on texels leaves an axis at least the box's own scale where
 it asked for that much. A card left with fewer texels than pixels counts among the frame's

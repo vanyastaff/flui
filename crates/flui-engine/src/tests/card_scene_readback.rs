@@ -283,7 +283,7 @@ fn each_hit(
     let mut hits = 0;
     for y in (1..2 * BOX.1).step_by(3) {
         for x in (1..2 * BOX.0).step_by(3) {
-            let at = Point::new((f64::from(x) + 0.5) * 0.5, (f64::from(y) + 0.5) * 0.5);
+            let at = Point::new(f64::from(2 * x + 1) / 4.0, f64::from(2 * y + 1) / 4.0);
             if let Some(hit) = cards.raycast(at, whole) {
                 hits += 1;
                 let shown = pixel_at(pixels, 2 * BOX.0, x, y);
