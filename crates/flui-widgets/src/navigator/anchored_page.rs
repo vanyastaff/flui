@@ -1,6 +1,6 @@
 //! The page of a [`PopupRoute`](super::PopupRoute) that hangs from an anchor
 //! (ADR-0536 §3, §9, §10): on a popup of the window, past its edge, where the
-//! window reports the screen around it, and in the overlay otherwise. The
+//! window has room for one, and in the overlay otherwise. The
 //! page owns the popup, from its first build to its disposal, however its
 //! route left; a popup that is taken away takes the route with it.
 
@@ -10,7 +10,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::{PopupId, TextDirection};
 use flui_objects::RenderPopup;
-use flui_platform::popup::{PopupArea, PopupEvent, PopupPlacement, WorkAreas};
+use flui_platform::popup::{PopupArea, PopupEvent, PopupPlacement};
 use flui_platform::{WindowMode, WindowState};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
@@ -20,6 +20,7 @@ use flui_view::{
 };
 
 use super::page_handle::PageHandle;
+use crate::overlay::PopupRoom;
 use crate::{AnchoredLayout, CustomSingleChildLayout, PlacementArea, PlacementMemory};
 
 /// Where a popup route's page hangs from.
@@ -49,62 +50,69 @@ pub(crate) struct AnchoredPageState {
     on_popup: Option<OnPopup>,
 }
 
-/// A page's popup, with the monitors around its window.
+/// A page's popup, with what its window says of the room around it.
 struct OnPopup {
     popup: Rc<WindowPopup>,
-    /// As the window last reported them, kept current by the subscription.
-    monitors: Rc<RefCell<WorkAreas>>,
+    /// `Screen` or `Compositor`, as the window last reported it, kept current by the subscription.
+    area: Rc<RefCell<PopupArea>>,
     _subscription: WindowSubscription,
 }
 
 impl OnPopup {
     /// A popup of the window that takes the route of `ctx`'s page with it as
-    /// it is taken away, where the window says what is around it. A change
-    /// of that, and the window coming on the screen, rebuild the element of `ctx`.
+    /// it is taken away, where the window has room for one past its edge. A change
+    /// of that room, a place the window system gives the popup and the window coming on the screen
+    /// rebuild the element of `ctx`.
     fn open(ctx: &dyn LifecycleContext) -> Option<Self> {
         let window = ctx.window()?;
         let state = window.state().ok()?;
-        let PopupArea::Screen(monitors) = state.popup_area.clone() else {
+        if !has_room(&state.popup_area) {
             return None;
-        };
+        }
         let route = PageHandle::get_of(ctx)?;
+        let area = Rc::new(RefCell::new(state.popup_area.clone()));
+        let rebuild = ctx.rebuild_handle();
+        let placed = rebuild.clone();
         let popup = window
-            .open_popup(move |event| {
-                if matches!(event, PopupEvent::Dismissed(_)) {
-                    route.remove();
-                }
+            .open_popup(move |event| match event {
+                PopupEvent::Dismissed(_) => route.remove(),
+                // The same place says something new of a page that asked for more since.
+                PopupEvent::Placed { .. } => placed.schedule(RebuildReason::StateChange),
+                _ => {}
             })
             .inspect_err(|error| {
                 tracing::debug!(%error, "a popup route's page stays inside its window");
             })
             .ok()?;
-        let monitors = Rc::new(RefCell::new(monitors));
-        let known = Rc::downgrade(&monitors);
-        let rebuild = ctx.rebuild_handle();
+        let known = Rc::downgrade(&area);
         // A window off the screen is asked for nothing, so the page asks for a
         // frame as the window comes back.
         let was_seen = Cell::new(on_screen(&state));
         let (_, subscription) = window
             .subscribe(move |state| {
-                let (Some(known), PopupArea::Screen(now)) = (known.upgrade(), &state.popup_area)
-                else {
+                let Some(known) = known.upgrade().filter(|_| has_room(&state.popup_area)) else {
                     return;
                 };
                 let seen = on_screen(state);
                 let back = seen && !was_seen.get();
                 was_seen.set(seen);
-                if back || *known.borrow() != *now {
-                    known.replace(now.clone());
+                if back || *known.borrow() != state.popup_area {
+                    known.replace(state.popup_area.clone());
                     rebuild.schedule(RebuildReason::StateChange);
                 }
             })
             .ok()?;
         Some(Self {
             popup: Rc::new(popup),
-            monitors,
+            area,
             _subscription: subscription,
         })
     }
+}
+
+/// Whether a popup of a window that reports `area` goes past its edge.
+fn has_room(area: &PopupArea) -> bool {
+    matches!(area, PopupArea::Screen(_) | PopupArea::Compositor { .. })
 }
 
 /// Whether the window can have a popup on the screen.
@@ -146,21 +154,39 @@ impl ViewState<AnchoredPage> for AnchoredPageState {
         let Some(on) = &self.on_popup else {
             return CustomSingleChildLayout::new(layout).child(view.page.clone());
         };
+        let Some(room) = on.room_in_overlay(anchor, ctx) else {
+            return CustomSingleChildLayout::new(layout).child(view.page.clone());
+        };
         let page = PopupSurface {
             popup: on.popup.id(),
+            shown: !matches!(room, PopupRoom::Output { placed: None, .. }),
             page: Child::some(view.page.clone()),
         };
-        let monitor = monitor_in_overlay(&on.monitors.borrow(), anchor, ctx);
-        CustomSingleChildLayout::new(layout.on_popup(&on.popup, monitor)).child(page)
+        CustomSingleChildLayout::new(layout.on_popup(&on.popup, room)).child(page)
     }
 }
 
-/// The work area a popup of `anchor` goes on. `anchor` and the answer are in
-/// the coordinates of the overlay above `ctx`.
-fn monitor_in_overlay(monitors: &WorkAreas, anchor: Rect, ctx: &dyn BuildContext) -> Rect {
-    let overlay = overlay_corner(ctx).unwrap_or(Point::ZERO) - Point::ZERO;
-    let monitor = monitors.holding(anchor.translate(overlay));
-    monitor.translate(-overlay)
+impl OnPopup {
+    /// The room for a popup of `anchor`. `anchor` and the answer are in the coordinates of the
+    /// overlay above `ctx`.
+    fn room_in_overlay(&self, anchor: Rect, ctx: &dyn BuildContext) -> Option<PopupRoom> {
+        let overlay = overlay_corner(ctx).unwrap_or(Point::ZERO) - Point::ZERO;
+        match &*self.area.borrow() {
+            PopupArea::Screen(monitors) => {
+                let monitor = monitors.holding(anchor.translate(overlay));
+                Some(PopupRoom::Monitor(monitor.translate(-overlay)))
+            }
+            PopupArea::Compositor { output } => Some(PopupRoom::Output {
+                size: output.get(),
+                placed: self.popup.placed().map(|place| {
+                    let mut placed = place;
+                    placed.rect = place.rect.translate(-overlay);
+                    placed
+                }),
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// The window point the corner of the overlay above `ctx` is at.
@@ -178,6 +204,8 @@ fn overlay_corner(ctx: &dyn BuildContext) -> Option<Point<f64>> {
 #[derive(Clone)]
 struct PopupSurface {
     popup: PopupId,
+    /// Whether the page has its place.
+    shown: bool,
     page: Child,
 }
 
@@ -186,7 +214,7 @@ impl ConfiguredView for PopupSurface {
     type Render = RenderPopup;
 
     fn configure(&self, _: &RenderObjectContext<'_>, _: Option<&RenderPopup>) -> RenderPopup {
-        RenderPopup::new(self.popup)
+        RenderPopup::new(self.popup).shown(self.shown)
     }
 
     flui_view::single_child_view_children!(page);

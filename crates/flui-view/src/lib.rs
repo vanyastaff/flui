@@ -140,7 +140,8 @@ pub use lifecycle::{
     HostNoticeSubscription, LifecycleClosed, LifecycleHandle, LifecycleSubscription,
 };
 pub use window_handle::{
-    ScreenHold, ShowPopupError, WindowClosed, WindowHandle, WindowPopup, WindowSubscription,
+    PopupPlace, ScreenHold, ShowPopupError, WindowClosed, WindowHandle, WindowPopup,
+    WindowSubscription,
 };
 // Opening windows beyond the first, owned by the code that opens them
 mod windows;

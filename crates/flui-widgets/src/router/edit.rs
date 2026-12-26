@@ -269,7 +269,7 @@ impl<R: Routable> RouterShared<R> {
         let _editing = self.editable()?;
         let target = R::back_stack(path)?.into_iter().map(Rc::new).collect();
         let target = RouterRetiredValues(target);
-        self.go_to(target, path, None, cause)
+        self.go_to(target, path, None, cause, Redirects::default())
     }
 
     /// How many entries of the stack an edit to `target` keeps, how many
@@ -304,13 +304,14 @@ impl<R: Routable> RouterShared<R> {
     /// Reconcile the stack, or the part of it the edit is made `within`, to
     /// `target`, which `path` derived, once the guard admits every entry that
     /// adds. A redirect goes to its route's own stack, whatever the edit was
-    /// made within.
+    /// made within, and `redirects` holds those that led here.
     pub(super) fn go_to(
         &self,
         mut target: RouterRetiredValues<Rc<R>>,
         path: &RoutePath,
         mut within: Option<RunKey>,
         cause: NavigationCause,
+        mut redirects: Redirects,
     ) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let _told = self.announce_on_exit();
@@ -323,7 +324,6 @@ impl<R: Routable> RouterShared<R> {
         self.require_current(within)?;
         let guard = self.guard();
         let from = self.top_entry().map(|top| top.route);
-        let mut redirects = Redirects::default();
         // The values of `target` from here up are admitted.
         let mut admitted = target.0.len();
         let mut dismissed = false;
@@ -388,15 +388,27 @@ impl<R: Routable> RouterShared<R> {
             return Ok(());
         }
         let held = held_within(self.top_entry().as_ref(), within);
-        let mut next = RouterRetiredValues(self.stack.borrow()[..kept].to_vec());
+        let next = RouterRetiredValues(self.stack.borrow()[..kept].to_vec());
+        let added = RouterRetiredValues(target.0.split_off(matched));
+        self.apply_over(next, added, &held, within)
+    }
+
+    /// Make `next` with an entry for each of `added` on it the stack; the
+    /// first continues the runs `held` when `next` is empty.
+    pub(super) fn apply_over(
+        &self,
+        mut next: RouterRetiredValues<RouterEntry<R>>,
+        mut added: RouterRetiredValues<Rc<R>>,
+        held: &[RunKey],
+        within: Option<RunKey>,
+    ) -> Result<(), RouterError> {
         // The admitted values move into entries one at a time, the rest
         // staying in a guard, so an unwind retires them instead of dropping
         // them.
-        let mut added = RouterRetiredValues(target.0.split_off(matched));
         added.0.reverse();
         let mut started = StartedRuns::new();
         while let Some(route) = added.0.pop() {
-            let runs = self.runs_for(&route, next.0.last(), &held, &mut started);
+            let runs = self.runs_for(&route, next.0.last(), held, &mut started);
             next.0.push(RouterEntry {
                 key: self.keys.entry(),
                 route,
