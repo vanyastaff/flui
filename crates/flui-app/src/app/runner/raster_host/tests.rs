@@ -1094,7 +1094,7 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
                     .expect("the host is idle");
                 assert!(left_out.is_none(), "the backend left nothing out");
                 let panic = panic.expect("the sibling holds its frame's panic");
-                flui_foundation::panic::discard_payload(panic);
+                drop(panic);
             }
         }
         let retried = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);

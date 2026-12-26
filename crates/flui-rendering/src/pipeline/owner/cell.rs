@@ -9,7 +9,6 @@
 //! which keeps the owner in the slot on every exit, a panic included.
 
 use std::{
-    any::Any,
     cell::{Cell, RefCell},
     fmt,
     num::NonZeroUsize,
@@ -18,7 +17,7 @@ use std::{
 
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_foundation::{RenderId, Retired};
 
 use flui_layer::LayerLink;
@@ -309,7 +308,7 @@ impl PipelineCell {
     }
 
     /// [`update_render_object`](Self::update_render_object) by the type's id: `update`
-    /// takes the object as [`Any`], of the type `type_id` names.
+    /// takes the object as [`Any`](std::any::Any), of the type `type_id` names.
     ///
     /// It is compiled once: a caller that serves many render object types pays for no
     /// copy of the checkout, the lending and the restore for each (ADR-0405).
@@ -444,11 +443,11 @@ impl PipelineCell {
     /// Each is destroyed on its own with neither this owner nor its queue borrowed, since it may
     /// hold values of the application whose destructors come back here. A destructor that panics
     /// keeps no other from running: `on_panic` is given the
-    /// [`kind`](flui_foundation::inspect::Inspect::kind) of the render object and the payload.
+    /// [`kind`](flui_foundation::inspect::Inspect::kind) of the render object and the panic.
     pub fn free_retired(
         &self,
         count: NonZeroUsize,
-        on_panic: &mut dyn FnMut(&'static str, Box<dyn Any + Send>),
+        on_panic: &mut dyn FnMut(&'static str, CaughtPanic),
     ) -> usize {
         let mut freed = false;
         for _ in 0..count.get() {
@@ -460,8 +459,8 @@ impl PipelineCell {
             // `Inspect::kind` is the application's too.
             let kind = failure.contain(|| node.kind()).unwrap_or("render object");
             failure.retire(node);
-            if let Some(payload) = failure.into_payload() {
-                on_panic(kind, payload);
+            if let Some(panic) = failure.into_caught() {
+                on_panic(kind, panic);
             }
         }
         let waiting = self.0.retired.borrow().len();

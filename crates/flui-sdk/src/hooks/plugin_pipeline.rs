@@ -16,14 +16,13 @@
 //! which is not SDK surface (ADR-0081 §4): the package names only this type.
 //! It stays while the scene plugin does (ADR-0311 §7).
 
-use std::any::Any;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use flui_foundation::TreeError;
 use flui_foundation::geometry::Size;
-use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_layer::{BoundaryContent, SceneOp, SceneOwner, SurfaceKey};
 use flui_layer::{Scene, SceneError};
 use flui_rendering::RenderError;
@@ -184,14 +183,13 @@ impl PluginPipeline {
             destructor_panic,
             ..
         } = self;
-        let on_panic = &mut |destroyed, payload: Box<dyn Any + Send>| {
+        let on_panic = &mut |destroyed, panic: CaughtPanic| {
             if destructor_panic.is_none() {
                 *destructor_panic = Some(DestructorPanic {
                     destroyed,
-                    payload_text: payload_text(&*payload).map(str::to_owned),
+                    payload_text: panic.text().map(str::to_owned),
                 });
             }
-            discard_payload(payload);
         };
         widgets.with_global_key_registry(|| {
             widgets.free_retired(NonZeroUsize::MAX, on_panic);

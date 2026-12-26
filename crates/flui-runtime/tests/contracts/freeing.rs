@@ -237,11 +237,15 @@ fn a_late_destructor_that_panics_fails_no_frame() {
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         assert_eq!(report.disposition, FailureDisposition::Contained);
         let FrameFailureKind::DestructorPanic {
-            destroyed, message, ..
+            destroyed,
+            message,
+            panic_location,
+            ..
         } = &report.kind
         else {
             panic!("not a destructor's: {report:?}");
         };
+        assert_eq!(panic_location.is_some(), cfg!(debug_assertions));
         seen.borrow_mut().push((*destroyed, message.to_string()));
     })));
 

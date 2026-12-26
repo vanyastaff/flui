@@ -3551,8 +3551,8 @@ narrows it: a pop result is typed and stays on the owner thread. There are no
 named routes (ADR-0330 §4): a page an application navigates to is a value of
 its `Router`'s route type, and a value the page needs travels in that value.
 
-**Choice:** every caller-supplied result is either delivered to a route or
-reported exactly once, and dropped outside any guard. Its `Drop` is user code,
+**Choice:** every result a caller supplies is delivered to a route, handed back
+(`PageHandle::maybe_pop_with`), or reported exactly once and dropped outside any guard. Its `Drop` is user code,
 and user code that runs under the history borrow and re-enters the navigator
 panics on a second borrow. `warn` when there was no route to deliver to; `error`
 when a route received it and the type did not match its `Output`. An application's
@@ -3563,7 +3563,8 @@ for is dropped there, not reported.
 The undelivered paths are not the edge cases a reader expects: an empty stack,
 a top mid-exit-transition, a target already completed, an id belonging to
 another navigator, an unmounted handle, a user `Route::did_pop` returning
-`false`, `maybe_pop_with` under a `PopScope` veto (which reports *handled*
+`false`, the testing `NavigatorHandle::maybe_pop_with` under a `PopScope` veto
+(which reports *handled*
 while discarding), and `maybe_pop` on a lone route. That last one is the
 commonest stack shape: a lone present route's disposition is `Bubble`
 (`RoutePopDisposition`, from `pop_disposition_of_top`), so the bottom-most route
@@ -3596,9 +3597,18 @@ route's, and, for a shell that leaves with its run's last entry, those of the
 pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
 too. A `go` that takes a whole run off tells the shell's scopes alone
 ([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)). Each runs under
-the `FirstPanic` of `apply`, so a scope that panics keeps neither the next one nor the result from
-its turn. A scope of another type than its page returns hears no value and is
-logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
+one `FirstPanic`, so a scope that panics keeps neither the next one nor the
+result from its turn. A scope of another type than its page returns hears no
+value and is logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
+
+A page's scopes hear one pop at a time (`navigator/maybe_pop.rs`). While they
+do, the page is marked, and what a callback does to that page waits or is
+refused: a pop of it leaves at once and is told, and its result completed, when
+the scopes have returned; `maybe_pop` answers `false` and `maybe_pop_with`
+`Busy`. A refusal is told by the one who asked, after `mutate` released the
+history, with the value lent; a panic of its callbacks comes back beside the
+value from `maybe_pop_with` and unwinds from `maybe_pop`. Pinned by
+`tests/pop_scope/maybe_pop_with.rs`.
 
 **Re-entrancy is permitted.** Refusing a synchronous navigation from inside the
 callback would mean never having to sequence the interleaving; FLUI permits it,

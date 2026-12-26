@@ -5,7 +5,7 @@ use super::presentation_lifecycle::HostLifecycle;
 use crate::epoch::FrameCommitState;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
-use flui_foundation::panic::{FirstPanic, catch};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 use flui_foundation::{InputSequenceId, PresentationId};
 use flui_interaction::{events::PointerEvent, ids::InputSurface, pointer::DownHit};
 use flui_platform::input::keyboard::KeyState;
@@ -13,7 +13,6 @@ use flui_platform::input::pointer::{ButtonChange, PointerButton};
 use flui_platform::{DragDropEvent, EventTime, FrameRequest, PlatformInput};
 use flui_scheduler::AppLifecycleState;
 use std::cell::Cell;
-use std::panic::resume_unwind;
 
 /// Runtime-level arbitration of which presentation currently owns OS keyboard
 /// focus. One [`FocusManager`](flui_interaction::focus::FocusManager) exists per presentation
@@ -300,9 +299,7 @@ impl UiRuntime {
         dispatch.contain(|| {
             self.request_redraw_for(presentation);
         });
-        if let Some(payload) = dispatch.into_payload() {
-            resume_unwind(payload);
-        }
+        dispatch.resume();
     }
 
     // ========================================================================
@@ -374,7 +371,9 @@ impl UiRuntime {
     /// input on a surface that shows no subtree (a popup without a page, released, or minted without a
     /// root) is refused and logged at debug level. Keyboard,
     /// IME, drag-and-drop and capability input belong to the window whatever
-    /// surface reported them, and are recorded on it.
+    /// surface reported them, and are recorded on it. A drag reported on a popup is
+    /// refused: its point counts from the popup's page, where the window's
+    /// receivers are not, and a drop there ends failed.
     pub fn handle_input_on(
         &self,
         presentation_id: PresentationId,
@@ -392,6 +391,17 @@ impl UiRuntime {
         input: PlatformInput,
         origin: InputOrigin,
     ) -> bool {
+        if matches!(
+            (surface, &input),
+            (InputSurface::Popup(_), PlatformInput::DragDrop(_))
+        ) {
+            tracing::warn!(
+                { flui_foundation::diagnostics::PRESENTATION_ID } = presentation_id.as_u64(),
+                "refusing a drag reported on a popup: its point is not one of the window"
+            );
+            self.refuse_drag(presentation_id, &input);
+            return false;
+        }
         let recording = self.begin_recorded_input();
         // Resolved once, before dispatch: the row names where the input went
         // even when a handler it reaches moves keyboard focus.
@@ -534,18 +544,16 @@ impl UiRuntime {
         });
         match (committed.is_held(), routed) {
             (false, Some(applied)) => applied,
-            (false, None) => resume_unwind(
-                routing_failure
-                    .into_payload()
-                    .expect("BUG: a failed routing holds its failure"),
-            ),
+            (false, None) => routing_failure
+                .into_caught()
+                .expect("BUG: a failed routing holds its failure")
+                .raise(),
             (true, _) => {
                 committed.absorb(routing_failure);
-                resume_unwind(
-                    committed
-                        .into_payload()
-                        .expect("BUG: the commit's failure stays first"),
-                )
+                committed
+                    .into_caught()
+                    .expect("BUG: the commit's failure stays first")
+                    .raise()
             }
         }
     }
@@ -675,7 +683,7 @@ impl UiRuntime {
                 let mut dispatch = FirstPanic::new();
                 match Self::dispatch_pointer_event_entered(presentation, surface, &pointer_event) {
                     Ok(dispatched) => sequence = dispatched,
-                    Err(payload) => dispatch.record(payload),
+                    Err(caught) => dispatch.absorb(FirstPanic::from(caught)),
                 }
                 self.finish_addressed_input_dispatch(presentation, dispatch);
                 Applied {
@@ -720,7 +728,7 @@ impl UiRuntime {
                                 false,
                             ) {
                                 Ok(dispatched) => sequence = sequence.or(dispatched),
-                                Err(payload) => first_panic.record(payload),
+                                Err(caught) => first_panic.absorb(FirstPanic::from(caught)),
                             }
                         }
                     });
@@ -856,7 +864,7 @@ impl UiRuntime {
         match presentation.hit_test_surface(InputSurface::Window, &mut result, position, query) {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
-                    hit_panic.record(payload);
+                    hit_panic.absorb(FirstPanic::from(payload));
                 }
                 Some(result.path().to_vec())
             }
@@ -953,7 +961,7 @@ impl UiRuntime {
         presentation: &PresentationState,
         surface: InputSurface,
         pointer_event: &PointerEvent,
-    ) -> Result<Option<InputSequenceId>, Box<dyn std::any::Any + Send>> {
+    ) -> Result<Option<InputSequenceId>, CaughtPanic> {
         Self::route_pointer_event_entered(presentation, surface, pointer_event, true)
     }
 
@@ -966,7 +974,7 @@ impl UiRuntime {
         surface: InputSurface,
         pointer_event: &PointerEvent,
         drain_deferred: bool,
-    ) -> Result<Option<InputSequenceId>, Box<dyn std::any::Any + Send>> {
+    ) -> Result<Option<InputSequenceId>, CaughtPanic> {
         let clock = presentation.clock();
         clock.stamp_input_epoch(clock.now());
         // The pointer's kind reaches hit testing, so an expanded hit area
@@ -1035,7 +1043,7 @@ impl UiRuntime {
                                     cut = true;
                                     match hit_panic {
                                         None => hit_panic = Some(payload),
-                                        Some(_) => flui_foundation::panic::discard_payload(payload),
+                                        Some(_) => drop(payload),
                                     }
                                 }
                                 ViewHitTest::Answered { panic: None } => {}
@@ -1075,13 +1083,13 @@ impl UiRuntime {
 
         let mut first_panic = modality_panic;
         if let Some(payload) = hit_panic {
-            first_panic.record(payload);
+            first_panic.absorb(FirstPanic::from(payload));
         }
         first_panic.absorb(routing_panic);
         first_panic.absorb(deferred_panic);
         first_panic.absorb(back_panic);
-        match first_panic.into_payload() {
-            Some(payload) => Err(payload),
+        match first_panic.into_caught() {
+            Some(caught) => Err(caught),
             None => Ok(sequence),
         }
     }

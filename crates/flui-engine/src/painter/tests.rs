@@ -1952,6 +1952,7 @@ fn foreground_filter_renders_within_recording_allowance() {
     painter.save_layer_with_image_filter(crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x: 1.0,
         sigma_y: 1.0,
+        correlation: 0.0,
         tile_mode: flui_painting::paint::TileMode::Decal,
     });
     painter.draw_rect(

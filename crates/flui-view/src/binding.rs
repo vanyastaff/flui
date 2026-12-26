@@ -40,7 +40,7 @@ use std::cell::Cell;
 
 use flui_foundation::ElementId;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_interaction::focus::FocusManager;
 use flui_interaction::pointer::TapRegionRegistry;
 use flui_rendering::pipeline::PipelineCell;
@@ -595,13 +595,13 @@ impl WidgetsBinding {
     ///
     /// Each is destroyed on its own with the tree not borrowed, since its view may hold values of
     /// the application whose destructors come back here. A destructor that panics keeps no other
-    /// from running: `on_panic` is given the type of the view and the payload.
+    /// from running: `on_panic` is given the type of the view and the panic.
     ///
     /// Frees nothing while the tree is borrowed further up the stack.
     pub fn free_retired(
         &self,
         count: std::num::NonZeroUsize,
-        on_panic: &mut dyn FnMut(&'static str, Box<dyn std::any::Any + Send>),
+        on_panic: &mut dyn FnMut(&'static str, CaughtPanic),
     ) -> usize {
         for _ in 0..count.get() {
             let Ok(retired) = self
@@ -617,8 +617,8 @@ impl WidgetsBinding {
             let view = element.element().view_type_name();
             let mut failure = FirstPanic::new();
             failure.retire(element);
-            if let Some(payload) = failure.into_payload() {
-                on_panic(view, payload);
+            if let Some(panic) = failure.into_caught() {
+                on_panic(view, panic);
             }
         }
         self.inner

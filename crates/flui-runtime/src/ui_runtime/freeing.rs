@@ -1,9 +1,8 @@
 //! Freeing what left the trees, once the frame is out (ADR-0541 §3).
 
-use std::any::Any;
 use std::num::NonZeroUsize;
 
-use flui_foundation::panic::{CaughtPanic, FirstPanic, catch, discard_payload};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 
 use super::UiRuntime;
 use crate::frame_failure::FrameFailureKind;
@@ -32,20 +31,18 @@ impl UiRuntime {
         self.enter(|ui_runtime| {
             for presentation in ui_runtime.presentations.iter() {
                 let mut first = None;
-                presentation.free_retired(&mut |destroyed, payload| {
+                presentation.free_retired(&mut |destroyed, panic| {
                     if first.is_none() {
-                        first = Some((destroyed, payload));
+                        first = Some((destroyed, panic));
                     } else {
                         tracing::error!(
                             destroyed,
                             "another destructor of a removed view or render object panicked"
                         );
-                        discard_payload(payload);
                     }
                 });
-                if let Some((destroyed, payload)) = first {
-                    ui_runtime.report_destructor_panic(presentation, destroyed, &*payload);
-                    discard_payload(payload);
+                if let Some((destroyed, panic)) = first {
+                    ui_runtime.report_destructor_panic(presentation, destroyed, &panic);
                 }
             }
         });
@@ -55,15 +52,17 @@ impl UiRuntime {
         &self,
         presentation: &PresentationState,
         destroyed: &'static str,
-        payload: &(dyn Any + Send),
+        panic: &CaughtPanic,
     ) {
-        let (message, internal_invariant) = self.frame_failure_detail.get().panic_text(payload);
+        let detail = self.frame_failure_detail.get();
+        let (message, internal_invariant) = detail.panic_text(panic.payload());
         self.report_frame_failure(
             presentation,
             FrameFailureKind::DestructorPanic {
                 destroyed,
                 message,
                 internal_invariant,
+                panic_location: detail.panic_location(panic.location()),
             },
         );
     }
@@ -74,14 +73,14 @@ impl PresentationState {
     /// everything is destroyed.
     pub(crate) fn destroy_retired(&self) {
         let mut failure = FirstPanic::new();
-        self.free_retired(&mut |_, payload| failure.record(payload));
+        self.free_retired(&mut |_, panic| failure.absorb(panic.into()));
         failure.resume();
     }
 
     /// Frees every element and then every render object that left this presentation's trees.
     /// `on_panic` is given the type of the view, or the kind of the render object, whose
-    /// destructor panicked, and the payload.
-    pub(crate) fn free_retired(&self, on_panic: &mut dyn FnMut(&'static str, Box<dyn Any + Send>)) {
+    /// destructor panicked, and the panic.
+    pub(crate) fn free_retired(&self, on_panic: &mut dyn FnMut(&'static str, CaughtPanic)) {
         self.widgets().free_retired(NonZeroUsize::MAX, on_panic);
         self.pipeline().free_retired(NonZeroUsize::MAX, on_panic);
     }

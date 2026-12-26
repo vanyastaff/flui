@@ -6,7 +6,6 @@ use super::{DrainReport, UiRuntime};
 use crate::pump::{FrameClockSource, FrameOutcome};
 use crate::sink::FrameSink;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
-use std::panic::resume_unwind;
 
 enum DeadlineWork {
     Observe,
@@ -459,8 +458,10 @@ impl UiRuntime {
         // or owner dispatch ends (ADR-0400 §3). An answer pass can unwind, behind the turn's
         // own failure.
         first.contain(|| self.answer_settled_from_own_half());
-        if let Some(failure) = first.into_payload() {
-            resume_unwind(failure);
+        // Raised, never discarded: a held failure leaves no value to return, whether or not the
+        // thread is already unwinding.
+        if let Some(caught) = first.into_caught() {
+            caught.raise();
         }
         value.expect("BUG: a successful owner operation retains its result")
     }

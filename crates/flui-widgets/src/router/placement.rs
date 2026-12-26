@@ -1120,13 +1120,18 @@ impl<R: Routable> RouterShared<R> {
         shares && !self.pages.borrow().values().any(|shown| *shown == page)
     }
 
-    /// Take the top entry off the stack when no page shows it: an `Outlet` of
-    /// a run that holds another entry has not placed it.
+    /// Whether no page shows the top entry: an `Outlet` of a run that holds
+    /// another entry has not placed it.
+    pub(super) fn top_is_unplaced(&self) -> bool {
+        self.top_entry()
+            .is_some_and(|top| (1..=top.runs.len()).any(|depth| self.is_unplaced(&top, depth)))
+    }
+
+    /// Take the top entry off the stack when no page shows it.
     pub(super) fn take_unplaced_top(
         &self,
     ) -> Option<(Retired, RouterRetiredValues<RouterEntry<R>>)> {
-        let top = self.top_entry()?;
-        if !(1..=top.runs.len()).any(|depth| self.is_unplaced(&top, depth)) {
+        if !self.top_is_unplaced() {
             return None;
         }
         let mut entries = self.stack.borrow().clone();

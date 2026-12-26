@@ -656,6 +656,64 @@ impl GestureArenaEntry {
         self.vote_with_recovery(Vote::Reject, Some(&self.member), recovery);
     }
 
+    /// Close this exact arena generation if it is still open (a direct caller
+    /// drove the recognizer without calling `GestureArena::close`). Already-closed
+    /// binding-driven slots are untouched.
+    pub(crate) fn close_if_open(&self) {
+        self.arena.run_owned_recovery(|scope| {
+            self.close_if_open_with_recovery(scope);
+        });
+    }
+
+    pub(crate) fn close_if_open_with_recovery(&self, recovery: &mut RecoveryScope<'_>) {
+        if self.arena.shared.owner_closed.get() {
+            return;
+        }
+        let Some(slot) = self.slot.upgrade() else {
+            return;
+        };
+        if slot.generation != self.contest.generation()
+            || !self.arena.is_live_slot(slot.pointer, &slot)
+        {
+            return;
+        }
+        let mut notifications = None;
+        recovery.run_classified(FailureClass::Unknown, |_| {
+            let (closing, follow_up) = {
+                let mut entry = slot.data.borrow_mut();
+                if !entry.is_open || entry.is_resolved {
+                    return;
+                }
+                let follow_up = match entry.close() {
+                    ArenaFollowUp::DeferDefault => entry
+                        .eager_winner
+                        .clone()
+                        .filter(|eager| !entry.is_blocked(eager))
+                        .map_or(ArenaFollowUp::DeferDefault, ArenaFollowUp::ResolveInFavorOf),
+                    other => other,
+                };
+                (true, follow_up)
+            };
+            if closing {
+                self.arena
+                    .shared
+                    .observers
+                    .record(|| GestureObservation::Closed {
+                        contest: slot.contest(),
+                    });
+            }
+            notifications = Some(self.arena.collect_follow_up(slot.pointer, &slot, follow_up));
+        });
+        if let Some(pending) = notifications {
+            GestureArena::dispatch_pending_with_recovery(
+                &self.arena.shared.recovery,
+                pending,
+                slot.contest(),
+                recovery,
+            );
+        }
+    }
+
     /// Retire membership without executing user code from an owner's destructor.
     /// The weak identity remains comparable after its owner starts dropping.
     pub(crate) fn withdraw_deferred(&self) {
@@ -2521,6 +2579,7 @@ impl GestureArena {
     pub(crate) fn withdraw_owner(&self) -> Vec<DetachedArenaBatch> {
         self.shared.owner_closed.set(true);
         self.shared.deadlines.close();
+        self.shared.contacts.motion_latches.borrow_mut().clear();
         let mut pointers: Vec<_> = self.shared.entries.borrow().keys().copied().collect();
         pointers.extend(
             self.shared
@@ -2594,6 +2653,7 @@ impl GestureArena {
     /// normal stop-on-unwind behavior while the binding still ends with no
     /// live arena state.
     pub(crate) fn abandon_all(&self) {
+        self.shared.contacts.motion_latches.borrow_mut().clear();
         let mut pointers: Vec<PointerId> = self.shared.entries.borrow().keys().copied().collect();
         pointers.extend(
             self.shared
@@ -2601,6 +2661,13 @@ impl GestureArena {
                 .borrow()
                 .values()
                 .map(|slot| slot.pointer),
+        );
+        pointers.extend(
+            self.shared
+                .carried
+                .borrow()
+                .iter()
+                .map(|carried| carried.contest.pointer()),
         );
         pointers.sort_unstable();
         pointers.dedup();

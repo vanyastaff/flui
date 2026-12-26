@@ -715,7 +715,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             Some(Ok(())) => None,
             Some(Err(error)) => Some(SlotFailure::Refused(error)),
             None => {
-                Some(SlotFailure::Panicked(caught.into_payload().expect(
+                Some(SlotFailure::Panicked(caught.into_caught().expect(
                     "BUG: a contained call that did not return holds its panic",
                 )))
             }
@@ -1577,7 +1577,7 @@ fn retire(frame: Option<SceneSnapshot>, extra: Option<SlotFailure>, first: &mut 
         first.contain(move || drop(frame));
     }
     match extra {
-        Some(SlotFailure::Panicked(payload)) => discard_payload(payload),
+        Some(SlotFailure::Panicked(caught)) => drop(caught),
         Some(SlotFailure::Refused(error)) => {
             let _dropped = first.contain(move || drop(error));
         }
@@ -1588,8 +1588,8 @@ fn retire(frame: Option<SceneSnapshot>, extra: Option<SlotFailure>, first: &mut 
 /// Hold the panic `caught` contained in `inbox`'s record, or discard it when
 /// the record holds a failure already.
 fn hold_panic(inbox: &SlotInbox, caught: FirstPanic, first: &mut FirstPanic) {
-    if let Some(payload) = caught.into_payload() {
-        hold(inbox, SlotFailure::Panicked(payload), first);
+    if let Some(caught) = caught.into_caught() {
+        hold(inbox, SlotFailure::Panicked(caught), first);
     }
 }
 

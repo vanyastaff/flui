@@ -14,7 +14,7 @@ use flui_engine::{
     },
 };
 use flui_foundation::PresentationAddress;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use web_time::Instant;
 
 /// Retry interval when a threaded executor's lifecycle queue is full during a
@@ -282,7 +282,7 @@ impl RasterHost {
                 // by now (`painters`) are that retry's to answer: read again before the next
                 // frame, they would repaint at once, into the same panic.
                 slot.painters = painters;
-                slot.panic.record(payload);
+                slot.panic.absorb(FirstPanic::from(payload));
                 slot.panic.absorb(turned);
                 return SlotTurn::Panicked;
             }
@@ -326,18 +326,19 @@ impl RasterHost {
 
     /// The panics of `address`'s frames since the last ones were taken: the first that failed a
     /// frame or a command of the window's, and the first that a frame shown all the same left a
-    /// display list or an effect layer out for (ADR-0540 §5).
+    /// display list or an effect layer out for (ADR-0540 §5). The second comes from the executor
+    /// as a bare payload, so it names no line (ADR-0537, `docs/gaps.md`).
     pub(super) fn take_frame_panics(
         &mut self,
         address: PresentationAddress,
-    ) -> [Option<Box<dyn std::any::Any + Send>>; 2] {
+    ) -> [Option<CaughtPanic>; 2] {
         let Some(placed) = self.placed.as_mut() else {
             return [None, None];
         };
         let Some(slot) = placed.slots.get_mut(&address) else {
             return [None, None];
         };
-        let failed = std::mem::replace(&mut slot.panic, FirstPanic::new()).into_payload();
+        let failed = std::mem::replace(&mut slot.panic, FirstPanic::new()).into_caught();
         let left_out = placed.sender.take_left_out_panic(slot.slot);
         // Taken whether or not the window left one out itself, whose panic is the one reported.
         let popups = self.take_popups_left_out(address);
@@ -345,7 +346,7 @@ impl RasterHost {
         for payload in [left_out, popups].into_iter().flatten() {
             first.record(payload);
         }
-        [failed, first.into_payload()]
+        [failed, first.into_caught()]
     }
 
     /// Where the context's device stands.

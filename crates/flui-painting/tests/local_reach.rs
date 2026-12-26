@@ -196,7 +196,7 @@ pub(crate) fn a_filter_no_length_bounds_has_no_reach() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// What a point draws through a blur and a dilation, each as far as the renderer reaches along
+    /// What a point shows through a blur and a dilation, each as far as the renderer reaches with a kernel on
     /// the device's axes, is mapped back to within the margin of the step along either axis.
     fn the_margin_holds(
         degrees in 0.0..360.0_f64,

@@ -16,7 +16,7 @@ use crate::{
     graph::PassTarget,
     record::{
         blur_plan::{BlurPlan, Texels},
-        command_ir::{ChainStep, ImageFilterPass},
+        command_ir::{ChainStep, ImageFilterPass, blur_kernel},
         morph_plan::MorphPlan,
     },
     replay::ReplayContext,
@@ -111,11 +111,12 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
         ImageFilterPass::Blur {
             sigma_x,
             sigma_y,
+            correlation,
             tile_mode,
         } => {
             let uniform_pool = resources.uniform_pool_mut();
             let plan = BlurPlan::new(
-                [*sigma_x, *sigma_y],
+                blur_kernel([*sigma_x, *sigma_y], *correlation),
                 *tile_mode,
                 &step,
                 device.limits().max_texture_dimension_2d,

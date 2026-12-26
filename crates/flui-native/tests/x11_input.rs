@@ -541,6 +541,13 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
         self.0.back_requested();
     }
 
+    fn popup_input(
+        &self,
+        id: flui_foundation::PopupId,
+        event: PlatformInput,
+    ) -> flui_platform::DispatchEventResult {
+        self.0.popup_input(id, event)
+    }
     fn popup(&self, id: flui_foundation::PopupId, event: flui_platform::popup::PopupEvent) {
         self.0.popup(id, event);
     }

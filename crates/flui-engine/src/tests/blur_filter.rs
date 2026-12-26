@@ -176,6 +176,7 @@ mod gpu_tests {
             painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
                 sigma_x,
                 sigma_y,
+                correlation: 0.0,
                 tile_mode: flui_painting::paint::TileMode::Decal,
             });
             painter.draw_rect(
@@ -383,7 +384,7 @@ mod gpu_tests {
 
     /// The standard normal distribution function, from Abramowitz and
     /// Stegun 7.1.26 (error below 1.5e-7), for the edge profiles below.
-    fn normal_cdf(x: f64) -> f64 {
+    pub(super) fn normal_cdf(x: f64) -> f64 {
         let z = x.abs() / std::f64::consts::SQRT_2;
         let t = 1.0 / (1.0 + 0.327_591_1 * z);
         let poly = t
@@ -1110,3 +1111,5 @@ mod gpu_tests {
 
 #[cfg(all(test, feature = "testing"))]
 mod foreground;
+#[cfg(all(test, feature = "testing"))]
+mod turned;

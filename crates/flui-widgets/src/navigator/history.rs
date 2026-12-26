@@ -25,6 +25,7 @@
 //!    the route callbacks and observers need. A `TransitionRoute` needs the *next
 //!    route's animation*, so it will need a lookup handle — noted as a follow-up.
 
+use std::any::Any;
 use std::fmt;
 
 use std::cell::Cell;
@@ -447,8 +448,6 @@ pub(crate) enum DeferredEffect {
     /// This route was popped: its `PopScope`s hear the value it left with, and
     /// then its result completes.
     Popped(LeavingResult),
-    /// This route's pop was refused by a veto, which its `PopScope`s hear.
-    PopRefused(RouteId),
     /// This route left with no pop, so nobody hears of it but whoever awaits
     /// its result.
     Completed(LeavingResult),
@@ -662,9 +661,8 @@ impl RouteHistory {
     ///
     /// `pub(crate)` so a caller already **holding this history's guard** can route
     /// a result it could not deliver into the same channel, rather than dropping
-    /// it inline — `NavigatorHandle::maybe_pop_erased` decides inside
-    /// `NavigatorShared::mutate`'s closure and cannot drop safely there. One
-    /// channel, one reporting path.
+    /// it inline: a value's `Drop` is user code. One channel, one reporting
+    /// path.
     pub(crate) fn record_undelivered(&mut self, result: Option<AnyResult>) {
         self.undelivered
             .extend(result.map(UndeliveredResult::no_target));
@@ -707,23 +705,16 @@ impl RouteHistory {
         })
     }
 
-    /// Tell the top present route its pop was refused (`PopOutcome::Refused`).
-    ///
-    /// The route hook fires here; the user-facing `PopScope` fan-out is owed
-    /// through the outcome, so `mutate`'s `apply` delivers it **outside** the
-    /// history borrow — a callback may call back into the navigator.
-    pub(crate) fn notify_pop_refused(&mut self) {
+    /// Tell the hook of the top present route that its pop, with `value`, was
+    /// refused. The `PopScope`s of its page are the caller's to tell, once it
+    /// has released the history: a callback may call back into the navigator.
+    pub(crate) fn notify_pop_refused(&mut self, value: Option<&dyn Any>) {
         if let Some(entry) = self
             .entries
             .iter_mut()
             .rfind(|entry| entry.state.is_present())
         {
-            entry.route.on_pop_invoked(PopOutcome::Refused, None);
-            let refused = entry.id();
-            self.last_outcome
-                .get_or_insert_with(FlushOutcome::default)
-                .deferred
-                .push(DeferredEffect::PopRefused(refused));
+            entry.route.on_pop_invoked(PopOutcome::Refused, value);
         }
     }
 

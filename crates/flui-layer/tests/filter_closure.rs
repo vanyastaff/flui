@@ -6,7 +6,7 @@
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{BackdropFilterLayer, Closure, ImageFilterLayer, Layer, read_closure};
 use flui_painting::paint::{
-    BlendMode, BlurAxis, FilterLength, ImageFilter, ImageSampling, ImageTransform,
+    BlendMode, BlurAxis, BlurKernel, FilterLength, ImageFilter, ImageSampling, ImageTransform,
     MAX_MORPHOLOGY_RADIUS, TileMode,
 };
 
@@ -110,12 +110,12 @@ fn a_morphology_past_its_limit_reaches_the_limit() {
     }
 }
 
-/// A kernel turned off the device axes is drawn by the one on them whose box
-/// bounds it (ADR-0447 §5), so its closure reaches that box and, within the
+/// A morphology turned off the device axes is drawn by the box around it
+/// (ADR-0447 §5), so its closure reaches that box and, within the
 /// pixel an edge rounds into, no farther: a square of half side 10 magnified
 /// three times and turned by an eighth reaches 30·√2, on a backdrop under that
-/// map and on a layer after a transform step that does the same. A blur of two
-/// sigmas reaches as its device sigma does, the same along both axes here.
+/// map and on a layer after a transform step that does the same. A streak
+/// reaches as `BlurKernel::reach` says, the same along both axes here.
 #[test]
 fn a_turned_kernel_reaches_the_box_around_it() {
     let scale = 3.0;
@@ -128,7 +128,8 @@ fn a_turned_kernel_reaches_the_box_around_it() {
         sampling: ImageSampling::Linear,
     };
     let morphology = (20.0 * half).ceil();
-    let blurred = BlurAxis::of(8.0_f64.hypot(2.0) * half).reach();
+    let sigma = 8.0_f64.hypot(2.0) * half;
+    let [blurred, _] = BlurKernel::of_sigma([sigma; 2], 60.0 / 68.0).reach();
     for (filter, reach) in [
         (ImageFilter::dilate(FilterLength::new(10.0)), morphology),
         (ImageFilter::erode(FilterLength::new(10.0)), morphology),

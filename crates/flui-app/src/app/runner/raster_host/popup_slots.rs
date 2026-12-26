@@ -500,7 +500,9 @@ impl RasterHost {
                 drop(self.link.borrow_mut().leave_popup(address, popup.popup));
             }
             match failure {
-                Some(SlotFailure::Panicked(payload)) => window.panic.record(payload),
+                Some(SlotFailure::Panicked(caught)) => {
+                    window.panic.absorb(FirstPanic::from(caught));
+                }
                 Some(failure) => {
                     let _logged = window.panic.contain(move || {
                         tracing::warn!(?failure, "raster host: a popup's slot failed");

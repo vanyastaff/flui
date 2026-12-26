@@ -33,7 +33,6 @@
 //! There are no named routes: a page with a name is a `Router` route value,
 //! and its location is its name (ADR-0330).
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::marker::PhantomData;
@@ -58,6 +57,7 @@ use super::hero_controller_scope::HeroControllerScope;
 #[cfg(any(test, feature = "testing"))]
 use super::history::ReplaceTarget;
 use super::history::{DeferredEffect, FlushOutcome, RouteHistory};
+use super::maybe_pop::{PopAnswer, PopRequest, tell, tell_left};
 use super::modal_route::ModalHandle;
 use super::observer::{NavigatorObserver, Notification, deliver};
 use super::overlay_route::NavigatorRoute;
@@ -444,25 +444,8 @@ impl NavigatorShared {
                         }
                         let modals =
                             modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
-                        self.tell_scopes(
-                            modals.get(&left.route),
-                            left.route,
-                            PopOutcome::Popped,
-                            left.value.as_ref().map(AnyResult::as_any),
-                            &mut failure,
-                        );
-                        leaving.push(left);
-                    }
-                    DeferredEffect::PopRefused(route) => {
-                        let modals =
-                            modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
-                        self.tell_scopes(
-                            modals.get(&route),
-                            route,
-                            PopOutcome::Refused,
-                            None,
-                            &mut failure,
-                        );
+                        let pages = self.pages_of_pop(modals.get(&left.route), left.route);
+                        leaving.extend(tell_left(pages, left, operation, &mut failure));
                     }
                     DeferredEffect::Completed(left) => leaving.push(left),
                     DeferredEffect::LocalHistoryPopped(route) => {
@@ -571,28 +554,17 @@ impl NavigatorShared {
         self.page_stack().filter(|stack| stack.owns(route))
     }
 
-    /// Tell a pop of `route`, whose page `modal` is, to the scopes of what
-    /// leaves or stays with it: the pages inside a shell, innermost first, and
-    /// then the page itself. Each runs though an earlier one panicked.
-    fn tell_scopes(
-        &self,
-        modal: Option<&ModalHandle>,
-        route: RouteId,
-        outcome: PopOutcome,
-        value: Option<&dyn Any>,
-        failure: &mut flui_foundation::panic::FirstPanic,
-    ) {
+    /// The pages whose scopes hear a pop of `route`, whose own page `modal` is:
+    /// those inside a shell, innermost first, and then the page itself.
+    fn pages_of_pop(&self, modal: Option<&ModalHandle>, route: RouteId) -> Vec<ModalHandle> {
         let inside = self
             .stack_of(route)
             .map_or_else(Vec::new, |stack| stack.pages_inside(route));
-        for (inner, page) in inside {
-            if let Some(modal) = inner.route_modal(page) {
-                modal.notify_pop_invoked(outcome, value, failure);
-            }
-        }
-        if let Some(modal) = modal {
-            modal.notify_pop_invoked(outcome, value, failure);
-        }
+        inside
+            .iter()
+            .filter_map(|(inner, page)| inner.route_modal(*page))
+            .chain(modal.cloned())
+            .collect()
     }
 
     /// Register the continuation a
@@ -862,7 +834,7 @@ impl NavigatorShared {
 /// A page of a Router's stack leaves with a value nobody waits for when it was
 /// pushed without `push_for_result`, or by a redirect of a push that awaits
 /// another type: that is dropped with no report (ADR-0443 §6).
-fn complete(
+pub(super) fn complete(
     operation: &'static str,
     mut left: LeavingResult,
     failure: &mut flui_foundation::panic::FirstPanic,
@@ -1707,64 +1679,62 @@ impl NavigatorHandle {
         }
     }
 
-    /// Consult the top route's pop disposition and act on it. This is a
-    /// synchronous `match` on the disposition; there is no async pop-approval
-    /// step, which would buy nothing and violate the no-async-in-hot-paths rule.
+    /// Ask the top route to leave with the value of `request`, consulting its
+    /// pop disposition: a synchronous answer, with no approval to await.
     ///
-    /// Returns whether the pop request was **handled**. `false` means "bubble":
-    /// nobody here dealt with it, so an ancestor navigator or the system should.
-    fn maybe_pop_erased(&self, result: Option<AnyResult>) -> bool {
+    /// The value is taken only when the route leaves. On a refusal it is lent
+    /// to the route's scopes, whose first panic stays in `request`.
+    pub(crate) fn ask_to_pop(&self, request: &mut PopRequest) -> PopAnswer {
         if !self.is_mounted() {
             // Forget about this pop, we were disposed in the meantime.
-            // The caller's result has nowhere to go. Reported and dropped here —
-            // no guard is held yet, but the reporting is owed either way.
-            report_undelivered(
-                "maybe_pop",
-                Vec::from_iter(result.map(UndeliveredResult::no_target)),
-            );
-            return true;
+            return PopAnswer::Stayed;
+        }
+        if let Some(top) = self.current()
+            && let Some(modal) = self.route_modal(top)
+            && modal.scopes().is_hearing()
+        {
+            return PopAnswer::Busy;
         }
 
+        let PopRequest { value, failure } = request;
         // Disposition and the acted-on pop share **one** critical section:
         // deciding "Pop — an entry/route is there" and popping must not be
         // separated by a racing `entry_handle.remove()` or `remove_route`
         // retargeting the answer (ADR-0025).
-        // Three of the four arms below consume nothing, and all three run **under
-        // the history guard**, so the result cannot be dropped inline: its `Drop`
-        // is user code. They record into the history's own undelivered channel,
-        // which `mutate` drains once the guard releases — the same path every
-        // other undeliverable result takes.
-        //
-        // `Bubble` is not an edge case: the disposition is bubble for the first
-        // route and pop otherwise, so a lone route bubbles *by design*, and `maybe_pop_with` on a
-        // one-route navigator took this arm every time.
-        self.shared.mutate("maybe_pop", |history| {
-            let Some(disposition) = history.pop_disposition_of_top() else {
-                history.record_undelivered(result);
-                return false;
-            };
-            match disposition {
-                RoutePopDisposition::Bubble => {
-                    history.record_undelivered(result);
-                    false
+        let mut refused = None;
+        let answer = self.shared.mutate("maybe_pop", |history| {
+            // A lone route bubbles by design, and so does a Router's last page,
+            // even when a popup below it makes it not the first route.
+            match history.pop_disposition_of_top() {
+                Some(RoutePopDisposition::Pop) if !self.pop_removes_last_page(history) => {}
+                Some(RoutePopDisposition::DoNotPop) => {
+                    refused = history.current();
+                    let lent = value.as_ref().map(AnyResult::as_any);
+                    failure.contain(|| history.notify_pop_refused(lent));
+                    return PopAnswer::Refused { left: false };
                 }
-                // A Router's last page bubbles, as a lone route does, even
-                // when a popup below it makes it not the first route.
-                RoutePopDisposition::Pop if self.pop_removes_last_page(history) => {
-                    history.record_undelivered(result);
-                    false
-                }
-                RoutePopDisposition::Pop => {
-                    history.pop(result);
-                    true
-                }
-                RoutePopDisposition::DoNotPop => {
-                    history.notify_pop_refused();
-                    history.record_undelivered(result);
-                    true
-                }
+                _ => return PopAnswer::Unhandled,
             }
-        })
+            let internally = history
+                .current()
+                .is_some_and(|top| history.will_handle_pop_internally(top) == Some(true));
+            if internally {
+                history.pop(None);
+                return PopAnswer::Stayed;
+            }
+            history.pop(value.take());
+            PopAnswer::Popped
+        });
+        let Some(route) = refused else {
+            return answer;
+        };
+        let modal = self.route_modal(route);
+        let pages = self.shared.pages_of_pop(modal.as_ref(), route);
+        tell(&pages, PopOutcome::Refused, value.as_ref(), failure);
+        failure.retire((pages, modal));
+        PopAnswer::Refused {
+            left: !self.route_is_active(route),
+        }
     }
 
     /// Consult the top route's pop disposition and act on it, with no result.
@@ -1772,15 +1742,22 @@ impl NavigatorHandle {
     /// Returns whether the pop request was **handled**. `false` means "bubble":
     /// nothing here dealt with it, so an ancestor navigator or the system should —
     /// which is what a lone route does (the disposition is bubble for the first
-    /// route, pop otherwise).
+    /// route, pop otherwise). `false` too from a callback of the page's own
+    /// scopes, which are hearing of a pop already.
     pub fn maybe_pop(&self) -> bool {
-        self.maybe_pop_erased(None)
+        PopRequest::ask(|request| self.ask_to_pop(request)).is_handled()
     }
 
     /// [`maybe_pop`](NavigatorHandle::maybe_pop), delivering `result` if it pops.
     #[cfg(any(test, feature = "testing"))]
     pub fn maybe_pop_with<T: 'static>(&self, result: T) -> bool {
-        self.maybe_pop_erased(Some(AnyResult::new(result)))
+        let mut request = PopRequest::with(result);
+        let answer = self.ask_to_pop(&mut request);
+        let PopRequest { value, mut failure } = request;
+        let undelivered = Vec::from_iter(value.map(UndeliveredResult::no_target));
+        failure.contain(|| report_undelivered("maybe_pop", undelivered));
+        failure.resume();
+        answer.is_handled()
     }
 
     /// The topmost present route.

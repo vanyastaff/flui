@@ -533,8 +533,8 @@ fn the_end_of_a_teardown_removes_every_member_and_freeing_goes_past_the_panickin
     let mut free = |count| {
         cell.free_retired(
             std::num::NonZeroUsize::new(count).expect("at least one"),
-            &mut |kind, payload| {
-                let text = flui_foundation::panic::payload_text(&*payload).map(str::to_owned);
+            &mut |kind, panic| {
+                let text = panic.text().map(str::to_owned);
                 told.push((kind, text));
             },
         )
@@ -704,8 +704,8 @@ fn a_render_object_whose_kind_panics_is_freed_with_the_rest() {
     }
 
     let mut told = Vec::new();
-    let waiting = cell.free_retired(std::num::NonZeroUsize::MAX, &mut |kind, payload| {
-        let text = flui_foundation::panic::payload_text(&*payload).map(str::to_owned);
+    let waiting = cell.free_retired(std::num::NonZeroUsize::MAX, &mut |kind, panic| {
+        let text = panic.text().map(str::to_owned);
         told.push((kind, text));
     });
     assert_eq!(waiting, 0);

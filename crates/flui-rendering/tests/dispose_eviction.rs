@@ -587,8 +587,8 @@ fn a_removal_finishes_past_every_hook_that_panics() {
 
             // Through a cell the destructors run when the nodes are freed, after the removal.
             let mut late = Vec::new();
-            cell.free_retired(std::num::NonZeroUsize::MAX, &mut |_, payload| {
-                late.push(payload.downcast_ref::<Hook>().copied());
+            cell.free_retired(std::num::NonZeroUsize::MAX, &mut |_, panic| {
+                late.push(panic.payload().downcast_ref::<Hook>().copied());
             });
             let raised = match removed {
                 Ok(_) => late.first().copied().flatten(),

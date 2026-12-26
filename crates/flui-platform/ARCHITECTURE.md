@@ -297,7 +297,7 @@ this one path (ADR-0151 §9).
   admission. A window ignores a `PopupShow` whose `PopupGeneration` is no newer than the one
   its popup shows, and a hidden or minimized window keeps no request for later. A popup is no snapshot fact.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
-  one required method per obligation (`input`, `state_changed`,
+  one required method per obligation (`input`, `popup_input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no
   registration beside it, so nothing a window delivers can arrive before a
   handler exists or fall into an inert default. The host holds it as an
@@ -311,6 +311,8 @@ this one path (ADR-0151 §9).
   `popup_surface_changed` hands over the surface of a popup (`PopupSurfaceChange::Shown`, again at
   another size or scale) and takes it back (`Release`) before the host destroys it, at once even while
   another method of the handler runs.
+  `popup_input` is the input of a popup, at a point of its page; it shares the order and the answers of
+  `input`.
 - **"Not here" has one vocabulary.** Every error and outcome that can mean
   absence carries an `Unsupported`, built with `Unsupported::new(reason)` and
   never written as a literal, whose `UnsupportedReason` says why

@@ -1004,3 +1004,44 @@ pub(crate) fn a_page_pushed_as_another_leaves_takes_the_focus() {
         );
     }
 }
+
+/// A Back pressed while the scopes of a nested navigator's page hear a refusal
+/// is taken there: the page around the navigator is not popped in its place.
+pub(crate) fn a_back_during_a_refusal_goes_no_further() {
+    use flui_widgets::{PopOutcome, PopScope};
+
+    let counts = Rc::new(Cell::new(0));
+    let (outer, mut harness) = home(&counts);
+    let manager = harness.focus_manager();
+    let inner = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+    inner.seed_initial(page("inner-home", &counts));
+    let nested = inner.clone();
+    drop(outer.push(PageRoute::<i32>::new(move |_, _, _| {
+        Navigator::new(nested.clone()).into_view().boxed()
+    })));
+    settle(&mut harness);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(Cell::new(None));
+    let (told, answer, keys) = (Rc::clone(&heard), Rc::clone(&taken), Rc::clone(&manager));
+    drop(inner.push(PageRoute::<i32>::new(move |_, _, _| {
+        let (told, answer, keys) = (Rc::clone(&told), Rc::clone(&answer), Rc::clone(&keys));
+        PopScope::new(control("guarded", &counts))
+            .can_pop(false)
+            .on_pop_invoked(move |_ctx, pop| {
+                told.borrow_mut().push(pop.outcome());
+                if answer.get().is_none() {
+                    answer.set(Some(press(&keys, &Key::Named(NamedKey::GoBack))));
+                }
+            })
+            .into_view()
+            .boxed()
+    })));
+    settle(&mut harness);
+    assert_eq!(focused(&harness).as_deref(), Some("guarded"));
+
+    assert!(inner.maybe_pop(), "the veto handles it");
+    settle(&mut harness);
+    assert_eq!(*heard.borrow(), [PopOutcome::Refused], "heard once");
+    assert_eq!(taken.get(), Some(true), "the key is consumed");
+    assert_eq!(outer.route_ids().len(), 2, "the page around it stays");
+}

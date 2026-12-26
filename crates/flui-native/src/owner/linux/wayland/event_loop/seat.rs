@@ -5,6 +5,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
+use flui_foundation::PopupId;
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure, WindowId};
@@ -45,6 +46,18 @@ pub(crate) struct SeatWindow {
     /// Its text, which a seat's `zwp_text_input_v3` in the window drives;
     /// `None` where its text input is no Wayland one.
     pub(crate) text: Option<Rc<dyn SeatWindowText>>,
+}
+
+/// A popup of a window as the seats' input reaches it, while its surface lasts.
+pub(crate) struct SeatPopup {
+    /// The window, whose delivery its input goes through.
+    pub(crate) window: WindowId,
+    /// The popup.
+    pub(crate) id: PopupId,
+    /// Its `wl_surface`.
+    pub(crate) surface: WlSurface,
+    /// Where on that its page starts, in logical pixels: what its input counts from.
+    pub(crate) corner: (f64, f64),
 }
 
 /// A window's own frame as the seats' input reaches it: the window
@@ -259,6 +272,13 @@ pub(crate) trait WaylandInput: Any + TextRecorder {
     /// The window `id` closed: what it held open ends, and nothing more
     /// reaches it.
     fn detach(&self, id: WindowId);
+
+    /// A popup of a window has a surface: its input starts, one on the popup's and none on the
+    /// window's.
+    fn attach_popup(&self, popup: SeatPopup);
+
+    /// The surface of a popup goes: nothing more reaches the popup.
+    fn detach_popup(&self, surface: &WlSurface);
 
     /// Show `cursor` while the pointer is over the window `id`.
     ///

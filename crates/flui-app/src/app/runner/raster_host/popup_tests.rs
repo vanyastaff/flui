@@ -451,7 +451,7 @@ fn a_panic_a_page_was_shown_without_reaches_the_windows_report() {
         left_out
     };
     let left_out = taken().expect("the page left it out");
-    assert_eq!(left_out.downcast_ref(), Some(&"a painter"));
+    assert_eq!(left_out.payload().downcast_ref(), Some(&"a painter"));
     assert!(taken().is_none(), "once");
 }
 

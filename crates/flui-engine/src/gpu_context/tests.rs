@@ -1492,11 +1492,11 @@ fn a_torn_painter_whose_drop_panics_keeps_the_frames_panic() {
         panic!("the slot's record holds a panic");
     };
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("injected panic between a slot's encoding and its submission"),
         "the record holds the frame's panic, not the cleanup's"
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
 
     assert_eq!(
         draw(&mut executor),
@@ -3729,7 +3729,7 @@ fn the_frame_after_a_torn_painter_builds_no_pipeline_again() {
     let Some(SlotFailure::Panicked(payload)) = sender.take_failure(slot.0) else {
         panic!("the slot's record holds the frame's panic");
     };
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
 
     let (id, address, generation) = slot;
     sender
@@ -4644,7 +4644,7 @@ fn a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot() {
         if let Some(crate::executor::SlotFailure::Panicked(payload)) =
             sender.take_failure(failing.0)
         {
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
 
         let next = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
@@ -4715,7 +4715,7 @@ fn a_torn_painters_evictions_reach_the_next_report() {
     assert_eq!(unwound.status, FrameStatus::Retry);
     if let Some(crate::executor::SlotFailure::Panicked(payload)) = sender.take_failure(panicking.0)
     {
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
     }
 
     let next = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
@@ -4763,7 +4763,7 @@ fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
     assert_eq!(unwound.status, FrameStatus::Retry);
     if let Some(crate::executor::SlotFailure::Panicked(payload)) = sender.take_failure(panicking.0)
     {
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
     }
 
     executor.backend().lose_device();
