@@ -563,6 +563,7 @@ fn a_host_face_joins_the_bundled_roboto_in_its_style_and_once() {
 /// A TrueType collection (`ttcf`, version 1.0) of `fonts`, each a single
 /// TrueType face: their tables follow the header in order, each moved to a
 /// four-byte boundary, and every table record points at its table's new place.
+#[cfg(feature = "bundled-fonts")]
 fn collection_file(fonts: &[Vec<u8>]) -> Vec<u8> {
     let be16 = |data: &[u8], at: usize| usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
     let be32 = |data: &[u8], at: usize| {
