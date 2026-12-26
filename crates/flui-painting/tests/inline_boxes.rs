@@ -1523,7 +1523,11 @@ fn a_placeholder_rect_follows_its_line_to_another_width() {
         lay_out(&mut moved, &mut context, width, &boxes).expect("lays out");
         let mut fresh = centred();
         lay_out(&mut fresh, &mut self::context(), width, &boxes).expect("lays out");
-        assert_eq!(moved.placeholder_rects(), fresh.placeholder_rects(), "{width}");
+        assert_eq!(
+            moved.placeholder_rects(),
+            fresh.placeholder_rects(),
+            "{width}"
+        );
     }
 
     let (text, offsets) = with_boxes(&numbered(3), &[1]);
