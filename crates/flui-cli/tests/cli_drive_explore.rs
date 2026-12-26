@@ -50,16 +50,16 @@ fn what_cannot_be_kept_is_refused_before_the_build() {
         (&["--example", "shop", "--package", "shop"], "--package"),
     ];
     for (args, why) in rows {
-        let refused = explore(dir.path(), args);
+        let refused = explore(dir.path(), dir.path(), args);
         let said = String::from_utf8_lossy(&refused.stderr);
         assert_eq!(refused.status.code(), Some(2), "{args:?}: {said}");
         assert!(said.contains(why), "{args:?}: {said}");
     }
     std::fs::write(dir.path().join("notes.txt"), "").expect("write a file");
-    let nowhere = explore(dir.path(), &["-o", "notes.txt/basket.rs"]);
+    let nowhere = explore(dir.path(), dir.path(), &["-o", "notes.txt/basket.rs"]);
     let said = String::from_utf8_lossy(&nowhere.stderr);
     assert!(said.contains("could not make notes.txt"), "{said}");
-    let nothing = explore(dir.path(), &["-o", "ui/tests/basket.rs"]);
+    let nothing = explore(dir.path(), dir.path(), &["-o", "ui/tests/basket.rs"]);
     let said = String::from_utf8_lossy(&nothing.stderr);
     assert!(said.contains("not a FLUI project"), "{said}");
     let is_left = dir.path().join("ui").exists();
