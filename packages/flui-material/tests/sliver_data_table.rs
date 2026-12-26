@@ -24,7 +24,7 @@ use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::WidgetStateProperty;
 use flui_sdk::widgets::{
-    CustomScrollView, Directionality, RevealAlignment, SliverTableController, Text,
+    Container, CustomScrollView, Directionality, RevealAlignment, SliverTableController, Text,
 };
 use flui_testing::fixture::Constrain;
 use flui_testing::log_capture::capture;
@@ -601,13 +601,13 @@ pub fn a_decoration_is_drawn_as_around_a_box() {
         bordered.set_box_shadow(Some(vec![shadow])),
     ];
     let drawn = |t: &mut Tester| -> Vec<String> {
-        let frame = t.frame();
-        let commands = frame.draw_list().iter();
-        commands.map(|command| format!("{command:?}")).collect()
+        let list = t.frame().draw_list();
+        list.iter().map(|command| format!("{command:?}")).collect()
     };
     for decoration in cases {
         let boxed = Container::new().width(WINDOW).height(200.0);
-        let mut t = window(boxed.decoration(decoration.clone()));
+        let boxed = boxed.decoration(decoration.clone());
+        let mut t = window(boxed_page(ThemeData::light(), boxed));
         let expected = drawn(&mut t);
         assert_ne!(expected, [] as [String; 0]);
         t.finish();
@@ -620,10 +620,7 @@ pub fn a_decoration_is_drawn_as_around_a_box() {
         assert_eq!(cell(&mut t, "Row 2").bottom(), 200.0);
         let drawn = drawn(&mut t);
         for command in expected {
-            assert!(
-                drawn.contains(&command),
-                "{decoration:?}: {command} in {drawn:#?}"
-            );
+            assert!(drawn.contains(&command), "{command} of {decoration:?}");
         }
         t.finish();
     }

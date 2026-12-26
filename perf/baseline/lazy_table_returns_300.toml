@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [lazy_table_returns_300]
-allocated_bytes = 1527346
-allocations = 10248
+allocated_bytes = 1529641
+allocations = 10276
 builds_run = 908
 damage_full = 0
 damage_rects = 1
@@ -20,7 +20,7 @@ nodes_laid_out = 692
 nodes_measured = 137
 nodes_painted = 892
 paragraphs_shaped = 43
-reallocations = 59
+reallocations = 60
 render_objects_created = 570
 scene_depth_updates = 1
 scene_nodes_visited = 17
