@@ -4638,9 +4638,11 @@ status icon keeps its state this way, which a closed window's runtime does not.
 - **One request for another place at a time.** A page that changes with every frame asks for its newest
   place once the compositor answered the one before, and a place answers the generation its token names.
 - **Places are relative to the window geometry**, which a title bar the window draws starts above the
-  content, and which the anchor rectangle may not leave. The host turns both into the content's points.
+  content, and which the anchor rectangle may not leave. The host turns both into the content's points,
+  and asks for a popup's place again when the geometry changes under it.
 - **The surface is larger than the page** by the room of its shadow. Its window geometry and its input
-  region are the page, and the seats count a point from the page's corner. It is drawn at the window's
+  region are the page, and the seats count a point from the page's corner. A press there is kept as the
+  window's last input, which outlives the popup. It is drawn at the window's
   scale and paced by the window's frames: it waits for no callback of its own.
 - **Popups go topmost first and before the window's role**, each after its renderer let go of the
   surface (`PopupSurfaceChange::Release`). A closed window reports none of it to their owners.

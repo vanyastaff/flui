@@ -595,6 +595,33 @@ fn the_wayland_popup_conforms() {
         assert!(present_popup(fixture.window.as_ref(), id));
         generation = generation.next();
     }
+    // A title bar the window draws itself is part of what the compositor counts from: as it goes,
+    // the popup is asked for again, and stays where it was over the content.
+    let bar =
+        client_frame_report(fixture.window.as_ref()).map(|report| client_frame_header(&report));
+    if bar.is_some_and(|bar| bar > 0.0) {
+        let last = || {
+            let places = |call| match call {
+                HandlerCall::Popup(_, PopupEvent::Placed { rect, .. }) => Some(rect),
+                _ => None,
+            };
+            let calls = fixture.handler.calls().into_iter();
+            let places: Vec<_> = calls.filter_map(places).collect();
+            (places.len(), *places.last().expect("a place"))
+        };
+        let (count, rect) = last();
+        let bare = WindowCommand::SetFrame(WindowFrame::None);
+        fixture.window.admit_and_apply(bare).expect("admitted");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while last().0 == count {
+            assert!(Instant::now() < deadline, "asked for no other place");
+            run_for(&fixture.platform, Duration::from_millis(25)).expect("the loop turns");
+            fixture.draw_requested_frames();
+        }
+        assert_eq!(last().1, rect);
+    } else {
+        eprintln!("the_wayland_popup_conforms: the window draws no title bar here");
+    }
     fixture.settle();
     fixture.close();
     let calls = fixture.handler.calls();

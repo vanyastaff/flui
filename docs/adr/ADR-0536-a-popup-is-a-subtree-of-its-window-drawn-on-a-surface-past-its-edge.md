@@ -305,7 +305,8 @@ hands placement to the system.
   `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
   `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs`,
   `a_window_closes_its_popups_before_itself`, `a_press_on_the_surface_of_a_popup_is_its_input`,
-  `a_popup_is_drawn_at_the_scale_of_its_window` and `an_old_shell_keeps_popups_in_the_window` over the
+  `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
+  `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
   nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside` under Xvfb.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
