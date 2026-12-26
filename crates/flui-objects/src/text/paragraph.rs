@@ -417,11 +417,13 @@ impl RenderParagraph {
     /// authored text, cut where a link or an overridden span starts or ends and after an inline
     /// child, so each region holds its own, and around each placeholder, which is a run of its
     /// own. `None` for text that is not selectable,
-    /// not laid out, or silenced whole: such text publishes nothing.
+    /// not laid out, or whose words are silenced whole: such text publishes nothing, and the
+    /// inline children in it are read all the same. A text of inline children alone has no words
+    /// to silence.
     fn selectable_runs(&self) -> Option<TextContent> {
         self.interaction().selectable.as_ref()?;
         let span = self.painter.text()?;
-        if span.semantics_text_is_empty() && !self.embeds_children() {
+        if span.semantics_text_is_empty() && (!self.embeds_children() || self.has_words()) {
             return None;
         }
         let mut cuts = if self.reads_by_regions() {
@@ -458,6 +460,14 @@ impl RenderParagraph {
     /// Whether a span of the text leaves its box to a child.
     fn embeds_children(&self) -> bool {
         self.interaction().runs.measured_placeholders() > 0
+    }
+
+    /// Whether the text holds anything but its placeholders.
+    fn has_words(&self) -> bool {
+        let text = self.painter.text();
+        text.is_some_and(|span| {
+            self.plain_text().len() > span.placeholders().count() * PlaceholderSpan::TEXT.len()
+        })
     }
 
     /// Names the link that holds the primary keyboard focus and the ring it
@@ -708,16 +718,21 @@ impl RenderParagraph {
 
     /// Sets what the text does with what its box cannot show.
     ///
-    /// Between `Visible` and `Clip` the text keeps its layout. The links the box
-    /// then shows may be others: layout is what tells a [`ShownLinksListener`].
+    /// Between `Visible` and `Clip` the text keeps its layout. The links and the inline children
+    /// the box then shows may be others: layout is what tells a [`ShownLinksListener`].
     pub fn set_overflow(&mut self, overflow: TextOverflow) -> flui_rendering::RenderUpdateImpact {
         let invalidation = self.painter.set_overflow(overflow);
         let mut impact = text_invalidation_impact(invalidation, true);
-        if invalidation != Invalidation::None && self.interaction().runs.link_count() > 0 {
+        if invalidation == Invalidation::None {
+            return impact;
+        }
+        if self.interaction().runs.link_count() > 0 || self.embeds_children() {
             impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
-            if self.interaction().shown_links_listener.is_some() {
-                impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
-            }
+        }
+        if self.interaction().runs.link_count() > 0
+            && self.interaction().shown_links_listener.is_some()
+        {
+            impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
         }
         impact
     }

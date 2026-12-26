@@ -361,6 +361,25 @@ pub(super) fn harness_paragraph_lays_each_inline_child_out_once() {
     assert_eq!(layouts(), [2, 1]);
     let moved = rect_of(&run, "c1");
     assert!(near(moved.left(), second.left() + 30.0), "{moved:?}");
+
+    let alignments = [
+        (PlaceholderAlignment::Baseline, true),
+        (PlaceholderAlignment::AboveBaseline, false),
+        (PlaceholderAlignment::BelowBaseline, false),
+        (PlaceholderAlignment::Top, false),
+        (PlaceholderAlignment::Bottom, false),
+        (PlaceholderAlignment::Middle, false),
+    ];
+    for (alignment, is_asked) in alignments {
+        let chip = Chip::new(20.0, 10.0).with_baseline(8.0);
+        let asked = chip.asked();
+        shown(
+            paragraph(vec![words("a "), child(alignment)]),
+            vec![chip],
+            1000.0,
+        );
+        assert_eq!(asked.baselines.get() > 0, is_asked, "{alignment:?}");
+    }
 }
 
 /// A child behind the ellipsis has no place: it is laid out, since its size decided what fits,
@@ -726,6 +745,26 @@ pub(super) fn harness_paragraph_highlights_a_selected_inline_child_over_it() {
             "nothing is highlighted twice: {behind:?} {over:?}"
         );
     }
+
+    let mut text = paragraph(vec![words("ab "), widget(), words(" cd")])
+        .with_max_lines(Some(1))
+        .with_overflow(TextOverflow::Ellipsis);
+    let _ = text.set_selection_color(HIGHLIGHT);
+    let _ = text.set_selection(Some(0..9));
+    let run = shown(text, vec![Chip::new(40.0, 10.0)], 40.0);
+    assert_eq!(seen(&run, &[Color::RED]), [ABSENT], "the ellipsis hides it");
+    let list = run.draw_list();
+    let colors: Vec<Color> = list
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => Some(paint.color),
+            DrawOp::Paragraph { .. } => Some(Color::BLACK),
+            _ => None,
+        })
+        .collect();
+    let (glyphs, behind) = colors.split_last().expect("the text is painted");
+    assert_eq!(*glyphs, Color::BLACK, "nothing is over the glyphs");
+    assert!(!behind.is_empty() && behind.iter().all(|&color| color == HIGHLIGHT));
 }
 
 /// The widgets in a link cut it, and it is one link to read where it has words in one part: the
@@ -773,5 +812,126 @@ pub(super) fn harness_paragraph_reads_a_link_by_its_words() {
             .collect();
         let links: Vec<Option<&str>> = links.iter().map(Option::as_deref).collect();
         assert_eq!(links, expected, "{name}");
+    }
+}
+
+/// Words of a link that are cut off name nothing, so the widget left of the link is the link; words
+/// that show name it, and the widget beside them is none.
+pub(super) fn harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut() {
+    let lane = InteractionLane::try_new().expect("interaction lane");
+    let text = |max_lines, overflow| {
+        paragraph(vec![
+            words("ask "),
+            TextSpan::with_children(vec![widget(), words(" Ada Lovelace")])
+                .with_link("app://ada")
+                .into(),
+        ])
+        .with_max_lines(max_lines)
+        .with_overflow(overflow)
+        .with_link_routes(routes(&lane, [7]))
+    };
+    let links = |run: &FrameRun| -> Vec<Option<String>> {
+        let owner = run.owner().semantics_owner().expect("semantics is on");
+        let nodes = owner.tree().iter().map(|(_, node)| node);
+        nodes
+            .filter(|node| node.config().role() == SemanticsRole::Link)
+            .map(|node| {
+                let focusable = node.config().is_focusable();
+                assert!(focusable, "a link is reached by the keyboard");
+                node.label().map(str::to_owned)
+            })
+            .collect()
+    };
+    let chip = || vec![Chip::new(20.0, 10.0)];
+    let whole = shown(text(Some(1), TextOverflow::Clip), chip(), 1000.0);
+    assert_eq!(links(&whole), [Some(" Ada Lovelace".to_owned())]);
+
+    let past = rect_of(&whole, "c0").right();
+    for (name, max_lines, overflow, width) in [
+        ("left out", Some(1), TextOverflow::Visible, past + 2.0),
+        (
+            "under an ellipsis",
+            Some(1),
+            TextOverflow::Ellipsis,
+            past + 14.0,
+        ),
+    ] {
+        let run = shown(text(max_lines, overflow), chip(), width);
+        assert_eq!(
+            seen(&run, &[Color::RED]),
+            [SHOWN],
+            "{name}: the widget shows"
+        );
+        assert_eq!(links(&run), [None], "{name}");
+    }
+}
+
+/// A box that starts or stops clipping its text shows assistive technology other children, with
+/// nothing laid out again.
+pub(super) fn harness_paragraph_reads_its_children_by_the_box_that_clips_them() {
+    let text = |overflow| paragraph(vec![words("some words "), widget()]).with_overflow(overflow);
+    let mount = |overflow| {
+        RenderTester::mount(node(text(overflow), vec![Chip::new(30.0, 10.0)]))
+            .with_constraints(BoxConstraints::new(0.0, 90.0, 0.0, 16.0))
+            .with_semantics_enabled()
+            .run_frame()
+    };
+    let expected = [
+        (TextOverflow::Visible, vec!["some words ", "c0"]),
+        (TextOverflow::Clip, vec!["some words "]),
+        (TextOverflow::Visible, vec!["some words ", "c0"]),
+    ];
+    let mut run = mount(TextOverflow::Visible);
+    for (overflow, expected) in expected {
+        let id = run.id("text");
+        flui_rendering::testing::update_render_object::<RenderParagraph>(
+            run.owner_mut(),
+            id,
+            |paragraph| paragraph.set_overflow(overflow),
+        );
+        run.pump();
+        assert_eq!(read(&run), expected, "changed to {overflow:?}");
+        assert_eq!(
+            read(&mount(overflow)),
+            expected,
+            "mounted with {overflow:?}"
+        );
+    }
+}
+
+/// A selectable text whose words are all silenced publishes none of them, and its children are
+/// read. One that is children alone silences nothing, and is published as the text it is.
+pub(super) fn harness_paragraph_reads_the_children_of_a_silenced_text() {
+    let silent = |text: &str| TextSpan::new(text).with_semantics_label("").into();
+    let rows: [(&str, Vec<InlineSpan>, bool); 3] = [
+        (
+            "silenced",
+            vec![silent("secret "), widget(), silent(" words")],
+            false,
+        ),
+        (
+            "words said",
+            vec![silent("secret "), widget(), words(" words")],
+            true,
+        ),
+        ("children alone", vec![widget()], true),
+    ];
+    for (name, parts, is_published) in rows {
+        let mut text = paragraph(parts);
+        let _ = text.set_selectable(Some(flui_semantics::SemanticsAnchor::new()));
+        let run = shown(text, vec![Chip::new(20.0, 10.0)], 1000.0);
+        assert!(read(&run).iter().any(|label| label == "c0"), "{name}");
+        assert!(
+            !read(&run).iter().any(|label| label.contains("secret")),
+            "{name}"
+        );
+        let owner = run.owner().semantics_owner().expect("semantics is on");
+        let published: usize = owner
+            .tree()
+            .iter()
+            .filter_map(|(_, node)| node.config().text_content())
+            .map(|content| content.runs().len())
+            .sum();
+        assert_eq!(published > 0, is_published, "{name}");
     }
 }
