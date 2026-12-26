@@ -941,7 +941,7 @@ mod tests {
             Draw::Glyph([70, 10, 8, 8]),
             Draw::Glyph([70, HIDDEN, 8, 8]),
         ];
-        let befores: Vec<Vec<Draw>> = std::iter::once(Vec::new())
+        let prefixes: Vec<Vec<Draw>> = std::iter::once(Vec::new())
             .chain(kinds[..4].iter().map(|&draw| vec![draw]))
             .chain([vec![kinds[0], kinds[1]], vec![kinds[1], kinds[0]]])
             .collect();
@@ -955,13 +955,13 @@ mod tests {
                 })
                 .collect();
             for chunk in &chunks {
-                for recorded_after in &befores {
+                for recorded_after in &prefixes {
                     let recording = recording_after(recorded_after, |segment| {
                         for &draw in chunk {
                             record(segment, draw, None);
                         }
                     });
-                    for before in &befores {
+                    for before in &prefixes {
                         let mut spliced = DrawSegment::new();
                         let mut recorded = DrawSegment::new();
                         for &draw in before {
