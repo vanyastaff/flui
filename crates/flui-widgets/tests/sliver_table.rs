@@ -761,7 +761,7 @@ fn children<'a>(tree: &'a A11yTree, node: &A11yNode<'_>) -> Vec<A11yNode<'a>> {
 /// many rows there are, whatever part of them is built.
 #[test]
 fn the_semantics_tree_is_a_table_of_rows_of_cells() {
-    for header in [true, false] {
+    for (header, focusable) in [(true, false), (false, false), (true, true)] {
         let mut table = SliverTable::new(
             [CONTENT, TrackSize::Flex(1.0)],
             RowExtent::fixed(40.0),
@@ -774,6 +774,7 @@ fn the_semantics_tree_is_a_table_of_rows_of_cells() {
                 TableRow::new(vec![name.boxed(), SizedBox::new(10.0, 10.0).boxed()])
             },
         )
+        .focusable(focusable)
         .semantics_label("Orders");
         if header {
             table = table.header(cells(20.0, "State"));

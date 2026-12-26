@@ -5,12 +5,13 @@ use std::sync::OnceLock;
 
 use smallvec::SmallVec;
 
-use crate::typography::{InlineSpan, TextStyle};
+use crate::typography::{InlineSpan, PlaceholderSpan, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use super::constraints::ShapedBox;
 use super::decor::SpanDecor;
+use super::placeholders::{Boxes, PlaceholderRects};
 use super::probe::NextShaping;
 use super::{LayoutMetrics, TextBaseline, TextConstraints, TextLayoutCache, TextPainter};
 use crate::parley_text::{Dropped, GlyphFills, Purpose};
@@ -87,6 +88,7 @@ impl TextPainter {
             layout,
             fills,
             decor,
+            placeholders: PlaceholderRects::default(),
         });
         text_ctx.keep_spans(resolved.spans);
         Ok(())
@@ -108,6 +110,7 @@ impl TextPainter {
         crate::parley_text::ParagraphSpec {
             font_weight_adjustment: self.font_weight_adjustment,
             spans: &text.spans,
+            inline_boxes: &text.inline_boxes,
             default_style: text.default_style.as_ref(),
             font_size: text.font_size,
             max_width: shaped.max_width,
@@ -346,6 +349,8 @@ pub(super) use crate::text_layout::AuthoredSpans;
 /// It never replaces the painter's authored span tree or crosses measurements.
 pub(super) struct ResolvedText {
     pub(super) spans: AuthoredSpans,
+    /// The boxes that stand in the text of the spans.
+    pub(super) inline_boxes: Boxes,
     pub(super) default_style: Option<TextStyle>,
     pub(super) font_size: f32,
     pub(super) answers: super::sizing::ResolvedSizes,
@@ -356,10 +361,9 @@ pub(super) struct ResolvedText {
 /// style merges over its ancestors' (`TextStyle::merge`), so a bold
 /// child of a sized parent shapes bold at the parent's size.
 ///
-/// **A placeholder root** is emitted as `\u{FFFC}` (Unicode Object
-/// Replacement Character) with no style. The shaper gives it a glyph;
-/// the caller tracks placeholder positions separately for widget
-/// rendering.
+/// **A placeholder** is a pair of its own: `\u{FFFC}` (Unicode Object
+/// Replacement Character) with the style of the span that holds it. The
+/// shaper is given its box beside the pairs, so the character takes no glyph.
 ///
 /// Inheritance is merged before sizes are resolved, so the authored sizes
 /// remain available for an exact answer lookup; shaping never reconstructs
@@ -379,9 +383,9 @@ pub(super) fn collect_authored_spans(span: &InlineSpan, spare: AuthoredSpans) ->
         if let Some((kept_text, kept_style)) = out.get_mut(collected) {
             kept_text.clear();
             kept_text.push_str(text);
-            kept_style.clone_from(style);
+            *kept_style = style.cloned();
         } else {
-            out.push((text.to_owned(), style.clone()));
+            out.push((text.to_owned(), style.cloned()));
         }
         collected += 1;
     });
@@ -394,7 +398,7 @@ pub(super) fn collect_authored_spans(span: &InlineSpan, spare: AuthoredSpans) ->
 /// style sits inline.
 pub(super) fn authored_styles(span: &InlineSpan) -> SpanStyles {
     let mut out = SpanStyles::new();
-    for_each_authored(span, |_, style| out.push(style.clone()));
+    for_each_authored(span, |_, style| out.push(style.cloned()));
     out
 }
 
@@ -402,14 +406,19 @@ pub(super) fn authored_styles(span: &InlineSpan) -> SpanStyles {
 pub(super) type SpanStyles = SmallVec<[Option<TextStyle>; 1]>;
 
 /// Visits each shaped span of `span` in document order with its text and
-/// its style merged over its ancestors'; a placeholder is visited as
-/// `\u{FFFC}` with no style.
-fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, &Option<TextStyle>)) {
+/// its style merged over its ancestors'. A placeholder is a span of its own,
+/// the character `\u{FFFC}` in the style of the span that holds it, which its
+/// box is aligned against; at the root it has no style.
+fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, Option<&TextStyle>)) {
     fn walk(
-        span: &crate::typography::TextSpan,
+        span: &InlineSpan,
         inherited: Option<&TextStyle>,
-        visit: &mut dyn FnMut(&str, &Option<TextStyle>),
+        visit: &mut dyn FnMut(&str, Option<&TextStyle>),
     ) {
+        let span = match span {
+            InlineSpan::Text(span) => span,
+            InlineSpan::Placeholder(_) => return visit(PlaceholderSpan::TEXT, inherited),
+        };
         let merged: Option<TextStyle> = match (inherited, span.style.as_ref()) {
             (Some(parent), Some(own)) => Some(parent.merge(own)),
             (Some(parent), None) => Some(parent.clone()),
@@ -419,19 +428,14 @@ fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, &Option<Text
         if let Some(text) = &span.text
             && !text.is_empty()
         {
-            visit(text, &merged);
+            visit(text, merged.as_ref());
         }
         for child in &span.children {
             walk(child, merged.as_ref(), visit);
         }
     }
 
-    match span {
-        InlineSpan::Text(root) => walk(root, None, &mut visit),
-        // The shaper gives the replacement character a glyph; its position
-        // is tracked separately for widget rendering.
-        InlineSpan::Placeholder(_placeholder) => visit("\u{FFFC}", &None),
-    }
+    walk(span, None, &mut visit);
 }
 
 #[cfg(test)]

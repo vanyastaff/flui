@@ -1551,6 +1551,11 @@ impl NavigatorHandle {
     /// [`Router`](crate::Router) it stops at the Router's last page, which
     /// [`pop`](Self::pop) never takes.
     ///
+    /// A route takes at most 64 pops for the entries of its own history; one
+    /// with more is then removed as [`remove_route`](Self::remove_route) does
+    /// it, with no transition, and what is left of its history goes without its
+    /// `on_remove`, as at any disposal.
+    ///
     /// `keep` receives each candidate's [`RouteId`]; same shape as
     /// [`push_and_remove_until`](Self::push_and_remove_until)'s `keep`.
     ///
@@ -1591,8 +1596,14 @@ impl NavigatorHandle {
                     last_candidate = Some(candidate);
                     same_route_pops = 1;
                 }
-                if same_route_pops >= MAX_SAME_ROUTE_POPS {
-                    break;
+                if same_route_pops >= MAX_SAME_ROUTE_POPS && self.pops_internally(candidate) {
+                    // A caller that takes pages off needs this one gone, however
+                    // long a history its page has.
+                    if !self.remove_route(candidate) {
+                        break;
+                    }
+                    last_candidate = None;
+                    same_route_pops = 0;
                 }
             } else {
                 last_candidate = None;

@@ -205,6 +205,7 @@ fn render_throughput(c: &mut Criterion) {
             .shape(&flui_painting::parley_text::ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 24.0,
                 max_width: None,
@@ -1198,6 +1199,7 @@ fn path_scene(c: &mut Criterion) {
             .shape(&flui_painting::parley_text::ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 24.0,
                 max_width: None,

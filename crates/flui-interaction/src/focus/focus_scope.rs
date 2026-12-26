@@ -271,6 +271,8 @@ struct Adopted {
     /// Whether the old ancestors let descendant focus reach the node; `None`
     /// when the node stayed under the same parent.
     reached: Option<bool>,
+    /// Whether the node or one of its descendants has the primary focus, which got other ancestors.
+    focused: bool,
 }
 
 impl Adopted {
@@ -279,6 +281,7 @@ impl Adopted {
             node,
             parent,
             reached,
+            focused,
         } = self;
         let flipped = reached.is_some_and(|reached| {
             reached
@@ -287,6 +290,9 @@ impl Adopted {
                     .all(|ancestor| ancestor.allows_descendant_focus())
         });
         let mut round = flui_foundation::panic::PanicRecovery::new();
+        if focused && let Some(manager) = node.manager() {
+            round.run(|| manager.primary_moved_in_tree());
+        }
         if flipped {
             round.run_with(|recovery| {
                 if node.own_can_request_focus() {
@@ -1633,11 +1639,6 @@ impl FocusNode {
         let focused = manager
             .primary_focus()
             .filter(|primary| Rc::ptr_eq(primary, current) || current.has_descendant_node(primary));
-        let previous_focus_path = focused.as_ref().map(|primary| {
-            std::iter::once(Rc::clone(primary))
-                .chain(primary.ancestors())
-                .collect::<Vec<_>>()
-        });
         if focused
             .as_ref()
             .is_some_and(|primary| Rc::ptr_eq(primary, current))
@@ -1675,9 +1676,8 @@ impl FocusNode {
         }
 
         let replacement_attachment = FocusAttachment::current(replacement);
-        if let (Some(previous_primary), Some(previous_focus_path)) = (focused, previous_focus_path)
-        {
-            manager.finish_node_replacement(previous_primary, previous_focus_path);
+        if let Some(previous_primary) = focused {
+            manager.finish_node_replacement(previous_primary);
         }
 
         if replacement_attachment.is_attached() {
@@ -1705,6 +1705,7 @@ impl FocusNode {
                     node: Rc::clone(node),
                     parent: Rc::clone(self),
                     reached: None,
+                    focused: false,
                 }));
             }
 
@@ -1726,18 +1727,21 @@ impl FocusNode {
             if let Some(old_scope) = parent.as_scope().or_else(|| parent.enclosing_scope()) {
                 old_scope.forget_subtree(node);
             }
+            if manager.is_none() && expected_manager.is_some() {
+                // Out of a tree that is not live yet into one that is: an attachment.
+                node.parent.borrow_mut().take();
+                return self.attach_child(node).map(|_| None);
+            }
 
             *node.parent.borrow_mut() = Some(Rc::downgrade(self));
             self.children.borrow_mut().push(Rc::clone(node));
             node.bump_attachment_generation();
 
-            if let Some(primary) = focused {
-                FocusManager::refresh_focus_history(&primary);
-            }
             return Ok(Some(Adopted {
                 node: Rc::clone(node),
                 parent: Rc::clone(self),
                 reached: Some(reached),
+                focused: focused.is_some(),
             }));
         }
 

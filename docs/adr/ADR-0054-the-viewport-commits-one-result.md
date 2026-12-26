@@ -136,12 +136,10 @@ against classifying by the degradation count, which would also reject a healthy 
   only when there is no reverse group ahead of it) and the anchor terms in
   `applyContentDimensions`'s accepted range. `RenderShrinkWrappingViewport` gets neither — Flutter
   gives it no `center`/`anchor` either, and it keeps its all-forward, no-center layout unchanged.
-- The obstruction bookkeeping (`sliver_obstruction_extents`, `max_scroll_obstruction_extent_before`)
-  is re-keyed from layout-visit order (a push per child, in the order `layout_child_sequence`
-  happened to walk them) to absolute child-slot order (an index-sized `Vec` written by index),
-  and the query is direction-aware: a forward child sums `[center, child_index)`, a reverse child
-  sums `(child_index, center)` — the slivers closer to `center` than it. Where visit order and
-  index order disagree, the old push-order reading reported the wrong slivers.
+- `RenderViewport::laid_out_before` names the slivers between `center` and a child, in the order of
+  their growth: `[center, child_index)` for a forward child, `(child_index, center)` for a reverse
+  one. A reveal reads the obstruction of each from its own geometry, so the viewport keeps no copy
+  of them, and no order of the layout walk to misread.
 - `RenderSliver::center_offset_adjustment` — the sliver hook `viewport.dart`'s loop reads once per
   frame (`offset.pixels + centerOffsetAdjustment`) — is DELETED rather than wired. It had exactly
   one implementation in the whole codebase (the trait's own `0.0` default) and zero overrides
