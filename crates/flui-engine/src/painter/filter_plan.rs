@@ -80,18 +80,21 @@ impl FilterPlan {
         layer: LayerReads,
         limits: FrameLimits,
     ) -> Result<Self, Unplanned> {
-        let chain = Chain::asked_for(passes, demand, limits)?;
-        let required = chain.demands[0].shown.expand_to_int();
-        let source = chain.source(layer.content)?;
+        let chain = Chain::asked_for(passes, demand, layer.content, limits)?;
+        let source = chain.source;
+        let required = chain.reach.expand_to_int();
+        let is_tiled = passes.iter().any(ImageFilterPass::tiles_its_input);
         // What the chain reads of its layer where that has no bound, or where a pass colours
         // transparency.
-        let unbounded = if chain.last_tiled.is_some() {
+        let unbounded = if is_tiled {
             required.union(&limits.viewport).expand_to_int()
         } else {
             required
         };
         let input_support = match source {
-            Some(bounds) if !chain.creates_alpha && chain.last_tiled.is_some() => bounds,
+            // No pass before the first that smears has coloured transparency.
+            Some(bounds) if chain.smears.contains(&true) => bounds,
+            Some(bounds) if !chain.creates_alpha && is_tiled => bounds,
             Some(bounds) if !chain.creates_alpha => {
                 bounds.intersect(&required).unwrap_or(Rect::ZERO)
             }
@@ -108,7 +111,7 @@ impl FilterPlan {
             ContentBounds::Unbounded => unbounded,
         };
         let stages = chain.stages(input_support)?;
-        let frames = chain.frames(source, &stages, read_inside)?;
+        let frames = chain.frames(&stages, read_inside)?;
 
         // A frame cut to a texture holds less than its supports. A tiled blur addresses its
         // frame's edges, whatever its input's support.
@@ -123,7 +126,7 @@ impl FilterPlan {
         Ok(Self {
             required,
             source,
-            input_support: if chain.last_tiled.is_some() {
+            input_support: if is_tiled {
                 input_support
             } else {
                 within(input_support, input)
@@ -152,54 +155,83 @@ struct Chain<'a> {
     passes: &'a [ImageFilterPass],
     /// What is asked of the input of each pass, and of the output of the last.
     demands: SmallVec<[FilterDemand; 5]>,
-    /// The last pass that tiles its input.
-    last_tiled: Option<usize>,
+    /// What the kernels and the transforms alone ask of the layer, wherever it holds anything.
+    reach: Rect<f64>,
+    /// Where the layer holds content, whatever is asked for; `None` where that has no bound.
+    source: Option<Rect<f64>>,
+    /// The passes that carry the edges of their input on, where the input has a bound: such a blur
+    /// reads the part of it nearest to what it writes, so its input has a frame of its own, as the
+    /// one of a map. One frame over both is past any texture where they are far apart.
+    smears: SmallVec<[bool; 4]>,
     /// Whether a pass draws where its input is transparent.
     creates_alpha: bool,
     limits: FrameLimits,
 }
 
 impl<'a> Chain<'a> {
-    /// `passes`, asked for `demand` of what the last of them draws.
+    /// `passes` over a layer that holds `content`, asked for `demand` of what the last of them
+    /// draws.
     fn asked_for(
         passes: &'a [ImageFilterPass],
         demand: FilterDemand,
+        content: ContentBounds,
         limits: FrameLimits,
-    ) -> Result<Self, GeometryError> {
+    ) -> Result<Self, Unplanned> {
+        let creates_alpha = passes
+            .iter()
+            .any(ImageFilterPass::modifies_transparent_black);
+        let source = source(passes, content, creates_alpha)?;
+
+        // Forward, where the input of each pass holds anything, whatever is asked for.
+        let mut held = source;
+        let mut inputs: SmallVec<[Option<Rect<f64>>; 4]> = SmallVec::with_capacity(passes.len());
+        for pass in passes {
+            inputs.push(held);
+            held = match held {
+                Some(input) if !pass.fills_its_output() && !input.is_empty() => {
+                    Some(pass.output_support(input)?)
+                }
+                Some(input) if !pass.fills_its_output() => Some(input),
+                _ => None,
+            };
+        }
+
+        // Back, what is asked of each.
         let mut demands = SmallVec::with_capacity(passes.len() + 1);
+        let mut smears = SmallVec::with_capacity(passes.len());
         demands.push(demand);
-        let mut demand = demand;
-        for pass in passes.iter().rev() {
+        let (mut demand, mut reach) = (demand, demand);
+        for (pass, input) in passes.iter().zip(&inputs).rev() {
             demand = demand.before(pass)?;
+            reach = reach.before(pass)?;
+            let edges = input.filter(|input| carries_its_edges_on(pass) && !input.is_empty());
+            if let Some(input) = edges {
+                demand.shown = nearest_part(input, demand.shown, pass.support_radius()?.into());
+            }
+            smears.push(edges.is_some());
             demands.push(demand);
         }
         demands.reverse();
+        smears.reverse();
         Ok(Self {
             passes,
             demands,
-            last_tiled: passes.iter().rposition(ImageFilterPass::tiles_its_input),
-            creates_alpha: passes
-                .iter()
-                .any(ImageFilterPass::modifies_transparent_black),
+            reach: reach.shown,
+            source,
+            smears,
+            creates_alpha,
             limits,
         })
     }
 
-    /// The pixels the chain takes `content` to cover, or `None` where it has no bound.
-    fn source(&self, content: ContentBounds) -> Result<Option<Rect<f64>>, Unplanned> {
-        Ok(match content {
-            ContentBounds::Empty if !self.creates_alpha => return Err(Unplanned::Unseen),
-            ContentBounds::Empty | ContentBounds::Unbounded => None,
-            ContentBounds::Bounded(bounds) => Some(if self.last_tiled.is_some() {
-                bounds
-            } else if self.passes.iter().any(ImageFilterPass::moves_its_input) {
-                // Transparent texels around the content, for an edge read between them to fade
-                // over.
-                bounds.expand(2.0).expand_to_int()
-            } else {
-                bounds.expand_to_int()
-            }),
-        })
+    /// Whether a blur among `index` and the passes after it tiles all that they are asked for: one
+    /// that repeats its input, or carries the edges of one without a bound on. What follows a blur
+    /// that [`smears`](Self::smears) reads what that one writes, and no more.
+    fn is_tiled_from(&self, index: usize) -> bool {
+        (self.passes[index..].iter())
+            .zip(&self.smears[index..])
+            .take_while(|&(_, &smears)| !smears)
+            .any(|(pass, _)| pass.tiles_its_input())
     }
 
     /// Where each pass finds and leaves anything, from `input` on.
@@ -225,7 +257,7 @@ impl<'a> Chain<'a> {
             };
             let support = output(stage.support)?;
             // What a later blur tiles is held whole.
-            let tiled_later = self.last_tiled.is_some_and(|tiled| index < tiled);
+            let tiled_later = self.is_tiled_from(index + 1);
             stage = Stage {
                 support: if tiled_later {
                     support
@@ -242,73 +274,22 @@ impl<'a> Chain<'a> {
         Ok(stages)
     }
 
-    /// The frame each stage is drawn into: one for every run of stages with no map between them.
+    /// The frame each stage is drawn into: one for every run of stages with no map between them,
+    /// and none that carries the edges of its input on.
     fn frames(
         &self,
-        source: Option<Rect<f64>>,
         stages: &Stages,
         read_inside: Rect<f64>,
     ) -> Result<SmallVec<[FilterFrame; 5]>, Unplanned> {
         let mut frames = SmallVec::with_capacity(stages.len());
-        if let Some(source) = source
-            && let Some(frame) = self.first_clamped(source, stages[0].support, read_inside)?
-        {
-            frames.push(frame);
-        }
-        let maps = (self.passes.iter().enumerate())
-            .filter_map(|(index, pass)| pass.moves_its_input().then_some(index));
-        for last in maps.chain([self.passes.len()]) {
+        let ends = (self.passes.iter().zip(&self.smears).enumerate()).filter_map(
+            |(index, (pass, &smears))| (pass.moves_its_input() || smears).then_some(index),
+        );
+        for last in ends.chain([self.passes.len()]) {
             let frame = self.shared(frames.len(), last, stages, read_inside)?;
             frames.resize(last + 1, frame);
         }
         Ok(frames)
-    }
-
-    /// The frame of the input alone, where the first pass is a blur that carries the edges of its
-    /// content on.
-    ///
-    /// Such a blur reads the part of `content` nearest to what it writes, so its input has a frame
-    /// of its own, as the one of a map: one frame over both is past any texture where they are far
-    /// apart.
-    fn first_clamped(
-        &self,
-        content: Rect<f64>,
-        support: Rect<f64>,
-        read_inside: Rect<f64>,
-    ) -> Result<Option<FilterFrame>, Unplanned> {
-        let Some(
-            blur @ ImageFilterPass::Blur {
-                tile_mode: TileMode::Clamp,
-                ..
-            },
-        ) = self.passes.first()
-        else {
-            return Ok(None);
-        };
-        if self.creates_alpha {
-            return Ok(None);
-        }
-        let demand = self.demands[0];
-        let nearest = nearest_part(content, demand.shown, blur.support_radius()?.into());
-        let read = [support.intersect(&nearest), Some(read_inside)]
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .reduce(|held, part| held.union(&part))
-            .map(|read| demand.held_to_a_texture(read, self.limits.texture))
-            .filter(|read| !read.is_empty())
-            .ok_or(Unplanned::Unseen)?;
-        match frame_over(read, self.limits.texture) {
-            Ok(frame) => Ok(Some(frame)),
-            // Content the transforms do not ask for lies past every pixel a frame can be placed at:
-            // where its edge is, is not known.
-            Err(RecordError::Geometry(GeometryError::Unrepresentable { .. }))
-                if !demand.asks_for(read) =>
-            {
-                Err(Unplanned::Unseen)
-            }
-            Err(error) => Err(error.into()),
-        }
     }
 
     /// The frame the stages `first..=last` share.
@@ -339,7 +320,7 @@ impl<'a> Chain<'a> {
             demand.shown.expand_to_int(),
             |ceiling, (mode, demand, period)| hold_period(ceiling, demand, period, mode),
         );
-        if self.last_tiled.is_some_and(|tiled| tiled >= first) {
+        if self.is_tiled_from(first) {
             let texture = (f64::from(self.limits.texture) - 16.0).max(256.0);
             let longest = |demand: f64, viewport: f64| (2.0 * demand.max(viewport)).min(texture);
             let viewport = self.limits.viewport;
@@ -351,6 +332,11 @@ impl<'a> Chain<'a> {
         }
 
         let inside = (first == 0).then_some(read_inside);
+        let smeared = self.smears.get(last).is_some_and(|&smears| smears);
+        if smeared && let Some(inside) = inside.filter(|inside| !inside.is_empty()) {
+            // What a backdrop filter in the layer reads lies off the edge the blur reads.
+            ceiling = ceiling.union(&inside);
+        }
         let mut read = held()
             .chain(inside)
             .filter(|part| !part.is_empty())
@@ -366,8 +352,50 @@ impl<'a> Chain<'a> {
         if read.is_empty() {
             return Err(Unplanned::Unseen);
         }
-        Ok(frame_over(read, self.limits.texture)?)
+        match frame_over(read, self.limits.texture) {
+            // An edge the transforms do not ask for lies past every pixel a frame can be placed at:
+            // where it is, is not known.
+            Err(RecordError::Geometry(GeometryError::Unrepresentable { .. }))
+                if smeared && !demand.asks_for(read) =>
+            {
+                Err(Unplanned::Unseen)
+            }
+            frame => Ok(frame?),
+        }
     }
+}
+
+/// The pixels `passes` take the `content` of their layer to cover, or `None` where it has no bound.
+fn source(
+    passes: &[ImageFilterPass],
+    content: ContentBounds,
+    creates_alpha: bool,
+) -> Result<Option<Rect<f64>>, Unplanned> {
+    Ok(match content {
+        ContentBounds::Empty if !creates_alpha => return Err(Unplanned::Unseen),
+        ContentBounds::Empty | ContentBounds::Unbounded => None,
+        ContentBounds::Bounded(bounds) => {
+            Some(if passes.iter().any(ImageFilterPass::tiles_its_input) {
+                bounds
+            } else if passes.iter().any(ImageFilterPass::moves_its_input) {
+                // Transparent texels around the content, for an edge read between them to fade over.
+                bounds.expand(2.0).expand_to_int()
+            } else {
+                bounds.expand_to_int()
+            })
+        }
+    })
+}
+
+/// Whether `pass` is a blur that carries the edges of its input on.
+fn carries_its_edges_on(pass: &ImageFilterPass) -> bool {
+    matches!(
+        pass,
+        ImageFilterPass::Blur {
+            tile_mode: TileMode::Clamp,
+            ..
+        }
+    )
 }
 
 /// The tile mode of `pass` when it is a blur that tiles its input (`Repeat`
@@ -540,13 +568,14 @@ mod tests {
         record::{command_ir::ImageFilterPass, resample::ResampleFilter},
     };
 
-    /// Passes write one frame up to a map and one past it. A first blur that carries the edges of
-    /// its content on has its input apart from both.
+    /// Passes write one frame up to a map and one past it, and so up to a blur that carries the edges of
+    /// its input on, where that has any.
     #[test]
     fn a_map_ends_the_frame_the_passes_before_it_share() {
         let blur = |tile_mode| ImageFilterPass::Blur {
             sigma_x: 2.0,
             sigma_y: 2.0,
+            correlation: 0.0,
             tile_mode,
         };
         let shift = || ImageFilterPass::Resample {
@@ -559,6 +588,11 @@ mod tests {
             (vec![decal(), shift(), decal()], &[0, 0, 1, 1]),
             (vec![shift(), shift()], &[0, 1, 2]),
             (vec![blur(TileMode::Clamp), decal()], &[0, 1, 1]),
+            (vec![decal(), blur(TileMode::Clamp)], &[0, 0, 1]),
+            (
+                vec![blur(TileMode::Clamp), blur(TileMode::Clamp)],
+                &[0, 1, 1],
+            ),
             (vec![blur(TileMode::Clamp), shift()], &[0, 1, 2]),
         ];
         let viewport = Rect::from_ltrb(0.0, 0.0, 200.0, 100.0);

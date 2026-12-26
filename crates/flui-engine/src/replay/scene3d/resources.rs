@@ -19,8 +19,7 @@ use crate::resources::memory::{
 
 use super::{
     DEPTH_FORMAT, SHADOW_MAP_SIZE, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT,
-    bindings::SceneSamplers, kept_targets::KeptTargets, materials::MaterialViews,
-    uniforms::GpuVertex3d,
+    bindings::SceneSamplers, kept_targets::KeptTargets, uniforms::GpuVertex3d,
 };
 
 /// Maximum cached `Mesh3d` GPU vertex/index buffer pairs retained.
@@ -83,10 +82,8 @@ pub(crate) struct Scene3dResources {
     /// Live surfaces a prepared recording samples, kept out of the pool until
     /// that recording is ordered in the frame (ADR-0432).
     pub(crate) held_live: Vec<crate::resources::texture_pool::PooledTexture>,
-    /// Scratch: a scene's region of the frame buffer before its one write.
-    pub(super) region_bytes: Vec<u8>,
-    /// Scratch: groups a scene's instances into batches.
-    pub(super) batcher: super::batches::InstanceBatcher,
+    /// Scratch: the instances of the scene being prepared.
+    pub(super) instances: super::instances::SceneInstances,
     /// The buffer every scene of a frame writes its region into (ADR-0434).
     pub(super) frame_data: super::frame_data::FrameData,
     /// The bind groups scenes draw with, kept across frames (ADR-0434).
@@ -100,7 +97,6 @@ pub(crate) struct Scene3dResources {
     pub(super) opaque_cards: Vec<(bool, wgpu::BindGroup)>,
     pub(super) wboit_cards: Vec<(bool, wgpu::BindGroup)>,
     pub(super) live_textures: Vec<crate::resources::texture_pool::PooledTexture>,
-    pub(super) materials: Vec<MaterialViews>,
     pub(super) rendered_cards: Vec<crate::resources::texture_pool::PooledTexture>,
     /// Viewports and card surfaces recorded at a side above the size limit
     /// since the last report (`RasterCounters::scene3d_viewports_clamped`).
@@ -127,8 +123,7 @@ impl Scene3dResources {
             kept_targets: KeptTargets::default(),
             spare_recordings: Vec::new(),
             held_live: Vec::new(),
-            region_bytes: Vec::new(),
-            batcher: super::batches::InstanceBatcher::default(),
+            instances: super::instances::SceneInstances::default(),
             frame_data: super::frame_data::FrameData::default(),
             bind_groups: super::bindings::BindGroupCache::default(),
             encode_worker: crate::device::encode_worker::EncodeWorker::default(),
@@ -136,7 +131,6 @@ impl Scene3dResources {
             opaque_cards: Vec::new(),
             wboit_cards: Vec::new(),
             live_textures: Vec::new(),
-            materials: Vec::new(),
             rendered_cards: Vec::new(),
             viewports_clamped: 0,
             texture_creations: 0,
@@ -248,12 +242,10 @@ impl Scene3dResources {
         self.frame_data.reclaim();
         self.fallbacks = None;
         self.spare_recordings = Vec::new();
-        self.region_bytes = Vec::new();
-        self.batcher = super::batches::InstanceBatcher::default();
+        self.instances = super::instances::SceneInstances::default();
         self.opaque_cards = Vec::new();
         self.wboit_cards = Vec::new();
         self.live_textures = Vec::new();
-        self.materials = Vec::new();
         self.rendered_cards = Vec::new();
     }
 

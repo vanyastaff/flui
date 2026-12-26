@@ -634,6 +634,13 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
 
+        fn popup_input(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::PlatformInput,
+        ) -> flui_platform::DispatchEventResult {
+            flui_platform::DispatchEventResult::default()
+        }
         fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
         fn popup_surface_changed(
             &self,
@@ -799,6 +806,13 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
 
+        fn popup_input(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::PlatformInput,
+        ) -> flui_platform::DispatchEventResult {
+            flui_platform::DispatchEventResult::default()
+        }
         fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
         fn popup_surface_changed(
             &self,

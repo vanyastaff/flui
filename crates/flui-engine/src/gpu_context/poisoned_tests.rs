@@ -277,7 +277,9 @@ impl Stage {
             status: outcome.status,
             counters: outcome.counters,
             failed: match self.sender.take_failure(slot) {
-                Some(SlotFailure::Panicked(payload)) => Some(text_of(payload)),
+                Some(SlotFailure::Panicked(caught)) => {
+                    Some(caught.text().unwrap_or_default().to_owned())
+                }
                 Some(SlotFailure::Refused(error)) => Some(error.to_string()),
                 None => None,
             },

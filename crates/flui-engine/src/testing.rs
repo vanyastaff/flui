@@ -78,6 +78,7 @@ pub fn measure_warm_render_graph<R>(
         ImageFilterPass::Blur {
             sigma_x: 4.0,
             sigma_y: 4.0,
+            correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
@@ -159,6 +160,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         ImageFilterPass::Blur {
             sigma_x: 2.0,
             sigma_y: 2.0,
+            correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {

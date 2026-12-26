@@ -19,8 +19,8 @@ use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_view::{NewWindow, OpenWindow, WindowHandle, WindowPopup};
 use flui_widgets::{
-    Directionality, GestureCommand, Intent, Listener, MenuAnchor, RawButton, SizedBox, Text,
-    WidgetsApp,
+    Actions, CallbackAction, Directionality, GestureCommand, Intent, Listener, MenuAnchor,
+    RawButton, SizedBox, Text, WidgetsApp,
 };
 
 /// A root that hands its window out.
@@ -329,6 +329,52 @@ fn a_menu_is_drawn_on_the_surface_of_its_popup() {
     assert_eq!(renderer.popup_frames_presented(menu.id), None, "let go of");
     turns();
     assert_eq!(renderer.popup_frames_presented(menu.id), None);
+}
+
+/// What a host reports on a popup reaches the page there, at a point of the page, and leaves the
+/// popup shown; the item it chooses closes it.
+///
+/// Red-check: deliver the input of a popup to `InputSurface::Window`.
+#[test]
+fn a_press_on_a_popup_chooses_the_item_under_it() {
+    let chosen = Rc::new(Cell::new(0));
+    let count = Rc::clone(&chosen);
+    let button = MenuAnchor::new(|menu, _| {
+        SizedBox::new(100.0, 40.0)
+            .child(RawButton::new(Text::new("Export")).on_pressed(move |ctx| menu.toggle(ctx)))
+    })
+    .item(GestureCommand::new("Export CSV", Export));
+    let menu = Actions::new(button).action(CallbackAction::new(move |_ctx, _: &Export| {
+        count.set(count.get() + 1);
+    }));
+    let page = Directionality::new(TextDirection::Ltr, menu);
+    let platform = HeadlessPlatform::new().with_window_placement();
+    let run = HeadlessRun::start_on(Application::new(), WidgetsApp::new(page), platform);
+    let turns = || (0..30).for_each(|_| run.run_owner_turn());
+    turns();
+    let native = run.open_windows().remove(0);
+    let click = |x: f64, y: f64| {
+        let at = Offset::new(x, y);
+        [
+            make_down_event(at, PointerKind::Mouse),
+            make_up_event(at, PointerKind::Mouse),
+        ]
+        .map(|event| PlatformInput::Pointer(event.expect("finite")))
+    };
+    for event in click(50.0, 20.0) {
+        native.inject_event(event);
+    }
+    turns();
+    let menu = native.popups().remove(0);
+
+    let size = menu.page.size.get();
+    let [down, up] = click(size.width / 2.0, size.height / 2.0);
+    native.inject_popup_event(menu.id, down);
+    turns();
+    assert_eq!((native.popups().len(), chosen.get()), (1, 0), "pressed");
+    native.inject_popup_event(menu.id, up);
+    turns();
+    assert_eq!((native.popups().len(), chosen.get()), (0, 1), "chosen");
 }
 
 #[derive(Clone, Copy, Debug)]

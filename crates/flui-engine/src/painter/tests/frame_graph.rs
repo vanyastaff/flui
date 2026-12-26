@@ -45,6 +45,7 @@ fn chain() -> ImageFilterSpec {
         ImageFilterPass::Blur {
             sigma_x: 3.0,
             sigma_y: 3.0,
+            correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
@@ -98,6 +99,7 @@ fn lowered_painter() -> (FramePainter, Vec<DrawItem>) {
         painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
             sigma_x: 2.0,
             sigma_y: 2.0,
+            correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         });
         painter.draw_shadow(&star(), Color::BLACK, 4.0);
