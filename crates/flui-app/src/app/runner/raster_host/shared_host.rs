@@ -13,10 +13,12 @@ use super::thread_link::{Leaving, ThreadLink};
 use super::{DeviceReports, HostPrograms, RasterFactory, RasterHost};
 
 use flui_engine::RasterPlacement;
+use flui_foundation::PopupId;
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 #[cfg(not(target_arch = "wasm32"))]
 use flui_platform::SurfaceTarget;
+use flui_platform::popup::PopupSurfaceChange;
 
 /// The loop's raster host, owner-local (ADR-0323 §1).
 ///
@@ -69,6 +71,8 @@ pub(super) struct Deferred {
     surfaces: RefCell<Vec<(PresentationAddress, bool)>>,
     /// Slot visibility changes that arrived while the host was turning.
     visibilities: RefCell<Vec<(PresentationAddress, flui_engine::executor::SlotVisibility)>>,
+    /// Surfaces of popups that came or went, in order.
+    popups: RefCell<Vec<(PresentationAddress, PopupId, PopupSurfaceChange)>>,
     trim: std::cell::Cell<Option<flui_foundation::memory::MemoryPressureLevel>>,
     /// The first panic of that work, held until a window's wake resumes it
     /// ([`SharedRasterHost::take_deferred_panic`]) instead of in place of
@@ -303,6 +307,7 @@ impl SharedRasterHost {
             .slots
             .values()
             .map(|(_, target)| Arc::clone(target))
+            .chain(link.popups.iter().map(|(.., target)| Arc::clone(target)))
             .collect();
         drop(link);
         for target in targets {
@@ -496,6 +501,46 @@ impl SharedRasterHost {
         available
     }
 
+    /// Popup `popup` of `address`'s window has the surface `change` names, or is about to lose it
+    /// ([`RasterHost::change_popup_held`]), now, or when the turn that holds the host ends. A
+    /// raster thread lets go of a surface released before this returns either way.
+    pub(crate) fn change_popup(
+        &self,
+        address: PresentationAddress,
+        popup: PopupId,
+        change: PopupSurfaceChange,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let released = matches!(change, PopupSurfaceChange::Release);
+        let mut caught = FirstPanic::new();
+        let mut change = Some(change);
+        let done = self.try_with(|host| {
+            if let Some(change) = change.take() {
+                host.change_popup_held(address, popup, change, &mut caught);
+            }
+        });
+        if let Some(change) = change {
+            let mut deferred = self.deferred.popups.borrow_mut();
+            deferred.push((address, popup, change));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if done.is_none()
+            && released
+            && let Some(wait) = self
+                .link
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut link| link.leave_popup(address, popup))
+            && !wait.wait(&mut caught)
+        {
+            self.keep_every_window(&mut caught);
+        }
+        self.hold_deferred(caught);
+        if done.is_some() {
+            resume_unless_unwinding(self.take_deferred_panic());
+        }
+    }
+
     /// Update `address`'s slot visibility now, or when the turn that holds the
     /// host ends.
     pub(crate) fn set_visibility(
@@ -555,9 +600,14 @@ impl SharedRasterHost {
         loop {
             let surfaces = std::mem::take(&mut *self.deferred.surfaces.borrow_mut());
             let visibilities = std::mem::take(&mut *self.deferred.visibilities.borrow_mut());
+            let popups = std::mem::take(&mut *self.deferred.popups.borrow_mut());
             let detach = std::mem::take(&mut *self.deferred.detach.borrow_mut());
             let trim = self.deferred.trim.take();
-            if surfaces.is_empty() && visibilities.is_empty() && detach.is_empty() && trim.is_none()
+            if popups.is_empty()
+                && surfaces.is_empty()
+                && visibilities.is_empty()
+                && detach.is_empty()
+                && trim.is_none()
             {
                 break;
             }
@@ -566,6 +616,9 @@ impl SharedRasterHost {
             }
             for (address, visibility) in visibilities {
                 host.set_visibility_held(address, visibility, &mut caught);
+            }
+            for (address, popup, change) in popups {
+                host.change_popup_held(address, popup, change, &mut caught);
             }
             for address in detach {
                 host.detach_closed(address, &mut caught);

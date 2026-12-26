@@ -93,6 +93,14 @@ impl RasterHost {
             );
             damage = slot.base.thresholded(damage.union(users), key.size);
         }
+        Self::keep_popup_scene(
+            slot,
+            super::popup_slots::PopupScene {
+                epoch,
+                version: publication.scene.clone(),
+                cadence: publication.cadence,
+            },
+        );
         let shown = publication.scene.id();
         let cadence = publication.cadence;
         let keep_image = slot.owes_kept_image();

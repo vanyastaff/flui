@@ -522,6 +522,9 @@ impl FrameProtocol {
         at: flui_layer::TrackTime,
     ) {
         let from = std::mem::replace(&mut self.tracks_at, at);
+        if self.damage.owes_full() {
+            return;
+        }
         let moved = || scene.version().popup_moved(popup, from, at);
         if another || self.damage.region().is_some() || moved() {
             self.damage.mark_full(flui_layer::FullReason::Unbounded);

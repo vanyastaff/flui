@@ -543,6 +543,9 @@ impl RasterHost {
             | self.follow_frame_latency(address, wanted.frame_latency);
         self.service(address);
         let painter_reset = self.follow_painter(address);
+        if painter_reset {
+            self.forget_popup_scene(address);
+        }
         BeforeFrame {
             repaint: changed | restored | painter_reset,
             retry_failed,
@@ -611,7 +614,10 @@ impl RasterHost {
         }
         super::super::host::merge_wake_deadlines(
             self.device_retry_at(),
-            self.surface_retry_at_for(address),
+            super::super::host::merge_wake_deadlines(
+                self.surface_retry_at_for(address),
+                self.popup_retry_at(address),
+            ),
         )
     }
 

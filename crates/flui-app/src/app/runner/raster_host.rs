@@ -84,6 +84,7 @@ mod device_reports;
 mod device_retry;
 mod executor_turn;
 mod frame_submit;
+mod popup_slots;
 mod programs;
 mod raster_slot;
 mod shared_host;
@@ -157,6 +158,8 @@ struct Placed {
     sender: RasterSender,
     surfaces: SurfaceFactory,
     slots: rustc_hash::FxHashMap<PresentationAddress, HostSlot>,
+    /// The popups of those windows that have a surface, in the order they got it.
+    popups: Vec<popup_slots::PopupSlot>,
     /// Scratch for a slot's settlements, kept between frames.
     settlements: Vec<FrameOutcome>,
     /// The windows a raster thread's settlement wakes: every attached
@@ -281,6 +284,10 @@ impl Redraws {
 /// What the owner keeps about one window's slot.
 struct HostSlot {
     slot: SlotId,
+    /// What the slot was attached with, which a popup's slot starts from.
+    config: flui_engine::executor::SlotConfig,
+    /// The scene last sent, for the surfaces of the popups in it.
+    popup_scene: Option<popup_slots::PopupScene>,
     /// What the window's surfaces are made over: a surface the executor
     /// dropped (a device rebuild the window's surface did not survive) is
     /// made again over it.
@@ -516,6 +523,7 @@ impl Placed {
             sender,
             surfaces,
             slots: rustc_hash::FxHashMap::default(),
+            popups: Vec::new(),
             settlements: Vec::new(),
             redraws,
             retries_sent: 0,
@@ -581,9 +589,10 @@ impl RasterHost {
                 redraw = TracksRedraw::Unchanged;
             }
         }
+        self.draw_popup_tracks(address, at);
         TracksDrawn::InFrame {
             redraw,
-            moving: self.tracks_move(address),
+            moving: self.tracks_move(address) || self.popup_tracks_move(address),
         }
     }
 
