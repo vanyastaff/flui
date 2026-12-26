@@ -667,7 +667,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   stack, and its bottom entry's page replaces the blank page;
   a `pop` answers `Ok(false)`. With no entry there is no run, so a floor that is a nest variant
   raises no "run without an `Outlet`" report (§2).
-- **`recheck` never keeps a refused entry.** The guard runs over the flat stack bottom to top and
+- **`recheck` never keeps a refused entry.** It is the whole Router's, from a run's handle too, a
+  covered one included. The guard runs over the flat stack bottom to top and
   stops at the first entry it does not admit. That entry and every entry above it leave in one
   edit, whatever comes next, and their pending results resolve to `None`. A `Refuse` leaves the
   stack cut there (`Recheck::Cut`). A `Redirect(target)` then goes to `target` from the cut stack,
@@ -917,7 +918,7 @@ pub enum PopOutcome { Popped, Refused }
   `a_restored_parked_run_is_refused_by_kind` (rows: no branched run at `at`, no entry, mixed
   variants, the active branch, a branch parked twice; each attached by `Restore::park` and by
   `ParkedRun::park`), `recheck_prunes_runs_parked_inside_a_parked_run`.
-- §5, `crates/flui-widgets/tests/router_guard.rs`: `a_guard_redirect_keeps_the_edits_kind`,
+- §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,
   `a_go_redirect_guards_each_entry_its_target_adds`,
   `a_redirect_chain_past_five_hops_is_a_loop`, `a_redirect_back_to_a_visited_location_is_a_loop_at_once`,
@@ -930,7 +931,11 @@ pub enum PopOutcome { Popped, Refused }
   `recheck_cuts_the_stack_below_the_first_refused_entry`,
   `recheck_drops_a_redirected_entry_whose_target_is_refused`,
   `recheck_drops_a_redirected_entry_whose_target_loops`,
-  `recheck_of_a_refused_bottom_opens_the_floor`, `recheck_prunes_parked_runs`,
+  `recheck_of_a_refused_bottom_opens_the_floor`,
+  `a_recheck_of_an_admitted_stack_moves_nothing`,
+  `recheck_goes_where_the_first_entry_is_redirected`,
+  `a_recheck_takes_the_pages_that_left_off_the_screen`,
+  `a_runs_handle_rechecks_the_whole_stack`, `recheck_prunes_parked_runs`,
   `a_recheck_cut_of_a_parked_run_resolves_its_results_to_none`, `guard_map_wraps_a_child_redirect`,
   `a_redirected_push_for_result_resolves_with_the_targets_value`,
   `a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone`,

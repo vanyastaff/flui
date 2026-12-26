@@ -16,12 +16,11 @@ use flui_widgets::{Recheck, RouteResult};
 
 use super::*;
 
-/// What a guard answers a recheck with.
+/// What a guard answers for an entry.
 type Answer = fn(&AppRoute) -> Guard<AppRoute>;
 
-/// An application on `stack`, each entry pushed for a result, whose guard
-/// admits everything until `answer` is asked, and each page's count of
-/// mounted copies.
+/// An application on `stack` whose guard admits everything until the flag is
+/// set, and then answers `answer`.
 fn rechecked(stack: &[AppRoute], answer: Answer) -> (App, Rc<Seen>, Rc<Cell<bool>>) {
     let signed_out = Rc::new(Cell::new(false));
     let reads = Rc::clone(&signed_out);

@@ -4086,7 +4086,14 @@ so every read of the stack answers nothing, no pop moves it, and the first
 admitted edit replaces it. `RouterHandle::location` and `current` answer an
 `Option` for that state alone.
 
-**Pinned by:** `tests/router_guard.rs`.
+`RouterHandle::recheck` asks about the entries that are on the stack
+(`recheck.rs`). It commits the cut first and then goes to where the guard
+redirects the entry it cut at, so an entry the guard does not admit has left
+whether that go is admitted, refused or panics. The state keeps the floor the
+Router mounted with, which a refused bottom entry opens. It is not an edit of a
+run, so a covered run's handle may ask.
+
+**Pinned by:** `tests/router_guard.rs` and `tests/router_guard/recheck.rs`.
 
 ### Every Router page scopes a semantics route, and a labelled route names it
 

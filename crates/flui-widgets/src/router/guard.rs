@@ -48,8 +48,9 @@ pub struct Navigation<'a, R> {
 }
 
 impl<'a, R> Navigation<'a, R> {
-    /// The top entry before the edit; `None` while the Router mounts, and when
-    /// its stack is empty.
+    /// The top entry before the edit; `None` when the Router opens, on its floor
+    /// after a [`recheck`](super::RouterHandle::recheck) too, and when its stack
+    /// is empty.
     #[must_use]
     pub fn from(&self) -> Option<&'a R> {
         self.from
@@ -278,12 +279,11 @@ impl<R: Routable> RouterShared<R> {
             }
             floor()
         });
-        let at = floor.0.last().map(Routable::to_path);
         match self.open_guarded(&guard, std::mem::take(&mut floor.0), NavigationCause::Floor) {
             Ok(admitted) => admitted,
             Err(refused) => {
                 tracing::error!(
-                    floor = at.as_ref().map(RoutePath::as_str),
+                    floor = self.floor.to_path().as_str(),
                     %refused,
                     "a Router's guard does not admit its floor: the Router shows a blank page \
                      until a navigation is admitted"
