@@ -1218,6 +1218,102 @@ fn a_loaded_root_keeps_its_pixels() {
     outside_kept(&pixels, "one sample");
 }
 
+/// A 3D scene and a path that both draw at four samples over a target of one
+/// size draw through one colour attachment in turn (ADR-0542 §2): the frame of
+/// both creates one texture fewer than a frame of each, and leaves the pixels
+/// the two frames leave one after the other.
+#[test]
+fn a_scene_and_a_path_of_one_size_draw_through_one_colour() {
+    use flui_foundation::geometry::Matrix4;
+    use flui_painting::{
+        SpatialPlacement,
+        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d},
+    };
+
+    let Some((device, queue)) = crate::tests::support::try_test_device_and_queue("one colour")
+    else {
+        return;
+    };
+    let camera = Camera3d {
+        eye: [0.0, 0.0, 2.0],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection3d::Orthographic {
+            half_height: 1.0,
+            z_near: 0.1,
+            z_far: 10.0,
+        },
+    };
+    let quad = MeshInstance3d::new(
+        Mesh3d::quad(1.0, 1.0),
+        PbrMaterial::from_color(Color::RED, 0.5),
+        Matrix4::rotation_z(0.3),
+    );
+    let scene = Scene3d::new(camera)
+        .with_msaa_samples(4)
+        .with_instance(quad);
+    let placement = SpatialPlacement::Scene3d(Arc::new(scene));
+    let scene = |painter: &mut FramePainter| {
+        let whole = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
+        crate::painter::scene3d::record_spatial_draw(painter, whole, &placement, |_, _| {});
+    };
+    // The wedge ends inside the quad, over a corner of it.
+    let path = |painter: &mut FramePainter| {
+        painter.draw_path(
+            &wedge(Rect::from_ltrb(20.0, 20.0, 60.0, 60.0)),
+            &Paint::fill(Color::BLUE).with_shared_edges(true),
+        );
+    };
+
+    // The frames one painter draws over one target, the first over white: the
+    // pixels they leave and the textures they created.
+    let draw = |frames: &[&dyn Fn(&mut FramePainter)]| {
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            FORMAT,
+            (SIZE, SIZE),
+        );
+        draw_whole(&mut painter);
+        let (texture, _) = crate::tests::support::create_sampleable_target(
+            &device,
+            "one colour",
+            SIZE,
+            SIZE,
+            FORMAT,
+        );
+        let mut load = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
+        let mut creations = 0;
+        for frame in frames {
+            let (result, work) = render(&mut painter, &texture, load, frame);
+            result.expect("the frame renders");
+            assert_eq!(work.sample_downgrades, 0);
+            creations += work.texture_creations;
+            load = wgpu::LoadOp::Load;
+        }
+        let pixels = crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE);
+        (pixels, creations)
+    };
+
+    let (together, creations) = draw(&[&|painter: &mut FramePainter| {
+        scene(painter);
+        path(painter);
+    }]);
+    let (scene_alone, scene_creations) = draw(&[&scene]);
+    let (path_alone, path_creations) = draw(&[&path]);
+    assert_eq!(creations + 1, scene_creations + path_creations);
+
+    let (in_turn, _) = draw(&[&scene, &path]);
+    assert!(together == in_turn, "the frame of both is the two in turn");
+    let at = |pixels: &[[u8; 4]], x: u32, y: u32| pixels[(y * SIZE + x) as usize];
+    let white = [255; 4];
+    assert_eq!(at(&path_alone, 28, 30), [0, 0, 255, 255], "the wedge");
+    assert_eq!(at(&together, 28, 30), [0, 0, 255, 255], "the wedge");
+    assert_ne!(at(&scene_alone, 64, 80), white, "the quad");
+    assert_eq!(at(&together, 64, 80), at(&scene_alone, 64, 80), "the quad");
+    assert_eq!(at(&together, 4, 4), white);
+}
+
 /// The seed scratch of a frame's loading passes is admitted to the memory
 /// ledger once, for the one scratch the pool creates: three seeded passes
 /// fit a hard limit that holds the attachment and one scratch, and not two.

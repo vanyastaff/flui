@@ -216,7 +216,7 @@ impl<R: Routable> RouterHandle<R> {
 
     /// The route stack, bottom to top, as every committed edit left it: what
     /// an application saves to reopen with
-    /// [`Router::from_stack`](super::Router::from_stack).
+    /// [`Router::restore`](super::Router::restore).
     ///
     /// Popups are not on it: they belong to the page beneath them. The routes
     /// are cloned after the router's stack is released, so a route's `Clone`
@@ -266,9 +266,6 @@ pub enum RouterError {
     /// The location did not produce a route.
     #[error(transparent)]
     Parse(#[from] RouteParseError),
-    /// A router was asked to open on an empty stack; it needs a page.
-    #[error("a Router cannot open on an empty stack")]
-    EmptyStack,
     /// The edit was made while the router's UI runtime was building, and
     /// refused: `build` describes the tree and drives nothing (ADR-0330 §3).
     /// Navigate from an event callback, a lifecycle hook or a post-frame

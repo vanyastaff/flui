@@ -172,7 +172,7 @@ of the navigation API uses (`NavigationRefused`, `OpenUrlRefused`). ADR-0330 §2
 bullet, §5 and the web history it leaves as a feature stand. Of ADR-0262 §6 it supersedes the
 constructor `Router::from_stack` and `RouterError::EmptyStack`: a restore opens over the Router's
 floor (`Router::new(floor, page).restore(Restore::new(stack))`, §5), so a restored stack is never
-the value a refusal falls back to, and an empty one opens the floor instead of failing.
+the value a refusal falls back to, and an empty one changes nothing instead of failing.
 `RouterHandle::stack`, the application's codec and its fallback stand; the stack carried is the
 flat one, nested entries included.
 
@@ -619,15 +619,15 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   edit: `RouterError::Refused` or `NavigationRefused::Refused`, the stack unchanged.
 - **The floor, where no stack is left to keep.** At mount there is no stack to leave unchanged,
   and after a `recheck` the stack may have no admitted bottom. The Router's **floor** is the value
-  `Router::new` takes, kept apart from every stack it opens with: a cold link (`open_on`) and a
+  `Router::new` takes, kept apart from every stack it opens with: a cold link and a
   restore (`Router::restore`) replace the stack the Router opens with and never the floor. So the
   floor is never the linked or restored bottom, and a refused restored bottom does not fall back to
   itself. At mount the guard runs over the stack the Router opens with (a cold link, cause `Link`;
   a restored stack, `Restore`; the floor's back stack, `Floor`), bottom to top: a refused entry
   above the bottom cuts the stack below it, so its pages and the ones above are never built; a
   refused bottom entry, or a chain that loops, opens the floor's back stack instead, guarded with
-  `Floor` and cut the same way. An empty restored stack opens the floor's back stack, as
-  ADR-0262 §6's fallback to the home route does. go_router reaches the same state and answers it in
+  `Floor` and cut the same way. An empty restored stack restores nothing, so the Router opens as
+  it would without it (ADR-0262 §6). go_router reaches the same state and answers it in
   three releases: 16.3.0 restored `_lastMatchList`, losing the stack (`parser.dart:160-178` at
   `9ec29b6`); 17.0.1 restores the delegate's current configuration (`parser.dart:163-188` at
   `2fb88d6`); with none, an initial link blocked by `onEnter` becomes an error route, typed
@@ -909,7 +909,7 @@ pub enum PopOutcome { Popped, Refused }
   `an_edit_from_inside_the_guard_is_refused`, `a_guard_panic_leaves_the_stack_and_the_router_usable`,
   `a_cold_link_and_a_restored_stack_are_guarded`, `a_refused_entry_of_a_cold_link_cuts_it_below`,
   `a_refused_cold_link_opens_the_floor`, `a_refused_restored_bottom_opens_the_floor`,
-  `an_empty_restore_opens_the_floor`, `a_refused_floor_leaves_no_entry_and_is_reported`,
+  `an_empty_restore_changes_nothing`, `a_refused_floor_leaves_no_entry_and_is_reported`,
   `a_floor_whose_guard_loops_leaves_the_router_vacant`, `recheck_of_a_looping_floor_answers_vacant`,
   `an_admitted_push_replaces_the_blank_page`, `a_refused_nest_floor_reports_no_missing_outlet`,
   `recheck_cuts_the_stack_below_the_first_refused_entry`,
