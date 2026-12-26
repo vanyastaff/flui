@@ -144,8 +144,10 @@ impl<R: Routable> RouterShared<R> {
         }
         let below = next.last();
         let below = below.map_or(&[][..], |below| &below.runs[..continued(route, below).0]);
-        for (at, near) in leaving.iter().enumerate() {
-            if at > 0 && leaving[at - 1].runs == near.runs {
+        // The topmost: its shell is the one on the screen.
+        let mut looked: Option<&RunPath> = None;
+        for near in leaving.iter().rev() {
+            if looked.replace(&near.runs) == Some(&near.runs) {
                 continue;
             }
             let runs = &near.runs[..continued(route, near).1];
@@ -192,18 +194,20 @@ impl<R: Routable> RouterShared<R> {
         between: &[Rc<R>],
     ) -> RouterRetiredValues<Rc<R>> {
         let taken = Self::taken_over(route, next, leaving);
-        let near = if !taken.is_empty() {
-            let near = leaving.iter().find(|near| near.runs.starts_with(&taken));
-            // One of the same branch under it is the stack that branch shows.
-            near.filter(|near| {
-                !between
-                    .iter()
-                    .any(|under| parts_at(&**under, &*near.route).is_some())
-            })
-        } else if between.is_empty() {
-            next.last()
-        } else {
-            None
+        let below = next.last().filter(|_| between.is_empty());
+        let near = match below {
+            // It continues every run it takes, and those of the entry below
+            // inside them.
+            Some(below) if continued(route, below).0 >= taken.len() => Some(below),
+            _ if taken.is_empty() => None,
+            // An entry under it that takes the run shows what the run does.
+            _ => leaving
+                .iter()
+                .find(|near| near.runs.starts_with(&taken))
+                .filter(|near| {
+                    let takes = |under: &Rc<R>| continued(&**under, near).1 >= taken.len();
+                    !between.iter().any(takes)
+                }),
         };
         self.returning(route, near)
     }
@@ -262,12 +266,20 @@ impl<R: Routable> RouterShared<R> {
             .last()
             .and_then(|top| child_at(&**top))
             .is_some_and(|top| branch.continues(top));
-        if same { parked } else { none }
+        // Printed last: the prefix's own code may have brought them back.
+        let still = |run: &Parked<R>| {
+            let held = run.entries.iter().map(|entry| Rc::as_ptr(&entry.route));
+            held.eq(parked.0.iter().map(Rc::as_ptr))
+        };
+        if same && self.parked.borrow().iter().any(still) {
+            parked
+        } else {
+            none
+        }
     }
 
     /// The entry parked with `route`, unless `next` has it back already, when one
-    /// of `runs` is the branched run
-    /// it is parked in.
+    /// of `runs` is the branched run it is parked in.
     pub(super) fn parked_entry(
         &self,
         route: &Rc<R>,

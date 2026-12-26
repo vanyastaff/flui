@@ -55,8 +55,18 @@ enum TabRoute {
     },
     #[nest("/shop", branches)]
     Shop(Nested<SectionRoute>),
+    #[nest("/library")]
+    Library(Nested<LibraryRoute>),
 }
 
+/// A branch with a page beside a branched nest.
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum LibraryRoute {
+    #[route("/detail")]
+    Detail,
+    #[nest("/", branches)]
+    Shelves(Nested<SectionRoute>),
+}
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum SectionRoute {
     #[nest("/")]
@@ -144,6 +154,17 @@ fn pages(seen: &Rc<Seen>, branch: &'static str) -> BoxedView {
     .boxed()
 }
 
+fn sections(seen: &Rc<Seen>) -> BoxedView {
+    let seen = Rc::clone(seen);
+    Outlet::new(
+        move |route: &SectionRoute, _: &dyn BuildContext| match route {
+            SectionRoute::New(_) => pages(&seen, "new"),
+            SectionRoute::Sale(_) => pages(&seen, "sale"),
+        },
+    )
+    .boxed()
+}
+
 fn tabs(seen: &Rc<Seen>) -> BoxedView {
     let seen = Rc::clone(seen);
     Outlet::new(move |route: &TabRoute, ctx: &dyn BuildContext| {
@@ -152,12 +173,13 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
             TabRoute::Feed(_) => pages(&seen, "feed"),
             TabRoute::Search(_) => pages(&seen, "search"),
             TabRoute::User { .. } => pages(&seen, "user"),
-            TabRoute::Shop(_) => {
+            TabRoute::Shop(_) => sections(&seen),
+            TabRoute::Library(_) => {
                 let seen = Rc::clone(&seen);
                 Outlet::new(
-                    move |route: &SectionRoute, _: &dyn BuildContext| match route {
-                        SectionRoute::New(_) => pages(&seen, "new"),
-                        SectionRoute::Sale(_) => pages(&seen, "sale"),
+                    move |route: &LibraryRoute, _: &dyn BuildContext| match route {
+                        LibraryRoute::Detail => SizedBox::new(10.0, 10.0).boxed(),
+                        LibraryRoute::Shelves(_) => sections(&seen),
                     },
                 )
                 .boxed()
@@ -376,8 +398,6 @@ fn a_parked_entry_keeps_its_result() {
     assert_eq!(resolved(waits), Poll::Ready(Some(9)));
 }
 
-/// A page that is waited for is one of its own, so what is parked for its
-/// branch gives way to it.
 #[test]
 fn a_replace_that_switches_parks_what_is_below_the_entry_it_replaces() {
     let mut app = App::open(&[]);
@@ -660,6 +680,8 @@ fn a_link_into_a_parked_branch_replaces_its_run() {
     assert_eq!(app.current(), ["feed/item/5"]);
 }
 
+/// A page that is waited for is one of its own, so what is parked for its
+/// branch gives way to it.
 #[test]
 fn a_push_for_result_of_a_branch_root_adds_its_own_page() {
     let mut app = App::open(&["/about", "/"]);
@@ -790,7 +812,7 @@ fn a_branch_that_a_popup_brings_back_comes_back_once() {
     for (edit, stack) in [
         ("push", &["/search", "/search/item/2", "/search"][..]),
         ("replace", &["/search", "/search"][..]),
-        ("go", &["/search", "/search/item/2"][..]),
+        ("go", &["/search"][..]),
     ] {
         let mut app = App::open(&[]);
         app.go("/search");
@@ -830,10 +852,10 @@ fn a_branch_that_a_popup_parks_comes_back_whole() {
 }
 
 /// Edits whose routes navigate as they print, at whichever printing: each
-/// branch is held once, and the run shown is of one.
+/// branch is parked once, and the run shown is of one.
 #[test]
 fn a_prefix_that_navigates_leaves_each_branch_once() {
-    let detours: [fn(&RouterHandle<AppRoute>); 4] = [
+    let detours: [fn(&RouterHandle<AppRoute>); 5] = [
         |router| drop(router.go("/search")),
         |router| {
             drop(router.go("/"));
@@ -841,20 +863,28 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
         },
         |router| drop(router.replace(AppRoute::About)),
         |router| drop(router.push(at("/user/7/item/4"))),
+        |router| drop(router.go("/user/7")),
     ];
-    let edits: [fn(&RouterHandle<AppRoute>); 4] = [
+    let edits: [fn(&RouterHandle<AppRoute>); 7] = [
         |router| drop(router.push(at("/user/3"))),
         |router| drop(router.replace(at("/user/3"))),
         |router| drop(router.go("/user/3")),
+        |router| drop(router.push(at("/user/7"))),
         |router| drop(router.replace(at("/user/7"))),
+        |router| drop(router.go("/user/7")),
+        |router| drop(router.go("/user/7/item/5")),
     ];
-    for (edit, detour) in (0..16).map(|case| (case / 4, case % 4)) {
-        let mut ran = 0;
+    let mut ran = 0;
+    for case in 0..70 {
+        let (edit, detour, parked) = (case / 10, case / 2 % 5, case % 2 == 1);
         for printing in 0.. {
             let mut app = App::open(&[]);
             app.push("/item/1");
             app.go("/user/7");
             app.push("/user/7/item/2");
+            if parked {
+                app.go("/");
+            }
             let router = app.router();
             let fired = Rc::new(Cell::new(false));
             let (hooked, fires) = (router.clone(), Rc::clone(&fired));
@@ -872,37 +902,46 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
             }
             ran += 1;
             app.settle();
-            let case = format!("edit {edit}, detour {detour}, printing {printing}");
-            let branch = |it: &str| match it {
-                it if it.starts_with("/search") => "search",
-                it if it.starts_with("/user") => "user",
-                it if it.starts_with("/about") => "about",
-                _ => "feed",
-            };
-            let all = app.all();
-            let stack = app.stack();
-            for pair in stack
-                .windows(2)
-                .map(|pair| [branch(&pair[0]), branch(&pair[1])])
-            {
-                let one_run = !pair.contains(&"about");
-                assert!(
-                    !one_run || pair[0] == pair[1],
-                    "{case}: {stack:?} mixes two"
-                );
-            }
-            for parked in &all[stack.len()..] {
-                let held = all.iter().filter(|it| *it == parked).count();
-                assert_eq!(held, 1, "{case}: {all:?}");
-            }
-            let covered = stack.last().is_some_and(|top| top == "/about");
-            assert_eq!(app.current().len(), usize::from(!covered), "{case}");
-            for left in (1..stack.len()).rev() {
-                assert!(app.back(), "{case}");
-                assert_eq!(app.stack(), stack[..left], "{case}");
-            }
+            let case = format!("edit {edit}, detour {detour}, {parked}, printing {printing}");
+            check_branches(&mut app, &case);
         }
-        assert!(ran > 0, "a prefix was printed");
+    }
+    assert!(ran > 100, "{ran}");
+}
+
+/// Consecutive entries are of one branch, each branch not shown is parked once
+/// with its stack from the root, and one Back takes one entry.
+fn check_branches(app: &mut App, case: &str) {
+    fn branch(location: &String) -> &str {
+        match location.split('/').nth(1).expect("an absolute path") {
+            "item" => "",
+            first => first,
+        }
+    }
+    let all = app.all();
+    let stack = app.stack();
+    for pair in stack.windows(2) {
+        let [under, over] = [branch(&pair[0]), branch(&pair[1])];
+        let one_run = under != "about" && over != "about";
+        assert!(!one_run || under == over, "{case}: {stack:?} mixes two");
+    }
+    let parked: Vec<_> = all[stack.len()..].iter().map(branch).collect();
+    let mut runs = parked.clone();
+    runs.dedup();
+    let once = |run: &&str| runs.iter().filter(|it| **it == *run).count() == 1;
+    assert!(runs.iter().all(once), "{case}: {all:?}");
+    if stack.len() == 1 || !stack.iter().any(|it| it == "/about") {
+        assert!(!parked.contains(&branch(&stack[0])), "{case}: {all:?}");
+    }
+    let mut locations = all[stack.len()..].to_vec();
+    locations.sort();
+    locations.dedup();
+    assert_eq!(locations.len(), parked.len(), "{case}: {all:?}");
+    let covered = stack.last().is_some_and(|top| top == "/about");
+    assert_eq!(app.current().len(), usize::from(!covered), "{case}");
+    for left in (1..stack.len()).rev() {
+        assert!(app.back(), "{case}");
+        assert_eq!(app.stack(), stack[..left], "{case}");
     }
 }
 
@@ -951,4 +990,67 @@ fn runs_parked_inside_a_parked_run_leave_with_the_outer_shell() {
     app.replace("/about");
     assert_eq!(app.all(), ["/about"]);
     assert_eq!(inside.push(PageRoute::Index), Err(RouterError::Disposed));
+}
+
+#[test]
+fn a_go_after_a_popup_cut_what_was_parked_brings_back_what_is_left() {
+    let mut app = App::open(&[]);
+    app.go("/search");
+    app.push("/search/item/2");
+    app.go("/");
+    let router = app.router();
+    let (seen, leaves) = (Rc::clone(&app.seen), router.clone());
+    app.popup("feed/", move || {
+        seen.refuses.borrow_mut().push("/search/item/2");
+        assert_eq!(leaves.recheck(), Ok(Recheck::Cut));
+    });
+    router.go("/search").expect("an edit");
+    app.settle();
+    assert_eq!(app.stack(), ["/search"], "the guard refused the other");
+}
+
+#[test]
+fn a_go_after_a_popup_parked_a_newer_stack_brings_back_that_one() {
+    let mut app = App::open(&[]);
+    app.go("/search");
+    app.push("/search/item/2");
+    app.go("/");
+    let router = app.router();
+    let leaves = router.clone();
+    app.popup("feed/", move || {
+        leaves.go("/search/item/9").expect("an edit");
+        leaves.go("/").expect("an edit");
+    });
+    router.go("/search").expect("an edit");
+    app.settle();
+    assert_eq!(app.stack(), ["/search", "/search/item/9"]);
+}
+
+#[test]
+fn a_tab_tap_asks_the_guard_once_for_each_entry() {
+    let mut app = App::open(&[]);
+    app.go("/search");
+    app.go("/");
+    app.seen.asked.take();
+    app.go("/search");
+    assert_eq!(app.seen.asked.take(), ["/search"]);
+}
+
+#[test]
+fn a_replace_beside_a_branched_nest_inside_a_branch_brings_its_branch_back() {
+    let mut app = App::open(&["/library/sale", "/library/sale/item/1"]);
+    app.go("/library");
+    app.push("/library/detail");
+    app.replace("/library/sale");
+    assert_eq!(app.stack(), ["/library/sale", "/library/sale/item/1"]);
+}
+
+#[test]
+fn a_go_keeps_the_topmost_tabs() {
+    let mut app = App::open(&["/", "/about", "/search", "/search/item/2"]);
+    app.push("/user/7");
+    assert_eq!(app.stack(), ["/", "/about", "/user/7"]);
+    app.go("/search");
+    assert_eq!(app.stack(), ["/search", "/search/item/2"]);
+    assert_eq!(app.outer().len(), 1);
 }

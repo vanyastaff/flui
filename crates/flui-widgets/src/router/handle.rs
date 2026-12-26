@@ -158,7 +158,8 @@ impl<R: Routable> RouterHandle<R> {
     /// The value continues the run of the entry below the one it replaces,
     /// as a [`push`](Self::push) continues the top run. A replaced entry
     /// that was its run's bottom takes its shell with it: the value starts a
-    /// run of its own, whose shell is built from it. A handle of a run stays in
+    /// run of its own, whose shell is built from it, unless both are of one
+    /// `branches` nest, whose shell stays. A handle of a run stays in
     /// it instead: the shell keeps its page and its state, and is built again
     /// from the new bottom entry.
     ///
@@ -256,8 +257,9 @@ impl<R: Routable> RouterHandle<R> {
     ///
     /// The entries of the branches that a `#[nest("/", branches)]` variant does
     /// not show are asked about next. The first of a branch the guard does not
-    /// admit, or redirects, leaves it with those above it, and the router goes
-    /// nowhere for it: the answer is [`Recheck::Cut`].
+    /// admit, or redirects, leaves it with those above it. The router goes
+    /// nowhere for it, and answers [`Recheck::Cut`] when the stack itself was
+    /// left as it is.
     ///
     /// A handle of a run asks about the router's whole stack too, and may do so
     /// while another entry is above the run.
