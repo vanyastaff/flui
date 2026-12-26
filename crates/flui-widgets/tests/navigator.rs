@@ -696,7 +696,7 @@ pub(crate) mod local_history {
             pop_in_build: Rc::default(),
         };
         let mut harness = mount(stage(true));
-        let mut result = handle.push(page(&built, "/awaited"));
+        let result = handle.push(page(&built, "/awaited"));
         harness.tick();
         assert_eq!(result.try_take(), None, "the page is shown");
 
