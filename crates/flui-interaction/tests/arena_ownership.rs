@@ -3,7 +3,11 @@
 //! cancellation a claimed contact sends the rest of its route.
 
 use flui_interaction::gesture::GestureContest;
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use flui_foundation::ManualClock;
 use flui_foundation::geometry::Offset;
@@ -19,7 +23,9 @@ use flui_interaction::gesture::{
 use flui_interaction::pointer::PointerDispatch;
 use flui_interaction::{
     binding::GestureBinding,
-    gesture::{DragAxis, DragGestureRecognizer, RecognizerSet},
+    gesture::{
+        DragAxis, DragGestureRecognizer, RecognizerSet, ScaleGestureRecognizer, ScaleStartMode,
+    },
     ids::PointerId,
     pointer::{HitTestEntry, HitTestResult, InteractionLane, RenderId},
 };
@@ -950,4 +956,103 @@ pub(crate) fn an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact() {
         assert_eq!(*log.borrow(), ["outer tap"], "inner {name}");
         assert!(arena.is_empty(), "inner {name}: the contest settled");
     }
+}
+
+/// Who took a steady gesture along `heading` in steps of `step`: a vertical list, the viewer around
+/// it, or neither. A `mode` that pans gets one finger; one that needs a pinch gets two going
+/// opposite ways, each over a list of its own.
+fn taker_of_a_drag(heading: Offset<f64>, step: f64, mode: ScaleStartMode) -> [bool; 2] {
+    let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+    let lane = InteractionLane::try_new().expect("owner lane");
+    let (listed, viewed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let by_viewer = Rc::clone(&viewed);
+    let viewer = ScaleGestureRecognizer::builder(binding.arena().clone())
+        .start_mode(mode)
+        .on_start(move |_| by_viewer.set(true))
+        .build();
+    let lists = [(); 2].map(|()| {
+        let by_list = Rc::clone(&listed);
+        DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Vertical)
+            .on_start(move |_| by_list.set(true))
+            .build()
+    });
+    let routes = lane.enter(|| {
+        let target = |attach: &dyn Fn(&mut RecognizerSet)| {
+            let mut set = RecognizerSet::default();
+            attach(&mut set);
+            lane.dispatch_handle()
+                .register_pointer(move |dispatch| {
+                    set.dispatch(dispatch);
+                })
+                .expect("pointer target")
+        };
+        let around = target(&|set| set.attach(&viewer));
+        lists.each_ref().map(|list| {
+            let mut route = HitTestResult::new();
+            let inner = target(&|set| set.attach(list));
+            route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(inner));
+            route.add(HitTestEntry::new(RenderId::new(2)).pointer_target(around.clone()));
+            route
+        })
+    });
+    let fingers = match mode {
+        ScaleStartMode::Scale => 2,
+        _ => 1,
+    };
+    let send = |finger: usize, event: &PointerEvent| {
+        lane.enter(|| {
+            binding.handle_pointer_event(event, |_| routes[finger].clone());
+            binding.flush_pending_moves();
+            binding.drain_deferred_arena_resolutions();
+        });
+    };
+    let pointers = [id(1), id(2)];
+    let from = [at(0.0, 0.0), at(100.0, 0.0)];
+    for finger in 0..fingers {
+        let event = down(pointers[finger], from[finger], PointerKind::Touch);
+        send(finger, &event);
+    }
+    let length = heading.dx.hypot(heading.dy);
+    let mut along = 0.0;
+    while along < 100.0 && !listed.get() && !viewed.get() {
+        along += step;
+        for (finger, way) in [(0, 1.0), (1, -1.0)].into_iter().take(fingers) {
+            let there = from[finger] + heading * (way * along / length);
+            let event = make_move_event_for_id(pointers[finger], there, PointerKind::Touch)
+                .expect("valid move");
+            send(finger, &event);
+        }
+    }
+    [listed.get(), viewed.get()]
+}
+
+/// A drag within 45° of a list's axis is the list's inside a viewer that pans with one contact,
+/// however slowly the finger goes: the viewer crosses its slop on the length of the motion and the
+/// list on its part along the axis, so the viewer often asks first (ADR-0208 §2, rule 3).
+///
+/// Red-check: let `ScaleGestureRecognizer` accept outright, and the viewer takes the drag of the
+/// first two headings.
+pub(crate) fn a_viewer_leaves_a_list_the_drag_along_its_axis() {
+    for (heading, list_owns) in [
+        (at(10.0, 17.0), true),
+        (at(16.9, 17.0), true),
+        (at(17.0, 10.0), false),
+        (at(17.0, 0.0), false),
+    ] {
+        for step in [1.0, 19.0, 40.0] {
+            assert_eq!(
+                taker_of_a_drag(heading, step, ScaleStartMode::PanOrScale),
+                [list_owns, !list_owns],
+                "[list, viewer] of a drag along {heading:?} in steps of {step}"
+            );
+        }
+    }
+}
+
+/// Two fingers going opposite ways are the viewer's own shape: it takes both, though each goes
+/// along the axis of the list under it. Red-check: claim a pinch by each finger's motion, and the
+/// lists take it.
+pub(crate) fn a_viewer_takes_a_pinch_over_two_lists() {
+    let pinch = taker_of_a_drag(at(-10.0, 17.0), 1.0, ScaleStartMode::Scale);
+    assert_eq!(pinch, [false, true], "[list, viewer] of a pinch");
 }

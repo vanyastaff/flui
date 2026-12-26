@@ -1721,6 +1721,14 @@ fn gesture_lifecycle_matrix() {
             arena_ownership::a_hold_tracks_its_contact_before_beaten_members_hear,
         ),
         (
+            "a_viewer_leaves_a_list_the_drag_along_its_axis",
+            arena_ownership::a_viewer_leaves_a_list_the_drag_along_its_axis,
+        ),
+        (
+            "a_viewer_takes_a_pinch_over_two_lists",
+            arena_ownership::a_viewer_takes_a_pinch_over_two_lists,
+        ),
+        (
             "an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact",
             arena_ownership::an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact,
         ),

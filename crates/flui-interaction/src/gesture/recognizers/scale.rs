@@ -297,6 +297,8 @@ struct Contact {
     pointer: PointerId,
     position: Offset<f64>,
     global_position: Offset<f64>,
+    /// Where the contact went down, in root coordinates.
+    down: Offset<f64>,
     /// This contact's arena membership.
     entry: GestureArenaEntry,
 }
@@ -1344,14 +1346,36 @@ impl ScaleGestureRecognizer {
         finish_containment(first, std::thread::panicking());
     }
 
-    /// Claim every listed arena, then start if that won the gesture.
-    fn claim(&self, entries: Vec<GestureArenaEntry>) {
+    /// Ask for every contact's contest, then start if that won the gesture.
+    ///
+    /// A lone contact is a pan, which the ownership table shares out by the
+    /// way it went (ADR-0208 §2): a list inside takes a drag along its axis.
+    /// Two or more are this recognizer's own shape and are asked for outright.
+    fn claim_contacts(&self) {
+        let motions: Vec<_> = {
+            let state = self.gesture_state.borrow();
+            let lone = state.contacts.len() == 1;
+            state
+                .contacts
+                .iter()
+                .map(|c| (c.entry.clone(), lone.then(|| c.global_position - c.down)))
+                .collect()
+        };
+        self.claim(motions);
+    }
+
+    /// Claim every listed arena, by the motion since Down where one is given,
+    /// then start if that won the gesture.
+    fn claim(&self, entries: Vec<(GestureArenaEntry, Option<Offset<f64>>)>) {
         let claim_sequence = self.gesture_state.borrow().sequence;
         let mut first = FirstPanic::new();
-        for entry in entries {
+        for (entry, motion) in entries {
             keep_first(
                 &mut first,
-                caught(|| entry.resolve(GestureDisposition::Accepted)),
+                caught(|| match motion {
+                    Some(displacement) => entry.claim_motion(displacement),
+                    None => entry.resolve(GestureDisposition::Accepted),
+                }),
                 "scale arena claim",
             );
         }
@@ -1580,9 +1604,8 @@ impl ScaleGestureRecognizer {
                         .is_some_and(|b| Self::should_accept(b, measure, kind, &state.settings));
                 if crossed && !state.won {
                     state.claiming = true;
-                    let entries = state.contacts.iter().map(|c| c.entry.clone()).collect();
                     drop(state);
-                    self.claim(entries);
+                    self.claim_contacts();
                 }
             }
             ScalePhase::Started => {
@@ -1779,6 +1802,7 @@ impl GestureRecognizer for ScaleGestureRecognizer {
                 pointer,
                 position,
                 global_position: global,
+                down: global,
                 entry,
             });
             if state.phase == ScalePhase::Idle {
@@ -1908,7 +1932,7 @@ impl GestureArenaMember for ScaleGestureRecognizer {
                 .contacts
                 .iter()
                 .filter(|c| c.pointer != pointer)
-                .map(|c| c.entry.clone())
+                .map(|c| (c.entry.clone(), None))
                 .collect();
             drop(state);
             self.claim(others);
