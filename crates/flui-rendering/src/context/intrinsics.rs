@@ -52,12 +52,13 @@ pub enum DryBaselineChildResponse {
 // DryLayoutChildRequest / DryLayoutChildResponse  (the dry-intrinsics channel)
 // ============================================================================
 
-/// Child probe kinds issued during a dry-layout computation.
+/// Child probe kinds issued during a dry-layout or an intrinsic computation.
 ///
-/// A single enum so `BoxDryLayoutContext` can hold one `&mut`-capturing callback
+/// A single enum so a context can hold one `&mut`-capturing callback
 /// instead of two (which would require two simultaneous `&mut` borrows of the
-/// slot map).  ISP: only the sub-query kinds a dry-layout pass legitimately
-/// issues are present here.
+/// slot map).  Only the sub-query kinds the two computations legitimately
+/// issue are present here: an intrinsic height of a text measures its inline
+/// children dry, since the size of each is what its lines are broken around.
 ///
 /// `#[non_exhaustive]`: future child-query kinds are additive variants.
 #[non_exhaustive]
@@ -88,6 +89,36 @@ pub enum DryLayoutChildResponse {
     Intrinsic(f64),
     /// Child dry baseline distance, or `None` when it reports no baseline.
     Baseline(Option<f64>),
+}
+
+impl DryLayoutChildResponse {
+    /// The size, of an answer to [`DryLayoutChildRequest::DryLayout`].
+    fn dry_layout(self) -> crate::error::RenderResult<Size> {
+        match self {
+            Self::DryLayout(size) => Ok(size),
+            Self::Intrinsic(_) | Self::Baseline(_) => Err(Self::unexpected("dry layout query")),
+        }
+    }
+
+    /// The value, of an answer to [`DryLayoutChildRequest::Intrinsic`].
+    fn intrinsic(self) -> crate::error::RenderResult<f64> {
+        match self {
+            Self::Intrinsic(value) => Ok(value),
+            Self::DryLayout(_) | Self::Baseline(_) => Err(Self::unexpected("intrinsic query")),
+        }
+    }
+
+    /// The distance, of an answer to [`DryLayoutChildRequest::Baseline`].
+    fn baseline(self) -> crate::error::RenderResult<Option<f64>> {
+        match self {
+            Self::Baseline(distance) => Ok(distance),
+            Self::DryLayout(_) | Self::Intrinsic(_) => Err(Self::unexpected("dry baseline query")),
+        }
+    }
+
+    fn unexpected(query: &'static str) -> crate::error::RenderError {
+        crate::error::RenderError::contract_violation(query, "unexpected child response")
+    }
 }
 
 // ============================================================================
@@ -297,7 +328,10 @@ pub struct BoxIntrinsicsContext<'a> {
     child_count: usize,
     /// Erased per-child parent data; same semantics as [`BoxDryLayoutContext::child_parent_data`].
     child_parent_data: &'a [Option<&'a dyn ParentData>],
-    query: &'a mut dyn FnMut(usize, IntrinsicDimension, f64) -> crate::error::RenderResult<f64>,
+    query: &'a mut dyn FnMut(
+        usize,
+        DryLayoutChildRequest,
+    ) -> crate::error::RenderResult<DryLayoutChildResponse>,
     /// The text context this computation measures with.
     text: TextSource<'a>,
 }
@@ -316,7 +350,10 @@ impl<'a> BoxIntrinsicsContext<'a> {
     pub(crate) fn new(
         child_count: usize,
         child_parent_data: &'a [Option<&'a dyn ParentData>],
-        query: &'a mut dyn FnMut(usize, IntrinsicDimension, f64) -> crate::error::RenderResult<f64>,
+        query: &'a mut dyn FnMut(
+            usize,
+            DryLayoutChildRequest,
+        ) -> crate::error::RenderResult<DryLayoutChildResponse>,
         text: TextSource<'a>,
     ) -> Self {
         Self {
@@ -373,7 +410,34 @@ impl<'a> BoxIntrinsicsContext<'a> {
         dimension: IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64> {
-        (self.query)(index, dimension, extent)
+        (self.query)(index, DryLayoutChildRequest::Intrinsic(dimension, extent))?.intrinsic()
+    }
+
+    /// The size the child would take under `constraints`, without laying it out.
+    ///
+    /// For a height that depends on how a line breaks around the child, such as a text's around
+    /// its inline children, which no intrinsic of the child answers.
+    pub fn child_dry_layout(
+        &mut self,
+        index: usize,
+        constraints: BoxConstraints,
+    ) -> crate::error::RenderResult<Size> {
+        (self.query)(index, DryLayoutChildRequest::DryLayout(constraints))?.dry_layout()
+    }
+
+    /// The dry baseline the child would report under `constraints`, for a height that depends on
+    /// where the child stands on its line.
+    pub fn child_dry_baseline(
+        &mut self,
+        index: usize,
+        constraints: BoxConstraints,
+        baseline: TextBaseline,
+    ) -> crate::error::RenderResult<Option<f64>> {
+        (self.query)(
+            index,
+            DryLayoutChildRequest::Baseline(constraints, baseline),
+        )?
+        .baseline()
     }
 
     /// The child's minimum intrinsic width for the given height.
@@ -540,15 +604,7 @@ impl<'a> BoxDryLayoutContext<'a> {
         index: usize,
         constraints: BoxConstraints,
     ) -> crate::error::RenderResult<Size> {
-        match (self.query)(index, DryLayoutChildRequest::DryLayout(constraints))? {
-            DryLayoutChildResponse::DryLayout(size) => Ok(size),
-            DryLayoutChildResponse::Intrinsic(_) | DryLayoutChildResponse::Baseline(_) => {
-                Err(crate::error::RenderError::contract_violation(
-                    "dry layout query",
-                    "unexpected child response",
-                ))
-            }
-        }
+        (self.query)(index, DryLayoutChildRequest::DryLayout(constraints))?.dry_layout()
     }
 
     /// The dry baseline the child would report under `constraints`.
@@ -561,18 +617,11 @@ impl<'a> BoxDryLayoutContext<'a> {
         constraints: BoxConstraints,
         baseline: TextBaseline,
     ) -> crate::error::RenderResult<Option<f64>> {
-        match (self.query)(
+        (self.query)(
             index,
             DryLayoutChildRequest::Baseline(constraints, baseline),
-        )? {
-            DryLayoutChildResponse::Baseline(v) => Ok(v),
-            DryLayoutChildResponse::DryLayout(_) | DryLayoutChildResponse::Intrinsic(_) => {
-                Err(crate::error::RenderError::contract_violation(
-                    "dry baseline query",
-                    "unexpected child response",
-                ))
-            }
-        }
+        )?
+        .baseline()
     }
 
     /// The child's intrinsic value for an arbitrary dimension and extent.
@@ -586,15 +635,7 @@ impl<'a> BoxDryLayoutContext<'a> {
         dimension: IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64> {
-        match (self.query)(index, DryLayoutChildRequest::Intrinsic(dimension, extent))? {
-            DryLayoutChildResponse::Intrinsic(v) => Ok(v),
-            DryLayoutChildResponse::DryLayout(_) | DryLayoutChildResponse::Baseline(_) => {
-                Err(crate::error::RenderError::contract_violation(
-                    "intrinsic query",
-                    "unexpected child response",
-                ))
-            }
-        }
+        (self.query)(index, DryLayoutChildRequest::Intrinsic(dimension, extent))?.intrinsic()
     }
 
     /// The child's maximum intrinsic width for the given height.

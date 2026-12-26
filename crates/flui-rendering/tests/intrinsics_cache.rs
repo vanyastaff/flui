@@ -22,7 +22,8 @@ use flui_rendering::{
     context::{BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext},
     pipeline::PipelineOwner,
     storage::IntrinsicDimension,
-    traits::RenderBox,
+    testing::{Probe, RenderTester, box_node},
+    traits::{RenderBox, TextBaseline},
 };
 
 use crate::common::BoxedRenderObject;
@@ -444,3 +445,84 @@ pub(crate) fn a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_pa
 // ============================================================================
 // 6. Passthrough proxy: intrinsics + dry layout forward unchanged
 // ============================================================================
+
+/// A height that depends on a child's dry size and baseline, as a text's does on its inline
+/// children: `width` is what the child may take.
+#[derive(Debug)]
+struct HeightOfADryChild;
+
+impl flui_foundation::inspect::Inspect for HeightOfADryChild {
+    fn kind(&self) -> &'static str {
+        "HeightOfADryChild"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for HeightOfADryChild {
+    type Arity = Variable;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let constraints = *ctx.constraints();
+        ctx.layout_child(0, constraints)
+    }
+
+    fn paint(&self, ctx: &mut flui_rendering::context::PaintContext<'_, Variable>) {
+        ctx.paint_children();
+    }
+
+    fn compute_max_intrinsic_height(
+        &self,
+        width: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> flui_rendering::RenderResult<f64> {
+        let constraints = BoxConstraints::new(0.0, width, 0.0, f64::INFINITY);
+        let size = ctx.child_dry_layout(0, constraints)?;
+        let baseline = ctx.child_dry_baseline(0, constraints, TextBaseline::Alphabetic)?;
+        Ok(size.height + baseline.unwrap_or(1.0))
+    }
+}
+
+/// An intrinsic computation measures a child dry, alone and inside a layout that asks for the
+/// intrinsic, and both keep the child's answer in its cache.
+#[test]
+fn an_intrinsic_height_measures_a_child_dry_in_a_query_and_in_a_layout() {
+    let mount = || {
+        let dry_runs = Arc::new(AtomicUsize::new(0));
+        let leaf = CountingLeaf::new(
+            Arc::new(AtomicUsize::new(0)),
+            Arc::clone(&dry_runs),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let measured = box_node(HeightOfADryChild).child(box_node(leaf));
+        (measured, dry_runs)
+    };
+
+    let (measured, dry_runs) = mount();
+    let mut run = RenderTester::mount(measured.label("measured")).run_layout();
+    let id = run.id("measured");
+    for _ in 0..2 {
+        let height = run
+            .owner_mut()
+            .box_intrinsic_dimension(id, IntrinsicDimension::MaxHeight, 30.0)
+            .expect("the child is measured");
+        assert_eq!(height, 41.0, "the child's 40 and one for no baseline");
+    }
+    assert_eq!(dry_runs.load(Ordering::Relaxed), 1);
+
+    let (measured, dry_runs) = mount();
+    let run = RenderTester::mount(
+        box_node(flui_objects::RenderIntrinsicHeight::default())
+            .label("asks")
+            .child(measured),
+    )
+    .with_constraints(BoxConstraints::new(0.0, 30.0, 0.0, 500.0))
+    .run_layout();
+    assert_eq!(run.box_geometry(run.id("asks")).height, 41.0);
+    assert_eq!(dry_runs.load(Ordering::Relaxed), 1);
+}

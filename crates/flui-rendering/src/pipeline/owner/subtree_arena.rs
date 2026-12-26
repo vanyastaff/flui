@@ -3,7 +3,7 @@
 //! The pipeline takes one lease on the render tree ([`crate::storage::RenderTree`]'s `lease`, see
 //! ADR-0252) and a walk enters each node as it reaches it, so the cost of a walk follows the nodes
 //! it touches, not the size of the dirty subtree. [`SubtreeArena`] holds that lease for the layout
-//! walk, with the sinks the walk records into; [`QueryWalk`] holds one for the memoizing query
+//! walk, with the sinks the walk records into; [`QueryWalk`] borrows one for the memoizing query
 //! walks of `query.rs`.
 //!
 //! A walk borrows a node only through an [`EnteredNode`] (`storage/node_slab.rs`, the one module
@@ -17,6 +17,7 @@
 //! The walk runs on the thread that took the lease: [`SubtreeArena`] is `!Send + !Sync` (pinned
 //! in `tests`), so no callback it hands a render object can carry it elsewhere.
 
+use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
 use crate::parent_data::CloneParentData;
 use crate::pipeline::TextLender;
 use crate::storage::{EnterRefusal, EnteredNode, TreeLease};
@@ -38,6 +39,7 @@ use crate::{
 
 use super::buffer_pool::{BufferPool, Pooled};
 use super::poison::{LayoutFailureKind, LayoutPoison};
+use super::query::{Memo, QueryPoisonContext, dry_baseline_query, dry_layout_query};
 
 /// The child lists a layout walk checks out for each node it lays out, kept
 /// by the owner across frames so a pass over a settled tree allocates none.
@@ -599,6 +601,33 @@ impl<'tree> SubtreeArena<'tree> {
         std::mem::take(&mut *self.layout_successes.borrow_mut())
     }
 
+    /// Runs `query`, a dry question a node of this walk asks of a child it is measuring an
+    /// intrinsic with, as the query walk it is, over this walk's lease. What the query records of
+    /// failures, recoveries and stand-ins becomes this walk's. The nodes it visits are not laid
+    /// out and are left out of [`Self::acquired_count`].
+    fn dry_query<T>(
+        &self,
+        query: impl FnOnce(
+            &QueryWalk<'_, '_>,
+            &mut QueryPoisonContext<'_>,
+        ) -> crate::error::RenderResult<T>,
+    ) -> crate::error::RenderResult<T> {
+        let mut ctx = QueryPoisonContext::new(self.layout_poison, self.text, Memo::Cache);
+        let result = query(&QueryWalk::over(&self.lease), &mut ctx);
+        let QueryPoisonContext {
+            failures,
+            successes,
+            stand_ins,
+            ..
+        } = ctx;
+        if stand_ins > 0 || !failures.is_empty() {
+            self.note_degradation();
+        }
+        self.layout_failures.borrow_mut().extend(failures);
+        self.layout_successes.borrow_mut().extend(successes);
+        result
+    }
+
     /// Lays out the box node identified by `id` under `constraints`, walking its subtree.
     pub(super) fn layout_child(
         &self,
@@ -789,22 +818,24 @@ pub(super) fn distance_to_actual_baseline(
 // QueryWalk — the dry intrinsic/layout/baseline query walks' view of the tree
 // ============================================================================
 
-/// The memoizing query walks' lease on the render tree. Like [`SubtreeArena`] it enters a node
-/// when the walk reaches it, so a query costs the nodes it visits and not the subtree it sits on.
-pub(super) struct QueryWalk<'tree> {
-    lease: TreeLease<'tree>,
+/// The memoizing query walks' view of a lease on the render tree. Like [`SubtreeArena`] it enters
+/// a node when the walk reaches it, so a query costs the nodes it visits and not the subtree it
+/// sits on.
+#[derive(Clone, Copy)]
+pub(super) struct QueryWalk<'lease, 'tree> {
+    lease: &'lease TreeLease<'tree>,
 }
 
-impl<'tree> QueryWalk<'tree> {
-    pub(super) fn new(render_tree: &'tree mut RenderTree) -> Self {
-        Self {
-            lease: render_tree.lease(),
-        }
+impl<'lease, 'tree> QueryWalk<'lease, 'tree> {
+    /// A walk over `lease`: one taken for the query alone, or a layout walk's, whose entered nodes
+    /// the query is refused as the layout walk is.
+    pub(super) fn over(lease: &'lease TreeLease<'tree>) -> Self {
+        Self { lease }
     }
 
     /// Enters `id`: sets its in-flight bit and lends its node until the entry drops.
     #[inline]
-    pub(super) fn enter(&self, id: RenderId) -> Result<EnteredNode<'_, 'tree>, EnterRefusal> {
+    pub(super) fn enter(&self, id: RenderId) -> Result<EnteredNode<'lease, 'tree>, EnterRefusal> {
         self.lease.enter(id)
     }
 
@@ -1469,7 +1500,9 @@ fn box_intrinsic_query_borrowed_impl(
 
     let degradations_before = arena.degradation_count();
     let value = {
-        let mut child_query = |index: usize, dim: crate::storage::IntrinsicDimension, ext: f64| {
+        let mut child_query = |index: usize,
+                               request: DryLayoutChildRequest|
+         -> crate::error::RenderResult<DryLayoutChildResponse> {
             let Some(&child_id) = child_ids.get(index) else {
                 let err = crate::error::RenderError::contract_violation(
                     "sliver box child intrinsic query",
@@ -1478,15 +1511,27 @@ fn box_intrinsic_query_borrowed_impl(
                 arena.note_layout_failure(id, id, &err, None);
                 return Err(err);
             };
-            match box_intrinsic_query_borrowed(arena, child_id, dim, ext) {
-                Ok(value) => {
-                    arena.note_layout_success(child_id);
-                    Ok(value)
+            match request {
+                DryLayoutChildRequest::Intrinsic(dim, ext) => {
+                    match box_intrinsic_query_borrowed(arena, child_id, dim, ext) {
+                        Ok(value) => {
+                            arena.note_layout_success(child_id);
+                            Ok(DryLayoutChildResponse::Intrinsic(value))
+                        }
+                        Err(err) => {
+                            arena.note_layout_failure(id, child_id, &err, None);
+                            Err(err)
+                        }
+                    }
                 }
-                Err(err) => {
-                    arena.note_layout_failure(id, child_id, &err, None);
-                    Err(err)
-                }
+                DryLayoutChildRequest::DryLayout(constraints) => arena
+                    .dry_query(|walk, ctx| dry_layout_query(walk, ctx, child_id, constraints))
+                    .map(DryLayoutChildResponse::DryLayout),
+                DryLayoutChildRequest::Baseline(constraints, baseline) => arena
+                    .dry_query(|walk, ctx| {
+                        dry_baseline_query(walk, ctx, child_id, constraints, baseline)
+                    })
+                    .map(DryLayoutChildResponse::Baseline),
             }
         };
         let mut query = crate::context::BoxIntrinsicsContext::new(
@@ -1827,7 +1872,8 @@ mod tests {
             let stale = tree.insert_box(Box::new(LeafStub));
             tree.remove_shallow(stale);
 
-            let walk = QueryWalk::new(&mut tree);
+            let lease = tree.lease();
+            let walk = QueryWalk::over(&lease);
             let held = walk.enter(root).expect("BUG: first entry of a live node");
             assert!(held.node().children().contains(&child));
             assert!(matches!(walk.enter(root), Err(EnterRefusal::InFlight)));
