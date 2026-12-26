@@ -341,18 +341,63 @@ fn a_row_before_the_center_is_clear_of_the_bar_at_the_trailing_edge() {
 /// A bar in the other column of a group covers none of a table's rows, whichever way they grow.
 #[test]
 fn a_bar_beside_a_table_covers_none_of_its_rows() {
-    for (center, shown_at) in [(None, HEADER), (Some(1), 360.0)] {
+    for (center, bar_first, shown_at) in [
+        (None, false, HEADER),
+        (None, true, HEADER),
+        (Some(1), false, 360.0),
+        (Some(1), true, 360.0),
+    ] {
         let controller = SliverTableController::new();
         let bar = PinnedHeaderSliver::new(SizedBox::new(200.0, 56.0));
-        let beside = SliverCrossAxisGroup::new((fixed(&controller), bar));
+        let rows = fixed(&controller);
+        let beside = if bar_first {
+            SliverCrossAxisGroup::new((bar, rows)).boxed()
+        } else {
+            SliverCrossAxisGroup::new((rows, bar)).boxed()
+        };
         let group = SliverMainAxisGroup::new((beside,));
         let end = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 4_000.0));
         let mut t = mounted(CustomScrollView::new((group, end)).center(center));
         assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
         t.pump();
-        assert_eq!(top(&mut t, 500), shown_at, "center {center:?}");
+        assert_eq!(top(&mut t, 500), shown_at, "{center:?}, {bar_first}");
         t.finish();
     }
+}
+
+/// A table goes by the controller that its page has now, and one that lost its own controller
+/// before the frame that measures the rows stays where the reveal took it.
+#[test]
+fn a_reveal_follows_the_controllers_of_the_page_and_of_the_table() {
+    let controller = SliverTableController::new();
+    let page = |scroll: &ScrollController, is_driven: bool| {
+        let rows = table(1_000, RowExtent::content(20.0), by_hundreds);
+        let rows = if is_driven {
+            rows.controller(controller.clone())
+        } else {
+            rows
+        };
+        let view = CustomScrollView::new((rows,)).controller(scroll.clone());
+        Constrain::tight(Size::new(400.0, 400.0)).child(view)
+    };
+    let (first, second) = (ScrollController::new(), ScrollController::new());
+    let mut t = Tester::mount(page(&first, true));
+    t.pump();
+    t.replace_root(page(&second, true));
+    t.pump();
+    assert_eq!(controller.reveal(500, RevealAlignment::Trailing), Ok(()));
+    let sent_to = second.pixels() - second.position().corrected_by_layout();
+    assert!(sent_to > 0.0, "the page that is there now moves");
+    t.replace_root(page(&second, false));
+    for _ in 0..10 {
+        t.pump();
+    }
+    let stands = second.pixels() - second.position().corrected_by_layout();
+    assert!(
+        (stands - sent_to).abs() < 0.01,
+        "{stands} and not {sent_to}"
+    );
+    t.finish();
 }
 
 /// A build of the page between the reveal and the frame that measures the rows leaves the row on
