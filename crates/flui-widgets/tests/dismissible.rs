@@ -213,18 +213,15 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                     // frame is out: its destructor fails no frame (ADR-0541 §4).
                     result.expect("a late destructor stops no frame");
                     assert!(reports.is_empty(), "no lifecycle hook failed: {log}");
-                    let late: Vec<_> = log
-                        .records()
-                        .iter()
-                        .filter_map(|record| {
-                            Some((record.field("destroyed")?, record.field("panic_message")?))
-                        })
-                        .collect();
-                    let [(destroyed, message)] = late.as_slice() else {
-                        panic!("it is reported once: {log}");
+                    let late = app.take_destructor_panics();
+                    let [panic] = late.as_slice() else {
+                        panic!("it is reported once: {late:?}");
                     };
-                    assert!(destroyed.contains("Dismissible"), "by its view: {log}");
-                    assert_eq!(*message, "intentional dismissal capture retirement panic");
+                    assert!(panic.destroyed.contains("Dismissible"), "{panic}");
+                    assert_eq!(
+                        panic.message,
+                        "intentional dismissal capture retirement panic"
+                    );
                 } else {
                     // Queued updates own the retired event source until their final post-frame
                     // callback drops it. The updates are accepted when the frame publishes the

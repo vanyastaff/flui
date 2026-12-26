@@ -627,6 +627,9 @@ fn failure_of(kind: &FrameFailureKind) -> Option<String> {
             message,
             ..
         } => format!("the paint of {render_object} panicked: {message}"),
+        FrameFailureKind::DestructorPanic {
+            destroyed, message, ..
+        } => format!("the destructor of a removed {destroyed} panicked: {message}"),
         FrameFailureKind::SegmentPanic { message, .. }
         | FrameFailureKind::SamplingPanic { message, .. } => format!("a frame panicked: {message}"),
         FrameFailureKind::Pipeline { error } => format!("a frame was refused: {error}"),
