@@ -911,6 +911,13 @@ impl HeadlessHost {
         // each covered window is asked for the frame it owes.
         self.serve_text_sizing();
         self.ask_owed_frames();
+        // The OS drag sessions a deadline of the turn decided on (a long press that lifts) start now, as
+        // a host's outermost callback starts them (ADR-0211 §7).
+        first_panic.contain(|| {
+            if let Some(ui_runtime) = self.try_ui_runtime() {
+                ui_runtime.enter_pending_os_drags();
+            }
+        });
         // Once the turn's own steps are done, the list they leave answers the
         // agent's settled waits, on every outcome. A reply's waker is
         // contained by the reply itself; the rest of an answer pass can still

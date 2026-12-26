@@ -671,6 +671,65 @@ fn disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact() {
     );
 }
 
+/// A press released by a callback of its own deadline was held to its timeout: it is announced,
+/// whether it had already won its contact or still has to ask for it.
+///
+/// Red-check: keep the released press as not won, and the lone one is never announced; leave it
+/// without a vote, and the contended one is not.
+fn a_release_during_the_deadline_is_still_a_long_press() {
+    use flui_interaction::events::{PointerKind, make_down_event_for_id, make_up_event_for_id};
+    use flui_interaction::gesture::{
+        GestureArenaMember, GestureContest, GestureRecognizer as _, LongPressGestureRecognizer,
+    };
+    use flui_interaction::pointer::PointerDispatch;
+    struct Rival;
+    impl GestureArenaMember for Rival {
+        fn accept_gesture(&self, _: GestureContest) {}
+        fn reject_gesture(&self, _: GestureContest) {}
+    }
+    for contended in [false, true] {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+        let window: Rc<dyn flui_platform::PlatformWindow> = Rc::new(wake_window());
+        flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&window));
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let note = |word: &'static str| {
+            let heard = Rc::clone(&heard);
+            move || heard.borrow_mut().push(word)
+        };
+        let (end, cancel) = (note("end"), note("cancel"));
+        let recognizer = LongPressGestureRecognizer::builder(binding.arena().clone())
+            .on_long_press(note("press"))
+            .on_long_press_end(move |_| end())
+            .on_long_press_cancel(move |_| cancel())
+            .build();
+        let rival = Rc::new(Rival);
+        let _entry = contended.then(|| binding.arena().add(pointer(1), &rival));
+        let down =
+            make_down_event_for_id(pointer(1), Offset::ZERO, PointerKind::Touch).expect("a down");
+        recognizer.add_pointer(PointerDispatch::at_root(&down));
+        binding.arena().close(pointer(1));
+        binding.arena().drain_deferred_resolutions();
+        let released = Rc::clone(&recognizer);
+        WAKE_ACTION.with(|action| {
+            *action.borrow_mut() = Some(Box::new(move || {
+                let up = make_up_event_for_id(pointer(1), Offset::ZERO, PointerKind::Touch)
+                    .expect("an up");
+                released.handle_event(PointerDispatch::at_root(&up));
+            }));
+        });
+        clock.advance(Duration::from_secs(1));
+        sample(&binding, clock.now());
+        binding.arena().drain_deferred_resolutions();
+        assert!(
+            WAKE_ACTION.with(|action| action.borrow().is_none()),
+            "the deadline woke the host"
+        );
+        recognizer.cancel();
+        assert_eq!(*heard.borrow(), ["press", "end"], "contended: {contended}");
+    }
+}
+
 fn a_wake_failure_destroys_the_last_backend_owner_before_unwind() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -1423,6 +1482,10 @@ fn owner_deadline_recovery_matrix() {
         (
             "disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact",
             disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact as fn(),
+        ),
+        (
+            "a_release_during_the_deadline_is_still_a_long_press",
+            a_release_during_the_deadline_is_still_a_long_press as fn(),
         ),
         (
             "a_wake_failure_destroys_the_last_backend_owner_before_unwind",

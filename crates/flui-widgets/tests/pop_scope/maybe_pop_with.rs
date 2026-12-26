@@ -126,6 +126,25 @@ fn maybe_pop_with_from_its_own_refusal_is_busy() {
     }
 }
 
+/// The Router's navigator asked past the page that refuses: it reaches that
+/// page's scopes through the shell.
+#[test]
+fn a_shell_is_not_asked_while_a_page_inside_it_hears_a_refusal() {
+    let (mut t, app) = refusing(shop(), "inner");
+    push(&mut t, &app, shop());
+    let asks = Rc::clone(&app);
+    let asked = Rc::new(Cell::new(false));
+    let done = Rc::clone(&asked);
+    *app.on_pop.borrow_mut() = Some(Box::new(move || {
+        assert!(!asks.navigator().maybe_pop(), "nothing is asked");
+        done.set(true);
+    }));
+    assert_eq!(app.refusal(7), (7, None));
+    assert!(asked.get());
+    assert_eq!(app.take_heard(), heard(&["inner"], PopOutcome::Refused, 7));
+    assert_eq!(app.router().stack(), [Home, shop(), shop()]);
+}
+
 #[test]
 fn a_scope_that_pops_during_a_refusal_answers_popped_by_scope() {
     for (route, vetoes, hear) in refusals() {
