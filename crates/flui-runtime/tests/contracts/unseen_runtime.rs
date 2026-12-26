@@ -36,15 +36,15 @@ impl FrameSink for Shown {
 
 /// A runtime at rest, whose host counts what it is asked for and gives nothing
 /// by itself.
-struct Hosted {
-    runtime: UiRuntime,
-    clock: ManualClock,
+pub(crate) struct Hosted {
+    pub(crate) runtime: UiRuntime,
+    pub(crate) clock: ManualClock,
     frames: Arc<AtomicUsize>,
     turns: Arc<AtomicUsize>,
 }
 
 impl Hosted {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let clock = ManualClock::new();
         let redraw = Arc::new(AtomicBool::new(false));
         let frames = Arc::new(AtomicUsize::new(0));
@@ -96,7 +96,7 @@ impl Hosted {
             .update_window_visibility(self.runtime.presentation_id(), seen);
     }
 
-    fn frame(&mut self) {
+    pub(crate) fn frame(&mut self) {
         let _ = self.runtime.pump(&mut self.clock.clone(), &mut Shown);
     }
 
