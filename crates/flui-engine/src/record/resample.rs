@@ -15,7 +15,7 @@ pub(crate) enum ResampleFilter {
     /// Bilinear interpolation between the four texels around it.
     Linear,
     /// Bilinear interpolation where the map enlarges the source, and the mean of what the output
-    /// pixel covers where it shrinks it, up to sixteen times along an axis.
+    /// pixel covers where it shrinks it.
     Mean,
     /// Separable 4x4 Mitchell-Netravali bicubic interpolation.
     Cubic(flui_painting::paint::CubicResampler),
@@ -42,14 +42,34 @@ impl ResampleFilter {
         }
     }
 
+    /// How far past an output pixel the points it shows may lie, in output pixels: the grid of a
+    /// [`Mean`](Self::Mean) is a pixel wide each way and turned, so its corners stand out of the
+    /// pixel by less than a quarter of one.
+    pub(crate) fn spill(self) -> f64 {
+        match self {
+            Self::Mean => 0.25,
+            Self::Nearest | Self::Linear | Self::Cubic(_) => 0.0,
+        }
+    }
+
     /// The texels one sample reads: an output pixel takes one, or one about every texel it covers
     /// for a [`Mean`](Self::Mean).
-    pub(crate) fn taps(self) -> usize {
+    fn taps(self) -> usize {
         match self {
             Self::Nearest => 1,
             Self::Linear | Self::Mean => 4,
             Self::Cubic(_) => 16,
         }
+    }
+
+    /// The texels a pass that reads `read` texels and draws `written` pixels fetches: a mean takes
+    /// about a sample for each texel it shows, and one a pixel where it enlarges them.
+    pub(crate) fn fetches(self, read: usize, written: usize) -> Option<usize> {
+        let samples = match self {
+            Self::Mean => read.checked_add(written)?,
+            Self::Nearest | Self::Linear | Self::Cubic(_) => written,
+        };
+        samples.checked_mul(self.taps())
     }
 
     pub(crate) fn filter_mode(self) -> wgpu::FilterMode {

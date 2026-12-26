@@ -283,62 +283,113 @@ fn a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip
 }
 
 /// A plane of lines one pixel wide, black and white in turn, that recedes from the camera is an
-/// even grey wherever a pixel covers two lines or more, within half a line of one colour: not a
-/// pattern of light and dark bands.
+/// even grey wherever a pixel covers two lines or more, within half a line of one colour, and not a
+/// pattern of light and dark bands: receding up the screen, across it and along its diagonal.
 ///
-/// Red-check: read the projected picture through `ResampleFilter::Linear`, one sample a pixel.
+/// Red-check: read the projected picture through `ResampleFilter::Linear`, or in `mean_over_pixel`
+/// take one column of samples, or leave the grid unturned.
 #[test]
 fn a_receding_plane_of_thin_lines_fades_to_an_even_grey() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let (width, height) = (300.0, 1200.0);
-    let matrix = turned(
-        Matrix4::rotation_x(75.0_f64.to_radians()),
-        Some(500.0),
-        width,
-        height,
-    );
-    let mut canvas = Canvas::new();
-    canvas.draw_rect(
-        Rect::from_xywh(0.0, 0.0, width, height),
-        &Paint::fill(Color::BLACK),
-    );
-    for line in (0..1200).step_by(2) {
+    for roll in [0.0_f64, 90.0, 45.0] {
+        let matrix = turned(
+            Matrix4::rotation_z(roll.to_radians()) * Matrix4::rotation_x(75.0_f64.to_radians()),
+            Some(500.0),
+            width,
+            height,
+        );
+        let mut canvas = Canvas::new();
         canvas.draw_rect(
-            Rect::from_xywh(0.0, f64::from(line), width, 1.0),
-            &Paint::fill(Color::WHITE),
+            Rect::from_xywh(0.0, 0.0, width, height),
+            &Paint::fill(Color::BLACK),
+        );
+        for line in (0..1200).step_by(2) {
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, f64::from(line), width, 1.0),
+                &Paint::fill(Color::WHITE),
+            );
+        }
+        let mut builder = SceneBuilder::new();
+        builder.push_transform(TransformLayer::at_rest(matrix));
+        builder.add_picture(canvas.finish());
+        let pixels = render(&renderer, &builder.build());
+
+        // Where each line crosses the middle of the plane, which it does at a right angle.
+        let place_of = |line: f64| {
+            matrix
+                .project_plane_point(width / 2.0, line)
+                .expect("the line is in front of the camera")
+        };
+        let mut judged = 0;
+        // The lines nearer than that lie behind the camera.
+        for line in 1..1000 {
+            let ((x, y), next) = (place_of(f64::from(line)), place_of(f64::from(line + 1)));
+            let covered = 1.0 / (next.0 - x).hypot(next.1 - y);
+            let is_on_the_surface =
+                (0.0..f64::from(WIDTH)).contains(&x) && (0.0..f64::from(HEIGHT)).contains(&y);
+            if !(2.0..=7.0).contains(&covered) || !is_on_the_surface {
+                continue;
+            }
+            let index = ((y as u32 * WIDTH + x as u32) * 4) as usize;
+            let grey = f64::from(pixels[index]);
+            // A mean over `covered` lines holds at most half a line more of one colour.
+            let uneven = 128.0 / covered + 8.0;
+            assert!(
+                (grey - 127.5).abs() <= uneven,
+                "rolled {roll}, ({x:.1}, {y:.1}) covers {covered:.1} lines and is {grey}"
+            );
+            judged += 1;
+        }
+        assert!(
+            judged > 100,
+            "rolled {roll}, only {judged} lines were judged"
+        );
+    }
+}
+
+/// A plane far from the camera shrinks both ways, and lines along the way it leans fade as evenly
+/// as those across it, in every channel and with their alpha: opaque lines beside translucent ones.
+///
+/// Red-check: take one row of samples in `mean_over_pixel`.
+#[test]
+fn a_far_plane_fades_evenly_across_its_lean() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (width, height) = (800.0, 800.0);
+    // Three times the camera's distance behind the screen: a quarter of its size.
+    let far = Matrix4::translation(0.0, 0.0, -1500.0) * Matrix4::rotation_x(20.0_f64.to_radians());
+    let matrix = turned(far, Some(500.0), width, height);
+    let mut canvas = Canvas::new();
+    let (opaque, translucent) = (Color::rgba(0, 200, 255, 255), Color::rgba(255, 40, 0, 128));
+    for line in 0..800 {
+        let colour = if line % 2 == 0 { opaque } else { translucent };
+        canvas.draw_rect(
+            Rect::from_xywh(f64::from(line), 0.0, 1.0, height),
+            &Paint::fill(colour),
         );
     }
     let mut builder = SceneBuilder::new();
     builder.push_transform(TransformLayer::at_rest(matrix));
     builder.add_picture(canvas.finish());
     let pixels = render(&renderer, &builder.build());
-
-    // The row of the surface each line of the plane lands on, down the middle of the plane.
-    let row_of = |line: f64| {
-        matrix
-            .project_plane_point(width / 2.0, line)
-            .expect("the plane is in front of the camera")
-            .1
-    };
-    let mut judged = 0;
-    // The lines nearer than that lie behind the camera.
-    for line in 1..1000 {
-        let (row, next) = (row_of(f64::from(line)), row_of(f64::from(line + 1)));
-        let covered = 1.0 / (next - row).abs();
-        if !(2.0..=14.0).contains(&covered) || !(0.0..f64::from(HEIGHT)).contains(&row) {
-            continue;
+    // Over the white surface the translucent line shows (255, 147, 127), so the mean of the two is
+    // (127.5, 173.6, 191). Over four lines it is even within an eighth of what they differ by.
+    let expected = [(127.5, 32.0), (173.6, 7.0), (191.0, 16.0)];
+    // The plane spans about 100..300 by 55..245.
+    for y in 80..220 {
+        for x in 130..270 {
+            let index = ((y * WIDTH + x) * 4) as usize;
+            for (channel, (mean, uneven)) in expected.into_iter().enumerate() {
+                let shown = f64::from(pixels[index + channel]);
+                assert!(
+                    (shown - mean).abs() <= uneven + 4.0,
+                    "({x}, {y}).{channel} is {shown}"
+                );
+            }
         }
-        let index = ((row as u32 * WIDTH + 200) * 4) as usize;
-        let grey = f64::from(pixels[index]);
-        // A mean over `covered` lines holds at most half a line more of one colour than the other.
-        let uneven = 128.0 / covered + 8.0;
-        assert!(
-            (grey - 127.5).abs() <= uneven,
-            "row {row:.1} covers {covered:.1} lines a pixel and is {grey}"
-        );
-        judged += 1;
     }
-    assert!(judged > 200, "only {judged} lines were judged");
 }

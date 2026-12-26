@@ -5,7 +5,7 @@
 //! transform layer with a perspective row records its subtree into an
 //! image-filter group, drawn under the transform outside the layer, and the
 //! group composites through a [`ImageFilterPass::Projective`] pass: each output
-//! pixel shows the input point the inverse projection sends it to, divided by
+//! pixel shows the mean of the input the inverse projection sends it to, divided by
 //! its camera depth, and nothing at or behind the camera plane. A canvas
 //! refuses an op recorded under a matrix with a perspective row (ADR-0465 §2),
 //! so no command of a display list carries one.

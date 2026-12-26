@@ -884,13 +884,12 @@ pub(crate) fn chain_cost<'a>(
             | ImageFilterPass::Lut(_)
             | ImageFilterPass::Program(_) => (read, 1),
             ImageFilterPass::Resample { filter, .. } => {
-                (written.checked_mul(filter.taps()).ok_or_else(overflow)?, 1)
+                (filter.fetches(read, written).ok_or_else(overflow)?, 1)
             }
-            // A mean reads the four texels of a sample for each pixel it draws and, where the map
-            // shrinks its input, for about each texel of that.
             ImageFilterPass::Projective(projective) => (
-                read.checked_add(written)
-                    .and_then(|samples| samples.checked_mul(projective.filter.taps()))
+                projective
+                    .filter
+                    .fetches(read, written)
                     .ok_or_else(overflow)?,
                 1,
             ),

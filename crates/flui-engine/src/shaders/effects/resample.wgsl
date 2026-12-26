@@ -91,6 +91,8 @@ struct Shown {
     source: vec2<f32>,
     /// The reciprocal of its camera depth; 1 where nothing is in front of the camera.
     z: f32,
+    /// Whether the point is in front of the camera.
+    front: bool,
     /// Whether the source holds anything there.
     inside: bool,
 }
@@ -105,38 +107,58 @@ fn shown_at(p: vec2<f32>) -> Shown {
         dot(u.linear.zw, p) + u.translate.y,
     ) / divisor;
     let inside = front && all(source >= u.decal.xy) && all(source <= u.decal.zw);
-    return Shown(source, divisor, inside);
+    return Shown(source, divisor, front, inside);
 }
 
 /// How many samples a pixel takes along an axis on which it covers `texels` of the source: one
 /// about every texel, and one alone up to a quarter more than a texel.
-fn samples_over(texels: vec2<f32>) -> i32 {
-    return i32(clamp(ceil(length(texels) - 0.25), 1.0, MAX_SAMPLES));
+fn samples_over(texels: f32) -> i32 {
+    return i32(clamp(ceil(texels - 0.25), 1.0, MAX_SAMPLES));
 }
 
-/// The mean of the source over the output pixel whose centre is `p`: a grid of bilinear samples
-/// across the pixel, each mapped and tested on its own. Where the map does not shrink the source
-/// the grid is the one sample at the centre.
+/// The mean of the source over the output pixel whose centre is `p`: a grid of bilinear samples,
+/// each mapped and tested on its own. The grid is a pixel wide each way and turned to the
+/// directions in which the map shrinks the most and the least, so it takes about as many samples as
+/// the pixel covers texels, whichever way the plane recedes on the screen. Where the map does not
+/// shrink the source the grid is the one sample at the centre.
 fn mean_over_pixel(p: vec2<f32>) -> vec4<f32> {
     let centre = shown_at(p);
+    if (!centre.front) {
+        return vec4<f32>(0.0);
+    }
     // How far the shown point moves for one pixel along each axis.
     let across = (u.linear.xz - centre.source * u.projective.x) / centre.z;
     let down = (u.linear.yw - centre.source * u.projective.y) / centre.z;
-    let columns = samples_over(across);
-    let rows = samples_over(down);
+    // Nothing the pixel covers is content: its grid reaches less far than one step along both axes.
+    let past = abs(centre.source - clamp(centre.source, u.decal.xy, max(u.decal.xy, u.decal.zw)));
+    if (any(past > abs(across) + abs(down))) {
+        return vec4<f32>(0.0);
+    }
+    // The singular values of the two steps, and the direction on the screen of the greater one.
+    let sum = dot(across, across) + dot(down, down);
+    let difference = dot(across, across) - dot(down, down);
+    let shear = 2.0 * dot(across, down);
+    let spread = length(vec2<f32>(difference, shear));
+    let most = sqrt((sum + spread) * 0.5);
+    let least = abs(across.x * down.y - across.y * down.x) / most;
+    let angle = select(0.0, 0.5 * atan2(shear, difference), spread > sum * 1e-4);
+    let along_most = vec2<f32>(cos(angle), sin(angle));
+    let along_least = vec2<f32>(-along_most.y, along_most.x);
+    let columns = samples_over(most);
+    let rows = samples_over(least);
     let spacing = 1.0 / vec2<f32>(f32(columns), f32(rows));
-    var sum = vec4<f32>(0.0);
+    var total = vec4<f32>(0.0);
     for (var row = 0; row < rows; row = row + 1) {
         for (var column = 0; column < columns; column = column + 1) {
             let offset = (vec2<f32>(f32(column), f32(row)) + 0.5) * spacing - 0.5;
-            let shown = shown_at(p + offset);
+            let shown = shown_at(p + along_most * offset.x + along_least * offset.y);
             if (shown.inside) {
                 let uv = shown.source / u.source_size;
-                sum = sum + textureSampleLevel(src_texture, src_sampler, uv, 0.0);
+                total = total + textureSampleLevel(src_texture, src_sampler, uv, 0.0);
             }
         }
     }
-    return sum * spacing.x * spacing.y;
+    return total * spacing.x * spacing.y;
 }
 
 @fragment

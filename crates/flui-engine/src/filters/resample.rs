@@ -1,14 +1,16 @@
 //! Resample: a texture seen through an affine or projective map, read
-//! nearest, bilinearly, or through a separable 16-tap Mitchell-Netravali
-//! bicubic filter, into a target its caller binds.
+//! nearest, bilinearly, as the mean of what a pixel covers, or through a
+//! separable 16-tap Mitchell-Netravali bicubic filter, into a target its
+//! caller binds.
 //!
 //! [`apply_resample`] is the pass a transform image filter and a transform
 //! layer with a perspective row lower to (ADR-0437). Each output texel shows
-//! the source at the map of its centre, divided by its homogeneous coordinate,
-//! so rotation, shear, scale and perspective need no special case and the
-//! perspective is exact per fragment. Past the source's edge the sampler
-//! clamps, past a decal rect the caller gives it, and at or behind the camera
-//! plane (nearer than `crate::record::homography::W_MIN`), it reads transparent black.
+//! the source at the map of its centre, or of a grid of points about it for a
+//! mean, divided by its homogeneous coordinate, so rotation, shear, scale and
+//! perspective need no special case and the perspective is exact per sample.
+//! Past the source's edge the sampler clamps, past a decal rect the caller gives it, and at or
+//! behind the camera plane (nearer than `crate::record::homography::W_MIN`), it reads transparent
+//! black.
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
@@ -30,7 +32,8 @@ use generated::resample;
 /// `source` (of `source_size` texels) resampled into `target`: the output
 /// texel whose centre is `p` shows the source at `(X, Y) / Z`, where
 /// `(X, Y, Z) = map · (p, 1)`, both in texels from each texture's top-left
-/// corner, read through `filter`. A point outside `decal` (source texels), or
+/// corner, read through `filter` (a mean maps a grid of points about `p`). A point outside
+/// `decal` (source texels), or
 /// whose `Z` is not positive or exceeds `1 / W_MIN` (a point at or behind the
 /// camera plane, [`Homography`]), reads transparent black. An affine map has
 /// `Z = 1` everywhere.

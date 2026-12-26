@@ -633,7 +633,13 @@ impl ImageFilterPass {
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
         if let Self::Projective(pass) = self {
             let reach = pass.filter.reach();
-            return Ok(pass.map.output_bounds(input.inflate(reach, reach)));
+            let shown = pass.map.output_bounds(input.inflate(reach, reach));
+            let spill = pass.filter.spill();
+            return Ok(if shown.is_empty() {
+                shown
+            } else {
+                shown.inflate(spill, spill)
+            });
         }
         if let Self::Resample { map, filter } = self {
             let reach = filter.reach();
@@ -658,9 +664,10 @@ impl ImageFilterPass {
         output: Rect<f64>,
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
         if let Self::Projective(pass) = self {
+            let spill = pass.filter.spill();
             let shown = pass
                 .map
-                .input_bounds(output)
+                .input_bounds(output.inflate(spill, spill))
                 .intersect(&pass.input_limit)
                 .filter(|shown| !shown.is_empty());
             let reach = pass.filter.reach();

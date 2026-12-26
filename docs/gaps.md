@@ -1142,6 +1142,8 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - A transform layer with a perspective row draws its subtree offscreen and composites it through a projective resample ([ADR-0437](adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2): it is the one way to draw under a camera. A canvas op recorded under a matrix with a perspective row is refused by its kind and counted in `DisplayList::refused().perspective` ([ADR-0465](adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) §2), which is the decided rule, not a gap.
 - Transforms with depth terms flatten at each layer (§1), as CSS's flat `transform-style` does: two nested turns about Y compose as two flattenings, not as one 4x4 matrix, so a subtree built for `preserve-3d` draws flattened.
+- Content magnified past `MAX_SUPERSAMPLE` (2.0) by the projection softens.
+- What it takes: a 3D rendering context that sorts and splits the planes of nested layers (Chrome's compositor splits them through a BSP tree) for `preserve-3d`.
 - The entry closes when two nested `Transform3d` layers turned about Y draw as one 4x4 matrix, with a readback beside `crates/flui-engine/src/tests/projective_layer_readback.rs`.
 
 ### Whether a public struct of the render crates may gain a field is not decided

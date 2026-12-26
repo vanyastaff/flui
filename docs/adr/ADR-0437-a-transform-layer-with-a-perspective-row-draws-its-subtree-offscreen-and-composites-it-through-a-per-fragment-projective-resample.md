@@ -110,16 +110,21 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
   `Z <= 0` or `Z · W_MIN > 1`. `ResampleUniforms` gains `projective: vec4<f32>` (the map's third
   row and `W_MIN`) and grows from 64 to 80 bytes; an affine map passes `[0, 0, 1, W_MIN]`, whose
   divide by one changes no bit of a transform image filter or a backdrop resample.
-- **A pixel shows the mean of what it covers** (`ResampleFilter::Mean`). The map's Jacobian at the
-  pixel's centre gives how many texels the pixel covers along each of its axes. It takes a grid of
-  bilinear samples inside itself, about one a texel and at most 16 an axis, each mapped and tested
-  against the camera plane and the content's edge on its own, and shows their mean. Where the
-  projection does not shrink the plane the grid is the one sample at the centre. The samples lie
-  inside the pixel, so the input's preimage grows by nothing, and there are about as many of them as
-  texels of the input are shown and pixels drawn, however far the plane recedes. A mip chain of the
-  offscreen would shrink both axes alike, so a plane that recedes along one of them would blur along
-  the other unless read anisotropically, and it takes a texture a third larger and a pass a level for
-  every projected layer in every frame.
+- **A pixel shows the mean of what it covers** (`ResampleFilter::Mean`). The singular values of the
+  map's Jacobian at the pixel's centre say how many texels of the input the pixel covers along the
+  direction in which the map shrinks the most, and across it. The pixel takes a grid of bilinear
+  samples a pixel wide each way and turned to those directions, about one sample a texel and at most
+  16 each way, and shows their mean; each sample is mapped and tested against the camera plane and
+  the content's edge on its own. A pixel that covers one texel or less takes the one sample at its
+  centre, and a supersampled input is averaged down by the same grid. A grid laid along the screen's
+  own axes would take the product of both for a plane that recedes along the screen's diagonal, many
+  times the texels it covers. The turned grid's corners stand out of the pixel by less than a quarter
+  of one (`ResampleFilter::spill`), by which the output support and the demand grow, so a sample
+  finds its input in a partial frame too. The pass is charged a sample for each texel it reads and each
+  pixel it draws. Weighed against it: a mip chain of the offscreen takes a texture a third larger and
+  a pass a level for every projected layer in every frame, and shrinks both ways alike, so a plane
+  that recedes one way blurs the other; a sampler's anisotropic read lifts that blur up to a ratio of
+  16, needs the same chain, and WebGL2 has it as an extension only.
 - **Bounds.** `Homography::output_bounds` carries the input support's corners through the map and
   cuts the quad at `w >= W_MIN` (`1 / 1024`) before the divide (Sutherland-Hodgman in homogeneous
   coordinates): the group's output support, and so its composite and damage, is the projected
@@ -146,8 +151,8 @@ layer, which §2 draws.
 
 - Good, because a `Transform3d` with a camera or a turn about X or Y draws on every GPU host, and
   a frame no longer fails for any finite transform.
-- Good, because the perspective is exact per fragment: the inverse homography is evaluated at each
-  pixel's centre, not interpolated from vertices, and the camera plane is one comparison.
+- Good, because the perspective is exact: the inverse homography is evaluated at each sample of a
+  pixel, not interpolated from vertices, and the camera plane is one comparison.
 - Good, because the subtree's content draws through the 2D pipelines as it does flat: its
   analytic antialiasing, its text route and its clip chains are unchanged, and the projection
   resamples a finished picture, as a compositor does.
@@ -156,9 +161,9 @@ layer, which §2 draws.
 - Bad, because each projected layer costs an offscreen and a full-screen-quad pass over its
   projected box: a carousel of many tilted tiles pays per tile, where native perspective would
   pay nothing extra.
-- Bad, because magnification past `MAX_SUPERSAMPLE` softens, content shrunk more than sixteen times
-  along an axis is sampled further than a texel apart, and text on a tilted card is a resampled mask
-  or field, not a projected glyph.
+- Bad, because magnification past `MAX_SUPERSAMPLE` softens, content whose input shrinks more than
+  sixteen times one way (eight, where it is supersampled twice) is sampled further than a texel
+  apart, and text on a tilted card is a resampled mask or field, not a projected glyph.
 - Bad, because nested transforms with depth terms flatten at each layer, as CSS's flat style does;
   a subtree that relies on two such layers composing as one 4x4 matrix (`preserve-3d`) draws
   flattened.
@@ -179,8 +184,10 @@ layer, which §2 draws.
   card whose near part lies behind the camera records, draws up to its far edge and not past it,
   and a picture beside it draws).
 - `tests::projective_layer_readback::a_receding_plane_of_thin_lines_fades_to_an_even_grey` (lines a
-  pixel wide on a plane turned 75 degrees: every row that covers 2 to 14 of them is grey within what
-  a mean over so many lines allows).
+  pixel wide on a plane turned 75 degrees that recedes up the screen, across it and along its
+  diagonal: every place that covers 2 to 7 of them is grey within what a mean over so many allows)
+  and `tests::projective_layer_readback::a_far_plane_fades_evenly_across_its_lean` (the other way of
+  the grid, in every channel, with translucent lines).
 - `tests::projective_layer_readback::a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
   (§3, through the recording refusal).
 - `painter::tests::projective::a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corners`
