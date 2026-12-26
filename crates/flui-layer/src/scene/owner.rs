@@ -22,6 +22,7 @@ use super::content::{BoundaryContent, Chunk, ContentBuilder, ContentMark, EntryI
 use super::footprint::FootprintCost;
 use super::id::{ContentVersion, Lineage, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
+use super::popups::{Changes, Popups};
 use super::table::{Table, TableCost};
 use super::version::{NodeRecord, SceneVersion, VersionInner};
 use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
@@ -312,7 +313,7 @@ impl SceneOwner {
             textures: Table::default(),
             filtered: Table::default(),
             tracked: Table::default(),
-            popups: SmallVec::new(),
+            popups: Popups::default(),
             retired_total: 0,
             background,
         })
@@ -722,6 +723,16 @@ impl SceneOwner {
         if let Some(background) = background {
             next.background = background;
         }
+        Popups::follow(
+            self.current.inner(),
+            &mut next,
+            &Changes {
+                touched: self.scratch.touched.as_slice(),
+                placed: self.scratch.placed.as_slice(),
+                followers: self.scratch.damage.moved_followers(),
+                background: background.is_some(),
+            },
+        );
         let retired = self.scratch.retired.as_slice();
         // The count alone tells a raster cache that nodes retired; it finds
         // which ones among the nodes it keeps that the version no longer

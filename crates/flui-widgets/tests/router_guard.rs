@@ -525,7 +525,13 @@ fn a_value_a_redirected_push_does_not_await_may_navigate_as_it_drops() {
         let router = router.clone();
         move || router.push(Login).expect("a value that drops may navigate")
     })));
-    assert_eq!(router.pop_with(value), Ok(true));
+    let (popped, log) = log_capture::capture(|| router.pop_with(value));
+    assert_eq!(popped, Ok(true));
+    assert_eq!(
+        log.count_containing("wrong type"),
+        0,
+        "the page returns that type: {log}"
+    );
     app.settle();
     assert_eq!(seen.stack(), [Home, Login]);
     assert_eq!(result.try_take(), Some(None));

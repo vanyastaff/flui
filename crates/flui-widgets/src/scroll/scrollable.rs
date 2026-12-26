@@ -1766,12 +1766,13 @@ pub(super) fn place_in_viewport(
                 .map(|&sliver| obstruction_past_its_end(owner, sliver))
                 .sum()
         };
+        // As the layout ran it: a viewport asked for a center past its slivers lays out by its last.
+        let is_reversed = owner.sliver_layout(child).is_some_and(|(constraints, _)| {
+            constraints.growth_direction == GrowthDirection::Reverse
+        });
         let before_child = || -> f64 {
             let siblings = tree.children(parent);
             let at = siblings.iter().position(|&id| id == child);
-            let is_reversed = owner.sliver_layout(child).is_some_and(|(constraints, _)| {
-                constraints.growth_direction == GrowthDirection::Reverse
-            });
             covered_by(match at {
                 Some(at) if is_reversed => &siblings[at + 1..],
                 Some(at) => &siblings[..at],
@@ -1785,8 +1786,10 @@ pub(super) fn place_in_viewport(
                 let before = viewport.laid_out_before(child_index);
                 return Some(PlaceInViewport {
                     obstruction: obstruction
-                        + before.map_or(0.0, |range| covered_by(&siblings[range])),
-                    is_reverse_half: viewport.center().is_some_and(|c| child_index < c),
+                        + before
+                            .and_then(|range| siblings.get(range))
+                            .map_or(0.0, covered_by),
+                    is_reverse_half: is_reversed,
                     anchor: viewport.anchor(),
                     is_in_inner_viewport,
                 });

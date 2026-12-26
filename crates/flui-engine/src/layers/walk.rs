@@ -714,6 +714,12 @@ pub(crate) fn record_pass(
             let Some((under, layer)) = scene.popup(view.popup()) else {
                 return Ok(flui_foundation::RasterCounters::default());
             };
+            // The walk starts inside this node, so its visit does not say what the node holds now.
+            if let Some(node) = scene.node(under.node) {
+                backend
+                    .painter_mut()
+                    .sync_scene_node(under.node, node.content());
+            }
             let placed = TransformLayer::at_rest(view.to_surface(layer.page().min));
             Some((under, Layer::from(placed)))
         }

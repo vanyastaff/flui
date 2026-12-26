@@ -19,7 +19,7 @@ use crate::frame::present_damage::PresentDamage;
 use crate::frame::region_cost::RegionShape;
 use crate::frame::retained_target::RetainedTarget;
 use crate::painter::overlay_marks::{OverlayDamage, OverlayEncoded};
-use flui_foundation::DebugOverlays;
+use flui_foundation::{DebugOverlays, PopupId};
 
 pub use flui_foundation::RasterCounters;
 
@@ -268,8 +268,9 @@ pub(crate) struct FrameProtocol {
     /// The time the tracks stand at in the image the damage owed is counted
     /// from ([`Self::include_tracks`]).
     tracks_at: flui_layer::TrackTime,
-    /// The scene and the view of it the last frame owed for, where it is a popup's.
-    popup_shown: Option<(flui_layer::SceneVersionId, flui_layer::PopupView)>,
+    /// The version that last changed the page the last frame owed for and the view of it, where it
+    /// is a popup's.
+    popup_shown: Option<(Option<flui_layer::SceneVersionId>, flui_layer::PopupView)>,
     redraw: flui_layer::RedrawScratch,
     /// The font namespace this presentation's last frame drew with.
     font_source: FontSource,
@@ -492,10 +493,11 @@ impl FrameProtocol {
         size: (u32, u32),
         at: flui_layer::TrackTime,
     ) {
-        let view = scene.popup().map(|&popup| (scene.version().id(), popup));
+        let popup = scene.popup();
+        let view = popup.map(|&popup| (scene.version().popup_changed(popup.popup()), popup));
         let changed = std::mem::replace(&mut self.popup_shown, view) != view;
-        if view.is_some() {
-            self.include_popup(scene, changed, at);
+        if let Some(popup) = popup {
+            self.include_popup(scene, popup.popup(), changed, at);
             return;
         }
         if changed {
@@ -508,19 +510,20 @@ impl FrameProtocol {
         }
     }
 
-    /// As [`Self::complete_damage`] for the page of a popup: it is redrawn whole for another
-    /// version or view of the scene and as a track of the scene moves. The damage sent with a
-    /// version counts the window's surface alone, so a change of the page is not in it, and a
-    /// region of it is no place on the page.
+    /// As [`Self::complete_damage`] for the page of `popup`: it is redrawn whole where the scene
+    /// changed it, a track moved it or it is `another` page or another view of one. The damage
+    /// sent with a version counts the window's surface alone, so a change of the page is not in it,
+    /// and a region of it is no place on the page.
     fn include_popup(
         &mut self,
         scene: &flui_layer::Scene,
-        changed: bool,
+        popup: PopupId,
+        another: bool,
         at: flui_layer::TrackTime,
     ) {
         let from = std::mem::replace(&mut self.tracks_at, at);
-        let moved = from != at && scene.version().tracks_settle_at().is_some();
-        if changed || moved || self.damage.region().is_some() {
+        let moved = || scene.version().popup_moved(popup, from, at);
+        if another || self.damage.region().is_some() || moved() {
             self.damage.mark_full(flui_layer::FullReason::Unbounded);
         }
     }

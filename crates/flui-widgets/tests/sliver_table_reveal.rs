@@ -653,16 +653,19 @@ fn a_controller_drives_the_table_that_holds_it() {
         let view = CustomScrollView::new((first, second.controller(one.clone())));
         Constrain::tight(Size::new(400.0, 400.0)).child(view)
     };
-    let mut laid =
-        flui_testing::widgets::lay_out(page(&one, 100), flui_testing::widgets::tight(400.0, 400.0));
+    let mut t = Tester::mount(page(&one, 100));
+    t.pump();
     let refused = |row, row_count| Err(RevealRowError::PastTheEnd { row, row_count });
     let leading = RevealAlignment::Leading;
     assert_eq!(one.reveal(100, leading), refused(100, 100), "the first");
-    laid.pump_widget(page(&one, 50));
+    t.replace_root(page(&one, 50));
+    t.pump();
     assert_eq!(one.reveal(60, leading), refused(60, 50), "its new count");
-    laid.pump_widget(page(&other, 50));
+    t.replace_root(page(&other, 50));
+    t.pump();
     assert_eq!(one.reveal(60, leading), Ok(()), "the one that waited");
     assert_eq!(other.reveal(60, leading), refused(60, 50));
+    t.finish();
 }
 
 #[test]
