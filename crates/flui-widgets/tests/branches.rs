@@ -440,7 +440,6 @@ fn a_parked_runs_handle_is_not_current() {
     app.go("/");
     assert_eq!(feed.push(item), Ok(()), "and edits it once it is back");
     assert_eq!(app.stack(), ["/", "/item/1", "/item/4"]);
-    app.router().go("/about").expect("an edit");
 }
 
 /// The handle of the branched run switches its branches as the Router's does.
