@@ -990,7 +990,8 @@ fn a_menu_names_the_press_that_opened_it() {
     };
     let on_the_button = (50.0, 80.0);
     let long = Duration::from_millis(700);
-    let words = SelectionArea::new(Text::new("one two three four"));
+    let words = SelectionArea::new(Text::new("one two three\nfour five six\nseven eight nine"));
+    let words = Actions::new(words).action(CallbackAction::new(|_ctx, _: &Export| {}));
     let cases: [(&str, BoxedView, _, Duration); 4] = [
         ("a button", menu().0.into_view().boxed(), MOUSE, TICK),
         ("a click", in_the_corner(area()), CLICK, TICK),

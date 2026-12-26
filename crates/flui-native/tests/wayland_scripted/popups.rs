@@ -587,6 +587,13 @@ pub(crate) fn one_menu_of_the_application_grabs() {
         handler,
         ..session
     };
+    other.compositor.play(Step::Enter(0));
+    other.turn_until("the other window on the screen", |other| {
+        matches!(
+            other.window.state().popup_area,
+            PopupArea::Compositor { .. }
+        )
+    });
     show_opened_by(&other, 2, pressed[1]);
     assert_eq!(asked(&other, 1, |_| true).grab, None);
     no_errors(&other);
