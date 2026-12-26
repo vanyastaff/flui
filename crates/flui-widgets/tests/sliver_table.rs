@@ -1089,44 +1089,55 @@ impl RenderView for Refusing {
 }
 impl_render_view!(Refusing);
 
-/// A frame in which the rows could not be measured leaves the columns open: what the rows were laid
-/// out to before it says nothing of the record that they are to be measured by now.
+/// A frame in which a cell could not be measured leaves the columns open: what the rows were laid
+/// out to before it says nothing of the record that they are to be measured by now. They close once
+/// each cell is measured.
 #[test]
-fn a_frame_that_failed_to_measure_the_rows_leaves_the_columns_open() {
-    let rows = |width: f64, refuses: bool| -> Option<ChangeTable> {
-        Some(Box::new(move |_| {
-            SliverTable::new(
-                [CONTENT, TrackSize::Flex(1.0)],
-                RowExtent::fixed(40.0),
-                100,
-                move |_| {
-                    TableRow::new(vec![
-                        Refusing { width, refuses }.boxed(),
-                        Text::new("Row").boxed(),
-                    ])
-                },
-            )
-            .measured_by(width)
-        }))
-    };
-    let widths = |t: &mut Tester| -> Vec<f64> {
-        let mut frame = t.frame();
-        let cells = frame.render_all::<Refusing>();
-        cells
-            .iter()
-            .map(|cell| cell.size.expect("laid out").width)
-            .collect()
-    };
-    let page = Page::long(1);
-    page.given.replace(rows(30.0, false));
-    let (mut t, page, _) = shown(page);
-    assert!(widths(&mut t).iter().all(|&width| width == 30.0));
-    page.given.replace(rows(90.0, true));
-    page.change();
-    t.pump();
-    page.given.replace(rows(90.0, false));
-    page.change();
-    t.pump();
-    assert!(widths(&mut t).iter().all(|&width| width == 90.0));
-    t.finish();
+fn a_frame_that_failed_to_measure_a_cell_leaves_the_columns_open() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum In {
+        Rows,
+        Header,
+        Widest,
+    }
+    for place in [In::Rows, In::Header, In::Widest] {
+        // The cell of `place` is `width` wide, and the others of its column are `others` wide.
+        let table = |width: f64, refuses: bool, others: f64| -> Option<ChangeTable> {
+            Some(Box::new(move |_| {
+                let row = move |at: In, name: String| {
+                    let cell = if at == place {
+                        Refusing { width, refuses }.boxed()
+                    } else {
+                        SizedBox::new(others, 20.0).boxed()
+                    };
+                    TableRow::new(vec![cell, Text::new(name).boxed()])
+                };
+                let columns = [CONTENT, TrackSize::Flex(1.0)];
+                SliverTable::new(columns, RowExtent::fixed(40.0), 100, move |index| {
+                    row(In::Rows, format!("Row {index}"))
+                })
+                .header(row(In::Header, "Header".to_owned()))
+                .widest(row(In::Widest, "Widest".to_owned()))
+            }))
+        };
+        let page = Page::long(1);
+        page.given.replace(table(30.0, false, 20.0));
+        let (mut t, page, _) = shown(page);
+        assert_eq!(column(&mut t, "Row 0"), 30.0, "{place:?}");
+        // Another text size starts another record.
+        page.font_size.set(20.0);
+        for (refuses, others, width) in [
+            (true, 20.0, None),
+            (false, 20.0, Some(90.0)),
+            (false, 200.0, Some(90.0)),
+        ] {
+            page.given.replace(table(90.0, refuses, others));
+            page.change();
+            t.pump();
+            if let Some(width) = width {
+                assert_eq!(column(&mut t, "Row 0"), width, "{place:?}");
+            }
+        }
+        t.finish();
+    }
 }

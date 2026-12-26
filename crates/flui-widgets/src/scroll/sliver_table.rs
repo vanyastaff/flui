@@ -48,7 +48,8 @@ type FindIndex = Rc<dyn Fn(&dyn ViewKey) -> Option<usize>>;
 /// A [`TrackSize::Intrinsic`] column is as wide as the widest of the header's cell and the cells of
 /// the first window of rows. Once a window of rows was shown, or all there are, the columns are
 /// closed: a row that scrolls in, a filter or a sort moves no column, and a later wider cell is laid
-/// out at the width its column has.
+/// out at the width its column has. They stay open while a row near the window, the header or a
+/// [`widest`](Self::widest) cell holds something whose layout failed.
 ///
 /// The columns are measured again when their sizes, the ambient text style, text scale, font
 /// weight, locale or text direction change, and when [`measured_by`](Self::measured_by) does.

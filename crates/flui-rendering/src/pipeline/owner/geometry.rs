@@ -37,6 +37,9 @@ impl PipelineOwner {
     /// node was not laid out since. What its ancestors were laid out to counts it as the size it had
     /// before, or as no size, so nothing that is to last is read from them.
     ///
+    /// A failure that the next frame is asked to repair, a text context in use or a viewport offset
+    /// that changed, is not counted: it fails the frame.
+    ///
     /// Costs nothing while no layout failed, and a walk to the root per failed node.
     #[must_use]
     pub fn layout_failed_within(&self, id: RenderId) -> bool {

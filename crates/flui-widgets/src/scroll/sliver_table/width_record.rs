@@ -192,7 +192,7 @@ impl Shared {
     }
 
     /// Whether the rows laid out are together as tall as the viewport, or all the rows there are,
-    /// and each cell of them and of the slivers beside them answered: one that failed counts for no
+    /// and nothing in the group failed: a cell that did counts for no
     /// width, or for the one it had.
     fn showed_a_window(&self) -> bool {
         let laid_out = self.rows.get().and_then(|rows| {
