@@ -13,7 +13,7 @@ use flui_semantics::{AccessibilityNodeId, SemanticsNode, SemanticsTree};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::parent_data::LazySlot;
+use crate::lazy::LazySlot;
 use crate::storage::RenderNode;
 
 use super::super::eviction::evict_records;

@@ -8,7 +8,7 @@ use flui_foundation::geometry::{AxisDirection, Size};
 use flui_foundation::{ElementId, RebuildReason};
 use flui_objects::{RenderSizedBox, RenderViewport};
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::SceneHost;

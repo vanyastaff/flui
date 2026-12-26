@@ -19,7 +19,8 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::lazy::LazyKey;
-use flui_rendering::parent_data::{LazyParentData, SliverMultiBoxAdaptorParentData};
+use flui_rendering::lazy::LazyParentData;
+use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::virtualization::Virtualizer;
 use smallvec::SmallVec;
 

@@ -17,7 +17,7 @@ use flui_foundation::geometry::{Offset, canonical_bits_f64};
 /// drifts from the row it describes, which is exactly what happens when the two
 /// are threaded, stamped, or defaulted independently.
 ///
-/// Minted by the sparse host, inherited through however many component
+/// Minted by the lazy host, inherited through however many component
 /// elements sit between it and the child's first render descendant, and
 /// consumed once at adopt time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

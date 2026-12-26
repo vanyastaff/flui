@@ -6,7 +6,7 @@ use flui_foundation::{ElementId, RebuildReason, RenderId};
 use flui_objects::RenderViewport;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::parent_data::{LazySlot, lazy_slot_of};
+use flui_rendering::lazy::{LazySlot, lazy_slot_of};
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::SceneHost;
@@ -135,7 +135,8 @@ impl LazyPage {
             .service_child_requests(&mut self.tree, &self.pipeline)
     }
 
-    /// One frame to its end, the passes and the services between them included.
+    /// One frame to its end, the passes and the services between them included. The service a host
+    /// runs after its frame is [`service`](Self::service), which it does not call.
     pub fn frame(&mut self) {
         let Self {
             pipeline,

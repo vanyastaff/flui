@@ -7,11 +7,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::ValueKey;
 use flui_foundation::ViewKey;
+use flui_view::element::ElementKind;
 use flui_view::testing::lazy_page::LazyPage;
 use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
-use flui_view::{BoxedView, ViewExt};
+use flui_view::{
+    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, StatefulView, View, ViewExt,
+    ViewState,
+};
 
-use crate::lazy_rows::{Adapter, Leases, Row, datum_at, numbered, rows};
+use crate::lazy_rows::{Adapter, Component, Leases, Row, datum_at, numbered, rows};
 
 /// A sliver that commits `window` over a row for each datum of `data`, keyed by it, which finds a
 /// moved row through its key.
@@ -29,6 +33,39 @@ fn keyed(window: LazyWindow, data: &[usize], leases: &Leases) -> BoxedView {
 /// The same without keys.
 fn unkeyed(window: LazyWindow, data: &[usize], leases: &Leases) -> BoxedView {
     lazy_window(window, data.len(), rows(data, false, leases)).boxed()
+}
+
+/// A list that a [`GlobalKey`] moves with its state.
+#[derive(Clone)]
+struct Moving {
+    key: GlobalKey<MovingState>,
+    list: BoxedView,
+}
+
+struct MovingState;
+
+impl StatefulView for Moving {
+    type State = MovingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> MovingState {
+        MovingState
+    }
+}
+
+impl ViewState<Moving> for MovingState {
+    fn build(&self, view: &Moving, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.list.clone()
+    }
+}
+
+impl View for Moving {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::stateful(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.key)
+    }
 }
 
 /// The keys the host last named as pinned outside its region.
@@ -190,6 +227,71 @@ fn a_kept_key_is_built_and_kept_by_the_region_alone() {
     page.frame();
     assert_eq!(page.rows(0), [5, 6]);
     assert!(page.tree.get(kept).is_none());
+}
+
+/// A page may be laid out before the data moves and served after it, which is what a layout builder
+/// that rebuilds the list does. The kept child is then at a key the region does not hold, and stays
+/// for the layout that names its new key.
+#[test]
+fn a_kept_child_whose_item_moved_after_the_layout_stays() {
+    let leases = Leases::default();
+    let list =
+        |kept, data: &[usize]| vec![keyed(LazyWindow::new(4..6).keeping(kept), data, &leases)];
+    let mut page = LazyPage::new(list(1, &[10, 11, 12, 13, 14, 15]));
+    page.frame();
+    let (_, header) = page.residents(0)[0];
+    page.mark_needs_layout(0);
+    page.layout();
+
+    page.show(list(2, &[9, 10, 11, 12, 13, 14, 15]));
+    page.service();
+    assert!(
+        page.residents(0).contains(&(2, header)),
+        "the header follows its item"
+    );
+
+    page.frame();
+    assert_eq!(page.rows(0), [2, 4, 5]);
+    assert_eq!(page.residents(0)[0].1, header);
+    assert_eq!(datum_at(&page, header), 11);
+}
+
+/// A host that a `GlobalKey` moved has attached its render object again, and lays out for the end of
+/// a lease all the same.
+#[test]
+fn a_moved_host_is_laid_out_for_the_end_of_a_lease() {
+    let leases = Leases::default();
+    let key = GlobalKey::new();
+    let list = |window| {
+        Moving {
+            key: key.clone(),
+            list: unkeyed(window, &[10, 11, 12, 13, 14, 15], &leases),
+        }
+        .boxed()
+    };
+    let parked = LazyWindow::new(3..5);
+    let mut page = LazyPage::new(vec![list(LazyWindow::new(0..3))]);
+    page.frame();
+    let lease = leases.hold(10);
+    let moving = page.host(0);
+    let host = page.element(moving).child_ids()[0];
+
+    page.show(vec![list(parked.clone())]);
+    page.frame();
+    page.show(vec![Component::over(list(parked)).boxed()]);
+    page.frame();
+    let above = page.host(0);
+    assert_eq!(page.element(above).child_ids(), [moving], "the list moved");
+    let rows = |page: &LazyPage| -> Vec<usize> {
+        let residents = page.residents_of(host).into_iter();
+        residents.map(|(index, _)| index).collect()
+    };
+    assert_eq!(rows(&page), [0, 3, 4], "with its parked row");
+
+    drop(lease);
+    page.frame();
+
+    assert_eq!(rows(&page), [3, 4]);
 }
 
 /// The end of the last lease is enough: the next frame lays the host out, though nothing scrolled

@@ -7,7 +7,7 @@
   as it was. The key is a type: an index with its `IndexBand`, or a `CellIndex` with its
   `CellRegion`, which no viewport uses yet. A demand names at most `MAX_ABSENT_KEYS`, a million,
   absent children.
-  `parent_data::LazySlot` is the position of a lazy child as its host states it, read back with
+  `lazy::LazySlot` is the position of a lazy child as its host states it, read back with
   `lazy_slot_of`, and `SliverSlot` is ordered
   ([ADR-0453](/docs/adr/ADR-0453-lazy-children-are-requested-by-a-typed-key.md)).
 - **`flui-view`**: `element::LazyRender`, what a host asks of a lazy render object of any key, with

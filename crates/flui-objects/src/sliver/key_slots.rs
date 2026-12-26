@@ -9,7 +9,7 @@ use std::ops::Range;
 use flui_foundation::Variable;
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::lazy::LazyKey;
-use flui_rendering::parent_data::LazyParentData;
+use flui_rendering::lazy::LazyParentData;
 
 /// The slot of each attached child by its key, rebuilt from the children's parent data in every
 /// pass.

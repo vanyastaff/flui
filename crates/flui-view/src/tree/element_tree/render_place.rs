@@ -6,7 +6,7 @@
 //! elements, a hop or two in a built page.
 
 use flui_foundation::{ElementId, RenderId};
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 
 use super::ElementTree;
 

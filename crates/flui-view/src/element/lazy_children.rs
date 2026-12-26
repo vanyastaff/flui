@@ -17,8 +17,8 @@ use std::fmt;
 
 use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{ElementId, SaltedKey, ViewKey};
+use flui_rendering::lazy::LazySlot;
 use flui_rendering::lazy::{KeyRegion, LazyKey, MAX_BUILT_PER_SERVICE};
-use flui_rendering::parent_data::LazySlot;
 
 use crate::key::hash_index::KeyHashIndex;
 use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic};
@@ -54,6 +54,9 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     built: usize,
     /// The keys this service took and did not build, ascending: given back to the demand.
     unbuilt: Vec<K>,
+    /// The child that stood at the region's kept key when the service began. It stays wherever the
+    /// reconcile moves it: the layout that named the key may have run before the data moved.
+    kept: Option<ElementId>,
     /// The children a keep-alive lease holds, ascending by id.
     held: Vec<ElementId>,
     /// The children a pin holds, ascending by id.
@@ -135,6 +138,7 @@ impl<K: LazyKey> LazyChildren<K> {
             declined: Declined::NONE,
             built: 0,
             unbuilt: Vec::new(),
+            kept: None,
             held: Vec::new(),
             pinned: Vec::new(),
             pinned_keys: Vec::new(),
@@ -159,6 +163,12 @@ impl<K: LazyKey> LazyChildren<K> {
             .iter()
             .find(|resident| resident.child == child)
             .map(|resident| resident.key)
+    }
+
+    /// The resident at `key`.
+    fn child_at(&self, key: K) -> Option<ElementId> {
+        let at = self.residents.binary_search_by_key(&key, |held| held.key);
+        at.ok().map(|at| self.residents[at].child)
     }
 
     /// Drops the entry of `child` without touching the tree.
@@ -218,6 +228,10 @@ impl<K: LazyKey> LazyChildren<K> {
         scope: &mut ServiceScope<'_, '_>,
     ) -> bool {
         let mut worked = false;
+        // A layout runs before the delegate changes and the service after it when a layout builder
+        // rebuilds the host between them, so the keys may lie past the end of the source.
+        self.wanted.retain(|&key| (source.holds)(key));
+        self.kept = region.kept().and_then(|key| self.child_at(key));
         self.resolve_held(scope);
         if self.stale {
             let owner = &mut *scope.owner;
@@ -253,14 +267,18 @@ impl<K: LazyKey> LazyChildren<K> {
         holds.held_children(scope.tree, &mut self.held);
     }
 
-    /// Evicts every resident `region` does not hold and no lease holds, and says whether it
-    /// evicted one.
+    /// Evicts every resident but those `region` holds, the one that stood at its kept key and those
+    /// a lease holds. Says whether it evicted one.
     fn evict(&mut self, region: K::Region, scope: &mut ServiceScope<'_, '_>) -> bool {
+        let kept = self.kept;
         let held = &self.held;
         let mut sweep = Sweep::over(&mut self.residents);
         let mut evicted = false;
         while let Some((_, resident)) = sweep.next() {
-            if region.contains(resident.key) || held.binary_search(&resident.child).is_ok() {
+            if region.contains(resident.key)
+                || kept == Some(resident.child)
+                || held.binary_search(&resident.child).is_ok()
+            {
                 sweep.keep(resident);
             } else {
                 evict_child(resident, scope);

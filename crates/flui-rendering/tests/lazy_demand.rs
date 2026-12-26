@@ -13,12 +13,10 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::error::RenderError;
 use flui_rendering::lazy::{
-    AxisRuns, CellIndex, CellRegion, IndexBand, KeyRegion, LazyDemand, LazyKey, MAX_ABSENT_KEYS,
+    AxisRuns, CellIndex, CellParentData, CellRegion, IndexBand, KeyRegion, LazyDemand, LazyKey,
+    LazyParentData, LazySlot, MAX_ABSENT_KEYS, lazy_slot_of,
 };
-use flui_rendering::parent_data::{
-    BoxParentData, CellParentData, LazyParentData, LazySlot, SliverMultiBoxAdaptorParentData,
-    SliverSlot, lazy_slot_of,
-};
+use flui_rendering::parent_data::{BoxParentData, SliverMultiBoxAdaptorParentData, SliverSlot};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::storage::RenderEntry;
@@ -694,7 +692,7 @@ fn restored_keys_are_taken_again() {
     host.take().expect("the pass committed");
     let mut unbuilt = vec![3, 4];
     host.demand(|demand| demand.restore(&mut unbuilt));
-    assert_eq!(unbuilt, [], "the buffer comes back empty");
+    assert!(unbuilt.is_empty(), "the buffer comes back empty");
     assert_eq!(host.take(), Some((region, vec![3, 4])));
     assert_eq!(host.take(), None);
 
@@ -715,7 +713,7 @@ fn a_pass_committed_after_a_take_stands_over_a_restore() {
     host.pass([20], later);
     let mut unbuilt = vec![3, 4];
     host.demand(|demand| demand.restore(&mut unbuilt));
-    assert_eq!(unbuilt, [], "cleared either way");
+    assert!(unbuilt.is_empty(), "cleared either way");
     assert_eq!(host.take(), Some((later, vec![20])));
 }
 

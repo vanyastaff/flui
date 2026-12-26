@@ -49,7 +49,7 @@ use flui_foundation::{
     CreationSite, ElementId, TreeContext,
     panic::{is_internal_invariant, payload_text},
 };
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 
 use crate::tree::{ChildPlace, ElementTree};
 use crate::view::FrameworkError;

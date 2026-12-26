@@ -23,7 +23,7 @@ use rustc_hash::FxHashMap;
 use std::{cell::RefCell, rc::Rc};
 
 use flui_foundation::{ElementId, RenderId};
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 use flui_rendering::pipeline::PipelineCell;
 
 use crate::{ElementOwner, tree::ElementTree};

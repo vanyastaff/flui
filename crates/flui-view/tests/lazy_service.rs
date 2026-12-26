@@ -310,6 +310,54 @@ fn a_service_that_unwinds_gives_its_unbuilt_keys_back_and_keeps_its_host_pending
     assert_eq!(page.rows(0), [0, 1, 2, 3, 4], "no layout came between");
 }
 
+/// A page may be laid out before its list shrinks and served after it. The builder indexes the new
+/// data, so it is asked for no key past their end.
+#[test]
+fn a_key_past_a_count_that_shrank_after_the_layout_is_not_asked_for() {
+    let calls = Calls::default();
+    let list = |count| {
+        let builder = calls.builder(|_| true);
+        vec![lazy_window(LazyWindow::new(4..8), count, builder).boxed()]
+    };
+    let mut page = LazyPage::new(list(10));
+    page.layout();
+
+    page.show(list(6));
+    page.service();
+
+    assert_eq!(calls.take(), [4, 5]);
+    assert_eq!(page.rows(0), [4, 5]);
+}
+
+/// A key a service heard `None` for stays declined when a later one stops the service.
+#[test]
+fn a_service_that_unwinds_hands_over_the_keys_it_had_declined() {
+    let fails = Rc::new(Cell::new(true));
+    let failing = failing_at(3, &fails);
+    let asked = Rc::new(Cell::new(0));
+    let count = Rc::clone(&asked);
+    let builder: ItemBuilder<usize> = Rc::new(move |index| {
+        if index == 1 {
+            count.set(count.get() + 1);
+            return None;
+        }
+        failing(index)
+    });
+    let mut page = without_error_views(page_of(LazyWindow::new(0..5), 5, builder));
+    page.layout();
+    let _ = failure(|| {
+        page.service();
+    });
+
+    fails.set(false);
+    page.layout();
+    assert_eq!(page.wanted(0), Some(vec![3, 4]));
+    page.service();
+
+    assert_eq!(page.rows(0), [0, 2, 3, 4]);
+    assert_eq!(asked.get(), 1);
+}
+
 /// The host before the one whose service unwinds is laid out again for the children it got. The one
 /// after it keeps its demand whole, and the next pass serves it.
 #[test]

@@ -7,7 +7,7 @@
 
 use std::any::{Any, TypeId};
 
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 
 /// An element's depth in the element tree (root = 0), as stamped by
 /// [`ElementTree`](crate::tree::ElementTree).

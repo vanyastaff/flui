@@ -84,7 +84,7 @@ graph before withdrawing lazy residency, then visits descendants before
 removing their host render object. It does not enqueue still-active lazy
 children for a second teardown after their render objects have disappeared.
 
-`sparse_children_global_key_matrix`,
+`lazy_children_global_key_matrix`,
 `sparse_reconcile_containment_matrix` and `element_tree_contract_matrix` cover
 retake, recovery and identity refusal.
 
@@ -98,10 +98,12 @@ ADR-0265 among them). It resolves the leases when it starts, which the reconcile
 for the eviction after it, since the updates between them may take or release one. A kept keyless
 resident is reconciled like one in the band, so a stuck header shows its data as it changes, and a
 view built for the kept index is mounted in that service when it replaces the resident's. The
-region comes from the last layout, which may have run before or after the data moved. A build
+region comes from the last layout, which may have run before or after the data moved: the child that
+stood at the kept key when the service began stays wherever the reconcile moves it. A build
 outside the region is admitted for no key. Pinned in this crate by
 `the_kept_index_is_rebuilt_not_carried_over`,
-`the_kept_index_is_mounted_outside_the_band` and
+`the_kept_index_is_mounted_outside_the_band`,
+`a_kept_child_whose_item_moved_after_the_layout_stays` and
 `the_eviction_spares_a_child_held_during_the_reconcile`
 (`sparse_reconcile_containment_matrix`), and in `flui-widgets` by
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes`,
@@ -357,8 +359,8 @@ listed though it is gone answers for an index nothing stands at
 
 **The work left over** is asked for again. The parent of a reconcile is still
 queued. A lazy host owes the refresh of its residents until one ran to its end,
-and each sliver the pass served is laid out again, since the pass took the
-requests of all of them
+and each sliver whose service did work, or stopped, is laid out again; those the
+pass did not reach hold their demands untaken
 (`a_refresh_that_stops_is_done_again_by_the_next_frame`). A destructor or a
 subscriber that panics before the first of them is served marks the same slivers
 before its panic goes on

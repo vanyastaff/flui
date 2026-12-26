@@ -7,7 +7,7 @@
 //! - ElementCore<V, A> for common element logic
 //! - B: ElementBehavior<V, A> for view-specific build logic
 
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 use std::{
     any::{Any, TypeId},
     marker::PhantomData,

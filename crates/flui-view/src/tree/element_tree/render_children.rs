@@ -2,7 +2,7 @@
 
 use flui_foundation::arena::{FrameArena, FrameVec};
 use flui_foundation::{ElementId, RenderId};
-use flui_rendering::parent_data::{LazySlot, lazy_slot_of};
+use flui_rendering::lazy::{LazySlot, lazy_slot_of};
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
 use super::{ChildPlace, ElementNode, ElementTree, InheritedScope, compute_inherited_scope};

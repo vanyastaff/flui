@@ -1,8 +1,8 @@
 //! The position of a lazy child in its parent data: [`LazySlot::stamp`] writes it and
 //! [`lazy_slot_of`] reads it back.
 
-use super::{ParentData, SliverMultiBoxAdaptorParentData, SliverSlot};
-use crate::lazy::{CellIndex, LazyKey};
+use super::{CellIndex, LazyKey};
+use crate::parent_data::{ParentData, SliverMultiBoxAdaptorParentData, SliverSlot};
 use crate::pipeline::ParentDataSlot;
 
 /// The position a lazy host gave a child, carried down to the child's render object.

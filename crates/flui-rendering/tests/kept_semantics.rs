@@ -17,7 +17,8 @@ use flui_rendering::{
     constraints::BoxConstraints,
     context::BoxLayoutContext,
     lazy::CellIndex,
-    parent_data::{LazySlot, SliverMultiBoxAdaptorParentData, SliverSlot},
+    lazy::LazySlot,
+    parent_data::{SliverMultiBoxAdaptorParentData, SliverSlot},
     testing::{
         FrameRun, Probe, RenderTester, TreeNode, box_node, edit_render_object, update_render_object,
     },

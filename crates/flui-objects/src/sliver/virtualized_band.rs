@@ -1,7 +1,7 @@
 //! Shared virtualizer band-walk for the lazy lists
 //! ([`super::sliver_list::RenderSliverList`],
 //! [`super::sliver_varied_extent_list::RenderSliverVariedExtentList`] and
-//! [`super::sliver_tree::RenderSliverTree`]).
+//! [`super::sliver_tree::RenderTreeSliver`]).
 //!
 //! ## Sharing contract
 //!
@@ -692,7 +692,7 @@ pub(super) struct WalkedBand {
 /// This is the lazy lists' shared geometry engine, used by
 /// [`super::sliver_list::RenderSliverList`],
 /// [`super::sliver_varied_extent_list::RenderSliverVariedExtentList`] and
-/// [`super::sliver_tree::RenderSliverTree`]. The extent source and the
+/// [`super::sliver_tree::RenderTreeSliver`]. The extent source and the
 /// absent-in-band action are the points delegated to the caller.
 ///
 /// ## Parameters

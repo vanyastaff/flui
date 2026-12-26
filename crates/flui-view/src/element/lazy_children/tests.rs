@@ -7,7 +7,8 @@ use flui_foundation::geometry::Size;
 use flui_foundation::{ElementId, Leaf, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::lazy::IndexBand;
-use flui_rendering::parent_data::{LazySlot, SliverSlot};
+use flui_rendering::lazy::LazySlot;
+use flui_rendering::parent_data::SliverSlot;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::{BoxLayoutContext, parent_data::BoxParentData, traits::RenderBox};
 
@@ -467,9 +468,9 @@ fn service_records_a_requested_panicking_item_as_one_lazy_delegate_panic() {
 }
 
 #[test]
-fn sparse_children_global_key_matrix() {
+fn lazy_children_global_key_matrix() {
     crate::table_test::run_table(
-        "sparse_children_global_key_matrix",
+        "lazy_children_global_key_matrix",
         &[
             (
                 "a_global_key_moving_between_lazy_hosts_relocates_instead_of_panicking",

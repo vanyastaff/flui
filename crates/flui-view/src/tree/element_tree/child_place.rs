@@ -1,6 +1,6 @@
 //! Where a child goes under its parent.
 
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 
 /// Where a child goes under its parent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

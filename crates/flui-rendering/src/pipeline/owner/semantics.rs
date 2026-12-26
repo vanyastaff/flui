@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 use crate::{
     error::SemanticsError,
-    parent_data::{LazySlot, lazy_slot_of},
+    lazy::{LazySlot, lazy_slot_of},
     pipeline::scheduler::PhaseKind,
     storage::{RenderNode, RenderTree},
     traits::SemanticsClip,

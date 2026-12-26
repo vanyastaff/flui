@@ -4,7 +4,7 @@
 //! view type (Stateless, Proxy, Stateful, Render). Behaviors encapsulate the
 //! view-specific logic while the unified Element handles all common operations.
 
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 use std::{any::TypeId, marker::PhantomData, rc::Rc};
 
 use flui_foundation::panic::FirstPanic;

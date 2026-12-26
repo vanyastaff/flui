@@ -936,7 +936,7 @@ impl WidgetsBinding {
         }
     }
 
-    /// Service pending lazy-sliver child-build requests accumulated during the
+    /// Serve the demands the lazy hosts stated during the
     /// most recent layout pass.
     ///
     /// This is the **production entry point** for lazy `SliverList` /

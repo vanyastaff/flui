@@ -54,7 +54,7 @@ use flui_objects::{
     RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, StickyRows,
 };
 use flui_rendering::{
-    RenderUpdateImpact, lazy::LazyKey, parent_data::LazySlot, pipeline::PipelineCell,
+    RenderUpdateImpact, lazy::LazyKey, lazy::LazySlot, pipeline::PipelineCell,
     protocol::SliverProtocol,
 };
 use flui_semantics::SetSize;

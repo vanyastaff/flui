@@ -1452,7 +1452,7 @@ mod tests {
             owner.finalize_tree(&mut tree);
         }
 
-        // 3. GlobalKey retake into a component sparse child of a `SliverList` attaches and stamps
+        // 3. GlobalKey retake into a component lazy child of a `SliverList` attaches and stamps
         //    the relocated render node, and `relocate_lazy_child` re-sorts the sliver's children.
         {
             type BoxObject = Box<
@@ -1504,7 +1504,7 @@ mod tests {
                 id
             });
             let at = |index: usize| {
-                flui_rendering::parent_data::LazySlot::Index(
+                flui_rendering::lazy::LazySlot::Index(
                     flui_rendering::parent_data::SliverSlot::identity(index),
                 )
             };

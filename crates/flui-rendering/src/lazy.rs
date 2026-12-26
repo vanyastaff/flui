@@ -48,8 +48,11 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::parent_data::LazySlot;
 use crate::protocol::ChildLayout;
+
+mod slot;
+
+pub use slot::{CellParentData, LazyParentData, LazySlot, lazy_slot_of};
 
 /// The children one service of a host builds.
 ///
@@ -102,6 +105,14 @@ pub trait KeyRegion<K>: Copy + Default + PartialEq + fmt::Debug {
     /// Whether the viewport shows `key`, and does not hold it only for its cache extent. A region
     /// that was told no shown part shows every key it contains.
     fn shows(&self, key: K) -> bool;
+
+    /// The key the region keeps for the child that stands at it: a service whose data moved that
+    /// child to another key keeps the child, though the region does not hold its new key. A
+    /// layout may have named the key before the data moved. Of a region that holds places and
+    /// not a child, a table's pinned rows among them, it is `None`.
+    fn kept(&self) -> Option<K> {
+        None
+    }
 }
 
 impl LazyKey for usize {
@@ -185,6 +196,10 @@ impl KeyRegion<usize> for IndexBand {
 
     fn shows(&self, key: usize) -> bool {
         self.kept == Some(key) || (lies_in(self.shown, key) && lies_in((self.first, self.end), key))
+    }
+
+    fn kept(&self) -> Option<usize> {
+        self.kept
     }
 }
 

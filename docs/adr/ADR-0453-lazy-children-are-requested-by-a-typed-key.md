@@ -259,6 +259,9 @@ pub trait KeyRegion<K>: Copy + Default + PartialEq + fmt::Debug {
     /// Whether the viewport shows `key`, and does not hold it only for its cache extent. A
     /// region that was told no shown part shows every key it contains.
     fn shows(&self, key: K) -> bool;
+    /// The key the region keeps for the child that stands at it, wherever its item has moved
+    /// since the layout (§6); `None` for a region that holds places alone.
+    fn kept(&self) -> Option<K> { None }
 }
 
 impl LazyKey for usize     { type Region = IndexBand; }
@@ -771,10 +774,13 @@ One service of one host, in order:
    ones into another
    (`KeepAliveHolds::held_children` and `pinned_children` answer a `SmallVec` of two inline
    entries on `main`, `keep_alive.rs:62`; they write into a caller's buffer instead).
+   A wanted key the source no longer holds is dropped here: a layout builder may rebuild the host
+   between the layout that wanted the key and this service, with a shorter count.
 3. Reconcile, when the delegate changed (§5). A resident whose key the builder no longer
    answers leaves, and its key joins the declined keys of step 6, where `main` clamps the count
    (`sliver_adaptor.rs:770-772`).
-4. Evict every resident the region does not contain and no lease holds. The leases are resolved
+4. Evict every resident the region does not contain, that did not stand at its kept key when the
+   service began (§6), and no lease holds. The leases are resolved
    again when the reconcile ran, since its updates may take or release one (`main` does the
    same, `sparse_children.rs:200-208`).
 5. `Build` only: merge the wanted keys in, the shown ones first when they are more than the
@@ -807,7 +813,7 @@ per pass. No element holds a copy, as ADR-0494 decides for every place: "the pla
 tree when it is needed", and "an element keeps no copy".
 
 ```rust
-// crates/flui-rendering/src/parent_data/lazy_slot.rs
+// crates/flui-rendering/src/lazy/slot.rs
 
 /// The position a lazy host gave a child, carried down to the child's render object.
 #[expect(
@@ -1075,7 +1081,11 @@ record is written by code that is generic over the key.
   a service asks (`keep_alive.rs:66-75`), and a `Drop` has no tree to ask.
 - **The kept key is part of the region.** A list whose header is stuck outside the band states
   `IndexBand::new(band).keeping(header)`. The host builds and keeps a key because the region
-  holds it, and no longer reads `kept_outside_band()` back from the render object.
+  holds it, and no longer reads `kept_outside_band()` back from the render object. The region may
+  name the key an item had before its data moved, when a layout builder rebuilds the host between
+  the layout and the service. So the child that stood at the kept key when the service began stays
+  through that service at whatever key the reconcile gives it, and the layout that follows names
+  its new one.
 
 ### §7 The offset index is keyed by a dense ordinal and names no key
 
@@ -1324,7 +1334,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
      documentation of `ChildLayout` says answers it)
      and `protocol/box_protocol.rs`, `storage/entry.rs`, `pipeline/owner.rs`,
      `pipeline/owner/layout.rs`, `subtree_arena.rs`, `construction.rs` and the removal of a node,
-     `semantics.rs` and `semantics/kept.rs`, `parent_data/lazy_slot.rs` (new),
+     `semantics.rs` and `semantics/kept.rs`, `lazy/slot.rs` (new),
      `parent_data/sliver_variants.rs`, the parent data of a cell, and two paragraphs of
      `ARCHITECTURE.md`.
    - flui-view: `element/lazy_children.rs` (new, with its tests, in place of
@@ -1574,10 +1584,11 @@ By tests of `flui-view`, which owns the map:
 | §5 items 4 and 5 | `a_held_child_that_moved_is_held_at_its_new_key`, and the existing `keyed_lazy_items_mount_update_and_move_without_copying_a_key` |
 | §5 item 7 | `a_keyed_child_moved_outside_the_region_stays_only_under_a_lease`, with and without the lease |
 | §6, the pinned keys | `the_pinned_keys_follow_a_pinned_child_that_moved`, `a_pinned_child_inside_the_region_is_not_among_the_pinned_keys` |
-| §6, the kept key | `a_kept_key_is_built_and_kept_by_the_region_alone` |
+| §6, the kept key | `a_kept_key_is_built_and_kept_by_the_region_alone`, `a_kept_child_whose_item_moved_after_the_layout_stays` |
+| §3, a source that shrank after the layout | `a_key_past_a_count_that_shrank_after_the_layout_is_not_asked_for` |
 | §6, a release | `releasing_the_last_hold_lays_its_host_out_and_the_child_leaves`, `a_release_that_leaves_its_holder_holding_marks_nothing`, `a_host_watches_from_its_mount_and_not_from_a_service` |
 | §6, many releases | `many_releases_between_two_services_mark_each_host_once`: a page of 200 holders unmounts under two lazy hosts, each host's handle is marked once, and a release after the next service pass began marks again |
-| §9, the other failure paths | the existing `sparse_children_global_key_matrix` |
+| §9, the other failure paths | the existing `lazy_children_global_key_matrix` |
 | The second target | `a_settled_lazy_pass_allocates_nothing`, with three leases held, one pinned child and a demand that holds declined keys as cases |
 
 `releasing_the_last_hold_lays_its_host_out_and_the_child_leaves` parks a held child outside the

@@ -1,8 +1,8 @@
 //! Integration tests for `GridView::builder` (RenderSliverGrid → the
 //! lazy-sliver element-wiring backend).
 //!
-//! A frame services the child-build requests `RenderSliverGrid::perform_layout`
-//! emitted, so a visible window settles over the frames the window presents
+//! A frame serves the demand `RenderSliverGrid::perform_layout`
+//! states, so a visible window settles over the frames the window presents
 //! after its mount.
 
 use flui_foundation::geometry::Size;

@@ -1119,9 +1119,8 @@ limit cuts is the rest of the cache window.
 The list owns its `Virtualizer`, and each writer of it has one rule:
 
 - the walk's `set_count` at the start of a pass repeats the count the lazy
-  element last told `set_item_count`, the count's one source; an index the demand holds as
-  declined (`ChildLayout::NoChild`) truncates the count there, and the
-  count the element reports next is the truth;
+  element last told `set_item_count`, the count's one source; the element clamps it there at the
+  first index its builder declines, and the count it reports next is the truth;
 - an answer the walk asks is stored the first time the walk reaches its index,
   against the first item visible at that layout's scroll offset;
 - the adaptive estimate re-hints only the items not yet asked, in a pass that

@@ -28,7 +28,7 @@
 //! blanket-impl line, not a new variant in this enum (the variant set
 //! is closed at the BEHAVIOR FAMILY level, not at the per-`V` level).
 
-use flui_rendering::parent_data::LazySlot;
+use flui_rendering::lazy::LazySlot;
 use std::fmt;
 use std::rc::Rc;
 

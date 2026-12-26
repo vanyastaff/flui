@@ -38,7 +38,7 @@ pub enum ParentDataSeed {
     SliverPhysical(SliverPhysicalParentData),
     /// [`SliverMultiBoxAdaptorParentData`] for [`RenderSliverList`] and
     /// `RenderSliverGrid` children — stamps the logical index so the
-    /// virtualizer band walk can find the child in `logical_to_slot`.
+    /// virtualizer band walk can find the child at its key.
     ///
     /// [`RenderSliverList`]: crate::traits::RenderSliver
     SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData),

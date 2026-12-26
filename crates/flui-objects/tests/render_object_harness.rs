@@ -11700,11 +11700,11 @@ fn harness_sliver_subtree_anchor_publishes_its_id_and_the_child_geometry() {
 fn harness_sliver_list_seeded_residents_laid_out_at_expected_offsets() {
     // Pre-seed 2 arena-resident children at logical indices 0 and 1 (48 px
     // each).  With no scrolling and a 3-item list, items 0 and 1 are present
-    // in the tree; the band walk lays them out from `logical_to_slot` and only
+    // in the tree; the band walk lays them out by their stamped keys and only
     // emits a request for the absent index 2.
     //
     // Fails before SliverMultiBoxAdaptor seeding is wired: without the seed the
-    // parent-data index is never stamped, logical_to_slot stays empty, and the
+    // parent-data index is never stamped, no child is found at its key, and the
     // walk fires requests for ALL 3 indices instead of just index 2.
     let mut run = RenderTester::mount(viewport(
         sliver_node(RenderSliverList::new(3, 48.0))
