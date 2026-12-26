@@ -43,26 +43,34 @@ impl<'a> LaidParagraph<'a> {
         self.to_root.transform_rect(&shown)
     }
 
+    /// The clips of the paragraphs around it in the render root's space, from the nearest outwards.
+    fn clips_around(&self, owner: &'a PipelineOwner) -> impl Iterator<Item = Rect> {
+        let tree = owner.render_tree();
+        std::iter::successors(tree.parent(self.id), |&at| tree.parent(at)).filter_map(move |at| {
+            // Most of what is around a text is no paragraph, and is asked nothing more.
+            paragraph_at(owner, at)?;
+            let around = Self::at(owner, at)?;
+            let clip = around.paragraph.clip(around.size)?;
+            Some(around.to_root.transform_rect(&clip))
+        })
+    }
+
+    /// The point of what is shown of the text nearest to `at`, a point of its own coordinates, in
+    /// the render root's space. Where a clip leaves none, the point is at the edge of that clip.
+    pub(super) fn nearest_shown(&self, owner: &'a PipelineOwner, at: Offset<f64>) -> Offset<f64> {
+        let at = nearest_in(&self.paragraph.shown_bounds(self.size), at);
+        let (x, y) = self.to_root.transform_point(at.dx, at.dy);
+        self.clips_around(owner)
+            .fold(Offset::new(x, y), |at, clip| nearest_in(&clip, at))
+    }
+
     /// Where the text is shown in the render root's space, as far as the paragraphs around it show
     /// it; `None` where one of them clips all of it away.
     pub(super) fn shown_box(&self, owner: &'a PipelineOwner) -> Option<ShownBox> {
         let lines = self.lines();
-        let mut rect = lines;
-        let mut at = self.id;
-        while let Some(around) = owner.render_tree().parent(at) {
-            at = around;
-            // Most of what is around a text is no paragraph, and is asked nothing more.
-            if paragraph_at(owner, at).is_none() {
-                continue;
-            }
-            let clip = Self::at(owner, at).and_then(|around| {
-                let clip = around.paragraph.clip(around.size)?;
-                Some(around.to_root.transform_rect(&clip))
-            });
-            if let Some(clip) = clip {
-                rect = rect.intersect(&clip)?;
-            }
-        }
+        let rect = self
+            .clips_around(owner)
+            .try_fold(lines, |rect, clip| rect.intersect(&clip))?;
         // A box that only touches the clip is outside it.
         (!rect.is_empty() || lines.is_empty()).then_some(ShownBox {
             rect,
@@ -85,12 +93,18 @@ impl ShownBox {
             return at;
         }
         // Short of the bottom, which is where the next line may start.
-        let bottom = (self.rect.bottom() - 0.01).max(self.rect.top());
-        Offset::new(
-            at.dx.max(self.rect.left()).min(self.rect.right()),
-            at.dy.max(self.rect.top()).min(bottom),
-        )
+        let mut rect = self.rect;
+        rect.max.y = (rect.bottom() - 0.01).max(rect.top());
+        nearest_in(&rect, at)
     }
+}
+
+/// The point of `rect` nearest to `at`.
+fn nearest_in(rect: &Rect, at: Offset<f64>) -> Offset<f64> {
+    Offset::new(
+        at.dx.max(rect.left()).min(rect.right()),
+        at.dy.max(rect.top()).min(rect.bottom()),
+    )
 }
 
 fn paragraph_at(owner: &PipelineOwner, id: RenderId) -> Option<&RenderParagraph> {

@@ -3,11 +3,15 @@
 //! sentence (ADR-0452 §6).
 
 use std::ops::Range;
+use std::time::Duration;
 
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_painting::typography::TextOverflow;
-use flui_testing::scenario::{Headless, Target};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::wire::Role as WireRole;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{Headless, Target, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, LifecycleContext, ViewExt};
 use flui_widgets::{
@@ -1008,5 +1012,84 @@ fn an_empty_text_in_a_selection_is_highlighted_once_it_has_words() {
     let last = scene.index_of("Lovelace");
     assert_eq!(scene.painted(last), Some(0.."Lovelace".len()));
     assert_eq!(copied(&mut scene).as_deref(), Some("da Lovelace wrote"));
+    scene.t.finish();
+}
+
+/// A touch down at `from` for `hold`, let go at `to`.
+fn touch(scene: &mut Scene, from: LogicalPoint, hold: u64, to: LogicalPoint) {
+    let finger = Pointer::touch(from)
+        .down()
+        .hold(Duration::from_millis(hold))
+        .move_to(to, Duration::from_millis(192))
+        .up();
+    scene.t.perform(&Gesture::new().pointer(finger).build());
+    scene.settle();
+}
+
+/// The end of the selection in a chip an ellipsis comes to hide is at the chip's place, and so is
+/// its handle; it is back in the chip once there is room for it.
+#[test]
+fn the_handle_of_an_end_in_a_chip_an_ellipsis_hides_stands_at_its_place() {
+    fn leaders(scene: &mut Scene) -> usize {
+        let frame = scene.t.frame();
+        let layers = frame.layers();
+        layers.kinds().filter(|kind| *kind == "Leader").count()
+    }
+    let mut scene = Scene::over(cut_at(380.0));
+    let (host, name) = (scene.index_of("some"), scene.index_of(NAME));
+    let chip = scene.paragraphs()[name].rect;
+    let left = scene.at(name, 0.0);
+    // The middle of the handle of an end on the line, `dx` from `at` along it.
+    let handle = |at: LogicalPoint, dx: f64| LogicalPoint::new(at.x + dx, chip.bottom() + 11.0);
+    // On "and", whose handle is a space short of the chip.
+    let word = shifted(left, -12.0);
+    touch(&mut scene, word, 800, word);
+    assert_eq!(scene.selected().as_deref(), Some("and"));
+    let inside = scene.at(name, 0.66);
+    touch(&mut scene, handle(left, -4.0), 16, handle(inside, 0.0));
+    assert_eq!(scene.selected().as_deref(), Some("and Ad"));
+    assert_eq!(leaders(&mut scene), 2);
+
+    scene.replace(cut_at(90.0));
+    assert_eq!(leaders(&mut scene), 2, "both ends stand in the paragraph");
+
+    scene.replace(cut_at(380.0));
+    assert_eq!(leaders(&mut scene), 2);
+    let after = scene.at(host, 1.0);
+    touch(&mut scene, handle(inside, 0.0), 16, handle(after, 4.0));
+    assert_eq!(scene.selected().as_deref(), Some("and Ada too"));
+    scene.t.finish();
+}
+
+/// The toolbar stands over what is seen of a selection in a chip that the paragraph around it cuts.
+#[test]
+fn a_toolbar_stands_over_the_shown_part_of_a_chip_the_paragraph_clips() {
+    let text = Text::rich(
+        InlineContentBuilder::new()
+            .text("To ")
+            .widget(Text::new("alphabetagammadeltaepsilonzetaeta").wrap(false))
+            .build(),
+    )
+    .wrap(false)
+    .overflow(TextOverflow::Clip);
+    let row = Row::new((
+        SizedBox::new(150.0, 20.0),
+        SizedBox::new(100.0, 20.0).child(text),
+    ))
+    .main_axis_size(MainAxisSize::Min);
+    let area = Column::new((SizedBox::new(400.0, 80.0), row))
+        .cross_axis_alignment(CrossAxisAlignment::Start);
+    let mut scene = Scene::over(area.boxed());
+    let chip = scene.index_of("alpha");
+    let left = scene.at(chip, 0.0);
+    let word = shifted(left, 10.0);
+    touch(&mut scene, word, 800, word);
+    assert!(scene.painted(chip).is_some(), "the word is selected");
+    let toolbar = scene.t.rect(&find::role(WireRole::Toolbar)).center().x;
+    let shown = f64::midpoint(left.x, 250.0);
+    assert!(
+        (toolbar - shown).abs() < 1.0,
+        "over {shown}, not at {toolbar}"
+    );
     scene.t.finish();
 }

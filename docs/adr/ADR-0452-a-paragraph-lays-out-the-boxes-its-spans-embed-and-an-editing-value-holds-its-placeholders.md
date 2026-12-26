@@ -2039,6 +2039,8 @@ Each change carries its `changelog.d` fragment (§8).
   end in a chip),
   `a_selection_on_a_page_that_is_not_shown_stands_as_texts_join` (with semantics on and off),
   `a_chip_past_a_line_limit_is_tinted_once_when_there_is_room_for_it`,
+  `the_handle_of_an_end_in_a_chip_an_ellipsis_hides_stands_at_its_place`,
+  `a_toolbar_stands_over_the_shown_part_of_a_chip_the_paragraph_clips`,
   `a_chip_that_leaves_hands_its_end_to_the_text_around_it`,
   `select_all_takes_a_text_in_a_chip_in_its_place`,
   `the_line_keys_take_an_end_in_a_chip_from_its_place_in_the_line`,

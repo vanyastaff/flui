@@ -26,6 +26,7 @@ use flui_painting::text_boundaries;
 use flui_painting::typography::{LineMetrics, TextAffinity, TextPosition};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
+use flui_rendering::pipeline::PipelineOwner;
 use flui_semantics::{DocumentPosition, DocumentSelection};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
@@ -129,12 +130,18 @@ impl SelectionModel {
         entry: &SelectableEntry,
         f: impl FnOnce(&RenderParagraph, &Matrix4, Size) -> Option<R>,
     ) -> Option<R> {
+        self.with_laid(entry, |_, laid| f(laid.paragraph, &laid.to_root, laid.size))
+    }
+
+    /// [`with_paragraph`](Self::with_paragraph), with the render tree the paragraph is laid out in.
+    fn with_laid<R>(
+        &self,
+        entry: &SelectableEntry,
+        f: impl for<'a> FnOnce(&'a PipelineOwner, &LaidParagraph<'a>) -> Option<R>,
+    ) -> Option<R> {
         let pipeline = self.pipeline.borrow().clone()?;
         pipeline
-            .try_with_layout(|owner| {
-                let laid = LaidParagraph::of(owner, &entry.subtree)?;
-                f(laid.paragraph, &laid.to_root, laid.size)
-            })
+            .try_with_layout(|owner| f(owner, &LaidParagraph::of(owner, &entry.subtree)?))
             .flatten()
     }
 
@@ -151,33 +158,33 @@ impl SelectionModel {
         Some((covered.order, rank, at))
     }
 
-    /// Runs `f` on the paragraph holding `side`'s end, with its size, its transform
-    /// to the render root and the end's position in its plain text. The start sits on the line
-    /// after it and the end on the line it ends, as the paragraph publishes them, where the
-    /// highlight ends: on the current text's grapheme boundaries.
+    /// Runs `f` on the laid-out paragraph holding `side`'s end, with the render tree it is laid out
+    /// in and the end's position in its plain text. The start sits on the line after it and the end
+    /// on the line it ends, as the paragraph publishes them, where the highlight ends: on the current
+    /// text's grapheme boundaries.
     fn with_end<R>(
         &self,
         side: HandleSide,
-        f: impl FnOnce(&RenderParagraph, Size, &Matrix4, TextPosition) -> Option<R>,
+        f: impl for<'a> FnOnce(&'a PipelineOwner, &LaidParagraph<'a>, TextPosition) -> Option<R>,
     ) -> Option<R> {
         let (ordered, index, at) = self.end(side)?;
-        self.with_paragraph(&ordered[index].entry, |paragraph, to_root, size| {
-            let byte = text_boundaries::grapheme_floor(&paragraph.plain_text(), at.byte());
+        self.with_laid(&ordered[index].entry, |owner, laid| {
+            let byte = text_boundaries::grapheme_floor(&laid.paragraph.plain_text(), at.byte());
             let position = if side == HandleSide::End {
                 TextPosition::upstream(byte)
             } else {
                 TextPosition::downstream(byte)
             };
-            f(paragraph, size, to_root, position)
+            f(owner, laid, position)
         })
     }
 
     /// Where `side`'s end sits: the middle of what is shown of its line, in render-root
     /// coordinates, and how high that is, as the leader of its handle is.
     pub(super) fn end_line(&self, side: HandleSide) -> Option<(Offset<f64>, f64)> {
-        self.with_end(side, |paragraph, size, to_root, position| {
-            let caret = paragraph.shown_caret(position, size);
-            let (x, y) = to_root.transform_point(caret.left(), caret.center().y);
+        self.with_end(side, |_, laid, position| {
+            let caret = laid.paragraph.shown_caret(position, laid.size);
+            let (x, y) = laid.to_root.transform_point(caret.left(), caret.center().y);
             Some((Offset::new(x, y), caret.height()))
         })
     }
@@ -186,26 +193,20 @@ impl SelectionModel {
     /// `side`'s end, and the height of its line: a clip hides the handle of an end past it, and
     /// the menu stays with what is seen of the selection.
     pub(super) fn shown_end_line(&self, side: HandleSide) -> Option<(Offset<f64>, f64)> {
-        self.with_end(side, |paragraph, size, to_root, position| {
-            let (caret, shown) = (
-                paragraph.shown_caret(position, size),
-                paragraph.shown_bounds(size),
-            );
-            let (x, y) = to_root.transform_point(
-                caret.left().clamp(shown.left(), shown.right()),
-                caret.center().y.clamp(shown.top(), shown.bottom()),
-            );
-            Some((Offset::new(x, y), caret.height()))
+        self.with_end(side, |owner, laid, position| {
+            let caret = laid.paragraph.shown_caret(position, laid.size);
+            let at = Offset::new(caret.left(), caret.center().y);
+            Some((laid.nearest_shown(owner, at), caret.height()))
         })
     }
 
     /// The direction of the run `side`'s end sits in, while it is laid out:
     /// see [`run_direction_at`].
     pub(super) fn end_run_direction(&self, side: HandleSide) -> Option<TextDirection> {
-        self.with_end(side, |paragraph, _, _, position| {
-            let painter = paragraph.painter();
+        self.with_end(side, |_, laid, position| {
+            let painter = laid.paragraph.painter();
             run_direction_at(
-                &paragraph.plain_text(),
+                &laid.paragraph.plain_text(),
                 position,
                 |range| painter.boxes_for_selection(range.start, range.end),
                 painter.text_direction(),
