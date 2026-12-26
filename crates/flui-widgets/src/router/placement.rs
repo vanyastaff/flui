@@ -915,26 +915,16 @@ impl<R: Routable> RouterShared<R> {
         (RouterRetiredValues(released), RouterRetiredValues(left))
     }
 
-    /// Give `value` to the result of the top entry, which leaves with it. It
-    /// is dropped when nobody waits for a value of its type.
-    pub(super) fn give_top(&self, value: AnyResult) {
-        let Some(top) = self.stack.borrow().last().map(|top| top.key) else {
-            return;
-        };
-        self.give(top, value);
-    }
-
-    /// Give `value` to the result of the entry `key`, as
-    /// [`give_top`](Self::give_top) does.
-    pub(super) fn give(&self, key: EntryKey, value: AnyResult) {
-        let refused = {
-            let mut results = self.results.borrow_mut();
-            match results.iter_mut().find(|(entry, _)| *entry == key) {
-                Some((_, result)) => result.give(value),
-                None => Some(value),
-            }
-        };
-        drop(refused);
+    /// Give `value` to the result of the entry `key`, which leaves with it.
+    /// Gives it back when nobody waits for a value of its type: the caller
+    /// drops it once the entry is off the stack, since its `Drop` may
+    /// navigate.
+    pub(super) fn give(&self, key: EntryKey, value: AnyResult) -> Option<AnyResult> {
+        let mut results = self.results.borrow_mut();
+        match results.iter_mut().find(|(entry, _)| *entry == key) {
+            Some((_, result)) => result.give(value),
+            None => Some(value),
+        }
     }
 
     /// Stop observing `placement`'s navigator and forget its pages: its

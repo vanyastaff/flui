@@ -165,7 +165,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
     let head_binding = reads_head.then(|| quote!(let #head = #read.head();));
-    let result_type = result_type(&routes, &widgets);
+    let result_type = result_type(name, &routes, &widgets);
     let nest::Generated { nest_site, impls } = nest::generate(name, &routes, &widgets);
     Ok(quote! {
         const _: () = {
@@ -211,7 +211,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 /// `fn result_type`: what each `#[route]` variant declares with `returns`, and
 /// what the child of a `#[nest]` variant answers. Nothing when every variant
 /// returns `()`, which is the trait's default.
-fn result_type(routes: &[Route<'_>], widgets: &Path) -> TokenStream {
+fn result_type(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> TokenStream {
     let child = local("child");
     let arms: Vec<TokenStream> = routes
         .iter()
@@ -224,8 +224,9 @@ fn result_type(routes: &[Route<'_>], widgets: &Path) -> TokenStream {
                 return Some(quote!(Self::#variant { .. } => #declared,));
             }
             let Child { member, .. } = route.child.as_ref()?;
+            let marker = nest::marker(name, route);
             Some(quote! {
-                Self::#variant { #member: #child, .. } => #widgets::Routable::result_type(
+                Self::#variant { #member: #child, .. } => #widgets::__derive::child_result_type::<Self, #marker>(
                     ::core::ops::Deref::deref(#child),
                 ),
             })
@@ -1268,6 +1269,7 @@ mod tests {
             );
         }
     }
+
     #[test]
     fn every_refusal_of_a_route_type_is_reported_in_one_build() {
         let input: DeriveInput = parse_quote! {

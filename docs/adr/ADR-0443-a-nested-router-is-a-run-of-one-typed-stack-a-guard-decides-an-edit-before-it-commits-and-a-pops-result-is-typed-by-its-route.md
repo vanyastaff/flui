@@ -877,7 +877,7 @@ pub enum PopOutcome { Popped, Refused }
   `replacing_the_top_run_with_a_value_of_the_run_below_joins_it`,
   `replacing_a_runs_bottom_entry_replaces_its_shell`,
   `a_go_that_leaves_a_run_moves_both_navigators`, `a_go_whose_page_fails_to_build_changes_nothing`,
-  `a_push_into_a_run_no_outlet_placed_yet_resolves_without_its_value`,
+  `a_push_into_a_run_no_outlet_placed_yet_resolves_to_its_value`,
   `a_run_left_while_its_outlet_is_mounted_starts_again_with_a_new_one`,
   `an_outlet_takes_a_new_page_function_to_its_pages`, `an_outlet_remounted_places_its_run`,
   `a_second_outlet_for_one_run_shows_nothing`, `an_outlet_under_no_shell_shows_nothing`,

@@ -17,7 +17,7 @@ use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, stack_of};
 use super::run::{EntryKey, RunKey, RunPath};
 use crate::navigator::route::AnyResult;
-use crate::navigator::{NavigatorHandle, ResultType};
+use crate::navigator::{NavigatorHandle, ResultType, RouteId};
 
 impl<R: Routable> RouterShared<R> {
     /// Whether an edit may run now: the router is mounted, its guard is not
@@ -236,7 +236,9 @@ impl<R: Routable> RouterShared<R> {
     /// outer navigator's top page, unless it is the last.
     ///
     /// Refuses a value of another type than what is on top returns, and moves
-    /// nothing (ADR-0443 §6).
+    /// nothing (ADR-0443 §6). Answers `false` when the route's own
+    /// `result_type` moved the top: what the caller meant to pop is covered or
+    /// gone.
     pub(super) fn pop_top(
         &self,
         within: Option<RunKey>,
@@ -250,14 +252,18 @@ impl<R: Routable> RouterShared<R> {
         self.require_current(within)?;
         if let Some(value) = result.as_ref() {
             let asked = value.result_type();
+            let read = self.on_top(&navigator);
             let declared = self.top_result_type(&navigator);
+            // The route's own code ran.
+            self.require_current(within)?;
+            if self.on_top(&navigator) != read {
+                return Ok(false);
+            }
             if let Some(declared) = declared
                 && declared != asked
             {
                 return Err(RouterError::ResultType { declared, asked });
             }
-            // The route's own code ran.
-            self.require_current(within)?;
         }
         if self.popup_on_top(&navigator) {
             return Ok(navigator.pop_erased(result.take()));
@@ -267,10 +273,13 @@ impl<R: Routable> RouterShared<R> {
             PopTarget::Unplaced => {
                 // Told also when a result the entry held ends in a panic.
                 let _told = self.announce_on_exit();
-                if let Some(value) = result.take() {
-                    self.give_top(value);
+                if let Some(top) = self.top_key() {
+                    *result = result.take().and_then(|value| self.give(top, value));
                 }
-                Ok(self.take_unplaced_top().is_some())
+                let popped = self.take_unplaced_top().is_some();
+                // What nobody waits for drops with the entry off the stack.
+                drop(result.take());
+                Ok(popped)
             }
             PopTarget::Outer if self.stack.borrow().len() <= 1 => Ok(false),
             PopTarget::Outer => {
@@ -280,15 +289,30 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// What a pop would take off returns: a popup, on `navigator`, the outer
-    /// one, or on an `Outlet`'s, else the top entry. `None` for an empty stack.
+    /// The popup a pop would take off, on `navigator`, the outer one, or on an
+    /// `Outlet`'s, with the navigator that holds it.
+    fn top_popup(&self, navigator: &NavigatorHandle) -> Option<(NavigatorHandle, RouteId)> {
+        let holds = if self.popup_on_top(navigator) {
+            navigator.clone()
+        } else {
+            self.covering_popup()?
+        };
+        let popup = holds.current()?;
+        Some((holds, popup))
+    }
+
+    /// What a pop would take off: the popup, if there is one, and the top
+    /// entry.
+    fn on_top(&self, navigator: &NavigatorHandle) -> (Option<RouteId>, Option<EntryKey>) {
+        let popup = self.top_popup(navigator).map(|(_, popup)| popup);
+        (popup, self.top_key())
+    }
+
+    /// What a pop would take off returns: a popup, else the top entry. `None`
+    /// for an empty stack.
     fn top_result_type(&self, navigator: &NavigatorHandle) -> Option<ResultType> {
-        let popup = |navigator: &NavigatorHandle| navigator.result_type(navigator.current()?);
-        if self.popup_on_top(navigator) {
-            return popup(navigator);
-        }
-        if let Some(covered) = self.covering_popup() {
-            return popup(&covered);
+        if let Some((holds, popup)) = self.top_popup(navigator) {
+            return holds.result_type(popup);
         }
         self.top_entry().map(|top| top.route.result_type())
     }

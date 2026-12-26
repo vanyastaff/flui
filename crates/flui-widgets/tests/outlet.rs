@@ -69,8 +69,21 @@ enum SettingsRoute {
     Privacy,
     #[route("/security", returns = i32)]
     Security,
+    #[route("/gate", returns = OnDrop)]
+    Gate,
     #[route("/note/:fuse")]
     Note { fuse: Fuse },
+}
+
+/// A value that runs code of its own as it drops.
+struct OnDrop(Option<Box<dyn FnOnce()>>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        if let Some(run) = self.0.take() {
+            run();
+        }
+    }
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -1036,6 +1049,52 @@ fn a_waker_of_a_pages_result_may_navigate() {
         ]
     );
     assert_eq!(seen.inner_pages(), 2, "the page the waker pushed is shown");
+}
+
+#[test]
+fn a_value_nobody_awaits_drops_once_its_page_has_left() {
+    let gate = || settings(SettingsRoute::Gate);
+    let (index, security) = (
+        settings(SettingsRoute::Index),
+        settings(SettingsRoute::Security),
+    );
+    // What is pushed, whether its pages are placed before the pop, and what is
+    // left once the value has pushed `Security`.
+    let cases = [
+        (vec![gate()], true, vec![AppRoute::Home, security.clone()]),
+        (
+            vec![index.clone(), gate()],
+            true,
+            vec![AppRoute::Home, index.clone(), security.clone()],
+        ),
+        (
+            vec![index.clone(), gate()],
+            false,
+            vec![AppRoute::Home, index.clone(), security.clone()],
+        ),
+    ];
+    for (pushed, placed, left) in cases {
+        let (mut t, seen, _) = open(vec![AppRoute::Home]);
+        let router = seen.router();
+        for route in &pushed {
+            router.push(route.clone()).expect("the Router takes it");
+            if placed {
+                settle(&mut t);
+            }
+        }
+        let value = OnDrop(Some(Box::new({
+            let (router, security) = (router.clone(), security.clone());
+            move || {
+                router
+                    .push(security)
+                    .expect("a value that drops may navigate");
+            }
+        })));
+        assert_eq!(router.pop_with(value), Ok(true));
+        assert_eq!(router.stack(), left, "{pushed:?}, placed: {placed}");
+        settle(&mut t);
+        assert_eq!(router.stack(), left, "{pushed:?}, placed: {placed}");
+    }
 }
 
 #[test]

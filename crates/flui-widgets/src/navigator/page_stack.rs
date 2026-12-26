@@ -27,17 +27,19 @@ pub(crate) trait PageStack {
 
     /// Take the top entry off, on the navigator that shows it, while `route`
     /// stands for that entry, with the value taken out of `result` for the
-    /// entry's result. Answers whether it went.
-    fn pop(&self, route: RouteId, result: &mut Option<AnyResult>) -> bool;
+    /// entry's result. Answers whether it went; the error is what the entry
+    /// returns, when `result` holds a value of another type.
+    fn pop(&self, route: RouteId, result: &mut Option<AnyResult>) -> Result<bool, ResultType>;
 
     /// What the top entry `route` stands for returns; `None` for a route that
     /// is no page of this stack.
     fn result_type(&self, route: RouteId) -> Option<ResultType>;
 
-    /// Give `value` to the result of the entry that leaves with the page
-    /// `route`, which was popped with it. Gives it back for a route that is no
-    /// page of this stack.
-    fn give_result(&self, route: RouteId, value: AnyResult) -> Option<AnyResult>;
+    /// Give the value to the result of the entry that leaves with the page
+    /// `route`, which was popped with it. Leaves it when nobody waits for a
+    /// value of its type. Answers whether `route` is a page of this stack.
+    /// Runs no code of the application.
+    fn give_result(&self, route: RouteId, value: &mut Option<AnyResult>) -> bool;
 
     /// Ask the top entry to leave, honouring the scopes of its pages, while
     /// `route` stands for it. Answers whether the request was handled.

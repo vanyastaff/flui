@@ -408,6 +408,8 @@ impl NavigatorShared {
     fn apply(&self, mut outcome: FlushOutcome) {
         let mut failure = flui_foundation::panic::FirstPanic::new();
         let mut not_taken = Vec::new();
+        // Values of a Router's pages that nobody waits for.
+        let mut unawaited = Vec::new();
         // 0. Everything the flush owed to user code, **in the order it was
         //    produced** — a multi-pass flush must not deliver a later pass's
         //    refusal ahead of an earlier pass's pop — and before the observers
@@ -443,17 +445,23 @@ impl NavigatorShared {
                         expected,
                         value,
                     } => {
-                        let left = match self.page_stack() {
-                            Some(stack) => failure
-                                .contain(|| stack.give_result(route, value))
-                                .flatten(),
-                            None => Some(value),
-                        };
-                        not_taken.extend(left.map(|value| UndeliveredResult::TypeMismatch {
-                            route,
-                            expected,
-                            value,
-                        }));
+                        // Whatever is left is dropped below, once the pop is
+                        // told: its `Drop` may navigate.
+                        let mut value = Some(value);
+                        let is_page = self
+                            .page_stack()
+                            .is_some_and(|stack| stack.give_result(route, &mut value));
+                        if let Some(value) = value {
+                            if is_page {
+                                unawaited.push(value);
+                            } else {
+                                not_taken.push(UndeliveredResult::TypeMismatch {
+                                    route,
+                                    expected,
+                                    value,
+                                });
+                            }
+                        }
                     }
                     DeferredEffect::LocalHistoryPopped(route) => {
                         let modals =
@@ -546,6 +554,9 @@ impl NavigatorShared {
             failure.contain(|| self.overlay.rearrange(&ordered));
         }
         failure.contain(|| report_undelivered("pop", not_taken));
+        for value in unawaited {
+            failure.retire(value);
+        }
         failure.retire(outcome);
         failure.resume();
     }

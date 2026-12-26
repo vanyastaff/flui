@@ -153,9 +153,8 @@ impl PageHandle {
     /// `Ok(false)` when the route is present but not current, or is a Router's
     /// last page, or the Router's guard is deciding an edit; nothing is popped.
     pub fn pop(&self) -> Result<bool, PageError> {
-        Ok(self
-            .current()?
-            .is_some_and(|navigator| self.pop_on(&navigator, &mut None)))
+        self.current()?
+            .map_or(Ok(false), |navigator| self.pop_on(&navigator, &mut None))
     }
 
     /// Pop this route, delivering `value` to whoever awaits its
@@ -170,33 +169,38 @@ impl PageHandle {
     /// current and returns another type than `T`. A refused or unpopped `value`
     /// is dropped after every navigator borrow is released.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
-        let Some(navigator) = self.current()? else {
-            return Ok(false);
-        };
-        let asked = ResultType::of::<T>();
-        let declared = stack_of(&navigator, self.route)
-            .and_then(|stack| stack.result_type(self.route))
-            .or_else(|| navigator.result_type(self.route));
-        if let Some(declared) = declared
-            && declared != asked
-        {
-            return Err(PageError::ResultType { declared, asked });
-        }
-        Ok(self.pop_on(&navigator, &mut Some(AnyResult::new(value))))
+        self.current()?.map_or(Ok(false), |navigator| {
+            self.pop_on(&navigator, &mut Some(AnyResult::new(value)))
+        })
     }
 
     /// Pop this route, current on `navigator`, with the value taken out of
     /// `result`: through the stack it is a page of, else on `navigator` alone.
-    fn pop_on(&self, navigator: &NavigatorHandle, result: &mut Option<AnyResult>) -> bool {
-        match stack_of(navigator, self.route) {
-            // An entry of the page's own history goes before the page.
-            Some(stack)
-                if !(stack.is_top_page(self.route) && navigator.pops_internally(self.route)) =>
-            {
-                stack.pop(self.route, result)
-            }
-            _ => navigator.pop_erased(result.take()),
+    /// Refuses a value of another type than what would leave returns.
+    fn pop_on(
+        &self,
+        navigator: &NavigatorHandle,
+        result: &mut Option<AnyResult>,
+    ) -> Result<bool, PageError> {
+        let asked = result.as_ref().map(AnyResult::result_type);
+        let refused = |declared| match asked {
+            Some(asked) if asked != declared => Err(PageError::ResultType { declared, asked }),
+            _ => Ok(()),
+        };
+        let Some(stack) = stack_of(navigator, self.route) else {
+            navigator.result_type(self.route).map_or(Ok(()), refused)?;
+            return Ok(navigator.pop_erased(result.take()));
+        };
+        // An entry of the page's own history goes before the page.
+        if stack.is_top_page(self.route) && navigator.pops_internally(self.route) {
+            stack.result_type(self.route).map_or(Ok(()), refused)?;
+            return Ok(
+                navigator.current() == Some(self.route) && navigator.pop_erased(result.take())
+            );
         }
+        stack
+            .pop(self.route, result)
+            .or_else(|declared| refused(declared).map(|()| false))
     }
 
     /// Push `popup` over this route: a dialog, a menu or a sheet,

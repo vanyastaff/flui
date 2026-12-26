@@ -308,7 +308,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   `replace` and `go` siblings, `router_push_preserves_its_commit_after_an_observer_panic`); the
   typed result in `crates/flui-widgets/tests/router.rs`:
   `push_for_result_resolves_to_the_value_the_page_is_popped_with` (an `Rc` value, which is not
-  `Send`), `a_router_result_of_another_type_is_a_type_mismatch`,
+  `Send`), `pop_with_a_value_of_another_type_keeps_the_page`,
   `a_page_left_without_a_value_resolves_to_none` (a pop, a replace, a `go`),
   `an_unmounted_router_resolves_its_pending_results_to_none` and the `terminal-result-waker` row
   of `router_observer_failure_and_terminal_retirement`, with the `compile_fail` doctest on

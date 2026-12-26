@@ -47,7 +47,7 @@ enum AppRoute {
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum PaneRoute {
-    #[route("/", returns = i32)]
+    #[route("/", returns = u8)]
     Index,
     #[route("/privacy", returns = i32)]
     Privacy,
@@ -303,13 +303,12 @@ fn a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell() {
     let seen = Rc::new(Seen::default());
     let mut host = open(vec![AppRoute::Home], &seen);
     let router = seen.router();
-    let push = |route| router.push_for_result::<i32>(route).expect("a push");
-    let first = push(index());
+    let first = router.push_for_result::<u8>(index()).expect("a push");
     settle(&mut host);
-    let second = push(privacy());
+    let second = router.push_for_result::<i32>(privacy()).expect("a push");
     settle(&mut host);
     assert_eq!(page(&seen.shell).pop_with(1), Ok(true));
-    assert_eq!(page(&seen.index).pop_with(2), Ok(true));
+    assert_eq!(page(&seen.index).pop_with(2_u8), Ok(true));
     settle(&mut host);
     assert_eq!(second.try_take(), Some(Some(1)));
     assert_eq!(first.try_take(), Some(Some(2)));
@@ -418,6 +417,49 @@ fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
 
 /// A pop made from a page's scope: whether it was handled.
 type SeenPop = fn(&Seen) -> bool;
+
+/// `[Home, Index, Privacy]`, both pages of the run awaited, and `below` run
+/// from the scope of `Privacy` as it pops with 1: what `Index` and `Privacy`
+/// resolve to, and what `below` answered.
+fn popped_below_a_page_that_leaves(
+    below: fn(&Seen) -> bool,
+) -> (Option<Option<u8>>, Option<Option<i32>>, bool) {
+    let seen = Rc::new(Seen::default());
+    let mut app = open(vec![AppRoute::Home], &seen);
+    let router = seen.router();
+    let first = router.push_for_result::<u8>(index()).expect("a push");
+    settle(&mut app);
+    let second = router.push_for_result::<i32>(privacy()).expect("a push");
+    settle(&mut app);
+    let popped = Rc::new(Cell::new(false));
+    *seen.on_leave.borrow_mut() = Some(Box::new({
+        let (seen, popped) = (Rc::clone(&seen), Rc::clone(&popped));
+        move || popped.set(below(&seen))
+    }));
+    assert_eq!(router.pop_with(1), Ok(true));
+    settle(&mut app);
+    assert_eq!(seen.stack(), [AppRoute::Home]);
+    (first.try_take(), second.try_take(), popped.get())
+}
+
+#[test]
+fn a_scope_that_pops_again_does_not_lose_the_result() {
+    let resolved = popped_below_a_page_that_leaves(|seen| seen.router().pop() == Ok(true));
+    assert_eq!(resolved, (Some(None), Some(Some(1)), true));
+}
+
+#[test]
+fn a_shell_pops_with_a_value_of_the_entry_below_the_one_that_leaves() {
+    let ways: [SeenPop; 3] = [
+        |seen| page(&seen.shell).pop_with(5_u8) == Ok(true),
+        |seen| page(&seen.index).pop_with(5_u8) == Ok(true),
+        |seen| seen.router().pop_with(5_u8) == Ok(true),
+    ];
+    for way in ways {
+        let resolved = popped_below_a_page_that_leaves(way);
+        assert_eq!(resolved, (Some(Some(5)), Some(Some(1)), true));
+    }
+}
 
 #[test]
 fn a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it() {

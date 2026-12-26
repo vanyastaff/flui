@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use flui_foundation::Listenable;
 use flui_testing::scenario::Tester;
+use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
@@ -820,4 +821,68 @@ fn an_edit_of_the_router_from_build_is_refused() {
         outcome.take(),
         Some([refusal(), refusal(), refusal(), refusal()])
     );
+}
+
+/// A hand-written route type whose `First` navigates, while [`DETOUR`] is set,
+/// when it is asked what its page returns.
+#[derive(Debug, Clone, PartialEq)]
+enum Asked {
+    Home,
+    First,
+    Second,
+}
+
+impl Routable for Asked {
+    fn to_path(&self) -> RoutePath {
+        let path = match self {
+            Self::Home => "/",
+            Self::First => "/first",
+            Self::Second => "/second",
+        };
+        RoutePath::parse(path).expect("a literal path")
+    }
+
+    fn from_path(path: &RoutePath) -> Result<Self, RouteParseError> {
+        [Self::Home, Self::First, Self::Second]
+            .into_iter()
+            .find(|route| route.to_path() == *path)
+            .ok_or_else(|| RouteParseError::NoMatch { path: path.clone() })
+    }
+
+    fn result_type(&self) -> ResultType {
+        if *self == Self::First {
+            let detour = DETOUR.take();
+            if let Some(detour) = detour {
+                detour();
+            }
+            return ResultType::of::<u32>();
+        }
+        ResultType::of::<bool>()
+    }
+}
+
+#[test]
+fn a_pop_whose_route_navigates_as_it_is_asked_its_type_pops_nothing() {
+    let handle = Rc::new(RefCell::new(None));
+    let router = Router::new(Asked::Home, {
+        let handle = Rc::clone(&handle);
+        move |_: &Asked, ctx: &dyn BuildContext| {
+            *handle.borrow_mut() = Router::<Asked>::of(ctx).ok();
+            SizedBox::new(10.0, 10.0).boxed()
+        }
+    })
+    .restore(Restore::new(vec![Asked::Home, Asked::First]));
+    let mut t = Tester::mount(router);
+    settle(&mut t);
+    let router = handle.borrow().clone().expect("a page was built");
+    DETOUR.set(Some(Box::new({
+        let router = router.clone();
+        move || router.push(Asked::Second).expect("a push")
+    })));
+    assert_eq!(router.pop_with(7_u32), Ok(false));
+    settle(&mut t);
+    assert_eq!(router.stack(), [Asked::Home, Asked::First, Asked::Second]);
+    assert_eq!(router.pop(), Ok(true));
+    assert_eq!(router.pop_with(7_u32), Ok(true));
+    assert_eq!(router.stack(), [Asked::Home]);
 }

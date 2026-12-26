@@ -3554,7 +3554,9 @@ its `Router`'s route type, and a value the page needs travels in that value.
 reported exactly once, and dropped outside any guard. Its `Drop` is user code,
 and user code that runs under the history borrow and re-enters the navigator
 panics on a second borrow. `warn` when there was no route to deliver to; `error`
-when a route received it and the type did not match its `Output`.
+when a route received it and the type did not match its `Output`. A page of a
+Router is popped with a value of its declared type alone, so one nobody waits
+for is dropped there, not reported.
 
 The undelivered paths are not the edge cases a reader expects: an empty stack,
 a top mid-exit-transition, a target already completed, an id belonging to
@@ -3803,7 +3805,7 @@ run does not pop itself.
 `replacing_a_runs_bottom_entry_replaces_its_shell`,
 `a_go_that_leaves_a_run_moves_both_navigators`,
 `a_go_whose_page_fails_to_build_changes_nothing`,
-`a_push_into_a_run_no_outlet_placed_yet_resolves_without_its_value`,
+`a_push_into_a_run_no_outlet_placed_yet_resolves_to_its_value`,
 `a_run_left_while_its_outlet_is_mounted_starts_again_with_a_new_one`,
 `an_outlet_takes_a_new_page_function_to_its_pages`,
 `an_outlet_remounted_places_its_run`,
@@ -4129,7 +4131,9 @@ released, and `PageStack::give_result` hands it to the entry the page shows. An
 entry whose `Outlet` has not placed it yet, and one another `Outlet` takes
 over, thus deliver their value, and a run handle's replacement of its bottom entry,
 which keeps its shell page, ends the replaced entry's result. A value nobody
-awaits is reported and dropped.
+awaits, a plain `push` or a redirect to a page of another type, is dropped in
+silence once the pop is told, so a `Drop` that navigates finds the stack
+without the entry.
 
 Every exit resolves the result: a value, or `None` for an entry that leaves
 without one (a pop, a replace, a `go` that drops it, an unmount), and for a
@@ -4148,7 +4152,15 @@ undelivered.
 `an_unmounted_router_resolves_its_pending_results_to_none` and the
 `terminal-result-waker` row of `router_observer_failure_and_terminal_retirement`
 (`crates/flui-widgets/tests/router.rs`), `an_unmounted_navigators_owed_removal_is_severed`
-(`crates/flui-widgets/tests/navigator.rs`), and `tests/ui/route_result_is_not_send.rs` on
+(`crates/flui-widgets/tests/navigator.rs`), `a_result_outlives_the_outlet_that_showed_its_page`,
+`a_waker_of_a_pages_result_may_navigate`,
+`a_value_nobody_awaits_drops_once_its_page_has_left`
+(`crates/flui-widgets/tests/outlet.rs`),
+`a_replaced_bottom_entry_takes_its_result_with_it`
+(`crates/flui-widgets/tests/nested_router.rs`),
+`a_scope_that_pops_again_does_not_lose_the_result`,
+`a_shell_pops_with_a_value_of_the_entry_below_the_one_that_leaves`
+(`crates/flui-widgets/tests/run_back.rs`), and `tests/ui/route_result_is_not_send.rs` on
 `RouteResult`.
 
 ### Navigation commits precede observer effects

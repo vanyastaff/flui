@@ -125,13 +125,20 @@ impl<R: Routable> PageStack for RouterShared<R> {
             || self.navigator().is_ok_and(|outer| outer.handles_back())
     }
 
-    fn pop(&self, route: RouteId, result: &mut Option<AnyResult>) -> bool {
+    fn pop(&self, route: RouteId, result: &mut Option<AnyResult>) -> Result<bool, ResultType> {
         // An edit refused because the Router unmounted, builds or decides, moves
         // nothing.
         let Ok(_editing) = self.editable() else {
-            return false;
+            return Ok(false);
         };
-        self.stands_for_top(route) && self.pop_top(None, result).unwrap_or(false)
+        if !self.stands_for_top(route) {
+            return Ok(false);
+        }
+        match self.pop_top(None, result) {
+            Ok(popped) => Ok(popped),
+            Err(RouterError::ResultType { declared, .. }) => Err(declared),
+            Err(_) => Ok(false),
+        }
     }
 
     fn result_type(&self, route: RouteId) -> Option<ResultType> {
@@ -140,17 +147,15 @@ impl<R: Routable> PageStack for RouterShared<R> {
         Some(top.result_type())
     }
 
-    fn give_result(&self, route: RouteId, value: AnyResult) -> Option<AnyResult> {
+    fn give_result(&self, route: RouteId, value: &mut Option<AnyResult>) -> bool {
         let left = self
             .places_of(route)
             .and_then(|places| Some(self.stack.borrow().get(*places.end())?.key));
-        match left {
-            Some(entry) => {
-                self.give(entry, value);
-                None
-            }
-            None => Some(value),
-        }
+        let Some(entry) = left else {
+            return false;
+        };
+        *value = value.take().and_then(|value| self.give(entry, value));
+        true
     }
 
     fn maybe_pop(&self, route: RouteId) -> bool {

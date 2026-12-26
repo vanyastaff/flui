@@ -17,6 +17,7 @@ use super::level::{LevelHost, NestedValue};
 use super::nested::Nested;
 use super::routable::Routable;
 use super::run::{MakeLevel, RunKey, ShellRoute, ShellScope};
+use crate::navigator::ResultType;
 
 /// The first `N` segments of a location, read in place as its text spells
 /// them, and whether more follow.
@@ -389,4 +390,12 @@ pub fn nested<R: Nest<M>, M>(child: R::Child) -> Nested<R::Child> {
 #[must_use]
 pub fn child_path<R: Nest<M>, M>(child: &R::Child) -> RoutePath {
     child.to_path()
+}
+
+/// What the page of the child of the `#[nest]` variant whose marker is `M`
+/// returns.
+#[inline]
+#[must_use]
+pub fn child_result_type<R: Nest<M>, M>(child: &R::Child) -> ResultType {
+    child.result_type()
 }
