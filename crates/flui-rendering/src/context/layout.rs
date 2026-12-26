@@ -46,10 +46,9 @@ use flui_foundation::geometry::{Offset, Size};
 
 use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
+    lazy::{DemandPass, LazyDemand, LazyKey},
     parent_data::ParentData,
-    protocol::{
-        BoxChildSize, BoxProtocol, ChildLayout, ErasedLayoutContext, Protocol, SliverProtocol,
-    },
+    protocol::{BoxChildSize, BoxProtocol, ErasedLayoutContext, Protocol, SliverProtocol},
     storage::IntrinsicDimension,
 };
 
@@ -189,6 +188,32 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, 
     #[must_use]
     pub fn descendant_layout_provisional(&self) -> bool {
         self.walk.descendant_layout_provisional()
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // CHILDREN BUILT ON DEMAND
+    // ════════════════════════════════════════════════════════════════════════
+
+    /// Opens this pass's statement of the children the node wants built, over the demand the
+    /// render object holds (see [`crate::lazy`]).
+    ///
+    /// The pass changes nothing until [`Self::retain`] commits it: a layout that returns early
+    /// or unwinds leaves the last committed demand as it was.
+    pub fn demand_pass<'d, K: LazyKey>(
+        &mut self,
+        demand: &'d mut LazyDemand<K>,
+    ) -> DemandPass<'d, K> {
+        DemandPass::open(demand, self.walk.serves_lazy_children())
+    }
+
+    /// Commits `pass` with `region`, the keys the node keeps built, as the whole of its demand:
+    /// a wanted key outside the region is dropped, and the node is recorded for its host, which
+    /// evicts the children the region does not contain and builds the wanted ones between two
+    /// layout passes of the frame. States nothing when no pipeline lays the node out.
+    pub fn retain<K: LazyKey>(&mut self, pass: DemandPass<'_, K>, region: K::Region) {
+        if pass.commit(region) {
+            self.walk.note_lazy_demand();
+        }
     }
 }
 
@@ -500,23 +525,6 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
         self.box_child_intrinsic(index, IntrinsicDimension::MaxWidth, height)
     }
 
-    /// Records a child-build request for `logical_index` under this sliver
-    /// — the producer half of the request-strategy seam.
-    ///
-    /// No render object is supplied — the element tree decides what to build
-    /// and where to insert it. The request is deposited into the arena's
-    /// `pending_child_requests` sink; after the walk releases its borrows, the
-    /// pipeline moves it to
-    /// [`PipelineOwner::take_pending_child_requests`](crate::pipeline::PipelineOwner::take_pending_child_requests)
-    /// for the binding layer, which services it inside the same frame's
-    /// layout↔build fixpoint.
-    ///
-    /// Returns [`ChildLayout::Scheduled`] once the request is recorded, or
-    /// [`ChildLayout::Unwired`] when this context carries no request sink.
-    pub fn request_child_build(&mut self, logical_index: usize) -> ChildLayout {
-        self.walk.request_child_build(logical_index)
-    }
-
     /// When the walk served sliver child `index`'s last committed geometry
     /// instead of laying it out (because the child is layout-poisoned),
     /// returns the constraints that served geometry was computed under;
@@ -525,18 +533,5 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
     #[must_use]
     pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
         self.walk.served_child_constraints(index)
-    }
-
-    /// Emits the retained logical-index band `[first, last)` for this
-    /// element-owned sliver.
-    ///
-    /// `RenderSliverList` calls this once per layout pass after
-    /// `walk_virtualizer_band` returns. The pipeline moves the signal to
-    /// `PipelineOwner::take_pending_retain_bands`; the binding layer drives
-    /// `SparseChildren::retain_band` from it, evicting out-of-band lazy
-    /// children on the element side. The render side never disposes a child
-    /// itself, which is what avoids an ABA double-remove between the two.
-    pub fn emit_retain_band(&mut self, first: usize, last: usize) {
-        self.walk.emit_retain_band(first, last);
     }
 }

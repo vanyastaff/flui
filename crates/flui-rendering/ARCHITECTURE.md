@@ -482,8 +482,8 @@ A render object that wants its hidden children skipped clips in its fragment
 
 ### Set positions belong to members and totals belong to collection containers
 
-The sparse host stamps `SliverSlot { logical, semantic }` into each resident's
-parent data. A missing semantic position denotes a non-member, such as a
+The lazy host stamps a `LazySlot` (ADR-0453 §4) into each resident's parent data, which for a list
+holds a `SliverSlot { logical, semantic }`. A missing semantic position denotes a non-member, such as a
 separator. Automatic membership retains the host's generational `RenderId` and
 does not allocate an indexing render node. Explicit `IndexedSemantics` inside a
 row's semantics boundary takes precedence after fragment folding.
@@ -1539,7 +1539,7 @@ changes.
 
 **Rule:** some user code runs outside every per-node wrapper: a `tracing` subscriber (the phase spans and events) and the visual-update wake. A panic there unwinds out of the phase. The frame does not catch it: each pass borrows the owner where it lies (`FramePass`, ADR-0399), so the unwind leaves the same owner in its slot, and a pass holds nothing of its own to restore. A pass has no `Drop` (`pass.rs` asserts `needs_drop` is false), so a pass forgotten instead of dropped leaves the owner the same way. Before the unwind leaves a phase, the phase settles its own state:
 
-- layout leaves the phase and puts the unfinished entries of its batch back in the queue; the entry it interrupted gets the paint its new geometry owes; a walk that unwinds past the arena commits what it laid out (paint marks, poison records, child requests, retain bands) before the panic goes on. A panic below the dirty root is caught by its parent's wrapper, so one that leaves the arena came from the root's own frame, which may not have placed its children: the root keeps `NEEDS_LAYOUT` even when a child's first poison would clear it;
+- layout leaves the phase and puts the unfinished entries of its batch back in the queue; the entry it interrupted gets the paint its new geometry owes; a walk that unwinds past the arena commits what it laid out (paint marks, poison records, the lazy hosts that stated a demand) before the panic goes on. A panic below the dirty root is caught by its parent's wrapper, so one that leaves the arena came from the root's own frame, which may not have placed its children: the root keeps `NEEDS_LAYOUT` even when a child's first poison would clear it;
 - paint leaves the phase and the local paint window. A panic out of the walk, or out of the report of its staged patch, commits nothing and keeps its queue; one after the pass committed (a `tracing` event of the residue scan, a repaint mark's wake) leaves the paint-poison table, its reports and their semantics marks committed together (ADR-0478 §3). A render object's own paint panic does not unwind: the walk catches it at the node and fills the node's box;
 - semantics leaves the phase, as each of its returns does;
 - the frame is not counted (`frames_produced` grows only after semantics returns), and nothing marks the owner as inside a frame, so the next `run_frame` redoes what the failed one owed.
