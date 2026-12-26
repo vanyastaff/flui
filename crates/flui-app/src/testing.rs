@@ -268,6 +268,13 @@ impl HeadlessRunHandle {
         self.turns.is_running()
     }
 
+    /// Sets how much of what left the trees a runtime destroys at a time, for
+    /// the windows opened from now on: everything at the end of its frame until
+    /// a test asks for the portions a running application has (ADR-0541 §3).
+    pub fn set_free_budget(&self, budget: flui_runtime::ui_runtime::FreeBudget) {
+        crate::app::runner::set_free_budget(budget);
+    }
+
     /// The instant the application asks its loop to wake at, as a desktop
     /// loop asks before it waits for the next event: `None` when nothing is
     /// due and the loop would sleep until an event comes.

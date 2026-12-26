@@ -1,6 +1,7 @@
 //! Freeing what left the trees, once the frame is out (ADR-0541 §3).
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 
@@ -8,52 +9,204 @@ use super::UiRuntime;
 use crate::frame_failure::FrameFailureKind;
 use crate::presentation::PresentationState;
 
+/// How many values a portion destroys between two readings of its clock.
+const VALUES_PER_READING: NonZeroUsize = NonZeroUsize::new(64).expect("BUG: 64 is not zero");
+
+/// How many values may wait in one tree when an operation of its owner ends: a tree with more
+/// frees down to it whatever the budget, so an application that removes faster than its turns
+/// free slows down and does not grow.
+const WAITING_BOUND: usize = 65_536;
+
+/// How much of what left the trees one operation of a [`UiRuntime`] destroys (ADR-0541 §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FreeBudget {
+    /// What the monotonic clock of the process lets through, read every 64 values: the first
+    /// 64 are destroyed whatever it says.
+    Time(Duration),
+    /// So many elements and render objects.
+    Values(NonZeroUsize),
+}
+
+impl FreeBudget {
+    /// Everything that waits, for a host that hands out no turns between frames.
+    pub const EVERYTHING: Self = Self::Values(NonZeroUsize::MAX);
+}
+
+impl Default for FreeBudget {
+    /// 2 ms, which leaves a frame at 120 Hz three quarters of its time.
+    fn default() -> Self {
+        Self::Time(Duration::from_millis(2))
+    }
+}
+
+/// What a portion of freeing left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "what waits is freed by another portion"]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a portion leaves something or nothing"
+)]
+pub enum Freed {
+    /// No value waits any more.
+    All,
+    /// Values wait for another portion.
+    Waiting,
+}
+
+/// The rest of one operation's [`FreeBudget`], which all trees of its runtime share.
+enum Portion {
+    Until {
+        end: Option<web_time::Instant>,
+        /// Whether a group was destroyed: the first is, whatever the clock says.
+        began: bool,
+    },
+    Values(usize),
+}
+
+impl Portion {
+    fn new(budget: FreeBudget) -> Self {
+        match budget {
+            FreeBudget::Time(span) => Self::Until {
+                end: web_time::Instant::now().checked_add(span),
+                began: false,
+            },
+            FreeBudget::Values(count) => Self::Values(count.get()),
+        }
+    }
+
+    /// Frees out of one queue: `waiting` answers how many values it holds, and `free` destroys
+    /// up to a count of them and answers how many it destroyed. Answers whether any still wait.
+    fn free(
+        &mut self,
+        waiting: impl Fn() -> usize,
+        mut free: impl FnMut(NonZeroUsize) -> usize,
+    ) -> bool {
+        loop {
+            let held = waiting();
+            if held == 0 {
+                return false;
+            }
+            let over = NonZeroUsize::new(held.saturating_sub(WAITING_BOUND));
+            let group = match (over, &mut *self) {
+                (Some(over), _) => over.min(VALUES_PER_READING),
+                (None, Self::Until { end, began }) => {
+                    if *began && end.is_some_and(|end| web_time::Instant::now() >= end) {
+                        return true;
+                    }
+                    *began = true;
+                    VALUES_PER_READING
+                }
+                (None, Self::Values(left)) => {
+                    let Some(group) = NonZeroUsize::new(held.min(*left)) else {
+                        return true;
+                    };
+                    *left -= group.get();
+                    group
+                }
+            };
+            if free(group) == 0 {
+                // The tree is on loan further up the stack.
+                return true;
+            }
+        }
+    }
+}
+
 impl UiRuntime {
-    /// [`Self::free_retired`] at the end of a turn that ended with `outcome`, which stays the
-    /// first failure of the turn.
+    /// Sets how much each operation of this runtime destroys of what left its trees: every pump,
+    /// every turn without a frame, and every [`free_retired`](Self::free_retired). 2 ms by
+    /// default; a host that hands out no turns between frames takes
+    /// [`FreeBudget::EVERYTHING`].
+    pub fn set_free_budget(&self, budget: FreeBudget) {
+        self.free_budget.set(budget);
+    }
+
+    /// Destroys a portion of the elements and render objects that left the trees of this
+    /// runtime, with neither tree borrowed: those of the elements first, the newest first.
+    /// Nothing else runs, and no frame is asked for.
+    ///
+    /// A destructor that panics keeps no other from running and fails no frame: the first in a
+    /// presentation is reported against it, by the view or render object it came from, and the
+    /// others are logged.
+    ///
+    /// The host's loop calls it between its input and its frames while
+    /// [`has_retired`](Self::has_retired) says so.
+    pub fn free_retired(&mut self) -> Freed {
+        self.free_portion(self.free_budget.get())
+    }
+
+    /// Whether elements or render objects that left a tree wait to be destroyed.
+    #[must_use]
+    pub fn has_retired(&self) -> bool {
+        self.presentations.iter().any(|presentation| {
+            presentation.widgets().retired_count() > 0
+                || presentation.pipeline().retired_count() > 0
+        })
+    }
+
+    /// Destroys everything that waits, whatever the budget: memory is short.
+    pub(super) fn free_all_retired(&self) {
+        let _: Freed = self.free_portion(FreeBudget::EVERYTHING);
+    }
+
+    /// Destroys a portion at the end of a turn that ended with `outcome`, which stays the first
+    /// failure of the turn, and asks the host for its next turn while values wait.
     pub(super) fn free_retired_after<T>(
         &self,
         outcome: Result<T, CaughtPanic>,
     ) -> Result<T, CaughtPanic> {
-        match (outcome, catch(|| self.free_retired())) {
+        let freed = catch(|| {
+            if self.free_portion(self.free_budget.get()) == Freed::Waiting
+                && let Some(owner_turn) = &self.owner_turn
+            {
+                owner_turn();
+            }
+        });
+        match (outcome, freed) {
             (Ok(_), Err(failure)) | (Err(failure), _) => Err(failure),
             (Ok(value), Ok(())) => Ok(value),
         }
     }
 
-    /// Frees every element and render object that left a tree of this runtime, with neither
-    /// tree borrowed.
-    ///
-    /// A destructor that panics keeps no other from running and fails no frame: the first in a
-    /// presentation is reported against it, by the view or render object it came from, and the
-    /// others are logged.
-    fn free_retired(&self) {
-        self.enter(|ui_runtime| {
+    fn free_portion(&self, budget: FreeBudget) -> Freed {
+        let mut portion = Portion::new(budget);
+        let waiting = self.enter(|ui_runtime| {
+            let mut waiting = false;
             for presentation in ui_runtime.presentations.iter() {
-                let mut first = None;
-                presentation.free_retired(&mut |destroyed, panic| {
-                    if first.is_none() {
-                        first = Some((destroyed, panic));
-                    } else {
-                        let detail = ui_runtime.frame_failure_detail.get();
-                        let (message, _) = detail.panic_text(panic.payload());
-                        let location = detail.panic_location(panic.location());
-                        // A subscriber is the application's: its panic stops no freeing.
-                        drop(catch(|| {
-                            tracing::error!(
-                                destroyed,
-                                panic_message = %message,
-                                panic_location = ?location,
-                                "another destructor of a removed view or render object panicked"
-                            );
-                        }));
-                    }
-                });
-                if let Some((destroyed, panic)) = first {
-                    ui_runtime.report_destructor_panic(presentation, destroyed, &panic);
-                }
+                waiting |= ui_runtime.free_portion_of(presentation, &mut portion);
+            }
+            waiting
+        });
+        if waiting { Freed::Waiting } else { Freed::All }
+    }
+
+    /// Frees `portion` out of the trees of `presentation`, and answers whether any value of them
+    /// still waits.
+    fn free_portion_of(&self, presentation: &PresentationState, portion: &mut Portion) -> bool {
+        let mut first = None;
+        let waiting = presentation.free_retired(portion, &mut |destroyed, panic| {
+            if first.is_none() {
+                first = Some((destroyed, panic));
+            } else {
+                let detail = self.frame_failure_detail.get();
+                let (message, _) = detail.panic_text(panic.payload());
+                let location = detail.panic_location(panic.location());
+                // A subscriber is the application's: its panic stops no freeing.
+                drop(catch(|| {
+                    tracing::error!(
+                        destroyed,
+                        panic_message = %message,
+                        panic_location = ?location,
+                        "another destructor of a removed view or render object panicked"
+                    );
+                }));
             }
         });
+        if let Some((destroyed, panic)) = first {
+            self.report_destructor_panic(presentation, destroyed, &panic);
+        }
+        waiting
     }
 
     fn report_destructor_panic(
@@ -77,19 +230,36 @@ impl UiRuntime {
 }
 
 impl PresentationState {
-    /// [`Self::free_retired`] for a presentation that closes: the first panic goes on once
-    /// everything is destroyed.
+    /// Destroys everything that left the trees of a presentation that closes: the first panic
+    /// goes on once all of it is destroyed.
     pub(crate) fn destroy_retired(&self) {
         let mut failure = FirstPanic::new();
-        self.free_retired(&mut |_, panic| failure.absorb(panic.into()));
+        let _: bool = self.free_retired(
+            &mut Portion::new(FreeBudget::EVERYTHING),
+            &mut |_, panic| {
+                failure.absorb(panic.into());
+            },
+        );
         failure.resume();
     }
 
-    /// Frees every element and then every render object that left this presentation's trees.
-    /// `on_panic` is given the type of the view, or the kind of the render object, whose
-    /// destructor panicked, and the panic.
-    pub(crate) fn free_retired(&self, on_panic: &mut dyn FnMut(&'static str, CaughtPanic)) {
-        self.widgets().free_retired(NonZeroUsize::MAX, on_panic);
-        self.pipeline().free_retired(NonZeroUsize::MAX, on_panic);
+    /// Frees `portion` out of the elements that left this presentation's tree, and then out of
+    /// its render objects; answers whether any still wait. `on_panic` is given the type of the
+    /// view, or the kind of the render object, whose destructor panicked, and the panic.
+    fn free_retired(
+        &self,
+        portion: &mut Portion,
+        on_panic: &mut dyn FnMut(&'static str, CaughtPanic),
+    ) -> bool {
+        let (widgets, pipeline) = (self.widgets(), self.pipeline());
+        let elements = portion.free(
+            || widgets.retired_count(),
+            |count| widgets.free_retired(count, on_panic),
+        );
+        let nodes = portion.free(
+            || pipeline.retired_count(),
+            |count| pipeline.free_retired(count, on_panic),
+        );
+        elements || nodes
     }
 }

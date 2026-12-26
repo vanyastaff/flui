@@ -740,6 +740,7 @@ pub(crate) use {
     host::loop_turn_deadline,
     host::loop_wake_deadline,
     host::runtime_font_collection,
+    host::set_free_budget,
     raster_host::RasterFactory,
     terminal::{forget_unreported_panic, held_panic_text},
 };

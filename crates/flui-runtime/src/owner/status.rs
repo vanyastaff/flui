@@ -245,6 +245,26 @@ impl OwnerHost {
     /// # Errors
     /// A pure publication currently holds the registry.
     pub fn runtimes_without_frames(&self) -> Result<Vec<UiRuntimeId>, DispatchError> {
+        self.runtimes_where(UiRuntime::served_by_owner_turn)
+    }
+
+    /// The runtimes whose trees left something to destroy
+    /// ([`UiRuntime::has_retired`](crate::ui_runtime::UiRuntime::has_retired)), in installation
+    /// order. While there are any, the host gives each a
+    /// [`RuntimeOperation::FreeRetired`](super::RuntimeOperation::FreeRetired) between its input
+    /// and its frames (ADR-0541 §3). Empty for a closed host; a runtime leased now is left
+    /// out.
+    ///
+    /// # Errors
+    /// A pure publication currently holds the registry.
+    pub fn runtimes_to_free(&self) -> Result<Vec<UiRuntimeId>, DispatchError> {
+        self.runtimes_where(UiRuntime::has_retired)
+    }
+
+    fn runtimes_where(
+        &self,
+        serves: impl Fn(&UiRuntime) -> bool,
+    ) -> Result<Vec<UiRuntimeId>, DispatchError> {
         let state = self
             .core
             .state
@@ -255,7 +275,7 @@ impl OwnerHost {
             .iter()
             .filter(|entry| {
                 !state.closed
-                    && matches!(&entry.residence, Residence::Resident(runtime) if runtime.served_by_owner_turn())
+                    && matches!(&entry.residence, Residence::Resident(runtime) if serves(runtime))
             })
             .map(|entry| entry.id)
             .collect())

@@ -62,6 +62,10 @@ impl RuntimeDispatcher {
     pub(super) fn background(self) -> Result<(), DispatchError> {
         dispatch_owner_turn(OwnerTurn::Runtime(self, RuntimeOperation::Background))
     }
+
+    pub(super) fn free_retired(self) -> Result<(), DispatchError> {
+        dispatch_owner_turn(OwnerTurn::Runtime(self, RuntimeOperation::FreeRetired))
+    }
 }
 
 /// An admitted operation carries exactly the authority its behavior needs.
@@ -1066,6 +1070,31 @@ pub(super) fn serve_unseen_runtimes() {
     if let Some(rearm) = rearm {
         let _ = rearm();
     }
+}
+
+/// The owner's turn of the runtimes whose trees left something to destroy (ADR-0541 §3): each
+/// frees one portion.
+///
+/// The loop asks for the next such turn through its turn deadline
+/// (`AppRuntime::turn_deadline`), which every host asks after the turn and serves once the
+/// input and the frames that wait have been heard.
+pub(super) fn serve_freeing() {
+    with_owner_callback(|carried| {
+        // Carried work is shortened first; the loop's next turn frees.
+        if carried {
+            return;
+        }
+        let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
+        let to_free = (host.logical().runtimes_to_free())
+            .expect("BUG: an owner's turn runs outside pure publication");
+        let owner_thread = std::thread::current().id();
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        for id in to_free {
+            // A runtime a destructor of the one before it retired is refused.
+            let _freed = first.contain(|| RuntimeDispatcher { owner_thread, id }.free_retired());
+        }
+        first.resume();
+    });
 }
 
 #[cfg(any(

@@ -1089,7 +1089,14 @@ where
     F: FnMut(&AppHandle) -> V + 'static,
 {
     let installed_clock = super::run_clock::install(clock);
-    APP_RUNTIME.with(|slot| slot.borrow().leave_out_host_fonts());
+    APP_RUNTIME.with(|slot| {
+        let state = slot.borrow();
+        state.leave_out_host_fonts();
+        // How far a portion of 2 ms gets differs from run to run.
+        state
+            .free_budget
+            .set(flui_runtime::ui_runtime::FreeBudget::EVERYTHING);
+    });
     let started = start_or_forward(
         application,
         || platform().map(|platform| Some((platform, RasterPlacement::Inline))),

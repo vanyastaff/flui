@@ -178,7 +178,7 @@ fn a_warm_subtree_removal_asks_the_heap_for_nothing() {
         let waiting = pipeline.free_retired(std::num::NonZeroUsize::MAX, &mut |_, _| {
             unreachable!("no destructor here panics")
         });
-        assert_eq!(waiting, 0);
+        assert_eq!(freed, removed);
         removed
     };
     for (name, remove) in [("owner", through_owner), ("cell", through_cell)] {

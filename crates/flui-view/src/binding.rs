@@ -590,8 +590,18 @@ impl WidgetsBinding {
         }
     }
 
+    /// How many elements left the tree and wait for [`free_retired`](Self::free_retired).
+    ///
+    /// None while the tree is borrowed further up the stack, which keeps them from being freed.
+    #[must_use]
+    pub fn retired_count(&self) -> usize {
+        self.inner
+            .try_read()
+            .map_or(0, |inner| inner.build_owner.retired_count())
+    }
+
     /// Frees up to `count` of the elements that left the tree, the one that left last first, and
-    /// answers how many still wait.
+    /// answers how many that was.
     ///
     /// Each is destroyed on its own with the tree not borrowed, since its view may hold values of
     /// the application whose destructors come back here. A destructor that panics keeps no other
@@ -603,16 +613,14 @@ impl WidgetsBinding {
         count: std::num::NonZeroUsize,
         on_panic: &mut dyn FnMut(&'static str, CaughtPanic),
     ) -> usize {
-        for _ in 0..count.get() {
-            let Ok(retired) = self
+        for freed in 0..count.get() {
+            let retired = self
                 .inner
                 .try_write()
-                .map(|mut inner| inner.build_owner.take_retired())
-            else {
-                break;
-            };
+                .ok()
+                .and_then(|mut inner| inner.build_owner.take_retired());
             let Some(element) = retired else {
-                return 0;
+                return freed;
             };
             let view = element.element().view_type_name();
             let mut failure = FirstPanic::new();
@@ -621,9 +629,7 @@ impl WidgetsBinding {
                 on_panic(view, panic);
             }
         }
-        self.inner
-            .try_read()
-            .map_or(0, |inner| inner.build_owner.retired_count())
+        count.get()
     }
 
     /// Withdraw graph, inbox and key authority, handing the withdrawn key

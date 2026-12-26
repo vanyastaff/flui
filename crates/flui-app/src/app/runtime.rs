@@ -408,6 +408,9 @@ pub(crate) struct AppRuntime {
     pub(super) owner_turn_wake: Option<Rc<dyn Fn() -> bool>>,
     /// The pace of the turns of runtimes that run no frames (ADR-0507).
     pub(super) background_pace: super::runner::BackgroundPace,
+    /// How much of what left the trees each runtime built here destroys at a
+    /// time (ADR-0541 §3).
+    pub(super) free_budget: std::cell::Cell<flui_runtime::ui_runtime::FreeBudget>,
     /// The commands application code queued for its windows; applied at the
     /// start of each owner turn.
     pub(super) window_commands: Rc<super::window_control::WindowCommandQueues>,
@@ -636,6 +639,7 @@ impl AppRuntime {
             clock: flui_scheduler::ClockSource::Platform,
             owner_turn_wake: None,
             background_pace: super::runner::BackgroundPace::default(),
+            free_budget: std::cell::Cell::default(),
             hosts_loop: false,
             owner_platform: None,
             owner_install_generation: 0,
@@ -1286,7 +1290,8 @@ impl AppRuntime {
     /// clipboard entry's clear (ADR-0363), an inline raster executor's idle
     /// release, a paced fragment-program sync retry (`RasterHost::turn_deadline`),
     /// and the work of the runtimes no window of which is seen, or whose
-    /// frames do not come (ADR-0507), on every host; on the desktop, a
+    /// frames do not come (ADR-0507), and what left the trees and waits to be
+    /// destroyed (ADR-0541 §3), on every host; on the desktop, a
     /// window placement held back by the write throttle or retrying a refused
     /// write, and a window waiting for its placement read, which opens at the
     /// read's bound. The loop gives that turn with or without a window open
@@ -1333,9 +1338,14 @@ impl AppRuntime {
                 .ok()
                 .flatten(),
         );
+        // At once while something a tree left waits to be destroyed (`serve_freeing`): the loop
+        // hears its input and its frames before it serves a deadline.
+        let freeing = (self.installed_host.logical().runtimes_to_free())
+            .is_ok_and(|waiting| !waiting.is_empty())
+            .then(super::runner::run_now);
         desktop
             .into_iter()
-            .chain([clipboard, raster_turn, way_back, background])
+            .chain([clipboard, raster_turn, way_back, background, freeing])
             .flatten()
             .min()
     }

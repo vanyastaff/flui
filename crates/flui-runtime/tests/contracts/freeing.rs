@@ -11,7 +11,7 @@ use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
 use flui_runtime::sink::SubmitVerdict;
 use flui_runtime::testing::ScriptedSink;
-use flui_runtime::ui_runtime::UiRuntime;
+use flui_runtime::ui_runtime::{FreeBudget, Freed, UiRuntime};
 use flui_view::{
     BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, LifecycleContext, RebuildHandle,
     RebuildReason, StatefulView, StatelessView, UnmountHook, View, ViewExt, ViewState,
@@ -153,7 +153,14 @@ impl TreeObserver for Unmounts {
 
 /// A runtime that shows `shown` after its first frame.
 fn runtime(shown: &Shown) -> UiRuntime {
-    let mut runtime = crate::owner_publication::runtime_with_wake(Arc::new(|| {}));
+    show(
+        crate::owner_publication::runtime_with_wake(Arc::new(|| {})),
+        shown,
+    )
+}
+
+/// `runtime` after its first frame, which shows `shown`.
+fn show(mut runtime: UiRuntime, shown: &Shown) -> UiRuntime {
     runtime
         .attach_root_widget(&Root(shown.clone()))
         .expect("mount the root");
@@ -567,4 +574,115 @@ fn a_close_ends_with_the_dispose_that_failed_before_its_late_destructors() {
         Some("the dispose fails")
     );
     assert_eq!(*log.borrow(), ["view"]);
+}
+
+/// `count` rows, each of which counts itself in the cell as its view is destroyed.
+fn counted(count: usize) -> (Shown, Rc<Cell<usize>>) {
+    let destroyed = Rc::new(Cell::new(0));
+    let rows = (0..count).map(|_| {
+        let destroyed = Rc::clone(&destroyed);
+        painted(OnDrop(Box::new(move || destroyed.set(destroyed.get() + 1))))
+    });
+    (Shown::new(rows.collect()), destroyed)
+}
+
+fn values(count: usize) -> FreeBudget {
+    FreeBudget::Values(std::num::NonZeroUsize::new(count).expect("at least one"))
+}
+
+/// A removal of several takes several portions, the pump's own the first, and no portion asks
+/// for a frame.
+///
+/// A row is an element and a render object: the painter of the last row goes with the last
+/// of the two that hold it.
+#[test]
+fn what_a_portion_leaves_the_next_ones_free() {
+    let (shown, destroyed) = counted(3);
+    let mut runtime = runtime(&shown);
+    runtime.set_free_budget(values(1));
+    shown.clear();
+    assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
+    assert!(runtime.has_retired());
+    let frame_asked = runtime.needs_redraw();
+
+    let mut portions = 1;
+    while runtime.has_retired() {
+        let before = destroyed.get();
+        let freed = runtime.free_retired();
+        assert_eq!(freed == Freed::Waiting, runtime.has_retired());
+        assert!(destroyed.get() - before <= 1, "one value a portion");
+        portions += 1;
+    }
+    assert_eq!((portions, destroyed.get()), (6, 3));
+    assert_eq!(runtime.needs_redraw(), frame_asked, "no frame for it");
+    assert_eq!(runtime.free_retired(), Freed::All);
+}
+
+/// A portion whose time is over at once frees the 64 values it reads the clock after, and no
+/// more.
+#[test]
+fn a_portion_of_time_reads_its_clock_every_64_values() {
+    let (shown, destroyed) = counted(100);
+    let mut runtime = runtime(&shown);
+    runtime.set_free_budget(FreeBudget::Time(std::time::Duration::ZERO));
+    shown.clear();
+    assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
+    assert_eq!(destroyed.get(), 0, "64 of the 100 elements");
+    let portions = std::iter::from_fn(|| runtime.has_retired().then(|| runtime.free_retired()));
+    assert_eq!(portions.count(), 3, "36 and 64 more of the render objects");
+    assert_eq!(destroyed.get(), 100);
+}
+
+/// An operation leaves at most 65 536 values of a tree waiting, whatever the budget.
+#[test]
+fn no_operation_leaves_more_than_the_bound_waiting() {
+    let shown = Shown::new(vec![SizedBox::new(1.0, 1.0).boxed(); 65_600]);
+    let mut runtime = runtime(&shown);
+    runtime.set_free_budget(values(1));
+    shown.clear();
+    assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
+    runtime.enter(|runtime| {
+        assert_eq!(runtime.widgets().retired_count(), 65_535);
+    });
+}
+
+/// A notice that memory is short destroys all that waits, whatever the budget.
+#[test]
+fn a_notice_that_memory_is_short_frees_everything() {
+    let (shown, destroyed) = counted(3);
+    let mut runtime = runtime(&shown);
+    runtime.set_free_budget(values(1));
+    shown.clear();
+    assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
+    assert_eq!(destroyed.get(), 0);
+    let notice =
+        flui_platform::HostNotice::MemoryPressure(flui_foundation::MemoryPressureLevel::Moderate);
+    runtime.enter(|runtime| runtime.deliver_host_notice(&notice));
+    assert_eq!(destroyed.get(), 3);
+    assert!(!runtime.has_retired());
+}
+
+/// A pump that leaves values waiting asks its host for a turn without a frame, and one that
+/// leaves none asks for nothing.
+#[test]
+fn a_pump_that_leaves_values_waiting_asks_for_a_turn() {
+    for (budget, asked) in [(values(1), 1), (FreeBudget::EVERYTHING, 0)] {
+        let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted_turns = Arc::clone(&turns);
+        let host = crate::owner_publication::host_services(
+            Arc::new(|| {}),
+            flui_scheduler::ClockSource::Platform,
+        )
+        .with_owner_turn(Arc::new(move || {
+            counted_turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        let (shown, _) = counted(3);
+        let mut runtime = show(crate::owner_publication::runtime_with(host), &shown);
+        runtime.set_free_budget(budget);
+        shown.clear();
+        turns.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
+        let count = turns.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(count, asked, "{budget:?}");
+    }
 }

@@ -135,7 +135,7 @@ in `did_unmount_render_object`, and the documentation of `View` and `RenderObjec
 
 ### §3 When it is freed
 
-Freeing is an operation of its own, which every runner calls:
+Freeing is an operation of its own, which every host's loop hands out:
 
 ```rust
 // flui-runtime
@@ -143,25 +143,31 @@ pub enum FreeBudget { Time(Duration), Values(NonZeroUsize) }
 pub enum Freed { All, Waiting }
 
 impl UiRuntime {
-    pub fn free_retired(&mut self, budget: FreeBudget) -> Freed;
+    pub fn set_free_budget(&self, budget: FreeBudget);
+    pub fn free_retired(&mut self) -> Freed;
+    pub fn has_retired(&self) -> bool;
 }
+impl OwnerHost { pub fn runtimes_to_free(&self) -> Result<Vec<UiRuntimeId>, DispatchError>; }
+// RuntimeOperation::FreeRetired
 ```
 
 - **Trigger.** Each operation that can remove an element frees a portion at its end: a pump whatever its
-  outcome (painted, idle, failed or deferred), a turn without a frame, a detach. After a painted frame, that
+  outcome (painted, idle, failed or deferred) and a turn without a frame. After a painted frame, that
   is after the scene is handed to the sink. This first portion runs inside the turn, before the turn reads its
   deadlines and answers who waits for it to settle, so a frame that a destructor asks for counts in both. Values
   that still wait keep no runtime unsettled: a destructor of a later portion that asks for a frame wakes the
   runtime as any other request does.
-- **More to free.** On `Waiting` the runner asks its loop for a freeing turn. This is a new position of
-  `flui-native`'s loop beside `on_wake`, on every backend and headless: it runs when no input and no frame
-  waits. On Win32 that is once the message queue is empty, since posted messages are taken before input; on
-  the web it is a task of the page, since a microtask that posts another runs before any input. The turn calls
-  `free_retired` and delivers nothing else: it requests no redraw, sets no `needs_redraw` and does not reach
+- **More to free.** A pump that leaves values asks for a turn of the owner that carries no frame
+  (`RuntimeHostServices::with_owner_turn`). Every such turn delivers `RuntimeOperation::FreeRetired` to each
+  runtime `runtimes_to_free` names, and while there are any the turn deadline of the loop (ADR-0343 §1) is now.
+  So the loop of each backend orders the portions by the rule it already has for that deadline: Win32 asks
+  for it once the message queue is empty, X11, Wayland and Android before they wait and serve it after the events
+  they read, AppKit, UIKit and the web through a timer, which runs behind the input that waits. The operation
+  calls `free_retired` and nothing else: it requests no redraw, sets no `needs_redraw` and does not reach
   `FrameWait` or `withhold_frames`, so jobs, tasks and timers of a visible window still wait for its frames
   (ADR-0507 §1).
 - **Order.** A portion takes from the element queue until it is empty, then from the render objects.
-- **Budget.** Runners pass one constant, `FreeBudget::Time` of 2 ms, read from the monotonic clock of the
+- **Budget.** 2 ms for each operation unless a host sets another, read from the monotonic clock of the
   process every 64 values and not from the runtime's clock, which a test may hold still.
 - **Bound.** An operation that ends with more than 65 536 values waiting in a tree frees down to that number
   whatever the budget. An application that removes faster than it frees slows down instead of growing.
@@ -170,10 +176,9 @@ impl UiRuntime {
 
 A value is taken out of its owner and destroyed with no borrow of either tree held, before the next is taken.
 
-`flui_testing`'s `HeadlessHost` calls `free_retired` with a budget of values until it answers `All`, at the end
-of the turn that `pump` and `pump_past_failures` share, and before it raises a failure. A test sees no value
-waiting, and a scenario's heap counts stay those of the whole removal. A test of the freeing turns sets the
-budget and takes them one at a time.
+`flui_testing`'s `HeadlessHost` and `flui_app::testing`'s `HeadlessRun` set a budget of everything, so a pump
+frees all of it. A test sees no value waiting, and a scenario's heap counts stay those of the whole removal. A test
+of the portions sets the budget and takes them one at a time.
 
 The close of a presentation, the drop of its owners and a memory-pressure notice free everything that waits.
 
@@ -211,7 +216,7 @@ nothing can retake it.
 - Bad, because the drop of a value a view captured is no longer in the frame of its removal. The change
   that builds this lists every `Drop` in the workspace reachable from a view or a render object, and moves
   to §1 each that releases something another part of the program can see.
-- Bad, because `flui-native` gains a position in the loop of every backend, and each runner serves it.
+- Good, because no loop gains a position: the portions use the turn deadline that every backend serves already.
 - Bad, because the memory of removed rows is held for some turns more, and a page that replaces another cannot
   reuse it: a page switch gains 8 % one way and nothing the other.
 - Bad, because one value whose own destructor is long (a painter holding a large buffer) still runs whole.
@@ -235,8 +240,8 @@ The change that builds this writes these tests through the public API:
 - an operation never ends with more than the bound waiting;
 - a late destructor that schedules a build, writes a signal or reads the pipeline finds no borrow held.
 
-The last is held by its test, not by a type: a taken value can still be destroyed inside a borrow. The
-`dashboard_click_filter_*` scenarios hold the count of nodes freed before the scene is handed over: 0.
+The last is held by its test, not by a type: a taken value can still be destroyed inside a borrow. That nothing
+freed before the scene is handed over is held by `a_removed_view_is_destroyed_after_the_scene_is_handed_over`.
 
 ## Pros and cons of the options
 

@@ -436,8 +436,14 @@ impl PipelineCell {
         failure.resume();
     }
 
+    /// How many render objects left the tree and wait for [`free_retired`](Self::free_retired).
+    #[must_use]
+    pub fn retired_count(&self) -> usize {
+        self.0.retired.borrow().len()
+    }
+
     /// Frees up to `count` of the render objects that left the tree, the one that left last
-    /// first, and answers how many still wait. The call that frees the last of them also has the
+    /// first, and answers how many that was. The call that frees the last of them also has the
     /// text context let go of the texts they held.
     ///
     /// Each is destroyed on its own with neither this owner nor its queue borrowed, since it may
@@ -449,12 +455,12 @@ impl PipelineCell {
         count: NonZeroUsize,
         on_panic: &mut dyn FnMut(&'static str, CaughtPanic),
     ) -> usize {
-        let mut freed = false;
+        let mut freed = 0;
         for _ in 0..count.get() {
             let Some(node) = self.0.retired.borrow_mut().take_newest() else {
                 break;
             };
-            freed = true;
+            freed += 1;
             // `Inspect::kind` is the application's too, and only names the object here.
             let kind = catch(|| node.kind()).unwrap_or("render object");
             let mut failure = FirstPanic::new();
@@ -463,11 +469,11 @@ impl PipelineCell {
                 on_panic(kind, panic);
             }
         }
-        let waiting = self.0.retired.borrow().len();
-        if freed && waiting == 0 {
+
+        if freed > 0 && self.retired_count() == 0 {
             self.try_with(PipelineOwner::trim_text);
         }
-        waiting
+        freed
     }
 
     /// Runs `f`, during which every

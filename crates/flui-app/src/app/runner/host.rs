@@ -433,6 +433,7 @@ pub(super) fn build_lending_ui_runtime(
     let native = Rc::clone(window.window());
     let ui_runtime = crate::app::ui_runtime::UiRuntime::try_new(window, scale_factor, host)?;
     attach_window_control(&ui_runtime, &native);
+    ui_runtime.set_free_budget(APP_RUNTIME.with(|slot| slot.borrow().free_budget.get()));
     // Before its root mounts, so every window's widgets reach the loop's
     // window table, the first window's included (ADR-0446).
     if let Some(windows) = super::loop_windows() {
@@ -935,6 +936,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 commands.contain(serve_raster_programs);
                 commands.contain(serve_raster_idle_release);
                 commands.contain(super::owner_dispatch::serve_unseen_runtimes);
+                commands.contain(super::owner_dispatch::serve_freeing);
                 commands.contain(super::way_back::serve_way_back);
                 let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
                 super::owner_dispatch::with_owner_callback(|_| {
@@ -1858,6 +1860,18 @@ pub(crate) fn loop_presentation(
     let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
     let address = host.native().address_of(id)?;
     flui_protocol::tree::WindowId::from_u64(address.presentation_id.as_u64())
+}
+
+/// Sets the budget of the runtimes this thread's application builds from now
+/// on (`AppRuntime::free_budget`).
+#[cfg(all(
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) fn set_free_budget(budget: flui_runtime::ui_runtime::FreeBudget) {
+    APP_RUNTIME.with(|slot| slot.borrow().free_budget.set(budget));
 }
 
 /// The instant the running loop is asked to give the owner a turn at: the
