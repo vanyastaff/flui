@@ -119,8 +119,18 @@ impl Requests {
     }
 
     /// The drag dropped, and its receivers are about to hear so.
-    pub(crate) fn drop_begins(&self) {
-        self.log.lock().drop = DropStage::Dropping;
+    ///
+    /// Returns `true` when this call transitions the offer from `Hovering` to
+    /// `Dropping`, and `false` when an earlier drop already stands so a second
+    /// drop or sibling refusal cannot overwrite it.
+    pub(crate) fn drop_begins(&self) -> bool {
+        let mut log = self.log.lock();
+        if log.drop == DropStage::Hovering {
+            log.drop = DropStage::Dropping;
+            true
+        } else {
+            false
+        }
     }
 
     /// `receiver` is being told of the drop.

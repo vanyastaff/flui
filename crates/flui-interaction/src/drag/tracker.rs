@@ -94,6 +94,9 @@ struct TrackerState {
     owed_withdrawal: Option<OwedWithdrawal>,
     /// How many acceptances this drag has lost, so each debt has its own number.
     withdrawals: u64,
+    /// Monotonic counter numbering each entered receiver instance so a re-entrant
+    /// leave + re-enter cannot confuse two enter calls for the same receiver.
+    next_enter_seq: u64,
     ended: bool,
 }
 
@@ -116,9 +119,16 @@ struct Entered {
     key: LocalPayloadTarget,
     receiver: Rc<dyn DropReceiver>,
     lane: InteractionDispatchHandle,
+    /// Monotonic identity of this enter instance.
+    enter_seq: u64,
     /// `drag_entered` has returned. Until then a leave is owed by the call that
     /// is entering it, not by whoever removes the entry.
     announced: bool,
+    /// A re-entrant move left this receiver while its `drag_entered` was still
+    /// on the call stack; kept in `state.entered` until `drag_entered` returns
+    /// so a subsequent re-entrant move back onto it does not invoke a duplicate
+    /// nested `drag_entered`.
+    left_during_enter: bool,
     point: DragPoint,
     spring: Option<Spring>,
 }
@@ -214,8 +224,9 @@ impl DropTracker {
     }
 
     /// The drag dropped on this hover, whose receivers are about to hear so.
-    pub(crate) fn drop_begins(&self) {
-        self.record.requests.drop_begins();
+    /// Returns `false` when the offer already dropped on another hover.
+    pub(crate) fn drop_begins(&self) -> bool {
+        self.record.requests.drop_begins()
     }
 
     /// How the drop ended ([`Requests::conclusion`]).
@@ -240,7 +251,26 @@ impl DropTracker {
             .borrow()
             .entered
             .iter()
-            .any(|entered| entered.announced)
+            .any(|entered| entered.announced && !entered.left_during_enter)
+    }
+
+    /// The action the currently accepting receiver answered on the latest
+    /// completed move, or `None` when ended or nothing accepts.
+    pub(crate) fn accepted_action(&self) -> Option<TransferActions> {
+        let state = self.state.borrow();
+        if state.ended {
+            return None;
+        }
+        state.accepting.as_ref().map(|accepting| accepting.action)
+    }
+
+    /// Whether `receiver` under `key` is currently announced and entered.
+    fn is_entered(&self, key: &LocalPayloadTarget, receiver: &Rc<dyn DropReceiver>) -> bool {
+        let state = self.state.borrow();
+        !state.ended
+            && state.entered.iter().any(|entered| {
+                entered.is(key, receiver) && entered.announced && !entered.left_during_enter
+            })
     }
 
     /// Move the drag to `hits` (innermost first) at `global`. Receivers no longer
@@ -255,80 +285,78 @@ impl DropTracker {
         time: Option<EventTime>,
     ) -> Option<TransferActions> {
         let mut failure = ClosePanic::new();
-        let mut leaving = Vec::new();
-        let mut steps = Vec::new();
-        let this_move;
-        {
+        let (leaving, hits_plan, this_move) = {
             let mut state = self.state.borrow_mut();
             if state.ended {
                 return None;
             }
-            let mut previous = std::mem::take(&mut state.entered);
-            let mut current = Vec::with_capacity(hits.len());
-            for hit in &hits {
-                let point = DragPoint {
-                    global,
-                    local: hit.local,
-                    time,
-                };
-                if let Some(index) = previous
-                    .iter()
-                    .position(|entered| hit.is_same(&entered.key, &entered.receiver))
-                {
-                    let mut entered = previous.swap_remove(index);
-                    entered.point = point;
-                    steps.push(Step::Move(
-                        Rc::clone(&hit.receiver),
+            let leaving: Vec<(LocalPayloadTarget, Rc<dyn DropReceiver>)> = state
+                .entered
+                .iter()
+                .filter(|entered| {
+                    !hits
+                        .iter()
+                        .any(|hit| hit.is_same(&entered.key, &entered.receiver))
+                })
+                .map(|entered| (entered.key.clone(), Rc::clone(&entered.receiver)))
+                .collect();
+            let hits_plan: Vec<(
+                LocalPayloadTarget,
+                Rc<dyn DropReceiver>,
+                InteractionDispatchHandle,
+                DragPoint,
+            )> = hits
+                .iter()
+                .map(|hit| {
+                    (
                         hit.key.clone(),
-                        hit.lane.clone(),
-                        point,
-                    ));
-                    current.push(entered);
-                } else {
-                    current.push(Entered {
-                        key: hit.key.clone(),
-                        receiver: Rc::clone(&hit.receiver),
-                        lane: hit.lane.clone(),
-                        announced: false,
-                        point,
-                        spring: None,
-                    });
-                    steps.push(Step::Enter(
                         Rc::clone(&hit.receiver),
-                        hit.key.clone(),
                         hit.lane.clone(),
-                        point,
-                    ));
-                }
-            }
-            leaving.extend(
-                previous
-                    .into_iter()
-                    .filter(|entered| entered.announced)
-                    .map(|entered| (entered.key, entered.receiver)),
-            );
-            state.entered = current;
+                        DragPoint {
+                            global,
+                            local: hit.local,
+                            time,
+                        },
+                    )
+                })
+                .collect();
             state.moves = state
                 .moves
                 .checked_add(1)
                 .expect("BUG: fewer than 2^64 moves per drag");
-            this_move = state.moves;
-            if state.entered.is_empty() {
-                state.autoscroll = None;
-            } else {
-                // A move keeps the clock of frames already running, so a drag
-                // moving every frame does not lose the time between them.
-                let clock = state.autoscroll.get_or_insert(AutoscrollClock {
-                    since: time,
-                    scrolling: false,
-                });
-                if clock.since.is_none() {
-                    clock.since = time;
+            let this_move = state.moves;
+            (leaving, hits_plan, this_move)
+        };
+        // Remove each leaving receiver only right before invoking its `drag_left`,
+        // and stop if a re-entrant move or finish superseded `this_move`.
+        for (key, receiver) in &leaving {
+            let should_leave = {
+                let mut state = self.state.borrow_mut();
+                if state.ended || state.moves != this_move {
+                    break;
                 }
+                let Some(index) = state
+                    .entered
+                    .iter()
+                    .position(|entered| entered.is(key, receiver))
+                else {
+                    continue;
+                };
+                if state.entered[index].announced {
+                    let _ = state.entered.remove(index);
+                    true
+                } else {
+                    // Still inside an outer `drag_entered`: keep the slot marked
+                    // so a re-entrant move back onto it does not fire a duplicate
+                    // nested `drag_entered`; the outer enter delivers `drag_left`
+                    // if `left_during_enter` is still set when it returns.
+                    state.entered[index].left_during_enter = true;
+                    false
+                }
+            };
+            if should_leave {
+                failure.invoke(|| receiver.drag_left(&self.seen_by(view, key)));
             }
-        }
-        for (key, receiver) in leaving {
-            failure.invoke(|| receiver.drag_left(&self.seen_by(view, &key)));
         }
         let mut answers: Vec<(
             LocalPayloadTarget,
@@ -336,44 +364,171 @@ impl DropTracker {
             InteractionDispatchHandle,
             DropFeedback,
         )> = Vec::new();
-        for step in steps {
-            if self.is_ended() {
-                break;
-            }
+        for (key, receiver, lane, point) in &hits_plan {
+            let step = {
+                let mut state = self.state.borrow_mut();
+                if state.ended || state.moves != this_move {
+                    break;
+                }
+                if let Some(entered) = state
+                    .entered
+                    .iter_mut()
+                    .find(|entered| entered.is(key, receiver))
+                {
+                    entered.point = *point;
+                    entered.left_during_enter = false;
+                    if entered.announced {
+                        Some((
+                            0_u64,
+                            Step::Move(Rc::clone(receiver), key.clone(), lane.clone(), *point),
+                        ))
+                    } else {
+                        // Still inside an outer `drag_entered` for this receiver:
+                        // do not deliver `drag_moved` before `drag_entered` returns.
+                        None
+                    }
+                } else {
+                    state.next_enter_seq = state
+                        .next_enter_seq
+                        .checked_add(1)
+                        .expect("BUG: fewer than 2^64 receiver entries per drag");
+                    let enter_seq = state.next_enter_seq;
+                    state.entered.push(Entered {
+                        key: key.clone(),
+                        receiver: Rc::clone(receiver),
+                        lane: lane.clone(),
+                        enter_seq,
+                        announced: false,
+                        left_during_enter: false,
+                        point: *point,
+                        spring: None,
+                    });
+                    Some((
+                        enter_seq,
+                        Step::Enter(Rc::clone(receiver), key.clone(), lane.clone(), *point),
+                    ))
+                }
+            };
+            let Some((enter_seq, step)) = step else {
+                continue;
+            };
             match step {
                 Step::Enter(receiver, key, lane, point) => {
                     self.record.meets(&key, &receiver);
                     let answer =
                         failure.invoke(|| receiver.drag_entered(&self.seen_by(view, &key), point));
                     let spring = failure.invoke(|| receiver.spring_loading()).flatten();
-                    let removed = {
+                    let (removed, still_current, superseded_keep) = {
                         let mut state = self.state.borrow_mut();
-                        match state.entered.iter_mut().find(|e| e.is(&key, &receiver)) {
-                            Some(entered) => {
+                        let still_current = !state.ended && state.moves == this_move;
+                        match state
+                            .entered
+                            .iter()
+                            .position(|e| e.enter_seq == enter_seq && e.is(&key, &receiver))
+                        {
+                            Some(index) if state.entered[index].left_during_enter => {
+                                let _ = state.entered.remove(index);
+                                (true, still_current, false)
+                            }
+                            Some(index) => {
+                                let entered = &mut state.entered[index];
+                                let spring_since = entered.point.time;
                                 entered.announced = true;
                                 entered.spring = spring.map(|SpringLoading { delay }| Spring {
                                     delay,
-                                    since: point.time,
+                                    since: spring_since,
                                     fired: false,
                                 });
-                                false
+                                (false, still_current, !state.ended && !still_current)
                             }
-                            None => true,
+                            None => (true, still_current, false),
                         }
                     };
                     if removed {
-                        // Removed while its enter ran: the remover left it
-                        // unannounced, so the leave is owed here.
+                        // Removed (or marked left) while its enter ran: the remover
+                        // left it unannounced, so the leave is owed here.
                         failure.invoke(|| receiver.drag_left(&self.seen_by(view, &key)));
-                    } else if let Some(answer) = answer {
+                    } else if still_current && let Some(answer) = answer {
                         answers.push((key, receiver, lane, answer));
+                    } else if superseded_keep
+                        && let Some(answer) = answer
+                        && still_registered(&lane, &key, &receiver)
+                        && let Some(accepted_mask) =
+                            answer.accept.map(|accept| accept & view.allowed())
+                        && let Some(action) = single_action(accepted_mask)
+                    {
+                        // A re-entrant move ran while `drag_entered` was on the stack
+                        // and skipped this unannounced receiver. If it is still
+                        // entered and outranks the current `accepting` in innermost-
+                        // first order, promote its acceptance now.
+                        let retired = {
+                            let mut state = self.state.borrow_mut();
+                            let my_pos = state
+                                .entered
+                                .iter()
+                                .position(|e| e.enter_seq == enter_seq && !e.left_during_enter);
+                            let current_pos = state.accepting.as_ref().and_then(|acc| {
+                                state
+                                    .entered
+                                    .iter()
+                                    .position(|e| e.is(&acc.key, &acc.receiver))
+                            });
+                            if let Some(my_pos) = my_pos
+                                && current_pos.is_none_or(|cur| my_pos < cur)
+                            {
+                                state.accepting.replace(Accepting {
+                                    key,
+                                    receiver,
+                                    action,
+                                    accepted_mask,
+                                })
+                            } else {
+                                None
+                            }
+                        };
+                        failure.retire(retired);
                     }
                 }
                 Step::Move(receiver, key, lane, point) => {
                     if let Some(answer) =
                         failure.invoke(|| receiver.drag_moved(&self.seen_by(view, &key), point))
                     {
-                        answers.push((key, receiver, lane, answer));
+                        let still_current = {
+                            let state = self.state.borrow();
+                            !state.ended && state.moves == this_move
+                        };
+                        if still_current {
+                            answers.push((key, receiver, lane, answer));
+                        }
+                    }
+                }
+            }
+        }
+        // Keep `state.entered` in hit-test (innermost-first) order and refresh
+        // the autoscroll clock when `this_move` is still the latest move.
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.ended && state.moves == this_move {
+                let mut existing = std::mem::take(&mut state.entered);
+                let mut ordered = Vec::with_capacity(existing.len());
+                for (key, receiver, _, _) in &hits_plan {
+                    if let Some(index) = existing.iter().position(|e| e.is(key, receiver)) {
+                        ordered.push(existing.remove(index));
+                    }
+                }
+                ordered.extend(existing);
+                state.entered = ordered;
+                if state.entered.is_empty() {
+                    state.autoscroll = None;
+                } else {
+                    // A move keeps the clock of frames already running, so a drag
+                    // moving every frame does not lose the time between them.
+                    let clock = state.autoscroll.get_or_insert(AutoscrollClock {
+                        since: time,
+                        scrolling: false,
+                    });
+                    if clock.since.is_none() {
+                        clock.since = time;
                     }
                 }
             }
@@ -421,6 +576,8 @@ impl DropTracker {
         };
         failure.retire(retired_old);
         failure.retire(retired_new);
+        failure.retire(leaving);
+        failure.retire(hits_plan);
         failure.retire(hits);
         failure.finish();
         action
@@ -499,10 +656,18 @@ impl DropTracker {
     /// does not trigger redundant `drag_moved` callbacks or frame loops.
     pub(crate) fn matches_entered(&self, hits: &[ResolvedReceiver]) -> bool {
         let state = self.state.borrow();
-        if state.ended || state.entered.len() != hits.len() {
+        if state.ended {
             return false;
         }
-        state.entered.iter().zip(hits.iter()).all(|(entered, hit)| {
+        let active: Vec<&Entered> = state
+            .entered
+            .iter()
+            .filter(|entered| !entered.left_during_enter)
+            .collect();
+        if active.len() != hits.len() {
+            return false;
+        }
+        active.iter().zip(hits.iter()).all(|(entered, hit)| {
             entered.is(&hit.key, &hit.receiver)
                 && entered.point.local == hit.local
                 && entered.is_registered()
@@ -569,14 +734,20 @@ impl DropTracker {
             }
             gone
         };
+        // Every entry in `gone` was already removed from `state.entered` and
+        // will not be visited by `finish()`; each announced one is owed its
+        // `drag_left` even if an earlier callback ends the drag. Retire each
+        // receiver under containment so a panicking `Drop` cannot skip later
+        // receivers or replace an earlier failure.
         for entered in gone {
-            if entered.announced && !self.is_ended() {
+            if entered.announced {
                 failure.invoke(|| {
                     entered
                         .receiver
                         .drag_left(&self.seen_by(view, &entered.key));
                 });
             }
+            failure.retire(entered);
         }
     }
 
@@ -603,6 +774,9 @@ impl DropTracker {
         for (key, receiver) in due {
             if self.is_ended() {
                 break;
+            }
+            if !self.is_entered(&key, &receiver) {
+                continue;
             }
             failure.invoke(|| receiver.spring_loaded(&self.seen_by(view, &key)));
         }
@@ -647,6 +821,9 @@ impl DropTracker {
         for (key, receiver, point) in candidates {
             if self.is_ended() {
                 return false;
+            }
+            if !self.is_entered(&key, &receiver) {
+                continue;
             }
             // A receiver that panicked scrolls nothing; the next one out is asked.
             if failure.invoke(|| receiver.autoscroll(&self.seen_by(view, &key), point, elapsed))

@@ -1,0 +1,6 @@
+### Fixed
+
+- **`flui-interaction`**: `DragOwner` concludes released sessions when OS drag escalation is refused, prevents cancellation or a new `hold` from rolling back an in-flight `dropped()` delivery, cancels pending escalations and cross-window or held transfers on Escape, keeps `EscalationPending` moves out of the in-window path, cleans up leaked session entries, pending OS drags, phase, and cursor overrides when cursor or receiver callbacks panic, and retains held transfers when a declining paste target panics in `drag_left`.
+- **`flui-interaction`**: `DropTracker` enforces per-receiver enter, move, spring-load, autoscroll, and leave ordering across re-entrant moves and delivers `drag_left` to all unregistered receivers even if an earlier callback cancels the drag.
+- **`flui-interaction`**: multi-window OS drag offers preserve entered receivers and OS feedback when hit-testing finds a busy tree, prevent background windows from overriding another window's `DropFeedback` or clobbering an already-dropped offer, and exclude dropped offers from `next_deadline`, `held_count`, and `resting_offer_count`.
+- **`flui-runtime`**: runtime deadline sampling continues servicing armed drag deadlines under containment even while all presentations are closing.

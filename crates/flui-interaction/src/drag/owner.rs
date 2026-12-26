@@ -412,32 +412,30 @@ impl DragOwner {
     }
 
     /// The host could not start `session`'s OS session ([`PendingOsDrag::start`]
-    /// failed or panicked): it returns to its window, targets and drops there,
-    /// and leaving the window is a move with no target from then on, as on a
-    /// backend with no OS drags. An end hook the backend kept is ignored from
-    /// then on.
+    /// failed or panicked). While the session's handle is still live, it
+    /// returns to its window, targets and drops there, and leaving the window
+    /// is a move with no target from then on, as on a backend with no OS drags.
+    /// If the [`DragSession`] handle was already dropped, the session concludes
+    /// as [`DragOutcome::Cancelled`] without returning to its window or showing
+    /// a cursor. An end hook the backend kept is ignored from then on.
     pub fn os_drag_refused(&self, session: DragSessionKey, error: DragError) {
-        let observer = {
+        let found = {
             let mut state = self.shared.borrow_mut();
             if session.nonce() != state.nonce || session.runtime() != state.runtime {
                 return;
             }
-            let Some(entry) = state
+            let Some((slot, entry)) = state
                 .entries
                 .iter_mut()
-                .map(|(_, entry)| entry)
-                .find(|entry| entry.id == session.session())
+                .find(|(_, entry)| entry.id == session.session())
             else {
                 return;
             };
             if !matches!(entry.phase, DragPhase::System { .. }) {
                 return;
             }
-            entry.phase = DragPhase::InWindow { accepted: None };
-            // Escalating finished the tracker, leaving every receiver: back in
-            // its window the drag targets afresh. The backend that refused
-            // will refuse again, so the drag stays in its window as one with
-            // no OS session does, rather than asking on every move out.
+            let id = entry.id;
+            let released = entry.released;
             let finished = std::mem::take(&mut entry.tracker);
             entry.available = false;
             let observer = if std::mem::replace(&mut entry.refusal_told, true) {
@@ -445,24 +443,47 @@ impl DragOwner {
             } else {
                 entry.observer.clone()
             };
-            (observer, entry.cursor.clone(), finished)
+            let cursor = if released {
+                // Leave `DragPhase::System` before releasing the borrow so a
+                // kept OS end hook or re-entrant `os_drag_refused` firing
+                // during `drop(finished)` or `observer.escalation_refused`
+                // cannot conclude the session with a backend outcome.
+                entry.phase = DragPhase::Dropping;
+                None
+            } else {
+                // Escalating finished the tracker, leaving every receiver: back
+                // in its window the drag targets afresh. The backend that
+                // refused will refuse again, so the drag stays in its window as
+                // one with no OS session does, rather than asking on every move
+                // out.
+                entry.phase = DragPhase::InWindow { accepted: None };
+                entry.cursor.clone()
+            };
+            (slot, id, released, observer, cursor, finished)
         };
-        let (observer, cursor, finished) = observer;
-        drop(finished);
-        // Back in its window, the drag shows its cursor again.
+        let (slot, id, released, observer, cursor, finished) = found;
+        let mut failure = ClosePanic::new();
+        failure.invoke(|| drop(finished));
+        // Back in its window, the drag shows its cursor again (unless its
+        // handle was already dropped, in which case the session concludes now).
         if let Some(cursor) = cursor {
-            cursor.show(CursorIcon::Grabbing);
+            failure.invoke(|| cursor.show(CursorIcon::Grabbing));
         }
         if let Some(observer) = observer {
-            observer.escalation_refused(error);
+            failure.invoke(|| observer.escalation_refused(error));
         }
+        if released {
+            failure.invoke(|| conclude(&self.shared, slot, id, DragOutcome::Cancelled));
+        }
+        failure.finish();
     }
 
     /// Escape was pressed in `presentation`: cancel every drag that runs in
-    /// its window and the transfer a cut or copy there holds, as an OS drag
-    /// loop cancels on Escape. Every receiver entered gets its leave and
-    /// nothing is dropped. Returns whether anything was cancelled, so the key
-    /// goes no further; with nothing to cancel it reaches focus as usual.
+    /// its window, hovers its window, awaits OS escalation there, or is held as
+    /// a cut or copy transfer, as an OS drag loop cancels on Escape. Every
+    /// receiver entered gets its leave and nothing is dropped. Returns whether
+    /// anything was cancelled, so the key goes no further; with nothing to
+    /// cancel it reaches focus as usual.
     ///
     /// A drag the OS runs is the OS's to cancel.
     pub fn cancel_on_escape(&self, presentation: PresentationId) -> bool {
@@ -472,8 +493,13 @@ impl DragOwner {
             .entries
             .iter()
             .filter(|(_, entry)| {
-                entry.source == presentation
-                    && matches!(entry.phase, DragPhase::Armed | DragPhase::InWindow { .. })
+                (entry.source == presentation || entry.over == presentation || entry.held.is_some())
+                    && matches!(
+                        entry.phase,
+                        DragPhase::Armed
+                            | DragPhase::InWindow { .. }
+                            | DragPhase::EscalationPending
+                    )
             })
             .map(|(slot, entry)| (slot, entry.id))
             .collect();
@@ -509,12 +535,16 @@ impl DragOwner {
                         ViewParts::of_entry(&state, entry),
                     )
                 });
-            // A held hover waits for its tree: no spring-loading or autoscroll under a position
-            // the drag has left.
+            // A held hover waits for its tree, and an already-dropped offer
+            // runs no further hover callbacks while async fetches complete.
             let incoming = state
                 .incoming
                 .iter()
-                .filter(|incoming| incoming.held_position.is_none())
+                .filter(|incoming| {
+                    !incoming.dropped
+                        && incoming.held_position.is_none()
+                        && !state.has_dropped(incoming.offer.id())
+                })
                 .map(|incoming| {
                     (
                         Hovered::Offer(incoming.presentation, incoming.offer.id()),
@@ -525,6 +555,18 @@ impl DragOwner {
             sessions.chain(incoming).collect()
         };
         for (hovered, tracker, parts) in live {
+            if let Hovered::Offer(presentation, id) = hovered {
+                let active = {
+                    let state = self.shared.borrow();
+                    !state.has_dropped(id)
+                        && state.incoming.iter().any(|inc| {
+                            inc.is(presentation, id) && !inc.dropped && inc.held_position.is_none()
+                        })
+                };
+                if !active {
+                    continue;
+                }
+            }
             let ticked = failure
                 .invoke(|| parts.with_view(&self.source, |view| tracker.tick(view, now)))
                 .unwrap_or_default();
@@ -565,12 +607,18 @@ impl DragOwner {
                         };
                         if let Some((pos, hit_test)) = resting {
                             failure.invoke(|| {
-                                self.update_incoming(presentation, id, pos, &mut |p, kind| {
-                                    hit_test
-                                        .hit_test_at(p, kind)
-                                        .ok()
-                                        .map(|snap| snap.path().to_vec())
-                                });
+                                self.update_incoming(
+                                    presentation,
+                                    id,
+                                    pos,
+                                    IncomingUpdate::Local,
+                                    &mut |p, kind| {
+                                        hit_test
+                                            .hit_test_at(p, kind)
+                                            .ok()
+                                            .map(|snap| snap.path().to_vec())
+                                    },
+                                );
                             });
                         }
                     }
@@ -595,21 +643,33 @@ impl DragOwner {
     fn accepting_gone(&self, hovered: Hovered) {
         match hovered {
             Hovered::Session(slot, id) => {
-                let mut state = self.shared.borrow_mut();
-                if let Some(entry) = state.entry_mut(slot, id)
-                    && matches!(entry.phase, DragPhase::InWindow { .. })
-                {
-                    entry.phase = DragPhase::InWindow { accepted: None };
+                let cursor_update = {
+                    let mut state = self.shared.borrow_mut();
+                    if let Some(entry) = state.entry_mut(slot, id)
+                        && matches!(entry.phase, DragPhase::InWindow { .. })
+                    {
+                        entry.phase = DragPhase::InWindow { accepted: None };
+                        entry
+                            .cursor
+                            .clone()
+                            .map(|cursor| (cursor, entry.tracker.is_over_receiver()))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((cursor, over_receiver)) = cursor_update {
+                    cursor.show(drag_cursor(over_receiver, None));
                 }
             }
             Hovered::Offer(presentation, id) => {
                 // Only the hover that answered the OS last can withdraw the
-                // answer: the pointer is over its window.
+                // answer, and never after the offer has dropped.
                 let waiting = {
                     let mut state = self.shared.borrow_mut();
-                    let answering = state
-                        .offer_mut(id)
-                        .is_some_and(|offer| offer.answering == Some(presentation));
+                    let answering = state.offer_mut(id).is_some_and(|offer| {
+                        offer.answering == Some(presentation)
+                            && !offer.record.requests.has_dropped()
+                    });
                     answering
                         && state
                             .incoming_mut(presentation, id)
@@ -646,7 +706,11 @@ impl DragOwner {
                 state
                     .incoming
                     .iter()
-                    .filter(|incoming| incoming.held_position.is_none())
+                    .filter(|incoming| {
+                        !incoming.dropped
+                            && incoming.held_position.is_none()
+                            && !state.has_dropped(incoming.offer.id())
+                    })
                     .map(|incoming| &incoming.tracker),
             )
             .filter_map(DropTracker::next_deadline)
@@ -687,8 +751,16 @@ impl DragOwner {
                         presentation,
                         id,
                         Offset::new(position.x, position.y),
+                        IncomingUpdate::OsDriven,
                         hit,
                     );
+                } else {
+                    let mut state = self.shared.borrow_mut();
+                    if !state.has_dropped(id)
+                        && let Some(offer) = state.offer_mut(id)
+                    {
+                        offer.answering = Some(presentation);
+                    }
                 }
             }
             DragDropEvent::Moved {
@@ -699,7 +771,13 @@ impl DragOwner {
                 if let Some(incoming) = self.shared.borrow_mut().incoming_mut(presentation, id) {
                     incoming.os_allowed = allowed;
                 }
-                self.update_incoming(presentation, id, Offset::new(position.x, position.y), hit);
+                self.update_incoming(
+                    presentation,
+                    id,
+                    Offset::new(position.x, position.y),
+                    IncomingUpdate::OsDriven,
+                    hit,
+                );
             }
             DragDropEvent::Dropped {
                 id,
@@ -717,17 +795,26 @@ impl DragOwner {
                 let mut failure = ClosePanic::new();
                 if let Some(position) = position {
                     let drop_pos = Offset::new(position.x, position.y);
-                    let resting_at_same_point = {
+                    let skip_update = {
                         let state = self.shared.borrow();
-                        state
-                            .incoming
-                            .iter()
-                            .find(|inc| inc.presentation == presentation && inc.offer.id() == id)
-                            .is_some_and(|inc| inc.position == Some(drop_pos))
+                        state.has_dropped(id)
+                            || state
+                                .incoming
+                                .iter()
+                                .find(|inc| {
+                                    inc.presentation == presentation && inc.offer.id() == id
+                                })
+                                .is_some_and(|inc| inc.position == Some(drop_pos))
                     };
-                    if !resting_at_same_point {
+                    if !skip_update {
                         failure.invoke(|| {
-                            self.update_incoming(presentation, id, drop_pos, hit);
+                            self.update_incoming(
+                                presentation,
+                                id,
+                                drop_pos,
+                                IncomingUpdate::OsDriven,
+                                hit,
+                            );
                         });
                     }
                 }
@@ -798,6 +885,9 @@ impl DragOwner {
             exited @ DragDropEvent::Exited { .. } => return Some(exited),
         };
         let mut state = self.shared.borrow_mut();
+        if state.has_dropped(id) {
+            return None;
+        }
         if let Some(incoming) = state.incoming_mut(presentation, id)
             && !incoming.dropped
         {
@@ -806,6 +896,11 @@ impl DragOwner {
             }
             if let Some(position) = position {
                 incoming.held_position = Some(Offset::new(position.x, position.y));
+            }
+            // The OS delivered Entered/Moved to this window: mark it as the
+            // answering window until another window receives a newer OS event.
+            if let Some(offer) = state.offer_mut(id) {
+                offer.answering = Some(presentation);
             }
         }
         None
@@ -823,7 +918,7 @@ impl DragOwner {
             state
                 .incoming
                 .iter()
-                .filter(|incoming| !incoming.dropped)
+                .filter(|incoming| !incoming.dropped && !state.has_dropped(incoming.offer.id()))
                 .filter_map(|incoming| {
                     incoming.tracker.forget_unregistered_acceptance();
                     let owed = incoming.tracker.owed_withdrawal()?;
@@ -855,12 +950,15 @@ impl DragOwner {
     /// [`release_next_held`](Self::release_next_held) has not delivered yet.
     #[must_use]
     pub fn held_count(&self, presentation: PresentationId) -> usize {
-        self.shared
-            .borrow()
+        let state = self.shared.borrow();
+        state
             .incoming
             .iter()
             .filter(|incoming| {
-                incoming.presentation == presentation && incoming.held_position.is_some()
+                incoming.presentation == presentation
+                    && !incoming.dropped
+                    && incoming.held_position.is_some()
+                    && !state.has_dropped(incoming.offer.id())
             })
             .count()
     }
@@ -869,8 +967,8 @@ impl DragOwner {
     /// `presentation` that have a delivered position (ADR-0211 §16).
     #[must_use]
     pub fn resting_offer_count(&self, presentation: PresentationId) -> usize {
-        self.shared
-            .borrow()
+        let state = self.shared.borrow();
+        state
             .incoming
             .iter()
             .filter(|incoming| {
@@ -878,6 +976,7 @@ impl DragOwner {
                     && !incoming.dropped
                     && incoming.held_position.is_none()
                     && incoming.position.is_some()
+                    && !state.has_dropped(incoming.offer.id())
             })
             .count()
     }
@@ -903,6 +1002,7 @@ impl DragOwner {
                     incoming.presentation == presentation
                         && !incoming.dropped
                         && incoming.held_position.is_none()
+                        && !state.has_dropped(incoming.offer.id())
                 })
                 .filter_map(|incoming| {
                     let pos = incoming.position?;
@@ -918,17 +1018,24 @@ impl DragOwner {
         let mut changed = false;
         let mut failure = ClosePanic::new();
         for (id, pos, tracker, pointer) in offers {
-            let path = hit(pos, pointer);
-            let hits = path
-                .as_ref()
-                .and_then(|p| receivers_on_path(p, pos).ok())
-                .unwrap_or_default();
-            if tracker.matches_entered(&hits) {
+            // A busy tree or unavailable lane answers nothing rather than
+            // "over nothing", preserving entered receivers and OS feedback.
+            let Some(Some(path)) = failure.invoke(|| hit(pos, pointer)) else {
+                continue;
+            };
+            let Ok(hits) = receivers_on_path(&path, pos) else {
+                continue;
+            };
+            let unchanged = tracker.matches_entered(&hits);
+            failure.retire(hits);
+            if unchanged {
                 continue;
             }
             changed = true;
             failure.invoke(|| {
-                self.update_incoming(presentation, id, pos, &mut |_, _| path.clone());
+                self.update_incoming(presentation, id, pos, IncomingUpdate::Local, &mut |_, _| {
+                    Some(path.clone())
+                });
             });
         }
         failure.finish();
@@ -947,17 +1054,27 @@ impl DragOwner {
     ) {
         let held = {
             let mut state = self.shared.borrow_mut();
+            let dropped: Vec<DataTransferId> = state
+                .offers
+                .iter()
+                .filter(|offer| offer.record.requests.has_dropped())
+                .map(|offer| offer.id)
+                .collect();
             state
                 .incoming
                 .iter_mut()
-                .filter(|incoming| incoming.presentation == presentation)
+                .filter(|incoming| {
+                    incoming.presentation == presentation
+                        && !incoming.dropped
+                        && !dropped.contains(&incoming.offer.id())
+                })
                 .find_map(|incoming| {
                     let position = incoming.held_position.take()?;
                     Some((incoming.offer.id(), position))
                 })
         };
         if let Some((id, position)) = held {
-            self.update_incoming(presentation, id, position, hit);
+            self.update_incoming(presentation, id, position, IncomingUpdate::Local, hit);
         }
     }
 
@@ -968,6 +1085,9 @@ impl DragOwner {
         os_allowed: TransferActions,
     ) {
         let mut state = self.shared.borrow_mut();
+        if state.has_dropped(offer.id()) {
+            return;
+        }
         // The same offer announced again over the same window is the same drag:
         // one tracker, so its receivers still hear one enter and one leave or drop.
         if let Some(incoming) = state.incoming_mut(presentation, offer.id()) {
@@ -1024,10 +1144,42 @@ impl DragOwner {
         presentation: PresentationId,
         id: DataTransferId,
         position: Offset<f64>,
+        update: IncomingUpdate,
         hit: &mut dyn FnMut(Offset<f64>, PointerKind) -> Option<Vec<HitTestEntry>>,
     ) {
         let found = {
             let mut state = self.shared.borrow_mut();
+            if state.has_dropped(id) {
+                return;
+            }
+            let Some(incoming) = state.incoming_mut(presentation, id) else {
+                return;
+            };
+            if incoming.dropped {
+                return;
+            }
+            let found = (incoming.tracker.clone(), ViewParts::of_incoming(incoming));
+            if matches!(update, IncomingUpdate::OsDriven)
+                && let Some(offer) = state.offer_mut(id)
+            {
+                offer.answering = Some(presentation);
+            }
+            found
+        };
+        let (tracker, parts) = found;
+        // A busy tree or unavailable lane answers nothing rather than "over
+        // nothing": keep entered receivers, cached position, and OS feedback.
+        let Some(path) = hit(position, parts.pointer) else {
+            return;
+        };
+        let Ok(hits) = receivers_on_path(&path, position) else {
+            return;
+        };
+        {
+            let mut state = self.shared.borrow_mut();
+            if state.has_dropped(id) {
+                return;
+            }
             let Some(incoming) = state.incoming_mut(presentation, id) else {
                 return;
             };
@@ -1037,33 +1189,40 @@ impl DragOwner {
             incoming.position = Some(position);
             // A position delivered is newer than one held.
             incoming.held_position = None;
-            let found = (incoming.tracker.clone(), ViewParts::of_incoming(incoming));
-            if let Some(offer) = state.offer_mut(id) {
-                offer.answering = Some(presentation);
-            }
-            found
-        };
-        let (tracker, parts) = found;
+        }
         // The debts this move's answer replaces: a receiver the move itself runs can owe a newer one.
         let replaced = tracker.owed_withdrawal();
-        let hits = hit(position, parts.pointer)
-            .and_then(|path| receivers_on_path(&path, position).ok())
-            .unwrap_or_default();
-        // A failed hover still answers the OS, with nothing accepting, before
-        // the failure propagates.
+        // A failed hover still answers the OS with the tracker's actual post-
+        // update acceptance before the failure propagates.
         let mut failure = ClosePanic::new();
-        let accepted = failure
-            .invoke(|| {
-                parts.with_view(&self.source, |view| {
-                    tracker.update(hits, view, position, None)
-                })
+        let _ = failure.invoke(|| {
+            parts.with_view(&self.source, |view| {
+                tracker.update(hits, view, position, None)
             })
-            .flatten();
-        self.source
-            .update_drop_feedback(id, DropFeedback { accept: accepted });
-        // The OS holds this move's answer now, which replaces the withdrawals owed before it.
-        if let Some(replaced) = replaced {
-            tracker.withdrawal_passed_on(replaced);
+        });
+        let accepted = tracker.accepted_action();
+        // Only the window still answering the OS for an undropped offer sends
+        // DropFeedback; a background window or a dropped offer never overrides it.
+        let should_answer = {
+            let state = self.shared.borrow();
+            state.offers.iter().any(|offer| {
+                offer.id == id
+                    && offer.answering == Some(presentation)
+                    && !offer.record.requests.has_dropped()
+            })
+        };
+        if should_answer
+            && failure
+                .invoke(|| {
+                    self.source
+                        .update_drop_feedback(id, DropFeedback { accept: accepted });
+                })
+                .is_some()
+        {
+            // The OS holds this move's answer now, which replaces the withdrawals owed before it.
+            if let Some(replaced) = replaced {
+                tracker.withdrawal_passed_on(replaced);
+            }
         }
         failure.finish();
     }
@@ -1074,34 +1233,64 @@ impl DragOwner {
         id: DataTransferId,
         action: TransferActions,
     ) {
-        let found = {
+        enum DropAction {
+            Deliver(DropTracker, ViewParts),
+            AlreadyDroppedLeave(DropTracker, ViewParts),
+            AlreadyDroppedIgnore,
+            Lose,
+        }
+        let next = {
             let mut state = self.shared.borrow_mut();
+            let already_dropped = state.has_dropped(id);
             if let Some(incoming) = state.incoming_mut(presentation, id) {
                 if std::mem::replace(&mut incoming.dropped, true) {
                     return;
                 }
                 // A dropped hover moves no more.
                 incoming.held_position = None;
-                incoming.tracker.drop_begins();
-                Some((incoming.tracker.clone(), ViewParts::of_incoming(incoming)))
+                let tracker = incoming.tracker.clone();
+                let parts = ViewParts::of_incoming(incoming);
+                if tracker.drop_begins() {
+                    if let Some(offer) = state.offer_mut(id) {
+                        offer.answering = None;
+                    }
+                    DropAction::Deliver(tracker, parts)
+                } else {
+                    DropAction::AlreadyDroppedLeave(tracker, parts)
+                }
+            } else if already_dropped {
+                DropAction::AlreadyDroppedIgnore
             } else {
-                None
+                DropAction::Lose
             }
         };
-        let Some((tracker, parts)) = found else {
-            // Its hover is gone, so nobody takes the drop, and the OS still waits to hear it.
-            self.lose_drop(id);
-            return;
-        };
-        // A receiver failing with the drop does not keep the OS from hearing how it ended, and
-        // stays the failure that propagates.
-        let mut failure = ClosePanic::new();
-        failure.invoke(|| {
-            parts.with_view(&self.source, |view| tracker.finish(view, Some(action)));
-        });
-        // The OS is told once every request the target made from the drop has resolved.
-        failure.invoke(|| self.conclude_resolved_drops());
-        failure.finish();
+        match next {
+            DropAction::AlreadyDroppedIgnore => {}
+            DropAction::Lose => {
+                // Its hover is gone, so nobody takes the drop, and the OS still waits to hear it.
+                self.lose_drop(id);
+            }
+            DropAction::AlreadyDroppedLeave(tracker, parts) => {
+                // Another window already took this drop: leave this window's
+                // receivers without clobbering the accepted drop's conclusion.
+                let mut failure = ClosePanic::new();
+                failure.invoke(|| {
+                    parts.with_view(&self.source, |view| tracker.finish(view, None));
+                });
+                failure.finish();
+            }
+            DropAction::Deliver(tracker, parts) => {
+                // A receiver failing with the drop does not keep the OS from hearing how it ended,
+                // and stays the failure that propagates.
+                let mut failure = ClosePanic::new();
+                failure.invoke(|| {
+                    parts.with_view(&self.source, |view| tracker.finish(view, Some(action)));
+                });
+                // The OS is told once every request the target made from the drop has resolved.
+                failure.invoke(|| self.conclude_resolved_drops());
+                failure.finish();
+            }
+        }
     }
 
     /// Nobody takes the drop of `id`: the OS hears so.
@@ -1110,7 +1299,10 @@ impl DragOwner {
             let mut state = self.shared.borrow_mut();
             let offer = state.offer_mut(id);
             offer
-                .map(|offer| offer.record.requests.drop_unmet())
+                .map(|offer| {
+                    offer.answering = None;
+                    offer.record.requests.drop_unmet();
+                })
                 .is_some()
         };
         if known {
@@ -1130,6 +1322,11 @@ impl DragOwner {
             else {
                 return;
             };
+            if let Some(offer) = state.offer_mut(id)
+                && offer.answering == Some(presentation)
+            {
+                offer.answering = None;
+            }
             state.incoming.remove(index)
         };
         let mut failure = ClosePanic::new();
@@ -1201,6 +1398,46 @@ impl DragOwner {
 enum Hovered {
     Session(usize, DragSessionId),
     Offer(PresentationId, DataTransferId),
+}
+
+/// Whether an incoming hover update came directly from an OS event (which may
+/// claim `offer.answering`) or from a local re-evaluation (frame commit,
+/// resting recheck, autoscroll).
+#[derive(Clone, Copy)]
+enum IncomingUpdate {
+    OsDriven,
+    Local,
+}
+
+/// Removes a freshly inserted session entry if `DragHandle::start` unwinds
+/// (for example in the presentation's cursor callback) before returning a
+/// [`DragSession`].
+struct StartGuard<'a> {
+    shared: &'a Shared,
+    slot: usize,
+    id: DragSessionId,
+    armed: bool,
+}
+
+impl Drop for StartGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let removed = {
+            let mut state = self.shared.borrow_mut();
+            if state.entry(self.slot, self.id).is_some() {
+                state.entries.try_remove(self.slot)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = removed {
+            let mut failure = ClosePanic::new();
+            failure.invoke(|| drop(entry));
+            failure.finish();
+        }
+    }
 }
 
 /// Everything a [`DragView`] borrows, owned, so the view outlives no borrow.
@@ -1336,12 +1573,16 @@ impl DragHandle {
             (slot, id)
         };
         let (slot, id) = slot;
+        let mut guard = StartGuard {
+            shared: &shared,
+            slot,
+            id,
+            armed: true,
+        };
         // An at-start backend decides now; a failed start leaves no session.
         if matches!(timing, OsDragStart::AtStart { .. })
             && let Err(error) = escalate(&shared, slot, id, DragMoment::Start, Siblings::ByOs)
         {
-            let removed = shared.borrow_mut().entries.try_remove(slot);
-            drop(removed);
             return Err(error);
         }
         // A drag that stays in its window shows that it holds the item.
@@ -1353,6 +1594,7 @@ impl DragHandle {
         {
             cursor.show(CursorIcon::Grabbing);
         }
+        guard.armed = false;
         Ok(DragSession {
             shared: Rc::downgrade(&shared),
             slot,
@@ -1407,7 +1649,7 @@ impl DragHandle {
     ) -> Option<TransferActions> {
         let shared = self.shared.upgrade()?;
         let (slot, id, action, tracker, parts) = {
-            let state = shared.borrow();
+            let mut state = shared.borrow_mut();
             let (slot, id) = state.held?;
             let entry = state.entry(slot, id)?;
             if !matches!(entry.phase, DragPhase::Armed) {
@@ -1421,14 +1663,35 @@ impl DragHandle {
             if entry.source != presentation {
                 parts.scope = DragScope::Runtime;
             }
-            (slot, id, action, entry.tracker.clone(), parts)
+            let tracker = entry.tracker.clone();
+            // Detach `state.held` before callbacks so a re-entrant `paste`
+            // cannot mutate this tracker and a `hold` inside `dropped()`
+            // stages a new transfer without cancelling this one.
+            state.held = None;
+            (slot, id, action, tracker, parts)
         };
-        let lane = target.lane_handle().ok()?;
-        let receiver = lane
+        let restore_held = |shared: &Shared| {
+            let mut state = shared.borrow_mut();
+            if state.held.is_none()
+                && state
+                    .entry(slot, id)
+                    .is_some_and(|entry| matches!(entry.phase, DragPhase::Armed))
+            {
+                state.held = Some((slot, id));
+            }
+        };
+        let Some(lane) = target.lane_handle().ok() else {
+            restore_held(&shared);
+            return None;
+        };
+        let Some(receiver) = lane
             .resolve_local_payload(target.clone())
-            .ok()?
-            .downcast::<DropReceiverSlot>()
-            .ok()?;
+            .ok()
+            .and_then(|payload| payload.downcast::<DropReceiverSlot>().ok())
+        else {
+            restore_held(&shared);
+            return None;
+        };
         let hit = ResolvedReceiver {
             key: target,
             receiver: Rc::clone(&receiver.0),
@@ -1443,23 +1706,63 @@ impl DragHandle {
                 })
             })
             .flatten();
+        if accepted.is_some() {
+            let mut state = shared.borrow_mut();
+            if let Some(entry) = state.entry_mut(slot, id)
+                && matches!(entry.phase, DragPhase::Armed)
+            {
+                entry.phase = DragPhase::Dropping;
+            }
+        }
         let finished =
             failure.invoke(|| parts.with_view(&no_source(), |view| tracker.finish(view, accepted)));
-        // A receiver that failed with the drop, or was not given the data, leaves the item where it
-        // is: the transfer ends cancelled, as a release's does, and is never pasted again.
-        let outcome = match finished {
-            Some(Dropped::NoRecipient) => None,
-            _ => Some(drop_outcome(&tracker, action)),
+        // Only conclude when a drop was actually attempted (`accepted.is_some()`).
+        // When the receiver declined (`accepted.is_none()`), keep the transfer
+        // held even if its `drag_left` panicked.
+        let outcome = if accepted.is_some() {
+            match finished {
+                Some(Dropped::NoRecipient) => None,
+                _ => Some(drop_outcome(&tracker, action)),
+            }
+        } else {
+            None
         };
         if let Some(outcome) = outcome {
             failure.invoke(|| conclude(&shared, slot, id, outcome));
         } else {
-            // The receiver declined: the transfer waits for another paste.
-            let declined = shared
-                .borrow_mut()
-                .entry_mut(slot, id)
-                .map(|entry| std::mem::take(&mut entry.tracker));
-            drop(declined);
+            // The receiver declined: keep the transfer held unless its handle
+            // was dropped while `Dropping` or a re-entrant `hold()` already
+            // replaced `state.held` with a newer transfer (in which case this
+            // transfer must conclude cancelled rather than stay orphaned).
+            let (declined, should_cancel) = {
+                let mut state = shared.borrow_mut();
+                let released = state.entry(slot, id).is_some_and(|entry| entry.released);
+                let live_for_restore = state.entry(slot, id).is_some_and(|entry| {
+                    matches!(entry.phase, DragPhase::Armed | DragPhase::Dropping)
+                });
+                if live_for_restore && (released || state.held.is_some()) {
+                    (None, true)
+                } else {
+                    let declined = state.entry_mut(slot, id).map(|entry| {
+                        if matches!(entry.phase, DragPhase::Dropping) {
+                            entry.phase = DragPhase::Armed;
+                        }
+                        std::mem::take(&mut entry.tracker)
+                    });
+                    if state.held.is_none()
+                        && state
+                            .entry(slot, id)
+                            .is_some_and(|entry| matches!(entry.phase, DragPhase::Armed))
+                    {
+                        state.held = Some((slot, id));
+                    }
+                    (declined, false)
+                }
+            };
+            failure.invoke(|| drop(declined));
+            if should_cancel {
+                failure.invoke(|| conclude(&shared, slot, id, DragOutcome::Cancelled));
+            }
         }
         failure.finish();
         match outcome {
@@ -1520,7 +1823,7 @@ impl DragSession {
             .ok_or(DragError::SessionClosed)?;
         Ok(match entry.phase {
             DragPhase::Armed => DragStage::Armed,
-            DragPhase::InWindow { .. } => DragStage::InWindow,
+            DragPhase::InWindow { .. } | DragPhase::Dropping => DragStage::InWindow,
             DragPhase::EscalationPending => DragStage::EscalationPending,
             DragPhase::System { .. } => DragStage::System,
             DragPhase::Concluded { .. } => DragStage::Concluded,
@@ -1573,11 +1876,17 @@ impl DragSession {
     /// [`DragError::SessionClosed`] once the session is over.
     pub fn cancel(&self) -> Result<(), DragError> {
         let shared = self.shared()?;
-        if shared.borrow().entry(self.slot, self.id).is_none() {
-            return Err(DragError::SessionClosed);
-        }
-        if self.stage()? == DragStage::Concluded {
-            return Err(DragError::SessionClosed);
+        {
+            let state = shared.borrow();
+            let Some(entry) = state.entry(self.slot, self.id) else {
+                return Err(DragError::SessionClosed);
+            };
+            if matches!(
+                entry.phase,
+                DragPhase::Dropping | DragPhase::Concluded { .. }
+            ) {
+                return Err(DragError::SessionClosed);
+            }
         }
         cancel_session(&shared, self.slot, self.id);
         Ok(())
@@ -1599,7 +1908,7 @@ impl Drop for DragSession {
                 DragPhase::Armed | DragPhase::InWindow { .. } | DragPhase::EscalationPending => {
                     true
                 }
-                DragPhase::System { .. } => false,
+                DragPhase::Dropping | DragPhase::System { .. } => false,
                 DragPhase::Concluded { .. } => {
                     let removed = state.entries.try_remove(self.slot);
                     drop(state);
@@ -1624,6 +1933,8 @@ struct Running {
     observer: Option<Rc<dyn DragObserver>>,
     cursor: Option<Rc<DragCursor>>,
     stage_system: bool,
+    stage_escalating: bool,
+    accepted: Option<TransferActions>,
     reach: DragReach,
     source: PresentationId,
     over: PresentationId,
@@ -1632,9 +1943,16 @@ struct Running {
 fn running(shared: &Shared, slot: usize, id: DragSessionId) -> Result<Running, DragError> {
     let state = shared.borrow();
     let entry = state.entry(slot, id).ok_or(DragError::SessionClosed)?;
-    if matches!(entry.phase, DragPhase::Concluded { .. }) {
+    if matches!(
+        entry.phase,
+        DragPhase::Dropping | DragPhase::Concluded { .. }
+    ) {
         return Err(DragError::SessionClosed);
     }
+    let accepted = match entry.phase {
+        DragPhase::InWindow { accepted } => accepted,
+        _ => None,
+    };
     Ok(Running {
         tracker: entry.tracker.clone(),
         parts: ViewParts::of_entry(&state, entry),
@@ -1644,6 +1962,8 @@ fn running(shared: &Shared, slot: usize, id: DragSessionId) -> Result<Running, D
         observer: entry.observer.clone(),
         cursor: entry.cursor.clone(),
         stage_system: matches!(entry.phase, DragPhase::System { .. }),
+        stage_escalating: matches!(entry.phase, DragPhase::EscalationPending),
+        accepted,
         reach: entry.reach,
         source: entry.source,
         over: entry.over,
@@ -1752,6 +2072,9 @@ fn move_session(
     if running.stage_system {
         return Ok(MoveOutcome::OsOwned);
     }
+    if running.stage_escalating {
+        return Ok(MoveOutcome::Escalating);
+    }
     {
         let mut state = shared.borrow_mut();
         if let Some(entry) = state.entry_mut(slot, id) {
@@ -1768,14 +2091,11 @@ fn move_session(
     let over = locate(shared, &running, global);
     let mut parts = running.parts;
     let mut at = global;
+    let mut failure = ClosePanic::new();
     match over {
         Over::Beyond(siblings) => {
             match escalate(shared, slot, id, DragMoment::LeavesWindow, siblings) {
                 Ok(true) => {
-                    // The OS draws the cursor of its own session.
-                    if let Some(cursor) = &running.cursor {
-                        cursor.hide();
-                    }
                     return Ok(MoveOutcome::Escalating);
                 }
                 Ok(false) => {}
@@ -1792,15 +2112,22 @@ fn move_session(
         } => {
             if let Some(hit_test) = &hit_test {
                 match hit_test.hit_test_at(position, running.kind) {
-                    Ok(snapshot) => {
-                        hits = receivers_on_path(snapshot.path(), position).unwrap_or_default();
-                    }
+                    Ok(snapshot) => match receivers_on_path(snapshot.path(), position) {
+                        Ok(resolved) => hits = resolved,
+                        Err(error) => {
+                            tracing::debug!(
+                                ?error,
+                                "drag hit targets unavailable; keeping the last targets"
+                            );
+                            return Ok(MoveOutcome::Tracking(running.accepted));
+                        }
+                    },
                     Err(error) => {
                         tracing::debug!(
                             ?error,
                             "drag hit test unavailable; keeping the last targets"
                         );
-                        return Ok(MoveOutcome::Tracking(None));
+                        return Ok(MoveOutcome::Tracking(running.accepted));
                     }
                 }
             }
@@ -1808,8 +2135,10 @@ fn move_session(
                 // Crossing into another window: the last window's receivers
                 // leave, seeing the drag as they saw it, before any receiver of
                 // the new one enters.
-                parts.with_view(&no_source(), |view| {
-                    running.tracker.update(Vec::new(), view, position, time)
+                let _ = failure.invoke(|| {
+                    parts.with_view(&no_source(), |view| {
+                        running.tracker.update(Vec::new(), view, position, time)
+                    })
                 });
                 let mut state = shared.borrow_mut();
                 if let Some(entry) = state.entry_mut(slot, id) {
@@ -1820,9 +2149,13 @@ fn move_session(
             at = position;
         }
     }
-    let accepted = parts.with_view(&no_source(), |view| {
-        running.tracker.update(hits, view, at, time)
+    let updated = failure.invoke(|| {
+        parts.with_view(&no_source(), |view| {
+            running.tracker.update(hits, view, at, time)
+        })
     });
+    let update_succeeded = updated.is_some();
+    let accepted = running.tracker.accepted_action();
     let in_window = {
         let mut state = shared.borrow_mut();
         match state.entry_mut(slot, id) {
@@ -1839,15 +2172,18 @@ fn move_session(
         running.tracker.withdrawal_passed_on(replaced);
     }
     if in_window && let Some(cursor) = &running.cursor {
-        cursor.show(drag_cursor(running.tracker.is_over_receiver(), accepted));
+        failure.invoke(|| cursor.show(drag_cursor(running.tracker.is_over_receiver(), accepted)));
     }
-    if let Some(observer) = running.observer {
-        observer.moved(DragPoint {
-            global,
-            local: global,
-            time,
+    if update_succeeded && let Some(observer) = running.observer {
+        failure.invoke(|| {
+            observer.moved(DragPoint {
+                global,
+                local: global,
+                time,
+            });
         });
     }
+    failure.finish();
     Ok(outcome.unwrap_or(MoveOutcome::Tracking(accepted)))
 }
 
@@ -1905,9 +2241,17 @@ fn release_session(
         }
     };
     let accepted = {
-        let state = shared.borrow();
-        match state.entry(slot, id).map(|entry| &entry.phase) {
-            Some(DragPhase::InWindow { accepted }) if last_move_held => *accepted,
+        let mut state = shared.borrow_mut();
+        match state.entry_mut(slot, id) {
+            Some(entry) if last_move_held => match entry.phase {
+                DragPhase::InWindow { accepted } => {
+                    if accepted.is_some() {
+                        entry.phase = DragPhase::Dropping;
+                    }
+                    accepted
+                }
+                _ => None,
+            },
             _ => None,
         }
     };
@@ -1948,11 +2292,29 @@ fn leave_hovered(shared: &Shared, slot: usize, id: DragSessionId) {
             }
         }
     }
-    running.parts.with_view(&no_source(), |view| {
-        running
-            .tracker
-            .update(Vec::new(), view, Offset::new(0.0, 0.0), None)
+    let mut failure = ClosePanic::new();
+    failure.invoke(|| {
+        running.parts.with_view(&no_source(), |view| {
+            running
+                .tracker
+                .update(Vec::new(), view, Offset::new(0.0, 0.0), None)
+        });
     });
+    // Only update the in-window cursor if the session is still running in a
+    // window after `drag_left` (it may have escalated, moved, or concluded).
+    let in_window_accepted = {
+        let state = shared.borrow();
+        match state.entry(slot, id).map(|entry| &entry.phase) {
+            Some(DragPhase::InWindow { accepted }) => Some(*accepted),
+            _ => None,
+        }
+    };
+    if let Some(accepted) = in_window_accepted
+        && let Some(cursor) = &running.cursor
+    {
+        failure.invoke(|| cursor.show(drag_cursor(running.tracker.is_over_receiver(), accepted)));
+    }
+    failure.finish();
 }
 
 fn cancel_session(shared: &Shared, slot: usize, id: DragSessionId) {
@@ -1989,7 +2351,7 @@ fn cancel_session(shared: &Shared, slot: usize, id: DragSessionId) {
 /// held. Each step runs whatever an earlier one did; the first failure
 /// propagates once all have run.
 fn conclude(shared: &Shared, slot: usize, id: DragSessionId, outcome: DragOutcome) {
-    let (observer, capture, cursor, removed) = {
+    let (observer, capture, cursor, removed, withdrawn) = {
         let mut state = shared.borrow_mut();
         let Some(entry) = state.entry_mut(slot, id) else {
             return;
@@ -2009,9 +2371,14 @@ fn conclude(shared: &Shared, slot: usize, id: DragSessionId, outcome: DragOutcom
         if state.held == Some((slot, id)) {
             state.held = None;
         }
-        (observer, capture, cursor, removed)
+        let (withdrawn, kept) = std::mem::take(&mut state.pending)
+            .into_iter()
+            .partition(|(pending, _)| *pending == id);
+        state.pending = kept;
+        (observer, capture, cursor, removed, withdrawn)
     };
     let mut failure = ClosePanic::new();
+    failure.invoke(|| drop(withdrawn));
     if let Some(observer) = observer {
         failure.invoke(|| observer.ended(outcome));
     }
@@ -2206,7 +2573,10 @@ fn escalate(
         let entry = state.entry(slot, id).ok_or(DragError::SessionClosed)?;
         if matches!(
             entry.phase,
-            DragPhase::EscalationPending | DragPhase::System { .. } | DragPhase::Concluded { .. }
+            DragPhase::Dropping
+                | DragPhase::EscalationPending
+                | DragPhase::System { .. }
+                | DragPhase::Concluded { .. }
         ) {
             return Ok(false);
         }
@@ -2257,18 +2627,28 @@ fn escalate(
         request,
         session,
     };
-    {
+    let cursor = {
         let mut state = shared.borrow_mut();
         let Some(entry) = state.entry_mut(slot, id) else {
             drop(state);
             return Err(DragError::SessionClosed);
         };
         entry.phase = DragPhase::EscalationPending;
+        let cursor = entry.cursor.clone();
         state.pending.push_back((id, pending));
-    }
-    // Leaving the window leaves every receiver in it.
+        cursor
+    };
+    // Leaving the window leaves every receiver in it, and hides the in-window
+    // cursor override even if a receiver's `drag_left` panics.
     let (tracker, parts) = running;
-    parts.with_view(&no_source(), |view| tracker.finish(view, None));
+    let mut failure = ClosePanic::new();
+    failure.invoke(|| {
+        parts.with_view(&no_source(), |view| tracker.finish(view, None));
+    });
+    if let Some(cursor) = cursor {
+        failure.invoke(|| cursor.hide());
+    }
+    failure.finish();
     Ok(true)
 }
 

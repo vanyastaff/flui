@@ -480,12 +480,37 @@ impl UiRuntime {
                     presentation.haptics().service(recovery);
                 });
             }
-            operation.establish_recovery();
         }
-        if matches!(deadlines, DeadlineOperation::PollDue)
-            && let Some(operation) = sampling.first_mut()
-        {
-            operation.run(SamplingStage::GestureDeadline, |_| self.service_drags(now));
+        if matches!(deadlines, DeadlineOperation::PollDue) {
+            if let Some(operation) = sampling.first_mut() {
+                operation.run(SamplingStage::GestureDeadline, |_| self.service_drags(now));
+            } else {
+                // All presentations are closing; still serve armed drag
+                // deadlines under containment so a panicking callback cannot
+                // unwind the background poll or leave a spin loop.
+                let mut fallback = self
+                    .presentations
+                    .iter()
+                    .next()
+                    .map(PresentationSampling::new);
+                if let Some(operation) = fallback.as_mut() {
+                    if state == crate::owner::RecoveryState::PreservingFailure {
+                        operation.recovery.inherit_failure();
+                    }
+                    operation.run(SamplingStage::GestureDeadline, |_| self.service_drags(now));
+                    operation.establish_recovery();
+                    if let Some(kind) = operation.take_failure_kind(self) {
+                        self.queue_sampling_failure(operation.presentation, kind);
+                    }
+                } else {
+                    let mut failure = flui_foundation::panic::FirstPanic::new();
+                    failure.contain(|| self.service_drags(now));
+                    drop(failure);
+                }
+            }
+        }
+        for operation in &mut sampling {
+            operation.establish_recovery();
         }
         for operation in &mut sampling {
             if let Some(kind) = operation.take_failure_kind(self) {
@@ -524,9 +549,14 @@ impl UiRuntime {
             operation.sample(self, constraints, raw, now);
         }
         // The runtime's drags are not any one presentation's; their deadlines
-        // are reported against the first presentation sampled.
+        // are reported against the first presentation sampled, or contained
+        // directly when no presentation is sampled.
         if let Some(operation) = sampling.first_mut() {
             operation.run(SamplingStage::GestureDeadline, |_| self.service_drags(now));
+        } else {
+            let mut failure = flui_foundation::panic::FirstPanic::new();
+            failure.contain(|| self.service_drags(now));
+            drop(failure);
         }
         for operation in &mut sampling {
             operation.admit(self);
@@ -536,5 +566,189 @@ impl UiRuntime {
             operation.report(self);
         }
         sampling
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use flui_foundation::RenderId;
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::drag::{
+        AllowedActions, DragItem, DragPoint, DragStart, DragView, DropReceiver, DropReceiverSlot,
+        SpringLoading,
+    };
+    use flui_interaction::events::PointerKind;
+    use flui_interaction::pointer::{
+        HitMetadata, HitTestEntry, HitTestHandle, HitTestProbe, HitTestResult,
+        InteractionDispatchError, LocalPayloadTarget,
+    };
+    use flui_platform::transfer::data::{DropFeedback, TransferActions};
+
+    use super::*;
+
+    struct SpringSpot {
+        fired: Rc<Cell<bool>>,
+    }
+
+    impl DropReceiver for SpringSpot {
+        fn drag_entered(&self, _drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
+            DropFeedback {
+                accept: Some(TransferActions::COPY),
+            }
+        }
+
+        fn drag_moved(&self, _drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
+            DropFeedback {
+                accept: Some(TransferActions::COPY),
+            }
+        }
+
+        fn drag_left(&self, _drag: &DragView<'_>) {}
+
+        fn dropped(&self, _drag: &DragView<'_>, _at: DragPoint, _action: TransferActions) {}
+
+        fn spring_loading(&self) -> Option<SpringLoading> {
+            Some(SpringLoading {
+                delay: Duration::ZERO,
+            })
+        }
+
+        fn spring_loaded(&self, _drag: &DragView<'_>) {
+            self.fired.set(true);
+        }
+    }
+
+    struct SingleSpotProbe(LocalPayloadTarget);
+
+    impl HitTestProbe for SingleSpotProbe {
+        fn probe(
+            &self,
+            _position: Offset<f64>,
+            _kind: PointerKind,
+            result: &mut HitTestResult,
+        ) -> Result<(), InteractionDispatchError> {
+            result.add(
+                HitTestEntry::new(RenderId::new(1)).metadata(HitMetadata::new(self.0.clone())),
+            );
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sample_background_deadlines_services_drags_when_all_presentations_are_closing() {
+        let ui_runtime = UiRuntime::for_test();
+        let presentation_id = ui_runtime.presentation_id();
+        let fired = Rc::new(Cell::new(false));
+        let session = ui_runtime.enter(|runtime| {
+            let dispatch = runtime.interaction_lane.dispatch_handle();
+            let target = dispatch
+                .register_local_payload(Rc::new(DropReceiverSlot(Rc::new(SpringSpot {
+                    fired: Rc::clone(&fired),
+                }))))
+                .expect("active lane");
+            let hit = HitTestHandle::new(dispatch, Rc::new(SingleSpotProbe(target)));
+            let session = runtime
+                .drag_handle()
+                .start(
+                    DragStart::new(
+                        presentation_id,
+                        vec![DragItem::new().with_value(1_u8)],
+                        AllowedActions::within(TransferActions::COPY),
+                    )
+                    .hit_test(hit),
+                )
+                .expect("drag starts");
+            session
+                .pointer_moved(Offset::new(10.0, 10.0), None)
+                .expect("drag moves");
+            session
+        });
+
+        // Every presentation is marked closing so `sampling` is empty, while
+        // `visit_armed_deadlines` still publishes `self.drag.next_deadline()`.
+        for presentation in ui_runtime.presentations.iter() {
+            presentation.closing_requested.set(true);
+        }
+        assert!(
+            ui_runtime.drag.next_deadline().is_some(),
+            "spring-loading deadline must be armed before poll"
+        );
+
+        ui_runtime.sample_background_deadlines(crate::owner::RecoveryState::Healthy);
+
+        assert!(
+            fired.get(),
+            "service_drags must still run when all presentations are closing"
+        );
+        assert!(
+            ui_runtime.drag.next_deadline().is_none(),
+            "armed drag deadline must be served to prevent spin loops"
+        );
+        drop(session);
+    }
+
+    #[test]
+    fn sample_background_deadlines_contains_drag_panic_when_all_presentations_are_closing() {
+        struct PanickingSpringSpot;
+
+        impl DropReceiver for PanickingSpringSpot {
+            fn drag_entered(&self, _drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
+                DropFeedback {
+                    accept: Some(TransferActions::COPY),
+                }
+            }
+            fn drag_moved(&self, _drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
+                DropFeedback {
+                    accept: Some(TransferActions::COPY),
+                }
+            }
+            fn drag_left(&self, _drag: &DragView<'_>) {}
+            fn dropped(&self, _drag: &DragView<'_>, _at: DragPoint, _action: TransferActions) {}
+            fn spring_loading(&self) -> Option<SpringLoading> {
+                Some(SpringLoading {
+                    delay: Duration::ZERO,
+                })
+            }
+            fn spring_loaded(&self, _drag: &DragView<'_>) {
+                panic!("spring callback panicked while closing");
+            }
+        }
+
+        let ui_runtime = UiRuntime::for_test();
+        let presentation_id = ui_runtime.presentation_id();
+        let session = ui_runtime.enter(|runtime| {
+            let dispatch = runtime.interaction_lane.dispatch_handle();
+            let target = dispatch
+                .register_local_payload(Rc::new(DropReceiverSlot(Rc::new(PanickingSpringSpot))))
+                .expect("active lane");
+            let hit = HitTestHandle::new(dispatch, Rc::new(SingleSpotProbe(target)));
+            let session = runtime
+                .drag_handle()
+                .start(
+                    DragStart::new(
+                        presentation_id,
+                        vec![DragItem::new().with_value(1_u8)],
+                        AllowedActions::within(TransferActions::COPY),
+                    )
+                    .hit_test(hit),
+                )
+                .expect("drag starts");
+            session
+                .pointer_moved(Offset::new(10.0, 10.0), None)
+                .expect("drag moves");
+            session
+        });
+
+        for presentation in ui_runtime.presentations.iter() {
+            presentation.closing_requested.set(true);
+        }
+
+        // Must contain the panicking drag callback rather than unwinding the poll.
+        ui_runtime.sample_background_deadlines(crate::owner::RecoveryState::Healthy);
+        drop(session);
     }
 }

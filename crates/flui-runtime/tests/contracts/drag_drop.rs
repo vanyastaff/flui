@@ -1471,6 +1471,46 @@ fn drag_and_drop_reaches_the_runtime() {
                 "drags_from_both_windows_cross_independently",
                 drags_from_both_windows_cross_independently,
             ),
+            (
+                "escape_in_hovered_sibling_window_cancels_in_window_drag",
+                escape_in_hovered_sibling_window_cancels_in_window_drag,
+            ),
         ],
     );
+}
+
+fn escape_in_hovered_sibling_window_cancels_in_window_drag() {
+    use flui_platform::EventTime;
+    use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+
+    let (_first_seen, first) = receiver(None, false);
+    let (second_seen, second) = receiver(Some(MOVE), false);
+    let world = side_by_side(&first, &second);
+    let session = world.start(
+        vec![DragItem::new().with_value(7_i32)],
+        AllowedActions::within(MOVE),
+    );
+    assert_eq!(
+        world.move_to(&session, (SECOND_AT + 10.0, 10.0)),
+        MoveOutcome::Tracking(Some(MOVE))
+    );
+    assert_eq!(events(&second_seen), ["enter"]);
+
+    // Escape pressed in the hovered sibling window must cancel the in-window drag
+    // started in the first window and leave the sibling's receiver.
+    let escape = PlatformInput::Keyboard(KeyEvent::new(
+        KeyState::Down(KeyPress::First),
+        Key::Named(NamedKey::Escape),
+        Code::Escape,
+        EventTime::from_nanos(1),
+    ));
+    world.dispatchers[1]
+        .input(escape, &Effects)
+        .expect("escape input admitted");
+    assert_eq!(
+        session.outcome(),
+        Some(DragOutcome::Cancelled),
+        "Escape in hovered sibling window must cancel the drag"
+    );
+    assert_eq!(events(&second_seen), ["enter", "left"]);
 }
