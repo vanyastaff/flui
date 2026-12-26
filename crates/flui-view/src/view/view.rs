@@ -368,6 +368,18 @@ impl From<Vec<crate::BoxedView>> for ChildViews {
     }
 }
 
+impl From<crate::BoxedView> for ChildViews {
+    fn from(view: crate::BoxedView) -> Self {
+        Self(ChildViewsRepr::One(view))
+    }
+}
+
+impl From<crate::Child> for ChildViews {
+    fn from(child: crate::Child) -> Self {
+        child.into_inner().map_or_else(Self::none, Self::from)
+    }
+}
+
 impl std::fmt::Debug for ChildViews {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChildViews")

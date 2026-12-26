@@ -102,7 +102,7 @@ Every `RenderBox` declares its child count as an associated type, `type Arity`, 
 
 | Arity | Children | Used by (for example) |
 |-------|----------|---------|
-| `Leaf` | 0 | `RenderParagraph`, `RenderImage`, `RenderColoredBox` |
+| `Leaf` | 0 | `RenderImage`, `RenderColoredBox` |
 | `Optional` | 0 or 1 | — |
 | `Single` (`Exact<1>`) | exactly 1 | `RenderPadding` |
 | `Exact<N>`, `AtLeast<N>`, `Range<MIN, MAX>` | a fixed count, a minimum, a range | — |

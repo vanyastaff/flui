@@ -11,7 +11,7 @@ use flui_foundation::ElementId;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback, ListenerObserver};
 use flui_painting::text_boundaries;
-use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
+use flui_semantics::{DocumentSelection, SemanticsAnchor};
 use flui_view::EventContextError;
 
 use super::input::CaretMemory;
@@ -132,7 +132,8 @@ impl SelectionController {
     pub fn texts(&self) -> Vec<SemanticsAnchor> {
         self.area().map_or_else(Vec::new, |area| {
             area.ordered()
-                .into_iter()
+                .iter()
+                .filter(|text| text.presented)
                 .map(|text| text.entry.anchor.clone())
                 .collect()
         })
@@ -153,7 +154,7 @@ impl SelectionController {
         for end in [selection.anchor(), selection.focus()] {
             let text = ordered
                 .iter()
-                .find(|text| text.entry.anchor == *end.text())
+                .find(|text| text.presented && text.entry.anchor == *end.text())
                 .ok_or_else(|| SelectError::UnknownText(end.text().clone()))?;
             if text_boundaries::grapheme_floor(&text.text, end.byte()) != end.byte() {
                 return Err(SelectError::NotABoundary {
@@ -174,14 +175,9 @@ impl SelectionController {
     /// [`SelectError::DuringBuild`] when called during a build.
     pub fn select_all(&self) -> Result<(), SelectError> {
         let area = self.area().ok_or(SelectError::NotAttached)?;
-        let ordered = area.ordered();
-        let (Some(first), Some(last)) = (ordered.first(), ordered.last()) else {
+        let Some(selection) = area.ordered().whole() else {
             return Ok(());
         };
-        let selection = DocumentSelection::new(
-            DocumentPosition::new(first.entry.anchor.clone(), 0),
-            DocumentPosition::new(last.entry.anchor.clone(), last.shown),
-        );
         area.write_programmatic(Some(&selection))
     }
 

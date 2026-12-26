@@ -110,7 +110,10 @@ fn clips(run: &FrameRun) -> Vec<Rect> {
 }
 
 /// One route for each of `keys`, registered in `lane`.
-fn routes(lane: &InteractionLane, keys: impl IntoIterator<Item = u64>) -> Vec<TextLinkRoute> {
+pub(super) fn routes(
+    lane: &InteractionLane,
+    keys: impl IntoIterator<Item = u64>,
+) -> Vec<TextLinkRoute> {
     lane.enter(|| {
         let handle = lane.dispatch_handle();
         let route = |key| {

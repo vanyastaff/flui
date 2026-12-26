@@ -109,8 +109,8 @@ pub use owner::{
 pub use properties::{HeadingLevel, SemanticsSortKey};
 pub use reading_order::reading_order;
 pub use regions::{
-    SemanticsIdentityExhausted, SemanticsIdentitySource, SemanticsRegion, SemanticsRegionId,
-    SemanticsRegionKey, SemanticsRegions,
+    InterleavedRegion, SemanticsIdentityExhausted, SemanticsIdentitySource, SemanticsRegion,
+    SemanticsRegionId, SemanticsRegionKey, SemanticsRegions,
 };
 pub use relation::{SemanticsAnchor, SemanticsRelation};
 pub use role::{LiveSetting, SemanticsRole, Urgency};

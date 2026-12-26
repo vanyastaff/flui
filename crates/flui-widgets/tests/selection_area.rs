@@ -1478,3 +1478,60 @@ impl accesskit_consumer::TreeChangeHandler for NoChanges {
     }
     fn node_removed(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
 }
+
+/// The character a widget stands at is a run of its own over the widget's box, held by the piece
+/// of text it ends, which has no label where it holds nothing else. An assistive selection
+/// reaches across it, and into a text inside a widget.
+#[test]
+fn a_selectable_paragraph_hosts_a_placeholders_run_in_a_region() {
+    let content = flui_widgets::InlineContentBuilder::new()
+        .text("by ")
+        .widget(SizedBox::new(24.0, 10.0))
+        .widget(Text::new("Ada"))
+        .text(" today")
+        .build();
+    let (area, seen) = recorded_area(Column::new((Text::rich(content), Text::new("Second"))));
+    let mut laid = mounted(area);
+    let (document, first, name, last) = {
+        let tree = consumer(&laid);
+        let state = tree.state();
+        let mut holding: Vec<_> = Vec::new();
+        for role in [Role::Label, Role::GenericContainer, Role::Unknown] {
+            holding.extend(find_all(state, role));
+        }
+        holding.retain(|node| !run_values(node).is_empty());
+        let holder = |values: &[&str]| {
+            *holding
+                .iter()
+                .find(|node| run_values(node) == values)
+                .unwrap_or_else(|| {
+                    let all: Vec<_> = holding.iter().map(run_values).collect();
+                    panic!("no node holds {values:?}: {all:?}")
+                })
+        };
+        let first = holder(&["by ", "\u{fffc}"]);
+        let boxed = first.children().nth(1).and_then(|run| run.bounding_box());
+        let boxed = boxed.expect("the run has a box");
+        assert!((boxed.width() - 24.0).abs() < 0.01, "{boxed:?}");
+        let bare = holder(&["\u{fffc}"]);
+        assert_eq!((bare.data().value(), bare.data().label()), (None, None));
+        (
+            find_all(state, Role::Document)[0].locate().0,
+            runs_of(&first)[0],
+            runs_of(&holder(&["Ada"]))[0],
+            runs_of(&holder(&[" today"]))[0],
+        )
+    };
+    for (anchor, focus, expected) in [
+        (at(first, 0), at(last, 6), "by Ada today"),
+        (at(first, 0), at(name, 2), "by Ad"),
+    ] {
+        laid.invoke_semantics_action(selection_request(document, anchor, focus))
+            .expect("the selection is accepted");
+        laid.tick();
+        assert_eq!(
+            seen.borrow().last().cloned().flatten().as_deref(),
+            Some(expected)
+        );
+    }
+}

@@ -18,8 +18,9 @@ use super::text_runs::TextRunIdentities;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RegionPlacement {
-    BeforeChildren,
-    AfterChildren,
+    Before,
+    Among,
+    After,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

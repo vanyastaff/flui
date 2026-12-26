@@ -1,17 +1,43 @@
 use flui::foundation::TextDirection;
 use flui::painting::TextSizing;
-use flui::painting::typography::{FontWeight, TextAlign, TextSpan, TextStyle};
+use flui::painting::typography::{
+    FontWeight, PlaceholderAlignment, TextAlign, TextBaseline, TextSpan, TextStyle,
+};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
-use crate::pages::stage;
 use crate::pages::widgets::text::text::{ALIGNS, PARAGRAPH};
+use crate::pages::{stage, swatch};
 
-shows!(RichText);
+shows!(RichText, InlineContent, InlineContentBuilder);
 
 /// A span at an authored size of 16.
 fn span() -> TextSpan {
     TextSpan::styled("Sixteen points", TextStyle::new().with_font_size(16.0))
+}
+
+/// A name as an application writes a mention: words on a coloured ground, in a line of text.
+fn mention(name: &str) -> impl IntoView {
+    ColoredBox::new(swatch::GROUND)
+        .child(Padding::new(EdgeInsets::symmetric(2.0, 8.0)).child(Text::new(name)))
+}
+
+/// A sentence with two mentions, one of them in a bold span, and a box no text names.
+fn sentence() -> InlineContent {
+    let bold = TextStyle::new().with_font_weight(FontWeight::BOLD);
+    InlineContentBuilder::new()
+        .text("Reviewed by ")
+        .widget(mention("Ada"))
+        .styled(bold, |bold| {
+            bold.text(" and ").widget(mention("Grace"));
+        })
+        .text(" before it was merged ")
+        .widget_aligned(
+            PlaceholderAlignment::Middle,
+            TextBaseline::Alphabetic,
+            SizedBox::new(12.0, 12.0).child(ColoredBox::new(swatch::SUBJECT)),
+        )
+        .build()
 }
 
 /// A sizing policy as code writes it.
@@ -32,6 +58,23 @@ pub(super) const PAGE: Page = Page {
     summary: "Lays out a span tree at its authored sizes, reading no ambient style; an application writes Text::rich.",
     shows: SHOWS,
     stories: &[
+        Story {
+            name: "Widgets among the words, selected with them in a Text",
+            build: || {
+                SelectionArea::new(stage::cases(
+                    240.0,
+                    &[("RichText::new", true), ("Text::rich", false)],
+                    |raw| {
+                        if raw {
+                            RichText::new(sentence()).boxed()
+                        } else {
+                            Text::rich(sentence()).boxed()
+                        }
+                    },
+                ))
+                .boxed()
+            },
+        },
         Story {
             name: "Beside Text, under a large ambient style",
             build: || {

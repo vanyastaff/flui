@@ -31,9 +31,9 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 
 use super::handles::{play_step, run_direction_at};
-use super::{
-    HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel, paragraph_of,
-};
+use super::order::ReadingOrder;
+use super::shown::LaidParagraph;
+use super::{HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel};
 use crate::interaction::actions::ErasedAction;
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
 use crate::interaction::{
@@ -120,32 +120,7 @@ pub(super) struct PointerState {
     shift: Cell<bool>,
 }
 
-/// A registered text in reading order, with its plain text as of now and
-/// the byte its laid-out text ends at: a line limit can show less than the
-/// whole text, and the keys move only through what is shown.
-pub(super) struct Ordered {
-    pub(super) entry: Rc<SelectableEntry>,
-    pub(super) text: Rc<str>,
-    pub(super) shown: usize,
-}
-
 impl SelectionModel {
-    /// The presented texts in reading order.
-    pub(super) fn ordered(&self) -> Vec<Ordered> {
-        let entries = self.registry.entries.borrow().clone();
-        self.reading_order(&entries)
-            .into_iter()
-            .map(|(index, shown)| {
-                let text = Rc::clone(&entries[index].text.borrow());
-                Ordered {
-                    entry: Rc::clone(&entries[index]),
-                    shown: shown.unwrap_or(text.len()).min(text.len()),
-                    text,
-                }
-            })
-            .collect()
-    }
-
     /// Runs `f` with the laid-out paragraph of `entry`, its transform to
     /// the render root and its size; `None` before layout or while the pipeline is
     /// busy.
@@ -157,37 +132,23 @@ impl SelectionModel {
         let pipeline = self.pipeline.borrow().clone()?;
         pipeline
             .try_with_layout(|owner| {
-                let (node, paragraph) = paragraph_of(owner, &entry.subtree)?;
-                if !paragraph.painter().has_layout() {
-                    return None;
-                }
-                let to_root = owner.transform_to(node, owner.root_id()?)?;
-                f(paragraph, &to_root, owner.box_size(node)?)
+                let laid = LaidParagraph::of(owner, &entry.subtree)?;
+                f(laid.paragraph, &laid.to_root, laid.size)
             })
             .flatten()
     }
 
-    /// The selection's `side` end in reading order, with its text: where
-    /// the first (or last) text with selected bytes starts (or stops)
-    /// them, the end the paragraph publishes for its handle. An end at a
+    /// The selection's `side` end in reading order, with the order it was found in and its text's
+    /// place there: where the selected bytes start (or stop), the end the
+    /// paragraph publishes for its handle. An end at a
     /// text's edge that selects nothing of it is the next text's.
-    fn end(&self, ordered: &[Ordered], side: HandleSide) -> Option<(usize, DocumentPosition)> {
+    fn end(&self, side: HandleSide) -> Option<(ReadingOrder, usize, DocumentPosition)> {
         let selection = self.selection.borrow().clone()?;
-        let (covered, _) = self.covered(&selection)?;
-        let mut parts = covered.iter().filter(|part| !part.range.is_empty());
-        let part = match side {
-            HandleSide::End => parts.next_back(),
-            _ => parts.next(),
-        }?;
-        let byte = match side {
-            HandleSide::End => part.range.end,
-            _ => part.range.start,
-        };
-        let entry = Rc::clone(self.registry.entries.borrow().get(part.index)?);
-        let index = ordered
-            .iter()
-            .position(|text| Rc::ptr_eq(&text.entry, &entry))?;
-        Some((index, DocumentPosition::new(entry.anchor.clone(), byte)))
+        let covered = self.covered(&selection)?;
+        let (start, end) = covered.bounds()?;
+        let (rank, byte) = if side == HandleSide::End { end } else { start };
+        let at = covered.order[rank].at(byte);
+        Some((covered.order, rank, at))
     }
 
     /// Runs `f` on the paragraph holding `side`'s end, with its size, its transform
@@ -199,8 +160,7 @@ impl SelectionModel {
         side: HandleSide,
         f: impl FnOnce(&RenderParagraph, Size, &Matrix4, TextPosition) -> Option<R>,
     ) -> Option<R> {
-        let ordered = self.ordered();
-        let (index, at) = self.end(&ordered, side)?;
+        let (ordered, index, at) = self.end(side)?;
         self.with_paragraph(&ordered[index].entry, |paragraph, to_root, size| {
             let byte = text_boundaries::grapheme_floor(&paragraph.plain_text(), at.byte());
             let position = if side == HandleSide::End {
@@ -318,14 +278,13 @@ impl SelectionModel {
             HandleSide::End => HandleSide::Start,
             _ => HandleSide::End,
         };
-        let (Some(hit), Some((_, fixed))) =
-            (self.position_at(&ordered, held), self.end(&ordered, other))
+        let (Some(hit), Some((_, _, fixed))) = (self.position_at(&ordered, held), self.end(other))
         else {
             return;
         };
         let keeps_side = match side {
-            HandleSide::End => Self::compare(&ordered, &fixed, &hit.at) == Ordering::Less,
-            _ => Self::compare(&ordered, &hit.at, &fixed) == Ordering::Less,
+            HandleSide::End => ordered.compare(&fixed, &hit.at) == Ordering::Less,
+            _ => ordered.compare(&hit.at, &fixed) == Ordering::Less,
         };
         if !keeps_side {
             return;
@@ -372,23 +331,33 @@ impl SelectionModel {
     }
 
     /// The position nearest `pointer`, a point of the surface that shows the area.
-    pub(super) fn position_under(&self, ordered: &[Ordered], pointer: Offset<f64>) -> Option<Hit> {
+    pub(super) fn position_under(
+        &self,
+        ordered: &ReadingOrder,
+        pointer: Offset<f64>,
+    ) -> Option<Hit> {
         let pipeline = self.pipeline.borrow().clone()?;
         let global = surface_point_in_root(&pipeline, &self.anchor, pointer)?;
         self.position_at(ordered, global)
     }
 
     /// The position nearest `global` (render-root coordinates): in the text
-    /// under it, else in the nearest text, nearer by line first.
-    pub(super) fn position_at(&self, ordered: &[Ordered], global: Offset<f64>) -> Option<Hit> {
-        ordered
-            .iter()
-            .filter_map(|text| {
-                self.with_paragraph(&text.entry, |paragraph, to_root, size| {
-                    let (x, y) = to_root.try_inverse()?.transform_point(global.dx, global.dy);
+    /// under it, the innermost where one is nested in another, else in the nearest text, nearer by
+    /// line first. A text is where the paragraphs around it show it, so one a paragraph clips away
+    /// is under no pointer.
+    pub(super) fn position_at(&self, ordered: &ReadingOrder, global: Offset<f64>) -> Option<Hit> {
+        let pipeline = self.pipeline.borrow().clone()?;
+        let nearest = pipeline.try_with_layout(|owner| {
+            ordered
+                .iter()
+                .enumerate()
+                .filter(|(_, text)| text.presented)
+                .filter_map(|(rank, text)| {
+                    let laid = LaidParagraph::of(owner, &text.entry.subtree)?;
                     // Texts are ranked by distance in root coordinates, so
                     // a scaled ancestor does not shrink its texts' gaps.
-                    let bounds = to_root.transform_rect(&paragraph.shown_bounds(size));
+                    let shown = laid.shown_box(owner)?;
+                    let bounds = shown.rect;
                     let gap = |at: f64, low: f64, high: f64| {
                         if at < low {
                             low - at
@@ -402,24 +371,32 @@ impl SelectionModel {
                         gap(global.dy, bounds.top(), bounds.bottom()),
                         gap(global.dx, bounds.left(), bounds.right()),
                     );
-                    let hit = paragraph.shown_position(Offset::new(x, y), size);
+                    let at = shown.nearest(global);
+                    let (x, y) = laid.to_root.try_inverse()?.transform_point(at.dx, at.dy);
+                    let hit = laid.paragraph.shown_position(Offset::new(x, y), laid.size);
                     Some((
                         distance,
+                        rank,
                         Hit {
-                            at: DocumentPosition::new(text.entry.anchor.clone(), hit.offset),
+                            at: text.at(hit.offset),
                             affinity: hit.affinity,
                         },
                     ))
                 })
-            })
-            .min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
-            .map(|(_, at)| at)
+                .min_by(|(a, inner, _), (b, other, _)| {
+                    (a.0.total_cmp(&b.0))
+                        .then(a.1.total_cmp(&b.1))
+                        .then(ordered.depth(*other).cmp(&ordered.depth(*inner)))
+                })
+                .map(|(_, _, at)| at)
+        });
+        nearest.flatten()
     }
 
     /// The ends of the `unit` around `at`.
     fn unit_at(
         &self,
-        ordered: &[Ordered],
+        ordered: &ReadingOrder,
         at: &DocumentPosition,
         unit: Unit,
     ) -> (DocumentPosition, DocumentPosition) {
@@ -448,38 +425,10 @@ impl SelectionModel {
     /// The ends of the word around `at`.
     pub(super) fn word_at(
         &self,
-        ordered: &[Ordered],
+        ordered: &ReadingOrder,
         at: &DocumentPosition,
     ) -> (DocumentPosition, DocumentPosition) {
         self.unit_at(ordered, at, Unit::Word)
-    }
-
-    /// `selection`'s ends in reading order: the one a reader meets first,
-    /// then the other.
-    pub(super) fn ordered_ends<'s>(
-        ordered: &[Ordered],
-        selection: &'s DocumentSelection,
-    ) -> (&'s DocumentPosition, &'s DocumentPosition) {
-        let (anchor, focus) = (selection.anchor(), selection.focus());
-        if Self::compare(ordered, focus, anchor) == Ordering::Less {
-            (focus, anchor)
-        } else {
-            (anchor, focus)
-        }
-    }
-
-    /// Where `a` and `b` fall in reading order.
-    pub(super) fn compare(
-        ordered: &[Ordered],
-        a: &DocumentPosition,
-        b: &DocumentPosition,
-    ) -> Ordering {
-        let rank = |at: &DocumentPosition| {
-            ordered
-                .iter()
-                .position(|text| text.entry.anchor == *at.text())
-        };
-        (rank(a), a.byte()).cmp(&(rank(b), b.byte()))
     }
 
     /// Takes `selection` from the user's pointer or keys: the area takes the
@@ -586,7 +535,7 @@ impl SelectionModel {
             return;
         };
         let (start, end) = self.unit_at(&ordered, &hit.at, drag.unit);
-        let selection = if Self::compare(&ordered, &start, &drag.start) == Ordering::Less {
+        let selection = if ordered.compare(&start, &drag.start) == Ordering::Less {
             DocumentSelection::new(drag.end, start)
         } else {
             DocumentSelection::new(drag.start, end)
@@ -670,14 +619,9 @@ impl SelectionModel {
 
     /// Select every presented text whole.
     fn select_all(&self, ctx: &mut EventContext<'_>) -> ActionOutcome {
-        let ordered = self.ordered();
-        let (Some(first), Some(last)) = (ordered.first(), ordered.last()) else {
+        let Some(selection) = self.ordered().whole() else {
             return ActionOutcome::NotPerformed;
         };
-        let selection = DocumentSelection::new(
-            DocumentPosition::new(first.entry.anchor.clone(), 0),
-            DocumentPosition::new(last.entry.anchor.clone(), last.shown),
-        );
         self.select(ctx, Some(&selection), SelectionInput::Keyboard);
         ActionOutcome::Performed
     }
@@ -685,19 +629,12 @@ impl SelectionModel {
     /// Write the selected text to the clipboard.
     fn copy(&self) -> ActionOutcome {
         let clipboard = self.clipboard.borrow().clone();
-        let selection = self.selection.borrow().clone();
-        let (Some(clipboard), Some(selection)) = (clipboard, selection) else {
+        let text = self.selected_text().filter(|text| !text.is_empty());
+        let (Some(clipboard), Some(text)) = (clipboard, text) else {
             return ActionOutcome::NotPerformed;
         };
-        let Some((covered, _)) = self.covered(&selection) else {
-            return ActionOutcome::NotPerformed;
-        };
-        let selected = self.joined(&covered);
-        if selected.text.is_empty() {
-            return ActionOutcome::NotPerformed;
-        }
         // A copy has nothing to undo when the write fails.
-        drop(clipboard.write_text(selected.text));
+        drop(clipboard.write_text(text));
         ActionOutcome::Performed
     }
 
@@ -724,21 +661,20 @@ impl SelectionModel {
         let memory = self.caret.get();
         let mut next_memory = CaretMemory::default();
         let ordered = self.ordered();
-        let Some(index) = ordered
-            .iter()
-            .position(|text| text.entry.anchor == *selection.focus().text())
-        else {
+        let Some(rank) = ordered.rank_of(selection.focus()) else {
             return KeyEventResult::Ignored;
         };
-        // Only the shown text: a line limit's hidden tail is never stepped
-        // through, and crossing happens at the shown end.
-        let text = ordered[index]
-            .text
-            .get(..ordered[index].shown)
-            .unwrap_or(&ordered[index].text);
-        let byte = selection.focus().byte().min(text.len());
-        let at = |index: usize, byte: usize| {
-            DocumentPosition::new(ordered[index].entry.anchor.clone(), byte)
+        let byte = selection.focus().byte().min(ordered[rank].shown);
+        // The lines are those of the text with no host: an end in a text nested in it is taken
+        // from its placeholder there.
+        let (outer, outer_byte) = ordered.outermost(rank, byte);
+        let line_memory = if outer == rank {
+            memory
+        } else {
+            CaretMemory {
+                upstream: false,
+                ..memory
+            }
         };
         let focus = match &event.key {
             Key::Named(NamedKey::ArrowRight | NamedKey::ArrowLeft) if !by_word && has_extra_cmd => {
@@ -749,37 +685,17 @@ impl SelectionModel {
             ) if has_extra_cmd => {
                 return KeyEventResult::Ignored;
             }
-            Key::Named(NamedKey::ArrowRight) if byte == text.len() => {
-                (index + 1 < ordered.len()).then(|| at(index + 1, 0))
-            }
-            Key::Named(NamedKey::ArrowRight) if by_word => {
-                Some(at(index, text_boundaries::next_word_start(text, byte)))
-            }
-            Key::Named(NamedKey::ArrowRight) => Some(at(
-                index,
-                text_boundaries::next_grapheme_boundary(text, byte),
-            )),
-            Key::Named(NamedKey::ArrowLeft) if byte == 0 => index
-                .checked_sub(1)
-                .map(|previous| at(previous, ordered[previous].shown)),
-            Key::Named(NamedKey::ArrowLeft) if by_word => {
-                Some(at(index, text_boundaries::previous_word_start(text, byte)))
-            }
-            Key::Named(NamedKey::ArrowLeft) => Some(at(
-                index,
-                text_boundaries::previous_grapheme_boundary(text, byte),
-            )),
-            Key::Named(NamedKey::Home) => self
-                .line_edge(&ordered[index].entry, byte, false, memory.upstream)
-                .map(|edge| at(index, edge)),
-            Key::Named(NamedKey::End) => {
-                next_memory.upstream = true;
-                self.line_edge(&ordered[index].entry, byte, true, memory.upstream)
-                    .map(|edge| at(index, edge))
+            Key::Named(NamedKey::ArrowRight) => ordered.after(rank, byte, by_word),
+            Key::Named(NamedKey::ArrowLeft) => ordered.before(rank, byte, by_word),
+            Key::Named(NamedKey::Home | NamedKey::End) => {
+                let end = matches!(event.key, Key::Named(NamedKey::End));
+                next_memory.upstream = end;
+                self.line_edge(&ordered[outer].entry, outer_byte, end, line_memory.upstream)
+                    .map(|edge| ordered[outer].at(edge))
             }
             Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) => {
                 let down = matches!(event.key, Key::Named(NamedKey::ArrowDown));
-                self.line_step(&ordered, index, byte, down, memory)
+                self.line_step(&ordered, outer, outer_byte, down, line_memory)
                     .map(|(focus, memory)| {
                         next_memory = memory;
                         focus
@@ -821,11 +737,12 @@ impl SelectionModel {
 
     /// The position a line below (or above) `byte`, at the horizontal place
     /// the previous line steps kept to (else the caret's), crossing into the
-    /// next (or previous) text from its last (or first) line; with what the
+    /// next (or previous) text from its last (or first) line; `index` names a text with no
+    /// host, and so do the texts crossed into. With what the
     /// step leaves the keys to remember.
     fn line_step(
         &self,
-        ordered: &[Ordered],
+        ordered: &ReadingOrder,
         index: usize,
         byte: usize,
         down: bool,
@@ -864,10 +781,11 @@ impl SelectionModel {
             ));
         }
         let neighbour = if down {
-            ordered.get(index + 1)?
+            ordered.outer().find(|&next| next > index)?
         } else {
-            ordered.get(index.checked_sub(1)?)?
+            ordered.outer().rfind(|&previous| previous < index)?
         };
+        let neighbour = &ordered[neighbour];
         self.with_paragraph(&neighbour.entry, |paragraph, to_root, _| {
             let painter = paragraph.painter();
             let lines = painter.line_metrics();
@@ -875,10 +793,7 @@ impl SelectionModel {
             let (_, baseline) = to_root.transform_point(0.0, line.baseline);
             let (x, y) = to_root.try_inverse()?.transform_point(column, baseline);
             let at = painter.position_for_offset(Offset::new(x, y));
-            Some((
-                DocumentPosition::new(neighbour.entry.anchor.clone(), at.offset),
-                CaretMemory::after_step(column, at),
-            ))
+            Some((neighbour.at(at.offset), CaretMemory::after_step(column, at)))
         })
     }
 }

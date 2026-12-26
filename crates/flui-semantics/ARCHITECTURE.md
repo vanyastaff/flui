@@ -51,6 +51,14 @@ second release changes nothing, and a slot at its last generation closes.
 `a_slot_at_its_last_generation_closes_at_its_release` pin it. Region actions use the same
 rooted-node and delivered-offer validation as render boundaries.
 
+A host authors three lists of regions, each a key namespace of its own: before its children, after
+them, and among them (`SemanticsRegions::among_children`), where each entry names the slot of the
+child it is read before
+([ADR-0452](../../docs/adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)
+§6). A paragraph writes its text there, so a widget among the words is read in its place. The walk is
+`flui-rendering`'s, and `regions_among_children_are_read_between_them` pins it. A document lists a text
+nested in another right after it (`a_document_lists_a_text_nested_in_a_text_after_it`).
+
 ### Scroll ranges retain their actual axis
 
 [ADR-0157](../../docs/adr/ADR-0157-native-scroll-range-actions.md) carries the

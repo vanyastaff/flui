@@ -7,7 +7,7 @@ use flui_foundation::geometry::{Matrix4, Rect};
 
 use crate::{AccessibilityNodeId, SemanticsConfiguration};
 
-/// Logical identity within one render object's before- or after-child region list.
+/// Logical identity within one of a render object's region lists.
 ///
 /// Use a domain identity, not a label or a position in the returned list. Reordering
 /// a retained key preserves its accessibility identity; removing then reinserting
@@ -48,16 +48,42 @@ impl SemanticsRegion {
     }
 }
 
-/// Ordered contributions around a render object's actual children.
+/// A render object's own content in accessibility traversal order: before, among and after its
+/// actual children.
 ///
 /// Each list has its own key namespace. These are flat region lists; nested
 /// accessible structure follows the render children and normal merge policies.
+/// The three are the object's own: they are read whether or not its children are, as where it
+/// leaves its subtree out of semantics or its paint panicked.
 #[derive(Debug, Clone, Default)]
 pub struct SemanticsRegions {
     /// Content before the real children in accessibility traversal order.
     pub before_children: Vec<SemanticsRegion>,
+    /// Content read among the real children, in reading order. An entry whose slot is below
+    /// the one before it is read right after that one.
+    pub among_children: Vec<InterleavedRegion>,
     /// Content after the real children in accessibility traversal order.
     pub after_children: Vec<SemanticsRegion>,
+}
+
+impl SemanticsRegions {
+    /// Every region, in the order the lists are read.
+    pub fn iter(&self) -> impl Iterator<Item = &SemanticsRegion> {
+        self.before_children
+            .iter()
+            .chain(self.among_children.iter().map(|entry| &entry.region))
+            .chain(&self.after_children)
+    }
+}
+
+/// A region read among a host's children.
+#[derive(Debug, Clone)]
+pub struct InterleavedRegion {
+    /// The slot of the child the region is read before, or the number of children for a
+    /// region read after the last one.
+    pub before_child: usize,
+    /// The region.
+    pub region: SemanticsRegion,
 }
 /// The slot domain of synthetic semantics identities.
 #[derive(Debug)]
