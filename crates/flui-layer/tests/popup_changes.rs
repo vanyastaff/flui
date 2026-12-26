@@ -335,7 +335,7 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
                 });
             }
             under(page, popup_layer(submenu, 10.0), |page| {
-                draw(page, on_submenu)
+                draw(page, on_submenu);
             });
         });
         publish(root, content.finish())
