@@ -84,7 +84,7 @@ impl Window {
 }
 
 /// Whether each pixel of `capture` is `inside` in `rect` and `outside` out of it.
-fn holds(capture: &mut RetainedCapture, rect: Rect, inside: [u8; 4], outside: [u8; 4]) {
+fn holds(capture: &RetainedCapture, rect: Rect, inside: [u8; 4], outside: [u8; 4]) {
     let pixels = capture.read_rgba().expect("readback");
     for (at, pixel) in (0_u32..).zip(pixels.chunks(4)) {
         let (x, y) = (f64::from(at % SIDE) + 0.5, f64::from(at / SIDE) + 0.5);
@@ -112,7 +112,7 @@ fn a_popup_layer_is_left_out_of_the_window() {
     capture
         .render_scene(&Scene::from_version(version))
         .expect("the frame renders");
-    holds(&mut capture, Rect::ZERO, RED, GREEN);
+    holds(&capture, Rect::ZERO, RED, GREEN);
 }
 
 /// The surface of a popup shows its page alone, at the surface's scale and where the surface has
@@ -136,7 +136,7 @@ fn the_surface_of_a_popup_shows_its_page_alone() {
     capture
         .render_scene(&Scene::of_popup(first, view))
         .expect("the frame renders");
-    holds(&mut capture, page, RED, NOTHING);
+    holds(&capture, page, RED, NOTHING);
 
     let second = window.publish(Color::BLUE);
     let far = DamageRect::try_covering(Rect::from_xywh(30.0, 30.0, 1.0, 1.0), (SIDE, SIDE))
@@ -146,7 +146,7 @@ fn the_surface_of_a_popup_shows_its_page_alone() {
     capture
         .render_scene(&Scene::of_popup(second.clone(), view))
         .expect("the frame renders");
-    holds(&mut capture, page, BLUE, NOTHING);
+    holds(&capture, page, BLUE, NOTHING);
 
     let ids = IdMint::new();
     ids.next().expect("the id of the popup above");
@@ -155,5 +155,5 @@ fn the_surface_of_a_popup_shows_its_page_alone() {
     capture
         .render_scene(&Scene::of_popup(second, other))
         .expect("the frame renders");
-    holds(&mut capture, Rect::ZERO, RED, NOTHING);
+    holds(&capture, Rect::ZERO, RED, NOTHING);
 }
