@@ -525,3 +525,25 @@ fn an_inline_content_builder_chains_on_a_temporary_and_fills_in_a_loop() {
         t.finish();
     }
 }
+
+/// A widget whose building panics is not appended, nor is its place in the text: what the builder
+/// held builds a text that is laid out.
+#[test]
+fn a_widget_whose_building_panics_leaves_the_builder_as_it_was() {
+    struct Refuses;
+    impl IntoView for Refuses {
+        type View = Text;
+        fn into_view(self) -> Text {
+            panic!("Refuses: not built");
+        }
+    }
+    let mut builder = InlineContentBuilder::new();
+    builder.text("one ").widget(Text::new("a"));
+    let appended = catch_unwind(AssertUnwindSafe(|| {
+        builder.widget(Refuses);
+    }));
+    assert!(appended.is_err());
+    let mut t = mounted(Text::rich(builder.text(" two").build()));
+    assert_eq!(read(&mut t), ["one ", "a", " two"]);
+    t.finish();
+}

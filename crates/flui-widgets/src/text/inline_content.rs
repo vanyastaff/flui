@@ -149,10 +149,12 @@ impl InlineContentBuilder {
         baseline: TextBaseline,
         child: impl IntoView,
     ) -> &mut Self {
+        // Before anything is appended, since it is the caller's code and may panic.
+        let child = child.into_view().boxed();
         let mut placeholder = PlaceholderSpan::measured(alignment);
         placeholder.baseline = baseline;
         self.spans.push(placeholder.into());
-        self.children.push(child.into_view().boxed());
+        self.children.push(child);
         self
     }
 
