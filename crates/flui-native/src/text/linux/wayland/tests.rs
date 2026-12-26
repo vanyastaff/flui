@@ -168,6 +168,8 @@ fn caret_told(compositor: &mut UnixStream, input: u32) -> Option<(i32, i32)> {
 fn a_field_on_a_popup_keeps_its_input_method() {
     let (socket, mut compositor) = UnixStream::pair().expect("a socket pair");
     let connection = Connection::from_socket(socket).expect("a connection over the socket");
+    let patience = Some(std::time::Duration::from_secs(5));
+    compositor.set_read_timeout(patience).expect("a socket");
     let globals = connection.new_event_queue::<Globals>();
     let globals = globals.handle();
     let queue = connection.new_event_queue::<WaylandState>();
@@ -211,4 +213,11 @@ fn a_field_on_a_popup_keeps_its_input_method() {
     assert_eq!(store.text(), "a");
     let advance = whole(InMemoryTextStore::ADVANCE);
     assert_eq!(caret(), Some((advance, -30)));
+
+    deliver(TextEvent::Leave);
+    texts.detach_popup(&popup);
+    deliver(TextEvent::Enter(popup));
+    deliver(TextEvent::Commit(Some("b".into())));
+    deliver(TextEvent::Done(wire.commits.get()));
+    assert_eq!(store.text(), "a", "a popup that went is in no window");
 }

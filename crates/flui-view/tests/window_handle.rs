@@ -1033,7 +1033,7 @@ fn a_popup_shown_again_names_no_press() {
         shows.collect::<Vec<_>>()
     };
     let mut empty = laid_out();
-    empty.size = WindowExtent::try_new(Size::ZERO).expect("an extent");
+    empty.size = flui_platform::WindowExtent::try_new(Size::ZERO).expect("an extent");
 
     assert_eq!(named(laid_out(), 10.0), [Some(press)]);
     assert_eq!(named(laid_out(), 20.0), [Some(press)], "the page moved");

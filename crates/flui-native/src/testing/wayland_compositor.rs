@@ -82,6 +82,7 @@ use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_manager_v2::{self, Zw
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_seat_v2::{self, ZwpTabletSeatV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_v2::{self, ZwpTabletV2};
+use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::server::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::server::wp_viewporter::{self, WpViewporter};
 use wayland_protocols::xdg::activation::v1::server::xdg_activation_token_v1::{
@@ -124,6 +125,7 @@ use wayland_server::{
 
 mod popup;
 mod screen;
+mod text_input;
 
 pub use popup::{AskedPlace, AskedPopup, Ended};
 use popup::{Place, Popup, Region};
@@ -234,6 +236,7 @@ pub struct Offer {
     tablet: bool,
     icon_sizes: Option<Vec<i32>>,
     idle_inhibit: bool,
+    text_input: bool,
     refreshes: Option<Refreshes>,
 }
 
@@ -257,6 +260,7 @@ impl Default for Offer {
             tablet: false,
             icon_sizes: None,
             idle_inhibit: false,
+            text_input: false,
             refreshes: None,
         }
     }
@@ -394,6 +398,13 @@ impl Offer {
         self
     }
 
+    /// Offer `zwp_text_input_manager_v3`: [`Heard::carets`] is where its client's carets are.
+    #[must_use]
+    pub fn text_input(mut self) -> Self {
+        self.text_input = true;
+        self
+    }
+
     /// Offer `zwp_idle_inhibit_manager_v1`: [`Heard::inhibitors`] counts what
     /// keeps the toplevel's output from idling.
     #[must_use]
@@ -515,6 +526,13 @@ pub enum Step {
         /// The popup ([`AskedPopup::number`]).
         popup: u32,
     },
+    /// The seat's text input enters a popup's surface.
+    TextInputEnterPopup {
+        /// The popup ([`AskedPopup::number`]).
+        popup: u32,
+    },
+    /// The input method writes this into what the seat's text input is in.
+    InputMethodWrites(&'static str),
     /// A key of the seat's keyboard, by evdev code, goes down or up.
     Key {
         /// The evdev code ([`KEY_A`] is the keymap's one key).
@@ -782,6 +800,8 @@ pub struct Heard {
     pub ended: Vec<Ended>,
     /// The serial of each press of the pointer's button, in order.
     pub presses: Vec<u32>,
+    /// Where each `zwp_text_input_v3.set_cursor_rectangle` put the caret, in order.
+    pub carets: Vec<(i32, i32)>,
     /// The toplevel's buffers a screen that refreshes showed, in order
     /// ([`Offer::refreshes`]).
     pub shown: Vec<Shown>,
@@ -1101,6 +1121,7 @@ struct Compositor {
     toplevel: Option<ShellWindow>,
     popups: Vec<Popup>,
     popups_made: u32,
+    text_inputs: Vec<text_input::TextInput>,
     /// The surface the pointer is on.
     pointed: Option<WlSurface>,
     outputs: Vec<OutputSlot>,
@@ -1142,6 +1163,9 @@ impl Compositor {
         if offer.icon_sizes.is_some() {
             display.create_global::<Self, XdgToplevelIconManagerV1, ()>(1, ());
         }
+        if offer.text_input {
+            display.create_global::<Self, ZwpTextInputManagerV3, ()>(1, ());
+        }
         if offer.idle_inhibit {
             display.create_global::<Self, ZwpIdleInhibitManagerV1, ()>(1, ());
         }
@@ -1179,6 +1203,7 @@ impl Compositor {
             toplevel: None,
             popups: Vec::new(),
             popups_made: 0,
+            text_inputs: Vec::new(),
             pointed: None,
             outputs,
             pointers: Vec::new(),
@@ -1389,6 +1414,8 @@ impl Compositor {
                     keyboard.modifiers(serial, 0, 0, 0, 0);
                 }
             }
+            Step::TextInputEnterPopup { popup } => self.text_input_enters_popup(popup),
+            Step::InputMethodWrites(text) => self.input_method_writes(text),
             Step::Key { code, down } => {
                 let serial = self.next_serial();
                 let time = self.time();

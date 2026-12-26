@@ -6,19 +6,23 @@ use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::{DeviceSize, Point, Rect, Size};
+use flui_foundation::geometry::{DeviceSize, Offset, Point, Rect, Size};
 use flui_foundation::{PopupId, PressId};
-use flui_native::testing::wayland::{present_popup, run_for};
+use flui_native::Platform as _;
+use flui_native::testing::wayland::{present_popup, run_for, text_store_host};
 use flui_native::testing::wayland_compositor::{AskedPopup, Ended, KEY_A, Offer, Step};
 use flui_platform::input::keyboard::{KeyPress, KeyState};
 use flui_platform::input::pointer::PointerEvent;
+
 use flui_platform::popup::{
     NoFit, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent,
     PopupGeneration, PopupPage, PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::text::store::TextStore;
 use flui_platform::{
     CloseDecision, PlatformInput, WindowCapability, WindowCommand, WindowExtent, WindowOptions,
 };
+use flui_testing::text_store_kit::InMemoryTextStore;
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
@@ -516,7 +520,7 @@ fn show_opened_by(session: &Session, id: u64, press: PressId) {
 }
 
 /// A menu takes the seat with the serial of the press that opened it, though that press ended and
-/// another came since. One menu of a window does: the compositor would end the client for a second
+/// another came since. One menu of the application does: the compositor would end it for a second
 /// grab beside the first. One no press opened takes nothing.
 ///
 /// Red-check: grab with the seat's latest serial, after the first commit, or for each popup.
@@ -612,6 +616,40 @@ pub(crate) fn the_keys_of_a_menu_that_grabs_are_its_windows() {
         session.keys(),
         [KeyState::Down(KeyPress::First), KeyState::Up]
     );
+    no_errors(&session);
+}
+
+/// The seat's text input goes with the keyboard to a menu that grabs: what the input method writes
+/// there reaches the window's field, and the caret is told from the corner of the popup's surface.
+///
+/// Red-check: tell the text inputs of no popup, or not where it is.
+pub(crate) fn an_input_method_writes_on_a_popup() {
+    let session = open(Offer::default().seat(5).text_input());
+    let store = InMemoryTextStore::new("");
+    let host = text_store_host(session.window.as_ref());
+    let host = host.expect("the compositor offers text input");
+    host.focus_store(Some(Rc::clone(&store) as Rc<dyn TextStore>));
+    show(&session, 1, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("its place", |session| !events(session).is_empty());
+    let Some((_, PopupEvent::Placed { rect, .. })) = events(&session).pop() else {
+        panic!("the popup has a place");
+    };
+
+    let enter = Step::TextInputEnterPopup { popup: 0 };
+    session.compositor.play(enter);
+    let heard = session.heard_until("the caret", |heard| !heard.carets.is_empty());
+    let from_the_corner =
+        Offset::new(f64::from(SHADOW), f64::from(SHADOW)) - Offset::from(rect.origin());
+    let told = heard
+        .carets
+        .last()
+        .map(|&(x, y)| Offset::new(f64::from(x), f64::from(y)));
+    assert_eq!(told, Some(from_the_corner));
+
+    session.compositor.play(Step::InputMethodWrites("a"));
+    session.turn_until("the text", |_| store.text() == "a");
     no_errors(&session);
 }
 

@@ -297,6 +297,10 @@ mod cases {
                 popups::one_menu_of_the_application_grabs,
             ),
             (
+                "an_input_method_writes_on_a_popup",
+                popups::an_input_method_writes_on_a_popup,
+            ),
+            (
                 "a_popup_that_went_has_no_place",
                 popups::a_popup_that_went_has_no_place,
             ),

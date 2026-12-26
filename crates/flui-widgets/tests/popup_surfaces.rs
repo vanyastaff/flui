@@ -18,6 +18,7 @@ use flui_interaction::focus::FocusNode;
 use flui_interaction::ids::{InputSurface, PointerId};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_painting::typography::TextSpan;
 use flui_platform::input::keyboard::{Code, Key, NamedKey};
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
 use flui_platform::{PlatformInput, WindowExtent, WindowMode};
@@ -29,7 +30,7 @@ use flui_widgets::{
     Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality,
     EditableText, GestureCommand, Intent, LayoutBuilder, Listener, MenuAnchor, Padding, PageHandle,
     PlacementSide, PopupPlacement, PopupRoute, RawButton, SelectionArea, SelectionController,
-    SizedBox, Text, TextEditingController, WidgetsApp,
+    SizedBox, Stack, Text, TextEditingController, WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -1016,4 +1017,17 @@ fn a_menu_names_the_press_that_opened_it() {
     opener.push();
     settle(&mut host);
     assert_eq!(shown(&host).opened_by, None, "no press opened it");
+
+    let opener = Opener::new(|| sized(50.0, 50.0));
+    let opens = opener.clone();
+    let link = Text::rich(TextSpan::new("terms and conditions").with_link("app://terms"))
+        .on_link(move |_ctx, _link| opens.push());
+    let page = Directionality::new(TextDirection::Ltr, Stack::new((opener, link)));
+    let mut host = open(page, Some(screen()));
+    let press = mint.next().expect("fresh mint");
+    for down in [true, false] {
+        named(&mut host, press, 4, (12.0, 8.0), MOUSE, down);
+    }
+    settle(&mut host);
+    assert_eq!(shown(&host).opened_by, Some(press), "a link");
 }

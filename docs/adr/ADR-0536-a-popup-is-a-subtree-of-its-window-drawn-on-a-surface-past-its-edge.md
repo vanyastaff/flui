@@ -197,8 +197,9 @@ hands placement to the system.
    that is not of the first one's popup. A popup shown again after its page had no area names no press,
    since the compositor answered that one. A menu opened by no press (a timer, a screen reader's
    action) does not grab. A tap, a double tap, a long press and a pointer event name their press; a
-   key that opens a menu is a press too, and is to be named as one, as are the end of a drag and a tap
-   of several fingers.
+   key that opens a menu is a press too, and is to be named as one, as are the end of a drag, a tap
+   of several fingers and a tap a `TapRegion` hears. A menu opened while the one before it still leaves
+   does not grab.
 9. **The route owns the surface, from its push to its page's disposal.** The surface closes when the
    route's page is disposed, whichever way the route left (a pop, `remove_route`, the navigator's
    teardown), after its reverse transition. A dismissal the system made pops the route with no reverse
@@ -315,7 +316,7 @@ hands placement to the system.
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
   `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
-  `the_keys_of_a_menu_that_grabs_are_its_windows`, `one_menu_of_the_application_grabs`,
+  `the_keys_of_a_menu_that_grabs_are_its_windows`, `one_menu_of_the_application_grabs`, `an_input_method_writes_on_a_popup`,
   `a_press_keeps_the_serial_it_was_reported_by`, `a_field_on_a_popup_keeps_its_input_method`,
   `a_popup_that_went_has_no_place`, `a_hidden_window_keeps_no_popup_asked_for_meanwhile`,
   `a_reactive_configure_moves_the_page`,
