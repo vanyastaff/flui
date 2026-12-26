@@ -336,6 +336,8 @@ mod sliver_layout_builder;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
 mod sliver_table;
+#[path = "sliver_table_reveal.rs"]
+mod sliver_table_reveal;
 #[path = "sliver_visibility.rs"]
 mod sliver_visibility;
 #[path = "stack_positioned.rs"]
