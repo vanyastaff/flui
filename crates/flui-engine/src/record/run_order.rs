@@ -382,8 +382,8 @@ mod tests {
             clip_geometry::{ValidatedAffine, ValidatedClip},
             clip_slot::ClipSlot,
             command_ir::{
-                DrawRun, DrawSegment, ResidentMeshBatch, ResidentMeshDraw, ScissorRect, TessEdges,
-                TessellatedBatch,
+                DrawRun, DrawSegment, RecordError, ResidentMeshBatch, ResidentMeshDraw,
+                ScissorRect, TessEdges, TessellatedBatch,
             },
             ink::PixelBox,
             instancing::{CircleInstance, GlyphInstance, GlyphPage, GlyphPageKind},
@@ -900,6 +900,130 @@ mod tests {
                     3,
                     "the last circle is drawn over {grown:?}, spliced: {spliced}",
                 );
+            }
+        }
+    }
+
+    /// The runs of `segment`, and what the batches of triangles they name draw,
+    /// for a comparison of two segments.
+    fn commands(segment: &DrawSegment) -> Vec<String> {
+        let corner = |&index: &u32| segment.vertices[index as usize].position;
+        let paths = segment.tess_batches.iter().map(|batch| {
+            let first = batch.index_start as usize;
+            let indices = &segment.indices[first..first + batch.index_count as usize];
+            let corners: Vec<_> = indices.iter().map(corner).collect();
+            format!("path {:?} {corners:?}", batch.scissor)
+        });
+        let meshes = segment.resident_mesh_batches.iter().map(|batch| {
+            let (first, count) = (batch.instance_start as usize, batch.instance_count as usize);
+            let places: Vec<_> = segment.resident_mesh_instances[first..first + count]
+                .iter()
+                .map(|draw| draw.affine)
+                .collect();
+            format!("mesh {:?} {places:?}", batch.scissor)
+        });
+        let runs = segment.runs.iter().map(|run| format!("{:?}", run.kind));
+        runs.chain(paths).chain(meshes).collect()
+    }
+
+    /// Whatever a chunk draws and wherever it was recorded, splicing its recording
+    /// after other draws leaves the runs and the batches that recording it there
+    /// leaves: over every chunk of up to four draws of two kinds of triangles, of
+    /// glyphs the scissor leaves and hides, and of circles, after each kind.
+    #[test]
+    fn a_splice_leaves_the_runs_recording_there_leaves() {
+        const HIDDEN: u16 = 900;
+        let window = Some(RootRect::new(0, 0, 200, 200));
+        let kinds = [
+            Draw::Path([10, 10, 8, 8]),
+            Draw::Mesh([30, 10, 8, 8]),
+            Draw::Circle([50, 10, 8, 8]),
+            Draw::Glyph([70, 10, 8, 8]),
+            Draw::Glyph([70, HIDDEN, 8, 8]),
+        ];
+        let befores: Vec<Vec<Draw>> = std::iter::once(Vec::new())
+            .chain(kinds[..4].iter().map(|&draw| vec![draw]))
+            .chain([vec![kinds[0], kinds[1]], vec![kinds[1], kinds[0]]])
+            .collect();
+        let mut chunks: Vec<Vec<Draw>> = vec![Vec::new()];
+        let mut compared = 0;
+        for _ in 0..4 {
+            chunks = chunks
+                .iter()
+                .flat_map(|chunk| {
+                    kinds.map(|draw| chunk.iter().copied().chain([draw]).collect::<Vec<_>>())
+                })
+                .collect();
+            for chunk in &chunks {
+                for recorded_after in &befores {
+                    let recording = recording_after(recorded_after, |segment| {
+                        for &draw in chunk {
+                            record(segment, draw, None);
+                        }
+                    });
+                    for before in &befores {
+                        let mut spliced = DrawSegment::new();
+                        let mut recorded = DrawSegment::new();
+                        for &draw in before {
+                            record(&mut spliced, draw, window);
+                            record(&mut recorded, draw, window);
+                        }
+                        splice(&mut spliced, &recording, (0.0, 0.0), window);
+                        for &draw in chunk.iter().filter(|draw| draw.area()[1] != HIDDEN) {
+                            record(&mut recorded, draw, window);
+                        }
+                        assert_eq!(
+                            commands(&spliced),
+                            commands(&recorded),
+                            "{chunk:?} recorded after {recorded_after:?}, spliced after {before:?}",
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, (5 + 25 + 125 + 625) * 7 * 7);
+    }
+
+    /// A splice fills the table of stops to its last place, and one stop more
+    /// refuses the whole recording, as recording its draws there would.
+    #[test]
+    fn a_splice_past_the_end_of_the_stops_is_refused() {
+        const LIMIT: usize = crate::record::batches::GRADIENT_STOPS_PER_SEGMENT;
+        let push = |segment: &mut DrawSegment, count: usize| {
+            let stop: crate::record::effects::GradientStop = bytemuck::Zeroable::zeroed();
+            let DrawSegment {
+                budget,
+                current_gradient_stops,
+                ..
+            } = segment;
+            current_gradient_stops.extend(budget, std::iter::repeat_n(stop, count));
+        };
+        let recording = recording_after(&[], |segment| {
+            push(segment, 2);
+            record(segment, Draw::Path([10, 10, 8, 8]), None);
+        });
+        for (held, refused) in [(LIMIT - 2, false), (LIMIT - 1, true)] {
+            let mut segment = DrawSegment::new();
+            segment.budget = RecordingBudget::new(1 << 30, 1 << 30);
+            push(&mut segment, held);
+            splice(&mut segment, &recording, (0.0, 0.0), None);
+            let error = segment.budget.error();
+            if refused {
+                assert!(
+                    matches!(
+                        error,
+                        Some(RecordError::Limit { requested, limit, .. })
+                            if requested == LIMIT + 1 && limit == LIMIT
+                    ),
+                    "{error:?}"
+                );
+                assert_eq!(segment.current_gradient_stops.len(), held);
+                assert!(segment.runs.is_empty() && segment.tess_batches.is_empty());
+            } else {
+                assert!(error.is_none(), "{error:?}");
+                assert_eq!(segment.current_gradient_stops.len(), LIMIT);
+                assert_eq!(segment.runs.len(), 1);
             }
         }
     }

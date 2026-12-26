@@ -222,7 +222,10 @@ impl DrawSegment {
         let mut resident = Batches::<ResidentMeshBatch>::of(recording);
         let mut runs = (recording.runs.iter()).map(|run| (run.kind.clone(), at.ink(run.ink)));
         let mut first = runs.next();
-        if !tess.lead(self, at, &mut first) {
+        // A batch that grew the one before the chunk was drawn before every run
+        // of the recording, the first of the other kind's among them.
+        let mesh_grew = recording.grown_resident_batch.is_some();
+        if mesh_grew || !tess.lead(self, at, &mut first) {
             resident.lead(self, at, &mut first);
         }
 

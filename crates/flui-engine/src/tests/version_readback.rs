@@ -2369,6 +2369,54 @@ fn paint_shadow(canvas: &mut Canvas, card: Rect<f64>) {
     );
 }
 
+/// A draw of each kind that names its clip, its stops or its triangles by an
+/// index: shapes, gradients over a box and over a path, text in a gradient, a
+/// shadow and an image of a texture of its own.
+fn paint_each_kind(canvas: &mut Canvas) {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::{Image, Shader, TileMode};
+
+    let fill = Paint::fill(Color::GREEN);
+    let at = |x: f64, y: f64| Rect::from_xywh(x, y, 14.0, 10.0);
+    canvas.draw_rect(at(1.0, 1.0), &fill);
+    canvas.draw_rrect(RRect::from_rect_elliptical(at(17.0, 1.0), 6.0, 3.0), &fill);
+    canvas.draw_oval(Rect::from_xywh(33.0, 1.0, 10.0, 10.0), &fill);
+    canvas.draw_arc(at(49.0, 1.0), 0.3, 2.0, true, &fill);
+    paint_shadow(canvas, at(65.0, 1.0));
+
+    let ramp = [Color::RED, Color::BLUE];
+    let over = |shader: Shader| Paint::fill(Color::WHITE).with_shader(shader);
+    let (radial, sweep) = (Offset::new(24.0, 20.0), Offset::new(40.0, 20.0));
+    paint_gradient(canvas, at(1.0, 15.0), ramp);
+    canvas.draw_rect(
+        at(17.0, 15.0),
+        &over(Shader::radial_gradient(
+            radial,
+            8.0,
+            ramp,
+            TileMode::Clamp,
+            None,
+            None,
+        )),
+    );
+    canvas.draw_rect(
+        at(33.0, 15.0),
+        &over(Shader::sweep_gradient(
+            sweep,
+            ramp,
+            TileMode::Clamp,
+            0.0,
+            6.0,
+        )),
+    );
+    paint_gradient_triangle(canvas, Offset::new(49.0, 15.0));
+    paint_gradient_text(canvas, "cd", Offset::new(1.0, 40.0));
+
+    let texels = GREEN.repeat(600 * 600);
+    let image = Image::from_rgba8(600, 600, texels);
+    canvas.draw_image(image, at(1.0, 60.0), None);
+}
+
 /// What a shader fills in each way it can: a box, a path and a textured mesh by an image, and a
 /// stroke by a program.
 fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
@@ -3181,7 +3229,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     // (row, first chunk in frame one, in frame two, the kept chunk, its
     // rounded clip's radius in each frame, where there is one)
     type Radii = [Option<f64>; 2];
-    let rows: [(&str, Painting, Painting, Painting, Radii); 20] = [
+    let rows: [(&str, Painting, Painting, Painting, Radii); 21] = [
         (
             "a rect after a path, then after a rect",
             path,
@@ -3369,6 +3417,21 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             [Some(12.0), None],
         ),
         (
+            "a draw of each kind after gradients of a box and of a path, \
+             under a rounded clip whose radius changes",
+            rect,
+            |canvas| {
+                paint_gradient_triangle(canvas, Offset::new(80.0, 80.0));
+                paint_gradient(
+                    canvas,
+                    Rect::from_xywh(60.0, 60.0, 40.0, 8.0),
+                    [Color::GREEN, Color::BLACK],
+                );
+            },
+            paint_each_kind,
+            [Some(4.0), Some(12.0)],
+        ),
+        (
             "a path, text the clip's scissor hides whole and a path",
             rect,
             other_rect,
@@ -3441,6 +3504,67 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             "{row}: the spliced frame draws as the recorded one"
         );
     }
+}
+
+/// A chunk that begins with a shape of the kind the chunk before it ended with, both kept as
+/// meshes, and goes on with triangles of its own draws the shape too where it is replayed after
+/// something else.
+///
+/// Red-check: let `splice_runs` ask the tessellated batches for the first batch first: the shape
+/// is in no run and is not drawn.
+#[test]
+fn a_kept_shape_that_joined_the_chunk_before_is_drawn_after_another() {
+    use flui_foundation::geometry::Point;
+    use flui_layer::FullReason;
+    use flui_painting::paint::Path;
+
+    /// Corners enough for a mesh of its own, once it is drawn a second time.
+    fn shape(canvas: &mut Canvas, x: f64) {
+        let mut path = Path::new();
+        path.move_to(Point::new(10.0, 0.0));
+        for corner in 1..300 {
+            let angle = std::f64::consts::TAU * f64::from(corner) / 300.0;
+            path.line_to(Point::new(10.0 * angle.cos(), 10.0 * angle.sin()));
+        }
+        path.close();
+        canvas.save();
+        canvas.translate(x, 60.0);
+        canvas.draw_path(&path, &Paint::fill(Color::RED).with_shared_edges(true));
+        canvas.restore();
+    }
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut owner = SceneOwner::new();
+    let (first, kept) = {
+        let mut writer = owner.writer();
+        let first = chunk_of(&mut writer, 2, |canvas| shape(canvas, 20.0));
+        let kept = chunk_of(&mut writer, 3, |canvas| {
+            shape(canvas, 60.0);
+            paint_triangle(canvas, Offset::new(80.0, 50.0));
+        });
+        (first, kept)
+    };
+    let one = publish_root(&mut owner, &[first, Arc::clone(&kept)], None);
+    let second = chunk_of(&mut owner.writer(), 2, |canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(10.0, 10.0, 20.0, 10.0),
+            &Paint::fill(Color::BLUE),
+        );
+    });
+    let two = publish_root(&mut owner, &[second, kept], None);
+
+    let mut cached = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    cached.keep_recorded_ir();
+    draw_until_admitted(&mut cached, &one);
+    full_frame(&mut cached, &one, FullReason::FirstFrame);
+    let replayed = full_frame(&mut cached, &two, FullReason::FirstFrame);
+    assert_eq!(replayed.counters.recording_cache_hits, 1);
+    let mut fresh = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    fresh.keep_recorded_ir();
+    let recorded = full_frame(&mut fresh, &two, FullReason::FirstFrame);
+    assert_eq!(pixels_differing(&replayed.pixels, &recorded.pixels), 0);
 }
 
 /// Opaque strokes that cross themselves on the arc of `publish_root`'s clip of radius 12 in the
