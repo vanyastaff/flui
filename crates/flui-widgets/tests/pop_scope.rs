@@ -12,12 +12,14 @@ use std::time::Duration;
 use flui_foundation::panic::payload_text;
 use flui_testing::log_capture;
 use flui_testing::scenario::Tester;
-use flui_widgets::__test_access::NavigatorHandle;
+use flui_widgets::__test_access::{LocalHistoryHandle, NavigatorHandle};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Outlet, PageHandle, PopOutcome, PopScope, PopupRoute, Restore, RouteResult,
     RouterError, SizedBox,
 };
+
+mod maybe_pop_with;
 
 use Site::{Home, Login, Picker};
 
@@ -78,6 +80,8 @@ struct App {
     page: RefCell<Option<PageHandle>>,
     navigator: RefCell<Option<NavigatorHandle>>,
     result: RefCell<Option<RouteResult<u32>>>,
+    /// The history of the page built last on the outer navigator.
+    own: RefCell<Option<LocalHistoryHandle>>,
     heard: RefCell<Vec<Heard>>,
     /// Runs once, in the first scope that hears a pop.
     on_pop: RefCell<Option<Box<dyn FnOnce()>>>,
@@ -138,6 +142,7 @@ fn open(app: &Rc<App>, stack: Vec<Site>) -> Tester {
     let router = Router::new(Home, move |route: &Site, ctx: &dyn BuildContext| {
         *pages.router.borrow_mut() = Router::<Site>::of(ctx).ok();
         *pages.page.borrow_mut() = PageHandle::of(ctx);
+        *pages.own.borrow_mut() = LocalHistoryHandle::maybe_of(ctx);
         *pages.navigator.borrow_mut() = NavigatorHandle::maybe_of(ctx);
         let square = SizedBox::new(10.0, 10.0);
         match route {

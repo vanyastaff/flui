@@ -251,11 +251,11 @@ pub use form::{
 pub use menu_anchor::{MenuAnchor, MenuAnchorState, MenuHandle};
 pub use motion::particles;
 pub use navigator::{
-    FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, PageError, PageHandle,
-    PageRoute, PageTransitionBuilder, PageTransitions, ParallaxPageTransition, PopInvoked,
-    PopOutcome, PopScope, PopupRoute, PushCompletion, ResultType, Route, RouteAnimation,
-    RouteBindingSlot, RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteSettings,
-    RouteTransitionsBuilder,
+    FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, MaybePopped, PageError,
+    PageHandle, PageRoute, PageTransitionBuilder, PageTransitions, ParallaxPageTransition,
+    PopInvoked, PopOutcome, PopScope, PopupRoute, PushCompletion, RefusedPop, ResultType, Route,
+    RouteAnimation, RouteBindingSlot, RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult,
+    RouteSettings, RouteTransitionsBuilder,
 };
 pub use observe::{
     GeometryObserver, GeometryObserverState, ObservedGeometry, ObservedVisibility,

@@ -1320,19 +1320,9 @@ impl fmt::Debug for ModalHandle {
 }
 
 impl ModalHandle {
-    /// Tell a pop's outcome, and the value the route leaves with, to every `PopScope`
-    /// registered in this route's page. Called by
-    /// `NavigatorShared::apply` **outside** the history borrow — the callbacks
-    /// are user code and may call back into the navigator.
-    pub(crate) fn notify_pop_invoked(
-        &self,
-        outcome: PopOutcome,
-        result: Option<&dyn Any>,
-        failure: &mut FirstPanic,
-    ) {
-        self.inner
-            .pop_entries
-            .notify_pop_invoked(outcome, result, failure);
+    /// The `PopScope`s of this route's page.
+    pub(super) fn scopes(&self) -> &PopEntryRegistry {
+        &self.inner.pop_entries
     }
 
     /// Make this route's focus scope the active one and restore the focus it
@@ -1591,11 +1581,10 @@ impl<T: 'static> Route for ModalRoute<T> {
         self.inner.pop_entries.any_vetoes()
     }
 
-    /// The route-level hook only. The user-facing `PopScope` fan-out is **not** fired from here: this runs inside
-    /// the flush, under the history borrow, where a user callback calling back
-    /// into the navigator panics on a second borrow. The flush owes the fan-out through
-    /// `FlushOutcome::deferred`, and `apply` delivers it via
-    /// `ModalHandle::notify_pop_invoked` outside the borrow.
+    /// The route-level hook only. The page's `PopScope`s are **not** told from
+    /// here: this runs under the history borrow, where a callback calling back
+    /// into the navigator would panic on a second one. `maybe_pop::tell` runs
+    /// them with nothing borrowed.
     fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {
         self.transition.on_pop_invoked(outcome, result);
     }

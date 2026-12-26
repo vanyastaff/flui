@@ -15,6 +15,7 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 
 use super::lifecycle::Terminal;
+use super::maybe_pop::{MaybePopped, PopRequest};
 use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
 use super::page_route::PopupRoute;
 use super::page_stack::stack_of;
@@ -139,15 +140,69 @@ impl PageHandle {
     ///
     /// Returns whether the request was handled. `false` when this route is
     /// not current (a popup covers it or its host page, or it is gone), when
-    /// it is a Router's last page, or while the UI runtime builds (ADR-0330
-    /// §3).
+    /// it is a Router's last page, while the UI runtime builds (ADR-0330 §3),
+    /// and from a callback of the page's own [`PopScope`](super::PopScope)s,
+    /// which are hearing of a pop already.
     pub fn maybe_pop(&self) -> bool {
-        match self.current() {
-            Ok(Some(navigator)) => stack_of(&navigator, self.route).map_or_else(
-                || navigator.maybe_pop(),
-                |stack| stack.maybe_pop(self.route),
-            ),
-            Ok(None) | Err(_) => false,
+        let Ok(Some(navigator)) = self.current() else {
+            return false;
+        };
+        PopRequest::ask(|request| match stack_of(&navigator, self.route) {
+            Some(stack) => stack
+                .ask_to_pop(self.route, request)
+                .expect("BUG: a request with no value fits every page"),
+            None => navigator.ask_to_pop(request),
+        })
+        .is_handled()
+    }
+
+    /// Ask this route to pop with `value`, as [`maybe_pop`](Self::maybe_pop)
+    /// asks. When a [`PopScope`](super::PopScope) refuses, the value comes
+    /// back: the caller can ask the user and pop with it again.
+    ///
+    /// The scopes of the page hear a refusal with the value lent, before it is
+    /// handed back. A callback that panics then does not unwind through here,
+    /// which would drop the value; the first panic comes back beside it
+    /// ([`RefusedPop::into_parts`](super::RefusedPop::into_parts)).
+    ///
+    /// # Errors
+    ///
+    /// As [`pop_with`](Self::pop_with), whose `Ok(false)` is
+    /// [`MaybePopped::Stayed`] here.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use flui_widgets::{MaybePopped, PageError, PageHandle};
+    /// fn save(page: &PageHandle, note: String) -> Result<Option<String>, PageError> {
+    ///     Ok(match page.maybe_pop_with(note)? {
+    ///         MaybePopped::Refused(refused) => {
+    ///             let (note, panic) = refused.into_parts();
+    ///             if let Some(panic) = panic {
+    ///                 panic.raise();
+    ///             }
+    ///             Some(note)
+    ///         }
+    ///         _ => None,
+    ///     })
+    /// }
+    /// ```
+    pub fn maybe_pop_with<T: 'static>(&self, value: T) -> Result<MaybePopped<T>, PageError> {
+        let Some(navigator) = self.current()? else {
+            return Ok(MaybePopped::Stayed(value));
+        };
+        let asked = ResultType::of::<T>();
+        let mut request = PopRequest::with(value);
+        let answer = match stack_of(&navigator, self.route) {
+            Some(stack) => stack.ask_to_pop(self.route, &mut request),
+            None => match navigator.result_type(self.route) {
+                Some(declared) if declared != asked => Err(declared),
+                _ => Ok(navigator.ask_to_pop(&mut request)),
+            },
+        };
+        match answer {
+            Ok(answer) => Ok(request.into_answer(answer)),
+            Err(declared) => Err(PageError::ResultType { declared, asked }),
         }
     }
 

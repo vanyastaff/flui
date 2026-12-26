@@ -11,6 +11,7 @@ use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use super::run::{RunPath, Shown};
 use crate::navigator::awaited_result::AwaitedResult;
+use crate::navigator::maybe_pop::{PopAnswer, PopRequest};
 use crate::navigator::page_stack::PageStack;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{NavigatorHandle, ResultType, RouteId};
@@ -68,26 +69,47 @@ impl<R: Routable> RouterShared<R> {
     /// system Back does: the page the innermost
     /// `Outlet` shows first, then, for a run's last entry, its shell, whose
     /// own scopes hear it. An entry no page shows yet has none to ask.
-    fn ask_top(&self) -> Result<bool, RouterError> {
+    ///
+    /// Refuses a value of another type than what is on top returns.
+    fn ask_top(&self, request: &mut PopRequest) -> Result<PopAnswer, RouterError> {
         let _editing = self.editable()?;
         // The Back was for the page a panic left on the screen, and that page
         // has left now.
         if self.catch_up_top() {
-            return Ok(true);
+            return Ok(PopAnswer::Stayed);
+        }
+        let outer = self.navigator()?;
+        if !self.top_returns(&outer, None, request.value.as_ref())? {
+            return Ok(PopAnswer::Stayed);
         }
         if let Some(covered) = self.covering_popup() {
-            return Ok(covered.maybe_pop());
+            return Ok(covered.ask_to_pop(request));
         }
-        {
-            let _told = self.announce_on_exit();
-            if self.take_unplaced_top().is_some() {
-                return Ok(true);
-            }
+        if self.pop_unplaced(&mut request.value) {
+            return Ok(PopAnswer::Popped);
         }
-        if self.top_placements().iter().any(NavigatorHandle::maybe_pop) {
-            return Ok(true);
-        }
-        Ok(self.navigator()?.maybe_pop())
+        let top = self.top_key();
+        let answer = self
+            .top_placements()
+            .iter()
+            .map(|inner| inner.ask_to_pop(request))
+            .find(|answer| *answer != PopAnswer::Unhandled);
+        let answer = match answer {
+            Some(answer) => answer,
+            None => outer.ask_to_pop(request),
+        };
+        Ok(match answer {
+            // The page a run shows for its last entry stays on its navigator
+            // when the shell leaves with it, so the stack tells.
+            PopAnswer::Refused { left: false } => PopAnswer::Refused {
+                left: !self
+                    .stack
+                    .borrow()
+                    .iter()
+                    .any(|entry| Some(entry.key) == top),
+            },
+            answer => answer,
+        })
     }
 }
 
@@ -178,18 +200,33 @@ impl<R: Routable> PageStack for RouterShared<R> {
             .collect()
     }
 
-    fn maybe_pop(&self, route: RouteId) -> bool {
+    fn ask_to_pop(
+        &self,
+        route: RouteId,
+        request: &mut PopRequest,
+    ) -> Result<PopAnswer, ResultType> {
+        // An edit refused because the Router unmounted, builds or decides, asks
+        // nobody.
         let Ok(_editing) = self.editable() else {
-            return false;
+            return Ok(PopAnswer::Unhandled);
         };
         // As a system Back: see `ask_top`.
-        self.catch_up_top() || (self.stands_for_top(route) && self.maybe_pop_top())
+        if self.catch_up_top() {
+            return Ok(PopAnswer::Stayed);
+        }
+        if !self.stands_for_top(route) {
+            return Ok(PopAnswer::Unhandled);
+        }
+        match self.ask_top(request) {
+            Ok(answer) => Ok(answer),
+            Err(RouterError::ResultType { declared, .. }) => Err(declared),
+            Err(_) => Ok(PopAnswer::Unhandled),
+        }
     }
 
-    fn maybe_pop_top(&self) -> bool {
-        // An edit refused because the Router unmounted, builds or decides, handles
-        // nothing.
-        self.ask_top().unwrap_or(false)
+    fn ask_top_to_pop(&self, request: &mut PopRequest) -> PopAnswer {
+        // As above.
+        self.ask_top(request).unwrap_or(PopAnswer::Unhandled)
     }
 
     fn popup_host(&self) -> Option<NavigatorHandle> {
