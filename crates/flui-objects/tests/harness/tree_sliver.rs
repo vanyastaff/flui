@@ -11,7 +11,6 @@
 //! logical indices, as the element tree stamps them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -34,6 +33,7 @@ use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::ScrollPosition;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
+use super::lazy_demand::take_wanted;
 use super::sliver_testing::{FailingBox, Failure};
 
 /// The rows a roster's revisions were asked for, in order.
@@ -384,17 +384,10 @@ fn resize(run: &mut FrameRun, size: Size) {
     run.pump();
 }
 
-/// The distinct rows the walk requested since the last call, in order.
+/// The absent rows the last walk wanted, ascending, unless they were already read.
 fn requested(run: &mut FrameRun) -> Vec<usize> {
-    let mut rows: Vec<usize> = run
-        .owner_mut()
-        .take_pending_child_requests()
-        .into_iter()
-        .map(|(_, index)| index)
-        .collect();
-    rows.sort_unstable();
-    rows.dedup();
-    rows
+    let tree = run.id("tree");
+    take_wanted::<RenderTreeSliver>(run.owner_mut(), tree)
 }
 
 /// A sliver adapting one box 50 px long, labelled `failing`, that lays out as `failure` says.
@@ -494,9 +487,7 @@ pub(super) fn harness_tree_sliver_indents_a_row_by_its_depth() {
         0.0,
         tree_sliver(Tree::new(rows).revision(), 10.0, &[30]),
     ));
-    update(&mut run, |tree| {
-        tree.set_pinned_indices(&BTreeSet::from([30]))
-    });
+    update(&mut run, |tree| tree.set_pinned(&[30]));
     assert_eq!(
         in_window(&run, "row0").dx,
         10.0,
@@ -1135,7 +1126,6 @@ pub(super) fn harness_tree_sliver_builds_the_rows_a_hidden_block_brings_into_vie
         0.0,
         tree_sliver(Tree::flat(60, 50.0).revision(), 0.0, &[]),
     ));
-    let _ = requested(&mut run);
     update(&mut run, |sliver| sliver.set_reveals(&[reveal(1..21, 0.0)]));
     let rows = requested(&mut run);
     for row in 21..=27 {
@@ -1229,9 +1219,7 @@ pub(super) fn harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent() {
     let tree = Tree::new(rows);
     let asked = tree.asked();
     let mut run = frame(scrolled(0.0, tree_sliver(tree.revision(), 0.0, &[5_000])));
-    update(&mut run, |sliver| {
-        sliver.set_pinned_indices(&BTreeSet::from([5_000]))
-    });
+    update(&mut run, |sliver| sliver.set_pinned(&[5_000]));
     assert_eq!(run.box_geometry(run.id("row0")), Size::new(300.0, 80.0));
     let times = |asked: Vec<usize>| asked.into_iter().filter(|row| *row == 5_000).count();
     assert_eq!(
@@ -1280,7 +1268,7 @@ pub(super) fn harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved(
             _ => {
                 refusing.set(Some((15_000, f64::NAN)));
                 run.update::<RenderTreeSliver>(tree_id, |sliver| {
-                    let _impact = sliver.set_pinned_indices(&BTreeSet::from([15_000]));
+                    let _impact = sliver.set_pinned(&[15_000]);
                 });
             }
         }
@@ -1684,9 +1672,7 @@ pub(super) fn harness_tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_
  {
     let pinned = |rows: Rc<dyn TreeRowDelegate>| {
         let mut run = frame(scrolled(0.0, tree_sliver(rows, 0.0, &[5_000])));
-        update(&mut run, |sliver| {
-            sliver.set_pinned_indices(&BTreeSet::from([5_000]))
-        });
+        update(&mut run, |sliver| sliver.set_pinned(&[5_000]));
         run
     };
     let mut rows = vec![(0, 50.0); EAGER_EXTENT_LIMIT + 1];

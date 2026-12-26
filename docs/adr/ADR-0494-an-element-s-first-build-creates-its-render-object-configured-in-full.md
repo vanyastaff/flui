@@ -85,8 +85,9 @@ child themselves, whenever layout asks, and push a new view when their parent ha
 than in those builds.
 
 The place comes from the tree when it is needed: `ElementTree::render_place` walks from the element to
-the nearest one above it that owns a render object, and answers the slot of a lazy sliver's direct
-child on the way. An element keeps no copy. The walk is as long as the run of composite elements
+the nearest one above it that owns a render object, and names, where that one is a lazy host, the
+host's direct child it came through; the host answers that child's position (ADR-0453 §4). An element
+keeps no copy. The walk is as long as the run of composite elements
 between two render elements, and a parent is built before its child, so the answer exists.
 
 A panic of `create_render_object` or of the object's `attach` is staged like a panic of
@@ -119,7 +120,7 @@ No list records which elements are error views. The one function that makes an e
 
 - Good, because a render object is configured once, with resolved values.
 - Good, because an element has no render parent, sliver slot or parent id to keep in step with the
-  tree, and a relocation writes only the element's own slot.
+  tree: a relocation writes only the element's own slot, and that of a lazy child writes no element.
 - Good, because a creation that leaves a field out shows at once instead of being repaired by a push
   nobody wrote for it.
 - Bad, because a view that leaned on that repair is now wrong: `RawImage`, the floating header and the

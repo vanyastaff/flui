@@ -32,6 +32,25 @@ pub(super) fn evict_nodes(nodes: &mut FxHashSet<RenderId>, removed: &SlotSet<Ren
     }
 }
 
+/// Takes the `removed` nodes out of `members`.
+pub(super) fn evict_members(members: &mut SlotSet<RenderId>, removed: &SlotSet<RenderId>) {
+    if removed.len() < members.len() {
+        for &id in removed.as_slice() {
+            members.remove(id);
+        }
+        return;
+    }
+    let mut at = 0;
+    while let Some(&id) = members.as_slice().get(at) {
+        if removed.contains(id) {
+            // The last member takes its place, and is looked at next.
+            members.remove(id);
+        } else {
+            at += 1;
+        }
+    }
+}
+
 /// Takes the records of the `removed` nodes out of `records` and hands each
 /// to `dropped`, in no particular order.
 pub(super) fn evict_records<R>(

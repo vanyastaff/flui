@@ -4,7 +4,9 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::testing::{bound_shape_cache, drop_kept_texts, kept_text_bytes};
-use flui_painting::typography::{FontWeight, TextAlign, TextSpan, TextStyle};
+use flui_painting::typography::{
+    FontWeight, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextSpan, TextStyle,
+};
 use flui_painting::{
     Canvas, FontCollection, LongTextPainter, TextContext, TextMeasurement, TextPainter, TextSizing,
 };
@@ -416,6 +418,16 @@ pub(crate) fn a_further_layout_is_counted_with_the_room_of_its_lines() {
     }
 }
 
+/// `text` with a box after each of its sentences.
+fn with_boxes(text: &str) -> TextSpan {
+    text.split_inclusive(". ")
+        .fold(TextSpan::new(""), |text, sentence| {
+            let placeholder = PlaceholderSpan::fixed(6.0, 6.0, PlaceholderAlignment::Baseline);
+            text.with_child(TextSpan::new(sentence))
+                .with_child(placeholder)
+        })
+}
+
 /// The cache of shaped texts counts what its texts hold, painted and laid out at another
 /// width: its bound of bytes is a bound of the heap. They hold the same whether a new painter
 /// shaped each or one that had another text before.
@@ -452,6 +464,7 @@ pub(crate) fn the_cache_counts_what_its_texts_hold() {
         ("justified", &long, plain, justify, 1200.0),
         ("marks", &marked, plain, start, 1200.0),
         ("stacked marks", &stacked, plain, start, 1200.0),
+        ("boxes", &paragraphs, &with_boxes, start, 1200.0),
     ] {
         let [each, one] = [false, true].map(|one_painter| {
             let mut context = TextContext::new(&FontCollection::new());
