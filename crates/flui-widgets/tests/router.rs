@@ -1166,12 +1166,14 @@ fn terminal_router_construction_matrix(case: &str) {
             flui_foundation::panic::payload_text(failure.as_ref()),
             Some("first route clone failure")
         );
-        // The floor of both routers, and the copy made before the failing one.
-        assert_eq!(COPIES_MADE.get(), 3);
+        // The floor the location gave, and the copy made before the failing
+        // one: the restored stack is copied before the floor, which no copy of
+        // the router then holds.
+        assert_eq!(COPIES_MADE.get(), 2);
         assert_eq!(
             COPIES_DROPPED.get(),
-            3,
-            "the floors are destroyed with their routers, the copy by the unwind"
+            2,
+            "the floor is destroyed with its router, the copy by the unwind"
         );
     }
     let healthy = Router::new(AppRoute::Home, |_, _| Text::new("recovery").boxed());
