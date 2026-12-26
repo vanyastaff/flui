@@ -581,6 +581,10 @@ fn selection_control_contracts() {
             sliver_data_table::each_heading_is_one_column_header,
         ),
         (
+            "sliver_data_table::a decoration is drawn as around a box",
+            sliver_data_table::a_decoration_is_drawn_as_around_a_box,
+        ),
+        (
             "sliver_data_table::the decoration shows at the heading",
             sliver_data_table::the_decoration_shows_at_the_heading,
         ),

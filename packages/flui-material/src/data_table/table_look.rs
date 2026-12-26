@@ -202,7 +202,7 @@ impl TableLook {
         let mut text =
             DefaultTextStyle::new(style.heading_text_style.clone(), column.label.clone());
         if self.is_lazy {
-            text = text.overflow(TextOverflow::Ellipsis).max_lines(1);
+            text = text.overflow(TextOverflow::Ellipsis);
         }
         let cell = Container::new()
             .padding(padding)

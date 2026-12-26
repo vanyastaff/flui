@@ -10,12 +10,16 @@ use flui_material::{
     Theme, ThemeData,
 };
 use flui_objects::{RenderCenter, RenderParagraph};
+use flui_painting::BoxShape;
 use flui_protocol::wire::{Checked, Role};
 use flui_sdk::foundation::{TextDirection, ValueKey};
-use flui_sdk::geometry::{Rect, Size};
-use flui_sdk::painting::DrawOp;
-use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
+use flui_sdk::geometry::{Offset, Radius, Rect, Size};
+use flui_sdk::painting::styling::{
+    Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, BoxShadow, Color, Gradient,
+    LinearGradient,
+};
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::{Alignment, DrawOp};
 use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::WidgetStateProperty;
@@ -23,6 +27,7 @@ use flui_sdk::widgets::{
     CustomScrollView, Directionality, RevealAlignment, SliverTableController, Text,
 };
 use flui_testing::fixture::Constrain;
+use flui_testing::log_capture::capture;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 const WINDOW: f64 = 400.0;
@@ -234,12 +239,13 @@ pub fn only_the_rows_near_the_window_are_built() {
 }
 
 /// A text that is longer than its cell ends in an ellipsis on one line, and assistive technology
-/// reads the whole of it. A text that names its own overflow keeps it. A heading ends the same way.
+/// reads the whole of it. A text that names its own overflow keeps it. A heading takes the lines
+/// that its height has room for.
 pub fn a_cell_wider_than_its_column_ends_in_an_ellipsis() {
     const LONG: &str = "A name that is much longer than the column it stands in";
     let table = SliverDataTable::new(
         vec![
-            text_column("A heading that is longer than the column it stands in, as the name is")
+            text_column(&"A heading of many words. ".repeat(8))
                 .column_width(TrackSize::Fixed(200.0)),
         ],
         2,
@@ -259,7 +265,10 @@ pub fn a_cell_wider_than_its_column_ends_in_an_ellipsis() {
     assert!(texts.contains(&("Short".to_owned(), 1)), "{texts:?}");
     let heading = texts.iter().find(|(text, _)| text.starts_with("A heading"));
     let (cut, lines) = heading.expect("the heading is shown");
-    assert!(cut.ends_with('…') && *lines == 1, "{texts:?}");
+    assert!(
+        cut.ends_with('…') && *lines == 2,
+        "as many lines as it has room for: {texts:?}"
+    );
     assert_eq!(cell(&mut t, LONG).height(), 48.0, "found by its whole name");
     t.finish();
 }
@@ -355,9 +364,22 @@ pub fn the_heading_hides_the_rows_under_it() {
     let theme = ThemeData::light();
     let surface = theme.color_scheme.surface;
     let tint = Color::rgba(255, 0, 0, 64);
-    for (color, expected) in [(None, surface), (Some(tint), tint.blend_over(surface))] {
+    let ramp = LinearGradient::new(
+        Alignment::TOP_LEFT,
+        Alignment::TOP_RIGHT,
+        [Color::RED, Color::BLUE],
+    );
+    // Its colour is not drawn where it has a gradient.
+    let gradient =
+        BoxDecoration::with_color(Color::GREEN).set_gradient(Some(Gradient::Linear(ramp)));
+    for (color, decoration, expected) in [
+        (None, None, surface),
+        (Some(tint), None, tint.blend_over(surface)),
+        (Some(tint), Some(gradient), tint.blend_over(surface)),
+    ] {
         let style = DataTableThemeData {
             heading_row_color: color.map(|color| WidgetStateProperty::all(Some(color))),
+            decoration,
             ..DataTableThemeData::default()
         };
         let mut t = mount(SliverDataTable::new(columns(), 3, row).style(style));
@@ -441,16 +463,21 @@ pub fn the_widest_values_widen_the_columns() {
     t.finish();
 }
 
-/// A row with too few cells gets empty ones, and one with too many loses the rest.
+/// A row with too few cells gets empty ones, and one with too many loses the rest. The log says it once
+/// for the rows that a build of the table brings.
 pub fn a_row_with_another_number_of_cells_is_squared_up() {
     let table = SliverDataTable::new(columns(), 2, |index| match index {
         0 => DataRow::new(vec![text_cell("Short")]),
         _ => DataRow::new(vec![text_cell("Long"), text_cell("1"), text_cell("Extra")]),
     });
-    let mut t = mount(table);
-    let texts: Vec<String> = shown(&mut t).into_iter().map(|(text, _)| text).collect();
+    let (texts, log) = capture(|| {
+        let mut t = mount(table);
+        let texts: Vec<String> = shown(&mut t).into_iter().map(|(text, _)| text).collect();
+        t.finish();
+        texts
+    });
     assert_eq!(texts, ["Name", "Age", "Short", "Long", "1"]);
-    t.finish();
+    assert_eq!(log.count_containing("one cell per column"), 1, "{log}");
 }
 
 /// A name that logs each state made for it.
@@ -558,6 +585,48 @@ pub fn the_decoration_shows_at_the_heading() {
     let (heading, border) = (heading.expect("a heading"), border.expect("a border"));
     assert!(heading < border, "{heading} then {border}: {ops:?}");
     t.finish();
+}
+
+/// A decoration is drawn as around a box of the size of the table: its shape, its radius, and a
+/// shadow inside its border.
+pub fn a_decoration_is_drawn_as_around_a_box() {
+    let side = BorderSide::new(Color::rgb(0, 128, 0), 4.0, BorderStyle::Solid);
+    let bordered = BoxDecoration::with_color(Color::RED).set_border(Some(Border::all(side)));
+    let shadow = BoxShadow::new(Color::BLUE, Offset::new(1.0, 1.0), 3.0, 0.0).with_inset(true);
+    let cases = [
+        bordered.clone().set_shape(BoxShape::Circle),
+        bordered
+            .clone()
+            .set_border_radius(Some(BorderRadius::all(Radius::circular(12.0)))),
+        bordered.set_box_shadow(Some(vec![shadow])),
+    ];
+    let drawn = |t: &mut Tester| -> Vec<String> {
+        let frame = t.frame();
+        let commands = frame.draw_list().iter();
+        commands.map(|command| format!("{command:?}")).collect()
+    };
+    for decoration in cases {
+        let boxed = Container::new().width(WINDOW).height(200.0);
+        let mut t = window(boxed.decoration(decoration.clone()));
+        let expected = drawn(&mut t);
+        assert_ne!(expected, [] as [String; 0]);
+        t.finish();
+
+        let table = SliverDataTable::new(columns(), 3, row).style(DataTableThemeData {
+            decoration: Some(decoration.clone()),
+            ..DataTableThemeData::default()
+        });
+        let mut t = mount(table);
+        assert_eq!(cell(&mut t, "Row 2").bottom(), 200.0);
+        let drawn = drawn(&mut t);
+        for command in expected {
+            assert!(
+                drawn.contains(&command),
+                "{decoration:?}: {command} in {drawn:#?}"
+            );
+        }
+        t.finish();
+    }
 }
 
 /// A decoration that comes or goes keeps the state of the rows.

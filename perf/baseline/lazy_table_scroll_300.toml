@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [lazy_table_scroll_300]
-allocated_bytes = 3532476
-allocations = 23454
+allocated_bytes = 3736020
+allocations = 23814
 builds_run = 2195
 damage_full = 0
 damage_rects = 1
@@ -11,16 +11,16 @@ elements_mounted = 2132
 elements_rebuilt = 2195
 elements_unmounted = 1845
 frames_produced = 120
-hit_test_nodes_visited = 5005
+hit_test_nodes_visited = 5265
 layers_produced = 1082
 layers_reused = 9662
 layout_passes = 20
 layout_roots = 20
-nodes_laid_out = 1724
+nodes_laid_out = 1764
 nodes_measured = 1404
-nodes_painted = 55864
+nodes_painted = 55744
 paragraphs_shaped = 104
-reallocations = 94
+reallocations = 214
 render_objects_created = 1404
 scene_depth_updates = 0
 scene_nodes_visited = 120

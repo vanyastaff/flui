@@ -1093,7 +1093,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The face could end the order of every script, a colour face the emoji generic, and an icon face (one with no space) neither. `Collection::append_fallbacks` of fontique 0.14.0 takes one script a call, there are some 170 of them, and each call on a shared collection first copies all of its data into the handle it is called on: what that costs the thread that registers is not measured. The feed and a new locale write whole lists (`install_into`), so they have to keep such an end.
 - The entry closes when a registered Chinese face draws Chinese in a text that names no family, over a bundled-only collection and after a feed, held by a test, with the cost of a registration measured.
 
-### What cuts a text is asked for at each text, and tells nobody
+### A component unsets the overflow of the texts in it, and a cut text tells nobody
 
 > **Environments:** all · **Who it hurts:** Apps that want every label of a table or a toolbar to end in an ellipsis, or that show the whole text in a tooltip only where it is cut · **Parity:** none (text layout has no row)
 

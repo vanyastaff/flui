@@ -47,7 +47,8 @@ type Configure = Rc<dyn Fn(SliverTable) -> SliverTable>;
 ///
 /// - A row is 48 logical pixels tall, or as tall as the style says, and the text of a cell or of a
 ///   heading that is too narrow for it ends in an ellipsis. Where the style lets a row be taller
-///   than its least height, it is as tall as its tallest cell.
+///   than its least height, it is as tall as its tallest cell. A row that would have no height is
+///   48 logical pixels tall.
 /// - The columns are as wide as the first window of rows needs
 ///   ([`SliverTable`](flui_sdk::widgets::SliverTable) says when they are measured again).
 ///   [`widest`](Self::widest) names wider values of rows that come later.
@@ -137,7 +138,8 @@ impl SliverDataTable {
 
     /// Builder: gives every row a checkbox, and the heading one that shows `selection` when there is
     /// an [`on_select_all`](Self::on_select_all) to answer it. A row is selected by
-    /// [`DataRow::selected`] and [`DataRow::on_select_changed`], from the data of the application.
+    /// [`DataRow::selected`] and [`DataRow::on_select_changed`], from the data of the application. A
+    /// row that cannot be selected has the colour of a disabled one, also when no other row can.
     #[must_use]
     pub fn selection(mut self, selection: RowSelection) -> Self {
         self.selection = Some(selection);
@@ -235,7 +237,10 @@ impl StatelessView for SliverDataTable {
         ));
         let style = &look.style;
         // The rows pass under the heading, so its colour lies over that of the table and the page.
-        let fill = style.decoration.as_ref().and_then(|fill| fill.color);
+        let fill = style.decoration.as_ref();
+        let fill = fill
+            .filter(|fill| fill.gradient.is_none())
+            .and_then(|fill| fill.color);
         let surface = Theme::of(ctx).color_scheme.surface;
         let heading = [fill, style.heading_row_color]
             .into_iter()
@@ -279,16 +284,30 @@ impl StatelessView for SliverDataTable {
             .configure
             .iter()
             .fold(table, |table, configure| configure(table));
-        // The two are there without a decoration too: one that comes or goes keeps the rows. The
-        // heading hides what is under it, so the border is over it.
-        let mut behind = style.decoration.clone().unwrap_or_default();
-        let border = BoxDecoration::new()
-            .set_border(behind.border.take())
-            .set_border_radius(behind.border_radius);
+        // The two are there without a decoration too: one that comes or goes keeps the rows.
+        let decoration = style.decoration.clone().unwrap_or_default();
+        let (behind, border) = around_the_heading(decoration);
         DecoratedSliver::new(border)
             .foreground()
             .child(DecoratedSliver::new(behind).child(table))
     }
+}
+
+/// What of `decoration` is drawn behind the table and what over it: the heading hides what is under
+/// it, so the border is over it.
+fn around_the_heading(decoration: BoxDecoration) -> (BoxDecoration, BoxDecoration) {
+    let mut border = decoration.clone();
+    border.color = None;
+    border.gradient = None;
+    border.image = None;
+    border.box_shadow = None;
+    let mut behind = decoration;
+    // A shadow inside the box starts at the inner edge of the border.
+    let shadows = behind.box_shadow.iter().flatten();
+    if !shadows.into_iter().any(|shadow| shadow.inset) {
+        behind.border = None;
+    }
+    (behind, border)
 }
 
 /// One height for all the rows, or as each needs between its least height and its most.
