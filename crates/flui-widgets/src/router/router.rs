@@ -368,7 +368,8 @@ impl<R: Routable> Router<R> {
     /// child value to its own function and [`map`](Guard::map) the answer. It
     /// is synchronous and runs inside the edit, so an edit it makes itself is
     /// refused with [`RouterError::InGuard`]. A check that waits redirects to a
-    /// page that waits. A parent rebuild with a new guard replaces it, for the
+    /// page that waits, which calls [`recheck`](RouterHandle::recheck) or
+    /// [`go`](RouterHandle::go) once it has the answer. A parent rebuild with a new guard replaces it, for the
     /// edits after it.
     ///
     /// ```
