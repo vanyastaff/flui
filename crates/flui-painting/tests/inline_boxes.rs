@@ -2,10 +2,14 @@
 //! break beside it, and what a box of another size costs (ADR-0452 §3, §4).
 
 use flui_foundation::TextDirection;
+
 use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::testing::heap::HeapCounts;
 use flui_painting::parley_text::{InlineBoxSpec, ParagraphSpec};
 use flui_painting::styling::{Color, LinearGradient};
-use flui_painting::testing::{record, text_context_rebreaks, text_context_shapings};
+use flui_painting::testing::{
+    kept_text_bytes, record, text_context_rebreaks, text_context_shapings,
+};
 use flui_painting::typography::{
     FontWeight, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderOrdinal,
     PlaceholderSpan, TextAlign, TextBaseline, TextDecoration, TextOverflow, TextPosition, TextSpan,
@@ -1809,4 +1813,179 @@ fn a_cut_right_to_left_line_is_as_tall_as_the_boxes_it_shows() {
     };
     let height = context().shape(&cut).expect("lays out").metrics().height;
     assert!(height > 100.0, "{height}");
+}
+
+/// Once a question about other boxes has been answered, the same one is answered again with
+/// nothing shaped or broken, whether or not the layout was asked for in between.
+#[test]
+fn a_question_about_other_boxes_is_answered_again_without_breaking() {
+    let mut painter = painter(root(PROSE).with_child(measured()));
+    // No cache of shaped texts answers in the place of what the painter keeps.
+    let fonts = fonts();
+    let mut context = keeping_nothing(&fonts);
+    let committed = [sized(20.0, 10.0)];
+    lay_out(&mut painter, &mut context, NARROW, &committed).expect("lays out");
+    let other = [sized(40.0, 10.0)];
+    let _ = widths(&painter, &mut context, [&other, &other]);
+    let ask = |painter: &TextPainter, context: &mut TextContext| {
+        costs(context, |context| {
+            let _ = widths(painter, context, [&other, &other]);
+        })
+    };
+    assert_eq!(ask(&painter, &mut context), (0, 0), "asked again");
+    lay_out(&mut painter, &mut context, NARROW, &committed).expect("lays out");
+    assert_eq!(ask(&painter, &mut context), (0, 0), "after the layout");
+}
+
+/// What a question under another sizing left is not kept past the next layout of a text
+/// with no box.
+#[test]
+fn a_layout_forgets_what_was_asked_under_another_sizing() {
+    let fonts = fonts();
+    let mut context = keeping_nothing(&fonts);
+    let mut painter = painter(root(PROSE));
+    let (fixed, double) = (
+        TextSizing::fixed(),
+        TextSizing::linear(2.0).expect("a factor"),
+    );
+    lay_out(&mut painter, &mut context, NARROW, &[]).expect("lays out");
+    let ask = |painter: &TextPainter, context: &mut TextContext| {
+        costs(context, |context| {
+            let _ = TextMeasurement::new(context, &double).min_intrinsic_width(painter);
+        })
+    };
+    assert_eq!(ask(&painter, &mut context).0, 1, "shapings");
+    assert_eq!(ask(&painter, &mut context).0, 0, "shapings");
+    TextMeasurement::new(&mut context, &fixed)
+        .layout(&mut painter, TextConstraints::of_width(0.0, NARROW))
+        .expect("lays out");
+    assert_eq!(ask(&painter, &mut context).0, 1, "shapings");
+}
+
+/// A size the laid-out lines answer puts nothing in the cache of shaped texts.
+#[test]
+fn a_size_the_laid_out_lines_answer_is_not_cached() {
+    let text = || painter(root(PROSE));
+    let mut context = context();
+    let mut shown = text();
+    lay_out(&mut shown, &mut context, NARROW, &[]).expect("lays out");
+    lay_out(&mut shown, &mut context, NARROW - 40.0, &[]).expect("lays out");
+    let size = |context: &mut TextContext| {
+        TextMeasurement::new(context, &TextSizing::fixed())
+            .dry_size(&shown, TextConstraints::of_width(0.0, NARROW + 40.0))
+            .expect("measures")
+    };
+    let kept = kept_text_bytes(&context);
+    for _ in 0..3 {
+        let _ = size(&mut context);
+    }
+    assert_eq!(kept_text_bytes(&context), kept);
+}
+
+/// A box that takes another size at each layout has nothing kept for it in the cache of
+/// shaped texts, whichever of its width, height or alignment is the one that changes.
+#[test]
+fn a_box_of_a_new_size_each_time_keeps_nothing() {
+    let spans = [(format!("{PROSE}\u{FFFC}"), None)];
+    let first = at_byte(PROSE.len(), 20.0, 10.0);
+    let others = [
+        (
+            "widths",
+            [
+                InlineBoxSpec {
+                    width: 30.0,
+                    ..first
+                },
+                InlineBoxSpec {
+                    width: 40.0,
+                    ..first
+                },
+            ],
+        ),
+        (
+            "heights",
+            [
+                InlineBoxSpec {
+                    height: 30.0,
+                    ..first
+                },
+                InlineBoxSpec {
+                    height: 40.0,
+                    ..first
+                },
+            ],
+        ),
+        (
+            "alignments",
+            [
+                InlineBoxSpec {
+                    alignment: PlaceholderAlignment::Top,
+                    ..first
+                },
+                InlineBoxSpec {
+                    alignment: PlaceholderAlignment::Middle,
+                    ..first
+                },
+            ],
+        ),
+    ];
+    for (name, boxes) in others {
+        let mut context = context();
+        let shape = |context: &mut TextContext, boxed: InlineBoxSpec| {
+            drop(
+                context
+                    .shape(&spec(&spans, &[boxed], 100.0))
+                    .expect("lays out"),
+            );
+        };
+        // A text is kept from its second shaping on.
+        shape(&mut context, first);
+        shape(&mut context, first);
+        let kept = kept_text_bytes(&context);
+        for boxed in boxes {
+            shape(&mut context, boxed);
+        }
+        assert_eq!(kept_text_bytes(&context), kept, "{name}");
+    }
+}
+
+/// What the painter kept of a question answers the same one again without asking the heap for
+/// anything.
+#[test]
+fn a_question_asked_again_allocates_nothing() {
+    let mut painter = painter(root(PROSE).with_child(measured()));
+    let mut context = context();
+    lay_out(&mut painter, &mut context, NARROW, &[sized(20.0, 10.0)]).expect("lays out");
+    let (other, sizing) = ([sized(40.0, 10.0)], TextSizing::fixed());
+    let mut ask = || {
+        TextMeasurement::new(&mut context, &sizing)
+            .placeholders(&other)
+            .min_intrinsic_width(&painter)
+            .expect("measures")
+    };
+    let first = ask();
+    let (heap, again) = HeapCounts::during(ask);
+    assert_eq!((again, heap.allocations), (first, 0));
+}
+
+/// A size asked of a text whose layout has the boxes of the question leaves the painter
+/// holding what it held: the layout answers the next one too.
+#[test]
+fn a_size_asked_of_a_laid_out_text_is_not_kept_beside_the_layout() {
+    let fonts = fonts();
+    let boxes = [sized(20.0, 10.0)];
+    let held = |asked: bool| {
+        let mut context = keeping_nothing(&fonts);
+        let mut painter = painter(root(PROSE).with_child(measured()));
+        lay_out(&mut painter, &mut context, NARROW, &boxes).expect("lays out");
+        if asked {
+            TextMeasurement::new(&mut context, &TextSizing::fixed())
+                .placeholders(&boxes)
+                .dry_size(&painter, TextConstraints::of_width(0.0, NARROW + 40.0))
+                .expect("measures");
+        }
+        let (heap, ()) = HeapCounts::during(|| drop(painter));
+        heap.live_bytes.wrapping_neg()
+    };
+    assert_eq!(held(true), held(false), "bytes held by the painter");
 }
