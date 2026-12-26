@@ -35,8 +35,8 @@ use flui_view::{RebuildHandle, RebuildReason, RenderObjectContext, RenderView, i
 use flui_widgets::{
     BoxedLocalizationsDelegate, ColoredBox, CustomScrollView, DefaultTextStyle,
     DefaultWidgetsLocalizationsDelegate, Directionality, Focus, GestureDetector, Localizations,
-    Padding, RowExtent, ScrollController, ScrollView, SizedBox, SliverTable, SliverToBoxAdapter,
-    TableCell, TableRow, Text,
+    Padding, RowExtent, ScrollController, ScrollView, SizedBox, SliverSemantics, SliverTable,
+    SliverToBoxAdapter, TableCell, TableRow, Text,
 };
 
 const CONTENT: TrackSize = TrackSize::Intrinsic { flex: None };
@@ -809,8 +809,8 @@ fn the_semantics_tree_is_a_table_of_rows_of_cells() {
             };
             let index = row.row_index().expect("each row says which it is");
             assert_eq!(
-                (row.role(), index == 0),
-                (Role::Row, of_header),
+                (row.role(), row.position_in_set(), index == 0),
+                (Role::Row, None, of_header),
                 "{described}"
             );
             let row_cells = children(&tree, row);
@@ -1140,4 +1140,20 @@ fn a_frame_that_failed_to_measure_a_cell_leaves_the_columns_open() {
         }
         t.finish();
     }
+}
+
+/// A table is a node of its own under an annotation that gathers what is below it.
+#[test]
+fn a_table_does_not_merge_into_what_wraps_it() {
+    let table = SliverTable::new([CONTENT], RowExtent::fixed(40.0), 3, |at| {
+        TableRow::new(vec![Text::new(format!("Row {at}")).boxed()])
+    });
+    let section = SliverSemantics::new().label("Section").child(table);
+    let mut laid = lay_out(CustomScrollView::new((section,)), tight(400.0, 400.0));
+    laid.enable_semantics();
+    laid.tick();
+    let tree = laid.a11y_tree().expect("semantics are enabled");
+    let table = &tree.find_all(Role::Table)[0];
+    assert_eq!(table.label(), None, "{}", tree.describe());
+    assert_eq!(children(&tree, table).len(), 3);
 }

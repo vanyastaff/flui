@@ -235,7 +235,6 @@ impl SliverTable {
         let mut configuration = SemanticsConfiguration::new();
         configuration.set_role(SemanticsRole::Table);
         configuration.set_semantics_boundary(true);
-        configuration.set_explicit_child_nodes(true);
         configuration.set_table_shape(TableShape::new(
             rows.map_or(SetSize::Unknown, SetSize::Known),
             SetSize::Known(self.columns.len()),
