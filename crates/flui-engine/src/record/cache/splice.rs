@@ -72,8 +72,9 @@ impl Placing<'_> {
 }
 
 /// Every arena of a segment and every field of a recording, by the step of
-/// [`DrawSegment::splice`] that reads it: a new one does not compile before it
-/// is named here, and so before a step takes it.
+/// [`DrawSegment::splice`] that takes it. A new one does not compile before it
+/// is named here. That the step then takes it the compiler does not check: one
+/// it leaves out is missing from every spliced chunk.
 const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
     let DrawSegment {
         budget: _,
@@ -96,8 +97,9 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         vertices: _,
         indices: _,
         resident_mesh_instances: _,
-        // `splice_images_and_fills`; a chunk that draws an external image or
-        // glass stripes is not kept.
+        // `splice_images_and_fills`. A chunk that draws an external image is not
+        // kept, and `takes_stripes` is told of the whole segment once the frame is
+        // recorded.
         cached_images: _,
         external_images: _,
         shader_fills: _,

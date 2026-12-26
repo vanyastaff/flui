@@ -19,7 +19,8 @@ type PlacedRun = (DrawRun, Option<PixelBox>);
 /// How the next run joins the segment.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Joins {
-    /// By the recording rule, as it would recorded here: the first run.
+    /// By the recording rule, as it would recorded here: the first run, and what
+    /// is left of a run whose first batch was pushed for [`Self::AfterCull`].
     ByRule,
     /// By the recording rule, its first batch too: the run before it had
     /// glyphs alone, and the entry scissor left none of them.
