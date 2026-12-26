@@ -565,3 +565,28 @@ pub(crate) fn grid_keyboard_navigation() {
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert_eq!(focused(&app).as_deref(), Some("tile3000"));
 }
+
+/// The right arrow leaves a list taller than its rows for the button beside it.
+#[test]
+fn r4a_the_cross_axis_arrow_leaves_a_short_list() {
+    for count in [3, 5] {
+        let list = ListView::builder(count, ROW, move |index| {
+            (index < count).then(|| button(format!("row{index}")))
+        })
+        .focusable(true)
+        .semantics_label("Notes");
+        let mut app = lay_out(
+            flui_widgets::Row::new(vec![
+                SizedBox::new(300.0, 200.0).child(list).boxed(),
+                button("side".to_owned()),
+            ]),
+            tight(600.0, 200.0),
+        );
+        app.enable_semantics();
+        settle(&mut app);
+        tab_once(&mut app);
+        assert_eq!(focused(&app).as_deref(), Some("row0"), "premise");
+        let _ = key(&mut app, NamedKey::ArrowRight);
+        assert_eq!(focused(&app).as_deref(), Some("side"), "{count} rows");
+    }
+}

@@ -20,6 +20,7 @@ use flui_painting::styling::Color;
 use flui_platform::{WindowExecutionState, WindowMode};
 use flui_scheduler::{AsyncDriver, TaskToken, TimerHandle};
 use flui_view::prelude::*;
+use flui_view::{BoxedView, ViewExt};
 use flui_widgets::ColoredBox;
 
 /// The time between two turns of a runtime without frames.
@@ -39,6 +40,10 @@ struct Reached {
     rebuild: Rc<RefCell<Option<RebuildHandle>>>,
     window: Rc<RefCell<Option<flui_view::WindowHandle>>>,
     tasks: Rc<RefCell<Vec<TaskToken>>>,
+    haptics: Rc<RefCell<Option<flui_interaction::haptics::HapticsHandle>>>,
+    /// Show a card to drag over a spring-loaded target, and count the springs.
+    desk: Rc<Cell<bool>>,
+    sprung: Rc<Cell<u32>>,
     /// How red the window is.
     shade: Rc<Cell<u8>>,
 }
@@ -94,10 +99,16 @@ impl ViewState<Root> for RootState {
         self.reached.services.replace(Some((driver, timer)));
         self.reached.rebuild.replace(Some(ctx.rebuild_handle()));
         self.reached.window.replace(ctx.window());
+        self.reached.haptics.replace(ctx.haptics());
     }
 
     fn build(&self, _view: &Root, _ctx: &dyn BuildContext) -> impl IntoView {
+        if self.reached.desk.get() {
+            return desk(&self.reached.sprung);
+        }
         ColoredBox::new(Color::rgb(self.reached.shade.get(), 0, 0))
+            .into_view()
+            .boxed()
     }
 
     fn dispose(&mut self) {
@@ -578,4 +589,157 @@ pub(crate) fn a_change_made_unseen_is_drawn_when_the_window_is_seen() {
     app.window.simulate_occlusion(false);
     app.turn();
     assert!(app.renderer.frames_presented() > drawn);
+}
+
+/// What a native loop does over `time` of the system's clock, which the deadlines of a runtime's
+/// haptics and drags are read on: it sleeps to the wake deadline, then the window gets a frame.
+/// Answers how many frames it gave.
+fn native_loop(run: &HeadlessRunHandle, window: &HeadlessHostWindow, time: Duration) -> u32 {
+    let end = std::time::Instant::now() + time;
+    let mut frames = 0;
+    while let Some(due) = run.wake_deadline().filter(|due| *due <= end) {
+        let now = std::time::Instant::now();
+        if now >= end {
+            break;
+        }
+        std::thread::sleep(due.saturating_duration_since(now));
+        flui_platform::PlatformWindow::request_redraw(window);
+        for _ in 0..8 {
+            run.run_owner_turn();
+        }
+        frames += 1;
+    }
+    frames
+}
+
+fn on_the_system_clock(reached: &Reached) -> (HeadlessRunHandle, HeadlessHostWindow) {
+    let application =
+        Application::new().config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed));
+    let root = Root {
+        reached: reached.clone(),
+    };
+    let run = HeadlessRun::start(application, root);
+    run.run_owner_turn();
+    let window = run.open_windows().pop().expect("the main window opened");
+    native_loop(&run, &window, Duration::from_millis(500));
+    (run, window)
+}
+
+/// A haptic queued for a frame that presents nothing is resolved once its deadline is over: the
+/// wake its deadline asks for serves it, and the loop then sleeps.
+#[test]
+fn r1a_a_haptic_whose_frame_presents_nothing_lets_the_loop_sleep() {
+    use flui_platform::HapticFeedback;
+    use flui_platform::haptics::{HapticOutcome, HapticRequest, HapticTiming};
+
+    let reached = Reached::default();
+    let (run, window) = on_the_system_clock(&reached);
+    let haptics = reached.haptics.borrow().clone().expect("mounted");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let hears = Rc::clone(&heard);
+    let _observer = haptics.observe(move |_, outcome| hears.borrow_mut().push(outcome));
+    let asked = haptics.perform(
+        HapticFeedback::Drop,
+        HapticRequest::new(HapticTiming::FramePresented),
+    );
+    assert!(matches!(asked, HapticOutcome::Queued(_)), "{asked:?}");
+    let frames = native_loop(&run, &window, Duration::from_millis(500));
+    assert!(
+        frames < 20,
+        "{frames} frames in half a second; heard {:?}",
+        heard.borrow()
+    );
+    assert_eq!(*heard.borrow(), [HapticOutcome::Suppressed]);
+}
+
+fn desk(sprung: &Rc<Cell<u32>>) -> BoxedView {
+    use flui_interaction::drag::{DragItem, SpringLoading};
+    use flui_platform::transfer::data::TransferActions;
+    use flui_widgets::{
+        Column, CommandAppearance, DragCommands, Draggable, DropCommands, DropTarget, SizedBox,
+        Text,
+    };
+
+    let card = Draggable::try_new(
+        DragCommands::new(CommandAppearance::new("Cut card", Text::new("x"))),
+        || vec![DragItem::new().with_value("card")],
+        SizedBox::new(200.0, 40.0).child(Text::new("card")),
+    )
+    .expect("the card's label names it");
+    let sprung = Rc::clone(sprung);
+    let target = DropTarget::try_new(
+        DropCommands::new(CommandAppearance::new("Paste into target", Text::new("v"))),
+        |drag| drag.value::<&'static str>().map(|_| TransferActions::MOVE),
+        |_hover| {
+            SizedBox::new(200.0, 40.0)
+                .child(Text::new("target"))
+                .into_view()
+                .boxed()
+        },
+    )
+    .expect("the target's label names it")
+    .spring_loaded(
+        SpringLoading {
+            delay: Duration::from_millis(300),
+        },
+        move |_ctx, _drag| sprung.set(sprung.get() + 1),
+    );
+    flui_widgets::Align::new(flui_painting::Alignment::TOP_LEFT)
+        .child(Column::new((card, target)))
+        .into_view()
+        .boxed()
+}
+
+/// A drag that rests over a spring-loaded target springs it at its deadline, with no input after.
+#[test]
+fn r1b_a_drag_at_rest_springs_its_target() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::{PointerKind, make_down_event_for_id, make_move_event_for_id};
+    use flui_platform::PlatformInput;
+
+    let reached = Reached::default();
+    reached.desk.set(true);
+    let (run, window) = on_the_system_clock(&reached);
+    let mouse = flui_interaction::ids::PointerId::try_from(1).expect("nonzero");
+    let mut events = vec![
+        make_down_event_for_id(mouse, Offset::new(100.0, 20.0), PointerKind::Mouse).expect("down"),
+    ];
+    for y in [35.0, 60.0, 61.0] {
+        events.push(
+            make_move_event_for_id(mouse, Offset::new(100.0, y), PointerKind::Mouse).expect("move"),
+        );
+    }
+    let frame = || {
+        flui_platform::PlatformWindow::request_redraw(&window);
+        for _ in 0..8 {
+            run.run_owner_turn();
+        }
+        std::thread::sleep(PACE);
+    };
+    let redrawn = || {
+        let rebuild = reached.rebuild.borrow();
+        let rebuild = rebuild.as_ref().expect("mounted");
+        rebuild.schedule(RebuildReason::StateChange);
+        frame();
+    };
+    for event in events {
+        window.inject_event(PlatformInput::Pointer(event));
+        // What the application draws serves the drag's haptic and starts the spring's time.
+        redrawn();
+    }
+    for _ in 0..4 {
+        redrawn();
+    }
+    let due = run
+        .wake_deadline()
+        .map(|due| due.saturating_duration_since(std::time::Instant::now()));
+    let frames = native_loop(&run, &window, Duration::from_millis(800));
+    let at_rest = reached.sprung.get();
+    redrawn();
+    assert_eq!(reached.sprung.get(), 1, "premise: a drawn frame springs it");
+    assert_eq!(
+        at_rest, 1,
+        "{frames} frames in 800 ms, the first due in {due:?}"
+    );
+    assert!(frames < 40, "{frames} frames in 800 ms");
 }

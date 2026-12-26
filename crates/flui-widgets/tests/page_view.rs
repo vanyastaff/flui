@@ -1656,3 +1656,74 @@ fn a_page_view_given_another_controller_lends_it_its_page_count() {
     );
     t.finish();
 }
+
+/// A pager under a scroll behavior that is another one once `changed` is set.
+#[derive(Clone, flui_view::StatefulView)]
+struct Reconfigured {
+    controller: PageController,
+    changed: Rc<Cell<bool>>,
+    rebuild: Rc<std::cell::RefCell<Option<flui_view::RebuildHandle>>>,
+}
+
+struct ReconfiguredState;
+
+impl flui_view::StatefulView for Reconfigured {
+    type State = ReconfiguredState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        self.rebuild.replace(Some(ctx.rebuild_handle()));
+        ReconfiguredState
+    }
+}
+
+impl ViewState<Reconfigured> for ReconfiguredState {
+    fn build(&self, view: &Reconfigured, _ctx: &dyn BuildContext) -> impl IntoView {
+        let slop = if view.changed.get() { 30.0 } else { 18.0 };
+        crate::gesture_settings::SettingsScope::new(
+            flui_interaction::gesture::GestureSettings::default()
+                .try_with_touch_slop(slop)
+                .expect("a finite slop"),
+            PageView::new(pager_alternatives(), pages(3))
+                .allowed_devices(PointerKindSet::all())
+                .controller(view.controller.clone()),
+        )
+    }
+}
+
+/// A press that holds a moving pager settles it once it ends, whatever the pager depends on
+/// changed meanwhile.
+#[test]
+fn r12_a_dependency_changed_under_a_hold_lets_the_pager_settle() {
+    for change in [false, true] {
+        let view = Reconfigured {
+            controller: PageController::new(),
+            changed: Rc::default(),
+            rebuild: Rc::default(),
+        };
+        let mut t = show(view.clone());
+        view.controller
+            .animate_to_page(
+                1,
+                Duration::from_millis(1000),
+                SharedCurve::new(curves::LINEAR),
+            )
+            .expect("no build runs");
+        t.pump_for(Duration::from_millis(1));
+        t.pump_for(Duration::from_millis(100));
+        let mouse = HeldPointer::mouse();
+        mouse.press(&mut t, LogicalPoint::new(150.0, 150.0));
+        t.pump_for(Duration::from_millis(50));
+        let held = view.controller.page().expect("laid out");
+        assert!(held > 0.0 && held < 1.0, "premise: held at {held}");
+        if change {
+            view.changed.set(true);
+            let rebuild = view.rebuild.borrow();
+            let rebuild = rebuild.as_ref().expect("mounted");
+            rebuild.schedule(RebuildReason::StateChange);
+            t.pump_for(Duration::from_millis(16));
+        }
+        mouse.release(&mut t);
+        t.settle();
+        t.finish();
+        assert_eq!(view.controller.page(), Some(0.0), "changed: {change}");
+    }
+}

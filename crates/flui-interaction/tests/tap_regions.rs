@@ -1267,3 +1267,94 @@ fn a_panicking_outside_callback_leaves_the_registry_usable() {
     );
     assert_eq!(bed.binding.tap_regions().len(), 2);
 }
+
+// Verification of reported input defects: each asserts the behaviour the report says is broken.
+mod reported {
+    use super::*;
+    use flui_platform::input::pointer::{
+        PointerSource, ScrollDelta, ScrollEvent, ScrollPhase, ScrollPrecision, ScrollUnit,
+    };
+
+    fn pan(phase: ScrollPhase, dy: f64, nanos: u64) -> PointerEvent {
+        PointerEvent::Scroll(
+            ScrollEvent::new(
+                PointerSource::new(id(3), PointerKind::Mouse)
+                    .with_device(DeviceId::try_from(1_u64).expect("device")),
+                EventTime::from_nanos(nanos),
+                PointerPosition::try_new(Point::new(50.0, 60.0)).expect("position"),
+                ScrollDelta::try_new(ScrollUnit::Pixels, 0.0, dy).expect("delta"),
+            )
+            .with_precision(ScrollPrecision::Precise)
+            .with_phase(phase),
+        )
+    }
+
+    fn heard_of_a_pan(dy: f64, feed: bool) -> Vec<(TapPhase, TapSide)> {
+        let bed = Bed::new();
+        let region = bed.region("menu");
+        let target = bed.listener("content");
+        if feed {
+            bed.lane.enter(|| {
+                bed.lane
+                    .dispatch_handle()
+                    .declare_scroll_contact_feed(target.clone())
+                    .expect("feed")
+            });
+        }
+        let route = path([listener_entry(&target, 1)]);
+        bed.send(&pan(ScrollPhase::Began, 0.0, 1), &route);
+        bed.send(&pan(ScrollPhase::Changed, dy, 2), &route);
+        bed.send(&pan(ScrollPhase::Ended, 0.0, 3), &route);
+        region.phases()
+    }
+
+    #[test]
+    fn r2_a_touchpad_scroll_is_no_press_outside_a_region() {
+        let short = heard_of_a_pan(2.0, true);
+        let long = heard_of_a_pan(80.0, true);
+        let undeclared = heard_of_a_pan(2.0, false);
+        assert_eq!(
+            (short, long, undeclared),
+            (vec![], vec![], vec![]),
+            "(2 px, 80 px, no feed)"
+        );
+    }
+
+    #[test]
+    fn r6a_a_double_tap_works_again_after_a_hold_took_its_second_press() {
+        let bed = Bed::new();
+        let taps = Rc::new(Cell::new(0));
+        let count = Rc::clone(&taps);
+        let double = DoubleTapGestureRecognizer::builder(bed.binding.arena().clone())
+            .on_double_tap(move |_| count.set(count.get() + 1))
+            .build();
+        let hold = HoldGestureRecognizer::builder(bed.binding.arena().clone()).build();
+        let (tapped, held) = (
+            bed.target("double", recognizer_set(&double)),
+            bed.target("hold", recognizer_set(&hold)),
+        );
+        let plain = path([listener_entry(&tapped, 2)]);
+        let moving = path([listener_entry(&held, 1), listener_entry(&tapped, 2)]);
+        let tap = |raw: u64, route: &HitTestResult| {
+            bed.send(&down(raw, at(0.0, 0.0)), route);
+            bed.clock.advance(Duration::from_millis(30));
+            bed.send(&up(raw, at(0.0, 0.0)), route);
+            bed.clock.advance(Duration::from_millis(80));
+        };
+        for _ in 0..2 {
+            tap(5, &plain);
+        }
+        assert_eq!(taps.replace(0), 1, "premise: a double tap is heard");
+        bed.clock.advance(Duration::from_secs(5));
+        bed.lane.enter(|| bed.binding.tick_deadlines());
+        tap(1, &plain);
+        tap(2, &moving);
+        for _ in 0..3 {
+            bed.clock.advance(Duration::from_secs(5));
+            bed.lane.enter(|| bed.binding.tick_deadlines());
+            tap(3, &plain);
+            tap(4, &plain);
+        }
+        assert_eq!(taps.get(), 3, "three later double taps");
+    }
+}

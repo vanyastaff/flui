@@ -951,3 +951,530 @@ pub(crate) fn an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact() {
         assert!(arena.is_empty(), "inner {name}: the contest settled");
     }
 }
+
+// Verification of reported input defects: each asserts the behaviour the report says is broken.
+mod reported {
+    use super::*;
+    use flui_interaction::events::make_cancel_event_for_id;
+    use flui_interaction::gesture::{
+        LongPressGestureRecognizer, ScaleGestureRecognizer, ScaleStartMode,
+    };
+    use std::cell::Cell;
+
+    #[test]
+    fn r5a_a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
+        for keep_entry in [true, false] {
+            let arena = GestureArena::new();
+            let (preferred, fallback) = arena
+                .compose(GestureComposition::RequireFailure)
+                .expect("compose")
+                .into_branches();
+            let log = Log::default();
+            let pointer = id(1);
+            let (first, second, peer) = (
+                probe("preferred", &log),
+                probe("fallback", &log),
+                probe("peer", &log),
+            );
+            let entry = preferred.add(pointer, &first);
+            let fallback_entry = fallback.add(pointer, &second);
+            let _peer = arena.add(pointer, &peer);
+            arena.close(pointer);
+            fallback_entry.resolve(Accepted);
+            assert!(log.borrow().is_empty());
+            drop(first);
+            let kept = keep_entry.then_some(entry);
+            arena.drain_deferred_resolutions();
+            let drained = log.borrow().clone();
+            arena.sweep(pointer);
+            assert_eq!(
+                drained,
+                [("peer", Rejected), ("fallback", Accepted)],
+                "keep_entry {}: after sweep {:?}",
+                kept.is_some(),
+                log.borrow()
+            );
+        }
+    }
+
+    #[test]
+    fn r5b_a_successor_that_withdrew_after_the_holds_win_gets_no_contact() {
+        let arena = GestureArena::new();
+        let branch = arena.sequenced().expect("sequenced");
+        let log = Log::default();
+        let pointer = id(1);
+        let (hold, one, two) = (probe("hold", &log), probe("one", &log), probe("two", &log));
+        let hold_entry = branch.hold().add(pointer, &hold);
+        let one_entry = branch.successor().add(pointer, &one);
+        let _two_entry = branch.successor().add(pointer, &two);
+        arena.close(pointer);
+        hold_entry.resolve(Accepted);
+        one_entry.resolve(Rejected);
+        assert!(branch.hand_off(pointer));
+        assert!(
+            log.borrow().contains(&("two", Accepted)),
+            "{:?}",
+            log.borrow()
+        );
+    }
+
+    #[test]
+    fn r5b_a_successor_that_asked_after_the_holds_win_gets_the_contact() {
+        let arena = GestureArena::new();
+        let branch = arena.sequenced().expect("sequenced");
+        let log = Log::default();
+        let pointer = id(1);
+        let (hold, one, two) = (probe("hold", &log), probe("one", &log), probe("two", &log));
+        let hold_entry = branch.hold().add(pointer, &hold);
+        let _one_entry = branch.successor().add(pointer, &one);
+        let two_entry = branch.successor().add(pointer, &two);
+        arena.close(pointer);
+        hold_entry.resolve(Accepted);
+        two_entry.resolve(Accepted);
+        assert!(branch.hand_off(pointer));
+        assert!(
+            log.borrow().contains(&("two", Accepted)),
+            "{:?}",
+            log.borrow()
+        );
+    }
+
+    struct Desk {
+        lane: InteractionLane,
+        clock: ManualClock,
+        binding: GestureBinding,
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let clock = ManualClock::new();
+            Self {
+                lane: InteractionLane::try_new().expect("lane"),
+                binding: GestureBinding::with_clock(Rc::new(clock.clone())),
+                clock,
+            }
+        }
+        /// A route of one target per set, innermost first.
+        fn route(&self, sets: Vec<RecognizerSet>) -> HitTestResult {
+            let mut route = HitTestResult::new();
+            self.lane.enter(|| {
+                for (index, set) in sets.into_iter().enumerate() {
+                    let target = self
+                        .lane
+                        .dispatch_handle()
+                        .register_pointer(move |d| set.dispatch(d))
+                        .expect("target");
+                    route.add(HitTestEntry::new(RenderId::new(index + 1)).pointer_target(target));
+                }
+            });
+            route
+        }
+        fn send(&self, event: &PointerEvent, route: &HitTestResult) {
+            self.lane.enter(|| {
+                self.binding.handle_pointer_event(event, |_| route.clone());
+                self.binding.flush_pending_moves();
+                self.binding.drain_deferred_arena_resolutions();
+            });
+        }
+        fn wait(&self, ms: u64) {
+            self.clock.advance(Duration::from_millis(ms));
+            self.lane.enter(|| self.binding.tick_deadlines());
+        }
+    }
+
+    fn set<R: flui_interaction::gesture::GestureRecognizer + 'static>(
+        recognizer: &Rc<R>,
+    ) -> RecognizerSet {
+        let mut set = RecognizerSet::default();
+        set.attach(recognizer);
+        set
+    }
+
+    /// The set holds its recognizers weakly, so the test keeps this one for its life.
+    fn keep<R: flui_interaction::gesture::GestureRecognizer + 'static>(
+        recognizer: Rc<R>,
+    ) -> RecognizerSet {
+        let held = set(&recognizer);
+        std::mem::forget(recognizer);
+        held
+    }
+
+    fn moved(pointer: PointerId, x: f64, y: f64, kind: PointerKind) -> PointerEvent {
+        make_move_event_for_id(pointer, at(x, y), kind).expect("move")
+    }
+
+    #[test]
+    fn r5c_hover_freezes_under_a_long_press_drag() {
+        let desk = Desk::new();
+        let branch = Rc::new(desk.binding.arena().sequenced().expect("sequenced"));
+        let pointer = id(9);
+        let handed = Rc::new(Cell::new(false));
+        let (hand_off, done) = (Rc::clone(&branch), Rc::clone(&handed));
+        let hold = LongPressGestureRecognizer::builder(branch.hold())
+            .on_long_press(move || done.set(hand_off.hand_off(pointer)))
+            .build();
+        let started = Rc::new(Cell::new(false));
+        let began = Rc::clone(&started);
+        let drag = DragGestureRecognizer::builder(branch.successor(), DragAxis::Free)
+            .on_start(move |_| began.set(true))
+            .build();
+        let mut both = set(&hold);
+        both.attach(&drag);
+        let route = desk.route(vec![both]);
+        desk.send(&down(pointer, at(0.0, 0.0), PointerKind::Mouse), &route);
+        desk.wait(700);
+        assert!(handed.get(), "the hold won and handed off");
+        desk.send(&moved(pointer, 60.0, 0.0, PointerKind::Mouse), &route);
+        assert!(started.get(), "premise: the drag runs");
+        assert!(desk.binding.is_hover_frozen());
+    }
+
+    fn list_against(outer: impl FnOnce(&Desk, Rc<Cell<bool>>) -> RecognizerSet) -> (bool, bool) {
+        let desk = Desk::new();
+        let (scrolled, taken) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let log = Rc::clone(&scrolled);
+        let list = DragGestureRecognizer::builder(desk.binding.arena().clone(), DragAxis::Vertical)
+            .on_start(move |_| log.set(true))
+            .build();
+        let outer = outer(&desk, Rc::clone(&taken));
+        let route = desk.route(vec![set(&list), outer]);
+        desk.send(&down(id(1), at(0.0, 0.0), PointerKind::Touch), &route);
+        for step in 1..=8 {
+            let t = f64::from(step);
+            desk.send(
+                &moved(id(1), 10.0 * t / 2.0, 17.0 * t / 2.0, PointerKind::Touch),
+                &route,
+            );
+        }
+        (scrolled.get(), taken.get())
+    }
+
+    #[test]
+    fn r6b_a_mostly_vertical_drag_scrolls_the_list_inside_a_viewer() {
+        let pan = list_against(|desk, taken| {
+            keep(
+                DragGestureRecognizer::builder(desk.binding.arena().clone(), DragAxis::Free)
+                    .on_start(move |_| taken.set(true))
+                    .build(),
+            )
+        });
+        assert_eq!(
+            pan,
+            (true, false),
+            "the control: a pan leaves the list its axis"
+        );
+        let scale = list_against(|desk, taken| {
+            keep(
+                ScaleGestureRecognizer::builder(desk.binding.arena().clone())
+                    .start_mode(ScaleStartMode::PanOrScale)
+                    .on_start(move |_| taken.set(true))
+                    .build(),
+            )
+        });
+        assert_eq!(scale, (true, false), "(list, scale)");
+    }
+
+    #[test]
+    fn r6c_a_cancel_starts_no_scale() {
+        let desk = Desk::new();
+        let log = Events::default();
+        let entry = |name: &'static str| {
+            let log = Rc::clone(&log);
+            move || log.borrow_mut().push(name)
+        };
+        let (start, update, cancel) = (entry("start"), entry("update"), entry("cancel"));
+        let scale = ScaleGestureRecognizer::builder(desk.binding.arena().clone())
+            .start_mode(ScaleStartMode::PanOrScale)
+            .on_start(move |_| start())
+            .on_update(move |_| update())
+            .on_cancel(cancel)
+            .build();
+        let sets = set(&scale);
+        let pointer = id(1);
+        let _ = desk.route(vec![]);
+        desk.binding.pointer_frame(|| {
+            sets.dispatch(PointerDispatch::at_root(&down(
+                pointer,
+                at(0.0, 0.0),
+                PointerKind::Touch,
+            )));
+            sets.dispatch(PointerDispatch::at_root(&moved(
+                pointer,
+                80.0,
+                0.0,
+                PointerKind::Touch,
+            )));
+            desk.binding.arena().close(pointer);
+            let cancelled = make_cancel_event_for_id(pointer, PointerKind::Touch);
+            sets.dispatch(PointerDispatch::at_root(&cancelled));
+        });
+        assert_eq!(*log.borrow(), [""; 0], "a cancelled contact began nothing");
+    }
+
+    #[test]
+    fn r6d_a_long_press_that_must_wait_does_not_fire() {
+        let desk = Desk::new();
+        let (preferred, fallback) = desk
+            .binding
+            .arena()
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+        let log = Log::default();
+        let fired = Rc::new(Cell::new(false));
+        let heard = Rc::clone(&fired);
+        let press = LongPressGestureRecognizer::builder(fallback)
+            .on_long_press(move || heard.set(true))
+            .build();
+        let first = probe("preferred", &log);
+        let entry = Rc::new(RefCell::new(None));
+        let route = desk.route(vec![set(&press)]);
+        let mut whole = HitTestResult::new();
+        desk.lane.enter(|| {
+            let (kept, first) = (Rc::clone(&entry), Rc::clone(&first));
+            let target = desk
+                .lane
+                .dispatch_handle()
+                .register_pointer(move |d| {
+                    if event_name(d.local) == "down" {
+                        kept.replace(Some(preferred.add(id(1), &first)));
+                    }
+                })
+                .expect("target");
+            whole.add(HitTestEntry::new(RenderId::new(9)).pointer_target(target));
+        });
+        for entry in route.path() {
+            whole.add(entry.clone());
+        }
+        desk.send(&down(id(1), at(0.0, 0.0), PointerKind::Touch), &whole);
+        desk.wait(700);
+        let before = fired.get();
+        assert!(
+            log.borrow().is_empty(),
+            "premise: the rival is undecided: {:?}",
+            log.borrow()
+        );
+        entry.borrow_mut().take().expect("added").resolve(Accepted);
+        assert_eq!(*log.borrow(), [("preferred", Accepted)]);
+        assert!(
+            !before,
+            "the press was heard while its preferred rival was undecided, and the rival won"
+        );
+    }
+
+    #[test]
+    fn r71_moves_and_cancels_name_their_contact() {
+        let desk = Desk::new();
+        let arena = desk.binding.arena().clone();
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let mut route = HitTestResult::new();
+        desk.lane.enter(|| {
+            let (log, arena) = (Rc::clone(&heard), arena.clone());
+            let target = desk
+                .lane
+                .dispatch_handle()
+                .register_pointer(move |d| {
+                    log.borrow_mut()
+                        .push((event_name(d.local), arena.dispatched_sequence()));
+                })
+                .expect("target");
+            route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+        });
+        desk.send(&down(id(1), at(0.0, 0.0), PointerKind::Touch), &route);
+        desk.send(&moved(id(1), 5.0, 0.0, PointerKind::Touch), &route);
+        desk.lane.enter(|| desk.binding.cancel_active_pointers());
+        let after = arena.dispatched_sequence();
+        let heard = heard.borrow();
+        assert!(
+            heard
+                .iter()
+                .all(|(_, sequence)| *sequence == heard[0].1 && sequence.is_some())
+                && after.is_none(),
+            "{heard:?}, after {after:?}"
+        );
+    }
+
+    #[test]
+    fn r71_the_named_contact_is_gone_after_a_focus_loss_cancel() {
+        let desk = Desk::new();
+        let route = desk.route(vec![RecognizerSet::default()]);
+        desk.send(&down(id(1), at(0.0, 0.0), PointerKind::Touch), &route);
+        desk.lane.enter(|| desk.binding.cancel_active_pointers());
+        assert_eq!(desk.binding.arena().dispatched_sequence(), None);
+    }
+
+    /// What a press on nothing does to hover after a mouse drag ended by `end`.
+    fn frozen_after(end: impl FnOnce(&GestureBinding)) -> [bool; 3] {
+        let desk = Desk::new();
+        let drag =
+            DragGestureRecognizer::builder(desk.binding.arena().clone(), DragAxis::Horizontal)
+                .build();
+        let route = desk.route(vec![set(&drag)]);
+        let pointer = id(1);
+        desk.send(&down(pointer, at(0.0, 0.0), PointerKind::Mouse), &route);
+        desk.send(&moved(pointer, 60.0, 0.0, PointerKind::Mouse), &route);
+        assert!(desk.binding.is_hover_frozen());
+        desk.lane.enter(|| end(&desk.binding));
+        let ended = desk.binding.is_hover_frozen();
+        let empty = HitTestResult::new();
+        desk.send(&down(pointer, at(0.0, 0.0), PointerKind::Mouse), &empty);
+        let pressed = desk.binding.is_hover_frozen();
+        desk.send(
+            &make_up_event_for_id_with_button(
+                pointer,
+                at(0.0, 0.0),
+                PointerKind::Mouse,
+                PointerButton::PRIMARY,
+            )
+            .expect("up"),
+            &empty,
+        );
+        [ended, pressed, desk.binding.is_hover_frozen()]
+    }
+
+    #[test]
+    fn r72_a_press_after_a_torn_down_drag_does_not_freeze_hover() {
+        assert_eq!(
+            frozen_after(GestureBinding::cancel_active_pointers),
+            [false; 3],
+            "focus loss: [ended, next press, after its up]"
+        );
+        assert_eq!(
+            frozen_after(GestureBinding::cancel_all_pointer_sequences),
+            [false; 3],
+            "pause: [ended, next press, after its up]"
+        );
+    }
+
+    #[test]
+    fn r75_a_target_removed_by_an_earlier_handler_hears_no_hover() {
+        use flui_interaction::events::PointerButtons;
+        let desk = Desk::new();
+        let heard = Rc::new(Cell::new(false));
+        let mut route = HitTestResult::new();
+        desk.lane.enter(|| {
+            let handle = desk.lane.dispatch_handle();
+            let log = Rc::clone(&heard);
+            let outer = handle
+                .register_pointer(move |_| log.set(true))
+                .expect("outer");
+            let (again, gone) = (handle.clone(), RefCell::new(Some(outer.clone())));
+            let inner = handle
+                .register_pointer(move |_| {
+                    if let Some(gone) = gone.borrow_mut().take() {
+                        again.unregister_pointer(gone).expect("registered");
+                    }
+                })
+                .expect("inner");
+            route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(inner));
+            route.add(HitTestEntry::new(RenderId::new(2)).pointer_target(outer));
+        });
+        let mut hover = moved(id(1), 5.0, 0.0, PointerKind::Mouse);
+        if let PointerEvent::Move(update) = &mut hover {
+            update.buttons = PointerButtons::NONE;
+        }
+        desk.send(&hover, &route);
+        assert!(!heard.get());
+    }
+
+    #[test]
+    fn r75_a_region_removed_by_an_earlier_handler_hears_no_hover() {
+        use flui_interaction::events::PointerButtons;
+        use flui_interaction::pointer::{MouseRegionCallbacks, MouseTrackerAnnotation};
+        let desk = Desk::new();
+        let heard = Rc::new(Cell::new(false));
+        let mut route = HitTestResult::new();
+        desk.lane.enter(|| {
+            let handle = desk.lane.dispatch_handle();
+            let log = Rc::clone(&heard);
+            let region = handle
+                .register_mouse_region(MouseRegionCallbacks {
+                    on_hover: Some(Rc::new(move |_, _| log.set(true))),
+                    ..MouseRegionCallbacks::default()
+                })
+                .expect("region");
+            let (again, gone) = (handle.clone(), RefCell::new(Some(region.clone())));
+            let inner = handle
+                .register_pointer(move |_| {
+                    if let Some(gone) = gone.borrow_mut().take() {
+                        again.unregister_mouse_region(gone).expect("registered");
+                    }
+                })
+                .expect("inner");
+            route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(inner));
+            route.add(
+                HitTestEntry::new(RenderId::new(2))
+                    .mouse_annotation(MouseTrackerAnnotation::new(RenderId::new(2), region)),
+            );
+        });
+        let mut hover = moved(id(1), 5.0, 0.0, PointerKind::Mouse);
+        if let PointerEvent::Move(update) = &mut hover {
+            update.buttons = PointerButtons::NONE;
+        }
+        desk.send(&hover, &route);
+        assert!(!heard.get());
+    }
+
+    /// The takers of a steady touch drag towards (`dx`, `dy`) in steps of a pixel.
+    fn taker(dx: f64, dy: f64, first_jump: f64, scale: bool) -> (bool, bool) {
+        let desk = Desk::new();
+        let (scrolled, taken) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (log, other) = (Rc::clone(&scrolled), Rc::clone(&taken));
+        let list = DragGestureRecognizer::builder(desk.binding.arena().clone(), DragAxis::Vertical)
+            .on_start(move |_| log.set(true))
+            .build();
+        let outer = if scale {
+            keep(
+                ScaleGestureRecognizer::builder(desk.binding.arena().clone())
+                    .start_mode(ScaleStartMode::PanOrScale)
+                    .on_start(move |_| other.set(true))
+                    .build(),
+            )
+        } else {
+            keep(
+                DragGestureRecognizer::builder(desk.binding.arena().clone(), DragAxis::Free)
+                    .on_start(move |_| other.set(true))
+                    .build(),
+            )
+        };
+        let route = desk.route(vec![set(&list), outer]);
+        desk.send(&down(id(1), at(0.0, 0.0), PointerKind::Touch), &route);
+        let length = dx.hypot(dy);
+        let mut along = first_jump;
+        while along < 100.0 {
+            desk.send(
+                &moved(
+                    id(1),
+                    dx / length * along,
+                    dy / length * along,
+                    PointerKind::Touch,
+                ),
+                &route,
+            );
+            if scrolled.get() || taken.get() {
+                eprintln!(
+                    "  scale {scale}: decided at {along}, dy {:.1}",
+                    dy / length * along
+                );
+                break;
+            }
+            along += 1.0;
+        }
+        (scrolled.get(), taken.get())
+    }
+
+    #[test]
+    fn r6b_sweep() {
+        let mut wrong = Vec::new();
+        for (dx, dy) in [(10.0, 17.0), (16.9, 17.0), (17.0, 10.0), (17.0, 0.0)] {
+            for jump in [1.0, 19.0, 25.0, 40.0] {
+                let (pan, scale) = (taker(dx, dy, jump, false), taker(dx, dy, jump, true));
+                eprintln!("({dx},{dy}) first {jump}: against a pan {pan:?}, a scale {scale:?}");
+                if pan != scale {
+                    wrong.push((dx, dy, jump, scale));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+}

@@ -4314,3 +4314,272 @@ fn resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback() {
         assert!(logged(&f.log).contains(&"B:dropped MOVE".to_owned()));
     });
 }
+
+// Verification of reported input defects: each asserts the behaviour the report says is broken.
+mod reported {
+    use super::*;
+
+    #[test]
+    fn r8a_a_refusal_of_a_released_session_ends_it() {
+        in_lane(|f| {
+            let session = escalated(f);
+            let pending = the_one_pending(f);
+            let key = pending.key();
+            drop(session);
+            f.owner.os_drag_refused(key, NO_OS_DRAG);
+            assert_eq!(count(&f.log, ENDED_CANCELLED), 1, "{:?}", logged(&f.log));
+        });
+    }
+
+    #[test]
+    fn r8b_a_reentrant_move_from_a_leave_does_not_move_before_the_enter() {
+        in_lane(|f| {
+            let a = f.spot("A", 0.0, 50.0, Some(COPY));
+            let _b = f.spot("B", 50.0, 100.0, Some(COPY));
+            let session = Rc::new(f.start(desktop(), AllowedActions::within(COPY)));
+            let again = Rc::clone(&session);
+            *a.on_leave.borrow_mut() = Some(Box::new(move || {
+                let _ = again.pointer_moved(at(60.0), None);
+            }));
+            moved(&session, 10.0);
+            moved(&session, 60.0);
+            let log = logged(&f.log);
+            let first_of_b = log.iter().find(|line| line.starts_with("B:"));
+            assert_eq!(first_of_b.map(String::as_str), Some("B:enter"), "{log:?}");
+        });
+    }
+
+    #[test]
+    fn r8b_a_receiver_that_left_reentrantly_is_not_moved() {
+        for inner_first in [true, false] {
+            in_lane(|f| {
+                let (c, _a) = if inner_first {
+                    let c = f.spot("C", 50.0, 90.0, Some(COPY));
+                    (c, f.spot("A", 0.0, 90.0, Some(COPY)))
+                } else {
+                    let a = f.spot("A", 0.0, 90.0, Some(COPY));
+                    (f.spot("C", 50.0, 90.0, Some(COPY)), a)
+                };
+                let session = Rc::new(f.start(desktop(), AllowedActions::within(COPY)));
+                let again = Rc::clone(&session);
+                *c.on_enter.borrow_mut() = Some(Box::new(move || {
+                    let _ = again.pointer_moved(at(95.0), None);
+                }));
+                moved(&session, 10.0);
+                moved(&session, 60.0);
+                let log = logged(&f.log);
+                let left = log.iter().position(|l| l == "A:left").expect("left");
+                assert!(
+                    !log[left..].iter().any(|l| l == "A:move"),
+                    "inner_first {inner_first}: {log:?}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn r8c_a_cancel_inside_the_drop_does_not_tell_the_source_it_kept_the_item() {
+        in_lane(|f| {
+            let spot = f.spot("R", 0.0, 100.0, Some(MOVE));
+            let session = Rc::new(f.start(desktop(), AllowedActions::within(MOVE)));
+            let again = Rc::clone(&session);
+            *spot.on_drop.borrow_mut() = Some(Box::new(move || {
+                let _ = again.cancel();
+            }));
+            moved(&session, 10.0);
+            let returned = session.pointer_released(at(10.0), None);
+            let log = logged(&f.log);
+            assert_eq!(count(&f.log, "R:dropped MOVE"), 1, "{log:?}");
+            assert_eq!(
+                count(&f.log, ENDED_CANCELLED),
+                0,
+                "returned {returned:?}: {log:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn r8c_a_paste_inside_the_drop_does_not_drop_the_cut_twice() {
+        in_lane(|f| {
+            let spot = f.unregistered("R", Some(MOVE), None);
+            let target = f.register(&spot, 0.0, 100.0);
+            let w = desktop();
+            let tracker = flui_interaction::pointer::MouseTracker::new();
+            let drag_and_drop = Rc::new(flui_interaction::drag::DragAndDrop::new(
+                f.handle.clone(),
+                f.presentation,
+                Rc::downgrade(&w),
+                &tracker,
+            ));
+            let start = drag_and_drop
+                .drag(
+                    vec![DragItem::new().with_value("payload".to_owned())],
+                    AllowedActions::within(MOVE),
+                )
+                .observer(Rc::new(Observer(Rc::clone(&f.log))));
+            let _cut = drag_and_drop.hold(start, MOVE).expect("a cut is held");
+            let point = DragPoint {
+                global: at(10.0),
+                local: at(10.0),
+                time: None,
+            };
+            let (again, ticket, armed) =
+                (Rc::clone(&drag_and_drop), target.clone(), Cell::new(true));
+            *spot.on_drop.borrow_mut() = Some(Box::new(move || {
+                if armed.replace(false) {
+                    let _ = again.paste(ticket.clone(), point);
+                }
+            }));
+            let _ = drag_and_drop.paste(target, point);
+            assert_eq!(count(&f.log, "R:dropped MOVE"), 1, "{:?}", logged(&f.log));
+        });
+    }
+
+    fn pending_at_start(f: &Fixture) -> DragSession {
+        let ios = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let session = f.start_with(
+            ios,
+            AllowedActions::new(COPY, COPY),
+            None,
+            vec![DragItem::new().with_text("x")],
+        );
+        assert_eq!(session.stage(), Ok(DragStage::EscalationPending));
+        session
+    }
+
+    #[test]
+    fn r8d_a_move_of_a_pending_os_session_enters_nobody() {
+        in_lane(|f| {
+            let _spot = f.spot("R", 0.0, 100.0, Some(COPY));
+            let session = pending_at_start(f);
+            let outcome = moved(&session, 10.0);
+            assert_eq!(
+                count(&f.log, "R:enter"),
+                0,
+                "{outcome:?} {:?}",
+                logged(&f.log)
+            );
+        });
+    }
+
+    #[test]
+    fn r8d_escape_cancels_a_pending_os_session() {
+        in_lane(|f| {
+            let _session = pending_at_start(f);
+            assert!(f.owner.cancel_on_escape(f.presentation));
+        });
+    }
+
+    fn entered(f: &Fixture, over: PresentationId, offer: &DataTransferOffer, x: f64) {
+        f.deliver(
+            over,
+            DragDropEvent::Entered {
+                offer: offer.clone(),
+                allowed: COPY,
+                position: Some(Point::new(x, 5.0)),
+            },
+        );
+    }
+
+    #[test]
+    fn r9a_a_move_over_a_busy_tree_keeps_the_receivers() {
+        in_lane(|f| {
+            let _spot = f.spot("R", 0.0, 100.0, Some(COPY));
+            let offer = f.text_offer();
+            entered(f, f.presentation, &offer, 5.0);
+            f.owner.deliver(
+                f.presentation,
+                DragDropEvent::Moved {
+                    id: offer.id(),
+                    allowed: COPY,
+                    position: Point::new(6.0, 5.0),
+                },
+                &mut |_, _| None,
+            );
+            assert_eq!(
+                count(&f.log, "R:left"),
+                0,
+                "{:?} {:?}",
+                logged(&f.log),
+                f.source.feedback.borrow()
+            );
+        });
+    }
+
+    #[test]
+    fn r9a_a_recheck_over_a_busy_tree_keeps_the_receivers() {
+        in_lane(|f| {
+            let _spot = f.spot("R", 0.0, 100.0, Some(COPY));
+            let offer = f.text_offer();
+            entered(f, f.presentation, &offer, 5.0);
+            let _ = f
+                .owner
+                .recheck_resting_offers(f.presentation, &mut |_, _| None);
+            assert_eq!(count(&f.log, "R:left"), 0, "{:?}", logged(&f.log));
+        });
+    }
+
+    fn two_windows(f: &Fixture) -> (PresentationId, DataTransferOffer) {
+        let second = presentation(2);
+        f.owner.attach_presentation(
+            second,
+            WindowId::try_from_raw(2).expect("id"),
+            f.hit.clone(),
+        );
+        let offer = f.text_offer();
+        entered(f, second, &offer, 80.0);
+        entered(f, f.presentation, &offer, 5.0);
+        (second, offer)
+    }
+
+    #[test]
+    fn r9b_a_recheck_of_a_background_window_leaves_the_answer_standing() {
+        in_lane(|f| {
+            let _a = f.spot("A", 0.0, 50.0, Some(COPY));
+            let _b = f.spot("B", 50.0, 100.0, Some(COPY));
+            let (second, offer) = two_windows(f);
+            let _ = f
+                .owner
+                .recheck_resting_offers(second, &mut |_, _| Some(Vec::new()));
+            assert_eq!(
+                f.source.feedback.borrow().last(),
+                Some(&(offer.id(), DropFeedback { accept: Some(COPY) })),
+                "{:?}",
+                f.source.feedback.borrow()
+            );
+        });
+    }
+
+    #[test]
+    fn r9b_no_feedback_follows_a_drop() {
+        in_lane(|f| {
+            let mut a = f.unregistered("A", Some(COPY), None);
+            Rc::get_mut(&mut a).expect("sole").fetch_text = true;
+            f.register(&a, 0.0, 50.0);
+            let _b = f.spot("B", 50.0, 100.0, Some(COPY));
+            let (second, offer) = two_windows(f);
+            f.deliver(
+                f.presentation,
+                DragDropEvent::Dropped {
+                    id: offer.id(),
+                    action: COPY,
+                    position: None,
+                },
+            );
+            assert!(
+                f.source.concluded.borrow().is_empty(),
+                "the fetch is in flight"
+            );
+            let before = f.source.feedback.borrow().len();
+            let _ = f
+                .owner
+                .recheck_resting_offers(second, &mut |_, _| Some(Vec::new()));
+            assert_eq!(
+                f.source.feedback.borrow().len(),
+                before,
+                "{:?}",
+                f.source.feedback.borrow()
+            );
+        });
+    }
+}

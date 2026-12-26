@@ -2031,4 +2031,18 @@ mod tests {
             ],
         );
     }
+
+    /// A pointer that leaves the window leaves a hover over a popup, whose surface tells of a
+    /// leave of its own.
+    #[test]
+    fn r11a_a_leave_of_the_window_keeps_a_held_hover_of_a_popup() {
+        let popup = InputSurface::Popup(flui_foundation::PopupId::from_wire(
+            std::num::NonZeroU64::MIN,
+        ));
+        let mut queue = HeldPointerQueue::new(PresentationId::new(1));
+        queue.append_on(InputSurface::Window, hover(pointer(1), 1.0), false);
+        queue.append_on(popup, hover(pointer(2), 2.0), false);
+        queue.drop_hovers();
+        assert_eq!(queue.len(), 1, "the popup's hover stays");
+    }
 }

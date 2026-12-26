@@ -2371,3 +2371,161 @@ fn healthy_close_retires_children_before_their_parent() {
     );
     drop(attachments);
 }
+
+// Verification of reported input defects: each asserts the behaviour the report says is broken.
+mod reported {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use flui_foundation::geometry::Rect;
+    use flui_interaction::focus::{EntryTarget, FocusDirection, FocusManager, FocusNode};
+
+    fn edges(node: &Rc<FocusNode>) -> (Rc<RefCell<Vec<bool>>>, flui_foundation::Subscription) {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let (log, watched) = (Rc::clone(&heard), Rc::downgrade(node));
+        let subscription = node.subscribe(move || {
+            if let Some(node) = watched.upgrade() {
+                log.borrow_mut().push(node.has_focus());
+            }
+        });
+        (heard, subscription)
+    }
+
+    #[test]
+    fn r3a_unmounting_the_focused_child_tells_its_ancestor() {
+        let manager = FocusManager::new();
+        let (group, child, outside) = (FocusNode::new(), FocusNode::new(), FocusNode::new());
+        group.set_skip_traversal(true);
+        let _g = manager.root_scope().attach_node(&group).expect("group");
+        let c = group.attach_node(&child).expect("child");
+        let _o = manager.root_scope().attach_node(&outside).expect("outside");
+        let _ = child.request_focus();
+        let (heard, _s) = edges(&group);
+        let _ = c.detach();
+        manager.settle_orphaned_focus();
+        assert!(!group.has_focus());
+        assert!(outside.has_primary_focus());
+        assert_eq!(
+            heard.borrow().last(),
+            Some(&false),
+            "the ancestor hears it lost focus"
+        );
+    }
+
+    #[test]
+    fn r3b_adopting_the_focused_node_under_a_blocked_parent_drops_the_focus() {
+        let manager = FocusManager::new();
+        let (blocked, node) = (FocusNode::new(), FocusNode::new());
+        blocked.set_descendants_are_focusable(false);
+        let _b = manager.root_scope().attach_node(&blocked).expect("blocked");
+        let _n = manager.root_scope().attach_node(&node).expect("node");
+        let _ = node.request_focus();
+        let _moved = blocked.adopt_node(&node).expect("adopt");
+        assert!(!node.can_request_focus());
+        assert!(
+            !node.has_primary_focus(),
+            "a node that cannot take focus holds it"
+        );
+    }
+
+    #[test]
+    fn r3c_a_move_between_parents_tells_both() {
+        let manager = FocusManager::new();
+        let (a, b, node) = (FocusNode::new(), FocusNode::new(), FocusNode::new());
+        let _a = manager.root_scope().attach_node(&a).expect("a");
+        let _b = manager.root_scope().attach_node(&b).expect("b");
+        let _n = a.attach_node(&node).expect("node");
+        let _ = node.request_focus();
+        let ((of_a, _sa), (of_b, _sb)) = (edges(&a), edges(&b));
+        let _moved = b.adopt_node(&node).expect("adopt");
+        assert!(!a.has_focus() && b.has_focus());
+        assert_eq!(
+            (of_a.borrow().last().copied(), of_b.borrow().last().copied()),
+            (Some(false), Some(true))
+        );
+    }
+
+    #[test]
+    fn r3d_adopting_from_an_unbound_parent_attaches() {
+        let manager = FocusManager::new();
+        let (loose, node) = (FocusNode::new(), FocusNode::new());
+        let _l = loose.attach_node(&node).expect("unbound tree");
+        let moved = manager.root_scope().adopt_node(&node).expect("adopt");
+        assert!(
+            moved.is_attached(),
+            "in the live tree, and detach answers {:?}",
+            moved.detach()
+        );
+    }
+
+    /// A unit over `list` holding `rows`, entered at row `entry`.
+    fn unit(
+        manager: &FocusManager,
+        list: Rect<f64>,
+        rows: &[Rect<f64>],
+        entry: usize,
+    ) -> (Rc<FocusNode>, Vec<Rc<FocusNode>>) {
+        let node = FocusNode::new();
+        node.set_rect(list);
+        std::mem::forget(manager.root_scope().attach_node(&node).expect("list"));
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|rect| {
+                let row = FocusNode::new();
+                row.set_rect(*rect);
+                std::mem::forget(node.attach_node(&row).expect("row"));
+                row
+            })
+            .collect();
+        let target = Rc::clone(&rows[entry]);
+        std::mem::forget(
+            node.register_traversal_entry(Rc::new(move || EntryTarget::Node(Rc::clone(&target)))),
+        );
+        (node, rows)
+    }
+
+    #[test]
+    fn r4a_down_from_the_last_row_of_a_short_list_leaves_the_list() {
+        let manager = FocusManager::new();
+        let (_list, rows) = unit(
+            &manager,
+            Rect::new(0.0, 0.0, 100.0, 300.0),
+            &[Rect::new(0.0, 0.0, 100.0, 20.0)],
+            0,
+        );
+        let below = FocusNode::new();
+        below.set_rect(Rect::new(0.0, 310.0, 100.0, 330.0));
+        let _b = manager.root_scope().attach_node(&below).expect("below");
+        let _ = rows[0].request_focus();
+        let answered = manager.focus_in_direction(FocusDirection::Down);
+        assert!(
+            below.has_primary_focus(),
+            "answered {answered}, still on the row: {}",
+            rows[0].has_primary_focus()
+        );
+    }
+
+    #[test]
+    fn r4b_entering_a_unit_sideways_goes_through_its_entry() {
+        let manager = FocusManager::new();
+        let (_list, rows) = unit(
+            &manager,
+            Rect::new(200.0, 0.0, 300.0, 300.0),
+            &[
+                Rect::new(200.0, 0.0, 300.0, 40.0),
+                Rect::new(200.0, 40.0, 300.0, 80.0),
+            ],
+            0,
+        );
+        let left = FocusNode::new();
+        left.set_rect(Rect::new(0.0, 40.0, 100.0, 80.0));
+        let _l = manager.root_scope().attach_node(&left).expect("left");
+        let _ = left.request_focus();
+        assert!(manager.focus_in_direction(FocusDirection::Right));
+        assert!(
+            rows[0].has_primary_focus(),
+            "landed on the row beside: {}",
+            rows[1].has_primary_focus()
+        );
+    }
+}

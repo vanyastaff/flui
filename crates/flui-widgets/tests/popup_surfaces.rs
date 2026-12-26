@@ -493,3 +493,61 @@ fn a_popup_follows_the_monitors_around_its_window() {
     settle(&mut host);
     assert_eq!(top(&host), 10.0, "a dock took the room");
 }
+
+/// A press in a text field of a popup's page puts the caret where it landed, wherever the page
+/// stands in the window.
+#[test]
+fn r11b_a_press_in_a_popups_field_puts_the_caret_under_it() {
+    let caret = |along: f64, in_popup: bool| {
+        let controller = flui_widgets::TextEditingController::with_text("hello world");
+        let node = flui_interaction::focus::FocusNode::with_debug_label("field");
+        let field = {
+            let controller = controller.clone();
+            move || {
+                SizedBox::new(120.0, 30.0)
+                    .child(flui_widgets::EditableText::new(
+                        controller.clone(),
+                        Rc::clone(&node),
+                    ))
+                    .boxed()
+            }
+        };
+        if in_popup {
+            let opener = Opener::new(move || {
+                let field = field.clone();
+                PopupRoute::new(move |_, _, _| field())
+                    .anchored(
+                        Rect::from_ltrb(60.0, 60.0, 100.0, 100.0),
+                        PopupPlacement::new(PlacementSide::Below),
+                        TextDirection::Ltr,
+                    )
+                    .transition_duration(Duration::ZERO)
+            });
+            let mut host = open(opener.clone(), Some(screen()));
+            opener.push();
+            settle(&mut host);
+            let show = shown(&host);
+            assert_eq!(
+                rect(&show).left(),
+                20.0,
+                "premise: the page stands to the right"
+            );
+            tap(&mut host, Some(show.id), along, 5.0);
+            settle(&mut host);
+        } else {
+            let page = Align::new(flui_painting::Alignment::TOP_LEFT).child(field());
+            let mut host = open(
+                Directionality::new(TextDirection::Ltr, page),
+                Some(screen()),
+            );
+            tap(&mut host, None, along, 5.0);
+            settle(&mut host);
+        }
+        controller.caret_byte_offset()
+    };
+    let places = [1.0, 15.0, 30.0, 45.0, 60.0, 75.0];
+    let in_window = places.map(|along| caret(along, false));
+    let in_popup = places.map(|along| caret(along, true));
+    assert_ne!(in_window[0], in_window[5], "premise: the presses differ");
+    assert_eq!(in_popup, in_window);
+}
