@@ -1,0 +1,90 @@
+//! What a placement says to a compositor that places popups itself (ADR-0536 §4).
+
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_platform::WindowExtent;
+use flui_platform::popup::{
+    NoFit, PlacementAlignment, PlacementSide, PopupPage, PopupPlacement, Positioner,
+};
+
+const ANCHOR: Rect = Rect::from_ltrb(400.0, 300.0, 460.0, 320.0);
+const CHILD: Size = Size::new(100.0, 50.0);
+const SIDES: [PlacementSide; 4] = [
+    PlacementSide::Above,
+    PlacementSide::Below,
+    PlacementSide::Start,
+    PlacementSide::End,
+];
+
+fn asked(placement: PopupPlacement, direction: TextDirection) -> Positioner {
+    let size = WindowExtent::try_new(CHILD).expect("an extent");
+    PopupPage::new(size, ANCHOR, placement)
+        .direction(direction)
+        .positioner()
+}
+
+/// Where a compositor with room on every side puts the popup, by xdg-shell's rules.
+fn put(asked: &Positioner) -> Offset<f64> {
+    let along = |start: f64, extent: f64, at: i8| start + extent * f64::from(at + 1) / 2.0;
+    let from = |point: f64, extent: f64, gravity: i8| point - extent * f64::from(1 - gravity) / 2.0;
+    let x = along(ANCHOR.left(), ANCHOR.width(), asked.anchor.x);
+    let y = along(ANCHOR.top(), ANCHOR.height(), asked.anchor.y);
+    Offset::new(
+        from(x, asked.size.width, asked.gravity.x) + asked.offset.dx,
+        from(y, asked.size.height, asked.gravity.y) + asked.offset.dy,
+    )
+}
+
+/// Where there is room, a compositor puts a popup where FLUI puts it: over every side, alignment
+/// and direction.
+///
+/// Red-check: leave the reading direction out of the side or of the alignment, or the gravity on
+/// the side of the anchor.
+#[test]
+fn a_placement_maps_to_the_positioner_it_means() {
+    let area = Rect::from_ltrb(0.0, 0.0, 1000.0, 800.0);
+    for side in SIDES {
+        for alignment in [
+            PlacementAlignment::Start,
+            PlacementAlignment::Center,
+            PlacementAlignment::End,
+        ] {
+            for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+                let placement = PopupPlacement::new(side).alignment(alignment).gap(8.0);
+                let placed = placement.place(ANCHOR, CHILD, area, direction, None);
+                let asked = asked(placement, direction);
+                let case = format!("{side:?} {alignment:?} {direction:?}: {asked:?}");
+                assert_eq!(put(&asked), placed.offset, "{case}");
+            }
+        }
+    }
+}
+
+/// A fallback on the opposite side is a flip on that axis alone, the popup slides along the edge
+/// it hangs from, and `NoFit::Shrink` lets it be cut. A fallback on the other axis and the margin
+/// change nothing: a positioner holds neither.
+///
+/// Red-check: flip for any fallback listed.
+#[test]
+fn a_positioner_says_what_may_change_and_drops_the_rest() {
+    use PlacementSide::{Above, Below, End, Start};
+    let opposite = [(Above, Below), (Below, Above), (Start, End), (End, Start)];
+    for (side, other) in opposite {
+        let vertical = matches!(side, Above | Below);
+        for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+            let alone = PopupPlacement::new(side);
+            let plain = asked(alone, direction);
+            assert_eq!(plain.flip, [false; 2], "{side:?}");
+            assert_eq!(plain.slide, [vertical, !vertical], "{side:?}");
+            assert_eq!(plain.resize, [true; 2], "{side:?}");
+            let flips = asked(alone.fallback(other), direction);
+            assert_eq!(flips.flip, [!vertical, vertical], "{side:?}");
+
+            let across = if vertical { Start } else { Above };
+            let dropped = alone.fallback(across).margin(12.0);
+            assert_eq!(asked(dropped, direction), plain, "{side:?}");
+            let whole = asked(alone.no_fit(NoFit::Overlap), direction);
+            assert_eq!(whole.resize, [false; 2], "{side:?}");
+        }
+    }
+}

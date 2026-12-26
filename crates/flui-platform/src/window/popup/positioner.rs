@@ -1,0 +1,106 @@
+//! What a placement says to a compositor that places popups itself, in the terms of xdg-shell's
+//! `xdg_positioner` (ADR-0536 §4).
+
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Offset, Rect, Size};
+
+use super::{Edge, NoFit, PlacementAlignment, PopupPage};
+
+/// An edge or a corner of a rectangle, or its middle: along each axis `-1` for the left or top,
+/// `1` for the right or bottom, `0` for the middle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Corner {
+    /// Along the horizontal axis.
+    pub x: i8,
+    /// Along the vertical axis.
+    pub y: i8,
+}
+
+/// Where a compositor is asked to place a popup, and what it may change where that has no room.
+///
+/// It holds less than a [`PopupPlacement`](super::PopupPlacement): a fallback on the other axis
+/// than the first side's, the margin to the edge of the area and the slack before a popup flips
+/// back have no counterpart there, and the compositor goes without them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Positioner {
+    /// The popup's size, in logical pixels.
+    pub size: Size,
+    /// The rectangle it belongs to, in its window's content.
+    pub anchor_rect: Rect,
+    /// The point of the anchor rectangle the popup hangs from.
+    pub anchor: Corner,
+    /// The way the popup extends from that point.
+    pub gravity: Corner,
+    /// How far from that point the popup starts: the gap, away from the first side's edge.
+    pub offset: Offset<f64>,
+    /// Whether it may go to the opposite side, along the horizontal and the vertical axis.
+    pub flip: [bool; 2],
+    /// Whether it may move along the edge it hangs from, by axis.
+    pub slide: [bool; 2],
+    /// Whether it may be cut to the room there is, by axis.
+    pub resize: [bool; 2],
+}
+
+impl PopupPage {
+    /// The page as a compositor is asked to place it: on the first side listed, aligned to the
+    /// anchor along it, flipped where the opposite side is listed too, and cut under
+    /// [`NoFit::Shrink`].
+    #[must_use]
+    pub fn positioner(&self) -> Positioner {
+        let placement = &self.placement;
+        let edge_of = |side| Edge::of(side, self.direction);
+        let edge = edge_of(placement.sides[0]);
+        let (vertical, away) = match edge {
+            Edge::Top => (true, -1),
+            Edge::Bottom => (true, 1),
+            Edge::Left => (false, -1),
+            Edge::Right => (false, 1),
+        };
+        let flips = placement.sides().map(edge_of).any(|listed| {
+            matches!(
+                (edge, listed),
+                (Edge::Top, Edge::Bottom)
+                    | (Edge::Bottom, Edge::Top)
+                    | (Edge::Left, Edge::Right)
+                    | (Edge::Right, Edge::Left)
+            )
+        });
+        // Beside the anchor a start is its top, whatever way the text reads.
+        let starts = if vertical && self.direction == TextDirection::Rtl {
+            1
+        } else {
+            -1
+        };
+        let along = match placement.alignment {
+            PlacementAlignment::Start => starts,
+            PlacementAlignment::Center => 0,
+            PlacementAlignment::End => -starts,
+        };
+        let corner = |along: i8| {
+            if vertical {
+                Corner { x: along, y: away }
+            } else {
+                Corner { x: away, y: along }
+            }
+        };
+        let gap = placement.gap * f64::from(away);
+        let resize = placement.no_fit == NoFit::Shrink;
+        Positioner {
+            size: self.size.get(),
+            anchor_rect: self.anchor,
+            anchor: corner(along),
+            // From the anchor's start corner towards its end, and the other way round.
+            gravity: corner(-along),
+            offset: if vertical {
+                Offset::new(0.0, gap)
+            } else {
+                Offset::new(gap, 0.0)
+            },
+            flip: [flips && !vertical, flips && vertical],
+            slide: [vertical, !vertical],
+            resize: [resize; 2],
+        }
+    }
+}
