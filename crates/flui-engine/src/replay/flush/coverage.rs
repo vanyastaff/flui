@@ -1,4 +1,6 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
+use flui_painting::paint::BlendMode;
+
 use super::{
     GpuReplay, MeshBuffers,
     ordered::{PreparedSegment, gradient_arena},
@@ -8,13 +10,19 @@ use super::{
 use crate::{
     device::{
         RenderTarget,
+        domain::PreparedCost,
+        encoder::{CountedPass, FrameEncoder},
         samples::{PassDepth, Samples, SingleCoverage},
     },
     error::Result,
     pipelines::effects::GradientKind,
+    pipelines::textures::texture_bind_group,
     pipelines::variants::{ShapeGeometry, needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::command_ir::{DrawRun, DrawSegment, FillPass, RecordedRun, ScissorRect},
+    record::command_ir::{
+        CachedImageDraw, DrawRun, DrawSegment, FillPass, GradientRun, RecordedRun, ScissorRect,
+    },
+    replay::pipeline_set::PipelineSet,
     replay::{ReplayContext, portable_coverage::PreparedCoverage, quad},
     resources::GpuResources,
 };
@@ -151,12 +159,12 @@ fn mapping_binding(
 }
 
 pub(super) fn isolation_pass<'a>(
-    encoder: &'a mut crate::device::encoder::FrameEncoder,
+    encoder: &'a mut FrameEncoder,
     resources: &mut GpuResources,
     scratch: &'a PreparedCoverage<'a>,
     crop: &CoverageCrop,
     single_coverage: SingleCoverage,
-) -> crate::device::encoder::CountedPass<'a> {
+) -> CountedPass<'a> {
     let depth_view = if single_coverage == SingleCoverage::Required {
         match resources.take_pass_attachments(
             crop.region.width(),
@@ -231,6 +239,43 @@ pub(super) fn isolation_pass<'a>(
     pass
 }
 
+/// The binding that maps `crop` onto the attachment of a tessellated shape's scratch.
+fn shape_mapping(crop: &CoverageCrop, ctx: &mut ReplayContext<'_>) -> wgpu::BindGroup {
+    mapping_binding(
+        ctx.device,
+        ctx.pipelines.shape_isolation_bind_group_layout(),
+        crop.region,
+        ctx.viewport_size,
+        ctx.resources,
+    )
+}
+
+/// Draws one shape, which fits `crop`, into a scratch of its own, colour and coverage apart, and
+/// blends it over `target` under `mode`. `draw` records it in the scratch's pass.
+fn draw_apart(
+    ctx: &mut ReplayContext<'_>,
+    target: RenderTarget<'_>,
+    crop: &CoverageCrop,
+    mode: BlendMode,
+    single_coverage: SingleCoverage,
+    draw: impl FnOnce(&wgpu::Device, &mut PipelineSet, &mut CountedPass<'_>),
+) -> Result<()> {
+    let scratch =
+        PreparedCoverage::prepare(ctx.device, ctx.resources, target, crop.region, ctx.encoder)?;
+    {
+        let mut pass = isolation_pass(ctx.encoder, ctx.resources, &scratch, crop, single_coverage);
+        draw(ctx.device, ctx.pipelines, &mut pass);
+    }
+    scratch.composite(
+        ctx.pipelines.portable_coverage(ctx.device),
+        ctx.device,
+        ctx.resources,
+        ctx.encoder,
+        mode,
+        crop.scissor,
+    )
+}
+
 impl GpuReplay {
     /// Draws `segment.runs[index]`, whose draws keep their coverage apart from their colour, each
     /// into a scratch of its own. A run holds no draw beside them that asks for none
@@ -244,290 +289,254 @@ impl GpuReplay {
     ) -> Result<()> {
         let segment = inputs.segment;
         let recorded = &segment.runs[index];
-        let run = &recorded.kind;
-        if let DrawRun::CachedImage(range) = run {
-            for draw in &segment.cached_images[range.clone()] {
-                let crate::record::command_ir::CachedImageDraw {
-                    key,
-                    generation,
-                    route,
-                    instance,
-                    scissor,
-                    mode,
-                    filter,
-                } = draw;
-                let Some(crop) = crop(
-                    instance.corners().into_iter(),
-                    self.uniform_size,
-                    ctx.viewport_size,
-                    *scissor,
-                    self.attachment_origin,
-                ) else {
-                    continue;
-                };
-                // The draw's own tile: a tiled image's entry holds one view per
-                // tile, and its `view` is the first tile's.
-                let Some((texture, range)) = ctx
-                    .resources
-                    .texture_cache_mut()
-                    .get_at(key, *generation)
-                    .and_then(|cached| {
-                        let view = cached.tile_view(key.tile())?.clone();
-                        Some((view, cached.range.clone()))
-                    })
-                else {
-                    continue;
-                };
-                let scratch = PreparedCoverage::prepare(
+        match &recorded.kind {
+            DrawRun::CachedImage(range) => {
+                for draw in &segment.cached_images[range.clone()] {
+                    self.draw_image_apart(draw, ctx, target)?;
+                }
+                Ok(())
+            }
+            DrawRun::ShaderFill(range) => {
+                self.flush_fills_apart(inputs, range.clone(), recorded, ctx, target)
+            }
+            DrawRun::Tess(range) => {
+                for index in range.clone() {
+                    self.draw_tess_apart(inputs, index, ctx, target)?;
+                }
+                Ok(())
+            }
+            DrawRun::ResidentMesh(range) => {
+                for index in range.clone() {
+                    self.draw_resident_mesh_apart(inputs, index, ctx, target)?;
+                }
+                Ok(())
+            }
+            run => self.draw_gradients_apart(inputs, run, ctx, target),
+        }
+    }
+
+    /// The texels of the attachment a draw over `points`, cut by `scissor`, may write.
+    fn crop_around(
+        &self,
+        points: impl Iterator<Item = [f32; 2]>,
+        scissor: ScissorRect,
+        ctx: &ReplayContext<'_>,
+    ) -> Option<CoverageCrop> {
+        crop(
+            points,
+            self.uniform_size,
+            ctx.viewport_size,
+            scissor,
+            self.attachment_origin,
+        )
+    }
+
+    fn draw_image_apart(
+        &self,
+        draw: &CachedImageDraw,
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let CachedImageDraw {
+            key,
+            generation,
+            route,
+            instance,
+            scissor,
+            mode,
+            filter,
+        } = draw;
+        let Some(crop) = self.crop_around(instance.corners().into_iter(), *scissor, ctx) else {
+            return Ok(());
+        };
+        // The draw's own tile: a tiled image's entry holds one view per
+        // tile, and its `view` is the first tile's.
+        let Some((texture, range)) = ctx
+            .resources
+            .texture_cache_mut()
+            .get_at(key, *generation)
+            .and_then(|cached| {
+                let view = cached.tile_view(key.tile())?.clone();
+                Some((view, cached.range.clone()))
+            })
+        else {
+            return Ok(());
+        };
+        ctx.resources.reserve_prepared(PreparedCost::objects(2))?;
+        let buffer = ctx
+            .resources
+            .buffer_pool_mut()
+            .acquire_vertex_buffer_with_belt(
+                ctx.device,
+                ctx.encoder.untallied(),
+                "Isolated image quad",
+                bytemuck::bytes_of(instance),
+            )
+            .clone();
+        ctx.resources.count_bind_group_creation();
+        let texture_binding = texture_bind_group(
+            ctx.device,
+            &ctx.pipelines.texture_bind_group_layout,
+            "Isolated image source",
+            (&self.linear_sampler, &texture),
+            range
+                .as_ref()
+                .unwrap_or_else(|| ctx.resources.texture_cache().sdr_range()),
+        );
+        let filter_binding = filter
+            .map(|filter| {
+                filter.prepare_bind_group(
                     ctx.device,
+                    &ctx.pipelines.image_filter_layout,
                     ctx.resources,
-                    target,
-                    crop.region,
-                    ctx.encoder,
-                )?;
-                let bytes = bytemuck::bytes_of(instance);
-                ctx.resources
-                    .reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
-                let buffer = ctx
-                    .resources
-                    .buffer_pool_mut()
-                    .acquire_vertex_buffer_with_belt(
-                        ctx.device,
-                        ctx.encoder.untallied(),
-                        "Isolated image quad",
-                        bytes,
-                    )
-                    .clone();
-                ctx.resources.count_bind_group_creation();
-                let texture_binding = crate::pipelines::textures::texture_bind_group(
-                    ctx.device,
-                    &ctx.pipelines.texture_bind_group_layout,
-                    "Isolated image source",
-                    (&self.linear_sampler, &texture),
-                    range
-                        .as_ref()
-                        .unwrap_or_else(|| ctx.resources.texture_cache().sdr_range()),
-                );
-                let filter_binding = filter
-                    .map(|filter| {
-                        filter.prepare_bind_group(
-                            ctx.device,
-                            &ctx.pipelines.image_filter_layout,
-                            ctx.resources,
-                        )
-                    })
-                    .transpose()?;
-                let (mapping_layout, pipeline) =
-                    ctx.pipelines
-                        .image_isolation(ctx.device, *route, filter_binding.is_some());
-                let mapping = mapping_binding(
-                    ctx.device,
-                    mapping_layout,
-                    crop.region,
-                    ctx.viewport_size,
-                    ctx.resources,
-                );
-                {
-                    let mut pass = isolation_pass(
-                        ctx.encoder,
-                        ctx.resources,
-                        &scratch,
-                        &crop,
-                        SingleCoverage::NotNeeded,
-                    );
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    pass.set_bind_group(1, &texture_binding, &[]);
-                    pass.set_bind_group(2, &mapping, &[]);
-                    if let Some(binding) = &filter_binding {
-                        pass.set_bind_group(3, binding, &[]);
+                )
+            })
+            .transpose()?;
+        let filtered = filter_binding.is_some();
+        let (mapping_layout, _) = ctx.pipelines.image_isolation(ctx.device, *route, filtered);
+        let mapping = mapping_binding(
+            ctx.device,
+            mapping_layout,
+            crop.region,
+            ctx.viewport_size,
+            ctx.resources,
+        );
+        draw_apart(
+            ctx,
+            target,
+            &crop,
+            *mode,
+            SingleCoverage::NotNeeded,
+            |device, pipelines, pass| {
+                let (_, pipeline) = pipelines.image_isolation(device, *route, filtered);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                pass.set_bind_group(1, &texture_binding, &[]);
+                pass.set_bind_group(2, &mapping, &[]);
+                if let Some(binding) = &filter_binding {
+                    pass.set_bind_group(3, binding, &[]);
+                }
+                self.quads.bind(pass);
+                pass.set_vertex_buffer(1, buffer.slice(..));
+                pass.draw_indexed(quad::QUAD, 0, 0..1);
+            },
+        )
+    }
+
+    /// Draws tessellated batch `index` of the segment.
+    fn draw_tess_apart(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        index: usize,
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let Some(tess) = inputs.tess else {
+            return Ok(());
+        };
+        let segment = inputs.segment;
+        let batch = &segment.tess_batches[index];
+        let indices = batch.index_start..batch.index_start + batch.index_count;
+        let points = segment.indices[indices.start as usize..indices.end as usize]
+            .iter()
+            .map(|index| segment.vertices[*index as usize].position);
+        let Some(crop) = self.crop_around(points, batch.scissor, ctx) else {
+            return Ok(());
+        };
+        let mapping = shape_mapping(&crop, ctx);
+        draw_apart(
+            ctx,
+            target,
+            &crop,
+            batch.pipeline_key.blend_mode(),
+            batch.single_coverage,
+            |device, pipelines, pass| {
+                let depth = pass.stroke_depth();
+                pass.set_pipeline(pipelines.shape_isolation(device, ShapeGeometry::Baked, depth));
+                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                tess.clips.bind(index, pass);
+                pass.set_bind_group(2, &mapping, &[]);
+                pass.set_vertex_buffer(0, tess.vertex_buffer.slice(..));
+                pass.set_index_buffer(tess.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(indices, 0, 0..1);
+            },
+        )
+    }
+
+    /// Draws batch `index` of the segment's meshes the path cache keeps on the GPU.
+    fn draw_resident_mesh_apart(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        index: usize,
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let segment = inputs.segment;
+        let batch = &segment.resident_mesh_batches[index];
+        let Some(resident) = inputs.resident_meshes else {
+            return Ok(());
+        };
+        let Some(positions) = resident.positions(batch) else {
+            return Ok(());
+        };
+        let points = segment
+            .mesh_instances(batch)
+            .iter()
+            .flat_map(|draw| positions.iter().map(|&position| draw.place(position)));
+        let Some(crop) = self.crop_around(points, batch.scissor, ctx) else {
+            return Ok(());
+        };
+        let Some(geometry) = resident.geometry(index, batch) else {
+            return Ok(());
+        };
+        let mapping = shape_mapping(&crop, ctx);
+        draw_apart(
+            ctx,
+            target,
+            &crop,
+            batch.pipeline_key.blend_mode(),
+            batch.single_coverage,
+            |device, pipelines, pass| {
+                let drawn = match geometry {
+                    ResidentGeometry::Mesh { .. } => ShapeGeometry::Resident,
+                    ResidentGeometry::Baked { .. } => ShapeGeometry::Baked,
+                };
+                let depth = pass.stroke_depth();
+                pass.set_pipeline(pipelines.shape_isolation(device, drawn, depth));
+                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                resident.clips.bind(index, pass);
+                pass.set_bind_group(2, &mapping, &[]);
+                match geometry {
+                    ResidentGeometry::Mesh { mesh, instances } => {
+                        pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                        pass.set_vertex_buffer(1, instances.slice(..));
+                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(mesh.drawn, 0, batch.instances());
                     }
-                    self.quads.bind(&mut pass);
-                    pass.set_vertex_buffer(1, buffer.slice(..));
-                    pass.draw_indexed(quad::QUAD, 0, 0..1);
-                }
-                scratch.composite(
-                    ctx.pipelines.portable_coverage(ctx.device),
-                    ctx.device,
-                    ctx.resources,
-                    ctx.encoder,
-                    *mode,
-                    crop.scissor,
-                )?;
-            }
-            return Ok(());
-        }
-        if let DrawRun::ShaderFill(range) = run {
-            return self.flush_fills_apart(inputs, range.clone(), recorded, ctx, target);
-        }
-        if let DrawRun::Tess(range) = run {
-            let Some(tess) = inputs.tess else {
-                return Ok(());
-            };
-            for index in range.clone() {
-                let batch = &segment.tess_batches[index];
-                let mode = batch.pipeline_key.blend_mode();
-                let points = segment.indices
-                    [batch.index_start as usize..(batch.index_start + batch.index_count) as usize]
-                    .iter()
-                    .map(|index| segment.vertices[*index as usize].position);
-                let Some(crop) = crop(
-                    points,
-                    self.uniform_size,
-                    ctx.viewport_size,
-                    batch.scissor,
-                    self.attachment_origin,
-                ) else {
-                    continue;
-                };
-                let region = crop.region;
-                let scratch = PreparedCoverage::prepare(
-                    ctx.device,
-                    ctx.resources,
-                    target,
-                    region,
-                    ctx.encoder,
-                )?;
-                let mapping = mapping_binding(
-                    ctx.device,
-                    ctx.pipelines.shape_isolation_bind_group_layout(),
-                    region,
-                    ctx.viewport_size,
-                    ctx.resources,
-                );
-                {
-                    let mut pass = isolation_pass(
-                        ctx.encoder,
-                        ctx.resources,
-                        &scratch,
-                        &crop,
-                        batch.single_coverage,
-                    );
-                    let stroke_depth = pass.stroke_depth();
-                    pass.set_pipeline(ctx.pipelines.shape_isolation(
-                        ctx.device,
-                        ShapeGeometry::Baked,
-                        stroke_depth,
-                    ));
-                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    tess.clips.bind(index, &mut pass);
-                    pass.set_bind_group(2, &mapping, &[]);
-                    pass.set_vertex_buffer(0, tess.vertex_buffer.slice(..));
-                    pass.set_index_buffer(tess.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(
-                        batch.index_start..batch.index_start + batch.index_count,
-                        0,
-                        0..1,
-                    );
-                }
-                scratch.composite(
-                    ctx.pipelines.portable_coverage(ctx.device),
-                    ctx.device,
-                    ctx.resources,
-                    ctx.encoder,
-                    mode,
-                    crop.scissor,
-                )?;
-            }
-            return Ok(());
-        }
-        if let DrawRun::ResidentMesh(range) = run {
-            let Some(resident) = inputs.resident_meshes else {
-                return Ok(());
-            };
-            for index in range.clone() {
-                let batch = &segment.resident_mesh_batches[index];
-                let mode = batch.pipeline_key.blend_mode();
-                let Some(positions) = resident.positions(batch) else {
-                    continue;
-                };
-                let points = segment
-                    .mesh_instances(batch)
-                    .iter()
-                    .flat_map(|draw| positions.iter().map(|&position| draw.place(position)));
-                let Some(crop) = crop(
-                    points,
-                    self.uniform_size,
-                    ctx.viewport_size,
-                    batch.scissor,
-                    self.attachment_origin,
-                ) else {
-                    continue;
-                };
-                let Some(geometry) = resident.geometry(index, batch) else {
-                    continue;
-                };
-                let region = crop.region;
-                let scratch = PreparedCoverage::prepare(
-                    ctx.device,
-                    ctx.resources,
-                    target,
-                    region,
-                    ctx.encoder,
-                )?;
-                let mapping = mapping_binding(
-                    ctx.device,
-                    ctx.pipelines.shape_isolation_bind_group_layout(),
-                    region,
-                    ctx.viewport_size,
-                    ctx.resources,
-                );
-                {
-                    let mut pass = isolation_pass(
-                        ctx.encoder,
-                        ctx.resources,
-                        &scratch,
-                        &crop,
-                        batch.single_coverage,
-                    );
-                    let stroke_depth = pass.stroke_depth();
-                    let drawn = match geometry {
-                        ResidentGeometry::Mesh { .. } => ShapeGeometry::Resident,
-                        ResidentGeometry::Baked { .. } => ShapeGeometry::Baked,
-                    };
-                    pass.set_pipeline(ctx.pipelines.shape_isolation(
-                        ctx.device,
-                        drawn,
-                        stroke_depth,
-                    ));
-                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    resident.clips.bind(index, &mut pass);
-                    pass.set_bind_group(2, &mapping, &[]);
-                    match geometry {
-                        ResidentGeometry::Mesh { mesh, instances } => {
-                            pass.set_vertex_buffer(0, mesh.positions.slice(..));
-                            pass.set_vertex_buffer(1, instances.slice(..));
-                            pass.set_index_buffer(
-                                mesh.indices.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
-                            pass.draw_indexed(mesh.drawn, 0, batch.instances());
-                        }
-                        ResidentGeometry::Baked {
-                            vertex_buffer,
-                            index_buffer,
-                            indices,
-                        } => {
-                            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                            pass.set_index_buffer(
-                                index_buffer.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
-                            pass.draw_indexed(indices, 0, 0..1);
-                        }
+                    ResidentGeometry::Baked {
+                        vertex_buffer,
+                        index_buffer,
+                        indices,
+                    } => {
+                        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                        pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(indices, 0, 0..1);
                     }
                 }
-                scratch.composite(
-                    ctx.pipelines.portable_coverage(ctx.device),
-                    ctx.device,
-                    ctx.resources,
-                    ctx.encoder,
-                    mode,
-                    crop.scissor,
-                )?;
-            }
-            return Ok(());
-        }
+            },
+        )
+    }
+
+    /// Draws the gradients of `run`, each instance apart: a shared mode does not make operations
+    /// that overlap one operator.
+    fn draw_gradients_apart(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        run: &DrawRun,
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let segment = inputs.segment;
         let Some((kind, slot)) = gradient_arena(run) else {
             return Ok(());
         };
@@ -535,8 +544,6 @@ impl GpuReplay {
             return Ok(());
         };
         for (piece, run) in segment.gradient_spans(run) {
-            // Isolation is per instance: a shared mode does not make overlapping
-            // operations one operator.
             for index in piece {
                 let corners = match kind {
                     GradientKind::Linear => {
@@ -549,58 +556,32 @@ impl GpuReplay {
                         segment.sweep_gradient_batch.instances[index].device_corners()
                     }
                 };
-                let Some(crop) = crop(
-                    corners.into_iter(),
-                    self.uniform_size,
-                    ctx.viewport_size,
-                    run.scissor,
-                    self.attachment_origin,
-                ) else {
+                let Some(crop) = self.crop_around(corners.into_iter(), run.scissor, ctx) else {
                     continue;
                 };
-                let region = crop.region;
-                let scratch = PreparedCoverage::prepare(
-                    ctx.device,
-                    ctx.resources,
-                    target,
-                    region,
-                    ctx.encoder,
-                )?;
                 let mapping = mapping_binding(
                     ctx.device,
                     ctx.pipelines.gradient_isolation_bind_group_layout(),
-                    region,
+                    crop.region,
                     ctx.viewport_size,
                     ctx.resources,
                 );
-                {
-                    let mut pass = isolation_pass(
-                        ctx.encoder,
-                        ctx.resources,
-                        &scratch,
-                        &crop,
-                        run.single_coverage,
-                    );
-                    let stroke_depth = pass.stroke_depth();
-                    pass.set_pipeline(ctx.pipelines.gradient_isolation(
-                        ctx.device,
-                        kind,
-                        stroke_depth,
-                    ));
-                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    pass.set_bind_group(1, stops, &[]);
-                    pass.set_bind_group(2, &mapping, &[]);
-                    pass.set_vertex_buffer(1, buffer.slice(..));
-                    let indices = self.bind_gradient_geometry(&mut pass, run, inputs.gradient_mesh);
-                    pass.draw_indexed(indices, 0, index as u32..index as u32 + 1);
-                }
-                scratch.composite(
-                    ctx.pipelines.portable_coverage(ctx.device),
-                    ctx.device,
-                    ctx.resources,
-                    ctx.encoder,
+                draw_apart(
+                    ctx,
+                    target,
+                    &crop,
                     run.blend,
-                    crop.scissor,
+                    run.single_coverage,
+                    |device, pipelines, pass| {
+                        let depth = pass.stroke_depth();
+                        pass.set_pipeline(pipelines.gradient_isolation(device, kind, depth));
+                        pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                        pass.set_bind_group(1, stops, &[]);
+                        pass.set_bind_group(2, &mapping, &[]);
+                        pass.set_vertex_buffer(1, buffer.slice(..));
+                        let indices = self.bind_gradient_geometry(pass, run, inputs.gradient_mesh);
+                        pass.draw_indexed(indices, 0, index as u32..index as u32 + 1);
+                    },
                 )?;
             }
         }
@@ -611,8 +592,8 @@ impl GpuReplay {
     /// its mesh or a box, and returns the range of indices to draw.
     fn bind_gradient_geometry(
         &self,
-        pass: &mut crate::device::encoder::CountedPass<'_>,
-        run: &crate::record::command_ir::GradientRun,
+        pass: &mut CountedPass<'_>,
+        run: &GradientRun,
         mesh: Option<&MeshBuffers>,
     ) -> std::ops::Range<u32> {
         if let Some(range) = &run.mesh {
