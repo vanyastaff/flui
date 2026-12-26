@@ -17,10 +17,10 @@
 //! it and evicted after [`IDLE_EVICTION_DRAWS`] draws, by the ledger's one
 //! order when the budget needs room, and by the transient reclaims. The
 //! ledger's hard limit is what refuses a new entry ([`MemoryLedger::admit`]);
-//! one whose pass has another route is refused by it too, and takes nothing of
-//! what the frame was admitted ([`PassAttachments::take_spare`]). An entry the
-//! cache drops may still be read by submitted work, so its bytes are retired,
-//! not released.
+//! one whose pass has another route is refused by it too, and is not weighed
+//! against the rest of the frame that makes it ([`MemoryLedger::admit_spare`]).
+//! An entry the cache drops may still be read by submitted work, so its bytes
+//! are retired, not released.
 
 use std::sync::Arc;
 
@@ -180,12 +180,13 @@ impl PassAttachments {
     }
 
     /// [`Self::take`] of one attachment for a pass whose draws have another
-    /// route: refused where the hard limit has no room for it, and no part of
-    /// what the frame was admitted, so nothing the frame asks for after it is
-    /// refused on its account. The ledger counts it from its next reading on.
+    /// route ([`MemoryLedger::admit_spare`]): refused where it does not fit
+    /// beside the rest, and not weighed against what the frame that makes it asks
+    /// for after it. From the next reading of the ledger on it is memory the
+    /// engine holds, as any other attachment.
     pub(crate) fn take_spare(
         &mut self,
-        ledger: &MemoryLedger,
+        ledger: &mut MemoryLedger,
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
@@ -193,7 +194,7 @@ impl PassAttachments {
     ) -> Result<wgpu::TextureView, AttachmentRefused> {
         let keys = keys(width, height, [format], samples);
         let missing = self.missing_bytes(ledger, &keys)?;
-        if missing > 0 && !ledger.has_room(missing) {
+        if missing > 0 && !ledger.admit_spare(missing) {
             return Err(AttachmentRefused::of(missing, ledger));
         }
         let [view] = self.grant(keys);
@@ -545,9 +546,9 @@ mod tests {
         assert_eq!(cache.take_creations(), 2);
     }
 
-    /// An attachment taken to spare is refused where it does not fit, is no
-    /// part of what the open frame was admitted, and is counted by the next
-    /// reading.
+    /// An attachment taken to spare is refused where it does not fit beside the
+    /// rest and those taken so before it, is not weighed against what the frame
+    /// needs, and counts with the rest from the next reading on.
     #[test]
     fn an_attachment_to_spare_takes_no_room_of_the_frame() {
         let bytes = 64 * 32 * 4;
@@ -566,6 +567,9 @@ mod tests {
             .take_spare(ledger, 64, 32, RGBA, Samples::One)
             .expect("the limit to the byte");
         assert_eq!(cache.held_bytes(), bytes);
+        cache
+            .take_spare(ledger, 64, 1, RGBA, Samples::One)
+            .expect_err("the first took the room to spare");
         ledger
             .admit("what the frame needs", bytes)
             .expect("the whole limit is left");
@@ -577,6 +581,11 @@ mod tests {
         let memory = ledger.measure(&mut [&mut cache]);
         assert_eq!((memory.pinned, memory.transient), (bytes, 0));
         assert!(!ledger.has_room(1), "the next request weighs it");
+
+        // The first is counted once: twice the limit has room for one more.
+        ledger.set_explicit_budget(Some(bytes / 2));
+        assert!(cache.take_spare(ledger, 32, 64, RGBA, Samples::One).is_ok());
+        assert_eq!(cache.take_creations(), 1);
 
         // What the cache holds is lent again, past the limit too.
         ledger.set_explicit_budget(Some(bytes / 8));

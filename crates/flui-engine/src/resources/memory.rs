@@ -323,6 +323,8 @@ pub(crate) struct MemoryLedger {
     held: HeldBytes,
     /// The bytes [`Self::admit`] let the open frame ask for since then.
     admitted: u64,
+    /// The bytes [`Self::admit_spare`] let the open frame make since then.
+    spared: u64,
     /// The most bytes past the budget the current draw held.
     overrun: u64,
     /// The most bytes a chunk boundary of a frame left, and the boundaries
@@ -386,6 +388,7 @@ impl MemoryLedger {
             measured: 0,
             held: HeldBytes::default(),
             admitted: 0,
+            spared: 0,
             overrun: 0,
             #[cfg(test)]
             held_peak: (0, 0),
@@ -573,6 +576,7 @@ impl MemoryLedger {
         }
         self.measured = self.charged.total().saturating_add(self.held.total());
         self.admitted = 0;
+        self.spared = 0;
         self.measured.saturating_sub(self.retiring_bytes)
     }
 
@@ -605,6 +609,20 @@ impl MemoryLedger {
         }
         self.admitted = self.admitted.saturating_add(bytes);
         Ok(())
+    }
+
+    /// Lets the open frame make `bytes` it can do without, where they fit under
+    /// the hard limit beside the rest, and answers whether it may. The next such
+    /// request is weighed with them and [`Self::admit`] is not: the frame can
+    /// pass the limit by what it was spared, and has what it cannot do without.
+    #[must_use]
+    pub(crate) fn admit_spare(&mut self, bytes: u64) -> bool {
+        let spared = self.spared.saturating_add(bytes);
+        let fits = self.has_room(spared);
+        if fits {
+            self.spared = spared;
+        }
+        fits
     }
 
     /// Whether [`Self::admit`] would let the open frame make `bytes`.
@@ -644,6 +662,7 @@ impl MemoryLedger {
         Self {
             measured: 0,
             admitted: 0,
+            spared: 0,
             overrun: 0,
             #[cfg(test)]
             held_peak: (0, 0),

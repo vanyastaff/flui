@@ -843,7 +843,7 @@ fn a_refused_attachment_draws_at_one_sample() {
 }
 
 /// Boxes an early-Z pass would draw take the ordered route where the memory
-/// ledger refuses the pass its depth, and draw the same pixels (ADR-0461 §1).
+/// ledger refuses the pass its depth, and draw the same pixels (ADR-0461 §4).
 #[test]
 fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
     let Some((device, queue)) =
@@ -876,7 +876,7 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
 /// The depth of an early-Z pass takes no room of what the frame needs: the
 /// path after the boxes gets its attachment and its seed scratch under a limit
 /// that holds those two and not the depth beside them, as it does in a frame
-/// without the boxes (ADR-0461 §1).
+/// without the boxes (ADR-0461 §4).
 ///
 /// Red-check: admit the depth through `take` and the frame is refused.
 #[test]

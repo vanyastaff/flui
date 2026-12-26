@@ -91,8 +91,8 @@ caller chooses none. The accumulation pass and the composite can be had only fro
 
 - **What one pass alone touches comes from `PassAttachments`,** the cache of ADR-0454 §3: the
   four-sample colour, the four-sample accumulation and weight, and the depth of a scene with
-  nothing translucent. So does the depth an early-Z pass tests against (`replay/flush/early_z.rs`), which is taken only
-  where it fits and is no part of what the frame was admitted (ADR-0461 §4): its boxes have another route.
+  nothing translucent. So does the depth an early-Z pass tests against (`replay/flush/early_z.rs`), whose boxes have
+  another route: it is taken where it fits, and the frame that makes it is not weighed with it (ADR-0461 §4).
   They are created with `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT`, cleared
   as their pass begins and dropped as it ends. Every scene of a size takes them in turn, and the 2D passes of that size
   the colour among them. A scene at one sample and an early-Z pass of its size share a depth; a stroke's has another
