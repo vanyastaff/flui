@@ -99,7 +99,10 @@ pub fn measure_warm_render_graph<R>(
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
-        [4.0, 4.0],
+        flui_painting::paint::ImageFilter::device_sigma(
+            [flui_painting::paint::FilterLength::new(4.0); 2],
+            &flui_foundation::geometry::Matrix4::IDENTITY,
+        ),
         [0.0, 2.0],
         Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
         8192,
@@ -179,7 +182,10 @@ pub fn measure_warm_frame_graph_200_transients<R>(
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
-        [4.0, 4.0],
+        flui_painting::paint::ImageFilter::device_sigma(
+            [flui_painting::paint::FilterLength::new(4.0); 2],
+            &flui_foundation::geometry::Matrix4::IDENTITY,
+        ),
         [0.0, 2.0],
         Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
         8192,
@@ -198,7 +204,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
     let mut step = || {
         // 1. FrameGraph lowering + compile + materialize + release of 200 transients:
         //    30 * 6 (filter input + 2 blur + 2 morph + 1 matrix)
-        //  +  6 * 3 (nested path-shadow mask + across + down)
+        //  +  6 * 3 (nested path-shadow mask + two blurs)
         //  +  1 * 2 (layer content + 1 fused 4-stage color chain) = 200 transients.
         let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
         let target = builder.import_attachment("target");

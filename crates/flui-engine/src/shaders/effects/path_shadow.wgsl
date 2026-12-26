@@ -15,8 +15,8 @@ struct MaskUniforms {
 }
 
 struct BlurUniforms {
-    // Texel step between taps: (1, 0) across a row, (0, 1) down a column.
-    step: vec2<i32>,
+    // From one tap to the next: a whole texel along one axis, at most as much along the other.
+    step: vec2<f32>,
     // Taps on each side of the centre texel.
     radius: i32,
     // 1 / (2 sigma^2), sigma in texels of the tile.
@@ -52,24 +52,40 @@ fn vs_fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f
     return vec4<f32>(x, y, 0.0, 1.0);
 }
 
+/// The coverage of texel `at`, zero outside the tile.
+fn coverageOf(at: vec2<i32>) -> f32 {
+    if (any(at < vec2<i32>(0)) || any(at >= vec2<i32>(textureDimensions(source)))) {
+        return 0.0;
+    }
+    return textureLoad(source, at, 0).r;
+}
+
+/// The coverage at `place`, which lies on a texel along one axis and may lie between two along
+/// the other.
+fn coverageAt(place: vec2<f32>) -> f32 {
+    let before = floor(place);
+    let past = place - before;
+    let near = coverageOf(vec2<i32>(before));
+    if (all(past == vec2<f32>(0.0))) {
+        return near;
+    }
+    return mix(near, coverageOf(vec2<i32>(ceil(place))), max(past.x, past.y));
+}
+
 @fragment
 fn fs_blur(@builtin(position) fragment: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<i32>(textureDimensions(source));
-    let centre = vec2<i32>(floor(fragment.xy));
+    let centre = floor(fragment.xy);
     var sum = 0.0;
     var total = 0.0;
     for (var tap = -blur.radius; tap <= blur.radius; tap++) {
         let weight = exp(-f32(tap * tap) * blur.inv_two_sigma_sq);
         total += weight;
-        let at = centre + blur.step * tap;
-        if (all(at >= vec2<i32>(0)) && all(at < size)) {
-            sum += weight * textureLoad(source, at, 0).r;
-        }
+        sum += weight * coverageAt(centre + blur.step * f32(tap));
     }
     let blurred = sum / total;
     var alpha = blurred;
     if (blur.blur_style != 0u) {
-        let shape = textureLoad(original_mask, centre, 0).r;
+        let shape = textureLoad(original_mask, vec2<i32>(centre), 0).r;
         if (blur.blur_style == 1u) {
             alpha = shape + blurred * (1.0 - shape);
         } else if (blur.blur_style == 2u) {

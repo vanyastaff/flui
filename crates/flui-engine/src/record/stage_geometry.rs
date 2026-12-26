@@ -2,6 +2,7 @@
 //! (ADR-0429, ADR-0458 §3 M10).
 
 use flui_foundation::geometry::Rect;
+use flui_painting::paint::DeviceKernel;
 
 use crate::{pixel_space::AttachmentOrigin, record::command_ir::PathShadowOp};
 
@@ -22,6 +23,54 @@ pub(crate) const fn fused_pass_count(filter_count: usize) -> usize {
     }
 }
 
+/// One pass of a path shadow's blur: a Gaussian over texels one `step` apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BlurPass {
+    /// From one tap to the next, in texels: a whole texel along one axis, and at most as much
+    /// along the other.
+    pub(crate) step: [f32; 2],
+    /// The Gaussian's standard deviation, in steps.
+    pub(crate) sigma: f32,
+    /// Taps on each side of the centre texel.
+    pub(crate) radius: i32,
+}
+
+impl BlurPass {
+    fn new(step: [f64; 2], sigma: f64) -> Self {
+        Self {
+            step: step.map(|part| part as f32),
+            sigma: sigma as f32,
+            radius: ((3.0 * sigma).ceil() as i32).max(1),
+        }
+    }
+
+    /// The two passes that together blur by `sigma` texels along x and y with `correlation`
+    /// between them: along the axis of the smaller sigma by what the larger one does not carry,
+    /// then along the line the larger one leans to. With no correlation, across and then down.
+    fn pair(sigma: [f64; 2], correlation: f64) -> [Self; 2] {
+        let along = usize::from(correlation == 0.0 || sigma[1] >= sigma[0]);
+        let beside = 1 - along;
+        let unit = |axis: usize| [0, 1].map(|at| if at == axis { 1.0 } else { 0.0 });
+        let alone = ((1.0 - correlation) * (1.0 + correlation)).max(0.0).sqrt();
+        let mut line = unit(along);
+        line[beside] = correlation * sigma[beside] / sigma[along];
+        [
+            Self::new(unit(beside), sigma[beside] * alone),
+            Self::new(line, sigma[along]),
+        ]
+    }
+
+    /// The texels it reads for one of its own.
+    pub(crate) fn taps(self) -> usize {
+        let places = 2 * self.radius.unsigned_abs() as usize + 1;
+        if self.step.iter().all(|part| part.fract() == 0.0) {
+            places
+        } else {
+            2 * places
+        }
+    }
+}
+
 /// Where a path shadow's passes run and where its tile lands, in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShadowTile {
@@ -35,24 +84,22 @@ pub(crate) struct ShadowTile {
     pub(crate) output: Rect<f64>,
     /// The part of the tile shown at `output`, `[u0, v0, u1, v1]`.
     pub(crate) uv: [f32; 4],
-    /// The Gaussian's standard deviation along each axis, in texels.
-    pub(crate) sigma_texels: [f32; 2],
-    /// Taps on each side of a blur pass's centre texel along each axis.
-    pub(crate) radius: [i32; 2],
+    /// The blur, in the texels of the tile.
+    pub(crate) passes: [BlurPass; 2],
 }
 
 impl ShadowTile {
-    /// The tile of a silhouette bounded by `silhouette`, blurred by `sigma`
-    /// (along device x, then y) and moved by `offset`, of which `visible`
+    /// The tile of a silhouette bounded by `silhouette`, blurred by `blur` and
+    /// moved by `offset`, of which `visible`
     /// shows; `None` when no pixel of it is visible or an input is not finite.
     pub(crate) fn plan(
         silhouette: Rect<f64>,
-        sigma: [f32; 2],
+        blur: DeviceKernel,
         offset: [f32; 2],
         visible: Rect<f64>,
         max_extent: u32,
     ) -> Option<Self> {
-        let sigma = sigma.map(f64::from);
+        let sigma = blur.lengths();
         let [dx, dy] = offset.map(f64::from);
         if !(sigma.iter().all(|sigma| sigma.is_finite() && *sigma > 0.0)
             && dx.is_finite()
@@ -108,8 +155,7 @@ impl ShadowTile {
                 ((source.right() - left) / span[0]) as f32,
                 ((source.bottom() - top) / span[1]) as f32,
             ],
-            sigma_texels: sigma_texels.map(|sigma| sigma as f32),
-            radius: sigma_texels.map(|sigma| ((3.0 * sigma).ceil() as i32).max(1)),
+            passes: BlurPass::pair(sigma_texels, blur.correlation()),
         })
     }
 
@@ -130,7 +176,7 @@ impl ShadowTile {
             Some(scissor) => attachment.intersect(&scissor.bounds())?,
             None => attachment,
         };
-        Self::plan(op.device_bounds, op.sigma, op.offset, visible, max_extent)
+        Self::plan(op.device_bounds, op.blur, op.offset, visible, max_extent)
     }
 }
 

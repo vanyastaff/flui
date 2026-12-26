@@ -30,7 +30,7 @@ use crate::{
     record::command_ir::PathShadowOp,
 };
 
-pub(crate) use crate::record::stage_geometry::ShadowTile;
+pub(crate) use crate::record::stage_geometry::{BlurPass, ShadowTile};
 
 /// `MaskUniforms` of `path_shadow.wgsl`.
 #[repr(C)]
@@ -44,7 +44,7 @@ struct MaskUniforms {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct BlurUniforms {
-    step: [i32; 2],
+    step: [f32; 2],
     radius: i32,
     inv_two_sigma_sq: f32,
     blur_style: u32,
@@ -188,10 +188,9 @@ impl PathShadowPipeline {
     }
 }
 
-/// The uniforms of the pass along `axis` (0 across, 1 down).
+/// The uniforms of `pass`, whose result is combined with the silhouette as `style`.
 fn shadow_blur_uniforms(
-    tile: &ShadowTile,
-    axis: usize,
+    pass: BlurPass,
     style: flui_painting::paint::BlurStyle,
 ) -> BlurUniforms {
     let blur_style = match style {
@@ -200,10 +199,11 @@ fn shadow_blur_uniforms(
         flui_painting::paint::BlurStyle::Outer => 2,
         flui_painting::paint::BlurStyle::Inner => 3,
     };
-    let sigma = tile.sigma_texels[axis];
+    // A pass that has nothing left to blur keeps its centre tap alone.
+    let sigma = pass.sigma.max(1.0e-3);
     BlurUniforms {
-        step: if axis == 0 { [1, 0] } else { [0, 1] },
-        radius: tile.radius[axis],
+        step: pass.step,
+        radius: pass.radius,
         inv_two_sigma_sq: 1.0 / (2.0 * sigma * sigma),
         blur_style,
         _pad: [0; 3],
@@ -223,7 +223,7 @@ impl GpuReplay {
         if let Some(error) = op.record_error.clone() {
             return Err(error.into_error());
         }
-        let Some((tile, [mask, across, down])) = ctx
+        let Some((tile, [mask, blurred, shadow])) = ctx
             .replay_resources
             .frame_graph()
             .path_shadow(op.stage, (self.attachment_origin, ctx.viewport_size))
@@ -231,15 +231,11 @@ impl GpuReplay {
             return Ok(());
         };
         let (columns, rows) = tile.extent;
+        let [first, second] = tile.passes;
         if self.filter_attachment_depth != 0 {
             // The coverage pair and the tile.
             ctx.resources.admit_foreground_target((columns, rows), 3)?;
-            let taps = tile
-                .radius
-                .iter()
-                .map(|radius| 2 * radius.unsigned_abs() as usize + 1)
-                .sum::<usize>()
-                + 1;
+            let taps = tile.passes.map(BlurPass::taps).iter().sum::<usize>() + 1;
             let work = (columns as usize)
                 .checked_mul(rows as usize)
                 .and_then(|texels| texels.checked_mul(taps))
@@ -276,15 +272,15 @@ impl GpuReplay {
         let frame = replay_resources.frame_graph();
         let uniform_pool = resources.uniform_pool_mut();
         let mask = (frame.target(mask), "Path Shadow Mask Pass");
-        let across = (frame.target(across), "Path Shadow Blur Across Pass");
-        let down = (frame.target(down), "Path Shadow Blur Down Pass");
+        let blurred = (frame.target(blurred), "Path Shadow First Blur Pass");
+        let shadow = (frame.target(shadow), "Path Shadow Second Blur Pass");
 
         let index_count = op.indices.len() as u32;
         let span = [
             tile.texel[0] * f64::from(columns),
             tile.texel[1] * f64::from(rows),
         ];
-        for (index, (pass_target, label)) in [&mask, &across, &down].into_iter().enumerate() {
+        for (index, (pass_target, label)) in [&mask, &blurred, &shadow].into_iter().enumerate() {
             let (bind_group, render_pipeline) = if index == 0 {
                 let uniform = uniform_pool.alloc(bytemuck::bytes_of(&MaskUniforms {
                     origin: tile.origin.map(|value| value as f32),
@@ -301,18 +297,18 @@ impl GpuReplay {
                 });
                 (bind_group, &pipeline.mask)
             } else {
-                let (source, axis, style, render_pipeline) = if index == 1 {
+                let (source, pass, style, render_pipeline) = if index == 1 {
                     (
                         &mask.0.view,
-                        0,
+                        first,
                         flui_painting::paint::BlurStyle::Normal,
                         &pipeline.blur_coverage,
                     )
                 } else {
-                    (&across.0.view, 1, op.blur_style, &pipeline.blur_tile)
+                    (&blurred.0.view, second, op.blur_style, &pipeline.blur_tile)
                 };
                 let uniform = uniform_pool.alloc(bytemuck::bytes_of(&shadow_blur_uniforms(
-                    &tile, axis, style,
+                    pass, style,
                 )));
                 encoder.count_bind_group_creations(1);
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -364,7 +360,7 @@ impl GpuReplay {
 
         let [red, green, blue, alpha] = op.color;
         self.composite_group_texture(
-            &down.0.view,
+            &shadow.0.view,
             GroupCompositeSpec {
                 bounds: tile.output,
                 uv: tile.uv,
@@ -384,11 +380,22 @@ impl GpuReplay {
 
 #[cfg(test)]
 mod tests {
-    use super::ShadowTile;
+    use super::{BlurPass, ShadowTile};
     use crate::record::stage_geometry::MAX_SIGMA_TEXELS;
-    use flui_foundation::geometry::Rect;
+    use flui_foundation::geometry::{Matrix4, Rect};
+    use flui_painting::paint::{DeviceKernel, FilterLength, ImageFilter};
 
     const VISIBLE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 200.0, 200.0);
+
+    /// A Gaussian of `sigma` device pixels along x and y.
+    fn on_device(sigma: [f64; 2]) -> DeviceKernel {
+        carried(sigma, &Matrix4::IDENTITY)
+    }
+
+    /// What `map` makes of a Gaussian of `sigma` along x and y.
+    fn carried(sigma: [f64; 2], map: &Matrix4) -> DeviceKernel {
+        ImageFilter::device_sigma(sigma.map(FilterLength::new), map)
+    }
 
     /// The tile pads the visible shadow by the blur's reach on every side,
     /// shows the silhouette's side of it at the offset, and runs at one
@@ -396,15 +403,28 @@ mod tests {
     #[test]
     fn a_tile_pads_the_visible_shadow_by_the_blur_reach() {
         let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
-        let tile = ShadowTile::plan(silhouette, [4.0, 4.0], [0.0, 2.0], VISIBLE, 8192)
+        let tile = ShadowTile::plan(silhouette, on_device([4.0, 4.0]), [0.0, 2.0], VISIBLE, 8192)
             .expect("a visible shadow has a tile");
         // reach = ceil(3 * 4) + 1 = 13
         assert_eq!(tile.output, Rect::from_ltrb(37.0, 49.0, 103.0, 115.0));
         assert_eq!(tile.origin, [24.0, 34.0]);
         assert_eq!(tile.texel, [1.0, 1.0]);
         assert_eq!(tile.extent, (92, 92));
-        assert_eq!(tile.radius, [12, 12]);
-        assert_eq!(tile.sigma_texels, [4.0, 4.0]);
+        assert_eq!(
+            tile.passes,
+            [
+                BlurPass {
+                    step: [1.0, 0.0],
+                    sigma: 4.0,
+                    radius: 12,
+                },
+                BlurPass {
+                    step: [0.0, 1.0],
+                    sigma: 4.0,
+                    radius: 12,
+                },
+            ]
+        );
         let source_left = (37.0 - 24.0) / 92.0;
         let source_top = (47.0 - 34.0) / 92.0;
         assert_eq!(
@@ -424,25 +444,30 @@ mod tests {
     #[test]
     fn a_tile_covers_only_what_shows() {
         let silhouette = Rect::from_ltrb(-50.0, 10.0, 20.0, 40.0);
-        let tile = ShadowTile::plan(silhouette, [2.0, 2.0], [0.0, 0.0], VISIBLE, 8192)
+        let tile = ShadowTile::plan(silhouette, on_device([2.0, 2.0]), [0.0, 0.0], VISIBLE, 8192)
             .expect("the right part shows");
         assert_eq!(tile.output.left(), 0.0);
         assert_eq!(tile.origin[0], -7.0);
 
         let outside = Rect::from_ltrb(300.0, 300.0, 340.0, 340.0);
         assert_eq!(
-            ShadowTile::plan(outside, [2.0, 2.0], [0.0, 1.0], VISIBLE, 8192),
+            ShadowTile::plan(outside, on_device([2.0, 2.0]), [0.0, 1.0], VISIBLE, 8192),
             None
         );
-        for sigma in [[f32::NAN, 2.0], [2.0, f32::NAN], [0.0, 2.0], [2.0, 0.0]] {
+        for blur in [
+            carried([2.0; 2], &Matrix4::scaling(f64::MAX, 1.0, 1.0)),
+            carried([2.0; 2], &Matrix4::scaling(1.0, f64::MAX, 1.0)),
+            on_device([0.0, 2.0]),
+            on_device([2.0, 0.0]),
+        ] {
             assert_eq!(
-                ShadowTile::plan(silhouette, sigma, [0.0, 0.0], VISIBLE, 8192),
+                ShadowTile::plan(silhouette, blur, [0.0, 0.0], VISIBLE, 8192),
                 None,
-                "{sigma:?}"
+                "{blur:?}"
             );
         }
         assert_eq!(
-            ShadowTile::plan(silhouette, [2.0, 2.0], [f32::INFINITY, 0.0], VISIBLE, 8192),
+            ShadowTile::plan(silhouette, on_device([2.0, 2.0]), [f32::INFINITY, 0.0], VISIBLE, 8192),
             None
         );
     }
@@ -452,16 +477,56 @@ mod tests {
     #[test]
     fn each_axis_takes_its_own_sigma() {
         let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
-        let tile = ShadowTile::plan(silhouette, [40.0, 2.0], [0.0, 0.0], VISIBLE, 8192)
+        let tile = ShadowTile::plan(silhouette, on_device([40.0, 2.0]), [0.0, 0.0], VISIBLE, 8192)
             .expect("a visible shadow has a tile");
         // reach across = ceil(3 * 40) + 1 = 121, down = ceil(3 * 2) + 1 = 7
         assert_eq!(tile.output, Rect::from_ltrb(0.0, 53.0, 200.0, 107.0));
         assert_eq!(tile.texel, [5.0, 1.0]);
-        assert_eq!(tile.sigma_texels, [MAX_SIGMA_TEXELS, 2.0]);
-        assert_eq!(tile.radius, [24, 6]);
+        assert_eq!(tile.passes.map(|pass| pass.sigma), [MAX_SIGMA_TEXELS, 2.0]);
+        assert_eq!(tile.passes.map(|pass| pass.radius), [24, 6]);
         // The padded source is 442 x 68 device pixels: 89 texels of 5 across.
         assert_eq!(tile.origin, [-121.0, 46.0]);
         assert_eq!(tile.extent, (89, 68));
+    }
+
+    /// Two passes hold the covariance of a blur the map turned or sheared: the squares of what
+    /// each blurs along x and along y, and their product, add up to the stated ones. The line
+    /// takes the axis of the larger deviation, so its taps lie at most a texel apart along both.
+    #[test]
+    fn two_passes_hold_the_covariance_of_a_leaning_blur() {
+        let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
+        let sheared = Matrix4::from_array([1.0, 0.0, 0.0, 0.0, 0.7, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        let turned = Matrix4::scaling(2.0, 0.5, 1.0) * Matrix4::rotation_z(0.6);
+        let across = Matrix4::scaling(0.5, 2.0, 1.0) * Matrix4::rotation_z(-0.6);
+        for (map, line_along) in [(sheared, 0), (turned, 0), (across, 1)] {
+            let blur = carried([3.0; 2], &map);
+            let [x, y] = blur.lengths();
+            let tile = ShadowTile::plan(silhouette, blur, [0.0, 0.0], VISIBLE, 8192)
+                .expect("a visible shadow has a tile");
+            assert_eq!(tile.texel, [1.0, 1.0], "precondition: a texel is a pixel");
+            let sum = |a: usize, b: usize| {
+                tile.passes
+                    .iter()
+                    .map(|pass| {
+                        f64::from(pass.sigma).powi(2)
+                            * f64::from(pass.step[a])
+                            * f64::from(pass.step[b])
+                    })
+                    .sum::<f64>()
+            };
+            let stated = [x * x, y * y, blur.correlation() * x * y];
+            let held = [sum(0, 0), sum(1, 1), sum(0, 1)];
+            for (held, stated) in held.into_iter().zip(stated) {
+                assert!((held - stated).abs() < 1.0e-4, "{held} for {stated} of {blur:?}");
+            }
+            let line = tile.passes[1];
+            assert_eq!(line.step[line_along], 1.0, "{line:?}");
+            assert!(line.step[1 - line_along].abs() <= 1.0, "{line:?}");
+            assert!(
+                stated[2].abs() > 1.0,
+                "precondition: the blur leans, {stated:?}"
+            );
+        }
     }
 
     /// A wide blur runs at a coarser texel so a pass takes at most
@@ -470,13 +535,13 @@ mod tests {
     #[test]
     fn a_wide_blur_or_a_large_tile_coarsens_the_texel() {
         let silhouette = Rect::from_ltrb(50.0, 50.0, 150.0, 150.0);
-        let tile = ShadowTile::plan(silhouette, [40.0, 40.0], [0.0, 20.0], VISIBLE, 8192)
+        let tile = ShadowTile::plan(silhouette, on_device([40.0, 40.0]), [0.0, 20.0], VISIBLE, 8192)
             .expect("a visible shadow has a tile");
         assert_eq!(tile.texel, [5.0, 5.0]);
-        assert_eq!(tile.sigma_texels, [MAX_SIGMA_TEXELS; 2]);
-        assert_eq!(tile.radius, [24, 24]);
+        assert_eq!(tile.passes.map(|pass| pass.sigma), [MAX_SIGMA_TEXELS; 2]);
+        assert_eq!(tile.passes.map(|pass| pass.radius), [24, 24]);
 
-        let tile = ShadowTile::plan(silhouette, [1.0, 1.0], [0.0, 0.0], VISIBLE, 64)
+        let tile = ShadowTile::plan(silhouette, on_device([1.0, 1.0]), [0.0, 0.0], VISIBLE, 64)
             .expect("a visible shadow has a tile");
         assert!(tile.extent.0 <= 64 && tile.extent.1 <= 64, "{tile:?}");
         assert!(tile.texel[0] > 1.0 && tile.texel[1] > 1.0, "{tile:?}");

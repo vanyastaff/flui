@@ -3,7 +3,10 @@
 
 use crate::shaders::keys::PipelineKey;
 use flui_foundation::geometry::{Offset, Point, Rect};
-use flui_painting::{BoxShadowSide, paint::BlendMode, paint::Paint, paint::PaintStyle};
+use flui_painting::{
+    BoxShadowSide,
+    paint::{BlendMode, DeviceKernel, Paint, PaintStyle},
+};
 use flui_painting::{paint::Path, paint::Shader, styling::Color};
 
 use super::{
@@ -22,8 +25,8 @@ use super::{
 /// blur, in device pixels.
 #[derive(Clone, Copy)]
 struct PathShadowStyle {
-    /// The Gaussian's standard deviation along device x and y.
-    sigma: [f32; 2],
+    /// The Gaussian on the device.
+    blur: DeviceKernel,
     offset: [f32; 2],
     color: [f32; 4],
     blur_style: flui_painting::paint::BlurStyle,
@@ -166,8 +169,8 @@ impl DrawBatcher {
     }
 
     /// Record a drop shadow for `path`: `sigma = elevation` and an offset of
-    /// half an elevation down, both scaled by the transform's largest basis
-    /// scale, in a colour of 32% of `color`'s alpha.
+    /// half of what the transform makes of the elevation down the device,
+    /// the blur carried by the transform whole (ADR-0545), in a colour of 32% of `color`'s alpha.
     ///
     /// Unedited rectangles, ovals, rounded rectangles and rounded
     /// superellipses take the analytic instance (`shadow.wgsl`); any other
@@ -195,46 +198,7 @@ impl DrawBatcher {
         // one analytic instance (`shadow.wgsl`) with per-corner elliptical radii under
         // the full 2D affine CTM, which convolves the shape with the Gaussian
         // (ADR-0479).
-        let orient_rect = |rect: flui_foundation::geometry::Rect<f64>| {
-            flui_foundation::geometry::Rect::from_ltrb(
-                rect.left().min(rect.right()),
-                rect.top().min(rect.bottom()),
-                rect.left().max(rect.right()),
-                rect.top().max(rect.bottom()),
-            )
-        };
-        let analytic_shape = if let Some(rrect) = path.rrect_hint() {
-            Some((rrect, 0_u32))
-        } else if let Some(rse) = path.rsuperellipse_hint() {
-            Some((
-                flui_foundation::geometry::RRect::from_rect_and_corners(
-                    rse.outer_rect(),
-                    rse.tl_radius(),
-                    rse.tr_radius(),
-                    rse.br_radius(),
-                    rse.bl_radius(),
-                ),
-                crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
-            ))
-        } else if let Some(rect) = path.rect_hint() {
-            Some((
-                flui_foundation::geometry::RRect::from_rect_circular(orient_rect(rect), 0.0),
-                0_u32,
-            ))
-        } else {
-            path.oval_hint().map(|rect| {
-                let oriented = orient_rect(rect);
-                (
-                    flui_foundation::geometry::RRect::from_rect_elliptical(
-                        oriented,
-                        oriented.width() * 0.5,
-                        oriented.height() * 0.5,
-                    ),
-                    0_u32,
-                )
-            })
-        };
-        if let Some((rrect, shape_flag)) = analytic_shape {
+        if let Some((rrect, shape_flag)) = analytic_silhouette(path) {
             if rrect.rect.width() == 0.0 || rrect.rect.height() == 0.0 {
                 return;
             }
@@ -245,12 +209,9 @@ impl DrawBatcher {
             }
         }
 
-        let scale = state.max_scale();
-        let sigma = elevation * scale;
-        let offset = [0.0, elevation * 0.5 * scale];
-        if !(sigma.is_finite() && sigma > 0.0 && offset[1].is_finite()) {
+        let Some(blur) = state.carried_blur(f64::from(elevation)) else {
             return;
-        }
+        };
         let shadow_color = color
             .with_opacity(f64::from(color.opacity()) * 0.32)
             .to_rgba_f32_array();
@@ -269,8 +230,8 @@ impl DrawBatcher {
                 vertices.iter().copied(),
                 indices,
                 PathShadowStyle {
-                    sigma: [sigma; 2],
-                    offset,
+                    blur,
+                    offset: elevation_offset(blur),
                     color: shadow_color,
                     blur_style: flui_painting::paint::BlurStyle::Normal,
                     blend_mode: BlendMode::SrcOver,
@@ -331,7 +292,7 @@ impl DrawBatcher {
             vertices: shadow_vertices,
             indices: shadow_indices,
             device_bounds,
-            sigma: style.sigma,
+            blur: style.blur,
             offset: style.offset,
             color: style.color,
             blur_style: style.blur_style,
@@ -368,30 +329,25 @@ impl DrawBatcher {
         if crate::record::clip_geometry::ValidatedAffine::try_new(matrix).is_err() {
             return false;
         }
-        let scale = f64::from(state.max_scale());
-        if !(scale > 0.0 && scale.is_finite()) {
-            return false;
-        }
 
         let Some(fitted) = Self::fit_shadow_rrect(rrect) else {
             return false;
         };
-        let sigma_dev = (f64::from(elevation) * scale) as f32;
-        let dev_offset = glam::Vec2::new(0.0, elevation * 0.5 * (scale as f32));
-        if !(sigma_dev.is_finite() && dev_offset.is_finite()) {
+        let Some(blur) = state.carried_blur(f64::from(elevation)) else {
             return false;
-        }
+        };
+        let dev_offset = glam::Vec2::from(elevation_offset(blur));
         let Some(frame) = Self::shadow_affine_frame(
             &matrix,
             fitted.rect,
-            f64::from(sigma_dev) * 3.0,
+            blur.lengths(),
             (f64::from(dev_offset.x), f64::from(dev_offset.y)),
         ) else {
             return false;
         };
         let (outer_radii_x, outer_radii_y) = Self::shadow_radii(&fitted);
         let shadow_color = color.with_opacity(f64::from(color.opacity()) * 0.32);
-        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, shadow_color);
+        let params = crate::record::effects::ShadowParams::new(dev_offset, elevation, shadow_color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
@@ -412,12 +368,6 @@ impl DrawBatcher {
     /// `circle`, `oval`, `rsuperellipse`) through `ShadowInstance` and
     /// `shadow.wgsl` in zero extra render passes and zero new pipelines
     /// (ADR-0455 §2).
-    ///
-    /// Applies only under a conformal 2D transform (orthogonal basis columns
-    /// of equal length), where both device-axis row norms equal `max_scale`
-    /// and the local Gaussian stays isotropic in device pixels; an
-    /// anisotropic scale or a shear falls through to the path coverage blur
-    /// (`device_mask_sigma`).
     pub(super) fn try_draw_analytic_mask_blur(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -444,26 +394,14 @@ impl DrawBatcher {
         if crate::record::clip_geometry::ValidatedAffine::try_new(matrix).is_err() {
             return false;
         }
-        let col0 = matrix.x_axis.x.hypot(matrix.x_axis.y);
-        let col1 = matrix.y_axis.x.hypot(matrix.y_axis.y);
-        let scale = col0.max(col1);
-        if !(col0.is_finite() && col1.is_finite() && scale > 0.0 && scale.is_finite()) {
-            return false;
-        }
-        let (u0x, u0y) = (matrix.x_axis.x / scale, matrix.x_axis.y / scale);
-        let (u1x, u1y) = (matrix.y_axis.x / scale, matrix.y_axis.y / scale);
-        if (col0 - col1).abs() > 1e-5 * scale || (u0x * u1x + u0y * u1y).abs() > 1e-5 {
-            return false;
-        }
         let Some(fitted) = Self::fit_shadow_rrect(rrect) else {
             return false;
         };
-        let sigma_dev = (sigma * scale) as f32;
-        if !sigma_dev.is_finite() {
+        let Some(blur) = state.carried_blur(sigma) else {
             return false;
-        }
+        };
         let Some(frame) =
-            Self::shadow_affine_frame(&matrix, fitted.rect, f64::from(sigma_dev) * 3.0, (0.0, 0.0))
+            Self::shadow_affine_frame(&matrix, fitted.rect, blur.lengths(), (0.0, 0.0))
         else {
             return false;
         };
@@ -474,7 +412,7 @@ impl DrawBatcher {
             BlurStyle::Outer => SHADOW_FLAG_MASK_OUTER,
             BlurStyle::Inner => SHADOW_FLAG_MASK_INNER,
         };
-        let params = crate::record::effects::ShadowParams::new(glam::Vec2::ZERO, sigma_dev, color);
+        let params = crate::record::effects::ShadowParams::new(glam::Vec2::ZERO, sigma as f32, color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
@@ -540,7 +478,7 @@ impl DrawBatcher {
     fn shadow_affine_frame(
         matrix: &glam::DMat4,
         rect: flui_foundation::geometry::Rect<f64>,
-        device_expand: f64,
+        sigma: [f64; 2],
         dev_offset: (f64, f64),
     ) -> Option<ShadowAffineFrame> {
         let m00 = matrix.x_axis.x;
@@ -551,7 +489,7 @@ impl DrawBatcher {
         let ty = matrix.w_axis.y;
 
         let det = m00 * m11 - m01 * m10;
-        if !det.is_finite() || det.abs() <= 1e-18 || !device_expand.is_finite() {
+        if !det.is_finite() || det.abs() <= 1e-18 {
             return None;
         }
         let inv_det = 1.0 / det;
@@ -601,12 +539,12 @@ impl DrawBatcher {
             max_x = max_x.max(dx).max(dx_unshifted);
             max_y = max_y.max(dy).max(dy_unshifted);
         }
-        let margin = 2.0 + device_expand.max(0.0);
+        let [margin_x, margin_y] = sigma.map(|sigma| 2.0 + 3.0 * sigma);
         let bounds = [
-            (min_x - margin) as f32,
-            (min_y - margin) as f32,
-            (max_x - min_x + margin * 2.0) as f32,
-            (max_y - min_y + margin * 2.0) as f32,
+            (min_x - margin_x) as f32,
+            (min_y - margin_y) as f32,
+            (max_x - min_x + margin_x * 2.0) as f32,
+            (max_y - min_y + margin_y * 2.0) as f32,
         ];
         if !(bounds.into_iter().all(f32::is_finite) && bounds[2] > 0.0 && bounds[3] > 0.0) {
             return None;
@@ -669,10 +607,6 @@ impl DrawBatcher {
             return;
         }
 
-        let scale = f64::from(state.max_scale());
-        if !(scale > 0.0 && scale.is_finite()) {
-            return;
-        }
         let fitted = match side {
             BoxShadowSide::Outer => Self::fit_shadow_rrect(&silhouette),
             // The canvas records it with the corners it has, some of them longer than a side
@@ -682,12 +616,14 @@ impl DrawBatcher {
         let Some(fitted) = fitted else {
             return;
         };
-        let sigma_dev = (f64::from(sigma.get()) * scale) as f32;
+        // An inset shadow may have no blur; its hole then has a sharp edge.
+        let blurred = state.carried_blur(f64::from(sigma.get()));
+        let (sigma, reach) = blurred.map_or((0.0, [0.0; 2]), |blur| (sigma.get(), blur.lengths()));
         let dev_offset_x = matrix.x_axis.x * offset.dx + matrix.y_axis.x * offset.dy;
         let dev_offset_y = matrix.x_axis.y * offset.dx + matrix.y_axis.y * offset.dy;
         let dev_offset = glam::Vec2::new(dev_offset_x as f32, dev_offset_y as f32);
         let spread_f32 = spread as f32;
-        if !(sigma_dev.is_finite() && dev_offset.is_finite() && spread_f32.is_finite()) {
+        if !(dev_offset.is_finite() && spread_f32.is_finite()) {
             return;
         }
 
@@ -698,12 +634,12 @@ impl DrawBatcher {
                 Self::shadow_affine_frame(
                     &matrix,
                     fitted.rect,
-                    f64::from(sigma_dev) * 3.0,
+                    reach,
                     (dev_offset_x, dev_offset_y),
                 ),
             ),
             BoxShadowSide::Inset { .. } => {
-                if sigma_dev <= 1e-5
+                if blurred.is_none()
                     && dev_offset_x.abs() <= 1e-6
                     && dev_offset_y.abs() <= 1e-6
                     && spread <= 0.0
@@ -720,7 +656,7 @@ impl DrawBatcher {
                     [inner_w, inner_h],
                     // An inset shadow is cut to `fitted.rect`, so neither its blur nor its
                     // offset widens the quad.
-                    Self::shadow_affine_frame(&matrix, fitted.rect, 0.0, (0.0, 0.0)),
+                    Self::shadow_affine_frame(&matrix, fitted.rect, [0.0; 2], (0.0, 0.0)),
                 )
             }
         };
@@ -728,7 +664,7 @@ impl DrawBatcher {
             return;
         };
         let (outer_radii_x, outer_radii_y) = Self::shadow_radii(&fitted);
-        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, color);
+        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma, color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
@@ -1026,49 +962,7 @@ impl DrawBatcher {
                 && paint.blend_mode == BlendMode::SrcOver
                 && !paint.has_shader()
             {
-                let orient_rect = |rect: Rect<f64>| {
-                    Rect::from_ltrb(
-                        rect.left().min(rect.right()),
-                        rect.top().min(rect.bottom()),
-                        rect.left().max(rect.right()),
-                        rect.top().max(rect.bottom()),
-                    )
-                };
-                let analytic_shape = if let Some(rrect) = path.rrect_hint() {
-                    Some((rrect, 0_u32))
-                } else if let Some(rse) = path.rsuperellipse_hint() {
-                    Some((
-                        flui_foundation::geometry::RRect::from_rect_and_corners(
-                            rse.outer_rect(),
-                            rse.tl_radius(),
-                            rse.tr_radius(),
-                            rse.br_radius(),
-                            rse.bl_radius(),
-                        ),
-                        crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
-                    ))
-                } else if let Some(rect) = path.rect_hint() {
-                    Some((
-                        flui_foundation::geometry::RRect::from_rect_circular(
-                            orient_rect(rect),
-                            0.0,
-                        ),
-                        0_u32,
-                    ))
-                } else {
-                    path.oval_hint().map(|rect| {
-                        let oriented = orient_rect(rect);
-                        (
-                            flui_foundation::geometry::RRect::from_rect_elliptical(
-                                oriented,
-                                oriented.width() * 0.5,
-                                oriented.height() * 0.5,
-                            ),
-                            0_u32,
-                        )
-                    })
-                };
-                if let Some((rrect, shape_flag)) = analytic_shape
+                if let Some((rrect, shape_flag)) = analytic_silhouette(path)
                     && rrect.rect.width() > 0.0
                     && rrect.rect.height() > 0.0
                     && Self::try_draw_analytic_mask_blur(
@@ -1084,7 +978,7 @@ impl DrawBatcher {
                 }
             }
 
-            if let Some(sigma) = device_mask_sigma(state, filter)
+            if let Some(blur) = state.carried_blur(filter.sigma())
                 && let Some((vertices, indices)) =
                     tessellate_outline(&mut self.tessellator, target.segment, path, paint)
             {
@@ -1094,7 +988,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PathShadowStyle {
-                        sigma,
+                        blur,
                         offset: [0.0, 0.0],
                         color: paint.color.to_rgba_f32_array(),
                         blur_style: filter.style(),
@@ -1400,6 +1294,45 @@ impl DrawBatcher {
 
 // ─── Module-level helpers ─────────────────────────────────────────────────────
 
+/// The rounded box that `path` was made as, sides in order, with the `SHADOW_FLAG_*` of its
+/// corners: what one analytic instance of `shadow.wgsl` blurs. `None` for any other path.
+fn analytic_silhouette(path: &Path) -> Option<(flui_foundation::geometry::RRect, u32)> {
+    use flui_foundation::geometry::RRect;
+
+    let sorted = |rect: Rect<f64>| {
+        Rect::from_ltrb(
+            rect.left().min(rect.right()),
+            rect.top().min(rect.bottom()),
+            rect.left().max(rect.right()),
+            rect.top().max(rect.bottom()),
+        )
+    };
+    if let Some(rrect) = path.rrect_hint() {
+        return Some((rrect, 0));
+    }
+    if let Some(rse) = path.rsuperellipse_hint() {
+        let rrect = RRect::from_rect_and_corners(
+            rse.outer_rect(),
+            rse.tl_radius(),
+            rse.tr_radius(),
+            rse.br_radius(),
+            rse.bl_radius(),
+        );
+        return Some((
+            rrect,
+            crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
+        ));
+    }
+    if let Some(rect) = path.rect_hint() {
+        return Some((RRect::from_rect_circular(sorted(rect), 0.0), 0));
+    }
+    let oval = sorted(path.oval_hint()?);
+    Some((
+        RRect::from_rect_elliptical(oval, oval.width() * 0.5, oval.height() * 0.5),
+        0,
+    ))
+}
+
 /// The local-space bounding box of tessellated positions; empty at the origin
 /// for no positions.
 fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
@@ -1414,22 +1347,11 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
     Rect::from_ltrb(left, top, right, bottom)
 }
 
-/// The device standard deviations, along x and y, of `filter`'s blur under
-/// the CTM: its logical sigma times each device axis's scale
-/// ([`GpuStateStack::device_blur_scales`]), so a scale of `(2, 0.5)` blurs
-/// four times wider across than down. `None` when either is not finite and
-/// positive.
-fn device_mask_sigma(
-    state: &GpuStateStack,
-    filter: flui_painting::paint::MaskFilter,
-) -> Option<[f32; 2]> {
-    let sigma = state
-        .device_blur_scales()
-        .map(|scale| (filter.sigma() * scale) as f32);
-    sigma
-        .iter()
-        .all(|sigma| sigma.is_finite() && *sigma > 0.0)
-        .then_some(sigma)
+/// Where the shadow of an elevation lands beside its path, in device pixels: half of what the
+/// map makes of the elevation, its blur's sigma, down the device.
+fn elevation_offset(blur: DeviceKernel) -> [f32; 2] {
+    let [_, down] = blur.lengths();
+    [0.0, (0.5 * down) as f32]
 }
 
 /// The paint a tessellated stroke thinner than a pixel draws with

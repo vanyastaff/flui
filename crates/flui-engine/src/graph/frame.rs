@@ -747,37 +747,37 @@ impl FrameGraphBuilder<'_> {
                 pass: mask_pass,
                 texture: mask,
             });
-            let across = self.transient("Path Shadow Blur Across", tile.extent, COVERAGE_FORMAT);
-            let across_pass = self.frame.graph.add_pass(
-                "Path Shadow Blur Across Pass",
+            let blurred = self.transient("Path Shadow First Blur", tile.extent, COVERAGE_FORMAT);
+            let first_pass = self.frame.graph.add_pass(
+                "Path Shadow First Blur Pass",
                 PassKind::Filter,
                 |pass| {
                     pass.read(mask)
-                        .write_color(across, Some(wgpu::Color::TRANSPARENT));
+                        .write_color(blurred, Some(wgpu::Color::TRANSPARENT));
                 },
             );
             self.frame.steps.push(Step {
-                pass: across_pass,
-                texture: across,
+                pass: first_pass,
+                texture: blurred,
             });
             let format = self.format();
-            let down = self.transient("Path Shadow Blur Down Pass", tile.extent, format);
-            let down_pass =
+            let shadow = self.transient("Path Shadow Second Blur Pass", tile.extent, format);
+            let second_pass =
                 self.frame
                     .graph
-                    .add_pass("Path Shadow Blur Down Pass", PassKind::Filter, |pass| {
-                        pass.read(across)
+                    .add_pass("Path Shadow Second Blur Pass", PassKind::Filter, |pass| {
+                        pass.read(blurred)
                             .read(mask)
-                            .write_color(down, Some(wgpu::Color::TRANSPARENT));
+                            .write_color(shadow, Some(wgpu::Color::TRANSPARENT));
                     });
             self.frame.steps.push(Step {
-                pass: down_pass,
-                texture: down,
+                pass: second_pass,
+                texture: shadow,
             });
             self.frame
                 .graph
                 .add_pass("Path Shadow Composite", PassKind::Composite, |pass| {
-                    pass.read(down).write_color(attachment, None);
+                    pass.read(shadow).write_color(attachment, None);
                 });
         }
         self.push_plan(StagePlan::PathShadow {
