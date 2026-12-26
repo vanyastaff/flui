@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use flui_app::Application;
 use flui_app::testing::{AppRun, HeadlessPlatform, HeadlessRun, HeadlessRunHandle};
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
-use flui_interaction::events::{PointerKind, make_down_event};
+use flui_interaction::events::{PointerKind, make_down_event, make_up_event};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_native::testing::HeadlessHostWindow;
 use flui_platform::popup::{
@@ -17,7 +18,10 @@ use flui_platform::{PlatformInput, PlatformWindow as _};
 use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_view::{NewWindow, OpenWindow, WindowHandle, WindowPopup};
-use flui_widgets::{Listener, RawButton, SizedBox, Text};
+use flui_widgets::{
+    Directionality, GestureCommand, Intent, Listener, MenuAnchor, RawButton, SizedBox, Text,
+    WidgetsApp,
+};
 
 /// A root that hands its window out.
 #[derive(Clone, StatefulView)]
@@ -284,3 +288,49 @@ fn a_press_of_the_agent_dismisses_the_popups_of_the_others() {
     drop(other);
     t.finish();
 }
+
+/// The page of a menu is drawn on the surface its window gave the popup, and the renderer lets go
+/// of the surface as the popup is taken away.
+///
+/// Red-check: leave `route_popup_surface` out of `follow_surface`, or `draw_popups` out of
+/// `RasterSlot::pump`.
+#[test]
+fn a_menu_is_drawn_on_the_surface_of_its_popup() {
+    let button = MenuAnchor::new(|menu, _| {
+        SizedBox::new(100.0, 40.0)
+            .child(RawButton::new(Text::new("Export")).on_pressed(move |ctx| menu.toggle(ctx)))
+    })
+    .item(GestureCommand::new("Export CSV", Export));
+    let page = Directionality::new(TextDirection::Ltr, button);
+    let platform = HeadlessPlatform::new().with_window_placement();
+    let run = HeadlessRun::start_on(Application::new(), WidgetsApp::new(page), platform);
+    let turns = || (0..8).for_each(|_| run.run_owner_turn());
+    turns();
+    let native = run.open_windows().remove(0);
+    let renderer = run.renderer(&native).expect("the window has a renderer");
+    assert_eq!(native.popups(), []);
+
+    let at = Offset::new(50.0, 20.0);
+    for event in [
+        make_down_event(at, PointerKind::Mouse),
+        make_up_event(at, PointerKind::Mouse),
+    ] {
+        native.inject_event(PlatformInput::Pointer(event.expect("finite")));
+    }
+    turns();
+    let shown = native.popups();
+    let [menu] = &shown[..] else {
+        panic!("the menu is on a popup: {shown:?}");
+    };
+    let drawn = renderer.popup_frames_presented(menu.id);
+    assert!(drawn.is_some_and(|frames| frames > 0), "{drawn:?}");
+
+    native.simulate_popup(menu.id, PopupEvent::Dismissed(PopupDismissal::PressOutside));
+    assert_eq!(renderer.popup_frames_presented(menu.id), None, "let go of");
+    turns();
+    assert_eq!(renderer.popup_frames_presented(menu.id), None);
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Export;
+impl Intent for Export {}

@@ -10,10 +10,10 @@ use flui_engine::{
     Error as EngineError, FrameLatency, PendingSurface, Result as EngineResult,
     executor::{PresentOutcome, RasterBackend, SlotConfig, SlotId, SlotTarget},
 };
-use flui_foundation::FrameStamp;
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::{FrameStamp, PopupId};
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, WindowId};
 
@@ -39,7 +39,10 @@ struct Shared {
     device: Device,
     /// The window the next attached slot draws, set before its attach.
     expected: Option<WindowId>,
+    /// The popup of which window the next attached slot draws, in place of a window.
+    expected_popup: Option<(WindowId, PopupId)>,
     windows: Vec<Window>,
+    popups: Vec<Popup>,
 }
 
 #[derive(Default)]
@@ -65,6 +68,15 @@ struct Device {
     adapter: Option<String>,
     /// The explicit memory budget the host configured on the backend.
     memory_budget: Option<u64>,
+}
+
+/// A popup of a window, whose slot draws the page.
+struct Popup {
+    window: WindowId,
+    id: PopupId,
+    /// `None` once detached.
+    slot: Option<SlotId>,
+    presented: u64,
 }
 
 struct Window {
@@ -118,6 +130,11 @@ impl Shared {
             .iter_mut()
             .rev()
             .find(|window| window.slot == Some(slot))
+    }
+
+    fn popup(&mut self, slot: SlotId) -> Option<&mut Popup> {
+        let mut popups = self.popups.iter_mut();
+        popups.find(|popup| popup.slot == Some(slot))
     }
 }
 
@@ -205,6 +222,16 @@ impl StandInRenderer {
         self.shared.lock().device.adoptions
     }
 
+    /// Frames the surface of `popup`, one of this window's, presented; `None` where it has no slot
+    /// (none yet, or no more).
+    #[must_use]
+    pub fn popup_frames_presented(&self, popup: PopupId) -> Option<u64> {
+        let shared = self.shared.lock();
+        let mut popups = shared.popups.iter().rev();
+        let shown = popups.find(|shown| (shown.window, shown.id) == (self.window, popup))?;
+        shown.slot.map(|_| shown.presented)
+    }
+
     /// Whether this window's slot was detached.
     #[must_use]
     pub fn is_released(&self) -> bool {
@@ -247,6 +274,13 @@ impl StandInRenderers {
         self.shared.lock().expected = Some(window);
     }
 
+    /// Name the popup the next attached slot draws, by the slot of its window.
+    pub(super) fn expect_popup(&self, window: SlotId, popup: PopupId) {
+        let mut shared = self.shared.lock();
+        let of = shared.slot(window).map(|window| window.id);
+        shared.expected_popup = of.map(|window| (window, popup));
+    }
+
     /// The stand-in of `window`, once a slot drew it.
     pub(crate) fn of(&self, window: WindowId) -> Option<StandInRenderer> {
         self.shared.lock().window(window)?;
@@ -278,6 +312,10 @@ impl StandInBackend {
             // A fault the test asked for, not a broken invariant.
             std::panic::panic_any("injected panic in a stand-in frame");
         }
+        if let Some(popup) = shared.popup(slot) {
+            popup.presented = popup.presented.saturating_add(1);
+            return Ok(PresentOutcome::Presented);
+        }
         let window = shared
             .slot(slot)
             .expect("BUG: the executor renders only an attached slot");
@@ -297,6 +335,15 @@ impl RasterBackend for StandInBackend {
         _config: SlotConfig,
     ) -> EngineResult<()> {
         let mut shared = self.shared.lock();
+        if let Some((window, id)) = shared.expected_popup.take() {
+            shared.popups.push(Popup {
+                window,
+                id,
+                slot: Some(slot),
+                presented: 0,
+            });
+            return Ok(());
+        }
         let id = shared
             .expected
             .take()
@@ -391,7 +438,11 @@ impl RasterBackend for StandInBackend {
         self.present(slot)
     }
     fn detach(&mut self, slot: SlotId) {
-        if let Some(window) = self.shared.lock().slot(slot) {
+        let mut shared = self.shared.lock();
+        if let Some(popup) = shared.popup(slot) {
+            popup.slot = None;
+        }
+        if let Some(window) = shared.slot(slot) {
             window.released = true;
             window.slot = None;
         }

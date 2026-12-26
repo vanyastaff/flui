@@ -26,7 +26,7 @@ use static_assertions::assert_not_impl_any;
 
 use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
 use flui_platform::input::pointer::PointerEvent;
-use flui_platform::popup::PopupEvent;
+use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
     WindowHandler,
@@ -1148,6 +1148,21 @@ impl WindowDelivery {
     /// Deliver what became of popup `id` of the window (ADR-0536 §4, §9).
     pub(crate) fn dispatch_popup(&self, id: flui_foundation::PopupId, event: PopupEvent) {
         self.drain(Delivery::Popup(id, event));
+    }
+
+    /// Tell the handler of a surface popup `id` has or is about to lose (ADR-0536 §5), at once
+    /// even when a method of it runs: the host destroys a released surface as this returns.
+    pub(crate) fn dispatch_popup_surface(
+        &self,
+        id: flui_foundation::PopupId,
+        change: PopupSurfaceChange,
+    ) {
+        match call(&self.handler(), |handler| {
+            handler.popup_surface_changed(id, change);
+        }) {
+            Called::Panicked(failure) => failure.resume(),
+            Called::Vacant | Called::Returned(()) => {}
+        }
     }
 }
 
