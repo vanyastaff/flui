@@ -20,13 +20,19 @@ use flui_widgets::{
 
 const HEADER: f64 = 40.0;
 
+/// How tall the row at an index is.
+type HeightOf = fn(usize) -> f64;
+
+/// The nodes made for the cells of the rows at some indexes.
+type Nodes = Rc<RefCell<Vec<(usize, Rc<FocusNode>)>>>;
+
 /// A cell `height` tall named `name`.
 fn cell(height: f64, name: &str) -> BoxedView {
     SizedBox::new(100.0, height).child(Text::new(name)).boxed()
 }
 
 /// `count` rows, each `height` tall, under a header.
-fn table(count: usize, extent: RowExtent, height: fn(usize) -> f64) -> SliverTable {
+fn table(count: usize, extent: RowExtent, height: HeightOf) -> SliverTable {
     SliverTable::new([TrackSize::Flex(1.0)], extent, count, move |index| {
         TableRow::new(vec![cell(height(index), &format!("Row {index}"))])
     })
@@ -83,7 +89,7 @@ fn reveal_puts_an_unbuilt_row_below_the_header_and_keeps_the_focus() {
 /// them put the row at its place.
 #[test]
 fn a_row_of_an_estimated_height_reaches_its_place() {
-    let heights: [(f64, fn(usize) -> f64); 2] = [
+    let heights: [(f64, HeightOf); 2] = [
         (20.0, |index| 50.0 + (index % 3) as f64 * 10.0),
         (120.0, |index| 30.0 + (index % 3) as f64 * 10.0),
     ];
@@ -289,7 +295,7 @@ fn a_controller_drives_the_table_that_holds_it() {
 
 #[test]
 fn a_focused_row_outlives_the_band() {
-    let nodes: Rc<RefCell<Vec<(usize, Rc<FocusNode>)>>> = Rc::default();
+    let nodes: Nodes = Rc::default();
     for extent in [RowExtent::fixed(40.0), RowExtent::content(20.0)] {
         nodes.borrow_mut().clear();
         let scroll = ScrollController::new();
