@@ -14643,6 +14643,7 @@ fn harness_table_with_a_row_index_is_a_row_of_nodes() {
     );
     RenderBox::describe_semantics_configuration(&row, &mut config);
     assert_eq!(config.role(), SemanticsRole::Row);
+    assert_eq!(config.row_index(), third);
     assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
 }
 
