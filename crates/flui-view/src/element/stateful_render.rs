@@ -2,6 +2,7 @@
 //! one render object in the same element (ADR-0322 §4).
 
 use flui_foundation::RenderId;
+use flui_foundation::panic::FirstPanic;
 
 use super::{
     arity::ElementArity,
@@ -193,10 +194,9 @@ where
         unmount_render_object(&mut self.render_id, core, owner);
     }
 
-    fn drop_state(&mut self) {
-        // Declared first, so it drops second, also when the state's destructor panics.
-        let _published = std::mem::take(&mut self.publication);
-        drop(self.state.take());
+    fn drop_state(&mut self, failure: &mut FirstPanic) {
+        failure.retire(self.state.take());
+        self.publication.retire(failure);
     }
 
     fn on_activate(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {

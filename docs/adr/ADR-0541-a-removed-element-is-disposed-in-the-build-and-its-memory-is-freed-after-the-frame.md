@@ -176,8 +176,9 @@ The close of a presentation, the drop of its owners and a memory-pressure notice
 
 ### §4 A panic
 
-- A panic of `dispose`, of a hook or of a render object's `detach` is recorded in the build, and a panic of the
-  `State`'s destructor goes on out of the removal once the subtree has left, all as today.
+- A panic of `dispose`, of a hook or of a render object's `detach` is recorded in the build. A panic of a destructor of
+  the `State` or of a value it published goes on out of the removal once the subtree has left, the first of
+  several, and each of them drops under `FirstPanic::retire`.
 - A late destructor runs under `FirstPanic::retire`, one value at a time. The rest of the batch is destroyed,
   and the first panic is reported at once through `UiRuntime::report_contained_panic`, with the type of the
   view or render object that raised it. It does not join the build's recovered panics, which the next frame

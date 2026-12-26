@@ -214,8 +214,9 @@ impl ElementTree {
     /// Eager removal refuses an exhausted slot generation before teardown.
     /// The current occupant remains live; keyed soft removal does not free a slot.
     ///
-    /// Raises the first panic of the application, of an unmount hook or of a destructor of the
-    /// state, once the element has left the tree.
+    /// Raises the first panic of a destructor of the application that runs here, such as the one of
+    /// the state, once the element has left the tree. A panic of `dispose` or of an unmount hook is
+    /// recorded with the build instead.
     pub fn remove(
         &mut self,
         id: ElementId,
@@ -285,9 +286,8 @@ impl ElementTree {
     ///
     /// # Panics
     ///
-    /// Raises the first panic of a destructor or an unmount hook of the
-    /// application, `failure` before any here, once the element has left the
-    /// tree.
+    /// Raises the first panic of a destructor of the application, `failure` before any here, once
+    /// the element has left the tree.
     fn unmount_and_free(
         &mut self,
         index: usize,
@@ -321,7 +321,7 @@ impl ElementTree {
         }
 
         // Last of what an application can time its code by (ADR-0541 §1).
-        failure.contain(|| node.element_mut().drop_state());
+        node.element_mut().drop_state(&mut failure);
 
         if failure.is_held() {
             failure.retire(node);
@@ -589,7 +589,7 @@ impl ElementTree {
     ///
     /// An exhausted slot generation refuses removal before teardown or key
     /// unregistration, leaving the current occupant live.
-    /// Raises the first panic of the application as [`remove`](Self::remove) does.
+    /// Raises the first panic of a destructor as [`remove`](Self::remove) does.
     pub fn remove_finalized(
         &mut self,
         id: ElementId,

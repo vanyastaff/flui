@@ -38,16 +38,25 @@ impl ProvidedValue for Dropped {
     }
 }
 
-/// What each view of this file holds: its log, a value of its own and whether its state panics.
+/// A second provided type, since an element publishes one value of each.
+struct Another(#[expect(dead_code, reason = "held for its destructor")] Dropped);
+
+impl ProvidedValue for Another {
+    fn update_should_notify(&self, _old: &Self) -> bool {
+        false
+    }
+}
+
+/// What each view of this file holds: its log, a value of its own and whether its state and what it provides panic in their drop.
 #[derive(Clone)]
 struct Held {
     log: Log,
-    state_panics: bool,
+    panics: bool,
     _view: Rc<Dropped>,
 }
 
 impl Held {
-    fn new(log: &Log, state_panics: bool) -> Self {
+    fn new(log: &Log, panics: bool) -> Self {
         let view = Dropped {
             log: Rc::clone(log),
             entry: "view",
@@ -55,7 +64,7 @@ impl Held {
         };
         Self {
             log: Rc::clone(log),
-            state_panics,
+            panics,
             _view: Rc::new(view),
         }
     }
@@ -64,16 +73,18 @@ impl Held {
         State(Dropped {
             log: Rc::clone(&self.log),
             entry: "state",
-            panics: self.state_panics,
+            panics: self.panics,
         })
     }
 
     fn provide(&self, values: &mut Provided<'_>) {
-        values.value(Dropped {
+        let provided = |entry| Dropped {
             log: Rc::clone(&self.log),
-            entry: "provided",
-            panics: false,
-        });
+            entry,
+            panics: self.panics,
+        };
+        values.value(provided("provided"));
+        values.value(Another(provided("another")));
     }
 }
 
@@ -201,9 +212,9 @@ const KINDS: [(&str, MakeView, bool); 4] = [
 
 /// Mounts and builds the view that `make` gives, and removes it: what the log says while the
 /// element that left is still held, whether the removal panicked, and the log at the end.
-fn remove(make: MakeView, state_panics: bool) -> (Vec<&'static str>, bool, Vec<&'static str>) {
+fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, bool, Vec<&'static str>) {
     let log = Log::default();
-    let view = make(Held::new(&log, state_panics));
+    let view = make(Held::new(&log, panics));
     let mut tree = ElementTree::new();
     let mut owner = BuildOwner::new();
     let root = tree.mount_root(&view, &mut owner.element_owner_mut());
@@ -224,7 +235,7 @@ fn remove(make: MakeView, state_panics: bool) -> (Vec<&'static str>, bool, Vec<&
 #[test]
 fn a_state_and_what_it_provided_drop_in_the_removal_and_the_view_after_it() {
     for (kind, make, has_state) in KINDS {
-        let mut expected = vec!["provided"];
+        let mut expected = vec!["provided", "another"];
         if has_state {
             expected.insert(0, "state");
         }
@@ -235,13 +246,18 @@ fn a_state_and_what_it_provided_drop_in_the_removal_and_the_view_after_it() {
     }
 }
 
-/// A state whose destructor panics leaves the order as it is: the removal raises the panic once
-/// everything has dropped.
+/// Destructors of the state and of each provided value that all panic leave the order as it is, and
+/// the removal raises the first panic once everything has dropped.
 #[test]
-fn a_state_that_panics_in_its_drop_takes_what_it_provided_with_it() {
-    for (kind, make, _) in KINDS.into_iter().filter(|(.., has_state)| *has_state) {
+fn destructors_that_panic_leave_the_removal_whole() {
+    for (kind, make, has_state) in KINDS {
         let (in_removal, has_panicked, _) = remove(make, true);
         assert!(has_panicked, "{kind}");
-        assert_eq!(in_removal, ["state", "provided", "view"], "{kind}");
+        let states = usize::from(!has_state);
+        assert_eq!(
+            in_removal,
+            ["state", "provided", "another", "view"][states..],
+            "{kind}"
+        );
     }
 }

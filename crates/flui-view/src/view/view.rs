@@ -7,6 +7,7 @@
 
 use std::any::{Any, TypeId};
 
+use flui_foundation::panic::FirstPanic;
 use flui_rendering::parent_data::SliverSlot;
 
 /// An element's depth in the element tree (root = 0), as stamped by
@@ -540,8 +541,14 @@ pub trait ElementBase: Any + 'static {
     /// here and not with the element because authors release through `Drop` as well as through
     /// `dispose`. It outlives the hooks because it holds the tokens that keep them registered.
     ///
+    /// Each value is retired by `failure`, which holds the first panic of a destructor.
+    ///
     /// The default does nothing: such an element owns no state.
-    fn drop_state(&mut self) {}
+    #[expect(
+        unused_variables,
+        reason = "the default body ignores its argument; its name documents the signature an override receives"
+    )]
+    fn drop_state(&mut self, failure: &mut FirstPanic) {}
 
     /// Activate this Element (re-inserted into tree).
     ///

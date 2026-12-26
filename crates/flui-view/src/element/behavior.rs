@@ -414,8 +414,15 @@ where
     /// published. The last thing of a removal, once `on_unmount` and the unmount hooks have
     /// run and no ID resolves to the element.
     ///
+    /// Each value is retired by `failure` on its own, so one whose destructor panics leaves the
+    /// others to drop outside its unwind.
+    ///
     /// Default is a no-op. A behavior that owns such a value overrides it.
-    fn drop_state(&mut self) {}
+    #[expect(
+        unused_variables,
+        reason = "the default body ignores its argument; its name documents the signature an override receives"
+    )]
+    fn drop_state(&mut self, failure: &mut FirstPanic) {}
 
     /// Called after view update to perform behavior-specific reactions.
     #[expect(
@@ -782,8 +789,8 @@ where
         self.publication.release(core.self_id(), owner);
     }
 
-    fn drop_state(&mut self) {
-        self.publication = Publication::default();
+    fn drop_state(&mut self, failure: &mut FirstPanic) {
+        self.publication.retire(failure);
     }
 
     fn build_into_views(
@@ -1174,10 +1181,9 @@ where
         );
     }
 
-    fn drop_state(&mut self) {
-        // Declared first, so it drops second, also when the state's destructor panics.
-        let _published = std::mem::take(&mut self.publication);
-        drop(self.state.take());
+    fn drop_state(&mut self, failure: &mut FirstPanic) {
+        failure.retire(self.state.take());
+        self.publication.retire(failure);
     }
 
     /// Run `ViewState::activate` under the same containment shape as
@@ -1788,8 +1794,8 @@ where
         self.stateful.on_unmount(core, owner);
     }
 
-    fn drop_state(&mut self) {
-        <StatefulBehavior<V> as ElementBehavior<V, A>>::drop_state(&mut self.stateful);
+    fn drop_state(&mut self, failure: &mut FirstPanic) {
+        <StatefulBehavior<V> as ElementBehavior<V, A>>::drop_state(&mut self.stateful, failure);
     }
 
     fn on_update(&mut self, core: &ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
