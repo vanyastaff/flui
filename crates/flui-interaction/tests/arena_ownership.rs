@@ -959,9 +959,13 @@ pub(crate) fn an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact() {
 }
 
 /// Who took a steady gesture along `heading` in steps of `step`: a vertical list, the viewer around
-/// it, or neither. A `mode` that pans gets one finger; one that needs a pinch gets two going
-/// opposite ways, each over a list of its own.
-fn taker_of_a_drag(heading: Offset<f64>, step: f64, mode: ScaleStartMode) -> [bool; 2] {
+/// it, or neither. Of two `fingers` the second goes the opposite way, over a list of its own.
+fn taker_of_a_drag(
+    heading: Offset<f64>,
+    step: f64,
+    mode: ScaleStartMode,
+    fingers: usize,
+) -> [bool; 2] {
     let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
     let lane = InteractionLane::try_new().expect("owner lane");
     let (listed, viewed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
@@ -995,10 +999,6 @@ fn taker_of_a_drag(heading: Offset<f64>, step: f64, mode: ScaleStartMode) -> [bo
             route
         })
     });
-    let fingers = match mode {
-        ScaleStartMode::Scale => 2,
-        _ => 1,
-    };
     let send = |finger: usize, event: &PointerEvent| {
         lane.enter(|| {
             binding.handle_pointer_event(event, |_| routes[finger].clone());
@@ -1007,7 +1007,7 @@ fn taker_of_a_drag(heading: Offset<f64>, step: f64, mode: ScaleStartMode) -> [bo
         });
     };
     let pointers = [id(1), id(2)];
-    let from = [at(0.0, 0.0), at(100.0, 0.0)];
+    let from = [at(100.0, 0.0), at(200.0, 0.0)];
     for finger in 0..fingers {
         let event = down(pointers[finger], from[finger], PointerKind::Touch);
         send(finger, &event);
@@ -1036,12 +1036,14 @@ pub(crate) fn a_viewer_leaves_a_list_the_drag_along_its_axis() {
     for (heading, list_owns) in [
         (at(10.0, 17.0), true),
         (at(16.9, 17.0), true),
+        (at(17.0, 17.0), true),
+        (at(17.0, 16.9), false),
         (at(17.0, 10.0), false),
         (at(17.0, 0.0), false),
     ] {
         for step in [1.0, 19.0, 40.0] {
             assert_eq!(
-                taker_of_a_drag(heading, step, ScaleStartMode::PanOrScale),
+                taker_of_a_drag(heading, step, ScaleStartMode::PanOrScale, 1),
                 [list_owns, !list_owns],
                 "[list, viewer] of a drag along {heading:?} in steps of {step}"
             );
@@ -1053,6 +1055,8 @@ pub(crate) fn a_viewer_leaves_a_list_the_drag_along_its_axis() {
 /// along the axis of the list under it. Red-check: claim a pinch by each finger's motion, and the
 /// lists take it.
 pub(crate) fn a_viewer_takes_a_pinch_over_two_lists() {
-    let pinch = taker_of_a_drag(at(-10.0, 17.0), 1.0, ScaleStartMode::Scale);
-    assert_eq!(pinch, [false, true], "[list, viewer] of a pinch");
+    for mode in [ScaleStartMode::Scale, ScaleStartMode::PanOrScale] {
+        let pinch = taker_of_a_drag(at(-10.0, 17.0), 1.0, mode, 2);
+        assert_eq!(pinch, [false, true], "[list, viewer] of a pinch: {mode:?}");
+    }
 }
