@@ -23,7 +23,7 @@ The behavior families, each at one arity:
 | `StatelessBehavior` | `Single` | `view.build()`; publishes what `provide` writes |
 | `ProxyBehavior` | `Single` | `view.child()` pass-through |
 | `StatefulBehavior<V>` | `Single` | owns `V::State`, `init_state`/`dispose`; publishes what the state's `provide` writes |
-| `InheritedBehavior<V>` | `Single` | cached `V::Data`; publishes the view itself |
+| `InheritedBehavior<V>` | `Single` | publishes the view itself, which it shares with the core |
 | `AnimatedBehavior<V>` | `Single` | composes `StatefulBehavior<V>` |
 | `ParentDataBehavior` | `Single` | proxy-shaped parent-data tag |
 | `RenderBehavior<V>` | `Variable` | owns the render object |
