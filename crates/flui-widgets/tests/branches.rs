@@ -912,7 +912,7 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
 /// Consecutive entries are of one branch, each branch not shown is parked once
 /// with its stack from the root, and one Back takes one entry.
 fn check_branches(app: &mut App, case: &str) {
-    fn branch(location: &String) -> &str {
+    fn branch(location: &str) -> &str {
         match location.split('/').nth(1).expect("an absolute path") {
             "item" => "",
             first => first,
@@ -925,7 +925,7 @@ fn check_branches(app: &mut App, case: &str) {
         let one_run = under != "about" && over != "about";
         assert!(!one_run || under == over, "{case}: {stack:?} mixes two");
     }
-    let parked: Vec<_> = all[stack.len()..].iter().map(branch).collect();
+    let parked: Vec<_> = all[stack.len()..].iter().map(|it| branch(it)).collect();
     let mut runs = parked.clone();
     runs.dedup();
     let once = |run: &&str| runs.iter().filter(|it| **it == *run).count() == 1;
