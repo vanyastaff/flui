@@ -332,11 +332,11 @@ fn draws_that_share_a_scissor_look_as_under_their_own() {
     );
 }
 
-/// Pictures, frames, gradients and names that each fill a rounded clip of their own take the
+/// Pictures, circles, frames, gradients and names that each fill a rounded clip of their own take the
 /// calls of ones under no clip, whose twelve take one, but for what the names' pages add.
 ///
 /// Red-check: leave `DrawSegment::share_scissors` out, and the last column is the calls of each
-/// kind: a box and a letter carry their scissors where early-Z draws them.
+/// kind: a box, a circle among them, and a letter carry their scissors where early-Z draws them.
 #[test]
 fn draws_that_fill_a_clip_each_take_one_call() {
     let mut stage = Stage::new(SIZE);
@@ -365,7 +365,7 @@ fn draws_that_fill_a_clip_each_take_one_call() {
     };
     for (kind, apart) in [
         (2, 12),
-        (3, 12),
+        (3, 1),
         (5, 12),
         (8, 12),
         (9, 12),

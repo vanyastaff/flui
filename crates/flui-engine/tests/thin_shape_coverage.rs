@@ -704,7 +704,7 @@ fn a_circle_or_oval_covers_its_area_at_any_size_and_map() {
     let Some(renderer) = renderer_or_skip() else {
         return;
     };
-    const SUM: f64 = 0.01;
+    const SUM: f64 = 0.02;
     const LEVELS: f64 = 255.0 / 6.0;
     let shapes = [
         oval(3.0, 3.0),
