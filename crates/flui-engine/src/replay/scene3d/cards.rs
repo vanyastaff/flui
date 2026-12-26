@@ -16,7 +16,7 @@ use super::{
     IsolatedSurface, SpatialViewport,
     bindings::GroupLayouts,
     cleared_image, load_material_color_image,
-    passes::{ScenePass, SceneShape, SceneTargets, draw_composite},
+    passes::{SceneShape, SceneTargets, draw_composite},
     uniforms::ProjectiveCardUniforms,
 };
 
@@ -192,13 +192,11 @@ impl GpuReplay {
                 pipelines: pipes_3d,
                 samplers: &scenes.samplers,
             };
-            let group =
-                scenes
-                    .bind_groups
-                    .wboit_resolve(device, &layouts, translucent.accumulated());
+            let (composite, sampled) =
+                translucent.composite("CardScene3d WBOIT Resolve Pass", image.view());
+            let group = scenes.bind_groups.wboit_resolve(device, &layouts, sampled);
             draw_composite(
-                &mut ScenePass::composite("CardScene3d WBOIT Resolve Pass", image.view())
-                    .begin(encoder),
+                &mut composite.begin(encoder),
                 &pipes_3d.wboit_resolve_pipeline,
                 &group,
             );

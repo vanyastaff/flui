@@ -96,8 +96,8 @@ impl GpuReplay {
         let instances = drawn_instances(scene, device);
         let shadow_light = shadow_light(scene).filter(|_| !instances.is_empty());
         // Whether the recording draws every instance with every texture its
-        // material names at the samples the scene asks for: only such an
-        // image may be kept.
+        // material names at the samples the scene asks for and the device has:
+        // only such an image may be kept.
         let mut complete = instances.len() == scene.instances().len();
 
         // The textures and buffers the draws name. The mipmaps go into the
@@ -278,15 +278,13 @@ impl GpuReplay {
                 pipelines: pipes_3d,
                 samplers: &scenes.samplers,
             };
+            let (composite, sampled) =
+                translucent.composite("Scene3d WBOIT Resolve Pass", resolved.view());
             recording.push_pass(
-                ScenePass::composite("Scene3d WBOIT Resolve Pass", resolved.view()),
+                composite,
                 SceneDraws::Composite {
                     pipeline: pipes_3d.wboit_resolve_pipeline.clone(),
-                    group: scenes.bind_groups.wboit_resolve(
-                        device,
-                        &layouts,
-                        translucent.accumulated(),
-                    ),
+                    group: scenes.bind_groups.wboit_resolve(device, &layouts, sampled),
                 },
                 encoder,
             );

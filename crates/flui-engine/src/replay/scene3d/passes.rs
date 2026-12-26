@@ -102,23 +102,6 @@ impl ScenePass {
         }
     }
 
-    /// The pass that draws the accumulated colour of the translucent draws over
-    /// `image`.
-    pub(super) fn composite(label: &'static str, image: &wgpu::TextureView) -> Self {
-        Self {
-            label,
-            color: smallvec![ColorTarget {
-                view: image.clone(),
-                resolve: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            }],
-            depth: None,
-        }
-    }
-
     pub(super) fn label(&self) -> &'static str {
         self.label
     }
@@ -168,7 +151,8 @@ pub(super) struct SceneShape {
     pub(super) px: (u32, u32),
     /// The format of the scene's image.
     pub(super) format: wgpu::TextureFormat,
-    /// The samples the scene asks for.
+    /// The samples it draws at where the memory ledger allows them: those the
+    /// scene asks for and its pipelines have on this device.
     pub(super) samples: Samples,
     /// Whether anything in the scene composites through WBOIT.
     pub(super) translucent: bool,
@@ -190,7 +174,7 @@ pub(super) struct SceneTargets {
 }
 
 impl SceneTargets {
-    /// The targets of a scene of `shape`. It draws at the samples it asks for
+    /// The targets of a scene of `shape`. It draws at the samples of its shape
     /// unless the memory ledger's hard limit refuses its four-sample
     /// attachments; then at one, as a refused 2D pass does (ADR-0454 §3), and
     /// the frame counts a sample downgrade.
@@ -236,7 +220,14 @@ impl SceneTargets {
                 Ok([depth]) => depth,
                 // A scene cannot draw without a depth, so it takes one of the
                 // scenes' own, which ask for no admission.
-                Err(_refused) => scenes.kept_depth(device, shape.px, Samples::One),
+                Err(refused) => {
+                    tracing::debug!(
+                        requested = refused.requested,
+                        limit = refused.limit,
+                        "a 3D scene draws with a depth the memory ledger's hard limit refused"
+                    );
+                    scenes.kept_depth(device, shape.px, Samples::One)
+                }
             },
             translucent: None,
         }
@@ -331,11 +322,6 @@ pub(super) struct TranslucentTargets {
 }
 
 impl TranslucentTargets {
-    /// The accumulation and the weight, for the composite to sample.
-    pub(super) fn accumulated(&self) -> [&wgpu::TextureView; 2] {
-        [&self.accum, &self.weight]
-    }
-
     /// The pass of the translucent draws, which test the opaque depth and
     /// write none.
     pub(super) fn accumulation(&self, label: &'static str) -> ScenePass {
@@ -357,6 +343,28 @@ impl TranslucentTargets {
                 },
             }),
         }
+    }
+
+    /// The pass that draws the accumulated colour over `image`, and the
+    /// accumulation and the weight it samples.
+    pub(super) fn composite(
+        &self,
+        label: &'static str,
+        image: &wgpu::TextureView,
+    ) -> (ScenePass, [&wgpu::TextureView; 2]) {
+        let pass = ScenePass {
+            label,
+            color: smallvec![ColorTarget {
+                view: image.clone(),
+                resolve: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            }],
+            depth: None,
+        };
+        (pass, [&self.accum, &self.weight])
     }
 }
 
@@ -382,12 +390,24 @@ mod tests {
 
     const PX: (u32, u32) = (64, 48);
     const TEXELS: u64 = 64 * 48;
-    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-    /// The bytes of one sample of a texel.
+    const SDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    /// The format of an HDR window, which the accumulation target has too.
+    const HDR: wgpu::TextureFormat = WBOIT_ACCUM_FORMAT;
+    /// The bytes of one sample of a texel; `COLOR` in `SDR`.
     const COLOR: u64 = 4;
     const DEPTH: u64 = 4;
     const ACCUM: u64 = 8;
     const WEIGHT: u64 = 2;
+
+    /// A scene of `PX` whose image has `format`.
+    fn shape(format: wgpu::TextureFormat, samples: Samples, translucent: bool) -> SceneShape {
+        SceneShape {
+            px: PX,
+            format,
+            samples,
+            translucent,
+        }
+    }
 
     /// What a painter lends a scene on a device that validates every call and
     /// draws nothing.
@@ -421,14 +441,8 @@ mod tests {
             painter
         }
 
-        fn take(&mut self, samples: Samples, translucent: bool) -> (SceneTargets, GpuWork) {
+        fn take(&mut self, shape: SceneShape) -> (SceneTargets, GpuWork) {
             let mut encoder = FrameEncoder::new(&self.device, Some("targets"));
-            let shape = SceneShape {
-                px: PX,
-                format: FORMAT,
-                samples,
-                translucent,
-            };
             let targets = SceneTargets::take(
                 shape,
                 &self.device,
@@ -451,14 +465,64 @@ mod tests {
         }
     }
 
-    /// The passes of a scene with `targets` into `image`, in the order they run.
-    fn passes_of(targets: &SceneTargets, image: &wgpu::TextureView) -> Vec<ScenePass> {
-        let mut passes = vec![targets.opaque("opaque", image, wgpu::Color::RED)];
-        if let Some(translucent) = targets.translucent() {
-            passes.push(translucent.accumulation("accumulation"));
-            passes.push(ScenePass::composite("composite", image));
+    /// A pass of a scene, and the textures its draws sample.
+    struct Step {
+        pass: ScenePass,
+        sampled: Vec<wgpu::TextureView>,
+    }
+
+    impl Step {
+        fn new(pass: ScenePass) -> Self {
+            let sampled = Vec::new();
+            Self { pass, sampled }
         }
-        passes
+
+        /// What it reads of the passes before it.
+        fn reads(&self) -> Vec<wgpu::TextureView> {
+            let color = self
+                .pass
+                .color
+                .iter()
+                .filter(|target| matches!(target.ops.load, wgpu::LoadOp::Load))
+                .map(|target| &target.view);
+            let depth = self
+                .pass
+                .depth
+                .iter()
+                .filter(|target| matches!(target.ops.load, wgpu::LoadOp::Load))
+                .map(|target| &target.view);
+            color.chain(depth).chain(&self.sampled).cloned().collect()
+        }
+
+        /// What it leaves for the passes after it.
+        fn leaves(&self) -> Vec<wgpu::TextureView> {
+            let color = self.pass.color.iter().filter_map(|target| {
+                target
+                    .resolve
+                    .as_ref()
+                    .or_else(|| (target.ops.store == wgpu::StoreOp::Store).then_some(&target.view))
+            });
+            let depth = self
+                .pass
+                .depth
+                .iter()
+                .filter(|target| target.ops.store == wgpu::StoreOp::Store)
+                .map(|target| &target.view);
+            color.chain(depth).cloned().collect()
+        }
+    }
+
+    /// The passes of a scene with `targets` into `image`, in the order they
+    /// run; its shadow map, which every scene shares, is not among them.
+    fn steps_of(targets: &SceneTargets, image: &wgpu::TextureView) -> Vec<Step> {
+        let mut steps = vec![Step::new(targets.opaque("opaque", image, wgpu::Color::RED))];
+        if let Some(translucent) = targets.translucent() {
+            steps.push(Step::new(translucent.accumulation("accumulation")));
+            let (pass, sampled) = translucent.composite("composite", image);
+            let sampled = sampled.map(Clone::clone).to_vec();
+            steps.push(Step { pass, sampled });
+        }
+        steps
     }
 
     /// In each shape of scene a pass loads only what an earlier one stored,
@@ -469,102 +533,82 @@ mod tests {
     fn a_pass_loads_what_one_stored_and_drops_what_none_reads() {
         // The bytes of a texel in the shared attachments and in the scenes'
         // own targets.
+        let kept_four = 4 * DEPTH + ACCUM + WEIGHT;
         let shapes = [
-            (Samples::One, false, DEPTH, 0),
-            (Samples::One, true, 0, DEPTH + ACCUM + WEIGHT),
-            (Samples::Four, false, 4 * (COLOR + DEPTH), 0),
+            (shape(SDR, Samples::One, false), DEPTH, 0),
+            (shape(SDR, Samples::One, true), 0, DEPTH + ACCUM + WEIGHT),
+            (shape(SDR, Samples::Four, false), 4 * (COLOR + DEPTH), 0),
             (
-                Samples::Four,
-                true,
+                shape(SDR, Samples::Four, true),
                 4 * (COLOR + ACCUM + WEIGHT),
-                4 * DEPTH + ACCUM + WEIGHT,
+                kept_four,
+            ),
+            // The colour and the accumulation are one texture.
+            (
+                shape(HDR, Samples::Four, true),
+                4 * (ACCUM + WEIGHT),
+                kept_four,
             ),
         ];
-        for (samples, translucent, shared, kept) in shapes {
-            let shape = format!("{samples:?}, translucent: {translucent}");
+        for (shape, shared, kept) in shapes {
+            let case = format!(
+                "{:?}, {:?}, translucent: {}",
+                shape.format, shape.samples, shape.translucent
+            );
             let mut painter = Painter::new();
-            let (targets, work) = painter.take(samples, translucent);
-            assert_eq!(targets.samples(), samples, "{shape}");
-            assert_eq!(work.sample_downgrades, 0, "{shape}");
-            assert_eq!(painter.texel_bytes(), (shared, kept), "{shape}");
+            let (targets, work) = painter.take(shape);
+            assert_eq!(targets.samples(), shape.samples, "{case}");
+            assert_eq!(work.sample_downgrades, 0, "{case}");
+            assert_eq!(painter.texel_bytes(), (shared, kept), "{case}");
 
-            let image = painter
-                .resources
-                .layer_texture_pool_mut()
-                .acquire(PX.0, PX.1, FORMAT);
-            let passes = passes_of(&targets, image.view());
-            assert_eq!(passes.len(), if translucent { 3 } else { 1 }, "{shape}");
+            let image =
+                painter
+                    .resources
+                    .layer_texture_pool_mut()
+                    .acquire(PX.0, PX.1, shape.format);
+            let steps = steps_of(&targets, image.view());
+            let count = if shape.translucent { 3 } else { 1 };
+            assert_eq!(steps.len(), count, "{case}");
 
-            // What each pass reads of the passes before it.
-            let reads = |pass: &ScenePass| -> Vec<wgpu::TextureView> {
-                let color = pass
-                    .color
-                    .iter()
-                    .filter(|target| matches!(target.ops.load, wgpu::LoadOp::Load))
-                    .map(|target| target.view.clone());
-                let depth = pass
-                    .depth
-                    .iter()
-                    .filter(|target| matches!(target.ops.load, wgpu::LoadOp::Load))
-                    .map(|target| target.view.clone());
-                let sampled = targets
-                    .translucent()
-                    .filter(|_| pass.label() == "composite")
-                    .into_iter()
-                    .flat_map(|translucent| translucent.accumulated().map(Clone::clone));
-                color.chain(depth).chain(sampled).collect()
-            };
-            // What each leaves for the passes after it.
-            let leaves = |pass: &ScenePass| -> Vec<wgpu::TextureView> {
-                let color = pass.color.iter().filter_map(|target| {
-                    target.resolve.clone().or_else(|| {
-                        (target.ops.store == wgpu::StoreOp::Store).then(|| target.view.clone())
-                    })
-                });
-                let depth = pass
-                    .depth
-                    .iter()
-                    .filter(|target| target.ops.store == wgpu::StoreOp::Store)
-                    .map(|target| target.view.clone());
-                color.chain(depth).collect()
-            };
-            for (at, pass) in passes.iter().enumerate() {
-                let label = pass.label();
-                for read in reads(pass) {
+            for (at, step) in steps.iter().enumerate() {
+                let label = step.pass.label();
+                let (reads, leaves) = (step.reads(), step.leaves());
+                for read in &reads {
                     assert!(
-                        passes[..at]
+                        steps[..at]
                             .iter()
-                            .any(|before| leaves(before).contains(&read)),
-                        "{shape}: the {label} pass reads what no pass left"
+                            .any(|before| before.leaves().contains(read)),
+                        "{case}: the {label} pass reads what no pass left"
                     );
                 }
-                for left in leaves(pass) {
+                for left in &leaves {
                     assert!(
-                        left == *image.view()
-                            || passes[at + 1..]
+                        left == image.view()
+                            || steps[at + 1..]
                                 .iter()
-                                .any(|after| reads(after).contains(&left)),
-                        "{shape}: the {label} pass leaves what no pass reads"
+                                .any(|after| after.reads().contains(left)),
+                        "{case}: the {label} pass leaves what no pass reads"
                     );
                 }
-                let views = pass.color.iter().map(|target| &target.view);
-                for view in views.chain(pass.depth.iter().map(|target| &target.view)) {
+                let color = step.pass.color.iter().map(|target| &target.view);
+                let depth = step.pass.depth.iter().map(|target| &target.view);
+                for view in color.chain(depth) {
                     let is_memoryless = view
                         .texture()
                         .usage()
                         .contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT);
-                    let is_its_own = !reads(pass).contains(view) && !leaves(pass).contains(view);
-                    assert_eq!(is_memoryless, is_its_own, "{shape}: the {label} pass");
+                    let is_its_own = !reads.contains(view) && !leaves.contains(view);
+                    assert_eq!(is_memoryless, is_its_own, "{case}: the {label} pass");
                 }
             }
             assert!(
-                leaves(&passes[passes.len() - 1]).contains(image.view()),
-                "{shape}: the last pass leaves the image"
+                steps[count - 1].leaves().contains(image.view()),
+                "{case}: the last pass leaves the image"
             );
 
             let mut encoder = FrameEncoder::new(&painter.device, Some("scene passes"));
-            for pass in &passes {
-                drop(pass.begin(&mut encoder));
+            for step in &steps {
+                drop(step.pass.begin(&mut encoder));
             }
             painter.queue.submit(encoder.finish());
         }
@@ -607,7 +651,7 @@ mod tests {
         for (admitted, asked, translucent, drawn, downgrades, held) in cases {
             let case = format!("{admitted} B a texel, {asked:?}, translucent: {translucent}");
             let mut painter = Painter::admitting(admitted * TEXELS);
-            let (targets, work) = painter.take(asked, translucent);
+            let (targets, work) = painter.take(shape(SDR, asked, translucent));
             assert_eq!(targets.samples(), drawn, "{case}");
             assert_eq!(targets.translucent().is_some(), translucent, "{case}");
             assert_eq!(work.sample_downgrades, downgrades, "{case}");

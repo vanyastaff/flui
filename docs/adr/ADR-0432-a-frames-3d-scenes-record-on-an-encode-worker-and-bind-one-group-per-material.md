@@ -140,8 +140,8 @@ triple of material views. `GpuWork` counts are unchanged: each draw still sets i
 
 ### 2. A worker per painter, buffers placed by splits
 
-- Good, because order is the submission's, which the GPU guarantees, and the scene's own graph
-  keeps its culling and `StoreOp` synthesis unchanged.
+- Good, because order is the submission's, which the GPU guarantees, and the scene's own passes
+  keep their order and their loads and stores.
 - Good, because a job owns clones of `Send + Sync` handles (ADR-0323 §2 `job`, `worker-result`).
 - Bad, because a frame with scenes submits up to four buffers instead of one.
 
