@@ -1,4 +1,4 @@
-//! Whether the semantics walk reaches one render node from another.
+//! Whether the render objects between two nodes present the lower one to the semantics walk.
 
 use flui_foundation::RenderId;
 
@@ -12,10 +12,11 @@ impl PipelineOwner {
     /// ([`visits_child_for_semantics`](crate::traits::RenderObject::visits_child_for_semantics)).
     ///
     /// The answer is that of the render objects as they are now, and is there whether or not the
-    /// owner collects semantics. It says nothing of layout, so a node that waits for its first one
-    /// is presented, nor of what is above `within`, such as a dialog that takes the reader away
-    /// from the whole page. `false` where `within` is not `id` or a node above it. Costs the nodes
-    /// between the two.
+    /// owner collects semantics. The walk also leaves out what the last layout did not place, what a
+    /// clip leaves nothing of and what a later sibling blocks; none of these is asked here, so a node
+    /// that waits for its first layout is presented. Nor is what is above `within`, such as a dialog
+    /// that takes the reader away from the whole page. `false` where `within` is not `id` or a node
+    /// above it. Costs the nodes between the two.
     #[must_use]
     pub fn presents_to_semantics(&self, id: RenderId, within: RenderId) -> bool {
         let tree = self.render_tree();
