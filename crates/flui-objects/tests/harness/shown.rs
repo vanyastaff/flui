@@ -2233,7 +2233,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         LazySliver::Grid => 240,
         _ => 40,
     };
-    let frame = |pins: &BTreeSet<usize>| {
+    let frame = |pins: &[usize]| {
         // A scrollable answers `ScrollIntoView` above its viewport, which
         // keeps a laid-out row past the cache addressable.
         let mut revealing = SemanticsConfiguration::new();
@@ -2254,8 +2254,8 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         run.pump();
         run
     };
-    let unpinned = frame(&BTreeSet::new());
-    let run = frame(&BTreeSet::from([0]));
+    let unpinned = frame(&[]);
+    let run = frame(&[0]);
     let id = run.id("sliver");
     let row = run.id("item0");
     assert_eq!(
@@ -2318,7 +2318,7 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
         ))))
     };
     let mut list = RenderSliverList::new(COUNT, 50.0);
-    let _impact = list.set_pinned_indices(&BTreeSet::from([0]));
+    let _impact = list.set_pinned(&[0]);
     let list = (0..COUNT).fold(sliver_node(list).label("sliver"), |list, index| {
         let child = if index == 0 {
             row(50.0)

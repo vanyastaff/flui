@@ -23,9 +23,9 @@ pub mod reconcile_event;
 pub mod test_utils;
 
 pub(crate) use containment::contain_cleanup;
-pub use element_tree::{ElementNode, ElementTree};
 pub(crate) use element_tree::{
-    InsertedChild, ProvisionalOrder, RenderPlace, SeatedReplacement, SubtreeRemoval,
-    enclosing_sparse_child,
+    ChildPlace, InsertedChild, ProvisionalOrder, RenderPlace, SeatedReplacement, SubtreeRemoval,
+    enclosing_lazy_child, stamp_lazy_slot,
 };
+pub use element_tree::{ElementNode, ElementTree};
 pub use reconcile_event::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
