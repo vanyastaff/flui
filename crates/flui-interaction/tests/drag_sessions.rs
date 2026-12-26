@@ -4314,3 +4314,1210 @@ fn resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback() {
         assert!(logged(&f.log).contains(&"B:dropped MOVE".to_owned()));
     });
 }
+
+// --- Session lifecycle, re-entrant tracking, and multi-window offers -----------------------------
+
+#[test]
+fn os_refusal_after_releasing_session_concludes_and_does_not_show_cursor() {
+    in_lane(|f| {
+        let w = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let shown_cursors: Rc<RefCell<Vec<flui_platform::Cursor>>> = Rc::default();
+        let shown_clone = Rc::clone(&shown_cursors);
+        tracker.set_cursor_change_callback(Rc::new(move |_source, cursor| {
+            shown_clone.borrow_mut().push(cursor.clone());
+        }));
+        let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        );
+        let start = drag_and_drop
+            .drag(
+                vec![DragItem::new().with_text("payload")],
+                AllowedActions::new(MOVE, MOVE),
+            )
+            .pointer(PointerSource::new(
+                PointerId::try_from(1_u64).expect("pointer"),
+                PointerKind::Mouse,
+            ))
+            .hit_test(f.hit.clone())
+            .observer(Rc::new(Observer(Rc::clone(&f.log))));
+        let session = f.handle.start(start).expect("drag starts");
+        let mut pending = f.owner.take_pending_os_drags();
+        assert_eq!(pending.len(), 1);
+        let pending = pending.remove(0);
+        let key = pending.key();
+        // Drop the DragSession handle while escalation is in flight.
+        drop(session);
+        shown_cursors.borrow_mut().clear();
+
+        // Now the OS drag source refuses the start, and the host reports the refusal.
+        let result = pending.start(None);
+        assert_eq!(result, Err(NO_OS_DRAG));
+        f.owner.os_drag_refused(key, NO_OS_DRAG);
+
+        let log = logged(&f.log);
+        assert!(
+            log.iter().any(|line| line.starts_with("observer:refused")),
+            "observer must hear of the refusal: {log:?}"
+        );
+        assert!(
+            log.contains(&"observer:ended Cancelled".to_owned()),
+            "released session must conclude as Cancelled on OS refusal: {log:?}"
+        );
+        assert!(
+            !shown_cursors
+                .borrow()
+                .contains(&flui_platform::Cursor::Icon(
+                    flui_platform::CursorIcon::Grabbing
+                )),
+            "released session must not install Grabbing cursor on OS refusal: {:?}",
+            shown_cursors.borrow()
+        );
+        assert!(
+            !f.owner.cancel_on_escape(f.presentation),
+            "concluded session must not remain live in owner"
+        );
+    });
+}
+
+#[test]
+fn cancel_and_hold_inside_dropped_do_not_cancel_committed_drop() {
+    // Subcase 1: session.cancel() inside in-window dropped() must fail with SessionClosed
+    // and observer must hear Dropped, never Cancelled.
+    in_lane(|f| {
+        let spot = f.spot("A", 0.0, 100.0, Some(MOVE));
+        let w = desktop();
+        let session = Rc::new(f.start(Rc::clone(&w), AllowedActions::within(MOVE)));
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(MOVE)));
+
+        let session_for_drop = Rc::clone(&session);
+        let cancel_result = Rc::new(Cell::new(None));
+        let cancel_result_for_drop = Rc::clone(&cancel_result);
+        *spot.on_drop.borrow_mut() = Some(Box::new(move || {
+            cancel_result_for_drop.set(Some(session_for_drop.cancel()));
+        }));
+
+        let outcome = session.pointer_released(at(10.0), None).expect("live");
+        assert_eq!(outcome, Some(DragOutcome::Dropped { action: MOVE }));
+        assert_eq!(
+            cancel_result.get(),
+            Some(Err(DragError::SessionClosed)),
+            "cancel() inside dropped() must be rejected"
+        );
+        assert_eq!(
+            session.outcome(),
+            Some(DragOutcome::Dropped { action: MOVE })
+        );
+        let log = logged(&f.log);
+        assert!(
+            log.contains(&"observer:ended Dropped { action: TransferActions(MOVE) }".to_owned()),
+            "observer must hear Dropped, never Cancelled: {log:?}"
+        );
+        assert!(
+            !log.contains(&"observer:ended Cancelled".to_owned()),
+            "observer must not hear Cancelled for a delivered drop: {log:?}"
+        );
+    });
+
+    // Subcase 2: drag_and_drop.hold() inside paste's dropped() must not cancel the pasting session
+    // and must keep the newly held transfer alive.
+    in_lane(|f| {
+        let spot = f.spot("A", 0.0, 100.0, Some(MOVE));
+        let target = f.probe.spots.borrow()[0].2.clone();
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let drag_and_drop = Rc::new(flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        ));
+        let first_log: Log = Rc::default();
+        let start1 = drag_and_drop
+            .drag(
+                vec![DragItem::new().with_value("first".to_owned())],
+                AllowedActions::within(MOVE),
+            )
+            .observer(Rc::new(Observer(Rc::clone(&first_log))));
+        let first_held = drag_and_drop.hold(start1, MOVE).expect("first held");
+
+        let dnd_for_drop = Rc::clone(&drag_and_drop);
+        let second_held_slot: Rc<RefCell<Option<DragSession>>> = Rc::default();
+        let second_slot_for_drop = Rc::clone(&second_held_slot);
+        *spot.on_drop.borrow_mut() = Some(Box::new(move || {
+            let start2 = dnd_for_drop.drag(
+                vec![DragItem::new().with_value("second".to_owned())],
+                AllowedActions::within(COPY),
+            );
+            let second = dnd_for_drop.hold(start2, COPY).expect("second held");
+            *second_slot_for_drop.borrow_mut() = Some(second);
+        }));
+
+        let pasted = drag_and_drop
+            .paste(
+                target,
+                DragPoint {
+                    global: at(10.0),
+                    local: at(10.0),
+                    time: None,
+                },
+            )
+            .expect("paste succeeds");
+        assert_eq!(pasted, MOVE);
+        assert_eq!(
+            first_held.outcome(),
+            Some(DragOutcome::Dropped { action: MOVE }),
+            "first held transfer must conclude as Dropped"
+        );
+        let first_events = logged(&first_log);
+        assert!(
+            !first_events.contains(&"observer:ended Cancelled".to_owned()),
+            "hold() inside dropped() must not cancel the pasting transfer: {first_events:?}"
+        );
+        let second = second_held_slot
+            .borrow_mut()
+            .take()
+            .expect("second hold stored");
+        assert_eq!(
+            second.outcome(),
+            None,
+            "the newly held transfer from dropped() must remain live"
+        );
+    });
+}
+
+#[test]
+fn escape_cancels_pending_escalation_and_held_transfer_across_windows() {
+    // Subcase 1: EscalationPending cancelled by Escape.
+    in_lane(|f| {
+        let w = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let session = f.start_with(
+            w,
+            AllowedActions::new(MOVE, MOVE),
+            None,
+            vec![DragItem::new().with_text("payload")],
+        );
+        assert!(f.owner.has_pending_os_drags());
+        assert!(
+            f.owner.cancel_on_escape(f.presentation),
+            "Escape must cancel an EscalationPending session"
+        );
+        assert_eq!(session.outcome(), Some(DragOutcome::Cancelled));
+        assert!(
+            !f.owner.has_pending_os_drags(),
+            "Escape must clear pending OS drag"
+        );
+        assert!(f.owner.take_pending_os_drags().is_empty());
+    });
+
+    // Subcase 2: Runtime-held transfer started in window 1 cancelled by Escape in window 2.
+    in_lane(|f| {
+        let second = presentation(2);
+        f.owner.attach_presentation(
+            second,
+            WindowId::try_from_raw(2).expect("window id"),
+            f.hit.clone(),
+        );
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        );
+        let start = drag_and_drop.drag(
+            vec![DragItem::new().with_value("held".to_owned())],
+            AllowedActions::within(MOVE),
+        );
+        let held = drag_and_drop.hold(start, MOVE).expect("held");
+        assert!(
+            f.owner.cancel_on_escape(second),
+            "Escape in another window must cancel a runtime-held transfer"
+        );
+        assert_eq!(held.outcome(), Some(DragOutcome::Cancelled));
+    });
+}
+
+#[test]
+fn escalation_pending_move_returns_escalating_and_release_clears_pending() {
+    in_lane(|f| {
+        let w = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let session = f.start_with(
+            w,
+            AllowedActions::new(MOVE, MOVE),
+            None,
+            vec![DragItem::new().with_text("payload")],
+        );
+        assert!(f.owner.has_pending_os_drags());
+
+        let outcome = moved(&session, 15.0);
+        assert_eq!(
+            outcome,
+            MoveOutcome::Escalating,
+            "pointer_moved during EscalationPending must return Escalating"
+        );
+        assert!(
+            !logged(&f.log).contains(&"observer:moved".to_owned()),
+            "observer:moved must not fire during EscalationPending"
+        );
+
+        let released = session.pointer_released(at(15.0), None).expect("live");
+        assert_eq!(released, Some(DragOutcome::Cancelled));
+        assert!(
+            !f.owner.has_pending_os_drags(),
+            "pointer_released during EscalationPending must clear pending queue"
+        );
+        assert!(f.owner.take_pending_os_drags().is_empty());
+    });
+}
+
+#[test]
+fn panicking_cursor_in_start_does_not_leak_and_declined_paste_leave_panic_keeps_held() {
+    // Subcase 1: Panicking cursor callback during DragHandle::start must not leak Entry.
+    in_lane(|f| {
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        tracker.set_cursor_change_callback(Rc::new(|_source, _cursor| {
+            panic!("cursor callback failed");
+        }));
+        let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        );
+        let start = drag_and_drop
+            .drag(
+                vec![DragItem::new().with_value("payload".to_owned())],
+                AllowedActions::within(MOVE),
+            )
+            .pointer(PointerSource::new(
+                PointerId::try_from(1_u64).expect("pointer"),
+                PointerKind::Mouse,
+            ))
+            .hit_test(f.hit.clone());
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _ = f.handle.start(start);
+        }))
+        .is_err();
+        assert!(panicked, "cursor panic must propagate");
+        assert!(
+            !f.owner.cancel_on_escape(f.presentation),
+            "panicked start must not leave a leaked live session in owner"
+        );
+    });
+
+    // Subcase 2: Declining receiver panicking in drag_left during paste must keep transfer held.
+    in_lane(|f| {
+        let declining = f.spot("Decline", 0.0, 50.0, None);
+        let accepting = f.spot("Accept", 50.0, 100.0, Some(COPY));
+        let decline_target = f.probe.spots.borrow()[0].2.clone();
+        let accept_target = f.probe.spots.borrow()[1].2.clone();
+        let _keep = (&declining, &accepting);
+        *declining.on_leave.borrow_mut() = Some(Box::new(|| {
+            panic!("declining leave failed");
+        }));
+
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        );
+        let start = drag_and_drop.drag(
+            vec![DragItem::new().with_value("keep-me".to_owned())],
+            AllowedActions::within(COPY),
+        );
+        let held = drag_and_drop.hold(start, COPY).expect("held");
+
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _ = drag_and_drop.paste(
+                decline_target,
+                DragPoint {
+                    global: at(10.0),
+                    local: at(10.0),
+                    time: None,
+                },
+            );
+        }))
+        .is_err();
+        assert!(panicked, "drag_left panic must propagate");
+        assert_eq!(
+            held.outcome(),
+            None,
+            "declined paste whose drag_left panicked must not cancel the held transfer"
+        );
+        let pasted = drag_and_drop
+            .paste(
+                accept_target,
+                DragPoint {
+                    global: at(60.0),
+                    local: at(60.0),
+                    time: None,
+                },
+            )
+            .expect("second paste succeeds");
+        assert_eq!(pasted, COPY);
+    });
+}
+
+#[test]
+fn drop_tracker_reentrant_move_and_leave_unregistered_preserve_lifecycle_order() {
+    // Subcase 1: drag_left re-entrantly moves onto entering receiver B -> B:enter before B:move.
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 50.0, Some(COPY));
+        let _b = f.spot("B", 50.0, 100.0, Some(COPY));
+        let w = desktop();
+        let session = Rc::new(f.start(Rc::clone(&w), AllowedActions::within(COPY)));
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+
+        let reentered = Rc::new(Cell::new(false));
+        let session_for_leave = Rc::clone(&session);
+        let reentered_for_leave = Rc::clone(&reentered);
+        *a.on_leave.borrow_mut() = Some(Box::new(move || {
+            if !reentered_for_leave.replace(true) {
+                let _ = session_for_leave.pointer_moved(at(65.0), None);
+            }
+        }));
+
+        let _ = moved(&session, 60.0);
+        let log = logged(&f.log);
+        let b_events: Vec<&String> = log.iter().filter(|e| e.starts_with("B:")).collect();
+        assert_eq!(
+            b_events.first().map(|s| s.as_str()),
+            Some("B:enter"),
+            "B must receive enter before any move: {log:?}"
+        );
+    });
+
+    // Subcase 2: drag_left re-entrantly moves off staying receiver S -> no S:move after S:left.
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 30.0, Some(COPY));
+        let _s = f.spot("S", 0.0, 60.0, Some(COPY));
+        let w = desktop();
+        let session = Rc::new(f.start(Rc::clone(&w), AllowedActions::within(COPY)));
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+
+        let reentered = Rc::new(Cell::new(false));
+        let session_for_leave = Rc::clone(&session);
+        let reentered_for_leave = Rc::clone(&reentered);
+        *a.on_leave.borrow_mut() = Some(Box::new(move || {
+            if !reentered_for_leave.replace(true) {
+                let _ = session_for_leave.pointer_moved(at(90.0), None);
+            }
+        }));
+
+        let _ = moved(&session, 40.0);
+        let log = logged(&f.log);
+        let s_left_idx = log
+            .iter()
+            .position(|e| e == "S:left")
+            .expect("S must have left");
+        let move_after_left = log[s_left_idx + 1..].iter().any(|e| e == "S:move");
+        assert!(
+            !move_after_left,
+            "S must never receive move after left: {log:?}"
+        );
+    });
+
+    // Subcase 3: leave_unregistered delivers drag_left to R2 even when R1 cancels the drag.
+    in_lane(|f| {
+        let r1 = f.unregistered("R1", Some(COPY), None);
+        let r2 = f.unregistered("R2", Some(COPY), None);
+        let t1 = f.register(&r1, 0.0, 100.0);
+        let t2 = f.register(&r2, 0.0, 100.0);
+        let w = desktop();
+        let session = Rc::new(f.start(Rc::clone(&w), AllowedActions::within(COPY)));
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+
+        let session_for_leave = Rc::clone(&session);
+        *r1.on_leave.borrow_mut() = Some(Box::new(move || {
+            let _ = session_for_leave.cancel();
+        }));
+
+        f.dispatch.unregister_local_payload(t1).expect("unregister");
+        f.dispatch.unregister_local_payload(t2).expect("unregister");
+        f.owner.tick(EventTime::from_nanos(1_000_000));
+
+        let log = logged(&f.log);
+        assert!(
+            log.contains(&"R1:left".to_owned()) && log.contains(&"R2:left".to_owned()),
+            "both R1 and R2 must receive drag_left when unregistered together: {log:?}"
+        );
+    });
+}
+
+#[test]
+fn busy_tree_preserves_entered_receivers_and_os_feedback() {
+    in_lane(|f| {
+        let _a = f.spot("A", 0.0, 100.0, Some(COPY));
+        let offer = f.text_offer();
+        let id = offer.id();
+        let here = Point::new(10.0, 10.0);
+
+        f.deliver(
+            f.presentation,
+            DragDropEvent::Entered {
+                offer,
+                allowed: COPY,
+                position: Some(here),
+            },
+        );
+        assert_eq!(
+            f.source.feedback.borrow().last().map(|(_, fb)| fb.accept),
+            Some(Some(COPY))
+        );
+
+        // Simulate TreeBusy (hit returns None) on Moved.
+        f.owner.deliver(
+            f.presentation,
+            DragDropEvent::Moved {
+                id,
+                allowed: COPY,
+                position: Point::new(20.0, 10.0),
+            },
+            &mut |_, _| None,
+        );
+        let log = logged(&f.log);
+        assert!(
+            !log.contains(&"A:left".to_owned()),
+            "TreeBusy must not send drag_left: {log:?}"
+        );
+        assert_eq!(
+            f.source.feedback.borrow().last().map(|(_, fb)| fb.accept),
+            Some(Some(COPY)),
+            "TreeBusy must not decline in the OS"
+        );
+
+        // Simulate TreeBusy on recheck_resting_offers.
+        let changed = f
+            .owner
+            .recheck_resting_offers(f.presentation, &mut |_, _| None);
+        assert!(!changed, "TreeBusy recheck must report no change");
+        assert!(
+            !logged(&f.log).contains(&"A:left".to_owned()),
+            "TreeBusy recheck must not send drag_left"
+        );
+        assert_eq!(
+            f.source.feedback.borrow().last().map(|(_, fb)| fb.accept),
+            Some(Some(COPY)),
+            "TreeBusy recheck must not decline in the OS"
+        );
+    });
+}
+
+#[test]
+fn background_window_does_not_override_feedback_or_clobber_drop() {
+    in_lane(|f| {
+        let win_a = f.presentation;
+        let win_b = presentation(2);
+        let probe_b = Rc::new(Probe {
+            spots: RefCell::new(Vec::new()),
+        });
+        let hit_b = HitTestHandle::new(f.dispatch.clone(), probe_b.clone());
+        f.owner.attach_presentation(
+            win_b,
+            WindowId::try_from_raw(2).expect("window id"),
+            hit_b.clone(),
+        );
+
+        // Window A has a declining receiver; Window B has an accepting receiver that fetches text.
+        let _spot_a = f.spot("A", 0.0, 100.0, None);
+        let spot_b = Rc::new(Spot {
+            name: "B",
+            log: Rc::clone(&f.log),
+            answer: Cell::new(Some(COPY)),
+            on_enter: RefCell::new(None),
+            on_leave: RefCell::new(None),
+            spring: None,
+            scopes: RefCell::default(),
+            values: RefCell::default(),
+            fetch_text: true,
+            fetched: RefCell::default(),
+            on_spring: RefCell::new(None),
+            on_autoscroll: RefCell::new(None),
+            on_drop: RefCell::new(None),
+        });
+        let target_b = f
+            .dispatch
+            .register_local_payload(Rc::new(DropReceiverSlot(spot_b.clone())))
+            .expect("active lane");
+        probe_b.spots.borrow_mut().push((0.0, 100.0, target_b));
+
+        let offer = f.text_offer();
+        let id = offer.id();
+
+        // Offer enters uncommitted window A (held), then moves to committed window B.
+        let held = f.owner.hold(
+            win_a,
+            DragDropEvent::Entered {
+                offer: offer.clone(),
+                allowed: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+        );
+        assert!(held.is_none());
+
+        f.owner.deliver(
+            win_b,
+            DragDropEvent::Entered {
+                offer,
+                allowed: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+            &mut |pos, kind| hit_b.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec()),
+        );
+        assert_eq!(
+            f.source.feedback.borrow().last().map(|(_, fb)| fb.accept),
+            Some(Some(COPY)),
+            "window B answered COPY"
+        );
+
+        // Window A commits its frame and releases its held hover. It must NOT override B's answer.
+        f.release(win_a);
+        let _ = f.owner.recheck_resting_offers(win_a, &mut |pos, kind| {
+            f.hit.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec())
+        });
+        assert_eq!(
+            f.source.feedback.borrow().last().map(|(_, fb)| fb.accept),
+            Some(Some(COPY)),
+            "background window A must not override active window B's DropFeedback"
+        );
+
+        // Offer drops on window B (async fetch keeps OfferState alive).
+        f.owner.deliver(
+            win_b,
+            DragDropEvent::Dropped {
+                id,
+                action: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+            &mut |pos, kind| hit_b.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec()),
+        );
+        assert!(
+            f.source.concluded.borrow().is_empty(),
+            "fetch is still pending"
+        );
+        let feedback_count_at_drop = f.source.feedback.borrow().len();
+
+        // While B's fetch is pending, window A rechecks and also receives a refused Dropped.
+        let _ = f.owner.recheck_resting_offers(win_a, &mut |pos, kind| {
+            f.hit.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec())
+        });
+        f.owner.refuse(
+            win_a,
+            &DragDropEvent::Dropped {
+                id,
+                action: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+        );
+        assert_eq!(
+            f.source.feedback.borrow().len(),
+            feedback_count_at_drop,
+            "no DropFeedback may be sent after the offer dropped"
+        );
+
+        // Complete B's fetch, poll it to mark the payload read, and tick: OS must hear Taken, not Failed!
+        let (_, _, completer) = f.source.requests.borrow_mut().remove(0);
+        completer.complete(Ok(TransferPayload::Text("hello".to_owned())));
+        let mut fetch =
+            std::pin::pin!(spot_b.fetched.borrow_mut().pop().expect("B requested text"));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(
+            std::future::Future::poll(fetch.as_mut(), &mut cx),
+            std::task::Poll::Ready(Ok(TransferPayload::Text(ref text))) if text == "hello"
+        ));
+        f.owner.tick(EventTime::from_nanos(1_000_000));
+        assert_eq!(*f.source.concluded.borrow(), [id]);
+        assert_eq!(
+            *f.source.conclusions.borrow(),
+            [DropConclusion::Taken],
+            "sibling refusal after drop must not clobber Taken into Failed"
+        );
+    });
+}
+
+#[test]
+fn move_panic_syncs_phase_and_cursor_and_escalate_leave_panic_hides_cursor() {
+    // Subcase 1: Receiver panicking during move_session still syncs entry.phase and cursor.
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 50.0, Some(COPY));
+        let b = f.spot("B", 50.0, 100.0, None);
+        let _keep = &b;
+        *a.on_leave.borrow_mut() = Some(Box::new(|| {
+            panic!("leave panic during move");
+        }));
+
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let shown: Rc<RefCell<Vec<flui_platform::Cursor>>> = Rc::default();
+        let shown_clone = Rc::clone(&shown);
+        tracker.set_cursor_change_callback(Rc::new(move |_source, cursor| {
+            shown_clone.borrow_mut().push(cursor.clone());
+        }));
+        let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        );
+        let start = drag_and_drop
+            .drag(
+                vec![DragItem::new().with_value("payload".to_owned())],
+                AllowedActions::within(COPY),
+            )
+            .pointer(PointerSource::new(
+                PointerId::try_from(1_u64).expect("pointer"),
+                PointerKind::Mouse,
+            ))
+            .hit_test(f.hit.clone());
+        let session = f.handle.start(start).expect("drag starts");
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+        assert_eq!(
+            shown.borrow().last(),
+            Some(&flui_platform::Cursor::Icon(
+                flui_platform::CursorIcon::Copy
+            ))
+        );
+
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _ = session.pointer_moved(at(60.0), None);
+        }))
+        .is_err();
+        assert!(panicked, "leave panic must propagate");
+        assert_eq!(
+            shown.borrow().last(),
+            Some(&flui_platform::Cursor::Icon(
+                flui_platform::CursorIcon::NoDrop
+            )),
+            "cursor must update to NoDrop after panicking move onto declining receiver B: {:?}",
+            shown.borrow()
+        );
+        // Verify `entry.phase` was also cleared (releasing now must cancel, not drop on A).
+        assert_eq!(
+            session.pointer_released(at(60.0), None).expect("live"),
+            Some(DragOutcome::Cancelled),
+            "entry.phase must reflect tracker acceptance after panicking move"
+        );
+    });
+
+    // Subcase 1b: Receiver panicking in drag_left while moving onto accepting receiver C
+    // preserves C's acceptance in both `entry.phase` and cursor.
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 50.0, Some(COPY));
+        let _c = f.spot("C", 50.0, 100.0, Some(COPY));
+        *a.on_leave.borrow_mut() = Some(Box::new(|| {
+            panic!("leave panic while moving to accepting receiver");
+        }));
+
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let shown: Rc<RefCell<Vec<flui_platform::Cursor>>> = Rc::default();
+        let shown_clone = Rc::clone(&shown);
+        tracker.set_cursor_change_callback(Rc::new(move |_source, cursor| {
+            shown_clone.borrow_mut().push(cursor.clone());
+        }));
+        let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        );
+        let start = drag_and_drop
+            .drag(
+                vec![DragItem::new().with_value("payload".to_owned())],
+                AllowedActions::within(COPY),
+            )
+            .pointer(PointerSource::new(
+                PointerId::try_from(1_u64).expect("pointer"),
+                PointerKind::Mouse,
+            ))
+            .hit_test(f.hit.clone());
+        let session = f.handle.start(start).expect("drag starts");
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _ = session.pointer_moved(at(60.0), None);
+        }))
+        .is_err();
+        assert!(panicked, "leave panic must propagate");
+        assert_eq!(
+            shown.borrow().last(),
+            Some(&flui_platform::Cursor::Icon(
+                flui_platform::CursorIcon::Copy
+            )),
+            "cursor must stay Copy when C accepted during panicking leave of A"
+        );
+        assert_eq!(
+            session.pointer_released(at(60.0), None).expect("live"),
+            Some(DragOutcome::Dropped { action: COPY }),
+            "entry.phase must keep C's acceptance so release drops on C"
+        );
+        assert!(logged(&f.log).contains(&"C:dropped COPY".to_owned()));
+    });
+
+    // Subcase 2: Receiver panicking in drag_left during escalate still hides the cursor override.
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 100.0, Some(COPY));
+        *a.on_leave.borrow_mut() = Some(Box::new(|| {
+            panic!("leave panic during escalate");
+        }));
+
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let shown: Rc<RefCell<Vec<flui_platform::Cursor>>> = Rc::default();
+        let shown_clone = Rc::clone(&shown);
+        tracker.set_cursor_change_callback(Rc::new(move |_source, cursor| {
+            shown_clone.borrow_mut().push(cursor.clone());
+        }));
+        let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        );
+        let start = drag_and_drop
+            .drag(
+                vec![DragItem::new().with_text("payload")],
+                AllowedActions::new(COPY, COPY),
+            )
+            .pointer(PointerSource::new(
+                PointerId::try_from(1_u64).expect("pointer"),
+                PointerKind::Mouse,
+            ))
+            .hit_test(f.hit.clone());
+        let session = f.handle.start(start).expect("drag starts");
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+        shown.borrow_mut().clear();
+
+        // Moving outside the 100x100 window escalates to OS, triggering A.drag_left which panics.
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _ = session.pointer_moved(Offset::new(200.0, 10.0), None);
+        }))
+        .is_err();
+        assert!(panicked, "drag_left panic during escalate must propagate");
+        assert_eq!(
+            shown.borrow().last(),
+            Some(&flui_platform::Cursor::Icon(
+                flui_platform::CursorIcon::Default
+            )),
+            "cursor override must still be hidden when drag_left panics during escalate: {:?}",
+            shown.borrow()
+        );
+    });
+}
+
+#[test]
+fn dropped_offer_excluded_from_deadlines_held_count_and_resting_count() {
+    in_lane(|f| {
+        let win_a = f.presentation;
+        let win_b = presentation(2);
+        let probe_b = Rc::new(Probe {
+            spots: RefCell::new(Vec::new()),
+        });
+        let hit_b = HitTestHandle::new(f.dispatch.clone(), probe_b.clone());
+        f.owner.attach_presentation(
+            win_b,
+            WindowId::try_from_raw(2).expect("window id"),
+            hit_b.clone(),
+        );
+
+        let _spot_a = f.spring_spot(
+            "A",
+            0.0,
+            100.0,
+            Some(COPY),
+            Some(SpringLoading {
+                delay: Duration::ZERO,
+            }),
+        );
+        let spot_b = Rc::new(Spot {
+            name: "B",
+            log: Rc::clone(&f.log),
+            answer: Cell::new(Some(COPY)),
+            on_enter: RefCell::new(None),
+            on_leave: RefCell::new(None),
+            spring: None,
+            scopes: RefCell::default(),
+            values: RefCell::default(),
+            fetch_text: true,
+            fetched: RefCell::default(),
+            on_spring: RefCell::new(None),
+            on_autoscroll: RefCell::new(None),
+            on_drop: RefCell::new(None),
+        });
+        let target_b = f
+            .dispatch
+            .register_local_payload(Rc::new(DropReceiverSlot(spot_b)))
+            .expect("active lane");
+        probe_b.spots.borrow_mut().push((0.0, 100.0, target_b));
+
+        // Offer 1: resting over A (with armed spring deadline) and dropped on B.
+        let offer1 = f.text_offer();
+        let id1 = offer1.id();
+        f.deliver(
+            win_a,
+            DragDropEvent::Entered {
+                offer: offer1.clone(),
+                allowed: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+        );
+        assert_eq!(f.owner.resting_offer_count(win_a), 1);
+        assert!(f.owner.next_deadline().is_some());
+
+        f.owner.deliver(
+            win_b,
+            DragDropEvent::Entered {
+                offer: offer1,
+                allowed: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+            &mut |pos, kind| hit_b.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec()),
+        );
+        f.owner.deliver(
+            win_b,
+            DragDropEvent::Dropped {
+                id: id1,
+                action: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+            &mut |pos, kind| hit_b.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec()),
+        );
+        assert_eq!(
+            f.owner.resting_offer_count(win_a),
+            0,
+            "dropped offer must not count as resting on sibling window A"
+        );
+        assert_eq!(
+            f.owner.next_deadline(),
+            None,
+            "dropped offer's sibling hover must not arm a deadline that tick skips"
+        );
+
+        // Offer 2: held on uncommitted A, then dropped on B with pending async fetch.
+        let offer2 = f.text_offer();
+        let id2 = offer2.id();
+        assert!(
+            f.owner
+                .hold(
+                    win_a,
+                    DragDropEvent::Entered {
+                        offer: offer2.clone(),
+                        allowed: COPY,
+                        position: Some(Point::new(10.0, 10.0)),
+                    },
+                )
+                .is_none()
+        );
+        assert_eq!(f.owner.held_count(win_a), 1);
+        f.owner.deliver(
+            win_b,
+            DragDropEvent::Entered {
+                offer: offer2,
+                allowed: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+            &mut |pos, kind| hit_b.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec()),
+        );
+        f.owner.deliver(
+            win_b,
+            DragDropEvent::Dropped {
+                id: id2,
+                action: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+            &mut |pos, kind| hit_b.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec()),
+        );
+        assert_eq!(
+            f.owner.held_count(win_a),
+            0,
+            "dropped offer must not keep held_count > 0 on sibling window A"
+        );
+    });
+}
+
+#[test]
+fn drop_tracker_reentrant_enter_spring_load_and_autoscroll_preserve_invariants() {
+    // Subcase 1: Re-entrant move during `drag_entered` still hitting the same receiver
+    // does not fire premature `drag_moved` and preserves `drag_entered`'s acceptance.
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 100.0, Some(COPY));
+        let w = desktop();
+        let session = Rc::new(f.start(Rc::clone(&w), AllowedActions::within(COPY)));
+
+        let reentered = Rc::new(Cell::new(false));
+        let session_for_enter = Rc::clone(&session);
+        let reentered_for_enter = Rc::clone(&reentered);
+        *a.on_enter.borrow_mut() = Some(Box::new(move || {
+            if !reentered_for_enter.replace(true) {
+                let _ = session_for_enter.pointer_moved(at(20.0), None);
+            }
+        }));
+
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+        let log = logged(&f.log);
+        assert_eq!(
+            log.iter().filter(|e| *e == "A:enter").count(),
+            1,
+            "must enter A once: {log:?}"
+        );
+        assert!(
+            !log.contains(&"A:move".to_owned()),
+            "must not deliver drag_moved while drag_entered is on the stack: {log:?}"
+        );
+        assert_eq!(
+            session.pointer_released(at(20.0), None).expect("live"),
+            Some(DragOutcome::Dropped { action: COPY }),
+            "acceptance from drag_entered must stand after re-entrant move on same receiver"
+        );
+    });
+
+    // Subcase 2: Re-entrant leave + re-enter during `drag_entered` does not fire duplicate enter.
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 50.0, Some(COPY));
+        let w = desktop();
+        let session = Rc::new(f.start(Rc::clone(&w), AllowedActions::within(COPY)));
+
+        let reentered = Rc::new(Cell::new(false));
+        let session_for_enter = Rc::clone(&session);
+        let reentered_for_enter = Rc::clone(&reentered);
+        *a.on_enter.borrow_mut() = Some(Box::new(move || {
+            if !reentered_for_enter.replace(true) {
+                let _ = session_for_enter.pointer_moved(at(80.0), None);
+                let _ = session_for_enter.pointer_moved(at(20.0), None);
+            }
+        }));
+
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+        let log = logged(&f.log);
+        assert_eq!(
+            log.iter().filter(|e| *e == "A:enter").count(),
+            1,
+            "re-entrant leave+re-enter during drag_entered must not duplicate A:enter: {log:?}"
+        );
+        assert!(
+            !log.contains(&"A:left".to_owned()),
+            "A returned under pointer before drag_entered finished: {log:?}"
+        );
+    });
+
+    // Subcase 3: Re-entrant move in `spring_loaded` and `autoscroll` skips receivers that left.
+    in_lane(|f| {
+        let r1 = f.spring_spot(
+            "R1",
+            0.0,
+            50.0,
+            Some(COPY),
+            Some(SpringLoading {
+                delay: Duration::ZERO,
+            }),
+        );
+        let r2 = f.spring_spot(
+            "R2",
+            0.0,
+            50.0,
+            Some(COPY),
+            Some(SpringLoading {
+                delay: Duration::ZERO,
+            }),
+        );
+        let _keep = &r2;
+        let w = desktop();
+        let session = Rc::new(f.start(Rc::clone(&w), AllowedActions::within(COPY)));
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+
+        let session_for_spring = Rc::clone(&session);
+        *r1.on_spring.borrow_mut() = Some(Box::new(move || {
+            let _ = session_for_spring.pointer_moved(at(80.0), None);
+        }));
+        *r1.on_autoscroll.borrow_mut() = Some(Box::new(|_| Autoscroll::Idle));
+        *r2.on_autoscroll.borrow_mut() = Some(Box::new(|_| Autoscroll::Scrolling));
+
+        f.owner.tick(EventTime::from_nanos(1_000_000));
+        let log = logged(&f.log);
+        assert!(
+            !log.contains(&"R2:spring".to_owned()),
+            "R2 must not receive spring_loaded after R1's callback moved off R2: {log:?}"
+        );
+        assert!(
+            !log.iter().any(|e| e.starts_with("R2:autoscroll")),
+            "R2 must not receive autoscroll after leaving: {log:?}"
+        );
+    });
+}
+
+#[test]
+fn dropping_handle_in_dropped_paste_hold_decline_escalate_release_and_entered_none() {
+    // Subcase 1: Dropping DragSession handle inside `dropped()` still concludes Dropped.
+    in_lane(|f| {
+        let spot = f.spot("A", 0.0, 100.0, Some(MOVE));
+        let target = f.probe.spots.borrow()[0].2.clone();
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let drag_and_drop = flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        );
+        let first_log: Log = Rc::default();
+        let start = drag_and_drop
+            .drag(
+                vec![DragItem::new().with_value("x".to_owned())],
+                AllowedActions::within(MOVE),
+            )
+            .observer(Rc::new(Observer(Rc::clone(&first_log))));
+        let held_cell = Rc::new(RefCell::new(Some(
+            drag_and_drop.hold(start, MOVE).expect("held"),
+        )));
+        let held_for_drop = Rc::clone(&held_cell);
+        *spot.on_drop.borrow_mut() = Some(Box::new(move || {
+            let _ = held_for_drop.borrow_mut().take();
+        }));
+        assert_eq!(
+            drag_and_drop.paste(
+                target,
+                DragPoint {
+                    global: at(10.0),
+                    local: at(10.0),
+                    time: None,
+                },
+            ),
+            Some(MOVE)
+        );
+        assert!(
+            logged(&first_log)
+                .contains(&"observer:ended Dropped { action: TransferActions(MOVE) }".to_owned()),
+            "dropping DragSession inside dropped() must still conclude Dropped: {:?}",
+            logged(&first_log)
+        );
+    });
+
+    // Subcase 2: Re-entrant `hold()` inside a declining receiver's `drag_entered` cancels the
+    // superseded first transfer rather than leaving it orphaned.
+    in_lane(|f| {
+        let declining = f.spot("Decline", 0.0, 100.0, None);
+        let target = f.probe.spots.borrow()[0].2.clone();
+        let w = desktop();
+        let tracker = flui_interaction::pointer::MouseTracker::new();
+        let drag_and_drop = Rc::new(flui_interaction::drag::DragAndDrop::new(
+            f.handle.clone(),
+            f.presentation,
+            Rc::downgrade(&w),
+            &tracker,
+        ));
+        let start1 = drag_and_drop.drag(
+            vec![DragItem::new().with_value("first".to_owned())],
+            AllowedActions::within(COPY),
+        );
+        let first = drag_and_drop.hold(start1, COPY).expect("first held");
+        let dnd_for_enter = Rc::clone(&drag_and_drop);
+        let second_slot: Rc<RefCell<Option<DragSession>>> = Rc::default();
+        let second_for_enter = Rc::clone(&second_slot);
+        *declining.on_enter.borrow_mut() = Some(Box::new(move || {
+            let start2 = dnd_for_enter.drag(
+                vec![DragItem::new().with_value("second".to_owned())],
+                AllowedActions::within(COPY),
+            );
+            *second_for_enter.borrow_mut() = Some(dnd_for_enter.hold(start2, COPY).expect("s2"));
+        }));
+
+        assert_eq!(
+            drag_and_drop.paste(
+                target,
+                DragPoint {
+                    global: at(10.0),
+                    local: at(10.0),
+                    time: None,
+                },
+            ),
+            None
+        );
+        assert_eq!(
+            first.outcome(),
+            Some(DragOutcome::Cancelled),
+            "superseded held transfer must be cancelled, never orphaned"
+        );
+        assert_eq!(
+            second_slot.borrow().as_ref().expect("s2").outcome(),
+            None,
+            "new held transfer must remain live"
+        );
+    });
+
+    // Subcase 3: release_session after escalate's drag_left panics clears state.pending.
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 100.0, Some(COPY));
+        *a.on_leave.borrow_mut() = Some(Box::new(|| {
+            panic!("escalate leave panic");
+        }));
+        let w = desktop();
+        let session = f.start_with(
+            w,
+            AllowedActions::new(COPY, COPY),
+            None,
+            vec![DragItem::new().with_text("payload")],
+        );
+        assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _ = session.pointer_released(Offset::new(200.0, 10.0), None);
+        }))
+        .is_err();
+        assert!(panicked);
+        assert!(
+            !f.owner.has_pending_os_drags(),
+            "conclude must clear pending OS drags after escalate leave panic"
+        );
+    });
+
+    // Subcase 4: deliver(Entered { position: None }) claims offer.answering so prior window
+    // stops sending DropFeedback.
+    in_lane(|f| {
+        let win_a = f.presentation;
+        let win_b = presentation(2);
+        let probe_b = Rc::new(Probe {
+            spots: RefCell::new(Vec::new()),
+        });
+        let hit_b = HitTestHandle::new(f.dispatch.clone(), probe_b);
+        f.owner
+            .attach_presentation(win_b, WindowId::try_from_raw(2).expect("window id"), hit_b);
+        let _spot_a = f.spot("A", 0.0, 100.0, Some(COPY));
+        let offer = f.text_offer();
+        f.deliver(
+            win_a,
+            DragDropEvent::Entered {
+                offer: offer.clone(),
+                allowed: COPY,
+                position: Some(Point::new(10.0, 10.0)),
+            },
+        );
+        let count_before = f.source.feedback.borrow().len();
+
+        f.owner.deliver(
+            win_b,
+            DragDropEvent::Entered {
+                offer,
+                allowed: COPY,
+                position: None,
+            },
+            &mut |_, _| Some(Vec::new()),
+        );
+        f.probe.spots.borrow_mut().clear();
+        let _ = f.owner.recheck_resting_offers(win_a, &mut |pos, kind| {
+            f.hit.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec())
+        });
+        assert_eq!(
+            f.source.feedback.borrow().len(),
+            count_before,
+            "Entered without position on win_b must claim answering so win_a stops answering"
+        );
+    });
+}

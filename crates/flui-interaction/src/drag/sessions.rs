@@ -33,6 +33,9 @@ pub(crate) enum DragPhase {
     /// Running in its window on pointer capture. `accepted` is the action the
     /// last move was accepted with, if a receiver accepted it.
     InWindow { accepted: Option<TransferActions> },
+    /// Committing a drop to its accepting receiver; cancellation and new holds
+    /// cannot roll the drop back while `dropped()` runs.
+    Dropping,
     /// An OS session was decided on; the host has not entered it yet.
     EscalationPending,
     /// The OS runs the session, or the host is about to start it.
@@ -228,6 +231,12 @@ impl DragSessions {
 
     pub(crate) fn offer_mut(&mut self, id: DataTransferId) -> Option<&mut OfferState> {
         self.offers.iter_mut().find(|offer| offer.id == id)
+    }
+
+    pub(crate) fn has_dropped(&self, id: DataTransferId) -> bool {
+        self.offers
+            .iter()
+            .any(|offer| offer.id == id && offer.record.requests.has_dropped())
     }
 
     /// Whether `offer` is over with nothing to tell the OS: no window hovers
