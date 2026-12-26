@@ -131,7 +131,7 @@ impl BindGroupCache {
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("FLUI Scene3d Shadow BG"),
-                layout: &layouts.pipelines.shadow_bgl,
+                layout: &layouts.pipelines.shadow.group,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: region_binding(buffer, super::uniforms::SHADOW_UNIFORMS_SIZE),
@@ -164,7 +164,7 @@ impl BindGroupCache {
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("FLUI Scene3d Scene BG"),
-                layout: &layouts.pipelines.pbr_scene_bgl,
+                layout: &layouts.pipelines.meshes.scene_group,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -230,7 +230,7 @@ impl BindGroupCache {
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("FLUI Scene3d Material BG"),
-                layout: &layouts.pipelines.pbr_material_bgl,
+                layout: &layouts.pipelines.meshes.material_group,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -280,7 +280,7 @@ impl BindGroupCache {
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("FLUI Scene3d WBOIT Resolve BG"),
-                layout: &layouts.pipelines.wboit_resolve_bgl,
+                layout: &layouts.pipelines.composite.group,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,

@@ -18,6 +18,7 @@ use super::{
     bindings::GroupLayouts,
     cleared_image, load_material_color_image,
     passes::{SceneShape, SceneTargets, draw_composite},
+    pipelines::SidedPipelines,
     uniforms::ProjectiveCardUniforms,
 };
 
@@ -122,7 +123,7 @@ impl GpuReplay {
             resources.count_bind_group_creation();
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Projective Card BG"),
-                layout: &pipes_3d.card_bgl,
+                layout: &pipes_3d.cards.group,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -177,8 +178,7 @@ impl GpuReplay {
         draw_cards(
             &mut opaque.begin(encoder),
             &opaque_cards,
-            &pipes_3d.card_opaque_cull,
-            &pipes_3d.card_opaque_twosided,
+            &pipes_3d.cards.opaque,
         );
         if let Some(translucent) = targets.translucent() {
             draw_cards(
@@ -186,8 +186,7 @@ impl GpuReplay {
                     .accumulation("CardScene3d WBOIT Accum Pass")
                     .begin(encoder),
                 &wboit_cards,
-                &pipes_3d.card_wboit_cull,
-                &pipes_3d.card_wboit_twosided,
+                &pipes_3d.cards.translucent,
             );
             let layouts = GroupLayouts {
                 pipelines: pipes_3d,
@@ -198,7 +197,7 @@ impl GpuReplay {
             let group = scenes.bind_groups.wboit_resolve(device, &layouts, sampled);
             draw_composite(
                 &mut composite.begin(encoder),
-                &pipes_3d.wboit_resolve_pipeline,
+                &pipes_3d.composite.pipeline,
                 &group,
             );
         }
@@ -218,13 +217,12 @@ impl GpuReplay {
 fn draw_cards(
     pass: &mut CountedPass<'_>,
     cards: &[(bool, wgpu::BindGroup)],
-    cull: &wgpu::RenderPipeline,
-    twosided: &wgpu::RenderPipeline,
+    pipelines: &SidedPipelines,
 ) {
     let mut bound = None;
     for (double_sided, group) in cards {
         if bound != Some(*double_sided) {
-            pass.set_pipeline(if *double_sided { twosided } else { cull });
+            pass.set_pipeline(pipelines.of(*double_sided));
             bound = Some(*double_sided);
         }
         pass.set_bind_group(0, group, &[]);

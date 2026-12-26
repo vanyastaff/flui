@@ -312,6 +312,7 @@ impl SceneOwner {
             textures: Table::default(),
             filtered: Table::default(),
             tracked: Table::default(),
+            popups: SmallVec::new(),
             retired_total: 0,
             background,
         })

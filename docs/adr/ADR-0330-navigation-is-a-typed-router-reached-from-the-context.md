@@ -245,15 +245,13 @@ impl<R: Routable> RouterHandle<R> {
 }
 pub struct RouteResult<T> { /* Rc<RefCell<_>>: !Send */ }
 impl<T: 'static> Future for RouteResult<T> {
-    type Output = Result<Option<T>, RouteResultError>; // `Ok(None)`: left without a value
+    type Output = Option<T>; // `None`: left without a value
 }
-#[non_exhaustive]
-pub enum RouteResultError { TypeMismatch { expected: &'static str } }
 ```
 
 The value crosses the stack as `Box<dyn Any>` in the result's `Rc`/`RefCell` channel, and a
-value of another type is `RouteResultError::TypeMismatch`, not a silent `None`. A page or popup
-removed without a value (replaced, swept, its Router unmounted) completes `Ok(None)`, so no
+value of another type than the route declares is refused before the pop (ADR-0443 §6). A page or popup
+removed without a value (replaced, swept, its Router unmounted) completes with `None`, so no
 awaiting caller hangs. The Back key reaches the Router through its pages' `BackIntent`, which
 honours `PopScope` and bubbles to an enclosing navigator.
 
@@ -441,7 +439,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   (`router_push_commits_before_a_reentrant_observer_pop` and its `replace` and `go` siblings,
   `router_push_preserves_its_commit_after_an_observer_panic`); the typed result:
   `push_for_result_resolves_to_the_value_the_page_is_popped_with` (an `Rc` value, which is not
-  `Send`), `a_router_result_of_another_type_is_a_type_mismatch`,
+  `Send`), `pop_with_a_value_of_another_type_keeps_the_page`,
   `a_page_left_without_a_value_resolves_to_none` (a pop, a replace, a `go`),
   `an_unmounted_router_resolves_its_pending_results_to_none` and the `terminal-result-waker` row
   of `router_observer_failure_and_terminal_retirement`, with `flui-widgets`' `tests/ui/route_result_is_not_send.rs`, which pins
