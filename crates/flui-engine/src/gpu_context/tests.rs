@@ -752,7 +752,7 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
 /// instead of republishing the withheld version (ADR-0304 §7, ADR-0305 §7), and the retry
 /// draws what a fresh renderer draws.
 ///
-/// Red-check: drop the count of the panicked render from the executor's `service` and the
+/// Red-check: drop the count of the panicked render from the executor's `draw` and the
 /// reset goes unseen.
 #[test]
 fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {

@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::{PopupId, TextDirection};
-use flui_interaction::events::{PointerKind, make_down_event_for_id, make_up_event_for_id};
+use flui_interaction::events::{
+    PointerKind, make_down_event_for_id, make_move_event, make_up_event_for_id,
+};
 use flui_interaction::ids::{InputSurface, PointerId};
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::input::keyboard::{Code, Key, NamedKey};
@@ -330,6 +332,32 @@ fn a_window_minimized_and_back_dismisses_its_popups() {
     settle(&mut host);
     assert!(shows_none(&host));
     assert!(opener.is_on_top(), "no route is left over a popup gone");
+}
+
+/// A press in another window of the application takes the route of a popup away; a pointer that
+/// moves there does not.
+///
+/// Red-check: dismiss for no press, or for a move.
+#[test]
+fn a_press_in_another_window_dismisses_the_menu() {
+    let opener = Opener::new(|| sized(50.0, 50.0));
+    let mut host = open(opener.clone(), Some(screen()));
+    let other = host.open_window(HeadlessWindow::new(80, 80));
+    opener.push();
+    settle(&mut host);
+    let id = shown(&host).id;
+    let there = Offset::new(5.0, 5.0);
+    let moved = make_move_event(there, PointerKind::Mouse).expect("finite");
+    host.dispatch_to(other, PlatformInput::Pointer(moved));
+    settle(&mut host);
+    assert_eq!(shown(&host).id, id, "a move leaves it");
+    assert!(!opener.is_on_top());
+
+    let pointer = PointerId::try_from(9_u64).expect("nonzero pointer");
+    let press = make_down_event_for_id(pointer, there, PointerKind::Mouse).expect("finite");
+    host.dispatch_to(other, PlatformInput::Pointer(press));
+    assert!(shows_none(&host), "with the press, before a frame");
+    assert!(opener.is_on_top());
 }
 
 /// Red-check: leave the route open over a popup the window lost.

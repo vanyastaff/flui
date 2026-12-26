@@ -557,10 +557,19 @@ mod tests {
         assert_eq!(ledger.hard_limit(), bytes);
         let mut cache = PassAttachments::new(crate::tests::support::noop_device());
         cache.begin_draw(ledger.tick());
+        let past = u32::try_from(bytes + 1).expect("8,193 texels");
         let refused = cache
-            .take_spare(ledger, 64, 33, RGBA, Samples::One)
-            .expect_err("a row past the limit");
-        assert_eq!((refused.requested, refused.limit), (bytes / 32 * 33, bytes));
+            .take_spare(ledger, past, 1, wgpu::TextureFormat::R8Unorm, Samples::One)
+            .expect_err("a byte past the limit");
+        assert_eq!((refused.requested, refused.limit), (bytes + 1, bytes));
+        let needed = cache.take(
+            ledger,
+            past,
+            1,
+            [wgpu::TextureFormat::R8Unorm],
+            Samples::One,
+        );
+        assert_eq!(needed.err(), Some(refused));
         assert_eq!(cache.len(), 0);
 
         let spare = cache
@@ -601,18 +610,46 @@ mod tests {
     fn every_attachment_is_transient() {
         let ledger = &mut MemoryLedger::default();
         let mut cache = PassAttachments::new(crate::tests::support::noop_device());
-        for (format, samples) in [
-            (RGBA, Samples::Four),
-            (wgpu::TextureFormat::Depth16Unorm, Samples::Four),
-            (crate::pipelines::unit_quad::EARLY_Z_DEPTH, Samples::One),
-        ] {
-            let [view] = cache.take(ledger, 64, 32, [format], samples).expect("fits");
+        let formats = [RGBA, wgpu::TextureFormat::Depth16Unorm];
+        let [color, stroke_depth] = cache
+            .take(ledger, 64, 32, formats, Samples::Four)
+            .expect("fits");
+        let early_z = crate::pipelines::unit_quad::EARLY_Z_DEPTH;
+        let early_z_depth = cache
+            .take_spare(ledger, 64, 32, early_z, Samples::One)
+            .expect("fits");
+        for view in [color, stroke_depth, early_z_depth] {
             assert_eq!(
                 view.texture().usage(),
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
-                "{format:?}"
+                "{:?}",
+                view.texture().format()
             );
         }
+    }
+
+    /// A size no attachment has is not a panic: the bytes that overflow are refused, and a region
+    /// of no texels gets one.
+    #[test]
+    fn an_attachment_past_every_size_is_refused_and_an_empty_one_has_a_texel() {
+        let ledger = &mut MemoryLedger::default();
+        let mut cache = PassAttachments::new(crate::tests::support::noop_device());
+        let refused = AttachmentRefused {
+            requested: u64::MAX,
+            limit: ledger.hard_limit(),
+        };
+        let every = u32::MAX;
+        let taken = cache.take(ledger, every, every, [RGBA], Samples::Four);
+        assert_eq!(taken.err(), Some(refused));
+        let spared = cache.take_spare(ledger, every, every, RGBA, Samples::Four);
+        assert_eq!(spared.err(), Some(refused));
+        assert_eq!(cache.len(), 0);
+
+        let [view] = cache
+            .take(ledger, 0, 0, [RGBA], Samples::Four)
+            .expect("fits");
+        let texture = view.texture();
+        assert_eq!((texture.width(), texture.height()), (1, 1));
     }
 
     /// The colour of a scene's opaque pass and the accumulation target of its

@@ -1145,7 +1145,13 @@ mod tests {
         pool.entries.push((DrawTick(0), 64));
         let _ = ledger.measure(&mut [&mut pool]);
         drop(pool);
+        ledger.admit("a target", 1).expect("fits");
+        assert!(ledger.admit_spare(1));
         let mut survivor = ledger.take_survivor();
+        assert!(
+            survivor.has_room(survivor.hard_limit()) && survivor.admit_spare(survivor.hard_limit()),
+            "what the painter made went with it"
+        );
         assert_eq!(survivor.snapshot().holder(MemoryHolderKind::Buffers), 64);
         survivor.sweep(SubmissionSerial::new(2), SubmissionSerial::new(2));
         assert_eq!(survivor.snapshot().total(), 0);
