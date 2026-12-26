@@ -1829,6 +1829,20 @@ fn a_drag_over_a_spring_loaded_target_lists_the_spring_s_deadline() {
         "the spring's deadline: {:?}",
         listed.causes().collect::<Vec<_>>()
     );
+
+    // At its wake the spring is work a runner runs a frame for: a wake with nothing due is
+    // skipped, and the deadline, still past, wakes the loop again at once.
+    let due = |served: &mut Served| {
+        let listed = served.host.unsettled();
+        listed
+            .causes()
+            .any(|cause| cause.reason == UnsettledReason::PendingWork)
+    };
+    assert!(!due(&mut served));
+    served.host.clock().advance(Duration::from_millis(300));
+    assert!(due(&mut served));
+    let _ = served.host.pump(Duration::ZERO);
+    assert!(!due(&mut served), "sprung");
 }
 
 /// **An act the agent holds drives frames and keeps nothing from being idle.** A tap held on a

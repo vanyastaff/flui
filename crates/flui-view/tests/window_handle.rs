@@ -743,7 +743,7 @@ fn a_popup_is_shown_under_its_own_id_until_it_is_dropped() {
     );
 }
 
-/// Red-check: hear a placement of any generation, or of any popup.
+/// Red-check: hear a placement of any generation, of any popup, or with no area.
 #[test]
 fn a_placed_answer_of_an_older_generation_is_dropped() {
     let (source, handle) = mount(Some(StubControl::default()));
@@ -761,6 +761,20 @@ fn a_placed_answer_of_an_older_generation_is_dropped() {
     source.popup(popup.id(), placed(first.next()));
     assert_eq!(*heard.borrow(), [placed(first.next())]);
     assert_eq!(*unheard.borrow(), []);
+    for (width, height) in [
+        (0.0, 80.0),
+        (120.0, -1.0),
+        (f64::NAN, 80.0),
+        (120.0, f64::INFINITY),
+    ] {
+        let nowhere = PopupEvent::Placed {
+            generation: first.next(),
+            rect: Rect::from_ltwh(10.0, 30.0, width, height),
+            side: PlacementSide::Below,
+        };
+        source.popup(popup.id(), nowhere);
+        assert_eq!(heard.borrow().len(), 1, "{width} by {height}");
+    }
     let id = popup.id();
     drop(popup);
     source.popup(id, placed(first.next()));
@@ -1098,6 +1112,113 @@ fn a_window_that_changed_under_its_popup_takes_it_away() {
             .count();
         assert_eq!(closes, usize::from(!stays), "{change}: the window is told");
     }
+}
+
+/// A popup displaced by a state the window published is told nothing once the window closed, before
+/// the turn that would tell it or by what hears of another.
+///
+/// Red-check: take the displaced popups away whether the window closed or not.
+#[test]
+fn a_closed_window_tells_no_popup_it_displaced() {
+    let displays = DisplayRegistry::new();
+    let display = displays.mint(&DisplayKey::Injected(1)).expect("a display");
+    for by_a_listener in [false, true] {
+        let control = StubControl::default();
+        let (submitted, stands) = (Rc::clone(&control.submitted), Rc::clone(&control.stands));
+        let before = on_a_screen(&control, display, Point::new(5.0, 5.0));
+        let after = on_a_screen(&control, display, Point::new(6.0, 5.0));
+        let (source, handle) = mount(Some(control));
+        let (source, handle) = (Rc::new(source.expect("source")), handle.expect("window"));
+        stands.replace(Some(before));
+        let window = Rc::downgrade(&source);
+        let closer = handle.open_popup(move |_| window.upgrade().expect("held").close());
+        let closer = closer.expect("the window shows popups");
+        if by_a_listener {
+            closer.show(laid_out()).expect("shown");
+        }
+        let (popup, heard) = listened(&handle);
+        popup.show(laid_out()).expect("shown");
+        source.publish(after);
+        if by_a_listener {
+            source.drain();
+        } else {
+            source.close();
+        }
+        assert_eq!(*heard.borrow(), [], "{by_a_listener}");
+        let closed = (popup.id(), None);
+        assert!(
+            !popup_commands(&submitted).contains(&closed),
+            "{by_a_listener}"
+        );
+    }
+}
+
+/// A popup shown again inside a request, or inside the close of its emptied page, stands by the
+/// window as it was then: that window keeps it, and one that changes after takes it away.
+///
+/// Red-check: note how the window stood after any request it took, or forget it after any close.
+#[test]
+fn a_popup_shown_again_inside_a_request_stands_by_the_newer_window() {
+    let displays = DisplayRegistry::new();
+    let display = displays.mint(&DisplayKey::Injected(1)).expect("a display");
+    for emptied in [false, true] {
+        let control = StubControl::default();
+        let (stands, answers) = (Rc::clone(&control.stands), Rc::clone(&control.answers));
+        let [before, moved, later] =
+            [5.0, 6.0, 7.0].map(|x| on_a_screen(&control, display, Point::new(x, 5.0)));
+        let (source, handle) = mount(Some(control));
+        let (source, handle) = (source.expect("source"), handle.expect("window"));
+        stands.replace(Some(before));
+        let (popup, heard) = listened(&handle);
+        let popup = Rc::new(popup);
+        if emptied {
+            popup.follow_layout(laid_out());
+            source.show_laid_out(|_| Some(Point::ZERO));
+        }
+        let (again, now) = (Rc::clone(&popup), RefCell::new(Some(moved.clone())));
+        answers.replace(Some(Box::new(move |_| {
+            let now = now.take();
+            if now.is_some() {
+                stands.replace(now);
+                again.show(laid_out()).expect("shown again");
+            }
+        })));
+        if emptied {
+            let mut empty = laid_out();
+            empty.size = flui_platform::WindowExtent::try_new(Size::ZERO).expect("an extent");
+            popup.follow_layout(empty);
+            source.show_laid_out(|_| Some(Point::ZERO));
+        } else {
+            popup.show(laid_out()).expect("shown");
+        }
+        source.publish(moved);
+        source.drain();
+        assert_eq!(*heard.borrow(), [], "{emptied}: it was shown there");
+        source.publish(later);
+        source.drain();
+        let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+        assert_eq!(*heard.borrow(), [gone], "{emptied}: moved under it");
+        answers.replace(None);
+    }
+}
+
+/// Red-check: ask for every popup of the frame, though the window closed at one.
+#[test]
+fn a_window_closed_as_a_popup_is_refused_is_asked_for_no_other() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (Rc::new(source.expect("source")), handle.expect("window"));
+    let window = Rc::downgrade(&source);
+    let refused = handle.open_popup(move |_| window.upgrade().expect("held").close());
+    let refused = refused.expect("the window shows popups");
+    let (other, _) = listened(&handle);
+    let mut nowhere = laid_out();
+    nowhere.anchor = Rect::from_ltrb(f64::NAN, 0.0, 1.0, 1.0);
+    refused.follow_layout(nowhere);
+    other.follow_layout(laid_out());
+    source.show_laid_out(|_| Some(Point::ZERO));
+    assert_eq!(popup_commands(&submitted), []);
 }
 
 /// A position learnt late or measured on another display, and a dock that takes room, are no move,

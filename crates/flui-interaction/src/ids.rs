@@ -144,7 +144,7 @@ impl InputSurface {
     /// Whether a pointer that leaves the window has left this surface too: what lies in the window
     /// has, and a popup, which stands past the window's edge, reports a leave of its own.
     #[must_use]
-    pub(crate) const fn is_left_with_window(self) -> bool {
+    pub const fn is_left_with_window(self) -> bool {
         !matches!(self, Self::Popup(_))
     }
 }

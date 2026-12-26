@@ -1223,7 +1223,7 @@ impl WindowSlot {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let domain = Arc::clone(painter.domain());
         let clear = frame_clear(
-            scene.version().background(),
+            scene.background(),
             configured.config.alpha_mode,
             &mut self.background_downgrade_warned,
         );
