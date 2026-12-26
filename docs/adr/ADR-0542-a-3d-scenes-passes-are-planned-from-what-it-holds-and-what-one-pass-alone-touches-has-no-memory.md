@@ -89,11 +89,14 @@ caller chooses none. The accumulation pass and the composite can be had only fro
 
 ### §2. The targets
 
-- **What one pass alone touches comes from `SampleAttachments`,** the cache of ADR-0454 §3: the
+- **What one pass alone touches comes from `PassAttachments`,** the cache of ADR-0454 §3: the
   four-sample colour, the four-sample accumulation and weight, and the depth of a scene with
-  nothing translucent. They are created with `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT`, cleared
+  nothing translucent. So does the depth an early-Z pass tests against (`replay/flush/early_z.rs`), whose boxes have
+  another route: it is taken where it fits, and the frame that makes it is not weighed with it (ADR-0461 §4).
+  They are created with `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT`, cleared
   as their pass begins and dropped as it ends. Every scene of a size takes them in turn, and the 2D passes of that size
-  the colour among them; the depth of a 2D pass has another format (ADR-0481).
+  the colour among them. A scene at one sample and an early-Z pass of its size share a depth; a stroke's has another
+  format (ADR-0481).
   One call takes all of a scene's, and the ledger admits what is missing together, so a refusal
   creates none. A format named twice is one texture: in an HDR window the opaque colour and the accumulation
   target are the same.
@@ -102,6 +105,12 @@ caller chooses none. The accumulation pass and the composite can be had only fro
   left out. It would grant a pass its attachment where the scratch that seeds it does not fit, and a refused scratch ends
   the frame (ADR-0454 §3), where a refused attachment costs it three samples. On Vulkan the answer says only that some
   memory type is allocated lazily, not that this image takes none.
+- **A browser is asked first.** WebGPU got `GPUTextureUsage.TRANSIENT_ATTACHMENT` later than its first releases: Chrome has it
+  since 146, Firefox since 157, and Safari has none
+  ([GPUTexture.json](https://github.com/mdn/browser-compat-data/blob/main/api/GPUTexture.json)). A browser refuses a texture
+  whose usage has a bit it does not know
+  ([the specification](https://gpuweb.github.io/gpuweb/#abstract-opdef-validating-gputexturedescriptor)), and wgpu passes the
+  bits on as they are, so there an attachment is created without this one, and has memory.
 - **What a later pass reads is the scenes' own** (`KeptTargets`): the depth the translucent draws test against
   and the single-sampled accumulation and weight. One list holds the twelve targets of four sizes, the least
   recently used pushed out, and they age as ADR-0461 §2 says. The ledger counts them and does not admit them: a scene
@@ -163,7 +172,11 @@ The bytes are for an image of four bytes a pixel, its shadow map aside.
 - `replay::scene3d::passes::tests::a_scene_refused_four_samples_draws_at_one`: the limits at which the four samples are
   admitted to the byte, refused, and refused with the depth.
 - `tests::scene3d_composite_readback::an_image_drawn_at_fewer_samples_than_asked_is_not_kept`.
-- `resources::sample_attachments::tests::a_format_named_twice_is_one_attachment`.
+- `resources::pass_attachments::tests::a_format_named_twice_is_one_attachment`.
+- `resources::pass_attachments::tests::every_attachment_is_transient`, and in a browser's or Node's VM
+  `resources::pass_attachments::browser_tests::a_page_has_transient_attachments_where_its_webgpu_names_them`.
+- `tests::sample_pass_readback::a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route` and
+  `tests::sample_pass_readback::a_granted_early_z_depth_refuses_no_later_pass`.
 - `tests::sample_pass_readback::a_scene_and_a_path_of_one_size_draw_through_one_colour`.
 - `scene3d_instancing::a_warm_frame_of_many_viewport_sizes_creates_no_texture`
   (`crates/flui-engine/tests/scene3d_instancing.rs`).

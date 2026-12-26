@@ -264,6 +264,7 @@ mod raw_button;
 mod routable_derive;
 #[path = "router.rs"]
 mod router;
+mod router_guard;
 mod run_back;
 mod run_depth;
 mod run_popups;

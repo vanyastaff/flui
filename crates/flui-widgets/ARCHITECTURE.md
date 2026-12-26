@@ -3979,7 +3979,7 @@ seed refusing even a popup: **Unasserted:** no test pins this.
 
 ### A Router never pops or removes its last page
 
-**Choice:** a Router always has a location. The navigator records the pages
+**Choice:** a Router with a location keeps one. The navigator records the pages
 the Router places, and no pop or removal takes the last present one, whether
 it is on top or beneath a popup: `RouterHandle::pop` answers `Ok(false)`, the
 facade's `pop`, `pop_with` and `remove_route[_with]` answer `false`,
@@ -4056,15 +4056,50 @@ that launched the application, else on the one `Router::restore` was given,
 else on the floor with the pages below it that `Routable::back_stack` derives
 from its path. The top is the application's own floor value, since it may hold
 what its path does not print; a floor whose path does not parse back to it
-opens alone. No guard cuts these stacks yet, so the pages below a sign-in
-floor are built and Back reaches them: such a page is restored alone,
-and a launch link still replaces it.
+opens alone.
 
 **Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
 `an_empty_restore_changes_nothing` (`tests/router.rs`), and
 `a_cold_url_replaces_a_restored_stack` (`tests/url_owner.rs`), of
 `router_and_widgets_app`.
+
+### A Router's guard decides an edit before it moves the stack
+
+**Choice:** `Router::guard` takes one function, asked about each entry an edit
+adds, bottom to top, before the stack or a navigator is touched (ADR-0443 §5).
+`decide` runs it with nothing borrowed and marks the Router as deciding, so an
+edit it makes is `RouterError::InGuard`. `push` and `replace` ask once, and
+again at each redirect; `go_to` asks about the entries the stack does not
+share, and about any it had counted on keeping that a popup's observer took
+out. A redirect restarts the edit at its target, outside the run the edit was
+made within, and `Redirects` ends a chain at a repeat or after five. The page
+at `/`, below every location, is left out when it is not admitted under
+another entry (`leaves_out_root`), so a protected root redirects to a sign-in
+page that opens alone, unless the root is on the stack already: an entry that
+stays is not asked about.
+
+`admit_opening` runs it over what the Router opens with, in `create_state`. What
+it does not admit of a link or a restored stack is cut, or replaced by the
+floor once. When it does not admit the floor the stack is empty: the outer
+navigator shows one page recorded as `Shown::Blank`, which stands for no entry,
+so every read of the stack answers nothing, no pop moves it, and the first
+admitted edit replaces it. `RouterHandle::location` and `current` answer an
+`Option` for that state alone.
+
+`RouterHandle::recheck` asks about the entries that are on the stack
+(`recheck.rs`). Once the guard has answered it commits the cut before any other
+user code runs: a popup's dismissal, the pages that leave, the go to where the
+guard redirects the entry, or the floor. Each popup above the pages that leave
+is dismissed by itself, so one that panics or pushes a page does not keep the
+next. An entry the guard does not admit has thus left the stack whatever
+panics or navigates after that, the outer navigator shows the blank page over
+an empty stack at each sync, and the next edit or recheck takes a page such a
+panic left off the screen. The state keeps the floor the
+Router mounted with, which a refused bottom entry opens. It is not an edit of a
+run, so a covered run's handle may ask.
+
+**Pinned by:** `tests/router_guard.rs` and `tests/router_guard/recheck.rs`.
 
 ### Every Router page scopes a semantics route, and a labelled route names it
 

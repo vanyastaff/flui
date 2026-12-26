@@ -2140,6 +2140,7 @@ dependencies = [
  "glam",
  "hashbrown 0.17.2",
  "image",
+ "js-sys",
  "log",
  "lyon",
  "lyon_tessellation",

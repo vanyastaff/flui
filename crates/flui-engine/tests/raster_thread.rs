@@ -458,7 +458,7 @@ fn a_frame_queued_behind_a_wedged_render_settles_after_it() {
 /// that slot's frame once the resize returns: the frame settles failed, and
 /// the window the owner gave up gets no present (ADR-0305 §9).
 ///
-/// Red-check: without the health check before the render in `service`, the
+/// Red-check: without the health check before the render in `Turn::draw`, the
 /// frame renders and settles presented.
 #[test]
 fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
