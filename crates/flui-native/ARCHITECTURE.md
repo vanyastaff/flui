@@ -4646,6 +4646,12 @@ status icon keeps its state this way, which a closed window's runtime does not.
   scale and paced by the window's frames: it waits for no callback of its own.
 - **Popups go topmost first and before the window's role**, each after its renderer let go of the
   surface (`PopupSurfaceChange::Release`). A closed window reports none of it to their owners.
+- **A popup grabs under the press that opened it** (ADR-0536 §8). The seat assembly keeps the serial of
+  the newest 32 presses by their `PressId` (`wire::presses`), past their end; `PopupShow::opened_by` names
+  one, and `xdg_popup.grab` is asked before the first commit, as the shell requires. A press the host no
+  longer keeps, or none, grabs nothing. One popup of a window grabs at a time: every popup's parent is
+  the window, and a second grab would need the first as its parent. The compositor moves the keyboard
+  to the popup that grabs, and the seats read that as the keyboard of its window.
 - A shell before version 3 cannot place a popup again: there a window reports `PopupArea::Inside`, and
   menus stay in it.
 

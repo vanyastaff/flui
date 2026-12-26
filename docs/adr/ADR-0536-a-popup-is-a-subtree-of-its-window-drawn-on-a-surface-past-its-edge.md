@@ -121,7 +121,7 @@ hands placement to the system.
    `WindowCommand::Popup(PopupCommand::Show(PopupShow))` for its window, before paint: the `PopupId`, a
    generation the popup counts up, the page's size, its corner where the frame placed it (none under
    `Compositor`), the anchor, the placement, the reading direction
-   and the stamp of item 8. A host answers nothing that the frame waits for; the frame paints the page
+   and the press of item 8. A host answers nothing that the frame waits for; the frame paints the page
    at its place. The page is drawn at the window's scale on every monitor, so its size in device pixels
    is what the area said it may be.
 4. **On Wayland the compositor places it.** The host maps the placement to an `xdg_positioner`, the
@@ -179,16 +179,21 @@ hands placement to the system.
    the popup's `HWND` answers `WM_GETOBJECT`, and its `NSPanel` its accessibility hit test, with the
    parent's AccessKit adapter, so a screen reader exploring by point finds the menu.
 7. **A popup is a menu: it takes the pointer, and the keyboard where a system grabs** (Wayland, X11),
-   with the stamp of item 8. A Wayland text input follows the keyboard, so a field composing when a menu
-   opens commits its composition first, as it does when it loses focus. A tooltip and a list of
+   with the press of item 8. A Wayland text input follows the keyboard, and what it was composing is
+   dropped as it goes, so the composition is committed first: by the runtime at the press
+   (ADR-0142), before the callback that opens the menu runs. A tooltip and a list of
    suggestions, which take no keyboard, come with the widgets that need them, in a later record.
-8. **The input that opened a menu is the press that began its gesture.** A pointer down, a touch down
-   and a key down carry an `InputStamp` the host mints (the serial and seat on Wayland, the server time
-   on X11, nothing elsewhere), and a recognizer's details carry the stamp of the down it recognized
-   from: a tap's up, a secondary tap's up and a long press's timer all name the press. The runtime
-   records the stamp of the details whose callback pushed the route. Wayland grabs with that serial,
-   never the seat's latest, and a stamp the compositor refuses is answered by `popup_done`, which pops
-   the route (item 9). A menu opened by no input (a timer, a screen reader's action) does not grab.
+8. **The input that opened a menu is the press that began its gesture.** The host's contact registry
+   names each press with a `PressId`, and a recognizer's details carry the press they were recognized
+   from: a tap's up, a secondary tap's up and a long press's timer all name it. The gesture's callback
+   runs under `WriterSource::write_for_press`; a route pushed in it takes the press from
+   `WriterSource::answered_press`, and its popup carries it as `PopupShow::opened_by`. The host keeps
+   what its window system knows a press by (the serial and seat on Wayland, the server time on X11) for
+   the newest presses, past their end, since a menu opens as a click ends; nothing above the host
+   sees a serial. Wayland grabs with that serial, never the seat's latest, and a serial the compositor
+   refuses is answered by `popup_done`, which pops the route (item 9). A menu opened by no press (a
+   timer, a screen reader's action) does not grab. A key that opens a menu is a press too, and is to be
+   named as one.
 9. **The route owns the surface, from its push to its page's disposal.** The surface closes when the
    route's page is disposed, whichever way the route left (a pop, `remove_route`, the navigator's
    teardown), after its reverse transition. A dismissal the system made pops the route with no reverse
@@ -225,7 +230,7 @@ hands placement to the system.
     owned `WS_POPUP` with `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, shown `SW_SHOWNOACTIVATE`,
     `WM_MOUSEACTIVATE` answered `MA_NOACTIVATE`; AppKit, a borderless `NSPanel` that cannot become key,
     a child window at `NSPopUpMenuWindowLevel`; X11, an override-redirect window of type
-    `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `WM_TRANSIENT_FOR`, and a pointer and keyboard grab at the stamp's
+    `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `WM_TRANSIENT_FOR`, and a pointer and keyboard grab at the press's
     time; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
     submenu) is not in FLUI yet; its popup's parent is a later record.
 
@@ -268,7 +273,7 @@ hands placement to the system.
   `a_resized_window_dismisses_its_menus`, `a_popup_opened_while_minimized_is_shown_on_return`,
   `a_popup_follows_the_monitors_around_its_window`, `a_window_minimized_and_back_dismisses_its_popups`,
   `a_page_kept_inside_its_window_opens_no_popup`,
-  `a_context_menu_grabs_with_the_stamp_of_its_press`, `a_grown_page_asks_for_its_new_size` and
+  `a_menu_names_the_press_that_opened_it`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
 - `flui-widgets`, over a headless host that places as a compositor does:
@@ -285,7 +290,8 @@ hands placement to the system.
   `a_failed_request_is_made_again_and_costs_no_other_popup` and
   `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
   position measured on another display, which dismisses nothing.
-- `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles`.
+- `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles` and
+  `a_press_outside_the_field_commits_the_composition_before_its_handlers`.
 - `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
   `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`,
   `a_press_on_a_popup_chooses_the_item_under_it`,
@@ -303,7 +309,9 @@ hands placement to the system.
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
   `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
-  `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs`,
+  `the_keys_of_a_menu_that_grabs_are_its_windows`, `a_press_keeps_the_serial_it_was_reported_by`,
+  `a_popup_that_went_has_no_place`, `a_hidden_window_keeps_no_popup_asked_for_meanwhile`,
+  `a_reactive_configure_moves_the_page`,
   `a_window_closes_its_popups_before_itself`, `a_press_on_the_surface_of_a_popup_is_its_input`,
   `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
   `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
