@@ -180,8 +180,8 @@ impl<A: Arity, PD: ParentData> LayoutContext<'_, SliverProtocol, A, PD> {
    an error of its layout.
 7. **Opacity is not placement.** It moves nothing, and only paint and presented nodes read it. It
    stays with what the object shows until `present` (point 9) carries both: a part of `SliverParts`
-   gains an opacity, and consecutive parts
-   of one opacity share a group. Presented nodes read it from the paint order, as today.
+   gains an opacity, and consecutive parts of one opacity share a group.
+   Presented nodes read it from the paint order, as today.
 8. **A slot is visited once.** `last_child_paint_orders` may hold a slot more than once. The
    input-region walk, the presented-node walk and `painted_before` count a slot at its *last* entry,
    the paint that lies on top, with that entry's opacity. A child without a second paint is
@@ -190,7 +190,8 @@ impl<A: Arity, PD: ParentData> LayoutContext<'_, SliverProtocol, A, PD> {
 9. **It is the record of ADR-0521 §6, begun for slivers.** That record gives a parent a `present` hook:
    "the matrix and the opacity each child is seen through", kept as one record that paint, hits,
    semantics and coordinates read, and run again without a layout when a paint field changes. The
-   entry of point 2 is that record's matrix. A `RenderSliver` has no `present`, and slivers are the last family to move, so
+   entry of point 2 is that record's matrix. A `RenderSliver` has no `present`, and slivers are the last
+   family to move, so
    until then a sliver writes the entry from its layout through `place_child_under`. When the family
    moves, the body leaves the poses in its `Out`, `present` writes the same entry from them, `order`
    states the wheel's paint order, and `place_child_under` goes with the contexts it is on. The readers
@@ -318,8 +319,8 @@ to `0.5 − e / (2V)`, makes it depend on the viewport's size and mends the seco
 
 **What an item's copies share.**
 
-1. *State.* A slot is an ordinary `usize` key. The view key a slot's child carries is the pair of its
-   turn and its item's own key, and `find_index_by_key` is asked of the item and answered as a slot
+1. *State.* A slot is an ordinary `usize` key. Where items have view keys, a slot's child carries the
+   pair of its turn and its item's own key, and `find_index_by_key` is asked of the item and answered as a slot
    of the same turn, so two copies on screen (a wheel of 3) are two children with a state each and a
    reordered list keeps both.
 2. *Announcement.* A slot's semantic place is its item, in a set of `count`. Of the copies in the
@@ -327,7 +328,8 @@ to `0.5 − e / (2V)`, makes it depend on the viewport's size and mends the seco
    pinned copy past them, which holds the focus, is published too.
 3. *The range told to a platform.* A looping wheel publishes no scroll range: its offset is a
    coordinate of the run and not a position in the content. Item steps stay.
-4. *Going to an item* goes to its nearest copy. The wheel saves its item for restoration, not its offset,
+4. *Going to an item* goes to its nearest copy. The wheel saves its item for restoration, not its
+   offset,
    since a changed base gives an old offset another item.
 
 **A change of the count keeps the slot.** The offset does not move. The new `base` is the one for
@@ -410,7 +412,8 @@ dismissible's policy keep `None`, and a scrollable under them scrolls a notch as
    `x + v / −ln(drag)`: 1 500 px, 47 items, for 3 000 px/s and a drag of 0.135. The spring would cover
    them at a peak near `1500 · 14.1 / e` = 7 800 px/s, faster than the finger let go. Under
    `SnapTravel::Coast` the run is a `FrictionSimulation` from the release velocity whose drag,
-   `exp(−v / (target − x))`, ends it on the target, which the last tick takes exactly. Where the target lies against the velocity, or is
+   `exp(−v / (target − x))`, ends it on the target, which the last tick takes exactly. Where the
+   target lies against the velocity, or is
    the item it is on, the spring runs.
 
 ### §5 An item effect writes the same placement
@@ -438,8 +441,8 @@ pub trait ItemEffect: Debug {
 3. **It changes no layout.** Scroll extent and neighbours stay. Wear's `transformedHeight` moves the
    neighbours; an effect that must do that is a sliver of its own, as the wheel is.
 4. **Refusal.** A transform that is not finite hides its item and nothing else (§1.6). An opacity
-   outside 0 to 1 is clamped, one that is not a number is 1. At 0 the item is laid out, hit and
-   published, as under Flutter's opacity.
+   outside 0 to 1 is clamped, one that is not a number is 1. At 0 the item is not painted and is still
+   laid out, hit and published: a row that fades out at the edge is the next one a screen reader asks for.
 5. **Its cost is stated on the trait.** A scale or a shift is a matrix. An opacity between 0 and 1 is
    a group for that item. A tilt with a perspective row is an offscreen for that item (ADR-0437 §2).
    A flat approximation by edges, as the wheel's, is the effect's to write.
@@ -536,6 +539,8 @@ Each change rewrites the documents that teach what it replaces:
   window.
 - Bad, because on the web and Android one click of a mouse wheel still moves by its pixels, about
   three 32 px items for Chrome's 100 px, and lands on an item 150 ms after the last packet.
+- Bad, because a packet in lines or pixels does not say how many clicks it holds. If a host merges two,
+  the wheel moves one item.
 - Bad, because a stream slower than about 7 px/s, one pixel in each quiet time, is pulled back every
   time and never leaves its item.
 - Bad, because `place_child_under` is a method with an end: it goes when the slivers are written in the
@@ -601,8 +606,8 @@ In `flui-widgets`, through `Tester`:
   `a_tap_on_a_wheel_item_reaches_its_detector`,
   `scrolling_a_list_with_an_item_effect_rebuilds_nothing`.
 
-The compiler holds that no sliver states a child's transform twice: `RenderSliver` has no hook to override and
-no scope to open, and `place_child_under` exists on the sliver's layout context alone.
+The compiler holds that no sliver states a child's transform twice: `RenderSliver` has no hook and
+its context no scope for one, and `place_child_under` exists on the sliver's layout context alone.
 
 ## Pros and cons of the options
 
