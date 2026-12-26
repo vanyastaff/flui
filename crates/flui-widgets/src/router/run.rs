@@ -486,7 +486,10 @@ impl<P: Nest<M>, M: 'static> NestLevel<P, M> {
         rebuild: RebuildHandle,
     ) {
         let observer = router.observer();
-        let navigator = parts.navigator.as_ref().and_then(|it| it.upgrade());
+        let navigator = parts
+            .navigator
+            .as_ref()
+            .and_then(crate::navigator::WeakNavigatorHandle::upgrade);
         let erased: Rc<dyn Any> = parts;
         let binding = Rc::new(OutletBinding::<P, M> {
             rebuild,
