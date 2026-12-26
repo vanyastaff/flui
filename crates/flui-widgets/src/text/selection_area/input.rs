@@ -40,6 +40,7 @@ use crate::interaction::{
     Action, ActionOutcome, CopySelectionTextIntent, DismissIntent, Listener, SelectAllTextIntent,
 };
 use crate::support::{command_modifiers, has_any_command_modifier};
+use crate::surface_point::surface_point_in_root;
 use crate::text::editable_text::is_word_jump_modifier;
 use flui_view::environment::GesturePolicy;
 
@@ -342,7 +343,7 @@ impl SelectionModel {
     /// it moves, keeping that word selected.
     fn long_pressed(self: &Rc<Self>, global: Offset<f64>) {
         let ordered = self.ordered();
-        let Some(hit) = self.position_at(&ordered, global) else {
+        let Some(hit) = self.position_under(&ordered, global) else {
             return;
         };
         let (start, end) = self.unit_at(&ordered, &hit.at, Unit::Word);
@@ -368,6 +369,13 @@ impl SelectionModel {
             self.show_handles(&mut failure);
         }
         failure.resume();
+    }
+
+    /// The position nearest `pointer`, a point of the surface that shows the area.
+    pub(super) fn position_under(&self, ordered: &[Ordered], pointer: Offset<f64>) -> Option<Hit> {
+        let pipeline = self.pipeline.borrow().clone()?;
+        let global = surface_point_in_root(&pipeline, &self.anchor, pointer)?;
+        self.position_at(ordered, global)
     }
 
     /// The position nearest `global` (render-root coordinates): in the text
@@ -548,7 +556,7 @@ impl SelectionModel {
             });
             return;
         }
-        let Some(hit) = self.position_at(&ordered, pressed) else {
+        let Some(hit) = self.position_under(&ordered, pressed) else {
             return;
         };
         let (start, end) = self.unit_at(&ordered, &hit.at, unit);
@@ -574,7 +582,7 @@ impl SelectionModel {
             return;
         };
         let ordered = self.ordered();
-        let Some(hit) = self.position_at(&ordered, global) else {
+        let Some(hit) = self.position_under(&ordered, global) else {
             return;
         };
         let (start, end) = self.unit_at(&ordered, &hit.at, drag.unit);
@@ -642,7 +650,7 @@ impl SelectionModel {
             .filter(|_| self.pointer.shift.get())
             .map(|selection| selection.anchor().clone());
         if let Some(anchor) = anchor {
-            if let Some(hit) = self.position_at(&ordered, global) {
+            if let Some(hit) = self.position_under(&ordered, global) {
                 let caret = CaretMemory::after_hit(&hit.at, &hit);
                 self.select_from_input(Some(DocumentSelection::new(anchor, hit.at)), caret, input);
             }
@@ -653,7 +661,7 @@ impl SelectionModel {
             self.select_from_input(None, CaretMemory::default(), input);
             return;
         }
-        if let Some(hit) = self.position_at(&ordered, global) {
+        if let Some(hit) = self.position_under(&ordered, global) {
             let (start, end) = self.unit_at(&ordered, &hit.at, unit);
             let caret = CaretMemory::after_hit(&end, &hit);
             self.select_from_input(Some(DocumentSelection::new(start, end)), caret, input);

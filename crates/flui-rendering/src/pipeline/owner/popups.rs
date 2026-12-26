@@ -1,5 +1,6 @@
 //! The popups whose pages stand in the tree (ADR-0536 §6).
 
+use flui_foundation::geometry::Matrix4;
 use flui_foundation::{PopupId, RenderId};
 
 use super::PipelineOwner;
@@ -23,6 +24,26 @@ impl PipelineOwner {
             self.is_under_the_root(node)
                 .then_some(PopupRoot { popup, node })
         })
+    }
+
+    /// The transform from the coordinates of the surface that shows `node` to the root's: the
+    /// placement of the popup page `node` stands in, or the identity in the window itself.
+    ///
+    /// A pointer event names a point of the surface it came to, and
+    /// [`transform_to`](Self::transform_to) the root answers in the window's coordinates, so a point
+    /// goes through this before the two meet. `None` when `transform_to` is.
+    #[must_use]
+    pub fn surface_to_root(&self, node: RenderId) -> Option<Matrix4> {
+        let mut at = node;
+        loop {
+            if self.render_tree.get(at)?.popup().is_some() {
+                return self.transform_to(at, self.root_id?);
+            }
+            match self.render_tree.parent(at) {
+                Some(parent) => at = parent,
+                None => return Some(Matrix4::IDENTITY),
+            }
+        }
     }
 
     fn is_under_the_root(&self, node: RenderId) -> bool {

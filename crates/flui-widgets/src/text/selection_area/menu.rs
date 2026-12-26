@@ -227,7 +227,7 @@ impl SelectionModel {
             });
         }
         let ordered = self.ordered();
-        let hit = self.position_at(&ordered, global);
+        let hit = self.position_under(&ordered, global);
         let selection = self.selection.borrow().clone();
         let on_selection = match (&hit, &selection) {
             (Some(hit), Some(selection)) => {

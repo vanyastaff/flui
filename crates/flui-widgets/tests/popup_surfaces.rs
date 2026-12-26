@@ -10,8 +10,11 @@ use std::time::Duration;
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size, Vec2};
 use flui_foundation::{PopupId, TextDirection};
 use flui_interaction::events::{
-    PointerKind, make_down_event_for_id, make_move_event, make_up_event_for_id,
+    PointerButton, PointerEvent, PointerKind, make_down_event_for_id,
+    make_down_event_for_id_with_button, make_move_event, make_up_event_for_id,
+    make_up_event_for_id_with_button,
 };
+use flui_interaction::focus::FocusNode;
 use flui_interaction::ids::{InputSurface, PointerId};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
@@ -23,9 +26,10 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
-    Actions, Align, CallbackAction, DefaultTextStyle, Directionality, GestureCommand, Intent,
-    LayoutBuilder, Listener, MenuAnchor, Padding, PageHandle, PlacementSide, PopupPlacement,
-    PopupRoute, RawButton, SizedBox, Text, WidgetsApp,
+    Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality,
+    EditableText, GestureCommand, Intent, LayoutBuilder, Listener, MenuAnchor, Padding, PageHandle,
+    PlacementSide, PopupPlacement, PopupRoute, RawButton, SelectionArea, SelectionController,
+    SizedBox, Text, TextEditingController, WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -815,4 +819,130 @@ fn a_popup_follows_the_monitors_around_its_window() {
     host.set_popup_area(window, ending_at(140.0));
     settle(&mut host);
     assert_eq!(top(&host), 10.0, "a dock took the room");
+}
+
+/// A press of `pointer` on `surface` at (`x`, `y`), held for `held`.
+fn press_for(
+    host: &mut HeadlessHost,
+    surface: Option<PopupId>,
+    (x, y): (f64, f64),
+    (pointer, button): (PointerKind, PointerButton),
+    held: Duration,
+) {
+    let (id, at) = (
+        PointerId::try_from(4_u64).expect("nonzero pointer"),
+        Offset::new(x, y),
+    );
+    let mut send = |event: Result<PointerEvent, _>, pump: Duration| {
+        let event = PlatformInput::Pointer(event.expect("finite"));
+        match surface {
+            Some(popup) => host.dispatch_on(InputSurface::Popup(popup), event),
+            None => host.dispatch(event),
+        }
+        let _ = host.pump(pump);
+    };
+    send(
+        make_down_event_for_id_with_button(id, at, pointer, button),
+        held,
+    );
+    send(
+        make_up_event_for_id_with_button(id, at, pointer, button),
+        TICK,
+    );
+    settle(host);
+}
+
+/// `page` in the window's top left corner, or on a popup that stands 20 to the right of it and
+/// 100 down, and the popup it is on.
+fn page_on(page: &BoxedView, in_popup: bool) -> (HeadlessHost, Option<PopupId>) {
+    if !in_popup {
+        let page = Align::new(flui_painting::Alignment::TOP_LEFT).child(page.clone());
+        let host = open(
+            Directionality::new(TextDirection::Ltr, page),
+            Some(screen()),
+        );
+        return (host, None);
+    }
+    let page = page.clone();
+    let opener = Opener::new(move || {
+        let page = page.clone();
+        PopupRoute::new(move |_, _, _| page.clone())
+            .anchored(
+                Rect::from_ltrb(60.0, 60.0, 100.0, 100.0),
+                PopupPlacement::new(PlacementSide::Below),
+                TextDirection::Ltr,
+            )
+            .transition_duration(Duration::ZERO)
+    });
+    let mut host = open(opener.clone(), Some(screen()));
+    opener.push();
+    settle(&mut host);
+    let show = shown(&host);
+    let page = rect(&show);
+    assert_eq!((page.left(), page.top()), (20.0, 100.0), "premise");
+    (host, Some(show.id))
+}
+
+const WORDS: &str = "one two three four";
+const FINGER: (PointerKind, PointerButton) = (PointerKind::Touch, PointerButton::PRIMARY);
+
+/// A press in a text on a popup's page finds the character under it, as it does in the window: a
+/// tap puts a field's caret there, and a long press selects that word, of a field and of a text in
+/// a `SelectionArea`.
+///
+/// Red-check: read the pointer's position as the window's, and each is found 20 to the left.
+#[test]
+fn a_press_in_a_popups_text_finds_what_is_under_it() {
+    let places = [1.0, 30.0, 55.0, 80.0];
+    let field = |along: f64, held: Duration, in_popup: bool| {
+        let controller = TextEditingController::with_text(WORDS);
+        let node = FocusNode::with_debug_label("field");
+        let page = SizedBox::new(120.0, 30.0)
+            .child(EditableText::new(controller.clone(), node))
+            .boxed();
+        let (mut host, surface) = page_on(&page, in_popup);
+        press_for(&mut host, surface, (along, 5.0), FINGER, held);
+        controller.selection()
+    };
+    let area = |along: f64, held: Duration, in_popup: bool| {
+        let controller = SelectionController::new();
+        let texts = SelectionArea::new(Text::new(WORDS)).controller(controller.clone());
+        let page = SizedBox::new(120.0, 30.0).child(texts).boxed();
+        let (mut host, surface) = page_on(&page, in_popup);
+        press_for(&mut host, surface, (along, 5.0), FINGER, held);
+        controller
+            .selected_text()
+            .map(|text| text.text.as_str().to_owned())
+    };
+
+    let long = Duration::from_millis(700);
+    let taps = |in_popup| places.map(|along| field(along, TICK, in_popup));
+    let words = |in_popup| places.map(|along| field(along, long, in_popup));
+    let selected = |in_popup| places.map(|along| area(along, long, in_popup));
+    let (carets, field_words, area_words) = (taps(false), words(false), selected(false));
+    assert_ne!(carets[0], carets[3], "premise: the taps differ");
+    assert_ne!(field_words[0], field_words[3], "premise: the words differ");
+    assert_ne!(area_words[0], area_words[3], "premise: the words differ");
+    assert_eq!(taps(true), carets, "a field's caret");
+    assert_eq!(words(true), field_words, "a field's word");
+    assert_eq!(selected(true), area_words, "an area's word");
+}
+
+/// A context menu opened by a click on a popup's page hangs from the click, in the window's
+/// coordinates.
+///
+/// Red-check: take the click for a point of the window.
+#[test]
+fn a_menu_a_popups_page_opens_hangs_from_the_click() {
+    let page = ContextMenuArea::try_new(GestureCommand::new("Export CSV", Export), [])
+        .expect("an item")
+        .child(SizedBox::new(120.0, 30.0))
+        .boxed();
+    let (mut host, surface) = page_on(&page, true);
+    let click = (PointerKind::Mouse, PointerButton::SECONDARY);
+    press_for(&mut host, surface, (10.0, 5.0), click, TICK);
+    let popups = host.window().popups();
+    let menu = popups.last().expect("the page and the menu");
+    assert_ne!(Some(menu.id), surface, "a menu of its own");
+    assert_eq!(menu.page.anchor, Rect::from_ltwh(30.0, 105.0, 0.0, 0.0));
 }
