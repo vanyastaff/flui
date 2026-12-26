@@ -7,7 +7,8 @@ use std::cell::{Cell, RefCell};
 
 use flui_platform::transfer::data::{RepresentationDescriptor, TransferActions};
 use flui_platform::transfer::drag::{
-    DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+    DragError, OsDragEnd, OsDragEndHook, OsDragParts, OsDragRequest, OsDragStart,
+    PlatformDragSource,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 
@@ -15,10 +16,23 @@ use flui_platform::{Unsupported, UnsupportedReason};
 /// modal session that ends inside its start, as Win32's `DoDragDrop` does,
 /// the way a test chose with [`end_with`](Self::end_with). Until a test
 /// chooses, the OS refuses every session and the drag stays in its window.
-#[derive(Debug, Default)]
+/// [`start_with_the_drag`](Self::start_with_the_drag) plays the iOS and web kind instead.
+#[derive(Default)]
 pub struct HeadlessOsDrags {
     end: Cell<Option<OsDragEnd>>,
     started: RefCell<Vec<StartedOsDrag>>,
+    at_start: Cell<bool>,
+    running: RefCell<Vec<OsDragEndHook>>,
+}
+
+impl std::fmt::Debug for HeadlessOsDrags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeadlessOsDrags")
+            .field("end", &self.end)
+            .field("started", &self.started)
+            .field("running", &self.running.borrow().len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What one escalated drag asked the OS for.
@@ -38,6 +52,19 @@ impl HeadlessOsDrags {
         self.end.set(Some(end));
     }
 
+    /// Take over every later drag as it starts, as iOS and a browser do, and keep it running until
+    /// [`finish`](Self::finish).
+    pub fn start_with_the_drag(&self) {
+        self.at_start.set(true);
+    }
+
+    /// End every running session with `end`.
+    pub fn finish(&self, end: OsDragEnd) {
+        for on_end in self.running.take() {
+            on_end(end);
+        }
+    }
+
     /// Every session started, in order.
     #[must_use]
     pub fn started(&self) -> Vec<StartedOsDrag> {
@@ -47,23 +74,30 @@ impl HeadlessOsDrags {
 
 impl PlatformDragSource for HeadlessOsDrags {
     fn start_timing(&self) -> OsDragStart {
-        OsDragStart::OnLeavingWindow
+        if self.at_start.get() {
+            OsDragStart::AtStart { eager_data: false }
+        } else {
+            OsDragStart::OnLeavingWindow
+        }
     }
 
     fn start(&self, request: OsDragRequest) -> Result<(), DragError> {
-        let end = self
-            .end
-            .get()
-            .ok_or(DragError::Unsupported(Unsupported::new(
+        let end = self.end.get();
+        if end.is_none() && !self.at_start.get() {
+            return Err(DragError::Unsupported(Unsupported::new(
                 UnsupportedReason::NotRegistered,
-            )))?;
+            )));
+        }
         let OsDragParts { terms, on_end, .. } = request.into_parts();
         let allowed = terms.allowed();
         self.started.borrow_mut().push(StartedOsDrag {
             representations: terms.into_representations(),
             allowed,
         });
-        on_end(end);
+        match end {
+            Some(end) => on_end(end),
+            None => self.running.borrow_mut().push(on_end),
+        }
         Ok(())
     }
 }
