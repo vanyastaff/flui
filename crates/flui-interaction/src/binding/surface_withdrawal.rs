@@ -48,6 +48,7 @@ impl GestureBinding {
     /// Ends everything `surface`, any but the window, has open.
     fn withdraw(&self, surface: InputSurface) {
         self.dispatch(|| {
+            let _named = self.dispatching(None);
             let now = crate::events::interaction_now(self.clock.as_ref());
             // Signal admissions are withdrawn before the first callback runs.
             let orphans = self.scrolls.withdraw_surface(surface);

@@ -3,19 +3,19 @@
 //! reissues one.
 
 use rustc_hash::FxHashSet;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{IdExhausted, InputSequenceId};
 use flui_interaction::events::{
-    PointerEvent, PointerKind, make_down_event_for_id, make_move_event_for_id, make_scroll_event,
-    make_up_event_for_id,
+    PointerButtons, PointerEvent, PointerKind, make_down_event_for_id, make_move_event_for_id,
+    make_scroll_event, make_up_event_for_id,
 };
 use flui_interaction::haptics::HapticsHost;
 use flui_interaction::{
     binding::{ContactlessSource, GestureBinding},
-    gesture::ScrollLatchEnd,
+    gesture::{DragAxis, DragGestureRecognizer, GestureRecognizer as _, ScrollLatchEnd},
     ids::{InputSurface, PointerId},
     pointer::{EventPropagation, HitTestEntry, HitTestResult, InteractionLane, RenderId},
 };
@@ -271,4 +271,153 @@ fn haptics_requested_in_a_contactless_dispatch_carry_its_sequence() {
         .map(|call| call.request.sequence)
         .collect();
     assert_eq!(tagged, [Some(action.id), None]);
+}
+
+type Heard = Rc<RefCell<Vec<(&'static str, Option<InputSequenceId>)>>>;
+
+/// A path whose one target records each event with the sequence the arena names during it.
+fn recording_path(
+    lane: &InteractionLane,
+    binding: &GestureBinding,
+    heard: &Heard,
+) -> HitTestResult {
+    let (log, arena) = (Rc::clone(heard), binding.arena().clone());
+    let target = lane
+        .dispatch_handle()
+        .register_pointer(move |dispatch| {
+            let kind = match dispatch.local {
+                PointerEvent::Down(_) => "down",
+                PointerEvent::Move(motion) if motion.buttons.is_empty() => "hover",
+                PointerEvent::Move(_) => "move",
+                PointerEvent::Cancel(_) => "cancel",
+                _ => "other",
+            };
+            log.borrow_mut().push((kind, arena.dispatched_sequence()));
+        })
+        .expect("a pointer target");
+    let mut path = HitTestResult::new();
+    path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+    path
+}
+
+/// A move the frame held back and a cancel the binding owes name their own contact, and a hover
+/// flushed with them names none; nothing is named once the binding is done.
+///
+/// Red-check: deliver the held moves without naming their contact, and they carry no sequence;
+/// leave the scope out of the focus loss, and the last contact stays named after it.
+#[test]
+fn a_delivery_outside_its_event_names_its_own_contact() {
+    let lane = InteractionLane::try_new().expect("lane");
+    for (resampled, ended) in [
+        (false, "focus loss"),
+        (true, "focus loss"),
+        (false, "surface"),
+    ] {
+        let binding = GestureBinding::new();
+        if resampled {
+            binding
+                .set_resampling_enabled(true)
+                .expect("no contact is down");
+        }
+        let heard = Heard::default();
+        lane.enter(|| {
+            let path = recording_path(&lane, &binding, &heard);
+            let surface = if ended == "surface" {
+                binding.embed_surface().expect("a surface")
+            } else {
+                InputSurface::Window
+            };
+            let send = |event: &PointerEvent| {
+                binding
+                    .dispatch_pointer_on(surface, event, |_| path.clone())
+                    .sequence()
+            };
+            let first = send(&down(1));
+            let second = send(&down(2));
+            assert!(first.is_some() && second.is_some() && first != second);
+            heard.borrow_mut().clear();
+
+            send(&moved(1));
+            send(&moved(2));
+            let mut hover =
+                make_move_event_for_id(pointer(3), Offset::new(5.0, 5.0), PointerKind::Mouse)
+                    .expect("a finite sample");
+            if let PointerEvent::Move(motion) = &mut hover {
+                motion.buttons = PointerButtons::NONE;
+            }
+            send(&hover);
+            if resampled {
+                binding.flush_pending_input();
+            } else {
+                binding.flush_pending_moves();
+            }
+            let mut moves = heard.take();
+            moves.sort_unstable();
+            let mut expected = [("hover", None), ("move", first), ("move", second)];
+            expected.sort_unstable();
+            assert_eq!(moves, expected, "resampled: {resampled}");
+            assert_eq!(
+                binding.arena().dispatched_sequence(),
+                None,
+                "after the flush"
+            );
+
+            match surface {
+                InputSurface::Embedded(embedded) => binding.withdraw_surface(embedded),
+                _ => binding.cancel_active_pointers(),
+            }
+            let mut cancels = heard.take();
+            cancels.sort_unstable();
+            let mut expected = [("cancel", first), ("cancel", second)];
+            expected.sort_unstable();
+            assert_eq!(cancels, expected, "{ended}");
+            assert_eq!(binding.arena().dispatched_sequence(), None, "after {ended}");
+        });
+    }
+}
+
+/// A drag that a focus loss or a pause ended leaves no hold on hover: the next press of the same
+/// pointer, over nothing that competes for it, does not freeze it.
+///
+/// Red-check: keep the arena's record of who moves past the pause, and the next press freezes hover.
+#[test]
+fn a_press_after_an_interrupted_drag_does_not_freeze_hover() {
+    let ends: [(&str, fn(&GestureBinding)); 2] = [
+        ("focus loss", GestureBinding::cancel_active_pointers),
+        ("pause", GestureBinding::cancel_all_pointer_sequences),
+    ];
+    for (name, end) in ends {
+        let binding = GestureBinding::new();
+        let lane = InteractionLane::try_new().expect("lane");
+        let drag =
+            DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal).build();
+        lane.enter(|| {
+            let fed = Rc::clone(&drag);
+            let target = lane
+                .dispatch_handle()
+                .register_pointer(move |dispatch| {
+                    if matches!(dispatch.local, PointerEvent::Down(_)) {
+                        fed.add_pointer(dispatch);
+                    } else {
+                        fed.handle_event(dispatch);
+                    }
+                })
+                .expect("a pointer target");
+            let mut path = HitTestResult::new();
+            path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+            let press = make_down_event_for_id(pointer(1), Offset::ZERO, PointerKind::Mouse)
+                .expect("a finite sample");
+            binding.handle_pointer_event(&press, |_| path.clone());
+            let motion =
+                make_move_event_for_id(pointer(1), Offset::new(60.0, 0.0), PointerKind::Mouse)
+                    .expect("a finite sample");
+            binding.handle_pointer_event(&motion, |_| path.clone());
+            binding.flush_pending_moves();
+            assert!(binding.is_hover_frozen(), "{name}: the drag holds hover");
+            end(&binding);
+            assert!(!binding.is_hover_frozen(), "{name}: the drag is over");
+            binding.handle_pointer_event(&press, |_| HitTestResult::new());
+            assert!(!binding.is_hover_frozen(), "{name}: the next press");
+        });
+    }
 }

@@ -2594,6 +2594,7 @@ impl GestureArena {
     /// normal stop-on-unwind behavior while the binding still ends with no
     /// live arena state.
     pub(crate) fn abandon_all(&self) {
+        self.shared.contacts.motion_latches.take();
         let mut pointers: Vec<PointerId> = self.shared.entries.borrow().keys().copied().collect();
         pointers.extend(
             self.shared

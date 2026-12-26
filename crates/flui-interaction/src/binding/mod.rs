@@ -237,6 +237,19 @@ impl Drop for InFlight<'_> {
     }
 }
 
+/// What the arena names as the input being dispatched, for as long as this lives; dropping it, also
+/// in an unwind, names the outer input again.
+struct DispatchedScope<'a> {
+    arena: &'a GestureArena,
+    outer: Option<DispatchedInput>,
+}
+
+impl Drop for DispatchedScope<'_> {
+    fn drop(&mut self) {
+        self.arena.set_dispatched(self.outer);
+    }
+}
+
 struct DetachedPointerSequence {
     cached: Option<CachedPointerRoute>,
     /// The terminal the regions that heard the contact's down are owed.
@@ -494,6 +507,35 @@ impl GestureBinding {
         self.arena.arena().set_dispatched(Some(input));
     }
 
+    /// Name `input` as the one being dispatched until the returned scope ends.
+    fn dispatching(&self, input: Option<DispatchedInput>) -> DispatchedScope<'_> {
+        let arena = self.arena.arena();
+        DispatchedScope {
+            outer: arena.set_dispatched(input),
+            arena,
+        }
+    }
+
+    /// Name the sequence of `contact` as the one being dispatched until the returned scope ends: a
+    /// delivery that no event of the contact is being dispatched for, such as a move the frame held
+    /// back or a cancel the binding owes.
+    fn dispatching_contact(
+        &self,
+        pointer: PointerId,
+        sequence: InputSequenceId,
+        surface: InputSurface,
+    ) -> DispatchedScope<'_> {
+        let scope = self.dispatching(None);
+        self.publish_contact_sequence(pointer, sequence, surface);
+        scope
+    }
+
+    /// [`Self::dispatching_contact`] for the contact `pointer` has now.
+    fn dispatching_current(&self, pointer: PointerId) -> Option<DispatchedScope<'_>> {
+        let (sequence, surface) = self.contacts.admission_of(pointer)?;
+        Some(self.dispatching_contact(pointer, sequence, surface))
+    }
+
     /// Publish the sequence of the contact being dispatched and the surface
     /// that admitted its Down: a contest the contact opens meanwhile decides
     /// it, and ends when that surface is withdrawn.
@@ -572,24 +614,11 @@ impl GestureBinding {
         sequence: InputSequenceId,
         body: impl FnOnce() -> R,
     ) -> R {
-        struct Restore<'a> {
-            arena: &'a GestureArena,
-            outer: Option<DispatchedInput>,
-        }
-        impl Drop for Restore<'_> {
-            fn drop(&mut self) {
-                self.arena.set_dispatched(self.outer);
-            }
-        }
-        let arena = self.arena.arena();
         // A dispatch of its own: a decision the body commits delivers to
         // gesture observers after the borrows are gone, and a close it
         // requests waits for the body to return.
         self.dispatch(|| {
-            let _restore = Restore {
-                outer: arena.set_dispatched(Some(DispatchedInput::Contactless(sequence))),
-                arena,
-            };
+            let _named = self.dispatching(Some(DispatchedInput::Contactless(sequence)));
             body()
         })
     }
@@ -926,26 +955,14 @@ impl GestureBinding {
     {
         // A nested dispatch from a callback reports its own sequence, then
         // hands this one back, also when it unwinds.
-        struct Restore<'a> {
-            arena: &'a GestureArena,
-            outer: Option<DispatchedInput>,
-        }
-        impl Drop for Restore<'_> {
-            fn drop(&mut self) {
-                self.arena.set_dispatched(self.outer);
-            }
-        }
         let arena = self.arena.arena();
-        let restore = Restore {
-            outer: arena.set_dispatched(None),
-            arena,
-        };
+        let named = self.dispatching(None);
         self.dispatch_pointer_kernel(surface, event, |at| Into::<DownHit>::into(hit_test_fn(at)));
         let outcome = DispatchOutcome {
             sequence: crate::events::PointerEventExt::pointer_id(event)
                 .and(arena.dispatched_sequence()),
         };
-        drop(restore);
+        drop(named);
         outcome
     }
 
@@ -1071,6 +1088,8 @@ impl GestureBinding {
             return 0;
         }
 
+        // Hover belongs to no sequence; each contact names its own below.
+        let _hover = self.dispatching(None);
         let mut first_panic = match mode {
             MotionFlush::Frame(_) => self.drain_capture_losses(None),
             MotionFlush::BeforeInput => FirstPanic::new(),
@@ -1128,6 +1147,7 @@ impl GestureBinding {
                         .is_current(snapshot.pointer_id, snapshot.sequence)
                     {
                         let _in_flight = self.deliver_packet_of(snapshot.pointer_id);
+                        let _named = self.dispatching_current(snapshot.pointer_id);
                         let delivered = self.dispatch_event_with_capture(
                             &event,
                             snapshot.token.as_ref(),
@@ -1158,6 +1178,7 @@ impl GestureBinding {
                 resampler.sample(sample_time, next_sample_time, |resampled| {
                     if self.contacts.is_current(pointer_id, sequence) {
                         let _in_flight = self.deliver_packet_of(pointer_id);
+                        let _named = self.dispatching_current(pointer_id);
                         let delivered = self.dispatch_event(&resampled, token.as_ref());
                         keep_first(&mut first_panic, delivered, "resampled pointer move");
                         count += 1;
@@ -1189,6 +1210,7 @@ impl GestureBinding {
                 PendingMove::Contact { event, sequence } => {
                     if self.contacts.is_current(pointer_id, sequence) {
                         let _in_flight = self.deliver_packet_of(pointer_id);
+                        let _named = self.dispatching_current(pointer_id);
                         let delivered = self.dispatch_on_cached_route(pointer_id, &event);
                         keep_first(&mut first_panic, delivered, "coalesced contact move");
                         count += 1;
@@ -1395,6 +1417,7 @@ impl GestureBinding {
     /// mouse tracker) is untouched: a pointer can keep hovering an unfocused window.
     pub fn cancel_active_pointers(&self) {
         self.dispatch(|| {
+            let _named = self.dispatching(None);
             self.scrolls.drain();
             let native_sequences = self.pan_zooms.drain();
             // Forget the refusals of earlier contacts first: the capture
@@ -2333,6 +2356,7 @@ impl GestureBinding {
                 continue;
             };
             self.contacts.refuse_released(pointer);
+            let _named = self.dispatching_contact(pointer.id, contact.sequence.0, contact.surface);
             let detached = self.detach_pointer_sequence(pointer.id, TapEnd::Cancel);
             let cancel = PointerEvent::Cancel(PointerCancel::new(
                 pointer,
@@ -2340,6 +2364,7 @@ impl GestureBinding {
                 CancelReason::CaptureLost,
             ));
             let delivered = self.finish_terminal_sequence(&cancel, detached);
+            self.arena.arena().release_motion_latch(pointer.id);
             keep_first(&mut first, delivered, "released pointer capture");
             drop(guard);
         }
@@ -2373,6 +2398,8 @@ impl GestureBinding {
             }) else {
                 continue;
             };
+            let _named =
+                self.dispatching_contact(contact.pointer.id, contact.sequence.0, contact.surface);
             let delivered = self.cancel_claimed(contact.pointer, contact.time, token, owner);
             keep_first(&mut first, delivered, "claimed-contact cancellation");
         }

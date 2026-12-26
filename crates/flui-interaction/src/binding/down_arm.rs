@@ -194,6 +194,8 @@ impl GestureBinding {
         if self.is_resampling_enabled() {
             resampler.start_tracking();
         }
+        // A fresh contact of this pointer owns no motion yet, whatever its last one left.
+        self.arena.arena().release_motion_latch(pointer_id);
         // 1. `admit`. A route a callback earlier in this arm admitted for the pointer
         //    ends here, and the regions that heard its down hear its cancel.
         let replaced = self.contacts.admit(
