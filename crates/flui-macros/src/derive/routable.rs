@@ -58,6 +58,9 @@ struct Route<'a> {
     fields: Vec<RouteField<'a>>,
     named: bool,
     kind: Kind,
+    /// Whether a `#[nest]` variant keeps a stack per branch of its child:
+    /// `#[nest("/prefix", branches)]`.
+    branches: bool,
     /// The child of a `#[nest]` variant; `None` for a `#[route]` variant and
     /// for a `#[nest]` variant whose child was refused.
     child: Option<Child<'a>>,
@@ -547,9 +550,15 @@ fn route<'a>(variant: &'a Variant, refusals: &mut Refusals) -> Option<Route<'a>>
     let tuple_nest = kind == Kind::Nest && matches!(variant.fields, Fields::Unnamed(_));
     let fields = if tuple_nest { Some(Vec::new()) } else { fields };
 
-    let (literal, returns) = match kind {
-        Kind::Route => route_attribute(variant, refusals)?,
-        Kind::Nest => (nest_attribute(variant, refusals)?, None),
+    let (literal, returns, branches) = match kind {
+        Kind::Route => {
+            let (literal, returns) = route_attribute(variant, refusals)?;
+            (literal, returns, false)
+        }
+        Kind::Nest => {
+            let (literal, branches) = nest_attribute(variant, refusals)?;
+            (literal, None, branches)
+        }
     };
     let segments = refusals.value(
         match kind {
@@ -649,6 +658,7 @@ fn route<'a>(variant: &'a Variant, refusals: &mut Refusals) -> Option<Route<'a>>
         variant,
         literal,
         returns,
+        branches,
         segments,
         named: matches!(variant.fields, Fields::Named(_)),
         fields: fields.unwrap_or_default(),
@@ -810,9 +820,10 @@ fn single_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
     }
 }
 
-/// The prefix of the one `#[nest("…")]` of `variant`; `None`, with the
+/// The prefix of the one `#[nest("…")]` of `variant`, and whether `branches`
+/// follows it; `None`, with the
 /// refusal recorded, for an attribute that does not read.
-fn nest_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<LitStr> {
+fn nest_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<(LitStr, bool)> {
     let mut attributes = named(&variant.attrs, "nest");
     let attribute = attributes
         .next()
@@ -832,17 +843,26 @@ fn nest_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<LitStr> 
     let parser = |input: syn::parse::ParseStream<'_>| {
         let literal: LitStr = input.parse()?;
         if input.is_empty() {
-            return Ok(literal);
+            return Ok((literal, false));
         }
         input.parse::<syn::Token![,]>()?;
         let entry: Option<syn::Path> = input.fork().parse().ok();
-        if entry.is_some_and(|entry| is_named(&entry, "returns")) {
+        if entry
+            .as_ref()
+            .is_some_and(|entry| is_named(entry, "returns"))
+        {
             return Err(input.error(
                 "a `#[nest]` variant takes no `returns`: it has no page of its own to return a \
-                 value from, and `#[nest]` takes only the prefix",
+                 value from, and only `branches` may follow the prefix",
             ));
         }
-        Err(input.error("`#[nest]` takes only the prefix; nothing may follow it"))
+        if entry.is_some_and(|entry| is_named(&entry, "branches")) {
+            input.parse::<syn::Path>()?;
+            if input.is_empty() {
+                return Ok((literal, true));
+            }
+        }
+        Err(input.error("only `branches` may follow the prefix of `#[nest]`"))
     };
     let literal = match attribute.meta.require_list() {
         Ok(list) if !list.tokens.is_empty() => parser.parse2(list.tokens.clone()),
@@ -1399,7 +1419,7 @@ mod tests {
 
     #[test]
     fn every_refusal_of_a_nest_variant_is_reported_once() {
-        let cases: [(&str, DeriveInput, &[&str]); 19] = [
+        let cases: [(&str, DeriveInput, &[&str]); 20] = [
             (
                 "nest on the type",
                 parse_quote! { #[nest("/a")] enum R { #[route("/")] Home } },
@@ -1479,8 +1499,13 @@ mod tests {
             ),
             (
                 "an entry after the prefix",
-                parse_quote! { enum R { #[nest("/a", branches)] A(Nested<C>) } },
-                &["`#[nest]` takes only the prefix; nothing may follow it"],
+                parse_quote! { enum R { #[nest("/a", tabs)] A(Nested<C>) } },
+                &["only `branches` may follow the prefix of `#[nest]`"],
+            ),
+            (
+                "an entry after `branches`",
+                parse_quote! { enum R { #[nest("/a", branches, tabs)] A(Nested<C>) } },
+                &["only `branches` may follow the prefix of `#[nest]`"],
             ),
             (
                 "two nest attributes",
