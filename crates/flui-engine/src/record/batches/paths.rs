@@ -962,21 +962,19 @@ impl DrawBatcher {
             if paint.style == PaintStyle::Fill
                 && paint.blend_mode == BlendMode::SrcOver
                 && !paint.has_shader()
+                && let Some((rrect, shape_flag)) = analytic_silhouette(path)
+                && rrect.rect.width() > 0.0
+                && rrect.rect.height() > 0.0
+                && Self::try_draw_analytic_mask_blur(
+                    target,
+                    state,
+                    &rrect,
+                    shape_flag,
+                    paint.color,
+                    filter,
+                )
             {
-                if let Some((rrect, shape_flag)) = analytic_silhouette(path)
-                    && rrect.rect.width() > 0.0
-                    && rrect.rect.height() > 0.0
-                    && Self::try_draw_analytic_mask_blur(
-                        target,
-                        state,
-                        &rrect,
-                        shape_flag,
-                        paint.color,
-                        filter,
-                    )
-                {
-                    return;
-                }
+                return;
             }
 
             if let Some(blur) = state.carried_blur(filter.sigma())

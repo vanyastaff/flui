@@ -1861,7 +1861,8 @@ fn a_shaded_blur_of_a_negative_stroke_is_a_hairline() {
 /// and a hinted `Path::rectangle`) blurs through `MaskFilter::blur(Normal, sigma)` as the same
 /// outline drawn as a path of segments does, whose coverage two passes blur: under a stretch of
 /// 2 by 0.5, a shear of 0.35 and a stretch turned under another, where the blur leans across the
-/// device's axes.
+/// device's axes. The one is within [`TOLERANCE`] of the convolution by its eight rows, the oval farthest, and
+/// the other by its passes, so they are held to that.
 ///
 /// Red-check: the path's second pass kept on its axis is past the tolerance under the shear and
 /// the turned stretch.
@@ -1976,7 +1977,7 @@ fn shapes_and_paths_blur_alike_under_any_map() {
             let diff = rgba_departures(
                 &rgba(&renderer, shape_canvas),
                 &rgba(&renderer, path_canvas),
-                4,
+                TOLERANCE as u8,
             );
             assert!(
                 diff.is_empty(),

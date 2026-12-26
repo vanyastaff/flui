@@ -292,7 +292,6 @@ mod tests {
                 local: Reach::Rect(Rect::from_ltrb(10.0, 10.0, 20.0, 20.0)),
                 kernel,
                 turned: 0.5,
-                ..Scope::EMPTY
             };
             let through = drawn.through(&links, ToSurface::SURFACE);
             assert_eq!(
@@ -304,7 +303,6 @@ mod tests {
                 local: Reach::Nothing,
                 kernel,
                 turned: 0.5,
-                ..Scope::EMPTY
             };
             assert_eq!(
                 empty.through(&links, ToSurface::SURFACE).local,

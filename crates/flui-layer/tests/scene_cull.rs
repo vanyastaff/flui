@@ -486,7 +486,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     // the rect asked about, one pixel wide, the entries stepped over from the
     // outermost effect, of the effects, the square or slot, and a square after
     // them far off to the right)
-    let rows: [(&str, Vec<Effect>, Held, f64, usize); 20] = [
+    let rows: [(&str, Vec<Effect>, Held, f64, usize); 21] = [
         (
             "moved onto the rect",
             vec![translate(100.0)],
@@ -542,13 +542,20 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
             101.0,
             0,
         ),
-        // The shadow's sigma of 3 is 9 pixels on both axes of the surface, 36 magnified by 4.
+        // The shadow of 10 units reaches 10 more, each half a pixel across, magnified by 4.
         (
             "a shadow magnified onto it under a scale of the axes apart",
             vec![scale(0.5, 3.0), magnify(4.0)],
             Held::Shadow,
-            90.0,
+            39.0,
             0,
+        ),
+        (
+            "a shadow magnified short of it under a scale of the axes apart",
+            vec![scale(0.5, 3.0), magnify(4.0)],
+            Held::Shadow,
+            42.0,
+            4,
         ),
         (
             "a blur that smears its input, which is nothing",

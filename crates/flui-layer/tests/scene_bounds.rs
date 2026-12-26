@@ -641,7 +641,7 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             (rows / 2, 9.0, 1, "grows as the widest"),
             (1, 1.0, 0, "draws in beside the widest"),
             (rows / 2, 5.0, 8 + entries + 1, "alone was the widest"),
-            (1, 0.0, entries, "is blurred no more"),
+            (1, 0.0, 0, "is blurred no more"),
             (rows / 2 - 1, 6.0, 0, "grows as wide as the widest"),
             (rows / 2, 6.0, 0, "grows as wide as the widest"),
             (rows / 2, 5.0, 1, "draws in beside one blurred as wide"),
