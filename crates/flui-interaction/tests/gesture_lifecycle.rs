@@ -1765,6 +1765,10 @@ fn gesture_lifecycle_matrix() {
             arena_ownership::a_successor_votes_until_its_contact_is_handed_off,
         ),
         (
+            "a_close_ends_the_contact_a_successor_waits_for",
+            arena_ownership::a_close_ends_the_contact_a_successor_waits_for,
+        ),
+        (
             "hover_freezes_under_a_drag_a_long_press_handed_over",
             arena_ownership::hover_freezes_under_a_drag_a_long_press_handed_over,
         ),

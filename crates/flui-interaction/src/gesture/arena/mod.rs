@@ -662,11 +662,6 @@ impl GestureArenaEntry {
         if self.arena.shared.owner_closed.get() {
             return;
         }
-        self.arena
-            .shared
-            .carried
-            .borrow_mut()
-            .retain(|carried| !self.names(carried));
         let Some(slot) = self.slot.upgrade() else {
             return;
         };
@@ -2533,6 +2528,14 @@ impl GestureArena {
                 .borrow()
                 .values()
                 .map(|slot| slot.pointer),
+        );
+        // A contact whose hold won has no contest left, only the successors it carries.
+        pointers.extend(
+            self.shared
+                .carried
+                .borrow()
+                .iter()
+                .map(|carried| carried.contest.pointer()),
         );
         pointers.sort_unstable();
         pointers.dedup();

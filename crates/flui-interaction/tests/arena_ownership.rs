@@ -238,7 +238,7 @@ pub(crate) fn a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
 ///
 /// Red-check: leave the votes of a resolved contest unread, and `one` gets the contact each time.
 pub(crate) fn a_successor_votes_until_its_contact_is_handed_off() {
-    for through_entry in [true, false] {
+    for through in ["entry", "arena", "arena.resolve"] {
         for vote in [Rejected, Accepted] {
             let arena = GestureArena::new();
             let branch = arena.sequenced().expect("sequenced composition");
@@ -255,10 +255,11 @@ pub(crate) fn a_successor_votes_until_its_contact_is_handed_off() {
                 Accepted => (&two, &two_entry),
             };
             let voter: Rc<dyn GestureArenaMember> = Rc::clone(voter) as _;
-            match (through_entry, vote) {
-                (true, _) => entry.resolve(vote),
-                (false, Accepted) => arena.accept(pointer, &voter),
-                (false, Rejected) => arena.reject(pointer, &voter),
+            match (through, vote) {
+                ("entry", _) => entry.resolve(vote),
+                ("arena.resolve", Accepted) => arena.resolve(pointer, Some(&voter)),
+                (_, Accepted) => arena.accept(pointer, &voter),
+                (_, Rejected) => arena.reject(pointer, &voter),
             }
             let refused = vote == Rejected;
             assert_eq!(log.borrow().last() == Some(&("one", Rejected)), refused);
@@ -266,9 +267,45 @@ pub(crate) fn a_successor_votes_until_its_contact_is_handed_off() {
             assert_eq!(
                 *log.borrow(),
                 [("hold", Accepted), ("one", Rejected), ("two", Accepted)],
-                "{vote:?} through the entry: {through_entry}"
+                "{vote:?} through the {through}"
             );
         }
+    }
+}
+
+/// A binding that closes while a contact waits for its hand-off ends that contact: the successor
+/// hears it lost, once, or nothing where the close owes a failure, and a later vote reaches nobody.
+///
+/// Red-check: detach the pointers with a contest alone at the close, and the successor never hears
+/// of it, then is rejected by a vote it casts on a closed arena.
+pub(crate) fn a_close_ends_the_contact_a_successor_waits_for() {
+    use flui_interaction::__runtime::CloseMode;
+    for (mode, told) in [
+        (CloseMode::Ordinary, true),
+        (CloseMode::PreservingFailure, false),
+    ] {
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+        let branch = binding.arena().sequenced().expect("sequenced");
+        let log = Log::default();
+        let pointer = id(1);
+        let (hold, successor) = (probe("hold", &log), probe("successor", &log));
+        let hold_entry = branch.hold().add(pointer, &hold);
+        let successor_entry = branch.successor().add(pointer, &successor);
+        binding.arena().close(pointer);
+        hold_entry.resolve(Accepted);
+        lane.enter(|| flui_interaction::__runtime::close_gestures(&binding, mode));
+        let lost = || {
+            let heard = log.borrow();
+            heard
+                .iter()
+                .filter(|heard| **heard == ("successor", Rejected))
+                .count()
+        };
+        assert_eq!(lost(), usize::from(told), "{mode:?}: at the close");
+        successor_entry.resolve(Rejected);
+        assert!(!branch.hand_off(pointer), "the arena is closed");
+        assert_eq!(lost(), usize::from(told), "{mode:?}: after a late vote");
     }
 }
 
