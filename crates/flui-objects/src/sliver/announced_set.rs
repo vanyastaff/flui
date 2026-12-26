@@ -52,7 +52,11 @@ impl AnnouncedSet {
             return RenderUpdateImpact::NONE;
         }
         self.label = label.cloned();
-        RenderUpdateImpact::SEMANTICS
+        if self.members == Members::NoSet {
+            RenderUpdateImpact::NONE
+        } else {
+            RenderUpdateImpact::SEMANTICS
+        }
     }
 
     /// Describes the set to `config`, for a sliver of `items`. What is no set has no node, so its

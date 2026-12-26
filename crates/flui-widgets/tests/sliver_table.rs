@@ -1157,3 +1157,33 @@ fn a_table_does_not_merge_into_what_wraps_it() {
     assert_eq!(table.label(), None, "{}", tree.describe());
     assert_eq!(children(&tree, table).len(), 3);
 }
+
+/// The rows, and the header, keep their state when a header or `widest` cells come or go.
+#[test]
+fn a_part_that_comes_or_goes_leaves_the_others_mounted() {
+    let created = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&created);
+    let born = move |row| {
+        let created = Rc::clone(&log);
+        TableRow::new(vec![Born { row, created }.boxed()])
+    };
+    let table = |header: bool, widest: bool| {
+        let row = born.clone();
+        let mut table = SliverTable::new([CONTENT], RowExtent::fixed(40.0), 1, move |_| row(1));
+        if header {
+            table = table.header(born(0));
+        }
+        if widest {
+            table = table.widest(TableRow::new(vec![Text::new("Widest").boxed()]));
+        }
+        CustomScrollView::new((table,))
+    };
+    let mut laid = lay_out(table(false, false), tight(400.0, 400.0));
+    assert_eq!(*created.borrow(), [1]);
+    laid.pump_widget(table(true, false));
+    assert_eq!(*created.borrow(), [1, 0], "a header came");
+    laid.pump_widget(table(true, true));
+    laid.pump_widget(table(true, false));
+    laid.pump_widget(table(false, false));
+    assert_eq!(*created.borrow(), [1, 0]);
+}

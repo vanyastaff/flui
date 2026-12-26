@@ -7,7 +7,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::{CreationSite, ViewKey};
+use flui_foundation::{CreationSite, ValueKey, ViewKey};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::TrackSize;
 use flui_painting::styling::TableBorder;
@@ -353,7 +353,10 @@ impl ViewState<SliverTable> for SliverTableState {
             // Laid out at the table's width, for the columns to be measured by.
             let measured = RowOfTable::new(&columns, widest, Place::Measured);
             let hidden = Offstage::new().child(ExcludeFocus::new(measured));
-            slivers.push(SliverToBoxAdapter::new().child(hidden).boxed());
+            slivers.push(PartOfTable::new(
+                "widest",
+                SliverToBoxAdapter::new().child(hidden),
+            ));
         }
         if let Some(header) = view.header.clone() {
             let place = Place::Header {
@@ -364,10 +367,34 @@ impl ViewState<SliverTable> for SliverTableState {
             let header = Listener::new()
                 .behavior(HitTestBehavior::Opaque)
                 .child(header);
-            slivers.push(PinnedHeaderSliver::new(header).boxed());
+            slivers.push(PartOfTable::new("header", PinnedHeaderSliver::new(header)));
         }
-        slivers.push(AnchoredSliver::new(self.widths.rows(), view.rows(&columns)).boxed());
+        let rows = AnchoredSliver::new(self.widths.rows(), view.rows(&columns));
+        slivers.push(PartOfTable::new("rows", rows));
         SliverSemantics::from_configuration(view.configuration())
             .child(SliverMainAxisGroup::new(slivers))
+    }
+}
+
+/// A sliver of a table by its name, so that it keeps its state when one before it comes or goes.
+#[derive(Clone, StatelessView)]
+struct PartOfTable {
+    #[view(key)]
+    name: ValueKey<&'static str>,
+    sliver: BoxedView,
+}
+
+impl PartOfTable {
+    fn new(name: &'static str, sliver: impl IntoView) -> Self {
+        Self {
+            name: ValueKey::new(name),
+            sliver: sliver.into_view().boxed(),
+        }
+    }
+}
+
+impl StatelessView for PartOfTable {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.sliver.clone()
     }
 }
