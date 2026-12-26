@@ -962,11 +962,7 @@ fn build_semantics_fragments_impl<'f>(
             .render_object()
             .semantics_regions(entry.state().absolute_paint_size()),
     };
-    for region in authored
-        .before_children
-        .iter()
-        .chain(&authored.after_children)
-    {
+    for region in authored.iter() {
         regions.callbacks.retain(&region.config);
     }
     debug_assert_hosted_runs(authored_runs, &authored);
@@ -980,14 +976,12 @@ fn build_semantics_fragments_impl<'f>(
     // down, so the clip of the slot a descendant sits under holds it. A
     // region lies under the node's own clip.
     let inside_rect = |clip: Option<Rect<f64>>| clip.is_some_and(|clip| lies_in(&clip, &rect));
-    let mut clip_inside = (authored.before_children.is_empty()
-        && authored.after_children.is_empty())
-        || inside_rect(clips.paint);
+    let mut clip_inside = authored.iter().next().is_none() || inside_rect(clips.paint);
     let mut children_block_previous = append_region_fragments(
         &mut child_fragments,
         authored.before_children,
         id,
-        RegionPlacement::BeforeChildren,
+        RegionPlacement::Before,
         transform,
         clips,
         decisions.child_context,
@@ -995,6 +989,9 @@ fn build_semantics_fragments_impl<'f>(
         &mut reach,
         regions,
     );
+    // Read with one cursor, before the first child at or past an entry's slot, whether or not that
+    // child is presented.
+    let mut among = authored.among_children.into_iter().peekable();
     if presents_children(id, node, regions) {
         // An only child is walked with its parent, and its subtrees are kept below, where the tree
         // branches, unless there was a mark at one of the two: another is likely to follow, as in an
@@ -1005,6 +1002,19 @@ fn build_semantics_fragments_impl<'f>(
         let keeps_each = branches || walk.last.is_some_and(|last| last.marks.is_marked(id));
         let mut siblings_surroundings: Option<Rc<Surroundings>> = None;
         for (child_slot, &child_id) in node.children().iter().enumerate() {
+            children_block_previous |= append_region_fragments(
+                &mut child_fragments,
+                std::iter::from_fn(|| among.next_if(|entry| entry.before_child <= child_slot))
+                    .map(|entry| entry.region),
+                id,
+                RegionPlacement::Among,
+                transform,
+                clips,
+                decisions.child_context,
+                blocks_user_actions,
+                &mut reach,
+                regions,
+            );
             let Some(child) = present_child(tree, id, node, child_slot, child_id, transform, clips)
             else {
                 continue;
@@ -1109,11 +1119,25 @@ fn build_semantics_fragments_impl<'f>(
             }
         }
     }
+    // Those after the last child, and all of them where the node presents none: they are its own
+    // content, as the two other lists are.
+    children_block_previous |= append_region_fragments(
+        &mut child_fragments,
+        among.map(|entry| entry.region),
+        id,
+        RegionPlacement::Among,
+        transform,
+        clips,
+        decisions.child_context,
+        blocks_user_actions,
+        &mut reach,
+        regions,
+    );
     children_block_previous |= append_region_fragments(
         &mut child_fragments,
         authored.after_children,
         id,
-        RegionPlacement::AfterChildren,
+        RegionPlacement::After,
         transform,
         clips,
         decisions.child_context,
@@ -1271,9 +1295,7 @@ fn debug_assert_hosted_runs(authored_runs: Option<usize>, authored: &SemanticsRe
         return;
     }
     let hosted: Vec<std::ops::Range<usize>> = authored
-        .before_children
         .iter()
-        .chain(&authored.after_children)
         .filter_map(|region| region.config.hosted_runs())
         .collect();
     if hosted.is_empty() {
@@ -1300,7 +1322,7 @@ fn debug_assert_hosted_runs(authored_runs: Option<usize>, authored: &SemanticsRe
 )]
 fn append_region_fragments<'f>(
     fragments: &mut FrameVec<'f, SemanticsFragment<'f>>,
-    authored: Vec<flui_semantics::SemanticsRegion>,
+    authored: impl IntoIterator<Item = flui_semantics::SemanticsRegion>,
     host: RenderId,
     placement: RegionPlacement,
     transform: Matrix4,

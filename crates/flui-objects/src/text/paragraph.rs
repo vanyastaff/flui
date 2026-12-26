@@ -1205,6 +1205,7 @@ impl RenderBox for RenderParagraph {
                 flui_foundation::geometry::Rect::from_ltwh(0.0, 0.0, size.width, size.height),
                 &run_ranges,
             ),
+            among_children: Vec::new(),
             after_children: Vec::new(),
         }
     }

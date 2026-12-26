@@ -33,5 +33,5 @@ pub use flui_painting::{
 pub use flui_painting::{paint, styling, typography};
 pub use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 pub use flui_semantics::{
-    SemanticsRegion, SemanticsRegionId, SemanticsRegionKey, SemanticsRegions,
+    InterleavedRegion, SemanticsRegion, SemanticsRegionId, SemanticsRegionKey, SemanticsRegions,
 };

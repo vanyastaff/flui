@@ -103,6 +103,8 @@ mod pipeline_scenarios;
 #[path = "presented_placement.rs"]
 mod presented_placement;
 mod random_edits;
+#[path = "regions_among_children.rs"]
+mod regions_among_children;
 #[path = "render_viewport.rs"]
 mod render_viewport;
 #[path = "resized_scroll_position.rs"]

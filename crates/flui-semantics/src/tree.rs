@@ -844,6 +844,8 @@ impl SemanticsTree {
     /// The texts beneath the document `root`, in the order publication reads
     /// them: each addressable node that publishes text runs and declares an
     /// anchor, never inside a document nested beneath `root` (ADR-0214 §4).
+    /// A text nested in another, as one inside a paragraph's inline widget, is
+    /// listed after the text that holds it (ADR-0452 §6).
     pub(crate) fn texts_beneath(&self, root: &SemanticsNode) -> Vec<&SemanticsNode> {
         let mut texts = Vec::new();
         let mut visited = FxHashSet::default();
@@ -863,7 +865,6 @@ impl SemanticsTree {
                     .is_some()
             {
                 texts.push(node);
-                continue;
             }
             if node.config().makes_document_selections() {
                 continue;
