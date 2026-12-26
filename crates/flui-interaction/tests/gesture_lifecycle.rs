@@ -30,8 +30,8 @@ use flui_interaction::{
     binding::GestureBinding,
     gesture::{
         DoubleTapGestureRecognizer, DragAxis, DragGestureRecognizer, GestureEndReason,
-        GestureRecognizer, LongPressGestureRecognizer, MultiDragAxis, MultiDragEndDetails,
-        MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails,
+        GestureRecognizer, HoldGestureRecognizer, LongPressGestureRecognizer, MultiDragAxis,
+        MultiDragEndDetails, MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails,
         MultiTapGestureRecognizer, ScaleGestureRecognizer, TapAndDragGestureRecognizer,
         TapGestureRecognizer,
     },
@@ -477,6 +477,54 @@ fn assert_drag_terminal_callback_admits_the_next_contact_once(started: bool) {
         Some(&(GestureEndReason::Completed, at(340.0, 30.0)))
     );
     assert!(arena.is_empty());
+}
+
+/// A second press another member already owns, such as a hold on moving content, ends the double
+/// tap that waited for it, and the next double tap is heard.
+///
+/// Red-check: leave the attempt waiting when the arena refuses its second Down, and no later press
+/// is taken.
+fn a_refused_second_press_ends_the_double_tap_that_waited() {
+    let mut lane = Lane::new();
+    let hold = HoldGestureRecognizer::builder(lane.arena.clone()).build();
+    let (moving, taken) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (gate, takes) = (Rc::clone(&moving), Rc::clone(&taken));
+    let member = Rc::clone(&hold);
+    lane.binding
+        .pointer_router()
+        .add_global_handler(Rc::new(move |event| {
+            let dispatch = PointerDispatch::at_root(event);
+            if !matches!(event, PointerEvent::Down(_)) {
+                member.handle_event(dispatch);
+            } else if gate.get() {
+                takes.set(true);
+                member.add_pointer(dispatch);
+            }
+        }));
+    let (doubles, cancels) = (counter(), counter());
+    let (d, c) = (Rc::clone(&doubles), Rc::clone(&cancels));
+    let double_tap = DoubleTapGestureRecognizer::builder(lane.arena.clone())
+        .on_double_tap(move |_| d.set(d.get() + 1))
+        .on_double_tap_cancel(move |_| c.set(c.get() + 1))
+        .build();
+    lane.join(&double_tap);
+    let (touch, spot) = (PointerKind::Touch, at(10.0, 10.0));
+
+    click(&lane, id(2), spot, touch);
+    lane.frames(80);
+    moving.set(true);
+    click(&lane, id(3), spot, touch);
+    moving.set(false);
+    assert!(taken.get(), "premise: the hold took that press");
+    assert_eq!((doubles.get(), cancels.get()), (0, 1));
+    assert!(lane.arena.is_empty(), "nothing of the first press is held");
+
+    for pointer in [4, 5] {
+        click(&lane, id(pointer), spot, touch);
+        lane.frames(80);
+    }
+    assert_eq!((doubles.get(), cancels.get()), (1, 1));
+    assert!(lane.arena.is_empty());
 }
 
 fn other_finger_does_not_complete_a_double_tap_contact() {
@@ -1575,6 +1623,10 @@ fn gesture_lifecycle_matrix() {
         (
             "second_finger_leaves_a_long_press_alone",
             second_finger_leaves_a_long_press_alone,
+        ),
+        (
+            "a_refused_second_press_ends_the_double_tap_that_waited",
+            a_refused_second_press_ends_the_double_tap_that_waited,
         ),
         (
             "other_finger_does_not_complete_a_double_tap_contact",
