@@ -55,6 +55,8 @@ pub struct AskedPopup {
     pub acknowledged: u32,
     /// The size of its last buffer, in pixels; `None` before the first.
     pub buffer: Option<(i32, i32)>,
+    /// The serial it grabbed the seat with, once it did.
+    pub grab: Option<u32>,
 }
 
 /// A role the client destroyed.
@@ -77,6 +79,9 @@ pub(super) struct Popup {
     token: Option<u32>,
     unacknowledged: Vec<u32>,
     pub(super) acknowledged: bool,
+    /// A commit came: a grab is too late.
+    committed: bool,
+    grabs: bool,
     /// What the next commit applies.
     pending: PendingPopup,
 }
@@ -165,6 +170,8 @@ impl Compositor {
             token: None,
             unacknowledged: Vec::new(),
             acknowledged: false,
+            committed: false,
+            grabs: false,
             pending: PendingPopup::default(),
         });
     }
@@ -231,6 +238,7 @@ impl Compositor {
             return;
         };
         let number = popup.number;
+        popup.committed = true;
         if popup.acknowledged || size.is_none() {
             let pending = std::mem::take(&mut popup.pending);
             self.asked_popup(number, |asked| {
@@ -265,6 +273,33 @@ impl Compositor {
         popup.unacknowledged.push(serial);
     }
 
+    /// The popup of `surface` grabs under `serial`: before it is mapped, and as the only one, since
+    /// every popup of this client is of its toplevel and not of another popup.
+    fn grab_popup(
+        &mut self,
+        surface: &WlSurface,
+        role: &XdgPopup,
+        serial: u32,
+        display: &DisplayHandle,
+    ) {
+        let taken = self.popups.iter().any(|popup| popup.grabs);
+        let Some(popup) = self.popup_of(surface) else {
+            return;
+        };
+        if popup.committed || taken {
+            self.post(
+                display,
+                role,
+                xdg_popup::Error::InvalidGrab as u32,
+                "a grab of a mapped popup, or a second grab".to_owned(),
+            );
+            return;
+        }
+        popup.grabs = true;
+        let number = popup.number;
+        self.asked_popup(number, |asked| asked.grab = Some(serial));
+    }
+
     pub(super) fn dismiss_popup(&self, number: u32) {
         if let Some(popup) = self.popups.iter().find(|popup| popup.number == number) {
             popup.role.popup_done();
@@ -284,9 +319,13 @@ impl Dispatch<XdgPopup, WlSurface> for Compositor {
         popup: &XdgPopup,
         request: xdg_popup::Request,
         surface: &WlSurface,
-        _: &DisplayHandle,
+        display: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        if let xdg_popup::Request::Grab { serial, .. } = request {
+            state.grab_popup(surface, popup, serial, display);
+            return;
+        }
         let xdg_popup::Request::Reposition { positioner, token } = request else {
             return;
         };

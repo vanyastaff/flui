@@ -247,11 +247,13 @@ fn a_mouse_is_one_pointer_from_enter_to_leave() {
             mouse(PointerWire::Button {
                 code: BTN_LEFT,
                 pressed: true,
+                serial: 0,
             }),
             mouse(PointerWire::Frame),
             mouse(PointerWire::Button {
                 code: BTN_LEFT,
                 pressed: false,
+                serial: 0,
             }),
             mouse(PointerWire::Frame),
             mouse(PointerWire::Leave),
@@ -292,6 +294,7 @@ fn a_locked_pointer_moves_by_its_raw_motion() {
             mouse(PointerWire::Button {
                 code: BTN_LEFT,
                 pressed: true,
+                serial: 0,
             }),
             mouse(PointerWire::Frame),
         ],
@@ -321,6 +324,7 @@ fn a_leave_with_a_button_held_cancels_the_press() {
             mouse(PointerWire::Button {
                 code: BTN_LEFT,
                 pressed: true,
+                serial: 0,
             }),
             mouse(PointerWire::Leave),
             mouse(PointerWire::Frame),
@@ -539,12 +543,14 @@ fn the_touches_of_a_frame_are_one_pointer_frame() {
                 id: 0,
                 x: 10.0,
                 y: 10.0,
+                serial: 0,
             }),
             touch(TouchWire::Down {
                 surface: WINDOW,
                 id: 1,
                 x: 30.0,
                 y: 10.0,
+                serial: 0,
             }),
             touch(TouchWire::Shape {
                 id: 1,
@@ -559,6 +565,7 @@ fn the_touches_of_a_frame_are_one_pointer_frame() {
                 id: 0,
                 x: 12.0,
                 y: 12.0,
+                serial: 0,
             }),
             touch(TouchWire::Frame),
             touch(TouchWire::Cancel),
@@ -589,7 +596,7 @@ fn a_tablet_frame_is_one_reading_per_change() {
             eraser(ToolWire::Motion { x: 40.0, y: 50.0 }),
             eraser(ToolWire::Frame),
             eraser(ToolWire::Pressure(65_535)),
-            eraser(ToolWire::Down),
+            eraser(ToolWire::Down { serial: 0 }),
             eraser(ToolWire::Frame),
             eraser(ToolWire::Up),
             eraser(ToolWire::ProximityOut),
@@ -775,6 +782,7 @@ fn a_device_that_goes_ends_its_contacts() {
             mouse(PointerWire::Button {
                 code: BTN_LEFT,
                 pressed: true,
+                serial: 0,
             }),
             SeatEvent::DeviceRemoved { device: POINTER },
         ],
@@ -806,11 +814,13 @@ fn a_closed_windows_contacts_end_unheard() {
             mouse(PointerWire::Button {
                 code: BTN_LEFT,
                 pressed: true,
+                serial: 0,
             }),
             SeatEvent::SurfaceGone(OTHER),
             mouse(PointerWire::Button {
                 code: BTN_LEFT,
                 pressed: false,
+                serial: 0,
             }),
             mouse(PointerWire::Leave),
             mouse(PointerWire::Frame),
@@ -940,7 +950,7 @@ fn a_removed_seat_ends_its_pens() {
         &[
             eraser(ToolWire::ProximityIn { surface: WINDOW }),
             eraser(ToolWire::Motion { x: 4.0, y: 4.0 }),
-            eraser(ToolWire::Down),
+            eraser(ToolWire::Down { serial: 0 }),
             eraser(ToolWire::Frame),
             SeatEvent::SeatRemoved(SEAT),
         ],
@@ -989,6 +999,7 @@ fn modifiers_leave_with_the_keyboard() {
         mouse(PointerWire::Button {
             code: BTN_LEFT,
             pressed,
+            serial: 0,
         })
     };
     step(
@@ -1032,6 +1043,7 @@ fn every_button_of_a_tablet_frame_is_delivered() {
         events.extend((0..5).map(|index| {
             eraser(ToolWire::Button {
                 code: 0x14b + index,
+                serial: 0,
                 pressed,
             })
         }));
@@ -1059,6 +1071,7 @@ fn a_touchscreen_holds_a_bounded_number_of_touches() {
                 id,
                 x: 10.0,
                 y: 10.0,
+                serial: 0,
             })
         })
         .collect();
@@ -1099,6 +1112,7 @@ fn a_tablet_frame_gathers_a_bounded_number_of_buttons() {
         eraser(ToolWire::Button {
             code,
             pressed: code % 2 == 0,
+            serial: 0,
         })
     }));
     let lines = feed(&mut assembly, &events);
@@ -1108,4 +1122,78 @@ fn a_tablet_frame_gathers_a_bounded_number_of_buttons() {
         lines.iter().any(|line| line.contains("Pressed")),
         "the parts are delivered"
     );
+}
+
+/// Each press is named by the serial of the event that began it, whichever device made it and
+/// whether it ended since, until its seat goes. A frame that brings two touches names each by its
+/// own.
+#[test]
+fn a_press_keeps_the_serial_it_was_reported_by() {
+    let mut assembly = seated();
+    let button = |pressed, serial| PointerWire::Button {
+        code: BTN_LEFT,
+        pressed,
+        serial,
+    };
+    let down = |id, serial| TouchWire::Down {
+        surface: WINDOW,
+        id,
+        x: 10.0,
+        y: 10.0,
+        serial,
+    };
+    let events = [
+        mouse(PointerWire::Enter {
+            surface: WINDOW,
+            x: 10.0,
+            y: 20.0,
+        }),
+        mouse(button(true, 31)),
+        mouse(button(false, 32)),
+        touch(down(0, 41)),
+        touch(down(1, 42)),
+        touch(TouchWire::Frame),
+        eraser(ToolWire::ProximityIn { surface: WINDOW }),
+        eraser(ToolWire::Down { serial: 51 }),
+        eraser(ToolWire::Frame),
+        eraser(ToolWire::Up),
+        eraser(ToolWire::Frame),
+        eraser(ToolWire::Button {
+            code: 0x14b,
+            pressed: true,
+            serial: 52,
+        }),
+        eraser(ToolWire::Frame),
+    ];
+    let mut presses = Vec::new();
+    for (index, event) in events.into_iter().enumerate() {
+        let time = at(10 + u32::try_from(index).expect("few events"));
+        for routed in assembly.assemble(SeatWire { time, event }) {
+            let Routed::To(_, input) = routed else {
+                continue;
+            };
+            let events = match input {
+                PlatformInput::Pointer(event) => vec![event],
+                PlatformInput::PointerFrame(frame) => frame.into_events(),
+                _ => Vec::new(),
+            };
+            presses.extend(events.iter().filter_map(|event| match event {
+                PointerEvent::Down(down) => down.press(),
+                _ => None,
+            }));
+        }
+    }
+    let serials = |assembly: &SeatAssembly| -> Vec<Option<u32>> {
+        let named = presses.iter().map(|press| assembly.press_named(*press));
+        named.map(|named| Some(named?.serial)).collect()
+    };
+    assert_eq!(
+        serials(&assembly),
+        [Some(31), Some(41), Some(42), Some(51), Some(52)]
+    );
+    let _ended = assembly.assemble(SeatWire {
+        time: at(60),
+        event: SeatEvent::SeatRemoved(SEAT),
+    });
+    assert_eq!(serials(&assembly), [None; 5]);
 }

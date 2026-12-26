@@ -96,6 +96,8 @@ struct Shown {
     asked_in: client_frame::Rect,
     /// The token of the next.
     next_token: u32,
+    /// It took the pointer and the keyboard.
+    grabs: bool,
     /// Where it is, once the compositor said.
     placed: Option<Placed>,
     /// The size and the scale of the surface the renderer was told of.
@@ -437,7 +439,8 @@ impl WaylandWindow {
                     }
                 }
                 None => {
-                    if let Some(opened) = self.open_popup(show) {
+                    let grabbed = held.iter().any(|shown| shown.grabs);
+                    if let Some(opened) = self.open_popup(show, !grabbed) {
                         held.push(opened);
                     }
                 }
@@ -445,7 +448,12 @@ impl WaylandWindow {
         }
     }
 
-    fn open_popup(&self, show: &PopupShow) -> Option<Shown> {
+    /// Make the popup of `show`. Where it `may_grab`, it takes the pointer and the keyboard under
+    /// the press that opened it, and the compositor takes it away at a press on another client.
+    /// One grab serves a window: every popup here is of the window itself, and a second grab must
+    /// be of a popup of the one that has the first. A press on any surface of the application
+    /// reaches it during the grab.
+    fn open_popup(&self, show: &PopupShow, may_grab: bool) -> Option<Shown> {
         let roles = self.roles.borrow();
         let parent = &roles.as_ref()?.xdg_surface;
         let record = Arc::new(PopupRecord::default());
@@ -458,6 +466,12 @@ impl WaylandWindow {
         positioner.destroy();
         let viewport = (self.maker.viewporter.as_ref())
             .map(|viewporter| viewporter.get_viewport(&surface, queue, ()));
+        let press = show.opened_by.filter(|_| may_grab);
+        let named = press.and_then(|press| self.input.serial_of(press));
+        // Before the first commit, which maps the popup with its grab.
+        if let Some((seat, serial)) = &named {
+            popup.grab(seat, *serial);
+        }
         // With no buffer: the compositor answers with the first configure.
         surface.commit();
         self.input.attach_popup(SeatPopup {
@@ -476,6 +490,7 @@ impl WaylandWindow {
             awaited: Some((None, show.clone())),
             asked_in: self.window_geometry(),
             next_token: 1,
+            grabs: named.is_some(),
             placed: None,
             told: None,
         })

@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
-use flui_foundation::PopupId;
+use flui_foundation::{PopupId, PressId};
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure, WindowId};
@@ -276,6 +276,10 @@ pub(crate) trait WaylandInput: Any + TextRecorder {
     /// A popup of a window has a surface: its input starts, one on the popup's and none on the
     /// window's.
     fn attach_popup(&self, popup: SeatPopup);
+
+    /// The seat and the serial the compositor knows `press` by, while it is one of the newest:
+    /// what a popup it opens grabs with.
+    fn serial_of(&self, press: PressId) -> Option<(WlSeat, u32)>;
 
     /// The surface of a popup goes: nothing more reaches the popup.
     fn detach_popup(&self, surface: &WlSurface);

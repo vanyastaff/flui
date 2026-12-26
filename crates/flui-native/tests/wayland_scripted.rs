@@ -284,6 +284,14 @@ mod cases {
                 "an_old_shell_keeps_popups_in_the_window",
                 popups::an_old_shell_keeps_popups_in_the_window,
             ),
+            (
+                "a_wayland_menu_grabs_with_the_serial_of_its_press",
+                popups::a_wayland_menu_grabs_with_the_serial_of_its_press,
+            ),
+            (
+                "the_keys_of_a_menu_that_grabs_are_its_windows",
+                popups::the_keys_of_a_menu_that_grabs_are_its_windows,
+            ),
         ]
         .into_iter()
         .map(|(name, case)| {
@@ -501,7 +509,7 @@ mod cases {
         }
 
         /// The keys the window heard, in order.
-        fn keys(&self) -> Vec<KeyState> {
+        pub(crate) fn keys(&self) -> Vec<KeyState> {
             self.handler
                 .calls()
                 .into_iter()

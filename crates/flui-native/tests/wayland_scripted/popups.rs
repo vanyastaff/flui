@@ -5,10 +5,11 @@ use std::num::NonZeroU64;
 use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
-use flui_foundation::PopupId;
 use flui_foundation::geometry::{DeviceSize, Point, Rect, Size};
+use flui_foundation::{PopupId, PressId};
 use flui_native::testing::wayland::{present_popup, run_for};
-use flui_native::testing::wayland_compositor::{AskedPopup, Ended, Offer, Step};
+use flui_native::testing::wayland_compositor::{AskedPopup, Ended, KEY_A, Offer, Step};
+use flui_platform::input::keyboard::{KeyPress, KeyState};
 use flui_platform::input::pointer::PointerEvent;
 use flui_platform::popup::{
     NoFit, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent,
@@ -492,5 +493,87 @@ pub(crate) fn an_old_shell_keeps_popups_in_the_window() {
         state.capabilities.popups(),
         WindowCapability::Absent(_)
     ));
+    no_errors(&session);
+}
+
+/// The press of each pointer event that began one, in order.
+fn presses(session: &Session) -> Vec<PressId> {
+    (session.handler.calls().into_iter())
+        .filter_map(|call| match call {
+            HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Show popup `id`, which `press` opened.
+fn show_opened_by(session: &Session, id: u64, press: PressId) {
+    let show = PopupShow::new(popup(id), menu(100.0, 50.0)).opened_by(press);
+    let command = PopupCommand::Show(Box::new(show));
+    apply(session, WindowCommand::Popup(command));
+}
+
+/// A menu takes the seat with the serial of the press that opened it, though that press ended and
+/// another came since. One menu of a window does: the compositor would end the client for a second
+/// grab beside the first. One no press opened takes nothing.
+///
+/// Red-check: grab with the seat's latest serial, after the first commit, or for each popup.
+pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
+    let session = open(Offer::default().seat(5));
+    let enter = Step::PointerEnter { x: 5.0, y: 6.0 };
+    session.compositor.play(enter);
+    for down in [true, false, true, false] {
+        session.compositor.play(Step::PointerButton { down });
+    }
+    session.turn_until("two presses", |session| presses(session).len() == 2);
+    let pressed = presses(&session);
+    let serials = session.compositor.heard().presses;
+    let grab = |number| asked(&session, number, |_| true).grab;
+
+    show(&session, 1, 1, menu(100.0, 50.0));
+    assert_eq!(grab(0), None, "no press opened it");
+    show_opened_by(&session, 2, pressed[0]);
+    assert_eq!(grab(1), Some(serials[0]));
+    show_opened_by(&session, 3, pressed[1]);
+    assert_eq!(grab(2), None, "beside one that has the seat");
+
+    apply(
+        &session,
+        WindowCommand::Popup(PopupCommand::Close(popup(3))),
+    );
+    apply(
+        &session,
+        WindowCommand::Popup(PopupCommand::Close(popup(2))),
+    );
+    session.heard_until("the end of both", |heard| heard.ended.len() == 2);
+    show_opened_by(&session, 4, pressed[1]);
+    assert_eq!(grab(3), Some(serials[1]), "the seat is free again");
+    no_errors(&session);
+}
+
+/// A menu that grabs has the keyboard of the seat: its keys are its window's, which has them as it
+/// had before.
+///
+/// Red-check: take the keyboard on a popup for one on no window.
+pub(crate) fn the_keys_of_a_menu_that_grabs_are_its_windows() {
+    let session = open(Offer::default().seat(5));
+    let enter = Step::PointerEnter { x: 5.0, y: 6.0 };
+    session.compositor.play(Step::KeyboardEnter);
+    session.compositor.play(enter);
+    session.compositor.play(Step::PointerButton { down: true });
+    session.turn_until("the press", |session| presses(session).len() == 1);
+    show_opened_by(&session, 1, presses(&session)[0]);
+    asked(&session, 0, |asked| asked.grab.is_some());
+    session
+        .compositor
+        .play(Step::KeyboardEnterPopup { popup: 0 });
+    for down in [true, false] {
+        session.compositor.play(Step::Key { code: KEY_A, down });
+    }
+    session.turn_until("the key", |session| session.keys().len() == 2);
+    assert_eq!(
+        session.keys(),
+        [KeyState::Down(KeyPress::First), KeyState::Up]
+    );
     no_errors(&session);
 }

@@ -371,6 +371,7 @@ impl Dispatch<WlPointer, PointerData> for WaylandState {
                 (
                     arrival(Some(time)),
                     PointerWire::Button {
+                        serial,
                         code: button,
                         pressed,
                     },
@@ -508,6 +509,8 @@ impl Dispatch<WlKeyboard, KeyboardData> for WaylandState {
             wl_keyboard::Event::Enter {
                 serial, surface, ..
             } => {
+                // A popup that grabs has the keyboard for its window: the keys stay the window's.
+                let surface = shared.window_surface(&surface).unwrap_or(surface);
                 let focus = shared.surface_of(&surface);
                 let entered = focus.map(|_| surface);
                 shared.set_keyboard_focus(seat, entered.clone());
@@ -518,6 +521,7 @@ impl Dispatch<WlKeyboard, KeyboardData> for WaylandState {
                 Wire::KeyFocus { seat, focus }
             }
             wl_keyboard::Event::Leave { surface, .. } => {
+                let surface = shared.window_surface(&surface).unwrap_or(surface);
                 shared.set_keyboard_focus(seat, None);
                 // A window holds the pointer only while it has the keyboard.
                 let_go_on_leave(shared, seat, &surface);
@@ -595,6 +599,7 @@ impl Dispatch<WlTouch, TouchData> for WaylandState {
                 (
                     arrival(Some(time)),
                     TouchWire::Down {
+                        serial,
                         surface: key,
                         id,
                         x,
@@ -902,7 +907,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
                 ToolWire::ProximityIn { surface }
             }
             zwp_tablet_tool_v2::Event::ProximityOut => ToolWire::ProximityOut,
-            zwp_tablet_tool_v2::Event::Down { .. } => ToolWire::Down,
+            zwp_tablet_tool_v2::Event::Down { serial } => ToolWire::Down { serial },
             zwp_tablet_tool_v2::Event::Up => ToolWire::Up,
             zwp_tablet_tool_v2::Event::Motion { x, y } => ToolWire::Motion { x, y },
             zwp_tablet_tool_v2::Event::Pressure { pressure } => ToolWire::Pressure(pressure),
@@ -912,7 +917,12 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
             },
             zwp_tablet_tool_v2::Event::Rotation { degrees } => ToolWire::Rotation(degrees),
             zwp_tablet_tool_v2::Event::Slider { position } => ToolWire::Slider(position),
-            zwp_tablet_tool_v2::Event::Button { button, state, .. } => ToolWire::Button {
+            zwp_tablet_tool_v2::Event::Button {
+                button,
+                state,
+                serial,
+            } => ToolWire::Button {
+                serial,
                 code: button,
                 pressed: state == WEnum::Value(ButtonState::Pressed),
             },

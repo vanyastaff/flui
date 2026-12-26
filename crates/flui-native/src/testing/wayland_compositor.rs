@@ -509,6 +509,12 @@ pub enum Step {
     },
     /// The seat's keyboard enters the toplevel's surface.
     KeyboardEnter,
+    /// The seat's keyboard moves from the toplevel's surface to a popup's, as it does when one
+    /// grabs.
+    KeyboardEnterPopup {
+        /// The popup ([`AskedPopup::number`]).
+        popup: u32,
+    },
     /// A key of the seat's keyboard, by evdev code, goes down or up.
     Key {
         /// The evdev code ([`KEY_A`] is the keymap's one key).
@@ -774,6 +780,8 @@ pub struct Heard {
     pub popups: Vec<AskedPopup>,
     /// The roles the client destroyed, in order.
     pub ended: Vec<Ended>,
+    /// The serial of each press of the pointer's button, in order.
+    pub presses: Vec<u32>,
     /// The toplevel's buffers a screen that refreshes showed, in order
     /// ([`Offer::refreshes`]).
     pub shown: Vec<Shown>,
@@ -1342,6 +1350,9 @@ impl Compositor {
                 /// `BTN_LEFT`.
                 const PRIMARY: u32 = 0x110;
                 let serial = self.next_serial();
+                if down {
+                    self.shared.note(|heard| heard.presses.push(serial));
+                }
                 let time = self.time();
                 let state = if down {
                     wl_pointer::ButtonState::Pressed
@@ -1362,6 +1373,19 @@ impl Compositor {
                 };
                 for keyboard in &self.keyboards {
                     keyboard.enter(serial, &toplevel.surface, Vec::new());
+                    keyboard.modifiers(serial, 0, 0, 0, 0);
+                }
+            }
+            Step::KeyboardEnterPopup { popup } => {
+                let left = self.next_serial();
+                let serial = self.next_serial();
+                let popup = self.popup_surface(popup).cloned();
+                let Some((popup, toplevel)) = popup.zip(self.toplevel.as_ref()) else {
+                    return;
+                };
+                for keyboard in &self.keyboards {
+                    keyboard.leave(left, &toplevel.surface);
+                    keyboard.enter(serial, &popup, Vec::new());
                     keyboard.modifiers(serial, 0, 0, 0, 0);
                 }
             }
