@@ -340,7 +340,7 @@ impl LongTextPainter {
             if !kept && let Some(stale) = block.laid.take() {
                 shaper.room = Some(stale.layout);
             }
-            if same_lines && block.laid.is_some() && shaper.has_its_boxes(block) {
+            if same_lines && shaper.has_its_boxes(block) {
                 continue;
             }
             shaper.bring(context, block, (guess, most), index == last)?;
