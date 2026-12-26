@@ -456,7 +456,7 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
                         PopScope::new(page)
                             .can_pop(false)
                             .on_pop_invoked(move |_ctx, pop| {
-                                invoked.borrow_mut().push(pop.outcome())
+                                invoked.borrow_mut().push(pop.outcome());
                             })
                             .into_view()
                             .boxed()

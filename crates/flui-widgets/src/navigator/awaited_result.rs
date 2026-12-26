@@ -65,6 +65,23 @@ pub(crate) struct LeavingResult {
     pub(crate) awaited: Option<Box<dyn AwaitedResult>>,
 }
 
+impl LeavingResult {
+    /// Give the value to whoever awaits it, leaving what nobody took in
+    /// `value`. The result completes as `awaited` drops.
+    pub(crate) fn give(&mut self) {
+        if let Some(awaited) = &mut self.awaited {
+            self.value = self.value.take().and_then(|value| awaited.give(value));
+        }
+    }
+}
+
+/// One a panic cut off from its delivery still completes with its value.
+impl Drop for LeavingResult {
+    fn drop(&mut self) {
+        self.give();
+    }
+}
+
 impl std::fmt::Debug for LeavingResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LeavingResult")

@@ -236,7 +236,7 @@ impl RouteSettings {
 pub(crate) enum RoutePopDisposition {
     /// Pop the route.
     Pop,
-    /// Refuse, and tell the route (`on_pop_invoked(false)`).
+    /// Refuse, and tell the route (`PopOutcome::Refused`).
     DoNotPop,
     /// Not ours to handle — let an ancestor, or the system, deal with it.
     Bubble,
@@ -619,6 +619,8 @@ pub(super) fn route_identity_exhaustion_preserves_history_authority() {
         assert_eq!(history.ids(), vec![older, last]);
     }
     assert!(history.remove_route(older, None));
+    // The navigator applies the outcome; the results complete with it.
+    drop(history.take_outcome());
     assert_eq!(older_result.try_take(), Some(None));
     assert_eq!(history.current(), Some(last));
     assert_eq!(

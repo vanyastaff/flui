@@ -155,6 +155,8 @@ fn double_pop_or_double_remove_does_not_double_complete() {
     let (top, result) = history.push(Probe::new(&log));
 
     history.remove_route(top, Some(boxed(1)));
+    // The navigator applies the outcome; the results complete with it.
+    drop(history.take_outcome());
     assert_eq!(result.try_take(), Some(Some(1)));
 
     // The entry is gone; a second removal finds nothing.
@@ -338,6 +340,8 @@ fn route_binding_finalize_during_flush_is_deferred_not_reentrant() {
 
     // `did_pop` raises `finalize()` mid-flush. No panic, no hang.
     assert!(history.pop(Some(boxed(5))));
+    // The navigator applies the outcome; the results complete with it.
+    drop(history.take_outcome());
 
     assert_eq!(
         history.state_of(top),

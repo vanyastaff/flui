@@ -833,20 +833,15 @@ impl NavigatorShared {
 /// A page of a Router's stack leaves with a value nobody waits for when it was
 /// pushed without `push_for_result`, or by a redirect of a push that awaits
 /// another type: that is dropped with no report (ADR-0443 §6).
-fn complete(left: LeavingResult, failure: &mut flui_foundation::panic::FirstPanic) {
-    let LeavingResult {
-        route,
-        expected,
-        value,
-        mut awaited,
-    } = left;
+fn complete(mut left: LeavingResult, failure: &mut flui_foundation::panic::FirstPanic) {
+    left.give();
+    let (route, expected) = (left.route, left.expected);
+    let awaited = left.awaited.take();
     let was_awaited = awaited.is_some();
-    let untaken = value.and_then(|value| match &mut awaited {
-        Some(awaited) => awaited.give(value),
-        None => Some(value),
-    });
     failure.retire(awaited);
-    let Some(value) = untaken else { return };
+    let Some(value) = left.value.take() else {
+        return;
+    };
     if expected == ResultType::of::<OfEntry>() {
         failure.retire(value);
         return;

@@ -256,6 +256,8 @@ mod parent_data_ancestry;
 #[path = "particles.rs"]
 mod particles;
 mod performs;
+#[path = "pop_scope.rs"]
+mod pop_scope;
 #[path = "popup_surfaces.rs"]
 mod popup_surfaces;
 #[path = "raw_button.rs"]

@@ -1319,7 +1319,7 @@ impl RouteHistory {
                         Err(refused) => {
                             self.record_undelivered(refused);
                             // The route refused the pop; it returns to `Idle`. A
-                            // local-history pop is one kind of refusal — its owed
+                            // local-history pop is one kind of refusal: its owed
                             // `on_remove` drains in `apply`, outside this lock.
                             deferred.push(DeferredEffect::LocalHistoryPopped(
                                 self.entries[position].id(),
