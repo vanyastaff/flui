@@ -248,6 +248,7 @@ impl GestureBinding {
         first: &mut FirstPanic,
     ) {
         let delivered = caught(|| {
+            let _dispatched = self.scoped_dispatched();
             let mut incoming = FirstPanic::new();
             self.handle_pointer_event_after_signal_withdrawal(
                 surface,
@@ -318,7 +319,10 @@ impl GestureBinding {
             if !eligible {
                 continue;
             }
-            let Ok(proxy) = self.register_scroll_proxy(&handle, axis, &verdict) else {
+            let Ok(proxy_handle) = scroll.owner_lane_handle() else {
+                continue;
+            };
+            let Ok(proxy) = self.register_scroll_proxy(&proxy_handle, axis, &verdict) else {
                 continue;
             };
             proxies.push(proxy.clone());
@@ -372,24 +376,40 @@ impl GestureBinding {
     }
 }
 
+/// Release the proxy targets each drained contact registered, isolating
+/// failures per contact so every remaining proxy still unregisters.
+pub(super) fn retire_contacts(contacts: Vec<ScrollContact>, first: &mut FirstPanic) {
+    for contact in contacts {
+        keep_first(
+            first,
+            caught(|| retire_contact(&contact)),
+            "scroll proxy retirement",
+        );
+        keep_first(first, caught(|| drop(contact)), "scroll contact drop");
+    }
+}
+
 /// Release the proxy targets a contact registered.
-fn retire_contact(contact: &ScrollContact) {
+pub(super) fn retire_contact(contact: &ScrollContact) {
     if let Some(arbitration) = &contact.arbitration {
         retire_proxies(arbitration);
     }
 }
 
 fn retire_proxies(arbitration: &Arbitration) {
-    let Some(first) = arbitration.proxies.first() else {
-        return;
-    };
-    let Ok(handle) = first.lane_handle() else {
-        return;
-    };
+    let mut failure = FirstPanic::new();
     for proxy in &arbitration.proxies {
-        // A proxy already gone with its lane has nothing left to release.
-        let _ = handle.unregister_pointer(proxy.clone());
+        // Retire directly in the proxy's lane so cleanup still succeeds when
+        // close() or cancel_active_pointers() runs outside lane.enter().
+        keep_first(
+            &mut failure,
+            caught(|| {
+                proxy.retire_proxy();
+            }),
+            "scroll proxy unregister",
+        );
     }
+    failure.resume();
 }
 
 struct OpenedContact {
@@ -468,4 +488,114 @@ fn step_scroll_contact(contact: &ScrollContact, event: &ScrollEvent) -> Option<O
         )),
         contact: moved,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::close::CloseMode;
+    use crate::events::{PointerEvent, make_scroll_event};
+    use crate::ids::InputSurface;
+    use crate::pointer::{EventPropagation, InteractionLane, RenderId};
+    use flui_foundation::geometry::Offset;
+    use flui_platform::EventTime;
+    use flui_platform::input::pointer::{DeviceId, ScrollPrecision};
+
+    fn phased_pan(phase: ScrollPhase, dy: f64, nanos: u64) -> PointerEvent {
+        let PointerEvent::Scroll(mut scroll) =
+            make_scroll_event(Offset::new(50.0, 60.0), Offset::new(0.0, dy)).expect("scroll")
+        else {
+            unreachable!()
+        };
+        scroll.pointer.device = Some(DeviceId::try_from(9_u64).expect("device"));
+        scroll.phase = Some(phase);
+        scroll.precision = ScrollPrecision::Precise;
+        scroll.time = EventTime::from_nanos(nanos);
+        PointerEvent::Scroll(scroll)
+    }
+
+    #[test]
+    fn drain_and_preserving_close_retire_scroll_proxies_from_lane_and_restore_sequence() {
+        for mode in [0_u8, 1, 2, 3] {
+            let lane = InteractionLane::try_new().expect("lane");
+            let handle = lane.dispatch_handle();
+            let binding = GestureBinding::new();
+            let drag =
+                DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+                    .on_start(|_| {})
+                    .build();
+            let path = lane.enter(|| {
+                let mut set = crate::gesture::RecognizerSet::default();
+                set.attach(&drag);
+                let ptr = handle
+                    .register_pointer(move |d| set.dispatch(d))
+                    .expect("ptr");
+                handle
+                    .declare_scroll_contact_feed(ptr.clone())
+                    .expect("feed");
+                let scroll = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("scroll");
+                handle
+                    .declare_scroll_target_axis(scroll.clone(), Axis::Vertical, || true)
+                    .expect("axis");
+                let mut hit = HitTestResult::new();
+                hit.add(
+                    HitTestEntry::new(RenderId::new(1))
+                        .pointer_target(ptr)
+                        .scroll_target(scroll),
+                );
+                hit
+            });
+            let baseline_targets = lane.pointer_target_count();
+            assert_eq!(baseline_targets, 1);
+
+            let surface = if mode == 3 {
+                binding.embed_surface().expect("embedded surface")
+            } else {
+                InputSurface::Window
+            };
+            lane.enter(|| {
+                let _ = binding.dispatch_pointer_on(
+                    surface,
+                    &phased_pan(ScrollPhase::Began, 0.0, 1),
+                    |_| path.clone(),
+                );
+                let _ = binding.dispatch_pointer_on(
+                    surface,
+                    &phased_pan(ScrollPhase::Changed, 2.0, 2),
+                    |_| path.clone(),
+                );
+            });
+            assert_eq!(
+                lane.pointer_target_count(),
+                baseline_targets + 1,
+                "precondition: scroll arbitration proxy must be registered in InteractionLane"
+            );
+
+            match mode {
+                0 => binding.cancel_active_pointers(),
+                1 => binding.cancel_all_pointer_sequences(),
+                2 => binding.close_with_mode(CloseMode::PreservingFailure),
+                _ => {
+                    let InputSurface::Embedded(id) = surface else {
+                        unreachable!("embed_surface returns InputSurface::Embedded")
+                    };
+                    lane.enter(|| {
+                        binding.withdraw_surface(id);
+                    });
+                    assert_eq!(
+                        binding.arena().dispatched_sequence(),
+                        None,
+                        "withdraw_surface cancelling an orphaned scroll contact must restore dispatched_sequence"
+                    );
+                }
+            }
+            assert_eq!(
+                lane.pointer_target_count(),
+                baseline_targets,
+                "mode {mode}: proxy target must be retired from InteractionLane"
+            );
+        }
+    }
 }
