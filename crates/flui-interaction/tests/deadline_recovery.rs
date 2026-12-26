@@ -652,12 +652,14 @@ fn disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact() {
         make_down_event_for_id(pointer(1), Offset::ZERO, PointerKind::Touch).expect("old down");
     recognizer.add_pointer(PointerDispatch::at_root(&down));
     let replacement = Rc::clone(&recognizer);
+    let arena = binding.arena().clone();
     WAKE_ACTION.with(|action| {
         *action.borrow_mut() = Some(Box::new(move || {
             replacement.cancel();
             let down = make_down_event_for_id(pointer(2), Offset::ZERO, PointerKind::Touch)
                 .expect("replacement down");
             replacement.add_pointer(PointerDispatch::at_root(&down));
+            arena.close(pointer(2));
         }));
     });
     let up = make_up_event_for_id(pointer(1), Offset::ZERO, PointerKind::Touch).expect("old up");

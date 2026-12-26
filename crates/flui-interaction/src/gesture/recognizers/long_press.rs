@@ -3,6 +3,7 @@
 use super::{
     ArenaMembership, CancelOutcome, ContactEnd, ContactId, PrimaryContact,
     callback_containment::{CallbackSequence, finish_containment, retire_callbacks},
+    claims::{Claim, ClaimEnd, Claims},
     recognizer::{
         EventTimeline, GestureRecognizer, event_time, is_primary_down, measured_positions,
         motion_history,
@@ -23,7 +24,7 @@ use flui_foundation::geometry::Offset;
 use flui_platform::EventTime;
 use flui_platform::input::capabilities::PointerKindSet;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 use web_time::Instant;
@@ -101,11 +102,24 @@ enum LongPressPhase {
     #[default]
     Ready,
     Possible,
+    /// Held to its timeout, asking the arena for the contact.
+    Asking,
+    /// Asked, and waiting for a member that decides first.
+    Asked,
     Started,
 }
+impl LongPressPhase {
+    /// A press that moves past the slop now was not one.
+    fn awaits_recognition(self) -> bool {
+        matches!(self, Self::Possible | Self::Asking | Self::Asked)
+    }
+}
+
 #[derive(Debug, Default)]
 struct LongPressState {
     phase: LongPressPhase,
+    /// The contact is won, which may come before the timeout or after it.
+    won: bool,
     local: Offset<f64>,
     global: Offset<f64>,
     timeline: EventTimeline,
@@ -116,13 +130,27 @@ struct LongPressState {
     sample_time: Option<Instant>,
 }
 
+/// A press that was held to its timeout and released before it won.
+struct ReleasedPress {
+    start: LongPressStartDetails,
+    end: LongPressEndDetails,
+}
+
 /// Recognizes a primary contact held within its frozen admission tolerance.
+///
+/// A press held to its timeout asks for the contact and is announced once it wins. Beside a
+/// preferred recognizer that is still undecided it waits, and a contact released meanwhile is
+/// announced, start to end, when the win comes.
 ///
 /// Callbacks are configured before creating the owner. For reentry, keep a
 /// `Weak` in an external slot; a strong owner in the slot can create a cycle.
 pub struct LongPressGestureRecognizer {
     // Contact destruction withdraws silently before callback captures retire.
     contact: PrimaryContact,
+    /// Presses released before the arena decided.
+    released: Claims<ReleasedPress>,
+    /// Counts cancellations, so that one from a callback of a released press ends the ones after it.
+    cancellations: Cell<u64>,
     callbacks: LongPressCallbacks,
     state: RefCell<LongPressState>,
     settings: GestureSettingsProvider,
@@ -201,6 +229,8 @@ impl LongPressGestureRecognizerBuilder {
             let member: Weak<dyn GestureArenaMember> = this.clone();
             LongPressGestureRecognizer {
                 contact: PrimaryContact::new(ArenaMembership::new(self.arena, member)),
+                released: Claims::default(),
+                cancellations: Cell::new(0),
                 callbacks: self.callbacks,
                 state: RefCell::default(),
                 settings: self.settings,
@@ -227,6 +257,14 @@ impl LongPressGestureRecognizer {
             kind,
         }
     }
+    fn start_details(&self, kind: PointerKind) -> LongPressStartDetails {
+        let details = self.details(kind);
+        LongPressStartDetails {
+            global_position: details.global_position,
+            local_position: details.local_position,
+            kind,
+        }
+    }
     fn clock_for(&self, id: ContactId) -> Option<EventTime> {
         match catch(|| self.contact.now()) {
             Ok(now) => self.contact.is_current(id).then_some(now),
@@ -242,7 +280,7 @@ impl LongPressGestureRecognizer {
             keep_first(
                 &mut first,
                 caught(|| {
-                    self.cancel();
+                    self.cancel_contact();
                 }),
                 "long press clock failure cancellation",
             );
@@ -284,9 +322,46 @@ impl LongPressGestureRecognizer {
             let Some(contact) = self.contact.current() else {
                 return;
             };
-            let details = self.details(contact.kind);
             let mut state = self.state.borrow_mut();
             if state.phase != LongPressPhase::Possible {
+                return;
+            }
+            state.phase = LongPressPhase::Asking;
+            prepared = Some(contact.id);
+        });
+        if !completed {
+            return false;
+        }
+        let Some(id) = prepared else {
+            return true;
+        };
+        arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
+            self.contact.disarm_deadline();
+        });
+        if self.contact.is_current(id) {
+            arena.invoke_with_recovery(FailureClass::Unknown, recovery, |scope| {
+                self.contact.ask_with_recovery(scope);
+            });
+        }
+        if self.contact.is_current(id) {
+            self.state.borrow_mut().phase = LongPressPhase::Asked;
+            self.announce_with_recovery(id, recovery);
+        }
+        true
+    }
+
+    /// Start a press that was held to its timeout, if its contact is won.
+    fn announce_with_recovery(
+        &self,
+        id: ContactId,
+        recovery: &mut flui_foundation::panic::RecoveryScope<'_>,
+    ) {
+        let Some(contact) = self.contact.current().filter(|contact| contact.id == id) else {
+            return;
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            if state.phase != LongPressPhase::Asked || !state.won {
                 return;
             }
             state.phase = LongPressPhase::Started;
@@ -295,39 +370,104 @@ impl LongPressGestureRecognizer {
             if let (Some(smoother), Some(time)) = (state.smoother.as_mut(), state.sample_time) {
                 smoother.smooth(time, state.local, state.global);
             }
-            prepared = Some((contact, details));
-        });
-        if !completed {
-            return false;
         }
-        let Some((contact, details)) = prepared else {
-            return true;
+        let details = self.start_details(contact.kind);
+        let arena = self.contact.arena();
+        arena.invoke_with_recovery(
+            flui_foundation::panic::FailureClass::Delivery,
+            recovery,
+            |_| {
+                let mut notices = CallbackSequence::new();
+                if self.contact.is_current(id) {
+                    notices.call(self.callbacks.on_long_press.clone(), |callback| callback());
+                }
+                if self.contact.is_current(id) {
+                    notices.call(self.callbacks.on_long_press_start.clone(), |callback| {
+                        callback(details);
+                    });
+                }
+                notices.finish();
+            },
+        );
+    }
+
+    /// Announce a press that won after it was released, from its start to its end.
+    fn deliver_released(&self, press: ReleasedPress) {
+        let up = LongPressDetails {
+            global_position: press.end.global_position,
+            local_position: press.end.local_position,
+            kind: press.end.kind,
         };
-        arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
-            self.contact.disarm_deadline();
-        });
-        if self.contact.is_current(contact.id) {
-            arena.invoke_with_recovery(FailureClass::Unknown, recovery, |scope| {
-                self.contact.accept_with_recovery(scope);
+        let cancellations = self.cancellations.get();
+        let live = || self.cancellations.get() == cancellations;
+        let mut notices = CallbackSequence::new();
+        notices.call(self.callbacks.on_long_press.clone(), |callback| callback());
+        if live() {
+            notices.call(self.callbacks.on_long_press_start.clone(), |callback| {
+                callback(press.start);
             });
         }
-        arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
-            let mut notices = CallbackSequence::new();
-            if self.contact.is_current(contact.id) {
-                notices.call(self.callbacks.on_long_press.clone(), |callback| callback());
-            }
-            if self.contact.is_current(contact.id) {
-                notices.call(self.callbacks.on_long_press_start.clone(), |callback| {
-                    callback(LongPressStartDetails {
-                        global_position: details.global_position,
-                        local_position: details.local_position,
-                        kind: details.kind,
-                    });
-                });
-            }
-            notices.finish();
+        if live() {
+            notices.call(self.callbacks.on_long_press_up.clone(), |callback| {
+                callback(up);
+            });
+        }
+        if live() {
+            notices.call(self.callbacks.on_long_press_end.clone(), |callback| {
+                callback(press.end);
+            });
+        }
+        notices.finish();
+    }
+
+    /// A released press will not be announced: its contest was lost, or the recognizer cancelled.
+    fn drop_released(&self, claim: Claim<ReleasedPress>, end: ClaimEnd) {
+        let mut first = FirstPanic::new();
+        let press = claim.leave(end, self.contact.arena(), &mut first);
+        let mut notices = CallbackSequence::new();
+        notices.call(self.callbacks.on_long_press_cancel.clone(), |callback| {
+            callback(LongPressDetails {
+                global_position: press.end.global_position,
+                local_position: press.end.local_position,
+                kind: press.end.kind,
+            });
         });
-        true
+        keep_first(
+            &mut first,
+            caught(|| notices.finish()),
+            "released long press cancellation",
+        );
+        finish_containment(first, std::thread::panicking());
+    }
+
+    /// End the contact that is down, if there is one.
+    fn cancel_contact(&self) -> CancelOutcome {
+        let Some(contact) = self.contact.current() else {
+            return CancelOutcome::Idle;
+        };
+        let details = self.details(contact.kind);
+        let notify = {
+            let mut state = self.state.borrow_mut();
+            let notify = state.phase != LongPressPhase::Ready;
+            state.phase = LongPressPhase::Ready;
+            notify
+        };
+        let mut first = caught(|| {
+            let _ = self.contact.cancel();
+        });
+        let mut notices = CallbackSequence::new();
+        if notify {
+            notices.call(self.callbacks.on_long_press_cancel.clone(), |callback| {
+                callback(details);
+            });
+        }
+        keep_first(
+            &mut first,
+            caught(|| notices.finish()),
+            "long press cancellation",
+        );
+        finish_containment(first, std::thread::panicking());
+        CancelOutcome::Cancelled
     }
 }
 impl GestureRecognizer for LongPressGestureRecognizer {
@@ -361,6 +501,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
         };
         *self.state.borrow_mut() = LongPressState {
             phase: LongPressPhase::Possible,
+            won: false,
             local: contact.local,
             global: contact.global,
             timeline: EventTimeline::default(),
@@ -426,7 +567,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 || !global.dx.is_finite()
                 || !global.dy.is_finite()
             {
-                self.cancel();
+                self.cancel_contact();
                 return;
             }
         }
@@ -454,15 +595,15 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                         !delta.dx.is_finite() || !delta.dy.is_finite()
                     })
                 {
-                    self.cancel();
+                    self.cancel_contact();
                     return;
                 }
-                if phase == LongPressPhase::Possible
+                if phase.awaits_recognition()
                     && contact
                         .measured_travel(dispatch)
                         .any(|travel| contact.settings.exceeds_hit_slop(contact.kind, travel))
                 {
-                    self.cancel();
+                    self.cancel_contact();
                     return;
                 }
                 // Smoothing shapes only the published move update; the slop
@@ -511,6 +652,9 @@ impl GestureRecognizer for LongPressGestureRecognizer {
             }
             PointerEvent::Up(_) => {
                 let clock = clock.expect("BUG: Up reads the owner clock");
+                let strayed = contact
+                    .measured_travel(dispatch)
+                    .any(|travel| contact.settings.exceeds_hit_slop(contact.kind, travel));
                 // A stalled frame or an Up queued before the deadline's poll
                 // still ends a press held past its timeout as a long press.
                 // A failing recognition callback cannot strand the release:
@@ -520,9 +664,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                         .contact
                         .deadline()
                         .is_some_and(|deadline| clock >= deadline)
-                    && !contact
-                        .measured_travel(dispatch)
-                        .any(|travel| contact.settings.exceeds_hit_slop(contact.kind, travel));
+                    && !strayed;
                 let mut first = if due {
                     caught(|| self.fire_deadline(clock))
                 } else {
@@ -533,16 +675,16 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     finish_containment(first, std::thread::panicking());
                     return;
                 }
-                let (started, velocity) = {
+                let start = self.start_details(contact.kind);
+                let (phase, velocity) = {
                     let mut state = self.state.borrow_mut();
-                    let started = state.phase == LongPressPhase::Started;
-                    state.phase = LongPressPhase::Ready;
+                    let phase = std::mem::take(&mut state.phase);
                     state.local = dispatch.local.position().unwrap_or(contact.local);
                     state.global = dispatch.global.position().unwrap_or(contact.global);
                     let time = state
                         .timeline
                         .instant(event_time(dispatch.local), self.contact.instant_at(clock));
-                    (started, state.velocity_tracker.velocity_at(time))
+                    (phase, state.velocity_tracker.velocity_at(time))
                 };
                 let details = self.details(contact.kind);
                 let end = LongPressEndDetails {
@@ -551,6 +693,29 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     velocity,
                     kind: contact.kind,
                 };
+                // Held to its timeout and still waiting for a member that decides first: the press
+                // stays in the contest and is announced if it wins.
+                if matches!(phase, LongPressPhase::Asking | LongPressPhase::Asked)
+                    && !strayed
+                    && let Some(entry) = self.contact.entry()
+                {
+                    let contest = entry.contest();
+                    self.released
+                        .ask(vec![(entry, false)], ReleasedPress { start, end });
+                    self.finish_contact(contact.id, ContactEnd::Contending, &mut first);
+                    keep_first(
+                        &mut first,
+                        caught(|| {
+                            if let Some(press) = self.released.asked(contest) {
+                                self.deliver_released(press);
+                            }
+                        }),
+                        "released long press",
+                    );
+                    finish_containment(first, std::thread::panicking());
+                    return;
+                }
+                let started = phase == LongPressPhase::Started;
                 let mut notices = CallbackSequence::new();
                 if started {
                     notices.call(self.callbacks.on_long_press_up.clone(), |callback| {
@@ -578,45 +743,50 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 finish_containment(first, std::thread::panicking());
             }
             PointerEvent::Cancel(_) => {
-                self.cancel();
+                self.cancel_contact();
             }
             _ => {}
         }
     }
     fn cancel(&self) -> CancelOutcome {
-        let Some(contact) = self.contact.current() else {
-            return CancelOutcome::Idle;
-        };
-        let details = self.details(contact.kind);
-        let notify = {
-            let mut state = self.state.borrow_mut();
-            let notify = state.phase != LongPressPhase::Ready;
-            state.phase = LongPressPhase::Ready;
-            notify
-        };
-        let mut first = caught(|| {
-            let _ = self.contact.cancel();
-        });
-        let mut notices = CallbackSequence::new();
-        if notify {
-            notices.call(self.callbacks.on_long_press_cancel.clone(), |callback| {
-                callback(details);
-            });
+        self.cancellations
+            .set(self.cancellations.get().wrapping_add(1));
+        let mut outcome = CancelOutcome::Idle;
+        let mut first = caught(|| outcome = self.cancel_contact());
+        for claim in self.released.take() {
+            outcome = CancelOutcome::Cancelled;
+            keep_first(
+                &mut first,
+                caught(|| self.drop_released(claim, ClaimEnd::Cancelled)),
+                "released long press cancellation",
+            );
         }
-        keep_first(
-            &mut first,
-            caught(|| notices.finish()),
-            "long press cancellation",
-        );
         finish_containment(first, std::thread::panicking());
-        CancelOutcome::Cancelled
+        outcome
     }
 }
 impl GestureArenaMember for LongPressGestureRecognizer {
-    fn accept_gesture(&self, _: GestureContest) {}
+    fn accept_gesture(&self, contest: GestureContest) {
+        if let Some(press) = self.released.won(contest) {
+            self.deliver_released(press);
+            return;
+        }
+        if !self.contact.tracks_contest(contest) {
+            return;
+        }
+        let Some(contact) = self.contact.current() else {
+            return;
+        };
+        self.state.borrow_mut().won = true;
+        self.contact.arena().run_owned_recovery(|recovery| {
+            self.announce_with_recovery(contact.id, recovery);
+        });
+    }
     fn reject_gesture(&self, contest: GestureContest) {
-        if self.contact.tracks_contest(contest) {
-            self.cancel();
+        if let Some(claim) = self.released.lost(contest) {
+            self.drop_released(claim, ClaimEnd::Lost);
+        } else if self.contact.tracks_contest(contest) {
+            self.cancel_contact();
         }
     }
     fn deadline(&self) -> Option<EventTime> {

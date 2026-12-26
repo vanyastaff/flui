@@ -2,6 +2,7 @@
 
 use super::{
     callback_containment::{finish_containment, invoke_callback},
+    claims::{Claim, ClaimEnd, Claims},
     contact::{ArenaMembership, ContactEnd, PrimaryContact},
     recognizer::{CancelOutcome, GestureRecognizer, is_primary_down, slop_travel},
 };
@@ -21,7 +22,7 @@ use flui_foundation::geometry::Offset;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::pointer::DeviceId;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -111,7 +112,9 @@ impl DoubleTapGestureRecognizerBuilder {
                     .holding_contact(),
                 contact: PrimaryContact::new(ArenaMembership::new(self.arena, member)),
                 gesture: RefCell::new(DoubleTapState::Ready),
+                won: Cell::new(false),
                 first_entry: RefCell::new(None),
+                completed: Claims::default(),
                 bounce: RefCell::new(None),
                 settings: self.settings,
                 allowed_devices: self.allowed_devices,
@@ -141,7 +144,12 @@ enum DoubleTapState {
 pub struct DoubleTapGestureRecognizer {
     contact: PrimaryContact,
     gesture: RefCell<DoubleTapState>,
-    first_entry: RefCell<Option<GestureArenaEntry>>,
+    /// Whether the contact that is current has won its contest.
+    won: Cell<bool>,
+    /// The first tap's contest, and whether it is won.
+    first_entry: RefCell<Option<(GestureArenaEntry, bool)>>,
+    /// Double taps completed before the arena decided their contests.
+    completed: Claims<DoubleTapDetails>,
     /// Joins a bounced second Down's contest as a hold (ADR-0208 rule 4):
     /// a bounce is not a second tap, and no tap on it wins that contact.
     bounce_membership: ArenaMembership,
@@ -184,7 +192,7 @@ impl DoubleTapGestureRecognizer {
     }
     fn retire_attempt(&self, details: DoubleTapDetails, cancelled: bool) {
         *self.gesture.borrow_mut() = DoubleTapState::Ready;
-        let first_entry = self.first_entry.borrow_mut().take();
+        let first_entry = self.first_entry.borrow_mut().take().map(|(entry, _)| entry);
         self.deliver_retirement(details, cancelled, first_entry);
     }
 
@@ -256,32 +264,37 @@ impl DoubleTapGestureRecognizer {
             false
         }
     }
+    /// Both taps are down and up: ask for their contests, and announce the double tap once it has
+    /// won them, which is now unless a member that decides first holds one open.
     fn complete(&self, details: DoubleTapDetails) {
-        let Some(snapshot) = self.contact.current() else {
+        let (Some(snapshot), Some(second)) = (self.contact.current(), self.contact.entry()) else {
             return;
         };
         *self.gesture.borrow_mut() = DoubleTapState::Ready;
         let first_entry = self.first_entry.borrow_mut().take();
+        let contest = second.contest();
+        self.completed.ask(
+            first_entry
+                .iter()
+                .cloned()
+                .chain([(second.clone(), self.won.get())])
+                .collect(),
+            details,
+        );
         let incoming = std::thread::panicking();
         let mut first = FirstPanic::new();
-        if let Some(entry) = first_entry {
-            let candidate = caught(|| entry.resolve(GestureDisposition::Accepted));
+        if let Some((entry, _)) = first_entry {
+            let candidate = caught(|| entry.ask());
             keep_first(&mut first, candidate, "double tap first acceptance");
             let candidate = caught(|| entry.release());
             keep_first(&mut first, candidate, "double tap hold release");
         }
         if self.contact.is_current(snapshot.id) {
-            let candidate = caught(|| self.contact.accept());
+            let candidate = caught(|| second.ask());
             keep_first(&mut first, candidate, "double tap acceptance");
         }
-        if self.contact.is_current(snapshot.id) {
-            let candidate = caught(|| {
-                invoke_callback(
-                    self.callbacks.on_double_tap.clone(),
-                    || {},
-                    |callback| callback(details),
-                );
-            });
+        if let Some(details) = self.completed.asked(contest) {
+            let candidate = caught(|| self.announce(details));
             keep_first(&mut first, candidate, "double tap completion");
         }
         if self.contact.is_current(snapshot.id) {
@@ -291,6 +304,35 @@ impl DoubleTapGestureRecognizer {
             keep_first(&mut first, candidate, "double tap contact retirement");
         }
         finish_containment(first, incoming);
+    }
+    fn announce(&self, details: DoubleTapDetails) {
+        invoke_callback(
+            self.callbacks.on_double_tap.clone(),
+            || {},
+            |callback| callback(details),
+        );
+    }
+    /// A completed double tap will not be announced: one of its contests was lost, or the
+    /// recognizer cancelled. The second tap's contact goes with it if it is still current.
+    fn drop_completed(&self, claim: Claim<DoubleTapDetails>, end: ClaimEnd) {
+        let mut first = FirstPanic::new();
+        if let Some(entry) = self.contact.entry()
+            && claim.holds(entry.contest())
+        {
+            first = caught(|| {
+                self.contact.withdraw();
+            });
+        }
+        let details = claim.leave(end, self.contact.arena(), &mut first);
+        let candidate = caught(|| {
+            invoke_callback(
+                self.callbacks.on_double_tap_cancel.clone(),
+                || {},
+                |callback| callback(details),
+            );
+        });
+        keep_first(&mut first, candidate, "double tap cancellation");
+        finish_containment(first, std::thread::panicking());
     }
 }
 impl GestureRecognizer for DoubleTapGestureRecognizer {
@@ -386,6 +428,10 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
         .then(|| self.contact.now());
         // Cleanup callbacks may have admitted a replacement contact.
         if self.contact.current().is_none()
+            && {
+                self.won.set(false);
+                true
+            }
             && self.contact.begin(dispatch, &admitted_settings).is_ok()
         {
             *self.gesture.borrow_mut() = if second.is_some() {
@@ -459,7 +505,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                     if let Some(entry) = &entry {
                         entry.hold();
                     }
-                    *self.first_entry.borrow_mut() = entry;
+                    *self.first_entry.borrow_mut() = entry.map(|entry| (entry, self.won.get()));
                     let elapsed = down_time.map_or(Duration::ZERO, |down| {
                         first_up.saturating_duration_since(down)
                     });
@@ -488,32 +534,58 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
         }
     }
     fn cancel(&self) -> CancelOutcome {
-        let idle = self.contact.current().is_none()
-            && matches!(*self.gesture.borrow(), DoubleTapState::Ready);
-        let bounced = self.bounce.borrow().is_some();
-        if idle && !bounced {
-            return CancelOutcome::Idle;
+        let mut first = FirstPanic::new();
+        let mut outcome = CancelOutcome::Idle;
+        for claim in self.completed.take() {
+            outcome = CancelOutcome::Cancelled;
+            keep_first(
+                &mut first,
+                caught(|| self.drop_completed(claim, ClaimEnd::Cancelled)),
+                "completed double tap cancellation",
+            );
         }
         // Cancellation ends everything this recognizer holds, the hold on a
         // bounced contact included; an expiring attempt leaves that hold to
         // the contact's own end.
-        let mut first = if idle {
-            FirstPanic::new()
-        } else {
-            caught(|| self.retire_attempt(self.details(), true))
-        };
-        keep_first(
-            &mut first,
-            caught(|| self.end_bounce()),
-            "double tap bounce withdrawal",
-        );
+        if self.contact.current().is_some()
+            || !matches!(*self.gesture.borrow(), DoubleTapState::Ready)
+        {
+            outcome = CancelOutcome::Cancelled;
+            keep_first(
+                &mut first,
+                caught(|| self.retire_attempt(self.details(), true)),
+                "double tap cancellation",
+            );
+        }
+        if self.bounce.borrow().is_some() {
+            outcome = CancelOutcome::Cancelled;
+            keep_first(
+                &mut first,
+                caught(|| self.end_bounce()),
+                "double tap bounce withdrawal",
+            );
+        }
         finish_containment(first, std::thread::panicking());
-        CancelOutcome::Cancelled
+        outcome
     }
 }
 impl GestureArenaMember for DoubleTapGestureRecognizer {
-    fn accept_gesture(&self, _: GestureContest) {}
+    fn accept_gesture(&self, contest: GestureContest) {
+        if self.contact.tracks_contest(contest) {
+            self.won.set(true);
+        }
+        if let Some((entry, won)) = self.first_entry.borrow_mut().as_mut() {
+            *won |= entry.contest() == contest;
+        }
+        if let Some(details) = self.completed.won(contest) {
+            self.announce(details);
+        }
+    }
     fn reject_gesture(&self, contest: GestureContest) {
+        if let Some(claim) = self.completed.lost(contest) {
+            self.drop_completed(claim, ClaimEnd::Lost);
+            return;
+        }
         // A moving member that takes a bounced contact ends only its hold.
         let bounce = self
             .bounce
@@ -528,7 +600,7 @@ impl GestureArenaMember for DoubleTapGestureRecognizer {
             .first_entry
             .borrow()
             .as_ref()
-            .is_some_and(|entry| entry.contest() == contest);
+            .is_some_and(|(entry, _)| entry.contest() == contest);
         if self.contact.tracks_contest(contest) || tracks_first {
             self.retire_attempt(self.details(), false);
         }
@@ -557,7 +629,7 @@ impl GestureArenaMember for DoubleTapGestureRecognizer {
                 && now >= deadline
             {
                 *self.gesture.borrow_mut() = DoubleTapState::Ready;
-                let first_entry = self.first_entry.borrow_mut().take();
+                let first_entry = self.first_entry.borrow_mut().take().map(|(entry, _)| entry);
                 prepared = Some((details, first_entry));
             }
         });
@@ -592,7 +664,7 @@ impl Drop for DoubleTapGestureRecognizer {
         if let Some(entry) = self.contact.entry() {
             entry.withdraw_deferred();
         }
-        if let Some(entry) = self.first_entry.get_mut().take() {
+        if let Some((entry, _)) = self.first_entry.get_mut().take() {
             entry.release_deferred();
             entry.withdraw_deferred();
         }

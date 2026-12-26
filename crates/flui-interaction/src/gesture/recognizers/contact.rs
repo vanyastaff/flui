@@ -396,9 +396,9 @@ impl PrimaryContact {
 
     /// Claim this contact's exact arena entry.
     pub fn accept(&self) {
-        self.arena().run_owned_recovery(|recovery| {
-            self.accept_with_recovery(recovery);
-        });
+        if let Some(entry) = self.entry() {
+            entry.resolve(GestureDisposition::Accepted);
+        }
     }
 
     /// Claim this contact after crossing a slop, with the root-space
@@ -410,10 +410,10 @@ impl PrimaryContact {
         }
     }
 
-    pub(crate) fn accept_with_recovery(&self, recovery: &mut RecoveryScope<'_>) {
-        let entry = self.entry();
-        if let Some(entry) = entry {
-            entry.resolve_with_recovery(GestureDisposition::Accepted, recovery);
+    /// Ask for the contact of a complete gesture ([`GestureArenaEntry::ask`]).
+    pub(crate) fn ask_with_recovery(&self, recovery: &mut RecoveryScope<'_>) {
+        if let Some(entry) = self.entry() {
+            entry.ask_with_recovery(recovery);
         }
     }
 

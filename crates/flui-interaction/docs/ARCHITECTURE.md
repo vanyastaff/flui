@@ -509,11 +509,16 @@ Local design choices and why. Each entry names the conflict, the choice, and the
 - **A long press released past its timeout is a long press.** An Up that
   arrives after the deadline but before its poll (a stalled frame) fires the
   deadline first, so start, up and end deliver in that dispatch.
-- **A fired long press resolves its own arena.** Deadline delivery commits the
-  started state and disarms the deadline before accepting exact membership and
-  invoking callbacks outside the state borrow. A repeated poll cannot refire
-  the sequence. The arena queries `deadline()` and supplies its single clock
-  reading to `poll_deadline(now)` only when due.
+- **A complete gesture is announced when it wins.** A held press, a double tap and a tap of several
+  contacts are complete before the arena has to agree: beside a `RequireFailure` branch that is
+  still undecided, asking for the contact does not win it. The long press deadline commits the
+  asking state and disarms before it votes, outside the state borrow, so a repeated poll cannot ask
+  twice; the press starts at its `accept_gesture`, which is the same call when nothing blocks it.
+  A gesture whose contacts lifted meanwhile waits in the recognizer's `Claims` with every contest it
+  needs, and is announced once all of them are won, cancelled once if one is lost or the recognizer
+  is cancelled. In an arena no binding drives the claim closes the contest, since nothing else
+  would. `blocked_completion` pins the outcomes. The arena queries `deadline()` and supplies its
+  single clock reading to `poll_deadline(now)` only when due.
 - **Double-tap debounce starts at the first release.** An otherwise eligible
   second Down must arrive at least 40 ms after the first Up on the arena's owner
   clock, independently of how long the first contact stayed down. Earlier Downs

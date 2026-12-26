@@ -48,6 +48,7 @@
 
 // Concrete recognizers
 pub(crate) mod callback_containment;
+pub(crate) mod claims;
 pub(crate) mod contact;
 pub(crate) mod double_tap;
 pub(crate) mod drag;

@@ -64,6 +64,7 @@ mod recognizer_lifecycle;
 mod velocity_and_resampling;
 
 mod binding_services;
+mod blocked_completion;
 mod drag_sessions;
 mod gesture_observer;
 mod haptics;

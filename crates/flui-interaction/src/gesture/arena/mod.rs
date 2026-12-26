@@ -579,6 +579,24 @@ impl GestureArenaEntry {
         });
     }
 
+    /// Ask for the contact of a complete gesture. A contest that no binding will close is closed
+    /// first, so that the verdict comes now unless a member that decides first holds it back.
+    pub(crate) fn ask_with_recovery(&self, recovery: &mut RecoveryScope<'_>) {
+        if self.arena.sweep_model() == SweepModel::SelfDriven
+            && !self.arena.shared.owner_closed.get()
+            && let Some(slot) = self.slot.upgrade()
+        {
+            self.arena.close_slot_with_recovery(&slot, recovery);
+        }
+        self.resolve_with_recovery(GestureDisposition::Accepted, recovery);
+    }
+
+    /// [`Self::ask_with_recovery`], raising the first failure.
+    pub(crate) fn ask(&self) {
+        self.arena
+            .run_owned_recovery(|recovery| self.ask_with_recovery(recovery));
+    }
+
     pub(crate) fn resolve_with_recovery(
         &self,
         disposition: GestureDisposition,
@@ -1982,20 +2000,26 @@ impl GestureArena {
         )
     )]
     pub fn close(&self, pointer: PointerId) {
-        let Some(slot) = self.current_slot(pointer) else {
-            return;
-        };
+        if let Some(slot) = self.current_slot(pointer) {
+            self.run_owned_recovery(|recovery| {
+                self.close_slot_with_recovery(&slot, recovery);
+            });
+        }
+    }
+
+    fn close_slot_with_recovery(&self, slot: &Rc<ArenaSlot>, recovery: &mut RecoveryScope<'_>) {
         let (closing, follow_up) = {
             let mut entry = slot.data.borrow_mut();
             (entry.is_open && !entry.is_resolved, entry.close())
         };
+        let contest = slot.contest();
         if closing {
-            self.shared.observers.record(|| GestureObservation::Closed {
-                contest: slot.contest(),
-            });
+            self.shared
+                .observers
+                .record(|| GestureObservation::Closed { contest });
         }
-        let pending = self.collect_follow_up(pointer, &slot, follow_up);
-        self.dispatch_pending(pending, slot.contest());
+        let pending = self.collect_follow_up(contest.pointer(), slot, follow_up);
+        Self::dispatch_pending_with_recovery(&self.shared.recovery, pending, contest, recovery);
     }
 
     /// Dispatch deferred member notifications after the per-entry borrow has
