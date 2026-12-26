@@ -23,11 +23,9 @@ const CENTRE: f64 = 64.0;
 /// ADR-0479 §2 are within 4.7 levels of it on the shapes drawn here (the
 /// 100 by 60 oval is the farthest), and the output rounds once to 8 bits.
 const TOLERANCE: f64 = 6.0;
-/// Levels of 255 a pixel may differ from the convolution under a shear of
-/// 0.25: the frame of ADR-0479 §3 turns the shear's acute and obtuse corners
-/// into right angles, by the figure that section gives for this shape and
-/// shear, and the output rounds once to 8 bits.
-const SHEAR_TOLERANCE: f64 = 12.0;
+
+/// How far a shape's blur may lie from that of the same outline drawn as a path, in levels.
+const ROUTES_APART: u8 = 8;
 /// Levels of 255 a quarter turn may move a pixel: the turned shape reaches
 /// the same rows through a rotated frame, which rounds differently in `f32`.
 const TURN_TOLERANCE: i32 = 1;
@@ -164,14 +162,13 @@ impl Shape {
         (right, left)
     }
 
-    /// The convolution of the shape, each of whose rows at height `y` moves
-    /// right by `shear * y`, with a Gaussian of `sigma`, at `(x, y)`. Each row
+    /// The convolution of the shape with a Gaussian of `sigma`, at `(x, y)`. Each row
     /// is exact along x; the rows integrate by Simpson's rule under
     /// `y = -h + 2h (u - sin(2 pi u) / 2 pi)`, flat at both ends, which
     /// smooths an arc's vertical slope where it meets the top and the bottom.
-    fn blurred_coverage(self, sigma: f64, shear: f64, x: f64, y: f64) -> f64 {
+    fn blurred_coverage(self, sigma: f64, x: f64, y: f64) -> f64 {
         let half_h = self.height * 0.5;
-        let reach = self.width * 0.5 + shear.abs() * half_h + 6.0 * sigma;
+        let reach = self.width * 0.5 + 6.0 * sigma;
         if (y.abs() > half_h + 6.0 * sigma) || x.abs() > reach {
             return 0.0;
         }
@@ -182,9 +179,7 @@ impl Shape {
             let row_y = -half_h + 2.0 * half_h * (u - (2.0 * PI * u).sin() / (2.0 * PI));
             let jacobian = 2.0 * half_h * (1.0 - (2.0 * PI * u).cos());
             let (right, left) = self.row_extents(row_y);
-            let moved = shear * row_y;
-            let row =
-                normal_cdf((right + moved - x) / sigma) - normal_cdf((-left + moved - x) / sigma);
+            let row = normal_cdf((right - x) / sigma) - normal_cdf((-left - x) / sigma);
             let gaussian =
                 (-0.5 * ((row_y - y) / sigma).powi(2)).exp() / (sigma * (2.0 * PI).sqrt());
             let weight = match index {
@@ -302,53 +297,49 @@ impl Placement {
         canvas.skew(self.shear, 0.0);
     }
 
-    /// Whether the placement is conformal (equal axis scales and no shear), so
-    /// `MaskFilter::blur` stays on `shadow.wgsl`.
-    fn is_conformal(self) -> bool {
-        (self.scale.0 - self.scale.1).abs() <= 1e-6 && self.shear.abs() <= 1e-6
-    }
-
-    /// Device pixels per local unit of an isotropic shadow blur's sigma: the
-    /// longest column of the map (`ADR-0479` §1).
-    fn sigma_scale(self) -> f64 {
+    /// The local direction, of length one, the map takes lowest on the device: along the second
+    /// row of the map.
+    fn lowest(self) -> (f64, f64) {
+        let (sin, cos) = self.turn.sin_cos();
         let (sx, sy) = self.scale;
-        sx.max((sx * self.shear).hypot(sy))
+        let (x, y) = (sin * sx, sin * sx * self.shear + cos * sy);
+        (x / x.hypot(y), y / x.hypot(y))
     }
 
     /// The device pixel centre `(x, y)` in the frame the placement turned,
-    /// where the shape is `shape.scaled(scale)` and its rows are sheared by
-    /// `shear * sx / sy`.
+    /// before the scale and the shear.
     fn unturned(self, x: f64, y: f64) -> (f64, f64) {
         let (dx, dy) = (x + 0.5 - CENTRE, y + 0.5 - CENTRE);
         let (sin, cos) = self.turn.sin_cos();
         (cos * dx + sin * dy, -sin * dx + cos * dy)
     }
 
-    /// The isotropic-device-Gaussian convolution `shadow.wgsl` evaluates for
-    /// `shape` drawn here with `sigma` local units, shifted down by `dy_dev`
-    /// device pixels, at the centre of device pixel `(x, y)`.
+    /// The centre of device pixel `(x, y)` in the space the shape is drawn in.
+    fn local(self, x: f64, y: f64) -> (f64, f64) {
+        let (qx, qy) = self.unturned(x, y);
+        let v = qy / self.scale.1;
+        (qx / self.scale.0 - self.shear * v, v)
+    }
+
+    /// The convolution of `shape` drawn here with a Gaussian of `sigma` local units, moved by `by`
+    /// local units, at the centre of device pixel `(x, y)`: the map carries the
+    /// shape and the Gaussian alike, so it is the convolution at that pixel's place among them.
     fn blurred_coverage_shifted(
         self,
         shape: Shape,
         sigma: f64,
         x: usize,
         y: usize,
-        dy_dev: f64,
+        by: (f64, f64),
     ) -> f64 {
-        let (sx, sy) = self.scale;
-        let (qx, qy) = self.unturned(x as f64, y as f64 - dy_dev);
-        shape.scaled(sx, sy).blurred_coverage(
-            sigma * self.sigma_scale(),
-            self.shear * sx / sy,
-            qx,
-            qy,
-        )
+        let (u, v) = self.local(x as f64, y as f64);
+        shape.blurred_coverage(sigma, u - by.0, v - by.1)
     }
 
     /// The convolution of `shape` drawn here with a Gaussian of `sigma`
     /// local units, at the centre of device pixel `(x, y)`.
     fn blurred_coverage(self, shape: Shape, sigma: f64, x: usize, y: usize) -> f64 {
-        self.blurred_coverage_shifted(shape, sigma, x, y, 0.0)
+        self.blurred_coverage_shifted(shape, sigma, x, y, (0.0, 0.0))
     }
 }
 
@@ -375,9 +366,7 @@ fn white_canvas() -> Canvas {
 }
 
 /// The red channel of `shadow.wgsl` on `shape` at `sigma` over white: through
-/// `MaskFilter::blur(Normal)` under a conformal placement, and through
-/// `Canvas::draw_shadow` under a non-conformal one (where `MaskFilter` routes
-/// to per-axis path coverage blur, ADR-0455 §2).
+/// `MaskFilter::blur(Normal)`.
 fn render(
     renderer: &crate::HeadlessRenderer,
     shape: Shape,
@@ -386,15 +375,11 @@ fn render(
 ) -> Vec<u8> {
     let mut canvas = white_canvas();
     placement.apply(&mut canvas);
-    if placement.is_conformal() {
-        let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite positive sigma");
-        shape.draw(
-            &mut canvas,
-            &Paint::fill(Color::BLACK).with_mask_filter(filter),
-        );
-    } else {
-        canvas.draw_shadow(&shape.shadow_path(), Color::BLACK, sigma);
-    }
+    let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a finite positive sigma");
+    shape.draw(
+        &mut canvas,
+        &Paint::fill(Color::BLACK).with_mask_filter(filter),
+    );
     red_channel(renderer, canvas)
 }
 
@@ -426,18 +411,9 @@ fn blur_departures(
     placement: Placement,
     tolerance: f64,
 ) -> Vec<(usize, usize, u8, f64)> {
-    if placement.is_conformal() {
-        departures(red, tolerance, |x, y| {
-            Some(255.0 * (1.0 - placement.blurred_coverage(shape, sigma, x, y)))
-        })
-    } else {
-        let alpha = 0.32;
-        let dy_dev = 0.5 * sigma * placement.sigma_scale();
-        departures(red, alpha * tolerance + 0.5, |x, y| {
-            let cov = placement.blurred_coverage_shifted(shape, sigma, x, y, dy_dev);
-            Some(255.0 * (1.0 - alpha * cov))
-        })
-    }
+    departures(red, tolerance, |x, y| {
+        Some(255.0 * (1.0 - placement.blurred_coverage(shape, sigma, x, y)))
+    })
 }
 
 /// A card with four different corners: a circular one, a sharp one, an
@@ -594,43 +570,88 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
         "(shape, pixels past the tolerance, first (x, y, drawn, convolution)): {failures:?}"
     );
 
-    let corner = Shape::new(60.0, 60.0, SHARP).blurred_coverage(4.0, 0.0, 30.0, 30.0);
+    let corner = Shape::new(60.0, 60.0, SHARP).blurred_coverage(4.0, 30.0, 30.0);
     assert!(
         (corner - 0.25).abs() < 1e-6,
         "precondition: the convolution gives a sharp corner the product of its two edges, {corner}"
     );
-    let quartic = Shape::superellipse(40.0, 40.0, 16.0).blurred_coverage(2.0, 0.0, 15.0, 15.0);
-    let round = Shape::new(40.0, 40.0, circular(16.0)).blurred_coverage(2.0, 0.0, 15.0, 15.0);
+    let quartic = Shape::superellipse(40.0, 40.0, 16.0).blurred_coverage(2.0, 15.0, 15.0);
+    let round = Shape::new(40.0, 40.0, circular(16.0)).blurred_coverage(2.0, 15.0, 15.0);
     assert!(
         255.0 * (quartic - round) > 4.0 * TOLERANCE,
         "precondition: the quartic corner covers {quartic} where a circular one covers {round}"
     );
 }
 
-/// Under a shear the blur stays within [`SHEAR_TOLERANCE`] of the
-/// convolution of the sheared shape: a 40 by 24 rounded rectangle at sigma 4
-/// sheared by 0.25.
+/// A shape's blur is carried by the map that draws the shape: under a stretch, a shear, a turn of
+/// a stretch and a mirrored shear, what is drawn is the convolution in the shape's own space,
+/// within [`TOLERANCE`] of 255 levels at every pixel for a mask blur and of the shadow's own 82
+/// for an elevation, whose shadow lands half an elevation towards what is lowest on the device.
 ///
-/// It holds the figure ADR-0479 §3 measures; the frame forced to `(1, 1)`
-/// moves this shear's frame by 3 percent and still passes.
+/// Red-check: the blur taken as wide on both device axes as the map stretches the longer one,
+/// in the shape's axes scaled to device pixels, fails at the first row, an elevation under the stretch.
 #[test]
-fn a_sheared_shape_blurs_within_its_bound() {
+fn a_shapes_blur_is_carried_by_its_map() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let shape = Shape::new(40.0, 24.0, circular(6.0));
-    let sheared = Placement {
-        shear: 0.25,
-        ..UPRIGHT
-    };
-    let red = render(&renderer, shape, 4.0, sheared);
-    let far = blur_departures(&red, shape, 4.0, sheared, SHEAR_TOLERANCE);
-    assert!(
-        far.is_empty(),
-        "{} pixels past the bound, first (x, y, drawn, convolution): {:?}",
-        far.len(),
-        &far[..far.len().min(4)]
-    );
+    let placements = [
+        Placement {
+            scale: (2.0, 0.5),
+            ..UPRIGHT
+        },
+        Placement {
+            shear: 1.0,
+            ..UPRIGHT
+        },
+        Placement {
+            turn: 0.6,
+            scale: (1.8, 0.6),
+            ..UPRIGHT
+        },
+        Placement {
+            turn: -0.4,
+            scale: (-1.0, 1.5),
+            shear: 0.5,
+        },
+    ];
+    let shapes = [
+        Shape::new(40.0, 24.0, SHARP),
+        Shape::corners(36.0, 28.0, MIXED_CORNERS),
+        Shape::superellipse(32.0, 32.0, 12.0),
+    ];
+    let sigma = 4.0;
+    for placement in placements {
+        for shape in shapes {
+            let blurred = render(&renderer, shape, sigma, placement);
+            let far = blur_departures(&blurred, shape, sigma, placement, TOLERANCE);
+            assert!(
+                far.is_empty(),
+                "a mask blur of {shape:?}, {placement:?}: {} pixels past the bound, first (x, y, \
+                 drawn, convolution): {:?}",
+                far.len(),
+                &far[..far.len().min(4)]
+            );
+
+            let mut canvas = white_canvas();
+            placement.apply(&mut canvas);
+            canvas.draw_shadow(&shape.shadow_path(), Color::BLACK, sigma);
+            let shadow = red_channel(&renderer, canvas);
+            let (along_x, along_y) = placement.lowest();
+            let by = (0.5 * sigma * along_x, 0.5 * sigma * along_y);
+            let far = departures(&shadow, 0.32 * TOLERANCE + 0.5, |x, y| {
+                let covered = placement.blurred_coverage_shifted(shape, sigma, x, y, by);
+                Some(255.0 * (1.0 - 0.32 * covered))
+            });
+            assert!(
+                far.is_empty(),
+                "an elevation of {shape:?}, {placement:?}: {} pixels past the bound, first (x, y, \
+                 drawn, convolution): {:?}",
+                far.len(),
+                &far[..far.len().min(4)]
+            );
+        }
+    }
 }
 
 /// A point of a blurred rounded shape farther than five sigma inside its edge
@@ -714,7 +735,8 @@ fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
         (narrow.quarter_turned_back(), 4.0, UPRIGHT, 2.0),
     ];
     for (shape, sigma, placement, rows_tolerance) in cases {
-        let device_sigma = sigma * placement.sigma_scale();
+        // Every placement here scales both axes alike.
+        let device_sigma = sigma * placement.scale.0;
         let drawn_shape = shape.scaled(placement.scale.0, placement.scale.1);
         let widest = |radius: fn(Corner) -> f64| {
             drawn_shape
@@ -766,7 +788,7 @@ fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
 /// with a spread of 3 and sigma 4 is the convolution of the hole (the card
 /// shrunk by the spread, its radii by the spread, moved by the offset) at
 /// every pixel more than 1.5 pixels inside the card, within [`TOLERANCE`],
-/// upright and turned 30 degrees.
+/// upright, turned 30 degrees, and turned under a stretch.
 ///
 /// Red-check: the hole's radii not shrunk by the spread, or its offset
 /// dropped, fails the upright card.
@@ -797,7 +819,11 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
         turn: 30.0_f64.to_radians(),
         ..UPRIGHT
     };
-    for placement in [UPRIGHT, turned_30] {
+    let stretched = Placement {
+        scale: (1.4, 0.6),
+        ..turned_30
+    };
+    for placement in [UPRIGHT, turned_30, stretched] {
         let mut canvas = white_canvas();
         placement.apply(&mut canvas);
         canvas.draw_rrect(card.rrect(), &Paint::fill(Color::WHITE));
@@ -810,9 +836,9 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
         );
         let red = red_channel(&renderer, canvas);
         let far = departures(&red, TOLERANCE, |x, y| {
-            let (qx, qy) = placement.unturned(x as f64, y as f64);
+            let (qx, qy) = placement.local(x as f64, y as f64);
             card.contains_by(1.5, qx, qy)
-                .then(|| 255.0 * hole.blurred_coverage(sigma, 0.0, qx - offset.0, qy - offset.1))
+                .then(|| 255.0 * hole.blurred_coverage(sigma, qx - offset.0, qy - offset.1))
         });
         assert!(
             far.is_empty(),
@@ -888,15 +914,9 @@ fn a_box_shadow_is_the_convolution_of_its_silhouette() {
                 placement.apply(&mut canvas);
                 decorate(&mut canvas, shape.rect(), &decoration);
                 let red = red_channel(&renderer, canvas);
-                let (sx, sy) = placement.scale;
                 let far = departures(&red, TOLERANCE, |x, y| {
-                    let (qx, qy) = placement.unturned(x as f64, y as f64);
-                    let covered = shape.scaled(sx, sy).blurred_coverage(
-                        sigma * placement.sigma_scale(),
-                        0.0,
-                        qx - offset.dx * sx,
-                        qy - offset.dy * sy,
-                    );
+                    let (u, v) = placement.local(x as f64, y as f64);
+                    let covered = shape.blurred_coverage(sigma, u - offset.dx, v - offset.dy);
                     Some(255.0 * (1.0 - covered))
                 });
                 assert!(
@@ -1191,14 +1211,11 @@ fn rgba(renderer: &crate::HeadlessRenderer, canvas: Canvas) -> Vec<[u8; 4]> {
 /// `255 * (1 - convolution)` at every pixel within [`TOLERANCE`], as the
 /// plain black shape's, and the middle of each shape is the gradient's
 /// middle, half blue. The rectangle is drawn upright, under a scale of 2 by
-/// 0.5 (which blurs 12 device pixels across and 3 down, matching a path), and
-/// turned 45 degrees under 2 by 0.5 (whose device blur reaches 52.5 local
-/// units along the compressed axis, past three local sigma).
+/// 0.5 (which blurs 12 device pixels across and 3 down), and turned 45 degrees under 2 by 0.5.
 ///
 /// Red-check: return `false` from `FramePainter::draw_mask_blurred_shader`
 /// and each shape's shader fill draws with a hard edge, past the tolerance
-/// on its fringe; the layer's extent grown by three local sigma alone cuts
-/// the turned squashed rectangle's blur.
+/// on its fringe.
 #[test]
 fn a_shaded_shape_keeps_its_mask_blur() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1247,32 +1264,8 @@ fn a_shaded_shape_keeps_its_mask_blur() {
         draw(&mut canvas);
         let pixels = rgba(&renderer, canvas);
         let red = pixels.iter().map(|pixel| pixel[0]).collect::<Vec<u8>>();
-        let coverage_at = |x: usize, y: usize| {
-            if placement.is_conformal() {
-                placement.blurred_coverage(shape, sigma, x, y)
-            } else {
-                box_coverage(
-                    placement,
-                    shape.width * 0.5,
-                    shape.height * 0.5,
-                    sigma,
-                    x,
-                    y,
-                )
-            }
-        };
-        // At `sigma = 6` under `scale(2, 0.5)`, `sigma_x = 12` exceeds
-        // `MAX_SIGMA_TEXELS` (8), so `ShadowTile` runs at 2 device pixels a
-        // texel across (`a_wide_path_blur_samples_each_axis_at_its_own_texel`),
-        // which shifts an edge across by up to one device pixel while matching
-        // the plain black shape within `TOLERANCE`.
-        let sigma_x = sigma * placement.scale.0;
-        let case_tolerance = if sigma_x > 8.0 {
-            TOLERANCE + 255.0 / ((2.0 * PI).sqrt() * sigma_x)
-        } else {
-            TOLERANCE
-        };
-        let far = departures(&red, case_tolerance, |x, y| {
+        let coverage_at = |x: usize, y: usize| placement.blurred_coverage(shape, sigma, x, y);
+        let far = departures(&red, TOLERANCE, |x, y| {
             Some(255.0 * (1.0 - coverage_at(x, y)))
         });
         assert!(
@@ -1281,24 +1274,6 @@ fn a_shaded_shape_keeps_its_mask_blur() {
             far.len(),
             &far[..far.len().min(4)]
         );
-        if !placement.is_conformal() {
-            let mut plain = white_canvas();
-            placement.apply(&mut plain);
-            shape.draw(
-                &mut plain,
-                &Paint::fill(Color::BLACK).with_mask_filter(filter),
-            );
-            let plain_red = red_channel(&renderer, plain);
-            let vs_plain = departures(&red, TOLERANCE, |x, y| {
-                Some(f64::from(plain_red[y * side + x]))
-            });
-            assert!(
-                vs_plain.is_empty(),
-                "{name}: {} pixels depart from plain black shape, first: {:?}",
-                vs_plain.len(),
-                &vs_plain[..vs_plain.len().min(4)]
-            );
-        }
         // The gradient's middle is half blue, under the shape's coverage.
         let middle = pixels[side * 64 + 64];
         let blue = 255.0 * (1.0 - 0.5 * coverage_at(64, 64));
@@ -1308,9 +1283,7 @@ fn a_shaded_shape_keeps_its_mask_blur() {
         );
     }
 
-    // Turned 45 degrees under `scale(2, 0.5)`, `device_blur_scales` is 1.46 on
-    // both device axes (8.75 device pixels), reaching 52.5 local units along
-    // the compressed local axis, past three local sigma (18 units).
+    // Turned 45 degrees under `scale(2, 0.5)` the blur leans across the device's axes.
     let turned_squashed = Placement {
         turn: std::f64::consts::FRAC_PI_4,
         scale: (2.0, 0.5),
@@ -1857,6 +1830,60 @@ fn a_shaded_blur_under_a_nearly_singular_transform_renders() {
     assert_eq!(pixels[SIDE as usize * 8 + 8], [0, 255, 0, 255]);
 }
 
+/// A blur narrower than any pixel shows leaves a shape its own sharp edge: a rounded rectangle
+/// and a circle through a mask filter are filled within a pixel of their outline, and a card with
+/// an inset shadow neither moved nor spread is lit, at a sigma that adds nothing to a coordinate
+/// of the shape and at one the least the shape's instance blurs by.
+///
+/// Red-check: hand the stated sigma to the instance and the rounded rectangle loses its corners.
+#[test]
+fn the_least_blur_leaves_a_shape_its_edge() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let card = Rect::from_ltrb(-40.0, -48.0, 40.0, 48.0);
+    let rounded = Shape::corners(80.0, 96.0, [circular(12.0); 4]);
+    let circle = Shape::corners(80.0, 80.0, [circular(40.0); 4]);
+    for sigma in [1.0e-7, 1.0 / 64.0] {
+        for (name, shape) in [("rounded", rounded), ("circle", circle)] {
+            let mut canvas = black_canvas(UPRIGHT);
+            canvas.draw_rrect(
+                shape.rrect(),
+                &Paint::fill(Color::WHITE).with_mask_filter(blur(sigma)),
+            );
+            let far = departures(&red_channel(&renderer, canvas), 1.0, |x, y| {
+                let (x, y) = UPRIGHT.unturned(x as f64, y as f64);
+                shape.contains_by(1.0, x, y).then_some(255.0)
+            });
+            assert!(
+                far.is_empty(),
+                "{name} at {sigma}: {} dark, {:?}",
+                far.len(),
+                far[0]
+            );
+        }
+        let mut canvas = white_canvas();
+        UPRIGHT.apply(&mut canvas);
+        canvas.draw_box_shadow(
+            RRect::from_rect_circular(card, 12.0),
+            BoxShadowSide::Inset { spread: 0.0 },
+            Offset::ZERO,
+            BlurSigma::try_new(sigma).expect("a finite positive sigma"),
+            Color::BLACK,
+        );
+        let far = departures(&red_channel(&renderer, canvas), 1.0, |x, y| {
+            let (x, y) = UPRIGHT.unturned(x as f64, y as f64);
+            rounded.contains_by(1.0, x, y).then_some(255.0)
+        });
+        assert!(
+            far.is_empty(),
+            "inset at {sigma}: {} dark, {:?}",
+            far.len(),
+            far[0]
+        );
+    }
+}
+
 /// A stroke of negative width is a hairline, for the blur's extent as for
 /// its outline: a shaded, blurred rectangle stroked -10 wide draws as one
 /// stroked 0 wide.
@@ -1891,19 +1918,18 @@ fn a_shaded_blur_of_a_negative_stroke_is_a_hairline() {
     );
 }
 
-/// Under a non-uniform scale `scale(2.0, 0.5)` and under a shear `skew(0.35, 0.0)`,
-/// every shape draw (`draw_rect`, `draw_rrect`, `draw_rsuperellipse`,
-/// `draw_circle`, `draw_oval`, and a hinted `Path::rectangle`) with
-/// `MaskFilter::blur(Normal, sigma)` takes the per-axis coverage blur
-/// (`device_mask_sigma`), matching an unhinted `Path` built from explicit
-/// segments and matching `box_coverage` (8 device pixels across and 2 down for
-/// `sigma = 4.0` at `scale(2.0, 0.5)`).
+/// Every shape draw (`draw_rect`, `draw_rrect`, `draw_rsuperellipse`, `draw_circle`, `draw_oval`,
+/// and a hinted `Path::rectangle`) blurs through `MaskFilter::blur(Normal, sigma)` as the same
+/// outline drawn as a path of segments does, whose coverage two passes blur: under a stretch of
+/// 2 by 0.5, a shear of 0.35, a stretch turned under another, where the blur leans across the
+/// device's axes, and a wide blur squeezed thin and turned. The shape integrates eight rows and the
+/// path blurs a mask of whole pixels in two passes, each with its own error, so the two are held to
+/// [`ROUTES_APART`]; the oval under the turned stretch comes nearest to it.
 ///
-/// Red-check: drop the conformality guard in `try_draw_analytic_mask_blur` and
-/// the shapes blur isotropically by `sigma * max_scale`, 4x too far down under
-/// `scale(2.0, 0.5)` and orthogonalized under shear.
+/// Red-check: the path's second pass kept on its axis is past the bar under the shear and
+/// the turned stretch; its texel taken from the deviations of the axes is past it for the thin blur.
 #[test]
-fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
+fn shapes_and_paths_blur_alike_under_any_map() {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::{Path, PathCommand};
 
@@ -1911,7 +1937,7 @@ fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
         return;
     };
     let sigma = 4.0;
-    let paint = Paint::fill(Color::RED).with_mask_filter(blur(sigma));
+    let paint = |sigma| Paint::fill(Color::RED).with_mask_filter(blur(sigma));
     let squashed = Placement {
         scale: (2.0, 0.5),
         ..UPRIGHT
@@ -1952,7 +1978,7 @@ fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
     // 1. Exact oracle check for `draw_rect` at `scale(2.0, 0.5)`: 8 device px
     //    across and 2 down (`box_coverage`).
     let mut rect_canvas = black_canvas(squashed);
-    rect_canvas.draw_rect(box_rect, &paint);
+    rect_canvas.draw_rect(box_rect, &paint(sigma));
     let rect_red = rgba(&renderer, rect_canvas)
         .iter()
         .map(|pixel| pixel[0])
@@ -1968,7 +1994,7 @@ fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
     );
 
     // 2. Shape-vs-unhinted-path parity across all 5 shapes + hinted Path under
-    //    both `scale(2.0, 0.5)` and `shear(0.35)`.
+    //    the stretch, the shear and the turned stretch.
     type DrawShape<'a> = &'a dyn Fn(&mut Canvas, &Paint);
     let unhinted_rect = unhinted(Path::rectangle(box_rect));
     let unhinted_rrect = unhinted(Path::from_rrect(rrect));
@@ -1995,7 +2021,23 @@ fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
             &unhinted_rect,
         ),
     ];
-    for (placement_name, placement) in [("2 by 0.5", squashed), ("shear 0.35", sheared)] {
+    let turned = Placement {
+        turn: 0.5,
+        scale: (1.4, 0.5),
+        shear: 0.0,
+    };
+    let thin = Placement {
+        turn: 0.6,
+        scale: (4.0, 0.25),
+        shear: 0.0,
+    };
+    for (placement_name, placement, sigma) in [
+        ("2 by 0.5", squashed, sigma),
+        ("shear 0.35", sheared, sigma),
+        ("a turned stretch", turned, sigma),
+        ("a turned thin stretch", thin, 8.0),
+    ] {
+        let paint = paint(sigma);
         for (shape_name, draw_shape, path) in shapes {
             let mut shape_canvas = black_canvas(placement);
             draw_shape(&mut shape_canvas, &paint);
@@ -2004,7 +2046,7 @@ fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
             let diff = rgba_departures(
                 &rgba(&renderer, shape_canvas),
                 &rgba(&renderer, path_canvas),
-                2,
+                ROUTES_APART,
             );
             assert!(
                 diff.is_empty(),

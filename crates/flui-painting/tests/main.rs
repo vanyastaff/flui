@@ -1677,16 +1677,16 @@ fn damage_extent_contract() {
                 damage_extent::stroke_and_shadow_extents_cover_their_outsets,
             ),
             (
-                "shadow_extent_spreads_by_the_largest_scale_on_both_axes",
-                damage_extent::shadow_extent_spreads_by_the_largest_scale_on_both_axes,
+                "a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart",
+                damage_extent::a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart,
             ),
             (
                 "a_box_shadow_extent_is_its_moved_silhouette_and_its_blur",
                 damage_extent::a_box_shadow_extent_is_its_moved_silhouette_and_its_blur,
             ),
             (
-                "a_mask_filter_extent_spreads_by_its_blur",
-                damage_extent::a_mask_filter_extent_spreads_by_its_blur,
+                "a_mask_filters_extent_holds_its_blur",
+                damage_extent::a_mask_filters_extent_holds_its_blur,
             ),
             (
                 "fill_style_lines_and_points_reach_their_stroke_width",

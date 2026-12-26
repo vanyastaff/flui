@@ -765,6 +765,24 @@ impl<Arg> Notifier<Arg> {
         }
     }
 
+    /// [`notify_with_recovery`](Self::notify_with_recovery) that calls `watch` with the
+    /// delivery's scope ahead of every listener and every capture it retires, so an owner whose
+    /// state follows whether the delivery holds a failure is up to date when that user code
+    /// calls it.
+    #[doc(hidden)]
+    pub fn notify_with_recovery_watched(
+        &self,
+        arg: &Arg,
+        recovery: &mut RecoveryScope<'_>,
+        watch: &dyn Fn(&RecoveryScope<'_>),
+    ) {
+        if !self.check_disposed()
+            && let Some(storage) = self.shared()
+        {
+            Self::deliver(storage, arg, None, recovery, || {}, Some(watch));
+        }
+    }
+
     pub(crate) fn notify_unchecked_with_recovery(
         &self,
         arg: &Arg,
@@ -782,7 +800,7 @@ impl<Arg> Notifier<Arg> {
         // The observer may add, withdraw or dispose listeners, and the round
         // keeps what it withdraws in its custody until the round ends: that
         // custody is the storage's, so the observer's round makes it.
-        Self::deliver(self.listeners(), arg, None, recovery, before);
+        Self::deliver(self.listeners(), arg, None, recovery, before, None);
     }
 
     /// Deliver previously admitted membership, skipping removed subscriptions.
@@ -807,7 +825,7 @@ impl<Arg> Notifier<Arg> {
         recovery: &mut RecoveryScope<'_>,
     ) {
         if let Some(storage) = self.shared() {
-            Self::deliver(storage, arg, ids, recovery, || {});
+            Self::deliver(storage, arg, ids, recovery, || {}, None);
         }
     }
 
@@ -817,7 +835,13 @@ impl<Arg> Notifier<Arg> {
         ids: Option<&[ListenerId]>,
         recovery: &mut RecoveryScope<'_>,
         before: impl FnOnce(),
+        watch: Option<&dyn Fn(&RecoveryScope<'_>)>,
     ) {
+        let watch = |recovery: &RecoveryScope<'_>| {
+            if let Some(watch) = watch {
+                watch(recovery);
+            }
+        };
         recovery.with_failure_latch(&storage.failed, |recovery| {
             storage.delivery_depth.set(
                 storage
@@ -852,7 +876,10 @@ impl<Arg> Notifier<Arg> {
                 {
                     continue;
                 }
-                if let Err(caught) = crate::panic::catch(|| callback.invoke(arg, recovery)) {
+                if let Err(caught) = crate::panic::catch(|| {
+                    watch(recovery);
+                    callback.invoke(arg, recovery);
+                }) {
                     let failure_text = caught
                         .text()
                         .unwrap_or("<non-string panic payload>")
@@ -873,6 +900,7 @@ impl<Arg> Notifier<Arg> {
             // containment: a destructor panic is a competing failure (ADR-0281).
             snapshot.reverse();
             while let Some((_, callback)) = snapshot.pop() {
+                watch(recovery);
                 recovery.retire_callout_capture(callback);
             }
             drop(snapshot);
@@ -883,9 +911,11 @@ impl<Arg> Notifier<Arg> {
                     };
                     retired.sort_unstable_by_key(|(id, _)| *id);
                     for (_, callback) in retired {
+                        watch(recovery);
                         recovery.retire_callout_capture(callback);
                     }
                     for capture in deferred {
+                        watch(recovery);
                         recovery.retire_callout_capture(capture);
                     }
                 }

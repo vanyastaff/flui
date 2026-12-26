@@ -367,9 +367,6 @@ impl LongPressGestureRecognizer {
         let Some((contact, details, already_won)) = prepared else {
             return true;
         };
-        arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
-            self.contact.disarm_deadline();
-        });
         if already_won {
             arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
                 self.deliver_start(contact.id, details);
@@ -381,6 +378,13 @@ impl LongPressGestureRecognizer {
                 if let Some(entry) = entry {
                     entry.close_if_open_with_recovery(scope);
                 }
+            });
+        }
+        // The wake this publishes is host code, which may release the press at once: it finds the
+        // press announced, or asked for.
+        if self.contact.is_current(contact.id) {
+            arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
+                self.contact.disarm_deadline();
             });
         }
         true

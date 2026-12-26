@@ -325,8 +325,7 @@ fn turned() -> Effect {
 /// kind of effect all the rows share: the list's bound is each time that of a
 /// list published with its rows as they are. Under a turn or a turning filter
 /// a corner of the rows' box is none of a row's, so no row answers for it. A blur in some of
-/// the rows is in the list's bound as a list published at once has it: a clip that cuts one keeps
-/// itself whole, and a scale of the axes apart grows what all the rows draw by the widest one.
+/// the rows is in the list's bound as a list published at once has it.
 pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
     let at_rest = |matrix: Matrix4| Effect::from(TransformLayer::at_rest(matrix));
     let filter = |filter: ImageFilter| Effect::from(ImageFilterLayer::new(filter));
@@ -452,7 +451,7 @@ pub(crate) fn rows_under_effects_of_their_own_keep_the_lists_bound() {
 }
 
 /// A row under a filter that draws nothing (a collapsed panel under a blur) holds the filter's kernel
-/// and the reach of its shadows. A clip over the rows spends both on what the others draw, so moving
+/// alone. A clip over the rows spends it on what the others draw, so moving
 /// the row leaves the list the bound it is published with there.
 pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
     let clip = Rect::from_ltrb(30.0, 5.0, 300.0, 75.0);
@@ -487,10 +486,7 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
     let mut list = collapsed_at(0.0);
     let collapsed = bounds(list.owner.current(), list.rows[0]);
     assert_eq!(collapsed.bounds, Bounds::Finite(Rect::ZERO));
-    assert!(
-        collapsed.kernel > 0.0 && collapsed.spread > 0.0,
-        "{collapsed:?}"
-    );
+    assert!(collapsed.kernel > 0.0, "{collapsed:?}");
     list.owner.writer().push(place(list.rows[0], 5.0, 0.0));
     list.owner.apply(SURFACE).expect("the collapsed row moves");
     assert_eq!(list.bounds(), collapsed_at(5.0).bounds());
@@ -498,8 +494,7 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
 }
 
 /// Magnifiers whose product is past what `f64` holds leave a boundary under them unbounded, and
-/// how far its blurs reach a number: no reach of theirs is one. So does a scale that takes one
-/// row's blur past it, whether the row grew there or was published so.
+/// so does a scale that takes one row's blur past it, whether the row grew there or was published so.
 pub(crate) fn a_reach_past_f64_is_none() {
     let huge = ImageFilter::Transform {
         transform: ImageTransform::try_new(1e150, 0.0, 0.0, 1e150, 0.0, 0.0)
@@ -511,7 +506,6 @@ pub(crate) fn a_reach_past_f64_is_none() {
         let over = [Effect::from(ImageFilterLayer::new(huge.clone()))];
         let list = ListScene::blurring(&[ROW], &over, &[sigma]).bounds();
         assert_eq!(list.bounds, Bounds::Unbounded, "blurred by {sigma}");
-        assert_eq!(list.spread, 0.0, "blurred by {sigma}");
     }
 
     let over = [Effect::from(TransformLayer::at_rest(Matrix4::scaling(
@@ -519,12 +513,12 @@ pub(crate) fn a_reach_past_f64_is_none() {
     )))];
     let mut sigmas = [1e6, 1e7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let mut list = ListScene::blurring(&[ROW; 8], &over, &sigmas);
-    assert!(list.bounds().spread > 0.0, "{:?}", list.bounds());
+    assert_ne!(list.bounds().bounds, Bounds::Unbounded);
     sigmas[0] = 1e9;
     list.reads_to_blur(0, ROW, 1e9);
     let fresh = ListScene::blurring(&[ROW; 8], &over, &sigmas).bounds();
     assert_eq!(list.bounds(), fresh);
-    assert_eq!((fresh.bounds, fresh.spread), (Bounds::Unbounded, 0.0));
+    assert_eq!(fresh.bounds, Bounds::Unbounded);
 }
 
 /// A mirror about the block axis.
@@ -647,7 +641,7 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             (rows / 2, 9.0, 1, "grows as the widest"),
             (1, 1.0, 0, "draws in beside the widest"),
             (rows / 2, 5.0, 8 + entries + 1, "alone was the widest"),
-            (1, 0.0, entries, "is blurred no more"),
+            (1, 0.0, 0, "is blurred no more"),
             (rows / 2 - 1, 6.0, 0, "grows as wide as the widest"),
             (rows / 2, 6.0, 0, "grows as wide as the widest"),
             (rows / 2, 5.0, 1, "draws in beside one blurred as wide"),
@@ -789,11 +783,11 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
         let list = ListScene::showing(&[ROW], &over);
         assert_eq!(list.bounds().bounds, Bounds::Finite(kept), "{named}");
     }
-    // How far a blur reaches is told on the surface, so of one the clip cuts it keeps itself whole.
+    // Of a blur the clip keeps what of its reach lies in it.
     let window = Rect::from_ltrb(50.5, -40.0, 300.0, 90.0);
     for (sigma, kept) in [
         (0.0, Rect::from_ltrb(50.5, 0.0, 100.0, 20.0)),
-        (3.0, window),
+        (3.0, Rect::from_ltrb(50.5, -10.0, 110.0, 30.0)),
     ] {
         let clip = Effect::from(ClipRectLayer::hard_edge(window));
         let list = ListScene::blurring(&[ROW], &[clip], &[sigma]);

@@ -578,7 +578,7 @@ impl FocusManager {
             );
         });
         failure_guard.preserve(round.has_failure());
-        self.notify_focus_nodes(previous.as_ref(), previous_path, node.as_ref(), round);
+        Self::notify_focus_nodes(previous.as_ref(), previous_path, node.as_ref(), round);
         self.notify_listeners(previous, node, round);
     }
 
@@ -835,13 +835,16 @@ impl FocusManager {
         // The manager's listener channel snapshots its membership, so a
         // listener removed by an earlier one in this same dispatch (itself
         // included) is never called.
-        self.listeners
-            .notify_with_recovery(&(previous, new), &mut round.scope());
-        failure_guard.preserve(round.has_failure());
+        self.listeners.notify_with_recovery_watched(
+            &(previous, new),
+            &mut round.scope(),
+            &|recovery| {
+                failure_guard.preserve(recovery.has_failure());
+            },
+        );
     }
 
     fn notify_focus_nodes(
-        &self,
         previous: Option<&Rc<FocusNode>>,
         mut previous_path: FocusPath,
         new: Option<&Rc<FocusNode>>,
@@ -881,7 +884,6 @@ impl FocusManager {
             }
         }
         for node in changed {
-            let _failure_guard = self.notification_round_guard(round);
             node.notify_listeners_in_round(&mut round.scope());
         }
     }
@@ -896,9 +898,6 @@ impl FocusManager {
         let left = previous.iter().filter(|node| missing_from(&current, node));
         let entered = current.iter().filter(|node| missing_from(&previous, node));
         for node in left.chain(entered) {
-            // Latched for each node: what a listener does after another one failed preserves
-            // that failure.
-            let _failure_guard = self.notification_round_guard(round);
             node.notify_tree_change_in_round(&mut round.scope());
         }
     }
@@ -1440,7 +1439,7 @@ impl FocusManager {
 
         if !preserving {
             for node in notified {
-                node.notify_close_listeners(&mut round.scope());
+                node.notify_close_listeners(&tombstone, &mut round.scope());
                 if round.has_failure() {
                     // The first caught notification failure turns the rest of
                     // the close preserving, exactly as the round it replaced
@@ -1450,13 +1449,20 @@ impl FocusManager {
                     break;
                 }
             }
-            if previous.is_some() && self.notification_depth.get() == 0 {
-                let _failure_guard = self.notification_round_guard(&round);
+            if previous.is_some() && self.notification_depth.get() == 0 && !round.has_failure() {
                 // The manager's listeners hear `(previous, None)` — the final
                 // commit of the presentation's teardown, delivered by the
-                // channel's own snapshot-and-contain machinery.
-                self.listeners
-                    .notify_with_recovery(&(previous.clone(), None), &mut round.scope());
+                // channel's own snapshot-and-contain machinery. One that
+                // fails turns the close preserving for those after it.
+                self.listeners.notify_with_recovery_watched(
+                    &(previous.clone(), None),
+                    &mut round.scope(),
+                    &|recovery| {
+                        if recovery.has_failure() {
+                            tombstone.preserve();
+                        }
+                    },
+                );
             }
         }
         let listeners = self.listeners.dispose_and_take_callbacks();

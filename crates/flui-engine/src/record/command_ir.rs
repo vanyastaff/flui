@@ -1671,9 +1671,8 @@ pub(crate) struct PathShadowOp {
     pub(crate) indices: crate::record::budget::BudgetVec<u32>,
     /// The axis-aligned bounds of `vertices`.
     pub(crate) device_bounds: Rect<f64>,
-    /// The Gaussian's standard deviation along device x and y, in device
-    /// pixels, each finite and positive.
-    pub(crate) sigma: [f32; 2],
+    /// The Gaussian on the device, its deviations finite and positive.
+    pub(crate) blur: flui_painting::paint::DeviceKernel,
     /// Where the blurred silhouette lands relative to the path, in device pixels.
     pub(crate) offset: [f32; 2],
     /// The shadow's straight-alpha colour.
