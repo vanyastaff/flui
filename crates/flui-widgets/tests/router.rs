@@ -22,8 +22,8 @@ use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver, SimpleRoute};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, GestureDetector, PageError, PageHandle, PopupRoute, RouteAnimation, RouteId,
-    RouteResultError, RouterError, Text,
+    ColoredBox, GestureDetector, PageError, PageHandle, PopupRoute, Restore, RouteAnimation,
+    RouteId, RouteResultError, RouterError, Text,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -1417,14 +1417,14 @@ fn recording_pages(probe: &Probe) -> impl Fn(&AppRoute, &dyn BuildContext) -> Bo
 
 /// A stack saved as `Home → Note 5 → Tag x` reopens on `Tag x`, and two
 /// Backs lead to `Note 5` and then `Home`.
-pub(crate) fn from_stack_restores_back_order() {
+pub(crate) fn a_restored_stack_keeps_its_back_order() {
     let probe = Probe::default();
     let stack = vec![
         AppRoute::Home,
         AppRoute::Note { id: 5 },
         AppRoute::Tag { name: "x".into() },
     ];
-    let router = Router::from_stack(stack, recording_pages(&probe)).expect("a non-empty stack");
+    let router = Router::new(AppRoute::Home, recording_pages(&probe)).restore(Restore::new(stack));
     let mut laid = mount(router);
     settle(&mut laid);
 
@@ -1475,18 +1475,24 @@ pub(crate) fn stack_reads_every_committed_edit() {
     );
 }
 
-/// A router cannot open on an empty stack, and says so.
-pub(crate) fn empty_stack_is_refused() {
-    let home = Probe::default();
-    assert!(matches!(
-        Router::<AppRoute>::from_stack(Vec::new(), pages(&home)),
-        Err(RouterError::EmptyStack)
-    ));
+/// An empty saved stack restores nothing: the router opens on its floor, with
+/// the pages below it that its path derives.
+pub(crate) fn an_empty_restore_opens_the_floor() {
+    let probe = Probe::default();
+    let router = Router::new(AppRoute::Note { id: 5 }, recording_pages(&probe))
+        .restore(Restore::new(Vec::new()));
+    let mut laid = mount(router);
+    settle(&mut laid);
+    assert!(laid_out_text(&laid, "Note 5"), "the floor is shown");
+    assert_eq!(
+        probe.handle().stack(),
+        [AppRoute::Home, AppRoute::Note { id: 5 }]
+    );
 }
 
 /// A restored stack opens on its top with no entrance transition, and the
 /// first frame builds every page on it.
-pub(crate) fn from_stack_opens_without_a_transition() {
+pub(crate) fn a_restored_stack_opens_without_a_transition() {
     let stack = vec![
         AppRoute::Home,
         AppRoute::Note { id: 5 },
@@ -1514,8 +1520,8 @@ pub(crate) fn from_stack_opens_without_a_transition() {
             child
         }
     };
-    let router = Router::from_stack(stack.clone(), pages)
-        .expect("a non-empty stack")
+    let router = Router::new(AppRoute::Home, pages)
+        .restore(Restore::new(stack.clone()))
         .transitions(transitions);
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(
@@ -1588,7 +1594,7 @@ pub(crate) fn debug_prints_the_whole_stack() {
         AppRoute::Tag { name: "x".into() },
     ];
     let printed = r#"["/", "/note/5", "/tag/x"]"#;
-    let router = Router::from_stack(stack, recording_pages(&probe)).expect("a non-empty stack");
+    let router = Router::new(AppRoute::Home, recording_pages(&probe)).restore(Restore::new(stack));
     let view = format!("{router:?}");
     assert!(view.contains(printed), "{view}");
 
@@ -1732,10 +1738,8 @@ fn popping_router() -> PoppingRouter {
     let keeper = HandleKeeper {
         router: Rc::clone(&router),
     };
-    let restored = Router::from_stack(vec![route(0), route(1), route(2)], move |_route, _ctx| {
-        keeper.clone().boxed()
-    })
-    .expect("a non-empty stack");
+    let restored = Router::new(route(0), move |_route, _ctx| keeper.clone().boxed())
+        .restore(Restore::new(vec![route(0), route(1), route(2)]));
     let mut laid = mount(restored);
     settle(&mut laid);
     let handle = router.borrow().clone().expect("the page was mounted");

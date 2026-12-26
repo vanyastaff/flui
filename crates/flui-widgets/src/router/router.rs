@@ -23,6 +23,7 @@ use crate::navigator::page_stack::{PageStack, PagesOf};
 
 use super::handle::{RouterError, RouterHandle};
 use super::placement::{Follows, RoutedPage, StartedRuns};
+use super::restore::Restore;
 use super::routable::Routable;
 use super::run::{EntryKey, Keys, LeaveResult, PushedResult, RunKey, RunPath, RunRecord, Shown};
 use super::stack_core::StackCore;
@@ -117,8 +118,11 @@ type UnknownHook = Rc<dyn Fn(&RoutePath)>;
 /// [`RouterHandle::go`]. A scheme or domain the application did not declare
 /// opens nothing.
 pub struct Router<R: Routable> {
-    /// The stack the router opens with, bottom to top; never empty.
-    initial: Vec<R>,
+    /// The value the router opens on when nothing else is given, with the
+    /// pages below it that its path derives.
+    floor: Terminal<R>,
+    /// What it opens on instead.
+    restore: Option<Restore<R>>,
     page: Terminal<PageBuilder<R>>,
     transitions: Option<RouteTransitionsBuilder>,
     transition_duration: Option<Duration>,
@@ -128,18 +132,20 @@ pub struct Router<R: Routable> {
 
 impl<R: Routable> Drop for Router<R> {
     fn drop(&mut self) {
-        let initial = RetiredValues(std::mem::take(&mut self.initial));
+        let floor = self.floor.withdraw();
+        let restore = self.restore.take();
         let page = self.page.withdraw();
         let transitions = Terminal::new(self.transitions.take());
         let on_unknown = Terminal::new(self.on_unknown.take());
-        drop((initial, page, transitions, on_unknown));
+        drop((floor, restore, page, transitions, on_unknown));
     }
 }
 
 impl<R: Routable> Clone for Router<R> {
     fn clone(&self) -> Self {
         Self {
-            initial: clone_routes(self.initial.iter()),
+            floor: Terminal::new(R::clone(&self.floor)),
+            restore: self.restore.clone(),
             page: Terminal::new(Rc::clone(&self.page)),
             transitions: self.transitions.clone(),
             transition_duration: self.transition_duration,
@@ -161,6 +167,18 @@ pub(super) fn clone_routes<'a, R: Clone + 'a>(
     std::mem::take(&mut cloned.0)
 }
 
+/// `floor` with the pages below it that its path derives, bottom to top:
+/// `floor` alone when the path does not parse back to it.
+fn floor_stack<R: Routable>(floor: &R) -> Vec<R> {
+    if let Ok(stack) = R::back_stack(&floor.to_path()) {
+        let mut stack = RetiredValues(stack);
+        if stack.0.last() == Some(floor) {
+            return std::mem::take(&mut stack.0);
+        }
+    }
+    vec![floor.clone()]
+}
+
 /// The printed path of each of `routes`, in order: how `Debug` shows a stack.
 pub(super) fn paths<'a, R: Routable + 'a>(routes: impl Iterator<Item = &'a R>) -> Vec<String> {
     routes.map(|route| route.to_path().to_string()).collect()
@@ -170,18 +188,25 @@ impl<R: Routable> fmt::Debug for Router<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Router")
             .field("route_type", &type_name::<R>())
-            .field("initial", &paths(self.initial.iter()))
+            .field("floor", &self.floor.to_path().to_string())
+            .field("restore", &self.restore)
             .finish_non_exhaustive()
     }
 }
 
 impl<R: Routable> Router<R> {
-    /// A router opening on `initial` alone; `page` builds each route's page.
+    /// A router opening on `floor`; `page` builds each route's page.
+    ///
+    /// It opens with the pages below `floor` that [`Routable::back_stack`]
+    /// derives from its path, or on `floor` alone when that path does not
+    /// parse back to it. A [`restore`](Self::restore) or a URL that launches
+    /// the application replaces that stack, never the floor.
     #[must_use]
     #[track_caller]
-    pub fn new(initial: R, page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static) -> Self {
+    pub fn new(floor: R, page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static) -> Self {
         Self {
-            initial: vec![initial],
+            floor: Terminal::new(floor),
+            restore: None,
             page: Terminal::new(Rc::new(page)),
             transitions: None,
             transition_duration: None,
@@ -191,8 +216,8 @@ impl<R: Routable> Router<R> {
     }
 
     /// A router opening at `location`, with the back-stack
-    /// [`Routable::back_stack`] derives from it — so `/note/1` opens on `Home`
-    /// with `Note 1` above it.
+    /// [`Routable::back_stack`] derives from it, so `/note/1` opens on `Home`
+    /// with `Note 1` above it. Its floor is the bottom route of that stack.
     ///
     /// # Errors
     ///
@@ -204,12 +229,13 @@ impl<R: Routable> Router<R> {
     ) -> Result<Self, RouteParseError> {
         let page: Terminal<PageBuilder<R>> = Terminal::new(Rc::new(page));
         let parsed = RoutePath::parse(location)?;
-        let initial = R::back_stack(&parsed)?;
-        if initial.is_empty() {
+        let stack = Restore::new(R::back_stack(&parsed)?);
+        let Some(floor) = stack.stack().first().cloned() else {
             return Err(RouteParseError::NoMatch { path: parsed });
-        }
+        };
         Ok(Self {
-            initial,
+            floor: Terminal::new(floor),
+            restore: Some(stack),
             page,
             transitions: None,
             transition_duration: None,
@@ -218,9 +244,10 @@ impl<R: Routable> Router<R> {
         })
     }
 
-    /// A router opening on `stack`, bottom to top: the stack
-    /// [`RouterHandle::stack`] read when the application last ran, so Back
-    /// leads through the same pages it did then.
+    /// Open on the stack `restore` holds, bottom to top, in place of the
+    /// floor's: the one [`RouterHandle::stack`] read when the application last
+    /// ran, so Back leads through the same pages it did then. An empty one
+    /// opens the floor's.
     ///
     /// Every route becomes a page, bottom to top, without a transition; the
     /// top is the location the router opens at.
@@ -230,27 +257,19 @@ impl<R: Routable> Router<R> {
     /// router's pages keep their state while covered
     /// ([`PageRoute::maintain_state`](crate::PageRoute::maintain_state)). An application that saves deep
     /// stacks may trim what it restores.
-    ///
-    /// # Errors
-    ///
-    /// [`RouterError::EmptyStack`] for an empty `stack`; no router is built.
-    #[track_caller]
-    pub fn from_stack(
-        stack: Vec<R>,
-        page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static,
-    ) -> Result<Self, RouterError> {
-        let page: Terminal<PageBuilder<R>> = Terminal::new(Rc::new(page));
-        if stack.is_empty() {
-            return Err(RouterError::EmptyStack);
+    #[must_use]
+    pub fn restore(mut self, restore: Restore<R>) -> Self {
+        let replaced = self.restore.replace(restore);
+        drop(replaced);
+        self
+    }
+
+    /// The stack the router opens on, bottom to top; never empty.
+    fn opening(&self) -> Vec<R> {
+        match &self.restore {
+            Some(restore) if !restore.stack().is_empty() => clone_routes(restore.stack().iter()),
+            _ => floor_stack(&self.floor),
         }
-        Ok(Self {
-            initial: stack,
-            page,
-            transitions: None,
-            transition_duration: None,
-            on_unknown: None,
-            site: CreationSite::here(),
-        })
     }
 
     /// Wrap each page in its entrance and exit transition — the
@@ -432,7 +451,7 @@ fn url_slot(ctx: &dyn LifecycleContext) -> Option<UrlOwnerSlot> {
 
 impl<R: Routable> RouterState<R> {
     /// The state of `router`: its shared stack, observer and a copy of its
-    /// initial routes, registered as the URL owner of `url_slot` when there
+    /// opening stack, registered as the URL owner of `url_slot` when there
     /// is one.
     fn new(router: &Router<R>, build_phase: BuildPhase, url_slot: Option<UrlOwnerSlot>) -> Self {
         let navigator = NavigatorHandle::addressed(type_name::<R>(), build_phase.clone());
@@ -466,7 +485,7 @@ impl<R: Routable> RouterState<R> {
             observer: Terminal::new(observer),
             url_owner,
             url,
-            initial: clone_routes(router.initial.iter()),
+            initial: router.opening(),
         }
     }
 }
@@ -860,8 +879,7 @@ impl<R: Routable> RouterUrlOwner<R> {
             RouterError::Parse(_)
             | RouterError::Disposed
             | RouterError::NoRouter { .. }
-            | RouterError::NotCurrent
-            | RouterError::EmptyStack => NavigationRefused::NoUrlOwner,
+            | RouterError::NotCurrent => NavigationRefused::NoUrlOwner,
         }
     }
 }
@@ -1259,8 +1277,8 @@ mod seed_tests {
                 armed: Arc::clone(&armed),
                 drops: Arc::clone(&drops),
             };
-            let mut router = Router::new(value(0), |_, _| crate::Text::new("page").boxed());
-            router.initial.extend([value(1), value(2)]);
+            let router = Router::new(value(0), |_, _| crate::Text::new("page").boxed());
+            let router = router.restore(Restore::new(vec![value(0), value(1), value(2)]));
             let mut state = RouterState::new(&router, BuildPhase::default(), None);
             drop(router);
             RouteId::leave_process_identities(1);
@@ -1337,8 +1355,8 @@ mod seed_tests {
                 copied: false,
                 copies_dropped: Arc::clone(&copies_dropped),
             };
-            let mut router = Router::new(route(false), |_, _| crate::Text::new("page").boxed());
-            router.initial.push(route(true));
+            let router = Router::new(route(false), |_, _| crate::Text::new("page").boxed());
+            let router = router.restore(Restore::new(vec![route(false), route(true)]));
             let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 drop(RouterState::new(&router, BuildPhase::default(), None));
             }))
@@ -1352,7 +1370,11 @@ mod seed_tests {
                 1,
                 "the copy made before the failing clone is destroyed by its unwind"
             );
-            assert_eq!(router.initial.len(), 2, "the router keeps its own stack");
+            assert_eq!(
+                router.restore.as_ref().map(|restore| restore.stack().len()),
+                Some(2),
+                "the router keeps its own stack"
+            );
         }
     }
 }

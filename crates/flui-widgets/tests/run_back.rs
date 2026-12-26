@@ -26,7 +26,7 @@ use flui_widgets::__test_access::LocalHistoryEntry;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Offstage, Outlet, PageError, PageHandle, PageTransitions, ParallaxPageTransition,
-    PopScope, SizedBox,
+    PopScope, Restore, SizedBox,
 };
 
 use crate::navigator::local_history::HandleProbe;
@@ -156,56 +156,59 @@ impl App {
 
 fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
     let pages = Rc::clone(seen);
-    Router::from_stack(stack, move |route: &AppRoute, ctx: &dyn BuildContext| {
-        *pages.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-        if matches!(route, AppRoute::Home | AppRoute::More { .. }) {
-            return SizedBox::new(10.0, 10.0).boxed();
-        }
-        if let AppRoute::Note { id } = *route {
-            return Bar {
-                seen: Rc::clone(&pages),
-                page: match id {
-                    0 => |seen| &seen.index,
-                    1 => |seen| &seen.privacy,
-                    _ => |seen| &seen.note,
-                },
+    Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *pages.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            if matches!(route, AppRoute::Home | AppRoute::More { .. }) {
+                return SizedBox::new(10.0, 10.0).boxed();
             }
-            .boxed();
-        }
-        let bar = Bar {
-            seen: Rc::clone(&pages),
-            page: |seen| &seen.shell,
-        };
-        let mut children = vec![bar.boxed()];
-        if !pages.no_outlet.get() {
-            let seen = Rc::clone(&pages);
-            let outlet = Outlet::new(move |pane: &PaneRoute, _ctx: &dyn BuildContext| {
-                Bar {
-                    seen: Rc::clone(&seen),
-                    page: match pane {
-                        PaneRoute::Index => |seen| &seen.index,
-                        PaneRoute::Privacy => |seen| &seen.privacy,
+            if let AppRoute::Note { id } = *route {
+                return Bar {
+                    seen: Rc::clone(&pages),
+                    page: match id {
+                        0 => |seen| &seen.index,
+                        1 => |seen| &seen.privacy,
+                        _ => |seen| &seen.note,
                     },
                 }
-                .boxed()
-            });
-            let outlet = if pages.own_transitions.get() {
-                outlet.transitions(|_ctx, _animation, _secondary, child| child)
-            } else {
-                outlet
+                .boxed();
+            }
+            let bar = Bar {
+                seen: Rc::clone(&pages),
+                page: |seen| &seen.shell,
             };
-            let outlet = Offstage::new()
-                .offstage(pages.hidden_outlet.get())
-                .child(outlet);
-            children.push(Expanded::new(outlet).boxed());
-        }
-        let asked = Rc::clone(&pages);
-        PopScope::new(Column::new(children))
-            .can_pop(!pages.refuses.get())
-            .on_pop_invoked(move |_ctx, _did_pop| asked.asked.set(asked.asked.get() + 1))
-            .boxed()
-    })
-    .expect("a stack that is not empty")
+            let mut children = vec![bar.boxed()];
+            if !pages.no_outlet.get() {
+                let seen = Rc::clone(&pages);
+                let outlet = Outlet::new(move |pane: &PaneRoute, _ctx: &dyn BuildContext| {
+                    Bar {
+                        seen: Rc::clone(&seen),
+                        page: match pane {
+                            PaneRoute::Index => |seen| &seen.index,
+                            PaneRoute::Privacy => |seen| &seen.privacy,
+                        },
+                    }
+                    .boxed()
+                });
+                let outlet = if pages.own_transitions.get() {
+                    outlet.transitions(|_ctx, _animation, _secondary, child| child)
+                } else {
+                    outlet
+                };
+                let outlet = Offstage::new()
+                    .offstage(pages.hidden_outlet.get())
+                    .child(outlet);
+                children.push(Expanded::new(outlet).boxed());
+            }
+            let asked = Rc::clone(&pages);
+            PopScope::new(Column::new(children))
+                .can_pop(!pages.refuses.get())
+                .on_pop_invoked(move |_ctx, _did_pop| asked.asked.set(asked.asked.get() + 1))
+                .boxed()
+        },
+    )
+    .restore(Restore::new(stack))
 }
 
 fn open(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> App {
@@ -563,8 +566,8 @@ fn a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first() {
     let below = Rc::new(RefCell::new(None));
     let router = {
         let (local, below) = (Rc::clone(&local), Rc::clone(&below));
-        Router::from_stack(
-            vec![AppRoute::Home, index()],
+        Router::new(
+            AppRoute::Home,
             move |route: &AppRoute, _ctx: &dyn BuildContext| {
                 if *route == AppRoute::Home {
                     return SizedBox::new(10.0, 10.0).boxed();
@@ -581,7 +584,7 @@ fn a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first() {
                 .boxed()
             },
         )
-        .expect("a stack that is not empty")
+        .restore(Restore::new(vec![AppRoute::Home, index()]))
     };
     let mut t = Tester::mount(router);
     settle_tester(&mut t);
@@ -606,8 +609,8 @@ fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
     let shell = Rc::new(RefCell::new(None));
     let router = {
         let (local, shell) = (Rc::clone(&local), Rc::clone(&shell));
-        Router::from_stack(
-            vec![AppRoute::Home, index(), privacy()],
+        Router::new(
+            AppRoute::Home,
             move |route: &AppRoute, ctx: &dyn BuildContext| {
                 if *route == AppRoute::Home {
                     return SizedBox::new(10.0, 10.0).boxed();
@@ -626,7 +629,7 @@ fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
                 .boxed()
             },
         )
-        .expect("a stack that is not empty")
+        .restore(Restore::new(vec![AppRoute::Home, index(), privacy()]))
     };
     let mut t = Tester::mount(router);
     settle_tester(&mut t);

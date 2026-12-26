@@ -25,7 +25,9 @@ use flui_foundation::Listenable;
 use flui_testing::scenario::Tester;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
-use flui_widgets::{Nested, Outlet, PageHandle, PopScope, PopupRoute, RouterError, SizedBox};
+use flui_widgets::{
+    Nested, Outlet, PageHandle, PopScope, PopupRoute, Restore, RouterError, SizedBox,
+};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -197,7 +199,7 @@ fn settle(t: &mut Tester) {
 
 fn open(stack: Vec<AppRoute>) -> (Tester, Rc<Seen>) {
     let seen = Rc::new(Seen::default());
-    let router = Router::from_stack(stack, pages(&seen)).expect("a stack that is not empty");
+    let router = Router::new(AppRoute::Home, pages(&seen)).restore(Restore::new(stack));
     let mut t = Tester::mount(router);
     settle(&mut t);
     (t, seen)
