@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use smallvec::SmallVec;
 
-use crate::typography::{InlineSpan, OBJECT_REPLACEMENT, TextStyle};
+use crate::typography::{InlineSpan, PlaceholderSpan, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
@@ -417,7 +417,7 @@ fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, Option<&Text
     ) {
         let span = match span {
             InlineSpan::Text(span) => span,
-            InlineSpan::Placeholder(_) => return visit(OBJECT_REPLACEMENT, inherited),
+            InlineSpan::Placeholder(_) => return visit(PlaceholderSpan::TEXT, inherited),
         };
         let merged: Option<TextStyle> = match (inherited, span.style.as_ref()) {
             (Some(parent), Some(own)) => Some(parent.merge(own)),

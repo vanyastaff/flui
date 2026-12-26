@@ -34,7 +34,8 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, TextAffinity, TextAlign, TextOverflow, TextPosition, TextSpan,
+    InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextOverflow, TextPosition,
+    TextSpan,
 };
 use flui_painting::{
     Invalidation, TextConstraints, TextPainter, paint::Paint,
@@ -935,7 +936,7 @@ impl Seq for TextRuns<'_> {
             for child in &span.children {
                 match child {
                     InlineSpan::Text(child) => walk(child, item),
-                    InlineSpan::Placeholder(_) => item(Value::Str(links::PLACEHOLDER)),
+                    InlineSpan::Placeholder(_) => item(Value::Str(PlaceholderSpan::TEXT)),
                 }
             }
         }

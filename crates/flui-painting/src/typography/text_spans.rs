@@ -6,6 +6,7 @@ use cursor_icon::CursorIcon;
 use smallvec::SmallVec;
 
 use super::{TextBaseline, TextStyle};
+use crate::text_boundaries::OBJECT_REPLACEMENT;
 
 /// Type-erased inline span wrapper.
 ///
@@ -57,7 +58,7 @@ impl InlineSpan {
         match self {
             Self::Text(span) => span.to_plain_text(),
             // The object replacement character stands for the placeholder.
-            Self::Placeholder(_) => OBJECT_REPLACEMENT.to_owned(),
+            Self::Placeholder(_) => PlaceholderSpan::TEXT.to_owned(),
         }
     }
 
@@ -170,10 +171,6 @@ impl InlineSpan {
     }
 }
 
-/// What a placeholder contributes to a paragraph's plain and spoken text, and the character it
-/// is shaped as.
-pub(crate) const OBJECT_REPLACEMENT: &str = "\u{FFFC}";
-
 /// The spans of a tree in document order: a span before its children, the children in order.
 /// Text offsets, links, spoken text and placeholder ordinals are all counted in it.
 struct DocumentOrder<'a> {
@@ -229,7 +226,7 @@ impl<'a> Iterator for DocumentOrder<'a> {
 fn plain_piece(span: &InlineSpan) -> &str {
     match span {
         InlineSpan::Text(span) => span.text.as_deref().unwrap_or_default(),
-        InlineSpan::Placeholder(_) => OBJECT_REPLACEMENT,
+        InlineSpan::Placeholder(_) => PlaceholderSpan::TEXT,
     }
 }
 
@@ -238,7 +235,7 @@ fn plain_piece(span: &InlineSpan) -> &str {
 fn semantics_pieces(span: &InlineSpan) -> impl Iterator<Item = &str> {
     DocumentOrder::of(span).filter_map(|span| match span {
         InlineSpan::Text(span) => span.semantics_label.as_deref().or(span.text.as_deref()),
-        InlineSpan::Placeholder(_) => Some(OBJECT_REPLACEMENT),
+        InlineSpan::Placeholder(_) => Some(PlaceholderSpan::TEXT),
     })
 }
 
@@ -560,6 +557,20 @@ pub struct PlaceholderSpan {
 }
 
 impl PlaceholderSpan {
+    /// What a placeholder is in a paragraph's plain and spoken text, and the character it is
+    /// shaped as: U+FFFC, the object replacement character.
+    pub const TEXT: &str = {
+        const UTF_8: [u8; OBJECT_REPLACEMENT.len_utf8()] = {
+            let mut bytes = [0; OBJECT_REPLACEMENT.len_utf8()];
+            OBJECT_REPLACEMENT.encode_utf8(&mut bytes);
+            bytes
+        };
+        match str::from_utf8(&UTF_8) {
+            Ok(text) => text,
+            Err(_) => panic!("BUG: a character is encoded as UTF-8"),
+        }
+    };
+
     /// A box of the stated size whose baseline is its bottom edge.
     #[must_use]
     pub fn fixed(width: f64, height: f64, alignment: PlaceholderAlignment) -> Self {

@@ -12,7 +12,7 @@ use super::ParagraphLayout;
 use crate::display_list::{GlyphFill, OwnFill, PlacedFills, UNFILLED};
 use crate::styling::{Color, Gradient};
 use crate::text_layout::span_fill;
-use crate::typography::{InlineSpan, OBJECT_REPLACEMENT, TextFill, TextSpan};
+use crate::typography::{InlineSpan, PlaceholderSpan, TextFill, TextSpan};
 
 /// What each span's glyphs are painted with, in shaping order, where it is not
 /// what the paragraph is drawn with. Two texts of one shaping paint alike when theirs are equal,
@@ -208,7 +208,7 @@ impl Collected {
         for child in &span.children {
             let InlineSpan::Text(child) = child else {
                 self.own.spans.push(None);
-                self.bytes += OBJECT_REPLACEMENT.len();
+                self.bytes += PlaceholderSpan::TEXT.len();
                 continue;
             };
             self.add(child, child.style.as_ref().and_then(span_fill), has);

@@ -16,15 +16,12 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_interaction::events::CursorIcon;
 use flui_interaction::pointer::PointerTarget;
 use flui_painting::TextPainter;
-use flui_painting::typography::{InlineSpan, TextAffinity, TextBox, TextSpan};
+use flui_painting::typography::{InlineSpan, PlaceholderSpan, TextAffinity, TextBox, TextSpan};
 use flui_semantics::{
     SemanticsAction, SemanticsConfiguration, SemanticsRegion, SemanticsRegionKey, SemanticsRole,
 };
 
 use crate::{FocusRingStyle, SemanticsActionRoute};
-
-/// What a placeholder is in [`InlineSpan::to_plain_text`], which offsets are counted in.
-pub(super) const PLACEHOLDER: &str = "\u{FFFC}";
 
 /// How the owner reaches one link of a paragraph: the pointer target its
 /// contacts route to, and the route assistive technology activates it
@@ -268,8 +265,8 @@ impl SpanRuns {
                 InlineSpan::Placeholder(_) => {
                     // One position, which the link and the cursor of its span cover.
                     let start = *offset;
-                    *offset += PLACEHOLDER.len();
-                    self.push(start..*offset, link, cursor, None, PLACEHOLDER);
+                    *offset += PlaceholderSpan::TEXT.len();
+                    self.push(start..*offset, link, cursor, None, PlaceholderSpan::TEXT);
                 }
             }
         }
