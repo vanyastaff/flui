@@ -1104,9 +1104,17 @@ impl UiRuntime {
             );
             return;
         };
-        presentation.held_pointer_input().borrow_mut().drop_hovers();
-        presentation.gestures().handle_pointer_left_window();
-        self.request_redraw_for(presentation);
+        if presentation.has_begun_closing() {
+            return;
+        }
+        presentation
+            .held_pointer_input()
+            .borrow_mut()
+            .drop_window_hovers();
+        // The frame that paints the regions the pointer left is owed when one of them panics too.
+        let mut left = FirstPanic::new();
+        left.contain(|| presentation.gestures().handle_pointer_left_window());
+        self.finish_addressed_input_dispatch(presentation, left);
     }
 
     /// Unwrap [`HostInput::Accessibility`](crate::HostInput::Accessibility):
