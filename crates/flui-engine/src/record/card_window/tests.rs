@@ -232,3 +232,18 @@ fn a_card_seen_edge_on_has_a_whole_texel() {
         }
     }
 }
+
+/// A camera a hair from a card asks for more texels than the quad's
+/// coordinates tell apart: the whole card stops at 65 536 of them.
+#[test]
+fn a_whole_card_stays_within_its_coordinates() {
+    let view = view(400, 300, 1);
+    let size = (1000.0, 1000.0);
+    let window = window(size, &Matrix4::translation(0.0, 0.0, 569.0), &view).expect("shown");
+    assert!((density(&window, size) - 600.0 / 31.0).min_element() > 0.0);
+    assert!(!window.clamped);
+    let wide = (100_000.0, 100.0);
+    let window = super::tests::window(wide, &Matrix4::IDENTITY, &view).expect("shown");
+    assert_eq!(window.card.x, 65_536.0);
+    assert!(window.clamped);
+}

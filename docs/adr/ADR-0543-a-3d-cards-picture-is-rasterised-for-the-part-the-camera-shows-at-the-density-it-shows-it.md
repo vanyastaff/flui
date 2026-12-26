@@ -1,6 +1,6 @@
 # ADR-0543: A 3D card's picture is rasterised for the part of the card the camera shows, at the density it shows it
 
-- **Status:** Accepted (2026-12-26)
+- **Status:** Implemented (2026-12-26)
 - **Date:** 2026-12-26
 - **Related:**
   [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)
@@ -61,61 +61,72 @@ cost grows with the square of the zoom, option 3 bounds the cost and softens pas
 
 ### §1 The shown part and its density
 
-`record::card_window::CardWindow` states what a card's offscreen holds:
+`record::card_window` states what a card's offscreen holds:
 
 ```rust
-pub(crate) struct CardWindow {
-    /// Texels a logical unit of the card has along each axis.
-    density: DVec2,
-    /// The window's first texel, counted from the card's top left corner, and its size.
-    origin: UVec2,
-    size: UVec2,
+/// The part of a card a view shows, in the card's units, and the most device
+/// pixels a unit along each axis covers there.
+pub(crate) struct ShownPart { min: DVec2, max: DVec2, density: DVec2 }
+impl ShownPart {
+    pub(crate) fn of(size: DVec2, transform: &Matrix4, view: &CardView) -> Option<Self>;
+    pub(crate) fn union(self, other: Self) -> Self;
 }
+
+/// The texels of a card its offscreen holds.
+pub(crate) struct CardWindow { card: DVec2, origin: DVec2, size: DVec2, /* … */ }
 impl CardWindow {
-    pub(crate) fn of(plane: &CardPlane, view: &CardView) -> Option<Self>;
+    pub(crate) fn over(shown: ShownPart, size: DVec2, view: &CardView, max_side: f64) -> Self;
 }
 ```
 
-`CardPlane` is the card's rectangle carried to clip space by the camera and the card's transform. It
-is cut by the six planes of the view volume before any divide, as the rasteriser cuts it, so a corner
-at or behind the camera reaches no arithmetic. A card with nothing left has no window: it is neither
-recorded nor drawn.
+The card's rectangle is carried to clip space by the camera and the card's transform and cut by the six
+planes of the view volume before any divide, as the rasteriser cuts it, so a corner at or behind the
+camera reaches no arithmetic. A card with nothing left has no part: it is neither recorded nor drawn.
 
 The density of an axis is the largest length, in device pixels, a logical unit along it is shown at,
-read from the projection's Jacobian at the corners of the part that is left. The two axes are read
-apart: a card turned about Y is narrow and tall, and one density would fill a texel row for pixels
-that do not exist.
+read from the projection's Jacobian along the edges of the part that is left. The two axes are read
+apart: a card turned about Y is narrow and tall, and one density would fill texels for pixels that do
+not exist. A card turned about one axis has its largest density at a corner of the part; one turned
+about two can have it between two corners, which is why the edges are read and not the corners alone.
 
 ### §2 Steps
 
 A density is the scale of the scene's box times a power of the fourth root of two, the least one that
-is enough, so an offscreen is oversampled by less than 1.19 on an axis. An axis within a hundredth of
+is enough, so an offscreen is oversampled by at most 1.19 on an axis. An axis within a hundredth of
 the box's own scale has that scale. The window's edges lie on multiples of 64 texels, or at the
-card's own edge. A camera that moves within a step asks the pool for the same few sizes, and one
-that goes to and fro across a step's edge finds both sizes there.
+card's own edge, with a texel of filtering past the part shown. A camera that moves within a step asks
+the pool for the same few sizes, and one that goes to and fro across a step's edge finds both there.
 
-Text needs no step of its own. Where the two axes have one density its glyphs are masks at one of a
-few sizes, and elsewhere they are canonical distance fields, one for a glyph at any scale (ADR-0430 §1).
+The whole card is a whole number of texels, and the density is that number over the card's size, in the
+recording's map and in the quad's `uv` alike, so the card's edge lies on a texel's edge.
 
 ### §3 Bounds
 
-The shown part has at most four texels for each device pixel of the scene's box, and the window, its
-edges on their multiples, no side past the
-device's limit or 4 096 texels. The density goes down by whole steps, both axes together, until it
-fits, and the frame counts the card among its clamped surfaces (`scene3d_viewports_clamped`). Only a
-plane seen at a grazing angle and reaching far off asks for that much: a card that faces the view shows
-at most as many logical units as the box has pixels for.
+The shown part has at most four texels for each device pixel of the scene's box, no window has a side
+past the device's limit or 4 096 texels, and a whole card has at most 65 536 texels on a side, where the
+quad's `f32` coordinates still tell a hundredth of a texel. A density over a bound is the one that
+fits it, not the step below, and the bound on texels leaves an axis at least the box's own scale where
+it asked for that much. A card left with fewer texels than pixels counts among the frame's
+clamped surfaces (`scene3d_viewports_clamped`, ADR-0473 §4).
 
 ### §4 What draws it
 
-The list is recorded under the window's map (the density, then the window's origin), so its content
-fills the card whatever the scale. The background and the card's fragment program cover the card's own
-rectangle under the same map: `uv` runs over the whole card, and `frag_coord` is a texel of the
-offscreen. Cards that hold one list, one size and one background share an offscreen when their windows
-are equal. The quad maps its `uv` to the window (`ProjectiveCardUniforms::window`).
+The list is recorded under the window's map (the density, then the window's origin). The background
+and the card's fragment program cover the card's own rectangle under the same map: `uv` runs over the
+whole card, and `frag_coord` is a texel of the offscreen. The quad maps its `uv` to the window
+(`ProjectiveCardUniforms::texture_uv`).
+
+A card that faces the view at the scene's own scale records at rest, so its content snaps to the grid as
+flat content does. Any other records as under a moving transform (`Motion::Moving`): no texel of it is
+a pixel, so its glyphs are the canonical distance fields ADR-0430 §1 gives a projection, one slot of the
+atlas for a glyph however the camera moves.
+
+Cards of one group that hold one list, one size and one background share one offscreen, over the
+union of their parts at the greatest density of each axis. A list that holds cards of one other list,
+nested to the depth limit, is recorded once a depth.
 
 A material's live picture (`PbrMaterial::try_live_2d_surface`) keeps the size its author names in
-texels. Past the limit on a side it is recorded under the scale that fits it.
+texels. Past the limit on a side it is recorded under the scale that fits it, whole.
 
 ### Consequences
 
@@ -124,25 +135,36 @@ texels. Past the limit on a side it is recorded under the scale that fits it.
   costs nothing.
 - Good, because a card turned away is rasterised narrow, with the analytic edges of the 2D
   pipelines, in place of sampling a wide offscreen at a fraction of its texels.
-- Bad, because a plane seen at a grazing angle is still sampled without a mip chain at its far end:
-  the density is right where the card is nearest.
+- Bad, because a plane seen at a grazing angle asks for more than the bounds give, and is softer near the
+  camera than its pixels, and it is sampled without a mip chain at its far end. An ordinary turn of a
+  card that overfills its view can reach the bound on texels too: 1 200 by 800 units turned by 45° in
+  a box of 800 by 600 is short by about a twentieth.
+- Bad, because a scene nested in a card's picture is drawn whole, at the density the window asks for, up
+  to 4 096 texels a side: only the outer picture is cut to what is shown.
+- Bad, because cards of one list whose parts lie far apart share an offscreen of all between them.
 - Bad, because a fragment program that draws by `frag_coord` moves when the window does; one that
   draws by `uv` does not.
-- Neutral, because the density at the corners is the largest one exactly for a card turned about one
-  axis. Turned about two at a steep perspective the largest can lie between two corners, and the
-  offscreen there is short of a texel for each pixel.
+- Neutral, because a card whose size is no whole number of device pixels has two densities a little
+  apart, and its text is distance fields at rest too.
 - Neutral, because a mesh's surface keeps its layer's device scale (ADR-0438 §3): a mesh maps its
   `uv` freely, so what it shows of a surface is a question for each of its triangles.
 
 ### Confirmation
 
-- `record::card_window` tests: the window of a card that faces the view, of one nearer, of one turned
-  about each axis, of one past each edge of the view, of one that crosses the camera's plane, and of one
-  outside; the same window within a step; the bounds of §3.
-- `tests::card_scene_readback`: `a_card_shows_its_whole_picture_under_a_device_scale`;
-  `text_on_a_near_card_is_as_sharp_as_flat_text`, which tells the density of §1 from the box's own scale;
-  `a_card_past_the_views_edges_costs_the_views_texels`.
-- The size assertion of `ProjectiveCardUniforms`.
+- `record::card_window` tests: §1 by `a_card_has_a_texel_for_every_pixel_and_few_more`, which measures
+  each axis of seven poses apart from the code under test, and
+  `a_card_outside_the_view_or_behind_the_camera_has_no_window`; §2 by
+  `a_camera_within_a_step_asks_for_one_size` and `a_near_card_keeps_the_part_shown`; §3 by
+  `a_floor_that_crosses_the_cameras_plane_stays_in_bounds`, `a_side_at_the_limit_keeps_what_fits` and
+  `a_whole_card_stays_within_its_coordinates`.
+- `tests::card_scene_readback`: `a_card_shows_its_picture_where_a_hit_finds_it` compares each pixel of a
+  card near, off centre, turned and shared with the point `CardScene3d::raycast` finds there;
+  `a_cards_program_runs_over_the_whole_card`; `a_card_shows_its_whole_picture_under_a_device_scale`;
+  `text_on_a_near_tilted_card_is_as_sharp_as_flat_text`.
+- `painter::tests::card_pictures`: `cards_of_one_list_record_it_once` and
+  `a_live_picture_past_the_limit_is_recorded_whole` (§4).
+- `a_clamped_scene_is_counted_each_frame_and_warned_once`: the card it counts is a floor at a grazing
+  angle.
 
 ## Pros and cons of the options
 

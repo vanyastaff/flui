@@ -8,6 +8,7 @@ use super::FramePainter;
 mod band_route;
 mod blend_in_place;
 mod box_parts;
+mod card_pictures;
 mod chunk_scope;
 mod clip_frames;
 mod colour_glyph_route;

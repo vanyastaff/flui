@@ -1,6 +1,6 @@
 # ADR-0430: A glyph is a hinted mask on the resting device grid and a canonical distance field under motion
 
-- **Status:** Accepted (2026-12-10)
+- **Status:** Implemented (2026-12-26)
 - **Date:** 2026-12-10
 - **Superseded-by:** [ADR-0471](ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)
   for §1 only (its sentence "A colour glyph keeps its colour image on either route": a colour
@@ -175,6 +175,7 @@ outside and without a scissor.
 
 ## More information
 
-- A projected card (`CardScene3d`) draws its text into a picture texture first; sizing that
-  texture from the card's on-screen projection is not decided here and is listed in
-  [`docs/gaps.md`](../gaps.md#accepted-adr-sections-not-built-yet).
+- A projected card (`CardScene3d`) draws its text into a picture's texture first, by this record's field
+  route, at the density
+  [ADR-0543](ADR-0543-a-3d-cards-picture-is-rasterised-for-the-part-the-camera-shows-at-the-density-it-shows-it.md)
+  gives it.
