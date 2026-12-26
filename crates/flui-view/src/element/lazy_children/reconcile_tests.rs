@@ -381,7 +381,7 @@ fn ensure_at(fx: &mut Fixture, index: usize, view: &BoxedView) -> flui_foundatio
 }
 
 /// Reconciles `fx`'s residents against `builder` with `[4, 8)` as the band
-/// and `kept_index` as the index the render object keeps outside it.
+/// and `kept_index` as the index its region keeps outside the band.
 fn reconcile_keeping(
     fx: &mut Fixture,
     kept_index: Option<usize>,

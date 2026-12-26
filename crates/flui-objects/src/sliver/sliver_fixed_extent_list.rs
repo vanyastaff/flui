@@ -110,8 +110,7 @@ impl Clone for RenderSliverFixedExtentList {
         Self {
             item_extent: self.item_extent,
             item_count: self.item_count,
-            collection: self.collection,
-            collection_label: self.collection_label.clone(),
+            announced: self.announced.clone(),
             slots: KeySlots::new(), // transient: reset each pass
             shown: self.shown.clone(),
             warned_truncation_for: self.warned_truncation_for,
