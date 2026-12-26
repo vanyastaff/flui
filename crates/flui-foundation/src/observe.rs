@@ -31,7 +31,9 @@ pub struct ElementMounted {
     /// `None` for the root element (`mount_root*`); `Some` for every child
     /// minted by `ElementTree::insert`.
     pub parent: Option<ElementId>,
-    /// Slot index under `parent` (0 for the root).
+    /// Slot index under `parent`: 0 for the root, and 0 for a child a lazy
+    /// host builds on demand, whose position is the host's and is in no event.
+    /// A mirror orders such children as they mount, or asks the tree.
     pub slot: usize,
     /// `View::view_type_id()` of the configuring view — typed, not a Debug
     /// string. This is the *logical* view type: `view_type_id` is
@@ -68,7 +70,8 @@ impl ElementMounted {
 /// An existing element's position changed: a `GlobalKey` reparent (possibly
 /// across parents) or a keyed reorder under the same parent.
 ///
-/// Consumers holding a mirror update the element's parent/slot edge; the
+/// Consumers holding a mirror update the element's parent/slot edge (slot 0 for
+/// a child a lazy host builds on demand, whose position is the host's); the
 /// element's state and identity survive.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +81,8 @@ pub struct ElementMoved {
     /// Its parent after the move (may equal the previous parent for a
     /// same-parent reorder).
     pub parent: ElementId,
-    /// Its slot under `parent` after the move.
+    /// Its slot under `parent` after the move; 0 for a child a lazy host
+    /// builds on demand, whose position is the host's.
     pub slot: usize,
 }
 

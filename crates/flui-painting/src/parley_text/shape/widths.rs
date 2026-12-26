@@ -179,7 +179,8 @@ impl ParagraphLayout {
             &cutting.lines,
             lines.reach,
             self.lines.line_height,
-        );
+        )
+        .at_the_foot_of_the_text(layout, &cutting.lines, || cutting.boxes.clone());
         self.take(&lines, min_width, box_width, box_width);
         true
     }

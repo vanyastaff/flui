@@ -9,6 +9,8 @@ use flui_foundation::geometry::Size;
 use flui_foundation::observe::{ElementMounted, TreeObserver};
 use flui_objects::RenderSizedBox;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::lazy::LazySlot;
+use flui_rendering::parent_data::SliverSlot;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::SceneHost;
@@ -156,9 +158,26 @@ fn an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list() 
         .map(|&(_, parent, _)| parent)
         .find(|&parent| told.iter().filter(|told| told.1 == parent).count() == ITEMS)
         .expect("the list is the parent of the items");
-    let items = told.iter().filter(|told| told.1 == list);
-    assert!(
-        items.map(|told| told.2).eq(0..ITEMS),
-        "the items come in their order"
-    );
+    let items: Vec<ElementId> = told
+        .iter()
+        .filter(|told| told.1 == list)
+        .map(|told| {
+            assert_eq!(told.2, 0, "the position of an item is its list's");
+            told.0
+        })
+        .collect();
+    let positions = binding.with_element_tree(|tree| {
+        let list = tree
+            .get(list.expect("the list has a parent"))
+            .expect("the list is mounted")
+            .element();
+        items
+            .iter()
+            .map(|&item| list.lazy_slot_of(item))
+            .collect::<Vec<_>>()
+    });
+    let expected: Vec<_> = (0..ITEMS)
+        .map(|index| Some(LazySlot::Index(SliverSlot::identity(index))))
+        .collect();
+    assert_eq!(positions, expected, "the items come in their order");
 }

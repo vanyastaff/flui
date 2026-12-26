@@ -29,8 +29,6 @@
 //!
 //! Parley's breaker is asked there.
 
-use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
-use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use parley::layout::{
     Alignment, AlignmentOptions, BreakReason, Cluster, Line, PositionedLayoutItem,
 };
@@ -40,17 +38,7 @@ use smallvec::SmallVec;
 use super::cut::{Unit, units_of};
 use super::shape::{Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
-use crate::text_boundaries::is_line_break;
-
-/// The segmenter Parley's analysis runs over text whose style asks for no other
-/// (`SegmenterKey::DEFAULT` in `parley_engine`), without a dictionary
-/// ([`needs_a_dictionary`]).
-fn line_segmenter() -> LineSegmenterBorrowed<'static> {
-    let mut options = LineBreakOptions::default();
-    options.strictness = Some(LineBreakStrictness::Strict);
-    options.word_option = Some(LineBreakWordOption::Normal);
-    LineSegmenter::new_for_non_complex_scripts(options)
-}
+use crate::text_boundaries::{is_line_break, line_segmenter};
 
 /// Whether where a line may end beside `c` is looked up in a dictionary (line
 /// break class SA, by block: Thai, Lao, Khmer, Burmese and the scripts beside
@@ -621,8 +609,12 @@ impl LineEnds {
 
 /// Whether every line of `layout` has one height and one baseline whichever runs
 /// it holds. A line is as tall as the boxes of the spans on it, a box as tall as
-/// the span's first font at its size makes it.
+/// the span's first font at its size makes it, and as an inline box on it, so a
+/// layout with one of those answers no.
 fn has_one_line_box(layout: &Layout<Unpainted>) -> bool {
+    if layout.inline_boxes().len() > 0 {
+        return false;
+    }
     let mut of_runs = layout
         .lines()
         .flat_map(|line| line.items())

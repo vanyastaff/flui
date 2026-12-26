@@ -6,11 +6,10 @@
 //!
 //! # Frame sequence (per frame)
 //!
-//! 1. `build_scope` — drains the element-level dirty heap.
-//! 2. `run_frame`  — layout: the sliver emits pending child requests and a
-//!    retain-band signal.
-//! 3. `service_child_requests` — drains both buffers, calls each registered
-//!    `ChildManager::service` (build new, evict off-band), runs a second
+//! 1. `build_scope`: drains the element-level dirty heap.
+//! 2. `run_frame`: layout, in which the sliver states the keys it wants and the region it keeps.
+//! 3. `service_child_requests`: calls `ChildManager::service` of each host whose demand is owed
+//!    (evict what left the region, build what is wanted), runs a second
 //!    `build_scope` for freshly-scheduled children, marks the sliver dirty,
 //!    and finalizes inactive elements through their complete owned child graph.
 //!

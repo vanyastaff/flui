@@ -15,7 +15,7 @@ use crate::{
     storage::{ParentEdge, RemovedNode, RenderNode, RenderTree, SubtreeBuffers},
 };
 
-use super::eviction::evict_records;
+use super::eviction::{evict_members, evict_records};
 use super::{PipelineOwner, removed_nodes::RemovedNodes};
 
 /// The nodes a removal keeps room for between removals: the rows a scroll
@@ -352,6 +352,7 @@ impl PipelineOwner {
         self.layout_poison.evict(members);
         self.paint_poison.evict(members);
         self.baseline_reads.evict(members);
+        evict_members(self.pending_lazy_hosts.get_mut(), members);
         self.semantics_regions.kept.evict(members);
         evict_records(&mut self.last_child_paint_orders, members, |_, _| {});
         if let Some(scratch) = self.paint_scratch.as_mut() {

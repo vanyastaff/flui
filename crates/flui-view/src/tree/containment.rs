@@ -22,7 +22,7 @@ use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic, StagedRecoveredPa
 use crate::view::{ErrorView, FailureSubstitute, NoErrorViewAbove, View, recovery_view_for};
 
 use super::element_tree::{ElementNode, ElementTree, InsertedChild};
-use super::{ProvisionalOrder, SubtreeRemoval};
+use super::{ChildPlace, ProvisionalOrder, SubtreeRemoval};
 
 /// A lifecycle-hook panic caught inside a per-child containment window —
 /// the typed-error half of [`ElementTree::mount_or_substitute`] /
@@ -126,13 +126,13 @@ impl ElementTree {
             .or_else(|| shows(id, TypeId::of::<ErrorView>()).then_some(id))
     }
 
-    /// Mount `view` at `(parent, slot)`, substituting the registered
+    /// Mount `view` under `parent` at `at`, substituting the registered
     /// `ErrorView` when a user lifecycle hook inside the containment window
     /// panics (see [`ChildHookPanic`]).
     ///
     /// On success this behaves exactly like [`insert`](Self::insert). On a
     /// caught panic the insert has taken its element out again; this mounts
-    /// the substitute unbounded at the same `(parent, slot)` through
+    /// the substitute unbounded at the same place through
     /// the same insert path, then records at most one [`RecoveredPanic`]
     /// through `owner`. A staged exact behavior record is committed only after
     /// the substitute mounts; otherwise this window creates its own coarser
@@ -161,12 +161,12 @@ impl ElementTree {
         &mut self,
         view: &crate::BoxedView,
         parent: ElementId,
-        slot: usize,
+        at: ChildPlace,
         owner: &mut crate::ElementOwner<'_>,
         order: ProvisionalOrder<'_>,
         context: impl Into<String>,
     ) -> InsertedChild {
-        match self.try_insert_with_provisional_order(view, parent, slot, owner, order) {
+        match self.try_insert_with_provisional_order(view, parent, at, owner, order) {
             Ok(inserted) => inserted,
             Err(panic) => {
                 let Some(place) = NoErrorViewAbove::over(self, parent) else {
@@ -191,7 +191,7 @@ impl ElementTree {
                 // substitute, and the crash names a broken factory instead
                 // of hiding it.
                 let substitute = self
-                    .try_insert_with_provisional_order(&substitute_view, parent, slot, owner, order)
+                    .try_insert_with_provisional_order(&substitute_view, parent, at, owner, order)
                     .unwrap_or_else(|substitute_panic| substitute_panic.resume());
 
                 // An inner seam (e.g. `StatefulBehavior::on_activate`)
@@ -206,7 +206,8 @@ impl ElementTree {
                             element: withdrawn,
                             substitute: substitute.id(),
                             parent,
-                            slot,
+                            slot: at.tree_slot(),
+                            lazy_slot: at.lazy_slot(),
                         },
                         view.view_type_id(),
                         hook,
@@ -223,7 +224,7 @@ impl ElementTree {
     }
 
     /// Update the element at `id` with `view`, substituting the registered
-    /// `ErrorView` at `(resident parent, replacement_slot)` when the update's
+    /// `ErrorView` at the resident's parent and `at` when the update's
     /// containment window (`try_update`) catches a panic (see
     /// [`ChildHookPanic`]).
     ///
@@ -251,14 +252,14 @@ impl ElementTree {
         &mut self,
         id: ElementId,
         view: &dyn View,
-        replacement_slot: usize,
+        at: ChildPlace,
         owner: &mut crate::ElementOwner<'_>,
         context: impl Into<String>,
     ) -> ElementId {
         let Err(panic) = self.try_update(id, view, owner) else {
             return id;
         };
-        self.recover_update_panic(id, view, replacement_slot, owner, context, panic)
+        self.recover_update_panic(id, view, at, owner, context, panic)
     }
 
     #[cold]
@@ -267,7 +268,7 @@ impl ElementTree {
         &mut self,
         id: ElementId,
         view: &dyn View,
-        replacement_slot: usize,
+        at: ChildPlace,
         owner: &mut crate::ElementOwner<'_>,
         context: impl Into<String>,
         panic: ChildHookPanic,
@@ -307,7 +308,7 @@ impl ElementTree {
             .try_insert_with_provisional_order(
                 &substitute_view,
                 parent,
-                replacement_slot,
+                at,
                 owner,
                 ProvisionalOrder::NONE,
             )
@@ -322,7 +323,8 @@ impl ElementTree {
                     element: Some(id),
                     substitute: substitute_id,
                     parent,
-                    slot: replacement_slot,
+                    slot: at.tree_slot(),
+                    lazy_slot: at.lazy_slot(),
                 },
                 view.view_type_id(),
                 hook,
