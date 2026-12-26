@@ -17,7 +17,7 @@ use crate::{
     pointer::PointerDispatch,
 };
 use core::time::Duration;
-use flui_foundation::geometry::Offset;
+use flui_foundation::{PressId, geometry::Offset};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::pointer::DeviceId;
 use std::{
@@ -39,6 +39,9 @@ pub struct DoubleTapDetails {
     pub local_position: Offset<f64>,
     /// Device kind frozen at admission.
     pub kind: PointerKind,
+    /// The press the gesture was recognized from, as the host named it; `None` for one
+    /// no host decoded.
+    pub press: Option<PressId>,
 }
 
 #[derive(Default)]
@@ -181,11 +184,13 @@ impl DoubleTapGestureRecognizer {
                 local_position: Offset::ZERO,
                 global_position: Offset::ZERO,
                 kind: PointerKind::Touch,
+                press: None,
             },
             |contact| DoubleTapDetails {
                 local_position: contact.local,
                 global_position: contact.global,
                 kind: contact.kind,
+                press: contact.press,
             },
         )
     }
@@ -462,6 +467,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
             local_position: dispatch.local.position().unwrap_or(contact.local),
             global_position: dispatch.global.position().unwrap_or(contact.global),
             kind: contact.kind,
+            press: contact.press,
         };
         let state = self.gesture.borrow().clone();
         match dispatch.local {

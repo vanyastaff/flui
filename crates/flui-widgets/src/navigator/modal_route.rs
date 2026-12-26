@@ -237,7 +237,7 @@ struct ModalInner {
     /// application owns.
     barrier_builder: Cell<Option<Box<RouteBarrierBuilder>>>,
     /// Where the page hangs from; `None` for a page that places itself.
-    anchor: RefCell<Option<PageAnchor>>,
+    anchor: RefCell<Option<Rc<PageAnchor>>>,
     /// Whether an anchored page stays in the overlay ([`PopupRoute::inside_window`](super::PopupRoute::inside_window)).
     inside_window: Cell<bool>,
 
@@ -677,7 +677,7 @@ struct ModalScope {
     /// detector — a per-route, construction-time flag (`ModalRoute::back_gesture`),
     /// never toggled mid-life.
     back_gesture_enabled: bool,
-    anchor: Option<PageAnchor>,
+    anchor: Option<Rc<PageAnchor>>,
     inside_window: bool,
     /// The navigator's page generation when this view was made: the scope
     /// builds its page again only for a view of another generation.
@@ -1248,7 +1248,7 @@ impl<T: 'static> ModalRoute<T> {
     /// Hang the page from `anchor`.
     #[must_use]
     pub(crate) fn anchored(self, anchor: PageAnchor) -> Self {
-        self.inner.anchor.replace(Some(anchor));
+        self.inner.anchor.replace(Some(Rc::new(anchor)));
         self
     }
 
@@ -1515,6 +1515,9 @@ impl<T: 'static> Route for ModalRoute<T> {
         self.inner.sync_animation_proxies();
         self.inner.open_relay();
         if let Some(binding) = self.binding() {
+            if let Some(anchor) = self.inner.anchor.borrow_mut().as_mut() {
+                Rc::make_mut(anchor).opened_by = binding.answered_press();
+            }
             binding.set_entry_maintain_state(self.inner.maintain_state.get());
             // Registered before the page has ever been built, so the registry
             // knows the route exists; it resolves to `None` until the page mounts.

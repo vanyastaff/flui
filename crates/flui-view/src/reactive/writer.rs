@@ -30,8 +30,8 @@ use std::cell::Cell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
-use flui_foundation::CreationSite;
 use flui_foundation::trail::{Ran, is_framework_type};
+use flui_foundation::{CreationSite, PressId};
 use flui_semantics::ActionOutcome;
 
 use super::{Reactive, ReadGraph, SignalError, SignalSlot};
@@ -285,6 +285,47 @@ impl WriterSource {
         let answer = f(&mut ctx);
         writer.enter_opening();
         answer
+    }
+
+    /// [`write`](Self::write) for the callback of a gesture that `press` began, its last event or
+    /// a timer after it. Until `f` returns, [`answered_press`](Self::answered_press) names the
+    /// press: what `f` opens may need it, as a menu does to take the pointer from the window
+    /// system. With no press this is `write`.
+    #[track_caller]
+    pub fn write_for_press<R>(
+        &self,
+        press: Option<PressId>,
+        f: impl FnOnce(&mut EventContext<'_>) -> R,
+    ) -> R {
+        let _answering = press.map(|press| AnsweringPress::begin(&self.graph, press));
+        self.write(f)
+    }
+
+    /// The press whose callback runs now, on this presentation; `None` outside one and in a
+    /// callback no press led to.
+    #[must_use]
+    pub fn answered_press(&self) -> Option<PressId> {
+        self.graph.inner.borrow().answered_press
+    }
+}
+
+/// A callback of a press runs; the press that was answered before is again as it ends, unwinding
+/// included.
+struct AnsweringPress<'a> {
+    graph: &'a Reactive,
+    before: Option<PressId>,
+}
+
+impl<'a> AnsweringPress<'a> {
+    fn begin(graph: &'a Reactive, press: PressId) -> Self {
+        let before = graph.inner.borrow_mut().answered_press.replace(press);
+        Self { graph, before }
+    }
+}
+
+impl Drop for AnsweringPress<'_> {
+    fn drop(&mut self) {
+        self.graph.inner.borrow_mut().answered_press = self.before;
     }
 }
 

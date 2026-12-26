@@ -91,7 +91,8 @@ pub use flui_foundation::read_scope::{
 };
 use flui_foundation::trail::{Place, Ran, TRAIL_TARGET, WindowTrail};
 use flui_foundation::{
-    AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, RebuildReason,
+    AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, PressId,
+    RebuildReason,
 };
 use smallvec::SmallVec;
 
@@ -228,6 +229,8 @@ struct Inner {
     /// A refused value's destructor is running: a refusal it causes leaks
     /// its value instead of running another destructor.
     destroying_refused: bool,
+    /// The press whose callback runs now ([`WriterSource::write_for_press`]).
+    answered_press: Option<PressId>,
 }
 
 /// The reactive graph of one `BuildOwner` (one UI runtime). Cheap to clone (an

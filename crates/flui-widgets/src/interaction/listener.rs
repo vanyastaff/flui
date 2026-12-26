@@ -204,7 +204,12 @@ impl RawCallbacks {
             _ => return,
         };
         if let Some(callback) = callback {
-            writer.write(|ctx| callback(ctx, dispatch));
+            let press = match dispatch.local {
+                PointerEvent::Down(down) => down.press(),
+                PointerEvent::Up(up) => up.press(),
+                _ => None,
+            };
+            writer.write_for_press(press, |ctx| callback(ctx, dispatch));
         }
     }
 }

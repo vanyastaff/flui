@@ -2316,6 +2316,7 @@ impl ViewState<Navigator> for NavigatorState {
         // Both are *lifecycle-only* acquisitions: a `HeroController`
         // fires them from a post-frame callback, never from a frame phase.
         *self.shared.post_frame.borrow_mut() = ctx.post_frame_handle();
+        *self.shared.registries.writer.borrow_mut() = Some(ctx.writer_source());
         let _prev = std::mem::replace(
             &mut *self.shared.render_tree.borrow_mut(),
             ctx.pipeline_owner(),
@@ -2473,6 +2474,7 @@ impl ViewState<Navigator> for NavigatorState {
         // outlives its navigator schedules nothing and measures nothing, and a
         // push-completion continuation that outlives it finds no one to wake.
         *self.shared.post_frame.borrow_mut() = None;
+        let _prev = self.shared.registries.writer.borrow_mut().take();
         let _prev = self.shared.render_tree.borrow_mut().take();
         let _prev = self.shared.settle_wake.borrow_mut().take();
         *self.shared.enclosing.borrow_mut() = None;

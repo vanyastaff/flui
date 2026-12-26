@@ -9,6 +9,7 @@ use std::{
 
 use core::time::Duration;
 use flui_foundation::{
+    PressId,
     geometry::Offset,
     panic::{FailureClass, RecoveryScope},
 };
@@ -173,6 +174,8 @@ pub struct ContactSnapshot {
     /// The input sequence the binding minted at the contact's Down; `None`
     /// in an arena no binding drives (ADR-0207 §4).
     pub sequence: Option<flui_foundation::InputSequenceId>,
+    /// The press the host opened with the Down; `None` for one no host decoded.
+    pub press: Option<PressId>,
     /// Down position in recognizer coordinates.
     pub local: Offset<f64>,
     /// Down position in root coordinates.
@@ -313,6 +316,10 @@ impl PrimaryContact {
             }
             _ => return Err(BeginContactError::NotDown),
         };
+        let press = match down.local {
+            PointerEvent::Down(data) => data.press(),
+            _ => None,
+        };
         if let Some(current) = self.current() {
             return Err(BeginContactError::Busy {
                 current: current.pointer,
@@ -342,6 +349,7 @@ impl PrimaryContact {
                 kind: pointer_info.kind,
                 device: pointer_info.device,
                 sequence: entry.sequence(),
+                press,
                 local,
                 global,
                 settings: settings.clone(),
