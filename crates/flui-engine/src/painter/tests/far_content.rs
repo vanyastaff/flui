@@ -4,7 +4,7 @@
 use super::pixel_at;
 use super::textured_vertices::{SIZE, painter, render_with};
 use crate::record::{
-    command_ir::{ImageFilterPass, ImageFilterSpec},
+    command_ir::{ImageFilterPass, ImageFilterSpec, MorphOp},
     resample::ResampleFilter,
 };
 use flui_foundation::geometry::Rect;
@@ -44,7 +44,7 @@ fn filtered(passes: &[ImageFilterPass], clip: Option<Rect<f64>>, [x, y]: [f64; 2
 
 /// Past the kernel's reach from its content the blur shows the edge of it, and shows the same
 /// however far the content goes on: beside the viewport, above it and past its corner, inside a
-/// clip, and under the steps after the blur.
+/// clip, and with steps before the blur and after it.
 ///
 /// Red-check: leave out the frame of its own `FilterPlan` gives the input of a clamped
 /// blur, and the layer is dropped once its content is a viewport away; give it to a chain of one
@@ -64,6 +64,22 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
         tile_mode: TileMode::Clamp,
     };
     let dimmed = ImageFilterPass::ColorMatrix(ColorMatrix::grayscale());
+    let dilated = ImageFilterPass::Morph {
+        radius: [3.0, 2.0],
+        op: MorphOp::Dilate,
+    };
+    let moved = ImageFilterPass::Resample {
+        map: glam::DAffine2::from_translation(glam::DVec2::new(5.0, -3.0)),
+        filter: ResampleFilter::Nearest,
+    };
+    // Paints transparent pixels too.
+    let tint = ColorMatrix::new([
+        1.0, 0.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0, 0.5,
+    ]);
+    let tinted = ImageFilterPass::ColorMatrix(tint);
     let clip = Rect::from_ltrb(10.0, 6.0, 50.0, 60.0);
     let cases = [
         (vec![blur(2.0, TileMode::Clamp)], None),
@@ -79,7 +95,20 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
             vec![blur(4.0, TileMode::Clamp), blur(2.0, TileMode::Decal)],
             Some(clip),
         ),
-        (vec![blur(4.0, TileMode::Clamp), dimmed], None),
+        (vec![blur(4.0, TileMode::Clamp), dimmed.clone()], None),
+        (vec![dimmed.clone(), blur(4.0, TileMode::Clamp)], None),
+        (vec![dimmed, blur(9.0, TileMode::Clamp)], Some(clip)),
+        (vec![dilated.clone(), blur(4.0, TileMode::Clamp)], None),
+        (vec![moved, blur(4.0, TileMode::Clamp)], None),
+        (
+            vec![
+                dilated,
+                blur(3.0, TileMode::Clamp),
+                blur(2.0, TileMode::Decal),
+            ],
+            Some(clip),
+        ),
+        (vec![blur(4.0, TileMode::Clamp), tinted], None),
     ];
     for (case, (passes, clip)) in cases.iter().enumerate() {
         let shown = clip.unwrap_or(Rect::from_ltrb(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)));

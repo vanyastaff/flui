@@ -745,6 +745,10 @@ pub enum MaybePopped<T> {
     Refused(RefusedPop<T>),
     /// A scope's callback popped the page while it heard this refusal; the value was not delivered.
     PoppedByScope(RefusedPop<T>),
+    /// None of the page's scopes was asked and nothing left with the value: the page is covered; it
+    /// is the Router's last page and no scope of it refuses; the guard is deciding; an entry of its
+    /// own history (an open drawer) went in its place; or the page moved as it was asked.
+    NotAsked(T),
     /// The page's scopes are hearing a pop already; nothing was asked of them.
     Busy(T),
 }
@@ -767,7 +771,7 @@ impl<T> RefusedPop<T> {
   `Refused` cannot recurse; `maybe_pop`, whose answer is a `bool` and which carries no value,
   answers `false` there. A `pop` or `pop_with` from the callback is not vetoable and stays allowed, since it
   is how a page returns a value on a system Back (below): the page leaves at once, the scopes hear
-  that pop's `Popped` after the current delivery ends (ADR-0287's `Outbox`), so no scope is called
+  that pop's `Popped` after the current delivery ends (the page holds it until then), so no scope is called
   inside its own callback, and the outer `maybe_pop_with` answers `PoppedByScope` with its own value
   and the first panic. That value was never delivered: the `RouteResult` completed with the value
   the callback popped with.
@@ -971,11 +975,13 @@ pub enum PopOutcome { Popped, Refused }
   `a_pop_scope_of_another_result_type_is_reported_and_still_vetoes`,
   `a_waker_of_a_popups_result_may_navigate`,
   `a_pop_scope_that_fits_its_page_reports_nothing`,
-  `a_shells_veto_is_heard_by_the_page_inside_it`, and, once `maybe_pop_with` is built,
+  `a_shells_veto_is_heard_by_the_page_inside_it`,
   `maybe_pop_with_hands_the_value_back_when_refused`,
   `a_panicking_scope_in_a_refused_maybe_pop_with_hands_back_the_value_and_the_panic`,
   `maybe_pop_with_from_its_own_refusal_is_busy`,
-  `a_scope_that_pops_during_a_refusal_answers_popped_by_scope`;
+  `a_scope_that_pops_during_a_refusal_answers_popped_by_scope`,
+  `maybe_pop_with_delivers_the_value_when_the_page_leaves`,
+  `a_page_that_is_not_asked_hands_the_value_back`;
   the example of `PopScope` (a doctest) pins that
   `PopScope::new(…).on_pop_invoked(|_, pop| pop.outcome())` compiles unannotated.
 - Counted by `HeapCounts`: `perf_a_guarded_push_allocates_what_an_unguarded_one_does`
@@ -1188,7 +1194,7 @@ The order of building, one pull request each, each with its tests and the record
    `crates/flui-widgets/src/router/handle.rs`) and rewrites the records that
    teach it.
 4. Typed results: `returns`, `ResultType`, the refusals before the edit, `maybe_pop_with` with
-   `RefusedPop`, `PoppedByScope` and `Busy`, the delivering mark, `PopScope<T>`,
+   `RefusedPop`, `PoppedByScope`, `NotAsked` and `Busy`, the delivering mark, `PopScope<T>`,
    `Route::on_pop_invoked`'s new shape, and the deletion of `RouteResultError`. It rewrites
    `crates/flui-widgets/ARCHITECTURE.md` ("A Router page's result is typed, owner-local and always
    delivered", which states the `TypeMismatch` after the pop).

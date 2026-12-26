@@ -417,16 +417,16 @@ fn a_flush_a_hook_cut_still_owes_the_popped_value() {
     assert_eq!(result.try_take(), Some(None), "it ends with its route");
 }
 
-/// A refused pop reaches the hook of the route on top, with no value.
+/// A refused pop reaches the hook of the route on top, with the value lent.
 fn a_refused_pop_reaches_the_routes_hook() {
     let log: Log = Log::default();
     let mut history = RouteHistory::new();
     history.add_initial(Probe::new(&log));
     log.borrow_mut().clear();
-    history.notify_pop_refused();
+    history.notify_pop_refused(Some(boxed(5).as_any()));
     assert_eq!(
         *log.borrow(),
-        [Event::OnPopInvoked(PopOutcome::Refused, None)]
+        [Event::OnPopInvoked(PopOutcome::Refused, Some(5))]
     );
     drop(history.take_outcome());
 }

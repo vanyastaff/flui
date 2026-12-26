@@ -28,7 +28,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use flui_foundation::geometry::QuarterTurns;
-use flui_platform::{ColorGamut, DisplayId, DisplaySnapshot};
+use flui_platform::{ColorGamut, DisplayId, DisplaySnapshot, WindowExtent};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::{ReadEventsGuard, WaylandError},
@@ -112,6 +112,7 @@ impl WaylandDisplays for WaylandDisplaySource {
             Some(OutputFacts {
                 display,
                 scale: info.scale_factor,
+                extent: WindowExtent::try_new(info.bounds.extent()).ok(),
             })
         })
     }

@@ -8,6 +8,7 @@
 use std::rc::{Rc, Weak};
 
 use super::awaited_result::AwaitedResult;
+use super::maybe_pop::{PopAnswer, PopRequest};
 use super::navigator::NavigatorHandle;
 use super::result::ResultType;
 use super::route::{AnyResult, RouteId};
@@ -45,21 +46,22 @@ pub(crate) trait PageStack {
     /// the `Outlet`s of a shell show for its last entry.
     fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)>;
 
-    /// Ask the top entry to leave, honouring the scopes of its pages, while
-    /// `route` stands for it. Answers whether the request was handled.
-    fn maybe_pop(&self, route: RouteId) -> bool;
+    /// Ask the top entry to leave with the value of `request`, honouring the
+    /// scopes of its pages, while `route` stands for it. The error is what the
+    /// entry returns, when `request` holds a value of another type.
+    fn ask_to_pop(&self, route: RouteId, request: &mut PopRequest)
+    -> Result<PopAnswer, ResultType>;
 
     /// Whether `route` is the page of the top entry itself, so a pop of it by
     /// its navigator takes that entry and asks its scopes. A shell is not,
     /// nor is the top page of an `Outlet` that has yet to place the entry.
     fn is_top_page(&self, route: RouteId) -> bool;
 
-    /// Whether [`maybe_pop_top`](Self::maybe_pop_top) would handle a Back.
+    /// Whether [`ask_top_to_pop`](Self::ask_top_to_pop) would handle a Back.
     fn handles_back(&self) -> bool;
 
-    /// [`maybe_pop`](Self::maybe_pop) for the top entry, whichever page
-    /// stands for it.
-    fn maybe_pop_top(&self) -> bool;
+    /// Ask the top entry to leave with no value, whichever page stands for it.
+    fn ask_top_to_pop(&self, request: &mut PopRequest) -> PopAnswer;
 
     /// The outermost navigator of the stack, which holds the popups its pages
     /// open: above every shell, so a barrier covers what the shells draw too.
