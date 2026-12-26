@@ -205,10 +205,10 @@ impl GpuReplay {
         // the WBOIT targets have four too; otherwise the whole scene draws at
         // one.
         let translucent = !recording.translucent_batches.is_empty();
-        let four = pipes_3d
-            .pbr_msaa4
-            .as_ref()
-            .filter(|set| scene.msaa_samples() >= 4 && (!translucent || set.wboit.is_some()));
+        let four =
+            pipes_3d.meshes.four_samples.as_ref().filter(|set| {
+                scene.msaa_samples() >= 4 && (!translucent || set.translucent.is_some())
+            });
         let asked = if four.is_some() {
             Samples::Four
         } else {
@@ -229,7 +229,7 @@ impl GpuReplay {
         complete &= targets.samples() == asked;
         let (label, draw) = match four.filter(|_| targets.samples() == Samples::Four) {
             Some(four) => ("Scene3d PBR MSAA Pass", four),
-            None => ("Scene3d PBR 1x Pass", &pipes_3d.pbr_1x),
+            None => ("Scene3d PBR 1x Pass", &pipes_3d.meshes.one_sample),
         };
 
         // The passes, in the order they run.
@@ -250,7 +250,7 @@ impl GpuReplay {
         };
         let scenes = replay_resources.scene3d_mut();
         if let Some(map) = shadow_map {
-            let pipeline = pipes_3d.shadow_pipeline.clone();
+            let pipeline = pipes_3d.shadow.pipeline.clone();
             recording.push_pass(
                 ScenePass::shadow("Scene3d Shadow Pass", map),
                 SceneDraws::Shadow { pipeline },
@@ -260,13 +260,12 @@ impl GpuReplay {
         recording.push_pass(
             targets.opaque(label, resolved.view(), clear),
             SceneDraws::Opaque {
-                cull: draw.cull.clone(),
-                twosided: draw.twosided.clone(),
+                pipelines: draw.opaque.clone(),
             },
             encoder,
         );
         if let Some(translucent) = targets.translucent() {
-            let pipeline = draw.wboit.clone().expect(
+            let pipeline = draw.translucent.clone().expect(
                 "BUG: a scene with translucent instances draws at a sample count with a WBOIT pipeline",
             );
             recording.push_pass(
@@ -283,7 +282,7 @@ impl GpuReplay {
             recording.push_pass(
                 composite,
                 SceneDraws::Composite {
-                    pipeline: pipes_3d.wboit_resolve_pipeline.clone(),
+                    pipeline: pipes_3d.composite.pipeline.clone(),
                     group: scenes.bind_groups.wboit_resolve(device, &layouts, sampled),
                 },
                 encoder,
