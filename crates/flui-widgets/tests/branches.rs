@@ -30,6 +30,9 @@ use flui_widgets::{
     RouteResult, RouterError, SizedBox,
 };
 
+#[path = "branches/kept.rs"]
+mod kept;
+
 const FRAME: Duration = Duration::from_millis(50);
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -89,6 +92,8 @@ type Hook = (u32, Box<dyn FnOnce()>);
 thread_local! {
     /// What a printing of a [`Hooked`] runs: a prefix that navigates.
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    /// Whether [`App::open`] shows the branches with `Branches`.
+    static KEEPS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A prefix parameter that runs [`HOOK`] when it is printed.
@@ -137,10 +142,55 @@ struct Seen {
     fails: Cell<bool>,
     /// Whether it sends those to `/about` instead.
     redirects: Cell<bool>,
+    /// The pages that refuse to leave, by the name they are built under.
+    vetoes: RefCell<Vec<&'static str>>,
+    /// The state of each page mounted now, by name: which mount of it this is.
+    mounted: RefCell<BTreeMap<String, u32>>,
+    mounts: Cell<u32>,
+    /// How often the shell of each branch was built.
+    shells: RefCell<BTreeMap<String, u32>>,
     /// Whether `Branches` shows the branches, and not an `Outlet`.
     keeps: Cell<bool>,
     /// The locations the guard was asked about.
     asked: RefCell<Vec<String>>,
+}
+
+/// A page's content, whose state says while it is mounted.
+#[derive(Clone, StatefulView)]
+#[view(always_rebuild)]
+struct Mounted {
+    name: String,
+    seen: Rc<Seen>,
+}
+
+struct MountedState {
+    name: String,
+    seen: Rc<Seen>,
+}
+
+impl StatefulView for Mounted {
+    type State = MountedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> MountedState {
+        let mount = self.seen.mounts.get() + 1;
+        self.seen.mounts.set(mount);
+        let mut mounted = self.seen.mounted.borrow_mut();
+        mounted.insert(self.name.clone(), mount);
+        MountedState {
+            name: self.name.clone(),
+            seen: Rc::clone(&self.seen),
+        }
+    }
+}
+
+impl ViewState<Mounted> for MountedState {
+    fn build(&self, _view: &Mounted, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+
+    fn dispose(&mut self) {
+        self.seen.mounted.borrow_mut().remove(&self.name);
+    }
 }
 
 fn pages(seen: &Rc<Seen>, branch: &'static str) -> BoxedView {
@@ -150,8 +200,18 @@ fn pages(seen: &Rc<Seen>, branch: &'static str) -> BoxedView {
         seen.runs.borrow_mut().insert(branch, run);
         let page = PageHandle::of(ctx).expect("a page of a Router");
         let name = format!("{branch}{}", route.to_path());
-        seen.pages.borrow_mut().entry(name).or_default().push(page);
-        SizedBox::new(10.0, 10.0).boxed()
+        seen.pages
+            .borrow_mut()
+            .entry(name.clone())
+            .or_default()
+            .push(page);
+        let vetoed = seen.vetoes.borrow().contains(&name.as_str());
+        PopScope::<()>::new(Mounted {
+            name,
+            seen: Rc::clone(&seen),
+        })
+        .can_pop(!vetoed)
+        .boxed()
     })
     .boxed()
 }
@@ -184,6 +244,8 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
     branches(seen, move |route: &TabRoute, ctx: &dyn BuildContext| {
         let seen = &inner;
         *seen.tabs.borrow_mut() = Router::<TabRoute>::of(ctx).ok();
+        let shell = route.to_path().to_string();
+        *seen.shells.borrow_mut().entry(shell).or_default() += 1;
         match route {
             TabRoute::Feed(_) => pages(seen, "feed"),
             TabRoute::Search(_) => pages(seen, "search"),
@@ -213,7 +275,7 @@ impl App {
     /// The application on `stack`, over the feed's front page as its floor.
     fn open(stack: &[&str]) -> Self {
         let seen = Rc::new(Seen::default());
-        seen.keeps.set(std::env::var_os("KEEPS").is_some());
+        seen.keeps.set(KEEPS.get());
         let (built, asked) = (Rc::clone(&seen), Rc::clone(&seen));
         let router = Router::new(at("/"), move |route: &AppRoute, ctx: &dyn BuildContext| {
             *built.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
