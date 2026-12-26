@@ -8,6 +8,7 @@ use flui_painting::scene3d::{CardScene3d, SurfaceContent};
 use crate::{
     device::{domain::PreparedCost, encoder::CountedPass, samples::Samples},
     error::Result,
+    record::{card_window::CardView, spatial::CardDraw},
     replay::{GpuReplay, ReplayContext},
     resources::texture_pool::PooledTexture,
 };
@@ -17,6 +18,7 @@ use super::{
     bindings::GroupLayouts,
     cleared_image, load_material_color_image,
     passes::{SceneShape, SceneTargets, draw_composite},
+    pipelines::SidedPipelines,
     uniforms::ProjectiveCardUniforms,
 };
 
@@ -25,17 +27,16 @@ impl GpuReplay {
         &mut self,
         group: &CardScene3d,
         card_surfaces: &[IsolatedSurface],
-        card_surface_indices: &[Option<u16>],
+        cards: &[CardDraw],
         viewport: SpatialViewport,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         // Its uniform and its group of five.
         ctx.resources
-            .reserve_prepared(PreparedCost::objects(2 * group.cards().len()))?;
+            .reserve_prepared(PreparedCost::objects(2 * cards.len()))?;
 
         let (vp_w, vp_h) = viewport.px;
-        let camera = group.effective_camera(viewport.logical.1.max(1.0));
-        let vp_mat = camera.view_projection_matrix(viewport.aspect());
+        let vp_mat = CardView::of(group, viewport.logical, viewport.px).clip_from_world;
 
         // Step 1: Rasterize deduplicated 2D `Picture` / `custom_shader` cards into transient textures.
         let mut rendered_cards =
@@ -85,11 +86,11 @@ impl GpuReplay {
 
         let mut loaded_any_image = false;
         let sdr_range = resources.texture_cache().sdr_range().clone();
-        for (idx, card) in group.cards().iter().enumerate() {
-            let rendered_slot = card_surface_indices
-                .get(idx)
-                .and_then(|&s| s)
-                .and_then(|s_idx| rendered_cards.get(usize::from(s_idx)));
+        for draw in cards {
+            let card = &group.cards()[draw.card as usize];
+            let rendered_slot = draw
+                .surface
+                .and_then(|index| rendered_cards.get(usize::from(index)));
             let (tex_view, tex_range, is_premul) = if let Some(pooled) = rendered_slot {
                 (pooled.view().clone(), None, 1.0_f32)
             } else if let SurfaceContent::Image(ref img) = card.content {
@@ -115,13 +116,14 @@ impl GpuReplay {
                     is_premul,
                 ],
                 headroom: [self.output_headroom, 0.0, 0.0, 0.0],
+                texture_uv: draw.uv,
             };
             let slice = resources.uniform_pool_mut().alloc(bytes_of(&card_u));
             let [range_map, range_params] = tex_range.as_ref().unwrap_or(&sdr_range).entries();
             resources.count_bind_group_creation();
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Projective Card BG"),
-                layout: &pipes_3d.card_bgl,
+                layout: &pipes_3d.cards.group,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -176,8 +178,7 @@ impl GpuReplay {
         draw_cards(
             &mut opaque.begin(encoder),
             &opaque_cards,
-            &pipes_3d.card_opaque_cull,
-            &pipes_3d.card_opaque_twosided,
+            &pipes_3d.cards.opaque,
         );
         if let Some(translucent) = targets.translucent() {
             draw_cards(
@@ -185,8 +186,7 @@ impl GpuReplay {
                     .accumulation("CardScene3d WBOIT Accum Pass")
                     .begin(encoder),
                 &wboit_cards,
-                &pipes_3d.card_wboit_cull,
-                &pipes_3d.card_wboit_twosided,
+                &pipes_3d.cards.translucent,
             );
             let layouts = GroupLayouts {
                 pipelines: pipes_3d,
@@ -197,7 +197,7 @@ impl GpuReplay {
             let group = scenes.bind_groups.wboit_resolve(device, &layouts, sampled);
             draw_composite(
                 &mut composite.begin(encoder),
-                &pipes_3d.wboit_resolve_pipeline,
+                &pipes_3d.composite.pipeline,
                 &group,
             );
         }
@@ -217,13 +217,12 @@ impl GpuReplay {
 fn draw_cards(
     pass: &mut CountedPass<'_>,
     cards: &[(bool, wgpu::BindGroup)],
-    cull: &wgpu::RenderPipeline,
-    twosided: &wgpu::RenderPipeline,
+    pipelines: &SidedPipelines,
 ) {
     let mut bound = None;
     for (double_sided, group) in cards {
         if bound != Some(*double_sided) {
-            pass.set_pipeline(if *double_sided { twosided } else { cull });
+            pass.set_pipeline(pipelines.of(*double_sided));
             bound = Some(*double_sided);
         }
         pass.set_bind_group(0, group, &[]);

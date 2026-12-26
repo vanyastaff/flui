@@ -380,3 +380,25 @@ fn a_placement_that_overlaps_reports_that_it_covers_its_anchor() {
     let placed = placement.place(anchor, short, area(), LTR, None);
     assert!(!placed.covers_anchor, "{placed:?}");
 }
+
+/// A placement told the side its child is on lists it first and keeps the rest in order, and
+/// equals the one written in that order; a side it does not list changes nothing.
+#[test]
+fn a_placement_starts_on_the_side_its_child_is_on() {
+    use PlacementSide::{Above, Below, End, Start};
+    let placement = PopupPlacement::new(Below).fallback(Above).fallback(End);
+    for (side, expected) in [
+        (Below, placement),
+        (
+            Above,
+            PopupPlacement::new(Above).fallback(Below).fallback(End),
+        ),
+        (
+            End,
+            PopupPlacement::new(End).fallback(Below).fallback(Above),
+        ),
+        (Start, placement),
+    ] {
+        assert_eq!(placement.starting_on(side), expected, "{side:?}");
+    }
+}

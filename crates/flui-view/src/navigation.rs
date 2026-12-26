@@ -74,8 +74,9 @@ pub trait UrlOwner: 'static {
     /// # Errors
     ///
     /// [`NavigationRefused::NoMatch`] when no route matches the path, the
-    /// stack then unchanged; [`NavigationRefused::NothingToPop`] for a pop of
-    /// the last page; [`NavigationRefused::Busy`] when the owner is in
+    /// stack then unchanged; [`NavigationRefused::Refused`] and
+    /// [`NavigationRefused::RedirectLoop`] when the owner's guard does not
+    /// admit it; [`NavigationRefused::NothingToPop`] for a pop of the last page; [`NavigationRefused::Busy`] when the owner is in
     /// the middle of another edit or its UI runtime is building; and
     /// [`NavigationRefused::NoUrlOwner`] when the owner has unmounted.
     fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused>;
@@ -111,4 +112,11 @@ pub enum NavigationRefused {
     /// building, and an edit inside that one is refused rather than nested.
     #[error("the URL owner is in the middle of another edit")]
     Busy,
+    /// The URL owner's guard refused the entry at this location (ADR-0443 §5).
+    #[error("the URL owner's guard refuses {0}")]
+    Refused(RoutePath),
+    /// The URL owner's guard redirected the edit in a loop: the locations it was
+    /// sent to, its own first.
+    #[error("the URL owner's guard redirects in a loop of {} locations", .0.len())]
+    RedirectLoop(Vec<RoutePath>),
 }

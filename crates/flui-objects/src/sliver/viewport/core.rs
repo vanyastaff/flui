@@ -133,14 +133,9 @@ pub(super) trait PassRecord: Default {
     /// The positions the pass staged, drained by
     /// [`ViewportCore::commit_positions`].
     fn staged_positions_mut(&mut self) -> &mut Vec<StagedPosition>;
-    /// Folds the geometry the child in `slot` reported, growing in
+    /// Folds the geometry a child reported, growing in
     /// `growth_direction`, into the pass's extents.
-    fn record_child(
-        &mut self,
-        slot: usize,
-        growth_direction: GrowthDirection,
-        geometry: &SliverGeometry,
-    );
+    fn record_child(&mut self, growth_direction: GrowthDirection, geometry: &SliverGeometry);
 }
 
 /// Per-child sliver constraint fields that vary during a viewport walk.
@@ -497,7 +492,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
                 cache_origin = (corrected_cache_origin + geometry.cache_extent).min(0.0);
             }
 
-            self.layout.record_child(index, growth_direction, &geometry);
+            self.layout.record_child(growth_direction, &geometry);
         }
 
         Ok(0.0)

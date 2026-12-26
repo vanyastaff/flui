@@ -7,6 +7,8 @@ struct ProjectiveCardUniforms {
     card_params: vec4<f32>,
     // x = window headroom over SDR white (`1.0` with no presentation blit), read by `image_sample`.
     headroom: vec4<f32>,
+    // xy = scale, zw = offset, from the card's uv to its texture's.
+    texture_uv: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -50,7 +52,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> CardVertexOut {
 
     var out: CardVertexOut;
     out.clip_pos = card_u.mvp * vec4<f32>(local_x, local_y, 0.0, 1.0);
-    out.uv = vec2<f32>(u, v);
+    out.uv = vec2<f32>(u, v) * card_u.texture_uv.xy + card_u.texture_uv.zw;
     return out;
 }
 

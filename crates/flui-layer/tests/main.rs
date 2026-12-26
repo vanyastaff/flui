@@ -31,6 +31,8 @@ mod inspect;
 mod leader_placement;
 #[path = "pending_log.rs"]
 mod pending_log;
+
+mod popup_changes;
 #[path = "region.rs"]
 mod region;
 #[path = "scene.rs"]
@@ -322,6 +324,14 @@ fn scene_apply_contract() {
         "scene_apply_contract",
         &[
             (
+                "a_popup_view_keeps_a_finite_corner",
+                s::a_popup_view_keeps_a_finite_corner,
+            ),
+            (
+                "a_version_finds_the_page_of_a_popup",
+                s::a_version_finds_the_page_of_a_popup,
+            ),
+            (
                 "a_patch_is_empty_until_an_op_is_buffered",
                 s::a_patch_is_empty_until_an_op_is_buffered,
             ),
@@ -536,6 +546,30 @@ fn scene_patch_damage() {
             (
                 "a_popups_subtree_reaches_nothing_of_its_window",
                 d::a_popups_subtree_reaches_nothing_of_its_window,
+            ),
+            (
+                "a_page_changes_as_a_recording_leaves_its_effect",
+                popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
+            ),
+            (
+                "a_page_follows_what_moves_it_from_the_window",
+                popup_changes::a_page_follows_what_moves_it_from_the_window,
+            ),
+            (
+                "a_follower_on_a_page_is_found_past_one_that_arrives",
+                popup_changes::a_follower_on_a_page_is_found_past_one_that_arrives,
+            ),
+            (
+                "a_popup_on_the_page_of_another_is_no_part_of_it",
+                popup_changes::a_popup_on_the_page_of_another_is_no_part_of_it,
+            ),
+            (
+                "a_popup_shown_by_another_node_has_another_page",
+                popup_changes::a_popup_shown_by_another_node_has_another_page,
+            ),
+            (
+                "damage_under_a_popup_counts_toward_its_surface",
+                popup_changes::damage_under_a_popup_counts_toward_its_surface,
             ),
             (
                 "a_repaint_inside_a_mesh_surface_damages_its_viewport",

@@ -9,19 +9,26 @@ use flui_foundation::MutatedDuringBuild;
 use flui_view::navigation::{RouteParseError, RoutePath};
 use smallvec::SmallVec;
 
+use super::entry_result::EntryResult;
+use super::guard::{NavigationCause, Redirects, Stopped, leaves_out_root};
 use super::handle::RouterError;
 use super::placement::{PopTarget, StartedRuns};
 use super::routable::Routable;
-use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{EntryKey, PushedPage, RunKey, RunPath};
-use crate::navigator::NavigatorHandle;
+use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, stack_of};
+use super::run::{EntryKey, RunKey, RunPath};
+use crate::navigator::route::AnyResult;
+use crate::navigator::{NavigatorHandle, ResultType, RouteId};
 
 impl<R: Routable> RouterShared<R> {
-    /// Whether an edit may run now: the router is mounted and its UI runtime
-    /// is not building (ADR-0330 §3). A refusal from `build` is reported on
+    /// Whether an edit may run now: the router is mounted, its guard is not
+    /// deciding (ADR-0443 §5) and its UI runtime is not building (ADR-0330
+    /// §3). A refusal from `build` is reported on
     /// the `flui.signals` target. The edit counts as running while the
     /// returned guard lives.
     pub(super) fn editable(&self) -> Result<Editing<'_>, RouterError> {
+        if self.deciding.get() {
+            return Err(RouterError::InGuard);
+        }
         self.require_mounted()?;
         let building = self.build_phase.is_building();
         MutatedDuringBuild::check(building, "Router").map_err(|_| RouterError::DuringBuild)?;
@@ -102,18 +109,20 @@ impl<R: Routable> RouterShared<R> {
             .is_some_and(|id| !self.pages.borrow().contains_key(&id))
     }
 
-    /// Push `route`, placing its page through `pushed`: on the outer
+    /// Push `route`, whose entry owns `result`: its page goes on the outer
     /// navigator, or on the `Outlet`'s when the value continues the top run,
     /// which it does when the edit is made `within` that run.
     pub(super) fn push(
         &self,
         route: Rc<R>,
         within: Option<RunKey>,
-        pushed: &mut dyn PushedPage,
+        mut result: Option<Box<dyn EntryResult>>,
     ) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
         let _told = self.announce_on_exit();
+        self.require_current(within)?;
+        let (route, within) = self.admit(route, within, NavigationCause::Push)?;
         self.require_current(within)?;
         // It builds pages, whose code may navigate.
         self.end_cut_syncs();
@@ -163,7 +172,7 @@ impl<R: Routable> RouterShared<R> {
                     continue;
                 }
             }
-            entry = match self.push_into_run(shared, entry, &mut started, pushed, &holds) {
+            entry = match self.push_into_run(shared, entry, &mut started, &mut result, &holds) {
                 Ok(()) => return Ok(()),
                 Err(entry) => entry,
             };
@@ -174,12 +183,22 @@ impl<R: Routable> RouterShared<R> {
             given_back += 1;
         };
         let shown = entry.page_at(0);
-        let mut entry = Some(entry);
-        pushed.push(&navigator, page, &mut |id| {
-            self.pages.borrow_mut().insert(id, shown);
-            self.stack.borrow_mut().extend(entry.take());
-            self.runs.borrow_mut().extend(started.drain(..));
-        });
+        // An empty stack shows the blank page, which this one replaces.
+        let blank = self.blank_page();
+        let commit = |id| {
+            {
+                let mut pages = self.pages.borrow_mut();
+                if let Some(blank) = blank {
+                    pages.remove(&blank);
+                }
+                pages.insert(id, shown);
+            }
+            self.add_top(entry, result, &mut started);
+        };
+        match blank {
+            Some(blank) => navigator.push_replacement_page(blank, page, commit),
+            None => navigator.push_page(page, commit),
+        }
         Ok(())
     }
 
@@ -190,6 +209,8 @@ impl<R: Routable> RouterShared<R> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
         let _told = self.announce_on_exit();
+        self.require_current(within)?;
+        let (route, within) = self.admit(route, within, NavigationCause::Replace)?;
         self.require_current(within)?;
         self.dismiss_above_top(&navigator);
         self.require_current(within)?;
@@ -209,14 +230,19 @@ impl<R: Routable> RouterShared<R> {
         self.apply(next, started, within)
     }
 
-    /// Pop with `pop` on the navigator that shows the top: a popup, the
-    /// outermost first, else the innermost `Outlet` that shows the top entry
-    /// with another page below it, else the outer navigator's top page,
-    /// unless it is the last.
+    /// Pop the navigator that shows the top, with the value taken out of
+    /// `result` when it goes: a popup, the outermost first, else the innermost
+    /// `Outlet` that shows the top entry with another page below it, else the
+    /// outer navigator's top page, unless it is the last.
+    ///
+    /// Refuses a value of another type than what is on top returns, and moves
+    /// nothing (ADR-0443 §6). Answers `false` when the route's own
+    /// `result_type` moved the top: what the caller meant to pop is covered or
+    /// gone.
     pub(super) fn pop_top(
         &self,
         within: Option<RunKey>,
-        pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
+        result: &mut Option<AnyResult>,
     ) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
@@ -224,40 +250,126 @@ impl<R: Routable> RouterShared<R> {
         // It may end a sync a panic cut short, which builds pages.
         self.catch_up_top();
         self.require_current(within)?;
+        if let Some(value) = result.as_ref() {
+            let asked = value.result_type();
+            let read = self.on_top(&navigator);
+            let declared = self.top_result_type(&navigator);
+            // The route's own code ran.
+            self.require_current(within)?;
+            if self.on_top(&navigator) != read {
+                return Ok(false);
+            }
+            if let Some(declared) = declared
+                && declared != asked
+            {
+                return Err(RouterError::ResultType { declared, asked });
+            }
+        }
         if self.popup_on_top(&navigator) {
-            return Ok(pop(&navigator));
+            return Ok(navigator.pop_erased(result.take()));
         }
         match self.pop_target() {
-            PopTarget::Inner(inner) => Ok(pop(&inner)),
+            PopTarget::Inner(inner) => Ok(inner.pop_erased(result.take())),
             PopTarget::Unplaced => {
                 // Told also when a result the entry held ends in a panic.
                 let _told = self.announce_on_exit();
-                Ok(self.take_unplaced_top().is_some())
+                if let Some(top) = self.top_key() {
+                    *result = result.take().and_then(|value| self.give(top, value));
+                }
+                let popped = self.take_unplaced_top().is_some();
+                // What nobody waits for drops with the entry off the stack.
+                drop(result.take());
+                Ok(popped)
             }
             PopTarget::Outer if self.stack.borrow().len() <= 1 => Ok(false),
             PopTarget::Outer => {
                 let _told = self.announce_on_exit();
-                Ok(pop(&navigator))
+                Ok(navigator.pop_erased(result.take()))
             }
         }
     }
 
+    /// The popup a pop would take off, on `navigator`, the outer one, or on an
+    /// `Outlet`'s, with the navigator that holds it.
+    fn top_popup(&self, navigator: &NavigatorHandle) -> Option<(NavigatorHandle, RouteId)> {
+        let holds = if self.popup_on_top(navigator) {
+            navigator.clone()
+        } else {
+            self.covering_popup()?
+        };
+        let popup = holds.current()?;
+        Some((holds, popup))
+    }
+
+    /// What a pop would take off: the popup, if there is one, and the top
+    /// entry.
+    fn on_top(&self, navigator: &NavigatorHandle) -> (Option<RouteId>, Option<EntryKey>) {
+        let popup = self.top_popup(navigator).map(|(_, popup)| popup);
+        (popup, self.top_key())
+    }
+
+    /// What a pop would take off returns: a popup, else the top entry. `None`
+    /// for an empty stack.
+    fn top_result_type(&self, navigator: &NavigatorHandle) -> Option<ResultType> {
+        if let Some((holds, popup)) = self.top_popup(navigator) {
+            return holds.result_type(popup);
+        }
+        self.top_entry().map(|top| top.route.result_type())
+    }
+
     /// Navigate to `path`, whose stack [`Routable::back_stack`] derives: how
     /// the outer handle and an inbound URL reach the router.
-    pub(super) fn go_path(&self, path: &RoutePath) -> Result<(), RouterError> {
+    pub(super) fn go_path(
+        &self,
+        path: &RoutePath,
+        cause: NavigationCause,
+    ) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let target = R::back_stack(path)?.into_iter().map(Rc::new).collect();
         let target = RouterRetiredValues(target);
-        self.go_to(target, path, None)
+        self.go_to(target, path, None, cause, Redirects::default())
+    }
+
+    /// How many entries of the stack an edit to `target` keeps, how many
+    /// values of `target` they are, and how many entries there are.
+    ///
+    /// The routes' `==` runs on a snapshot, outside the stack's borrow, and may
+    /// navigate: only the matching entries still in place are kept.
+    fn kept_by(&self, target: &[Rc<R>], within: Option<RunKey>) -> (usize, usize, usize) {
+        let entries = self.entries();
+        // The entries below the run stay as they are.
+        let base = within.map_or(0, |run| {
+            entries
+                .0
+                .iter()
+                .take_while(|entry| !entry.runs.contains(&run))
+                .count()
+        });
+        let equal = entries.0[base..]
+            .iter()
+            .zip(target)
+            .take_while(|(entry, target)| *entry.route == ***target)
+            .count();
+        let stack = self.stack.borrow();
+        let kept = stack
+            .iter()
+            .zip(&entries.0[..base + equal])
+            .take_while(|(entry, kept)| entry.key == kept.key)
+            .count();
+        (kept, kept.saturating_sub(base), stack.len())
     }
 
     /// Reconcile the stack, or the part of it the edit is made `within`, to
-    /// `target`, which `path` derived.
+    /// `target`, which `path` derived, once the guard admits every entry that
+    /// adds. A redirect goes to its route's own stack, whatever the edit was
+    /// made within, and `redirects` holds those that led here.
     pub(super) fn go_to(
         &self,
         mut target: RouterRetiredValues<Rc<R>>,
         path: &RoutePath,
-        within: Option<RunKey>,
+        mut within: Option<RunKey>,
+        cause: NavigationCause,
+        mut redirects: Redirects,
     ) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let _told = self.announce_on_exit();
@@ -268,61 +380,93 @@ impl<R: Routable> RouterShared<R> {
             }));
         }
         self.require_current(within)?;
-        // How many entries of the stack stay, and whether they are the whole
-        // stack. The routes' `==` runs on a snapshot, outside the stack's
-        // borrow, and may navigate: only the matching entries still in place
-        // are kept.
-        let kept = || {
-            let entries = self.entries();
-            // The entries below the run stay as they are.
-            let base = within.map_or(0, |run| {
-                entries
-                    .0
-                    .iter()
-                    .take_while(|entry| !entry.runs.contains(&run))
-                    .count()
-            });
-            let equal = entries.0[base..]
-                .iter()
-                .zip(&target.0)
-                .take_while(|(entry, target)| *entry.route == ***target)
-                .count();
-            let stack = self.stack.borrow();
-            let kept = stack
-                .iter()
-                .zip(&entries.0[..base + equal])
-                .take_while(|(entry, kept)| entry.key == kept.key)
-                .count();
-            (kept, kept.saturating_sub(base), stack.len())
+        let guard = self.guard();
+        let from = self.top_entry().map(|top| top.route);
+        // The values of `target` from here up are admitted.
+        let mut admitted = target.0.len();
+        let mut dismissed = false;
+        let (kept, matched, current) = loop {
+            let prefix = self.kept_by(&target.0, within);
+            let (kept, matched, current) = prefix;
+            if let Some(guard) = guard.as_ref().filter(|_| matched < admitted) {
+                let added = target.0[matched..admitted].iter().map(|to| &**to);
+                match self.decide(guard, from.as_deref(), added, cause) {
+                    // It may have popped a page: what is kept is read again.
+                    None => {
+                        admitted = matched;
+                        continue;
+                    }
+                    Some(Stopped { at: 0, .. })
+                        if matched == 0 && leaves_out_root::<R>(&target.0) =>
+                    {
+                        drop(target.0.remove(0));
+                        admitted -= 1;
+                        continue;
+                    }
+                    Some(Stopped { at, redirect: None }) => {
+                        return Err(RouterError::Refused {
+                            to: target.0[matched + at].to_path(),
+                        });
+                    }
+                    Some(Stopped {
+                        redirect: Some(to), ..
+                    }) => {
+                        let at = || {
+                            target
+                                .0
+                                .last()
+                                .map_or_else(RoutePath::root, |to| to.to_path())
+                        };
+                        redirects.follow(at, to.to_path())?;
+                        let stack = stack_of(&to).into_iter().map(Rc::new).collect();
+                        target = RouterRetiredValues(stack);
+                        admitted = target.0.len();
+                        within = None;
+                        continue;
+                    }
+                }
+            }
+            self.require_current(within)?;
+            // An edit that moves an entry dismisses the popups first,
+            // whichever navigator the entry is on. Their observers may
+            // navigate: no cached index or kept-entry identity survives that
+            // user-effect boundary, and an entry they took out is one the edit
+            // adds, which the guard then decides.
+            if !dismissed && (matched != target.0.len() || kept != current) {
+                dismissed = true;
+                self.dismiss_above_top(&navigator);
+                self.require_current(within)?;
+                continue;
+            }
+            break prefix;
         };
-        let mut prefix = kept();
-        // An edit that moves an entry dismisses the popups first, whichever
-        // navigator the entry is on.
-        if prefix.1 != target.0.len() || prefix.0 != prefix.2 {
-            self.require_current(within)?;
-            self.dismiss_above_top(&navigator);
-            self.require_current(within)?;
-            // Popup observers may have navigated again. No cached index or
-            // kept-entry identity survives that user-effect boundary.
-            prefix = kept();
-        }
-        let (kept, matched, current) = prefix;
-        self.require_current(within)?;
         if matched == target.0.len() && kept == current {
             // A panic may have left other pages on the screen.
             self.end_cut_syncs();
             return Ok(());
         }
         let held = held_within(self.top_entry().as_ref(), within);
-        let mut next = RouterRetiredValues(self.stack.borrow()[..kept].to_vec());
+        let next = RouterRetiredValues(self.stack.borrow()[..kept].to_vec());
+        let added = RouterRetiredValues(target.0.split_off(matched));
+        self.apply_over(next, added, &held, within)
+    }
+
+    /// Make `next` with an entry for each of `added` on it the stack; the
+    /// first continues the runs `held` when `next` is empty.
+    pub(super) fn apply_over(
+        &self,
+        mut next: RouterRetiredValues<RouterEntry<R>>,
+        mut added: RouterRetiredValues<Rc<R>>,
+        held: &[RunKey],
+        within: Option<RunKey>,
+    ) -> Result<(), RouterError> {
         // The admitted values move into entries one at a time, the rest
         // staying in a guard, so an unwind retires them instead of dropping
         // them.
-        let mut added = RouterRetiredValues(target.0.split_off(matched));
         added.0.reverse();
         let mut started = StartedRuns::new();
         while let Some(route) = added.0.pop() {
-            let runs = self.runs_for(&route, next.0.last(), &held, &mut started);
+            let runs = self.runs_for(&route, next.0.last(), held, &mut started);
             next.0.push(RouterEntry {
                 key: self.keys.entry(),
                 route,

@@ -51,7 +51,7 @@ enum AppRoute {
 enum ShopRoute {
     #[route("/")]
     Front,
-    #[route("/cart")]
+    #[route("/cart", returns = u32)]
     Cart,
     #[nest("/item/:item")]
     Item { item: u32, route: Nested<ItemRoute> },
@@ -76,7 +76,7 @@ enum ItemRoute {
 enum PhotoRoute {
     #[route("/")]
     Grid,
-    #[route("/:id")]
+    #[route("/:id", returns = i32)]
     Photo { id: u32 },
 }
 
@@ -543,7 +543,10 @@ fn a_levels_handle_reads_and_edits_its_run_alone() {
         ]
     );
     assert_eq!(shop_level.stack().len(), 4);
-    assert_eq!(shop_level.location().to_string(), "/item/7/photos/3");
+    assert_eq!(
+        shop_level.location().expect("an entry").to_string(),
+        "/item/7/photos/3"
+    );
 
     // A replacement at the item's level ends the photos' top page alone.
     assert_eq!(item_level.replace(ItemRoute::Reviews), Ok(()));
@@ -810,7 +813,7 @@ fn go_cut_short(app: &mut App, on: &str, location: &str) {
     )]
     let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go(location)));
     assert!(gone.is_err(), "the popup's panic reaches the caller");
-    assert_eq!(router.location().to_string(), location);
+    assert_eq!(router.location().expect("an entry").to_string(), location);
 }
 
 #[test]
@@ -923,7 +926,7 @@ fn a_result_pushed_at_an_inner_level_is_delivered_by_its_pop() {
     app.settle();
     assert_eq!(app.seen.page("photo 4").pop_with(9), Ok(true));
     app.settle();
-    assert_eq!(photo.try_take(), Some(Ok(Some(9))));
+    assert_eq!(photo.try_take(), Some(Some(9)));
     assert_eq!(handle(&app.seen.app).stack(), deep());
 }
 
@@ -1133,7 +1136,7 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     assert!(pushed.try_take().is_none(), "its page is on the stack");
     assert_eq!(router.pop_with(7_u32), Ok(true));
     app.settle();
-    assert_eq!(pushed.try_take(), Some(Ok(Some(7))));
+    assert_eq!(pushed.try_take(), Some(Some(7)));
 
     // A pop from there takes the entry of that page.
     let mut app = App::open(stack.clone());
@@ -1168,7 +1171,11 @@ fn a_back_that_places_the_page_a_panic_kept_off_the_screen_takes_no_entry() {
         assert!(app.back(), "{carts}: handled");
         app.settle();
         let router = handle(&app.seen.app);
-        assert_eq!(router.location().to_string(), "/shop/1/item/7", "{carts}");
+        assert_eq!(
+            router.location().expect("an entry").to_string(),
+            "/shop/1/item/7",
+            "{carts}"
+        );
         assert_eq!(app.current(), ["item 7", "overview", "shop 1"], "{carts}");
     }
 }

@@ -1,6 +1,7 @@
 //! [`AnchoredLayout`] lays a floating child (a menu, a selection toolbar) out
 //! by a [`PopupPlacement`]: inside its window's overlay, or, for the page of an
-//! anchored popup route on a popup of the window, on the monitor around it.
+//! anchored popup route on a popup of the window, on the monitor around it or where the window
+//! system puts it.
 //!
 //! The side is remembered across rebuilds by a [`PlacementMemory`] the
 //! popup's state owns, since a delegate is made anew on each build. The area in
@@ -19,9 +20,9 @@ use flui_platform::WindowExtent;
 use flui_platform::popup::{Placed, PlacementSide, PopupPage, PopupPlacement};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::SingleChildLayoutDelegate;
-use flui_view::WindowPopup;
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::BuildContext;
+use flui_view::{PopupPlace, WindowPopup};
 
 /// An inset that takes room and never gives any: negative or not finite is
 /// none.
@@ -173,17 +174,54 @@ pub struct AnchoredLayout {
     area: PlacementArea,
     direction: TextDirection,
     memory: PlacementMemory,
-    popup: Option<PlacedPopup>,
+    popup: Option<OnPopup>,
 }
 
 /// The popup of the window an [`AnchoredLayout`]'s child is shown on.
 #[derive(Debug, Clone)]
-struct PlacedPopup {
+struct OnPopup {
     /// Told where each layout places the child. Weak, since a layout may
     /// outlive the page that owns the popup to the end of a frame.
     popup: Weak<WindowPopup>,
-    /// The work area it goes on, in the delegate's own coordinates.
-    monitor: Rect,
+    room: PopupRoom,
+}
+
+/// The room around a popup, and who places it there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PopupRoom {
+    /// The frame places it, on this work area in the delegate's own coordinates.
+    Monitor(Rect),
+    /// The window system places it, on an output of this size.
+    Output {
+        size: Size,
+        /// Where the window system put it last, in the delegate's own coordinates. The page is not
+        /// shown before.
+        placed: Option<PopupPlace>,
+    },
+}
+
+impl PopupRoom {
+    /// The area a popup of `anchor` is placed in: where only the output's size is known, that much
+    /// on every side of the anchor.
+    fn around(self, anchor: Rect) -> Rect {
+        match self {
+            Self::Monitor(area) => area,
+            Self::Output { size, .. } => Rect::from_ltrb(
+                anchor.left() - size.width,
+                anchor.top() - size.height,
+                anchor.right() + size.width,
+                anchor.bottom() + size.height,
+            ),
+        }
+    }
+
+    /// Where the window system put the popup.
+    fn placed(self) -> Option<PopupPlace> {
+        match self {
+            Self::Monitor(_) => None,
+            Self::Output { placed, .. } => placed,
+        }
+    }
 }
 
 impl AnchoredLayout {
@@ -208,13 +246,14 @@ impl AnchoredLayout {
         }
     }
 
-    /// As the layout of a child shown on `popup`: placed on the whole of
-    /// `monitor`, a work area in the delegate's own coordinates, past the
-    /// edge of whatever holds the delegate, and each place told to `popup`.
-    pub(crate) fn on_popup(mut self, popup: &Rc<WindowPopup>, monitor: Rect) -> Self {
-        self.popup = Some(PlacedPopup {
+    /// As the layout of a child shown on `popup`: in `room`, past the edge of
+    /// whatever holds the delegate, and each place told to `popup`. A child the window system gave
+    /// less than it was asked for is laid out inside what it was given, and asks for the same still
+    /// until its content changes, which `taken` tells.
+    pub(crate) fn on_popup(mut self, popup: &Rc<WindowPopup>, room: PopupRoom) -> Self {
+        self.popup = Some(OnPopup {
             popup: Rc::downgrade(popup),
-            monitor,
+            room,
         });
         self
     }
@@ -231,14 +270,7 @@ impl AnchoredLayout {
     pub(crate) fn place_child(&self, size: Size, child_size: Size) -> Placed {
         let placed = self.place_child_dry(size, child_size);
         self.memory.0.set(Some(placed.side));
-        let popup = self.popup.as_ref().and_then(|on| on.popup.upgrade());
-
-        if let Some((popup, extent)) = popup.zip(WindowExtent::try_new(child_size).ok()) {
-            let page = PopupPage::new(extent, self.anchor, self.placement)
-                .at(Point::ZERO + placed.offset)
-                .direction(self.direction);
-            popup.follow_layout(page);
-        }
+        self.tell_popup(child_size, Point::ZERO + placed.offset, self.placement);
         placed
     }
 
@@ -254,13 +286,44 @@ impl AnchoredLayout {
         )
     }
 
-    fn monitor(&self) -> Option<Rect> {
-        self.popup.as_ref().map(|on| on.monitor)
+    fn room(&self) -> Option<PopupRoom> {
+        self.popup.as_ref().map(|on| on.room)
+    }
+
+    /// Where the window system put the child, if it is the one to place it and did.
+    fn placed_page(&self) -> Option<PopupPlace> {
+        self.room()?.placed()
+    }
+
+    /// Tell the popup the child is shown on, if it is on one, that the child of
+    /// size `wanted` stands at `at`.
+    fn tell_popup(&self, wanted: Size, at: Point<f64>, placement: PopupPlacement) {
+        let popup = self.popup.as_ref().and_then(|on| on.popup.upgrade());
+        if let Some((popup, extent)) = popup.zip(WindowExtent::try_new(wanted).ok()) {
+            let page = PopupPage::new(extent, self.anchor, placement)
+                .at(at)
+                .direction(self.direction);
+            popup.follow_layout(page);
+        }
+    }
+
+    /// The most the child may take in a delegate of `size`. A child on a popup is held by its
+    /// room alone: on an output, by no more than the output's own size.
+    fn limit_in(&self, size: Size) -> Size {
+        let limit = self
+            .placement
+            .limit(self.anchor, self.area_of(size), self.direction);
+        match self.room() {
+            Some(PopupRoom::Output { size, .. }) => {
+                Size::new(limit.width.min(size.width), limit.height.min(size.height))
+            }
+            _ => limit,
+        }
     }
 
     fn area_of(&self, size: Size) -> Rect {
         if let Some(on) = &self.popup {
-            return on.monitor;
+            return on.room.around(self.anchor);
         }
         self.area
             .within(Rect::from_ltwh(0.0, 0.0, size.width, size.height))
@@ -269,31 +332,35 @@ impl AnchoredLayout {
 
 impl SingleChildLayoutDelegate for AnchoredLayout {
     fn constraints_for_child(&self, constraints: BoxConstraints) -> BoxConstraints {
-        // A child on a popup is held by its monitor alone.
-        let loose = if self.popup.is_some() {
-            BoxConstraints::UNCONSTRAINED
-        } else {
-            constraints.loosen()
-        };
-        let limit = self.placement.limit(
-            self.anchor,
-            self.area_of(self.size(constraints)),
-            self.direction,
-        );
-        BoxConstraints::new(
-            0.0,
-            limit.width.min(loose.max_width),
-            0.0,
-            limit.height.min(loose.max_height),
-        )
+        let mut limit = self.limit_in(self.size(constraints));
+        if self.popup.is_none() {
+            let loose = constraints.loosen();
+            limit.width = limit.width.min(loose.max_width);
+            limit.height = limit.height.min(loose.max_height);
+        }
+        if let Some(page) = self.placed_page() {
+            limit = page.limit(limit);
+        }
+        BoxConstraints::loose(limit)
     }
 
     fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
-        self.place_child(size, child_size).offset
+        let Some(page) = self.placed_page() else {
+            return self.place_child(size, child_size).offset;
+        };
+        self.tell_popup(
+            child_size,
+            page.rect.min,
+            self.placement.starting_on(page.side),
+        );
+        Offset::new(page.rect.left(), page.rect.top())
     }
 
     fn dry_position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
-        self.place_child_dry(size, child_size).offset
+        self.placed_page().map_or_else(
+            || self.place_child_dry(size, child_size).offset,
+            |page| Offset::new(page.rect.left(), page.rect.top()),
+        )
     }
 
     fn should_relayout(&self, old_delegate: &dyn SingleChildLayoutDelegate) -> bool {
@@ -304,7 +371,7 @@ impl SingleChildLayoutDelegate for AnchoredLayout {
                     || old.anchor != self.anchor
                     || old.area != self.area
                     || old.direction != self.direction
-                    || old.monitor() != self.monitor()
+                    || old.room() != self.room()
             })
     }
 }

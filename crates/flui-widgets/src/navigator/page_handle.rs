@@ -18,8 +18,8 @@ use super::lifecycle::Terminal;
 use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
 use super::page_route::PopupRoute;
 use super::page_stack::stack_of;
-use super::result::RouteResult;
-use super::route::{Route, RouteId};
+use super::result::{ResultType, RouteResult};
+use super::route::{AnyResult, Route, RouteId};
 
 /// The route a widget is on: a page of its `Router`, or a popup over one.
 ///
@@ -141,9 +141,9 @@ impl PageHandle {
         }
     }
 
-    /// Pop this route with no value: its [`RouteResult`] resolves to
-    /// `Ok(None)`. On a page of a run and on the run's shell it takes the
-    /// run's top page and, with the last one, the shell.
+    /// Pop this route with no value: its [`RouteResult`] resolves to `None`.
+    /// On a page of a run and on the run's shell it takes the run's top page
+    /// and, with the last one, the shell.
     ///
     /// # Errors
     ///
@@ -151,48 +151,65 @@ impl PageHandle {
     /// [`PageError::Gone`] once the route has left its navigator.
     ///
     /// `Ok(false)` when the route is present but not current, or is a Router's
-    /// last page; nothing is popped.
+    /// last page, or the Router's guard is deciding an edit; nothing is popped.
     pub fn pop(&self) -> Result<bool, PageError> {
-        Ok(self
-            .current()?
-            .is_some_and(|navigator| self.pop_on(&navigator, &mut NavigatorHandle::pop)))
+        self.current()?
+            .map_or(Ok(false), |navigator| self.pop_on(&navigator, &mut None))
     }
 
     /// Pop this route, delivering `value` to whoever awaits its
     /// [`RouteResult`].
     ///
-    /// A value of another type than the route's result completes it with
-    /// [`RouteResultError::TypeMismatch`](crate::RouteResultError::TypeMismatch).
+    /// `T` is the type the route returns: a popup's own, or the one a page's
+    /// variant declares ([`Routable::result_type`](crate::Routable::result_type)).
     ///
     /// # Errors
     ///
-    /// As [`pop`](Self::pop). A refused or unpopped `value` is dropped after
-    /// every navigator borrow is released.
+    /// As [`pop`](Self::pop), and [`PageError::ResultType`] when the route is
+    /// current and returns another type than `T`. A refused or unpopped `value`
+    /// is dropped after every navigator borrow is released: also under
+    /// `Ok(false)`, which a route whose own `result_type` navigates gets too.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
-        let mut value = Some(value);
-        Ok(self.current()?.is_some_and(|navigator| {
-            self.pop_on(&navigator, &mut |navigator| {
-                value.take().is_some_and(|value| navigator.pop_with(value))
-            })
-        }))
+        self.current()?.map_or(Ok(false), |navigator| {
+            self.pop_on(&navigator, &mut Some(AnyResult::new(value)))
+        })
     }
 
-    /// Pop this route, current on `navigator`, with `pop`: through the stack
-    /// it is a page of, else on `navigator` alone.
+    /// Pop this route, current on `navigator`, with the value taken out of
+    /// `result`: through the stack it is a page of, else on `navigator` alone.
+    /// Refuses a value of another type than what would leave returns.
     fn pop_on(
         &self,
         navigator: &NavigatorHandle,
-        pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
-    ) -> bool {
-        match stack_of(navigator, self.route) {
-            // An entry of the page's own history goes before the page.
-            Some(stack)
-                if !(stack.is_top_page(self.route) && navigator.pops_internally(self.route)) =>
-            {
-                stack.pop(self.route, pop)
+        result: &mut Option<AnyResult>,
+    ) -> Result<bool, PageError> {
+        let asked = result.as_ref().map(AnyResult::result_type);
+        let refused = |declared| match asked {
+            Some(asked) if asked != declared => Err(PageError::ResultType { declared, asked }),
+            _ => Ok(()),
+        };
+        let Some(stack) = stack_of(navigator, self.route) else {
+            navigator.result_type(self.route).map_or(Ok(()), refused)?;
+            return Ok(navigator.pop_erased(result.take()));
+        };
+        // An entry of the page's own history goes before the page.
+        let pops_internally =
+            || stack.is_top_page(self.route) && navigator.pops_internally(self.route);
+        if pops_internally() {
+            if result.is_some() {
+                let declared = stack.result_type(self.route);
+                // The route's own code ran: what this would take is covered or
+                // gone.
+                if self.current()?.is_none() || !pops_internally() {
+                    return Ok(false);
+                }
+                declared.map_or(Ok(()), refused)?;
             }
-            _ => pop(navigator),
+            return Ok(navigator.pop_erased(result.take()));
         }
+        stack
+            .pop(self.route, result)
+            .or_else(|declared| refused(declared).map(|()| false))
     }
 
     /// Push `popup` over this route: a dialog, a menu or a sheet,
@@ -299,6 +316,14 @@ pub enum PageError {
     /// from an event callback, a lifecycle hook or a post-frame callback.
     #[error("a page was navigated during build")]
     DuringBuild,
+    /// The route returns another type than the call's, so nothing moved.
+    #[error("the page returns `{declared}`, not `{asked}`")]
+    ResultType {
+        /// The type the route returns.
+        declared: ResultType,
+        /// The type of the call.
+        asked: ResultType,
+    },
 }
 
 /// Provides a modal route's [`PageHandle`] to [`PageHandle::of`] lookups in

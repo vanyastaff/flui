@@ -47,7 +47,7 @@ A second walk preserves the staged callback custody, atomic identity allocation
 and publication retry policy. Metadata reconciliation invokes no user code.
 
 The obsolete slot/per-child total fields are removed. Custom lazy render
-implementors must implement `set_semantic_set_size`; slot authors supply only
+implementors must implement `set_semantic_set`; slot authors supply only
 logical and semantic positions. This is a deliberate pre-1.0 public API change.
 
 ## Evidence

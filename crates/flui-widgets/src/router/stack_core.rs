@@ -9,12 +9,15 @@ use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::RoutePath;
 
 use super::__derive::Nest;
+use super::entry_result::EntryResult;
+use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
+use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
-use super::run::{NestLevel, PushedPage};
-use crate::navigator::NavigatorHandle;
+use super::run::NestLevel;
+use crate::navigator::route::AnyResult;
 
 /// The stack a handle of `R` reads and edits, whatever the route type of the
 /// Router that owns it.
@@ -29,27 +32,29 @@ pub(super) trait StackCore<R: Routable> {
     /// The routes, bottom to top.
     fn stack(&self) -> Vec<R>;
 
-    /// The top route.
-    fn current(&self) -> R;
+    /// The top route; `None` for a stack that holds none.
+    fn current(&self) -> Option<R>;
 
     /// The top route's path.
-    fn location(&self) -> RoutePath;
+    fn location(&self) -> Option<RoutePath>;
 
     /// Whether a pop would remove a page.
     fn can_pop(&self) -> bool;
 
-    /// Push `route`, placing its page through `pushed`.
-    fn push(&self, route: R, pushed: &mut dyn PushedPage) -> Result<(), RouterError>;
+    /// Push `route`, whose entry owns `result`.
+    fn push(&self, route: R, result: Option<Box<dyn EntryResult>>) -> Result<(), RouterError>;
 
     /// Replace the top route with `route`.
     fn replace(&self, route: R) -> Result<(), RouterError>;
 
-    /// Pop the top with `pop`, called at most once with the navigator that
-    /// shows it.
-    fn pop(&self, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> Result<bool, RouterError>;
+    /// Pop the top, with the value taken out of `result` when it goes.
+    fn pop(&self, result: &mut Option<AnyResult>) -> Result<bool, RouterError>;
 
     /// Reconcile to the stack `location` derives.
     fn go(&self, location: &str) -> Result<(), RouterError>;
+
+    /// Ask the guard about the whole stack of the Router again.
+    fn recheck(&self) -> Result<Recheck, RouterError>;
 
     /// Tell `listener` of each change of the stack.
     fn listen(&self, listener: ListenerCallback) -> Subscription;
@@ -58,8 +63,6 @@ pub(super) trait StackCore<R: Routable> {
     /// recovery scope.
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription;
 }
-
-const HOLDS_A_PAGE: &str = "BUG: a Router's stack always holds a page once it is built";
 
 impl<R: Routable> RouterShared<R> {
     /// `subscription`, or, once the router has unmounted, an inert one: the
@@ -87,33 +90,37 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
         clone_routes(self.routes().0.iter().map(|route| &**route))
     }
 
-    fn current(&self) -> R {
-        R::clone(self.routes().0.last().expect(HOLDS_A_PAGE))
+    fn current(&self) -> Option<R> {
+        self.routes().0.last().map(|route| R::clone(route))
     }
 
-    fn location(&self) -> RoutePath {
-        self.top_location().expect(HOLDS_A_PAGE)
+    fn location(&self) -> Option<RoutePath> {
+        self.top_location()
     }
 
     fn can_pop(&self) -> bool {
         self.stack.borrow().len() > 1
     }
 
-    fn push(&self, route: R, pushed: &mut dyn PushedPage) -> Result<(), RouterError> {
-        RouterShared::push(self, Rc::new(route), None, pushed)
+    fn push(&self, route: R, result: Option<Box<dyn EntryResult>>) -> Result<(), RouterError> {
+        RouterShared::push(self, Rc::new(route), None, result)
     }
 
     fn replace(&self, route: R) -> Result<(), RouterError> {
         RouterShared::replace(self, Rc::new(route), None)
     }
 
-    fn pop(&self, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> Result<bool, RouterError> {
-        self.pop_top(None, pop)
+    fn pop(&self, result: &mut Option<AnyResult>) -> Result<bool, RouterError> {
+        self.pop_top(None, result)
     }
 
     fn go(&self, location: &str) -> Result<(), RouterError> {
         let _editing = self.editable()?;
-        self.go_path(&RoutePath::parse(location)?)
+        self.go_path(&RoutePath::parse(location)?, NavigationCause::Go)
+    }
+
+    fn recheck(&self) -> Result<Recheck, RouterError> {
+        RouterShared::recheck(self)
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
@@ -200,14 +207,14 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
         clone_routes(self.routes().0.iter().map(|route| self.child(route)))
     }
 
-    fn current(&self) -> P::Child {
-        self.child(self.routes().0.last().expect(HOLDS_A_PAGE))
-            .clone()
+    fn current(&self) -> Option<P::Child> {
+        let routes = self.routes();
+        routes.0.last().map(|route| self.child(route).clone())
     }
 
-    fn location(&self) -> RoutePath {
-        self.child(self.routes().0.last().expect(HOLDS_A_PAGE))
-            .to_path()
+    fn location(&self) -> Option<RoutePath> {
+        let routes = self.routes();
+        routes.0.last().map(|route| self.child(route).to_path())
     }
 
     fn can_pop(&self) -> bool {
@@ -217,16 +224,20 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
             .is_some_and(|router| router.require_current(self.run).is_ok() && router.can_pop())
     }
 
-    fn push(&self, route: P::Child, pushed: &mut dyn PushedPage) -> Result<(), RouterError> {
-        self.edit(|router| router.push_in(self.run, self.wrap(route), pushed))
+    fn push(
+        &self,
+        route: P::Child,
+        result: Option<Box<dyn EntryResult>>,
+    ) -> Result<(), RouterError> {
+        self.edit(|router| router.push_in(self.run, self.wrap(route), result))
     }
 
     fn replace(&self, route: P::Child) -> Result<(), RouterError> {
         self.edit(|router| router.replace_in(self.run, self.wrap(route)))
     }
 
-    fn pop(&self, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> Result<bool, RouterError> {
-        self.edit(|router| router.pop_in(self.run, pop))
+    fn pop(&self, result: &mut Option<AnyResult>) -> Result<bool, RouterError> {
+        self.edit(|router| router.pop_in(self.run, result))
     }
 
     fn go(&self, location: &str) -> Result<(), RouterError> {
@@ -236,6 +247,10 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
             let target = children.into_iter().map(|child| self.wrap(child));
             router.go_in(self.run, RouterRetiredValues(target.collect()), &path)
         })
+    }
+
+    fn recheck(&self) -> Result<Recheck, RouterError> {
+        self.live_owner().ok_or(RouterError::Disposed)?.recheck()
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {

@@ -410,7 +410,7 @@ delegate_modal_route!(PageRoute);
 /// ```
 ///
 /// A dismissible barrier pops the route with no value, so `RouteResult<bool>`
-/// resolves to `Ok(None)`.
+/// resolves to `None`.
 ///
 /// A popup given no transitions adopts the [`PageTransitions`](super::PageTransitions)
 /// popup builder in scope where its navigator is mounted, as a [`PageRoute`] adopts
@@ -496,7 +496,9 @@ impl<T: 'static> PopupRoute<T> {
     /// navigator's overlay, by `placement`, whose sides follow `direction`.
     ///
     /// Where the window can show the page past its edge, the page is on a popup
-    /// of its own, placed on the monitor the anchor is on. Elsewhere it stays
+    /// of its own, placed on the monitor the anchor is on, or by the window
+    /// system where that places popups itself, the page being shown once it
+    /// did. Elsewhere it stays
     /// in the overlay, placed clear of the keyboard and the safe area. Its
     /// theme, its focus and its semantics are the window's in both. A popup
     /// goes with its route, and a route with its popup: a window that moves, is

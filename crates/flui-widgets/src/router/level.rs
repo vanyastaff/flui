@@ -16,13 +16,17 @@ use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::RoutePath;
 use rustc_hash::FxHashMap;
 
+use super::entry_result::EntryResult;
+use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
+use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};
-use super::run::{EntryKey, PushedPage, RunKey, RunPlacement, RunRecord};
+use super::run::{EntryKey, RunKey, RunPlacement, RunRecord};
 use super::stack_core::StackCore;
+use crate::navigator::NavigatorObserver;
 use crate::navigator::page_stack::PageStack;
-use crate::navigator::{NavigatorHandle, NavigatorObserver};
+use crate::navigator::route::AnyResult;
 
 /// The route value of an entry, of the Router's own type `R`, erased: an
 /// `Rc<R>`.
@@ -86,16 +90,12 @@ pub(super) trait RunRouter {
         &self,
         run: RunKey,
         route: RouteValue,
-        pushed: &mut dyn PushedPage,
+        result: Option<Box<dyn EntryResult>>,
     ) -> Result<(), RouterError>;
 
     fn replace_in(&self, run: RunKey, route: RouteValue) -> Result<(), RouterError>;
 
-    fn pop_in(
-        &self,
-        run: RunKey,
-        pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
-    ) -> Result<bool, RouterError>;
+    fn pop_in(&self, run: RunKey, result: &mut Option<AnyResult>) -> Result<bool, RouterError>;
 
     /// Reconcile the entries of `run` to `target`, derived from `path`.
     fn go_in(
@@ -104,6 +104,9 @@ pub(super) trait RunRouter {
         target: RouterRetiredValues<RouteValue>,
         path: &RoutePath,
     ) -> Result<(), RouterError>;
+
+    /// See [`RouterShared::recheck`].
+    fn recheck(&self) -> Result<Recheck, RouterError>;
 
     fn listen(&self, listener: ListenerCallback) -> Subscription;
 
@@ -172,21 +175,17 @@ impl<R: Routable> RunRouter for RouterShared<R> {
         &self,
         run: RunKey,
         route: RouteValue,
-        pushed: &mut dyn PushedPage,
+        result: Option<Box<dyn EntryResult>>,
     ) -> Result<(), RouterError> {
-        self.push(own(route), Some(run), pushed)
+        self.push(own(route), Some(run), result)
     }
 
     fn replace_in(&self, run: RunKey, route: RouteValue) -> Result<(), RouterError> {
         self.replace(own(route), Some(run))
     }
 
-    fn pop_in(
-        &self,
-        run: RunKey,
-        pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
-    ) -> Result<bool, RouterError> {
-        self.pop_top(Some(run), pop)
+    fn pop_in(&self, run: RunKey, result: &mut Option<AnyResult>) -> Result<bool, RouterError> {
+        self.pop_top(Some(run), result)
     }
 
     fn go_in(
@@ -196,7 +195,17 @@ impl<R: Routable> RunRouter for RouterShared<R> {
         path: &RoutePath,
     ) -> Result<(), RouterError> {
         let target = std::mem::take(&mut target.0).into_iter().map(own).collect();
-        self.go_to(RouterRetiredValues(target), path, Some(run))
+        self.go_to(
+            RouterRetiredValues(target),
+            path,
+            Some(run),
+            NavigationCause::Go,
+            Redirects::default(),
+        )
+    }
+
+    fn recheck(&self) -> Result<Recheck, RouterError> {
+        Self::recheck(self)
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {

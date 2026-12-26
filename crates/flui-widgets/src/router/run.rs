@@ -26,14 +26,13 @@ use smallvec::SmallVec;
 
 use super::__derive::Nest;
 use super::level::{LevelHost, RouteValue, RunRouter};
-use super::placement::{Follows, RoutedPage};
+use super::placement::Follows;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterScope};
 use super::stack_core::StackCore;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::page_stack::PagesOf;
-use crate::navigator::result::{Completer, RouteResult};
-use crate::navigator::{NavigatorHandle, NavigatorObserver, RouteId, RouteTransitionsBuilder};
+use crate::navigator::{NavigatorHandle, NavigatorObserver, RouteTransitionsBuilder};
 
 /// The identity of one entry of a Router's stack: never a route value, so
 /// two equal values are two entries.
@@ -56,6 +55,8 @@ pub(super) enum Shown {
     Entry(EntryKey),
     /// The shell of a run, whose `Outlet` shows the run's entries.
     Shell(RunKey),
+    /// No entry: the page a Router whose stack is empty shows.
+    Blank,
 }
 
 impl Shown {
@@ -64,6 +65,7 @@ impl Shown {
         match self {
             Self::Entry(key) => entry.key == key,
             Self::Shell(run) => entry.runs.contains(&run),
+            Self::Blank => false,
         }
     }
 }
@@ -101,9 +103,6 @@ pub(super) struct RunRecord {
     pub(super) depth: usize,
     /// The `Outlet` that shows the run's entries, once one registered.
     pub(super) outlet: Option<Rc<dyn RunPlacement>>,
-    /// Results of pushes into the run made before its `Outlet` registered,
-    /// each completed with no value when its entry leaves.
-    pub(super) unplaced: Vec<(EntryKey, LeaveResult)>,
     /// The `Outlet`s mounted for the run while another held it, oldest
     /// first: when the holder leaves, the run passes to the newest still
     /// mounted. A remounted `Outlet` registers before the one it replaces is
@@ -123,7 +122,6 @@ impl RunRecord {
         Self {
             depth,
             outlet: None,
-            unplaced: Vec::new(),
             waiting: Vec::new(),
             follows: Follows::InStep,
             awaiting: None,
@@ -196,75 +194,6 @@ impl View for ShellContent {
 
     fn create_element(self: Rc<Self>) -> ElementKind {
         ElementKind::stateless(self)
-    }
-}
-
-/// Where a push puts the result of the page it places: the core of a
-/// [`RouterHandle`](super::RouterHandle) does not know the result's type.
-pub(super) trait PushedPage {
-    /// Push `page` on `navigator`, calling `commit` once with its id before
-    /// any observer hears of it.
-    fn push(
-        &mut self,
-        navigator: &NavigatorHandle,
-        page: RoutedPage,
-        commit: &mut dyn FnMut(RouteId),
-    );
-
-    /// The entry joins the stack with no page: its result completes with no
-    /// value when the returned guard drops.
-    fn unplaced(&mut self) -> LeaveResult;
-}
-
-/// The result of one push of a page that pops with a `T`.
-pub(super) struct PushedResult<T>(Option<RouteResult<T>>);
-
-impl<T> PushedResult<T> {
-    pub(super) fn new() -> Self {
-        Self(None)
-    }
-
-    pub(super) fn into_result(self) -> RouteResult<T> {
-        self.0
-            .expect("BUG: a push that succeeds places its page or records that none was")
-    }
-}
-
-impl<T: 'static> PushedPage for PushedResult<T> {
-    fn push(
-        &mut self,
-        navigator: &NavigatorHandle,
-        page: RoutedPage,
-        commit: &mut dyn FnMut(RouteId),
-    ) {
-        let ((), result) = navigator.push_page(page.into_route::<T>(), commit);
-        self.0 = Some(result);
-    }
-
-    fn unplaced(&mut self) -> LeaveResult {
-        let (completer, result) = Completer::<T>::new();
-        self.0 = Some(result);
-        LeaveResult::new(move || {
-            completer.complete(Ok(None));
-        })
-    }
-}
-
-/// Completes a push's result with no value when it drops: the entry it was
-/// pushed for has left the stack.
-pub(super) struct LeaveResult(Option<Box<dyn FnOnce()>>);
-
-impl LeaveResult {
-    pub(super) fn new(complete: impl FnOnce() + 'static) -> Self {
-        Self(Some(Box::new(complete)))
-    }
-}
-
-impl Drop for LeaveResult {
-    fn drop(&mut self) {
-        if let Some(complete) = self.0.take() {
-            complete();
-        }
     }
 }
 

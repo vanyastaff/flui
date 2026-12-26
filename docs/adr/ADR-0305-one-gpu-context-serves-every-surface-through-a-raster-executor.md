@@ -856,7 +856,10 @@ the facade. Every production use of `with_backend` becomes:
   `a_command_sent_during_the_stop_comes_back_gone`; on the raster thread, in
   `crates/flui-engine/tests/raster_thread.rs`, `a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline`
   `a_frame_queued_behind_a_wedged_render_settles_after_it` and
-  `a_frame_whose_resize_the_executor_died_during_is_not_rendered` and
+  `a_frame_whose_resize_the_executor_died_during_is_not_rendered`,
+  `a_dead_executor_asks_nothing_about_the_render_it_died_during`,
+  `an_executor_that_died_on_a_memory_budget_reclaims_nothing`,
+  `an_executor_that_died_at_the_clock_asks_for_no_device` and
   `a_scene_dropped_at_the_death_panics_into_its_own_slot` (§9),
   `the_owner_waits_for_the_threads_answer_to_an_attach`,
   `a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline`,

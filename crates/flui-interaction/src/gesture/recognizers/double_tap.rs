@@ -315,7 +315,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
         let state = self.gesture.borrow().clone();
         let mut admitted_settings = self.settings.snapshot_for(data.pointer.kind);
         let mut failure = FirstPanic::new();
-        let mut second = false;
+        let mut second = None;
         match state {
             DoubleTapState::FirstDown { .. } | DoubleTapState::SecondDown => return,
             DoubleTapState::Waiting {
@@ -375,19 +375,20 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                     failure = caught(|| {
                         self.contact.finish(ContactEnd::Contending);
                     });
-                    second = true;
+                    second = Some(details);
                     admitted_settings = *settings;
                 }
             }
             DoubleTapState::Ready => {}
         }
-        let down_time = (!second && admitted_settings.double_tap_uses_down_time(data.pointer.kind))
-            .then(|| self.contact.now());
+        let down_time = (second.is_none()
+            && admitted_settings.double_tap_uses_down_time(data.pointer.kind))
+        .then(|| self.contact.now());
         // Cleanup callbacks may have admitted a replacement contact.
         if self.contact.current().is_none()
             && self.contact.begin(dispatch, &admitted_settings).is_ok()
         {
-            *self.gesture.borrow_mut() = if second {
+            *self.gesture.borrow_mut() = if second.is_some() {
                 DoubleTapState::SecondDown
             } else {
                 DoubleTapState::FirstDown {
@@ -395,7 +396,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                     device: data.pointer.device,
                 }
             };
-            if second {
+            if second.is_some() {
                 let candidate = caught(|| {
                     invoke_callback(
                         self.callbacks.on_double_tap_down.clone(),
@@ -405,6 +406,14 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                 });
                 keep_first(&mut failure, candidate, "double tap second down");
             }
+        } else if let Some(details) = second
+            && matches!(*self.gesture.borrow(), DoubleTapState::Waiting { .. })
+        {
+            // Another member already owns the second contact: a hold on moving content, for
+            // one. The first tap waited for a second that cannot come, so the attempt ends here,
+            // and with it the hold on the first contest.
+            let candidate = caught(|| self.retire_attempt(details, false));
+            keep_first(&mut failure, candidate, "double tap refused second down");
         }
         finish_containment(failure, std::thread::panicking());
     }
