@@ -1,5 +1,10 @@
-//! `RenderGraph`-scheduled execution for `3D-in-2D` PBR scenes ([`Scene3d`](flui_painting::scene3d::Scene3d))
-//! and `2D-in-3D` perspective `Mat4` card groups ([`CardScene3d`](flui_painting::scene3d::CardScene3d)).
+//! 3D scenes drawn into an image the 2D frame composites: PBR meshes
+//! ([`Scene3d`](flui_painting::scene3d::Scene3d)) and 2D cards in perspective
+//! ([`CardScene3d`](flui_painting::scene3d::CardScene3d)).
+//!
+//! Both run the passes of [`passes`] (ADR-0542). A `Scene3d` is prepared into a
+//! recording ([`pbr`]), which the frame's encoder or the encode worker
+//! ([`ahead`]) encodes; the cards draw in place ([`cards`]).
 //!
 //! Shader modules are compiled upfront and 3D render pipelines are built lazily
 //! on first 3D draw and cached for the lifetime of [`PipelineSet`](crate::replay::pipeline_set::PipelineSet).
@@ -13,7 +18,10 @@ pub(crate) use dfg::sample_dfg;
 mod cards;
 mod frame_data;
 mod kept;
+mod kept_targets;
 mod lighting;
+mod materials;
+mod passes;
 mod pbr;
 mod pipelines;
 mod recording;
@@ -30,12 +38,9 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, Image};
 
 use crate::{
-    device::{RenderTarget, encode_worker::SideRecording},
+    device::{RenderTarget, encode_worker::SideRecording, encoder::FrameEncoder},
     error::Result,
-    record::{
-        command_ir::{LayerFilterChain, PendingOpacityLayer},
-        instancing::TextureInstance,
-    },
+    record::instancing::TextureInstance,
     replay::{GpuReplay, GroupCompositeSpec, ReplayContext},
     resources::{GpuResources, texture_pool::PooledTexture},
 };
@@ -70,6 +75,18 @@ pub(super) struct SpatialViewport {
     pub(super) logical: (f64, f64),
 }
 
+impl SpatialViewport {
+    /// The width over the height the camera projects onto.
+    pub(super) fn aspect(&self) -> f64 {
+        let (width, height) = self.logical;
+        if height > 1e-4 {
+            width / height
+        } else {
+            f64::from(self.px.0) / f64::from(self.px.1)
+        }
+    }
+}
+
 fn spatial_viewport(op: &SpatialOp) -> SpatialViewport {
     SpatialViewport {
         px: op.viewport_px,
@@ -83,8 +100,7 @@ impl GpuReplay {
     /// for the caller to dispatch. `None` for any other op, or one replay skips.
     pub(crate) fn prepare_spatial(
         &mut self,
-        op: &mut SpatialOp,
-        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
+        op: &SpatialOp,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<Option<PreparedScene3d>> {
         if !op.draws_anything() {
@@ -95,19 +111,12 @@ impl GpuReplay {
             scene,
             live_surfaces,
             instance_surfaces,
-        } = &mut op.payload
+        } = &op.payload
         else {
             return Ok(None);
         };
-        self.prepare_scene3d(
-            scene,
-            live_surfaces,
-            instance_surfaces,
-            viewport,
-            segment_pool,
-            ctx,
-        )
-        .map(Some)
+        self.prepare_scene3d(scene, live_surfaces, instance_surfaces, viewport, ctx)
+            .map(Some)
     }
 
     /// Draws `op`. `prepared` is the texture a scene prepared ahead of the walk
@@ -115,9 +124,8 @@ impl GpuReplay {
     /// recorded here, in the walk's encoder.
     pub(crate) fn replay_spatial(
         &mut self,
-        op: &mut SpatialOp,
+        op: &SpatialOp,
         prepared: Option<ResolvedImage>,
-        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
@@ -129,7 +137,7 @@ impl GpuReplay {
         }
         let vp = spatial_viewport(op);
 
-        let resolved_1x = match (prepared, &mut op.payload) {
+        let resolved_1x = match (prepared, &op.payload) {
             (Some(resolved), _) => resolved,
             (
                 None,
@@ -140,14 +148,8 @@ impl GpuReplay {
                 },
             ) => {
                 let held_from = ctx.replay_resources.scene3d().held_live.len();
-                let prepared = self.prepare_scene3d(
-                    scene,
-                    live_surfaces,
-                    instance_surfaces,
-                    vp,
-                    segment_pool,
-                    ctx,
-                )?;
+                let prepared =
+                    self.prepare_scene3d(scene, live_surfaces, instance_surfaces, vp, ctx)?;
                 if let Some(mut recording) = prepared.recording {
                     recording.record(ctx.device, ctx.encoder);
                     ctx.replay_resources
@@ -171,7 +173,6 @@ impl GpuReplay {
                 card_surfaces,
                 card_surface_indices,
                 vp,
-                segment_pool,
                 ctx,
             )?),
         };
@@ -204,7 +205,6 @@ impl GpuReplay {
                     tint: [1.0, 1.0, 1.0],
                     mode: BlendMode::SrcOver,
                     clip: op.clip.as_ref(),
-                    attachment_to_root: op.attachment_to_root,
                     scissor: op.scissor,
                     foreground_is_coverage: false,
                 },
@@ -216,8 +216,7 @@ impl GpuReplay {
         let unclipped = crate::record::clip_chain::ClipChain::default();
         let chain = op.clip.as_ref().map_or(&unclipped, |c| &c.chain);
         let prev_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
-        let binding = self.prepare_clip_binding_with_mapping(
-            op.attachment_to_root,
+        let binding = self.prepare_clip_binding(
             chain,
             crate::replay::clip::MaskFootprint::from_scissor(
                 op.scissor,
@@ -263,47 +262,70 @@ impl GpuReplay {
         drawn
     }
 
-    pub(super) fn rasterize_isolated_surface(
+    /// Draws each of `surfaces` into a pooled texture of its own size, which
+    /// `textures` holds under the same index.
+    pub(super) fn rasterize_live_surfaces(
         &mut self,
-        sub: IsolatedSurface,
-        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
+        surfaces: &[IsolatedSurface],
+        textures: &mut Vec<PooledTexture>,
         ctx: &mut ReplayContext<'_>,
-    ) -> Result<PooledTexture> {
-        let dim = (sub.width.max(1), sub.height.max(1));
-        let bounds = Rect::from_xywh(0.0, 0.0, f64::from(dim.0), f64::from(dim.1));
-        let mut layer = PendingOpacityLayer {
-            items: sub.items,
-            final_segment: sub.final_segment,
-            opacity: 1.0,
-            bounds,
-            content: bounds,
-            blend: BlendMode::SrcOver,
-            filters: LayerFilterChain::default(),
-            composite_clip: None,
-            stage: None,
-        };
-        let surface =
-            ctx.resources
-                .layer_texture_pool_mut()
-                .acquire(dim.0, dim.1, ctx.surface_format);
-        let out = self.over_attachment(
-            crate::pixel_space::AttachmentOrigin::ROOT,
-            dim,
-            ctx,
-            |replay, ctx| {
-                replay.render_layer_to_offscreen(
-                    &mut layer,
-                    RenderTarget::sampleable(surface.view(), surface.texture()),
-                    ctx,
-                    segment_pool.as_deref_mut(),
-                )
-            },
-        );
-        if let Some(pool) = segment_pool {
-            pool.park_segment(layer.final_segment.into_boxed());
+    ) -> Result<()> {
+        textures.clear();
+        for surface in surfaces {
+            let dim = (surface.width.max(1), surface.height.max(1));
+            let texture =
+                ctx.resources
+                    .layer_texture_pool_mut()
+                    .acquire(dim.0, dim.1, ctx.surface_format);
+            self.over_attachment(
+                crate::pixel_space::AttachmentOrigin::ROOT,
+                dim,
+                ctx,
+                |replay, ctx| {
+                    replay.render_items_to_offscreen(
+                        &surface.items,
+                        &surface.final_segment,
+                        RenderTarget::sampleable(texture.view(), texture.texture()),
+                        ctx,
+                    )
+                },
+            )?;
+            textures.push(texture);
         }
-        out.map(|()| surface)
+        Ok(())
     }
+}
+
+/// A pooled image of `px` pixels cleared to `clear`: what a scene shows on a
+/// device that draws no 3D.
+fn cleared_image(
+    label: &'static str,
+    px: (u32, u32),
+    format: wgpu::TextureFormat,
+    clear: wgpu::Color,
+    resources: &mut GpuResources,
+    encoder: &mut FrameEncoder,
+) -> PooledTexture {
+    let image = resources
+        .layer_texture_pool_mut()
+        .acquire(px.0, px.1, format);
+    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: image.view(),
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    image
 }
 
 /// Counts `textures` of a drawn op recorded at the size limit; the first of the

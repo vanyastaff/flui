@@ -21,14 +21,14 @@ pub(crate) enum SpatialPayload {
     Scene3d {
         scene: Arc<Scene3d>,
         /// Deduplicated live 2D surfaces referenced by `instance_surfaces`.
-        live_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
+        live_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]>,
         /// Per-instance index into `live_surfaces` (`None` when using an `Image` or solid color).
         instance_surfaces: smallvec::SmallVec<[Option<u16>; 16]>,
     },
     CardScene3d {
         group: Arc<CardScene3d>,
         /// Deduplicated live 2D card surfaces referenced by `card_surface_indices`.
-        card_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
+        card_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]>,
         /// Per-card index into `card_surfaces` (`None` when sampling a plain `Image`).
         card_surface_indices: smallvec::SmallVec<[Option<u16>; 16]>,
     },
@@ -36,12 +36,27 @@ pub(crate) enum SpatialPayload {
 
 impl SpatialPayload {
     /// The surfaces recorded for this operation.
-    pub(crate) fn surfaces_mut(&mut self) -> impl Iterator<Item = &mut IsolatedSurface> {
-        let surfaces = match self {
+    pub(crate) fn surfaces(&self) -> &[IsolatedSurface] {
+        match self {
             Self::Scene3d { live_surfaces, .. } => live_surfaces,
             Self::CardScene3d { card_surfaces, .. } => card_surfaces,
-        };
-        surfaces.iter_mut().flatten()
+        }
+    }
+
+    /// [`Self::surfaces`], for what settles or lowers their recordings.
+    pub(crate) fn surfaces_mut(&mut self) -> &mut [IsolatedSurface] {
+        match self {
+            Self::Scene3d { live_surfaces, .. } => live_surfaces,
+            Self::CardScene3d { card_surfaces, .. } => card_surfaces,
+        }
+    }
+
+    /// The recordings of the operation's surfaces, once it is replayed.
+    pub(crate) fn into_surfaces(self) -> smallvec::SmallVec<[IsolatedSurface; 2]> {
+        match self {
+            Self::Scene3d { live_surfaces, .. } => live_surfaces,
+            Self::CardScene3d { card_surfaces, .. } => card_surfaces,
+        }
     }
 }
 
@@ -64,7 +79,6 @@ pub(crate) struct SpatialOp {
     pub(crate) clamped: u32,
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: Option<GroupClip>,
-    pub(crate) attachment_to_root: [f64; 6],
 }
 
 impl SpatialOp {

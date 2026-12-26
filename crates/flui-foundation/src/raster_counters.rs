@@ -29,13 +29,14 @@ pub struct GpuWork {
     /// Clip coverage masks resolved; each is also counted in
     /// [`Self::render_passes`].
     pub clip_masks: u64,
-    /// Render passes drawn at four samples, each holding tessellated geometry
+    /// 2D render passes drawn at four samples, each holding tessellated geometry
     /// and resolving into its target's image when it ends; each is also
     /// counted in [`Self::render_passes`].
     pub multisample_passes: u64,
     /// Render passes whose tessellated geometry was drawn at one sample
     /// because the target's format, its seed source or the multisample
-    /// attachment cache could not serve four.
+    /// attachment cache could not serve four, and 3D scenes drawn at one because
+    /// that cache could not serve the four they ask for.
     pub sample_downgrades: u64,
     /// Textures created for the frame.
     pub texture_creations: u64,
@@ -182,6 +183,9 @@ pub enum LayerFault {
     Backdrop,
     /// An external texture that is not registered or cannot be sampled.
     External,
+    /// A recording that panicked (ADR-0540), here or in an earlier frame, and was not tried again
+    /// since: what it is recorded from is the same, or it waits for its turn.
+    Panicked,
 }
 
 impl LayerFault {
@@ -193,6 +197,7 @@ impl LayerFault {
             Self::ImageFilter => "image_filter",
             Self::Backdrop => "backdrop",
             Self::External => "external",
+            Self::Panicked => "panicked",
         }
     }
 
@@ -204,6 +209,7 @@ impl LayerFault {
             "image_filter" => Some(Self::ImageFilter),
             "backdrop" => Some(Self::Backdrop),
             "external" => Some(Self::External),
+            "panicked" => Some(Self::Panicked),
             _ => None,
         }
     }
@@ -420,7 +426,8 @@ pub enum MemoryHolderKind {
     Uniforms,
     /// The early-Z depth attachments kept for reuse.
     DepthAttachments,
-    /// The 3D scenes' attachments and shadow map kept for reuse.
+    /// The 3D scenes' shadow map, and the targets a later pass of a scene reads,
+    /// kept for reuse.
     SceneAttachments,
     /// The recordings of chunks kept for replay.
     Recordings,
@@ -439,9 +446,9 @@ pub enum MemoryHolderKind {
     /// The resolved images of still 3D scenes each window keeps between
     /// frames, the cache class.
     SceneImages,
-    /// The four-sample attachments of the 2D passes that draw a tessellated
-    /// edge: pinned while the open frame's passes hold them, transient when
-    /// idle.
+    /// The attachments one pass alone touches, the four-sample colour of a 2D
+    /// pass or a 3D scene and the depth of either: pinned while the open
+    /// frame's passes hold them, transient when idle.
     MultisampleAttachments,
 }
 

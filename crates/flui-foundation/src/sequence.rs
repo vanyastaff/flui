@@ -65,8 +65,8 @@ mod sealed {
 
 /// An identity an [`IdMint`] can issue. Sealed: each implementor is an id
 /// whose only source is a mint — no `Default`, no conversion from a number
-/// (`ListenerId`, `FrameCallbackId`, `PressId`, `PopupId`, `InputSequenceId`), an id a
-/// private wire representation names back (`DragSessionId`), or the raw
+/// (`ListenerId`, `FrameCallbackId`, `PressId`, `InputSequenceId`), an id a
+/// private wire representation names back (`DragSessionId`, `PopupId`), or the raw
 /// `NonZeroU64` or `NonZeroU32` issue for an identity type defined above this crate, whose
 /// owner keeps its constructor private.
 pub trait MintedId: sealed::Sealed + Copy {
@@ -116,6 +116,40 @@ impl DragSessionId {
 impl sealed::Sealed for DragSessionId {}
 
 impl MintedId for DragSessionId {
+    const MINT_CEILING: u64 = u64::MAX;
+
+    fn from_mint(raw: NonZeroU64, _token: sealed::MintToken) -> Self {
+        Self(raw)
+    }
+}
+
+/// The identity of one popup a window shows on a surface of its own past its
+/// edge, from its opening to its disposal (ADR-0536 §1), minted by the
+/// window that shows it: unique among that window's popups, and only compared
+/// there. The scene, the host and the runtime name the
+/// popup by it, so a report of a popup that is gone reaches none opened
+/// since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PopupId(NonZeroU64);
+
+impl PopupId {
+    /// The raw value, for recording rows and diagnostics.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// The identity a recording named. The value is a claim, not proof that the
+    /// window shows the popup: the runtime refuses input on one it does not.
+    #[must_use]
+    pub const fn from_wire(raw: NonZeroU64) -> Self {
+        Self(raw)
+    }
+}
+
+impl sealed::Sealed for PopupId {}
+
+impl MintedId for PopupId {
     const MINT_CEILING: u64 = u64::MAX;
 
     fn from_mint(raw: NonZeroU64, _token: sealed::MintToken) -> Self {
@@ -211,14 +245,6 @@ minted_ids! {
     ///
     /// `tests/ui/press_id_is_minted.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     PressId;
-
-    /// The identity of one popup a window shows on a surface of its own past its
-    /// edge, from its opening to its disposal (ADR-0536 §1), minted by the
-    /// window that shows it: unique among that window's popups, and only compared
-    /// there. The scene, the host and the runtime name the
-    /// popup by it, so a report of a popup that is gone reaches none opened
-    /// since.
-    PopupId;
 }
 
 /// An owner-local issuer of identities that never reissues one.

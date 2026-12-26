@@ -660,6 +660,7 @@ impl UiRuntime {
         // After every build of the frame: a `LayoutBuilder` or the focus
         // settle above can mount or remove a Router or a `PopScope`.
         presentation.sync_system_navigation();
+        presentation.show_popups();
         // Paint buffers its patch in the presentation's scene, and the root
         // around the pipeline's frame node and the debug overlays joins it in
         // the same patch. A semantics error drops the patch: the pipeline,
@@ -1241,6 +1242,16 @@ impl UiRuntime {
             (moved, tracks_move) = self.draw_tracks(producer, frame_time, sink);
             presented |= moved;
         });
+
+        // The surfaces of the popups follow the tree the window shows, before the hover below reads
+        // what their pointers are over.
+        for presentation in self
+            .presentations
+            .iter()
+            .filter(|presentation| presentation.frame_commit_state() == FrameCommitState::Committed)
+        {
+            hover_panic.absorb(presentation.follow_popups());
+        }
 
         // Each window refreshes from its own acknowledged tree. A sibling's
         // failed segment cannot substitute its tree or suppress this work.

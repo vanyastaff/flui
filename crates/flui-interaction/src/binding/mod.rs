@@ -15,8 +15,8 @@
 //! | `ArenaDriver` | the close-on-down / sweep-on-up arena lifecycle |
 //! | `CloseCoordinator` | the closed flag and when a close retires state |
 //!
-//! Every service is keyed by [`InputSurface`]: the presentation's window, or a
-//! surface embedded in it ([`GestureBinding::embed_surface`]). A contact stays
+//! Every service is keyed by [`InputSurface`]: the presentation's window, a
+//! surface embedded in it ([`GestureBinding::embed_surface`]), or a popup of it. A contact stays
 //! with the surface that admitted its Down; its tail is delivered there
 //! wherever the platform reports it.
 //!
@@ -784,7 +784,8 @@ impl GestureBinding {
     }
 
     /// The pointer left the hosting window: fire `on_exit` for every
-    /// hovered region, on the window and every surface embedded in it, and
+    /// hovered region, on the window and every surface embedded in it, but not on a popup of it, which
+    /// reports its own leave, and
     /// reset the cursor. The platform's window-leave signal
     /// (`CursorLeft`) routes here; without it a widget hovered at the moment
     /// the cursor crosses the window edge stays hovered forever. Must run
@@ -794,7 +795,7 @@ impl GestureBinding {
     /// after the leave they would hover regions that heard their `on_exit`.
     pub fn handle_pointer_left_window(&self) {
         self.dispatch(|| {
-            let mut first_panic = self.drop_queued_hovers(|_, _| true);
+            let mut first_panic = self.drop_queued_hovers(|(on, _), _| on.is_left_with_window());
             let left = caught(|| self.mouse_tracker.dispatch_window_left());
             keep_first(&mut first_panic, left, "window left");
             first_panic.resume();

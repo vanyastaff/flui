@@ -286,7 +286,9 @@ the dispatch layer moves there too.
   `RasterSender::take_tracks_cut` there too, and where a slot is hidden, and repaint a window whose
   tracks were cut on their way: a hidden one once it is seen. `RasterSender::take_redraw_owed` they
   answer with `UiRuntime::redraw_primary_scene`: the picture lacks glyphs that the next draw of
-  the same scene has (ADR-0511 §2).
+  the same scene has (ADR-0511 §2), or a list waits to be drawn again after a panic (ADR-0540 §2).
+  Such a panic, of a frame that was shown, is reported as a failed frame's is
+  (`RasterHost::take_frame_panics`) and refuses no frame.
 - **The platform owns a window's surface.** Android and iOS take a window's
   native surface away (`TerminateWindow`, a backgrounded scene) and give it
   back; desktop platforms never do. The runner reports both to

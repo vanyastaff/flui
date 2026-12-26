@@ -543,10 +543,10 @@ impl PipelineCell {
     /// As [`Self::with_mut`]: when a `with`/`with_mut` borrow from this cell
     /// is live.
     pub fn scene_applied(&self, version: &flui_layer::SceneVersion) {
-        // The version replaced drops once the owner is back in its slot: its
-        // annotations are user values.
-        let replaced = self.with_mut(|owner| owner.scene_applied(version));
-        drop(replaced);
+        // Announced once the owner is back in its slot: that runs code the pipeline does not own.
+        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(version)) {
+            applied.announce();
+        }
     }
 
     /// The node the owner publishes its frame at
@@ -575,6 +575,23 @@ impl PipelineCell {
     /// is live.
     pub fn run_layout(&self) -> Result<(), flui_foundation::TreeError<crate::error::RenderError>> {
         self.with_mut(PipelineOwner::run_layout_alone)
+    }
+
+    /// Adds each node some render object asked a layout of since the last pass
+    /// to `asked`, and answers whether one of them was not in it.
+    ///
+    /// A frame driver asks before it takes the tree as settled: a layout left
+    /// for [`Self::run_frame`] runs after the last build, so what it publishes is
+    /// built a frame late. A node asked again after the pass that served it is
+    /// not new: render objects that ask without end get no pass without end.
+    ///
+    /// Reads the marks made through [`LocalRenderInvalidationHandle`]s and
+    /// leaves them to the next pass. A request of another thread is not among
+    /// them.
+    ///
+    /// [`LocalRenderInvalidationHandle`]: crate::pipeline::LocalRenderInvalidationHandle
+    pub fn note_layout_marks(&self, asked: &mut flui_foundation::SlotSet<RenderId>) -> bool {
+        self.with(|owner| owner.local_dirty.note_layout_marks(asked))
     }
 
     /// Reports the semantics diagnostics the last frames queued to `tracing`

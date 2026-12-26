@@ -535,7 +535,9 @@ impl FramePainter {
                 ContentBounds::Bounded(bounds) => bounds,
                 ContentBounds::Empty | ContentBounds::Unbounded => self.viewport_bounds(),
             };
-            Ok(Some(FilterOp {
+            // The op takes what the filter draws once its plan stands, so what no plan takes is
+            // still there to go back to the pool.
+            Ok(Some(move |input: Box<DrawSegment>, items| FilterOp {
                 composite_clip,
                 input: input.seal_boxed(),
                 items,
@@ -552,12 +554,18 @@ impl FramePainter {
             }))
         })();
         match planned {
-            Ok(Some(op)) => {
+            Ok(Some(op_over)) => {
+                let op = op_over(input, items);
                 self.note_composited_layer_bounds(op.output_support);
                 self.draw_order.push(DrawItem::Filter(Box::new(op)));
             }
-            Ok(None) => {}
-            Err(error) => self.current_segment.budget.record_error(error),
+            unplanned => {
+                if let Err(error) = unplanned {
+                    self.current_segment.budget.record_error(error);
+                }
+                self.segment_pool.recycle_draw_items(items);
+                self.segment_pool.park_segment(input);
+            }
         }
     }
 }

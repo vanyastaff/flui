@@ -699,128 +699,214 @@ fn a_track_tick_allocates_nothing() {
     );
 }
 
-/// A frame that draws under more distinct rounded clips than one segment's clip
-/// table holds (`MAX_SEGMENT_CLIPS`, 160) seals its open segment mid-frame. Once
-/// warm, that seal takes its successor from the segment pool, so the frame's
-/// recording asks the heap for nothing.
-///
-/// Red-check: make `RecordTarget::seal` open `Box::new(DrawSegment::with_budget(..))`
-/// in place of `SegmentPool::successor`, and the measured frame allocates.
-#[test]
-fn a_warm_frame_that_overflows_the_clip_table_records_without_allocating() {
-    let _guard = HEAP_LOCK.lock();
-    use std::sync::Arc;
+/// A painter of a 256 by 256 target whose frames a test encodes one at a time.
+struct OffscreenPainter {
+    device: std::sync::Arc<flui_engine::wgpu::Device>,
+    queue: std::sync::Arc<flui_engine::wgpu::Queue>,
+    view: flui_engine::wgpu::TextureView,
+    painter: flui_engine::testing::FramePainter,
+}
 
-    use flui_engine::{
-        testing::{FrameEncoder, FramePainter},
-        wgpu,
-    };
+impl OffscreenPainter {
+    /// `None` where the machine has no adapter and none is required.
+    fn new(label: &str) -> Option<Self> {
+        use std::sync::Arc;
+
+        use flui_engine::wgpu;
+
+        const SIDE: u32 = 256;
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let adapter =
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                apply_limit_buckets: false,
+                ..Default::default()
+            })) {
+                Ok(adapter) => adapter,
+                Err(error) => {
+                    assert!(
+                        std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                        "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+                    );
+                    eprintln!("{label} skipped: no GPU adapter ({error})");
+                    return None;
+                }
+            };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some(label),
+            ..Default::default()
+        }))
+        .expect("allocation test device");
+        let (device, queue) = (Arc::new(device), Arc::new(queue));
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: SIDE,
+                height: SIDE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        Some(Self {
+            view: target.create_view(&wgpu::TextureViewDescriptor::default()),
+            painter: flui_engine::testing::FramePainter::with_shared_device(
+                Arc::clone(&device),
+                Arc::clone(&queue),
+                format,
+                (SIDE, SIDE),
+            ),
+            device,
+            queue,
+        })
+    }
+
+    /// Records a frame through `record`, encodes and submits it, and answers
+    /// what the recording asked of the heap beside how the encode ended.
+    fn frame(
+        &mut self,
+        record: impl FnOnce(&mut flui_engine::testing::FramePainter),
+    ) -> (HeapCounts, flui_engine::Result<()>) {
+        use flui_engine::wgpu;
+
+        self.painter.begin_frame().expect("the frame begins");
+        let (spent, ()) = HeapCounts::during(|| record(&mut self.painter));
+        let mut encoder =
+            flui_engine::testing::FrameEncoder::new(&self.device, Some("allocation test frame"));
+        let encoded = self.painter.render_to_view(&self.view, &mut encoder);
+        if encoded.is_ok() {
+            self.queue.submit(encoder.finish());
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        self.painter.finish_frame();
+        (spent, encoded)
+    }
+}
+
+/// More rounded clips than one segment's clip table holds
+/// (`MAX_SEGMENT_CLIPS`, 160), so a frame of [`draw_under_rounded_clips`]
+/// seals its open segment mid-frame.
+const ROUNDED_CLIPS: u32 = 170;
+
+/// Draws [`ROUNDED_CLIPS`] cells, each under a rounded clip of its own.
+fn draw_under_rounded_clips(painter: &mut flui_engine::testing::FramePainter) {
     use flui_foundation::geometry::{RRect, Radius, Rect};
     use flui_painting::{
         paint::{Clip, Paint},
         styling::Color,
     };
 
-    /// More clips than one segment's table holds, so the frame seals mid-frame.
-    const CLIPS: u32 = 170;
-
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            eprintln!("clip table overflow allocation test skipped: no GPU adapter ({error})");
-            return;
-        }
-    };
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("Clip table overflow allocation test"),
-        ..Default::default()
-    }))
-    .expect("allocation test device");
-    let device = Arc::new(device);
-    let queue = Arc::new(queue);
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Clip table overflow target"),
-        size: wgpu::Extent3d {
-            width: 256,
-            height: 256,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut painter = FramePainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        format,
-        (256, 256),
-    );
     let fill = Paint::fill(Color::rgb(40, 80, 120));
-    let record_once = |painter: &mut FramePainter| {
-        for i in 0..CLIPS {
-            let cell = Rect::from_xywh(
-                f64::from(i % 20) * 12.0,
-                f64::from(i / 20) * 24.0,
-                20.0,
-                20.0,
-            );
-            // A place of its own per cell: every clip is a new entry of the table.
-            let radius = Radius::circular(1.0 + f64::from(i % 72) * 0.125);
-            painter.save();
-            painter.clip_rrect(RRect::from_rect_and_radius(cell, radius), Clip::AntiAlias);
-            painter.draw_rect(cell, &fill);
-            painter.restore();
-        }
-    };
-
-    // Warm frames park the sealed segments their replay is done with, and settle the
-    // arenas, the clip pool and the staging belt.
-    for _ in 0..3 {
-        painter.begin_frame().expect("warmup begin");
-        record_once(&mut painter);
-        let mut encoder = FrameEncoder::new(&device, Some("warmup"));
-        painter
-            .render_to_view(&view, &mut encoder)
-            .expect("warmup encode");
-        queue.submit(encoder.finish());
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        painter.finish_frame();
+    for i in 0..ROUNDED_CLIPS {
+        let cell = Rect::from_xywh(
+            f64::from(i % 20) * 12.0,
+            f64::from(i / 20) * 24.0,
+            20.0,
+            20.0,
+        );
+        // A place of its own per cell: every clip is a new entry of the table.
+        let radius = Radius::circular(1.0 + f64::from(i % 72) * 0.125);
+        painter.save();
+        painter.clip_rrect(RRect::from_rect_and_radius(cell, radius), Clip::AntiAlias);
+        painter.draw_rect(cell, &fill);
+        painter.restore();
     }
+}
 
-    painter.begin_frame().expect("measured begin");
-    let (spent, ()) = HeapCounts::during(|| record_once(&mut painter));
-    eprintln!(
-        "warm frame recording ({CLIPS} rounded clips, one seal): {} allocations, {} bytes",
-        spent.allocations, spent.allocated_bytes
-    );
+/// A frame whose clips overflow one segment's table seals its open segment
+/// mid-frame. Once warm, that seal takes its successor from the segment pool,
+/// so the frame's recording asks the heap for nothing.
+///
+/// Red-check: make `RecordTarget::seal` open `Box::new(DrawSegment::with_budget(..))`
+/// in place of `SegmentPool::successor`, and the measured frame allocates.
+#[test]
+fn a_warm_frame_that_overflows_the_clip_table_records_without_allocating() {
+    let _guard = HEAP_LOCK.lock();
+    let Some(mut stage) = OffscreenPainter::new("clip table overflow allocation test") else {
+        return;
+    };
+    // Warm frames give the pool their segments, and settle the arenas, the
+    // clip pool and the staging belt.
+    for _ in 0..3 {
+        let (_, encoded) = stage.frame(draw_under_rounded_clips);
+        encoded.expect("a warm-up frame encodes");
+    }
+    let (spent, encoded) = stage.frame(draw_under_rounded_clips);
+    encoded.expect("the measured frame encodes");
     assert_eq!(
         (spent.allocations, spent.reallocations),
         (0, 0),
         "a warm frame whose clips overflow one segment's table asked the heap for {spent:?}"
     );
+}
 
-    let mut encoder = FrameEncoder::new(&device, Some("measured"));
-    painter
-        .render_to_view(&view, &mut encoder)
-        .expect("measured encode");
-    queue.submit(encoder.finish());
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    painter.finish_frame();
+/// A frame its replay refuses at the first item gives every segment it
+/// recorded back to the pool, as a frame that is drawn does, so the next
+/// recording asks the heap for nothing.
+///
+/// Red-check: leave `items.drain(..)` out of `FramePainter::render_with_load`'s
+/// `recycle_draw_items` and clear `items` instead, and the measured frame
+/// allocates.
+#[test]
+fn the_frame_after_a_refused_one_records_without_allocating() {
+    use flui_foundation::geometry::{Point, Rect};
+    use flui_painting::{
+        paint::{Paint, Path},
+        styling::Color,
+    };
+
+    let _guard = HEAP_LOCK.lock();
+    let Some(mut stage) = OffscreenPainter::new("refused frame allocation test") else {
+        return;
+    };
+    // A clip whose contours take more work than a frame's masks may
+    // (ADR-0499 §4): each curve crosses the target twice, some 200 pieces of it.
+    let mut scribble = Path::new();
+    scribble.move_to(Point::new(0.0, 0.0));
+    for _ in 0..20_000 {
+        scribble.cubic_to(
+            Point::new(300.0, 90.0),
+            Point::new(-200.0, 90.0),
+            Point::new(90.0, 0.0),
+        );
+        scribble.line_to(Point::new(0.0, 0.0));
+    }
+    for _ in 0..3 {
+        let (_, encoded) = stage.frame(draw_under_rounded_clips);
+        encoded.expect("a warm-up frame encodes");
+    }
+
+    let (_, refused) = stage.frame(|painter| {
+        painter.save();
+        painter.clip_path(&scribble);
+        painter.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
+            &Paint::fill(Color::RED),
+        );
+        painter.restore();
+        draw_under_rounded_clips(painter);
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(flui_engine::Error::PreparedResourceLimit { .. })
+        ),
+        "{refused:?}"
+    );
+
+    let (spent, encoded) = stage.frame(draw_under_rounded_clips);
+    encoded.expect("the measured frame encodes");
+    assert_eq!(
+        (spent.allocations, spent.reallocations),
+        (0, 0),
+        "the frame after a refused one asked the heap for {spent:?}"
+    );
 }
 
 /// A warm walk of nested offsets, clips and transforms keeps its scopes on

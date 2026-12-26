@@ -567,7 +567,6 @@ mod tests {
     /// whose textures hold `max_extent` pixels a side.
     fn plan(chain: &[ImageFilterPass], size: (u32, u32), max_extent: u32) -> Result<Plan> {
         let op = BackdropOp {
-            attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             clip: GroupClip {
                 chain: ClipChain::default(),
             },

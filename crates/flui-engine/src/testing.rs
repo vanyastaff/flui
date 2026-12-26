@@ -190,7 +190,6 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         width: 64,
         height: 64,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        sample_count: 1,
     };
 
     let mut warmed = false;
@@ -461,7 +460,7 @@ pub fn inspect_scene_overlay_marks(
     Ok(painter.overlay_marks().layer_bounds().len())
 }
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{any::Any, collections::VecDeque, sync::Arc, time::Duration};
 
 use flui_foundation::{
     ManualClock,
@@ -478,8 +477,8 @@ use crate::{
     device::{DeviceRequestId, DeviceWaker},
     error::{Error, Result},
     executor::{
-        FontReset, PresentOutcome, RasterBackend, ScopeEvent, SlotConfig, SlotFrameWaker, SlotId,
-        SlotTarget,
+        FontReset, PresentOutcome, RasterBackend, RedrawOwed, ScopeEvent, SlotConfig,
+        SlotFrameWaker, SlotId, SlotTarget,
     },
 };
 
@@ -674,10 +673,12 @@ struct Script {
     memory_budgets: Vec<Option<u64>>,
     /// What `present_grant` answers for every slot.
     present_grant: Option<flui_foundation::PresentGrant>,
-    /// What the next calls of `owes_glyphs` answer, oldest first.
-    owes_glyphs: VecDeque<bool>,
-    /// Whether the next `owes_glyphs` panics.
-    panic_in_owes_glyphs: bool,
+    /// What the next calls of `owes_redraw` answer, oldest first.
+    owes_redraw: VecDeque<Option<RedrawOwed>>,
+    /// Whether the next `owes_redraw` panics.
+    panic_in_owes_redraw: bool,
+    /// The panic the last render left an entry out for, not taken yet.
+    left_out_panic: Option<&'static str>,
     /// Whether the next `present_grant` panics.
     panic_in_present_grant: bool,
     /// Fragment programs currently registered on the backend, in order.
@@ -1110,12 +1111,28 @@ impl ScriptedSlots {
     /// The next presented draws leave glyphs out of their images as `answers` says, oldest first;
     /// each draw after them leaves out none.
     pub fn leave_glyphs_out(&self, answers: impl IntoIterator<Item = bool>) {
-        self.script.lock().owes_glyphs.extend(answers);
+        let answers = answers
+            .into_iter()
+            .map(|left_out| left_out.then_some(RedrawOwed::Glyphs));
+        self.script.lock().owes_redraw.extend(answers);
     }
 
-    /// The next `owes_glyphs` panics.
-    pub fn panic_in_next_owes_glyphs(&self) {
-        self.script.lock().panic_in_owes_glyphs = true;
+    /// The next presented draws leave `entries` display lists waiting to be tried again after a
+    /// panic, one fewer after each draw.
+    pub fn leave_entries_waiting(&self, entries: usize) {
+        let answers = std::iter::repeat_n(Some(RedrawOwed::Entries), entries);
+        self.script.lock().owes_redraw.extend(answers);
+    }
+
+    /// The next render leaves a display list out, whose recording panicked with `message`, and
+    /// answers what it is scripted to all the same.
+    pub fn leave_an_entry_out(&self, message: &'static str) {
+        self.script.lock().left_out_panic = Some(message);
+    }
+
+    /// The next `owes_redraw` panics.
+    pub fn panic_in_next_owes_redraw(&self) {
+        self.script.lock().panic_in_owes_redraw = true;
     }
 
     /// The next `present_grant` panics.
@@ -1373,16 +1390,21 @@ impl RasterBackend for ScriptedSlots {
         grant
     }
 
-    fn owes_glyphs(&self, _slot: SlotId) -> bool {
+    fn owes_redraw(&self, _slot: SlotId) -> Option<RedrawOwed> {
         let (owes, panics) = {
             let mut script = self.script.lock();
             (
-                script.owes_glyphs.pop_front().unwrap_or(false),
-                std::mem::take(&mut script.panic_in_owes_glyphs),
+                script.owes_redraw.pop_front().flatten(),
+                std::mem::take(&mut script.panic_in_owes_redraw),
             )
         };
-        assert!(!panics, "injected panic in owes_glyphs");
+        assert!(!panics, "injected panic in owes_redraw");
         owes
+    }
+
+    fn take_left_out_panic(&mut self, _slot: SlotId) -> Option<Box<dyn Any + Send>> {
+        let message = self.script.lock().left_out_panic.take()?;
+        Some(Box::new(message))
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {

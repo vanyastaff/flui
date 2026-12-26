@@ -143,23 +143,10 @@ fn count_gradient_stop_rows(items: &[DrawItem], max_rows: u32) -> u32 {
             DrawItem::AdvancedShape(op) => segment_gradient_stop_rows(&op.segment, max_rows),
             DrawItem::Filter(op) => count_gradient_stop_rows(&op.items, max_rows)
                 .saturating_add(segment_gradient_stop_rows(&op.input, max_rows)),
-            DrawItem::Spatial(op) => {
-                let surfaces = match &op.payload {
-                    crate::replay::scene3d::SpatialPayload::Scene3d { live_surfaces, .. } => {
-                        live_surfaces
-                    }
-                    crate::replay::scene3d::SpatialPayload::CardScene3d {
-                        card_surfaces, ..
-                    } => card_surfaces,
-                };
-                surfaces.iter().flatten().fold(0_u32, |acc, surface| {
-                    acc.saturating_add(count_gradient_stop_rows(&surface.items, max_rows))
-                        .saturating_add(segment_gradient_stop_rows(
-                            &surface.final_segment,
-                            max_rows,
-                        ))
-                })
-            }
+            DrawItem::Spatial(op) => op.payload.surfaces().iter().fold(0_u32, |acc, surface| {
+                acc.saturating_add(count_gradient_stop_rows(&surface.items, max_rows))
+                    .saturating_add(segment_gradient_stop_rows(&surface.final_segment, max_rows))
+            }),
             DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => 0,
         };
         total = total.saturating_add(added).min(max_rows);
@@ -449,7 +436,8 @@ impl GpuReplay {
     // Frame submission
     // =========================================================================
 
-    /// Replay the frame's drained draw items onto `target`: binds the frame's
+    /// Replays the frame's draw items onto `target`: declares their offscreen
+    /// stages (the one thing it writes into them), binds the frame's
     /// state (viewport, glyph pages, the frame graph's transients), starts its
     /// 3D scenes on the encode worker, and runs the items through the one item
     /// loop (`replay/items.rs`) with `initial_load` as the run's first load.
@@ -460,9 +448,8 @@ impl GpuReplay {
     )]
     pub(super) fn submit(
         &mut self,
-        items: &mut Vec<DrawItem>,
+        items: &mut [DrawItem],
         partial_rects: &[items::PartialRectRun],
-        segment_pool: &mut crate::record::batches::SegmentPool,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -527,7 +514,6 @@ impl GpuReplay {
         let mut ahead = crate::replay::scene3d::ScenesAhead::default();
         let prepared_ahead = self.prepare_scenes_ahead(
             items,
-            segment_pool,
             &mut ReplayContext {
                 viewport_size,
                 surface_format,
@@ -563,14 +549,7 @@ impl GpuReplay {
                 encoder,
             };
             if !partial_rects.is_empty() && matches!(initial_load, wgpu::LoadOp::Load) {
-                self.replay_partial_rects(
-                    items,
-                    partial_rects,
-                    &mut ctx,
-                    target,
-                    Some(segment_pool),
-                    Some(&mut ahead),
-                )
+                self.replay_partial_rects(items, partial_rects, &mut ctx, target, Some(&mut ahead))
             } else {
                 self.replay_items(
                     items,
@@ -579,7 +558,6 @@ impl GpuReplay {
                     items::ItemRun {
                         target,
                         first_load: initial_load,
-                        pool: Some(segment_pool),
                         ahead: Some(&mut ahead),
                     },
                 )

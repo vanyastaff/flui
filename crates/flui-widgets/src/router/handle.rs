@@ -32,6 +32,9 @@ use crate::navigator::{NavigatorHandle, RouteResult};
 /// stack, [`RouterError::Disposed`], and the reads answer the value its shell
 /// was last built from.
 ///
+/// A popup one of these pages opens is built on the outer navigator, above the
+/// shell, where `Router::<C>::of` finds no run: move the page's handle into it.
+///
 /// # Listening
 ///
 /// It is [`Listenable`]: its listeners are told when the [`stack`](Self::stack)
@@ -139,7 +142,7 @@ impl<R: Routable> RouterHandle<R> {
     /// one, on the Router's navigator or on the `Outlet`'s that shows the
     /// top entry, else the top page.
     ///
-    /// Answers `Ok(false)` and changes nothing when the only thing left is one
+    /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
     /// page: a Router always has a location, so it never empties the stack.
     ///
     /// # Errors
@@ -158,7 +161,7 @@ impl<R: Routable> RouterHandle<R> {
     /// resolves to `Ok(Some(value))`; a page whose result is of another type
     /// still pops, and its result resolves to
     /// [`RouteResultError::TypeMismatch`](crate::RouteResultError::TypeMismatch).
-    /// Answers `Ok(false)` and changes nothing when the only thing left is one
+    /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
     /// page; `value` is then dropped.
     ///
     /// # Errors
@@ -213,7 +216,7 @@ impl<R: Routable> RouterHandle<R> {
 
     /// The route stack, bottom to top, as every committed edit left it: what
     /// an application saves to reopen with
-    /// [`Router::from_stack`](super::Router::from_stack).
+    /// [`Router::restore`](super::Router::restore).
     ///
     /// Popups are not on it: they belong to the page beneath them. The routes
     /// are cloned after the router's stack is released, so a route's `Clone`
@@ -263,9 +266,6 @@ pub enum RouterError {
     /// The location did not produce a route.
     #[error(transparent)]
     Parse(#[from] RouteParseError),
-    /// A router was asked to open on an empty stack; it needs a page.
-    #[error("a Router cannot open on an empty stack")]
-    EmptyStack,
     /// The edit was made while the router's UI runtime was building, and
     /// refused: `build` describes the tree and drives nothing (ADR-0330 §3).
     /// Navigate from an event callback, a lifecycle hook or a post-frame

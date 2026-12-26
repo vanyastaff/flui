@@ -205,8 +205,12 @@ impl TryConvert<&InputRecord> for rec::Row {
                     InputOutcome::Queued => rec::Outcome::Queued,
                 },
                 embedded_surface: match row.surface {
-                    RecordedSurface::Window => None,
+                    RecordedSurface::Window | RecordedSurface::Popup(_) => None,
                     RecordedSurface::Embedded(surface) => Some(surface.get()),
+                },
+                popup: match row.surface {
+                    RecordedSurface::Popup(popup) => Some(popup.get()),
+                    RecordedSurface::Window | RecordedSurface::Embedded(_) => None,
                 },
                 sequence: row.sequence.map(|sequence| sequence.get().get()),
                 redacted: false,
@@ -256,9 +260,17 @@ impl TryConvert<rec::Row> for InputRecord {
                         rec::Outcome::Queued => InputOutcome::Queued,
                     },
                 )
-                .on_surface(match row.embedded_surface {
-                    None => RecordedSurface::Window,
-                    Some(surface) => RecordedSurface::Embedded(nonzero(surface, "surface")?),
+                .on_surface(match (row.embedded_surface, row.popup) {
+                    (None, None) => RecordedSurface::Window,
+                    (Some(surface), None) => {
+                        RecordedSurface::Embedded(nonzero(surface, "surface")?)
+                    }
+                    (None, Some(popup)) => RecordedSurface::Popup(
+                        flui_foundation::PopupId::from_wire(nonzero(popup, "popup")?),
+                    ),
+                    (Some(_), Some(_)) => {
+                        return Err(invalid("a row on two surfaces".to_owned()));
+                    }
                 })
                 .in_sequence(recorded_sequence(row.sequence)?),
             ),
