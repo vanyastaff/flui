@@ -218,11 +218,7 @@ impl ElementTree {
     /// Raises the first panic of a destructor of the application that runs here, such as the one of
     /// the state, once the element has left the tree. A panic of `dispose` or of an unmount hook is
     /// recorded with the build instead.
-    pub fn remove(
-        &mut self,
-        id: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) -> bool {
+    pub fn remove(&mut self, id: ElementId, owner: &mut crate::ElementOwner<'_>) -> bool {
         // Staleness-checked: a stale id (slot already freed/reused) resolves
         // to nothing here rather than touching the slot's new occupant.
         let Some(index) = self.resolve_index(id) else {
@@ -588,11 +584,7 @@ impl ElementTree {
     /// An exhausted slot generation refuses removal before teardown or key
     /// unregistration, leaving the current occupant live.
     /// Raises the first panic of a destructor as [`remove`](Self::remove) does.
-    pub fn remove_finalized(
-        &mut self,
-        id: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) -> bool {
+    pub fn remove_finalized(&mut self, id: ElementId, owner: &mut crate::ElementOwner<'_>) -> bool {
         self.remove_finalized_inner(id, owner, true)
     }
 

@@ -37,6 +37,9 @@ mod panic_recovery;
 #[path = "commit.rs"]
 mod commit;
 
+#[path = "retired.rs"]
+mod retired;
+
 #[path = "reclaim_memory.rs"]
 mod reclaim_memory;
 

@@ -211,7 +211,7 @@ const KINDS: [(&str, MakeView, bool); 4] = [
 ];
 
 /// Mounts and builds the view that `make` gives, and removes it: what the log says while the
-/// element that left is still held, whether the removal panicked, and the log at the end.
+/// element that left waits to be freed, whether the removal panicked, and the log at the end.
 fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, bool, Vec<&'static str>) {
     let log = Log::default();
     let view = make(Held::new(&log, panics));
@@ -227,7 +227,9 @@ fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, bool, Vec<&'stati
     }));
     let in_removal = log.borrow().clone();
     let has_panicked = removed.is_err();
-    drop(removed);
+    while let Some(element) = owner.take_retired() {
+        drop(catch_unwind(AssertUnwindSafe(|| drop(element))));
+    }
     let at_the_end = log.borrow().clone();
     (in_removal, has_panicked, at_the_end)
 }
@@ -251,11 +253,12 @@ fn a_state_and_what_it_provided_drop_in_the_removal_and_the_view_after_it() {
 #[test]
 fn destructors_that_panic_leave_the_removal_whole() {
     for (kind, make, has_state) in KINDS {
-        let (in_removal, has_panicked, _) = remove(make, true);
+        let (in_removal, has_panicked, at_the_end) = remove(make, true);
         assert!(has_panicked, "{kind}");
+        assert!(!in_removal.contains(&"view"), "{kind}");
         let states = usize::from(!has_state);
         assert_eq!(
-            in_removal,
+            at_the_end,
             ["state", "provided", "another", "view"][states..],
             "{kind}"
         );

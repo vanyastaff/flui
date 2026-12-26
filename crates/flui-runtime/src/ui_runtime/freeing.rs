@@ -73,10 +73,7 @@ impl PresentationState {
     /// Frees every element and then every render object that left this presentation's trees.
     /// `on_panic` is given the type of the view, or the kind of the render object, whose
     /// destructor panicked, and the payload.
-    pub(crate) fn free_retired(
-        &self,
-        on_panic: &mut dyn FnMut(&'static str, Box<dyn Any + Send>),
-    ) {
+    pub(crate) fn free_retired(&self, on_panic: &mut dyn FnMut(&'static str, Box<dyn Any + Send>)) {
         self.widgets().free_retired(NonZeroUsize::MAX, on_panic);
         self.pipeline().free_retired(NonZeroUsize::MAX, on_panic);
     }

@@ -89,9 +89,7 @@ fn exhausted_generation_refuses_removal(mode: u8) {
         candidate.index(),
         "refusal cannot expose an exhausted slot"
     );
-    assert!(
-        tree.remove(sibling, &mut owner.element_owner_mut())
-    );
+    assert!(tree.remove(sibling, &mut owner.element_owner_mut()));
     let replacement = tree.insert(&view.boxed(), root, 1, &mut owner.element_owner_mut());
     assert!(!tree.contains(sibling), "ordinary stale IDs remain refused");
     assert!(tree.contains(candidate) && tree.contains(replacement));
