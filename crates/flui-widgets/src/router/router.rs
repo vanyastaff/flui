@@ -22,7 +22,7 @@ use crate::navigator::lifecycle::{RetiredValues, Terminal};
 use crate::navigator::page_stack::{PageStack, PagesOf};
 
 use super::handle::{RouterError, RouterHandle};
-use super::placement::{RoutedPage, StartedRuns};
+use super::placement::{Follows, RoutedPage, StartedRuns};
 use super::routable::Routable;
 use super::run::{EntryKey, Keys, LeaveResult, PushedResult, RunKey, RunPath, RunRecord, Shown};
 use super::stack_core::StackCore;
@@ -453,6 +453,7 @@ impl<R: Routable> RouterState<R> {
             on_unknown: RefCell::new(router.on_unknown.clone()),
             unknown_depth: Cell::new(0),
             first_shells_popping: Cell::new(0),
+            outer_follows: Cell::new(Follows::InStep),
         });
         let observer = shared.observer();
         let url_owner: Rc<dyn UrlOwner> = Rc::new(RouterUrlOwner {
@@ -794,6 +795,9 @@ pub(super) struct RouterShared<R: Routable> {
     /// How many shells of the bottom entry have an entry to go back to, as the
     /// pages that show them were last told.
     first_shells_popping: Cell<usize>,
+    /// How the outer navigator follows the entries, as `RunRecord::follows`
+    /// says of a run's.
+    pub(super) outer_follows: Cell<Follows>,
 }
 
 /// One running edit of a router, counted while it lives: see
@@ -1040,8 +1044,8 @@ impl<R: Routable> RouterShared<R> {
             *stack = kept;
             RouterRetiredValues(left)
         };
-        self.prune_runs();
-        drop(retired);
+        let runs = self.prune_runs();
+        drop((runs, retired));
     }
 
     /// The keys of the entries, bottom to top.

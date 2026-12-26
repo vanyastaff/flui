@@ -142,7 +142,7 @@ impl<R: Routable> RouterHandle<R> {
     /// one, on the Router's navigator or on the `Outlet`'s that shows the
     /// top entry, else the top page.
     ///
-    /// Answers `Ok(false)` and changes nothing when the only thing left is one
+    /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
     /// page: a Router always has a location, so it never empties the stack.
     ///
     /// # Errors
@@ -161,7 +161,7 @@ impl<R: Routable> RouterHandle<R> {
     /// resolves to `Ok(Some(value))`; a page whose result is of another type
     /// still pops, and its result resolves to
     /// [`RouteResultError::TypeMismatch`](crate::RouteResultError::TypeMismatch).
-    /// Answers `Ok(false)` and changes nothing when the only thing left is one
+    /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
     /// page; `value` is then dropped.
     ///
     /// # Errors

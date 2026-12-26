@@ -1377,7 +1377,6 @@ impl FramePainter {
     }
 
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::record::spatial::SpatialOp) {
-        let attachment_to_root = self.current_segment.attachment_to_root;
         self.finish_current_segment();
         op.scissor = self.state.current_scissor();
         op.clip = (!self.state.clip_chain_ref().is_unclipped()).then(|| {
@@ -1385,7 +1384,6 @@ impl FramePainter {
                 chain: self.state.clip_chain(),
             }
         });
-        op.attachment_to_root = attachment_to_root;
         self.draw_order
             .push(crate::record::command_ir::DrawItem::Spatial(op));
     }

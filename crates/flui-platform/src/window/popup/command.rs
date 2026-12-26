@@ -40,9 +40,10 @@ impl PopupGeneration {
 #[non_exhaustive]
 pub enum PopupCommand {
     /// Show a popup, or move and resize the one shown under the same id.
-    /// A window that is hidden or minimized shows none and keeps no request
-    /// for later: whoever shows the popup asks again once the window is on the
-    /// screen.
+    /// A window that is hidden or minimized takes away those it shows, shows
+    /// none and keeps no request for later: it reports each popup it took away
+    /// or was asked for meanwhile dismissed, and whoever shows one opens
+    /// another once the window is on the screen.
     Show(Box<PopupShow>),
     /// Take the popup away. Nothing on a window
     /// that shows no such popup: the window system may have taken it away

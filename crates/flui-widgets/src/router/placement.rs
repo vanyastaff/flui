@@ -115,6 +115,64 @@ pub(super) type StartedRuns = Vec<(RunKey, RunRecord)>;
 /// built leaves the stack and every navigator as they were.
 pub(super) type PreparedPages = FxHashMap<Shown, PageRoute<()>>;
 
+/// What an edit drops of the runs: the records of those that left, then the
+/// results of the entries no page showed, which complete with no value.
+pub(super) type RetiredRuns = (
+    RouterRetiredValues<RunRecord>,
+    RouterRetiredValues<LeaveResult>,
+);
+
+/// How one navigator, the outer one or an `Outlet`'s, follows the entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Follows {
+    /// It shows what they say.
+    InStep,
+    /// An edit committed and has not brought it into step, or user code
+    /// panicked before it did. The next edit does, since a push and a pop take
+    /// the navigator to be in step.
+    Behind,
+    /// It is behind and builds a page. An edit made by that page's code still
+    /// brings it into step first, building the page once more.
+    Building,
+    /// Such an edit builds the page once more. One made by the page's code
+    /// then leaves the level as it is, so code that navigates each time it
+    /// runs ends: the syncs under way read the stack again after it.
+    BuildingAgain,
+}
+
+impl Follows {
+    /// Whether an edit brings the level into step before it moves the stack.
+    fn is_behind(self) -> bool {
+        matches!(self, Self::Behind | Self::Building)
+    }
+}
+
+/// Marks a level as [building](Follows::Building) while a page of it is built,
+/// and as it was after, by an unwind too.
+struct BuildingPages<'a, R: Routable> {
+    shared: &'a RouterShared<R>,
+    level: Option<RunKey>,
+    was: Follows,
+}
+
+impl<'a, R: Routable> BuildingPages<'a, R> {
+    fn enter(shared: &'a RouterShared<R>, level: Option<RunKey>) -> Self {
+        let was = shared.follows(level);
+        let now = match was {
+            Follows::InStep | Follows::Behind => Follows::Building,
+            Follows::Building | Follows::BuildingAgain => Follows::BuildingAgain,
+        };
+        shared.set_follows(level, now);
+        Self { shared, level, was }
+    }
+}
+
+impl<R: Routable> Drop for BuildingPages<'_, R> {
+    fn drop(&mut self) {
+        self.shared.set_follows(self.level, self.was);
+    }
+}
+
 const OWN_TYPE: &str = "BUG: a Router's entries hold values of its own route type";
 
 impl<R: Routable> RouterShared<R> {
@@ -482,7 +540,7 @@ impl<R: Routable> RouterShared<R> {
     /// one, then each run's `Outlet`, bottom to top, placing the pages
     /// `prepared` holds.
     pub(super) fn sync(&self, prepared: &mut PreparedPages) -> Result<(), super::RouterError> {
-        let outer = self.navigator()?;
+        self.navigator()?;
         let mut placed: Vec<RunKey> = Vec::new();
         for entry in self.stack.borrow().iter() {
             for &run in &entry.runs {
@@ -493,14 +551,25 @@ impl<R: Routable> RouterShared<R> {
         }
         // All are behind until each is synced: a panic in one leaves those
         // after it for the next edit to end.
+        self.set_follows(None, Follows::Behind);
         for &run in &placed {
-            self.set_behind(run, true);
+            self.set_follows(Some(run), Follows::Behind);
         }
-        self.sync_level(&outer, None, prepared);
+        self.sync_outer_with(prepared);
         for run in placed {
             self.sync_run_with(run, prepared);
         }
         Ok(())
+    }
+
+    /// Bring the outer navigator to the entries, placing the pages `prepared`
+    /// holds. Whether a page or a popup moved.
+    fn sync_outer_with(&self, prepared: &mut PreparedPages) -> bool {
+        let moved = self
+            .navigator()
+            .is_ok_and(|outer| self.sync_level(&outer, None, prepared));
+        self.set_follows(None, Follows::InStep);
+        moved
     }
 
     /// Bring the navigator of `run`'s `Outlet`, if one is registered, to
@@ -511,8 +580,9 @@ impl<R: Routable> RouterShared<R> {
 
     /// [`sync_run`](Self::sync_run), placing the pages `prepared` holds. An
     /// `Outlet` whose navigator has not mounted yet builds again instead, and
-    /// [seeds](Self::seed_run) the entries as they are then.
-    fn sync_run_with(&self, run: RunKey, prepared: &mut PreparedPages) {
+    /// [seeds](Self::seed_run) the entries as they are then. Whether a page or
+    /// a popup moved.
+    fn sync_run_with(&self, run: RunKey, prepared: &mut PreparedPages) -> bool {
         let placement = self
             .runs
             .borrow()
@@ -521,16 +591,22 @@ impl<R: Routable> RouterShared<R> {
         let shows = placement
             .as_ref()
             .and_then(|placement| Some((placement, placement.navigator()?)));
-        match shows {
+        let moved = match shows {
             Some((placement, navigator)) if navigator.is_mounted() => {
-                self.set_behind(run, true);
-                self.sync_level(&navigator, Some((run, &**placement)), prepared);
+                if self.follows(Some(run)) == Follows::InStep {
+                    self.set_follows(Some(run), Follows::Behind);
+                }
+                self.sync_level(&navigator, Some((run, &**placement)), prepared)
             }
-            Some((placement, _)) => placement.rebuild(),
+            Some((placement, _)) => {
+                placement.rebuild();
+                false
+            }
             // The `Outlet` that registers builds the run's pages.
-            None => {}
-        }
-        self.set_behind(run, false);
+            None => false,
+        };
+        self.set_follows(Some(run), Follows::InStep);
+        moved
     }
 
     /// Seed the entries of `run` on its `Outlet`'s navigator, which flushes
@@ -579,21 +655,61 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    fn set_behind(&self, run: RunKey, behind: bool) {
+    /// How the navigator of `level` follows the entries: the outer one, or
+    /// that of a run.
+    fn set_follows(&self, level: Option<RunKey>, follows: Follows) {
+        let Some(run) = level else {
+            self.outer_follows.set(follows);
+            return;
+        };
         if let Some(record) = self.runs.borrow_mut().get_mut(&run) {
-            record.behind = behind;
+            record.follows = follows;
         }
     }
 
-    /// End the sync of `run` a panic cut short, if one was.
-    fn catch_up(&self, run: RunKey) {
-        let behind = self
-            .runs
+    fn follows(&self, level: Option<RunKey>) -> Follows {
+        let Some(run) = level else {
+            return self.outer_follows.get();
+        };
+        self.runs
             .borrow()
             .get(&run)
-            .is_some_and(|record| record.behind);
-        if behind {
-            self.sync_run(run);
+            .map_or(Follows::InStep, |record| record.follows)
+    }
+
+    /// The outermost run a panic left [behind](Follows::is_behind).
+    fn first_run_behind(&self) -> Option<RunKey> {
+        let runs = self.runs.borrow();
+        if !runs.values().any(|record| record.follows.is_behind()) {
+            return None;
+        }
+        let stack = self.stack.borrow();
+        stack
+            .iter()
+            .flat_map(|entry| &entry.runs)
+            .copied()
+            .find(|run| {
+                runs.get(run)
+                    .is_some_and(|record| record.follows.is_behind())
+            })
+    }
+
+    /// End every sync a panic cut short, the outer navigator's and each
+    /// run's. Whether a page or a popup moved.
+    ///
+    /// It builds pages and pops, whose code may navigate: the caller reads the
+    /// stack after it.
+    pub(super) fn end_cut_syncs(&self) -> bool {
+        let mut moved = false;
+        loop {
+            let mut prepared = PreparedPages::default();
+            moved |= if self.outer_follows.get().is_behind() {
+                self.sync_outer_with(&mut prepared)
+            } else if let Some(run) = self.first_run_behind() {
+                self.sync_run_with(run, &mut prepared)
+            } else {
+                return moved;
+            };
         }
     }
 
@@ -611,28 +727,43 @@ impl<R: Routable> RouterShared<R> {
         })
     }
 
+    /// Whether the page `id` shows an entry of the stack. A popup does not.
+    fn stays(&self, id: RouteId) -> bool {
+        let pages = self.pages.borrow();
+        pages.get(&id).is_some_and(|shown| {
+            self.stack
+                .borrow()
+                .iter()
+                .any(|entry| shown.stands_for(entry))
+        })
+    }
+
     /// Bring `navigator`, mounted, the outer one or the one `level` placed,
     /// to what the entries say it shows, taking each page from `prepared` and
     /// building one it lacks there: a page observers asked for after the edit
     /// prepared.
     ///
     /// Building a page and dismissing a popup run user code, which may
-    /// navigate: after either, the entries and the pages are read again, so
-    /// the change made last is the one shown.
+    /// navigate: after either, and after each page that leaves, the entries and
+    /// the pages are read again, so
+    /// the change made last is the one shown. Whether a page or a popup moved.
     fn sync_level(
         &self,
         navigator: &NavigatorHandle,
         level: Option<(RunKey, &dyn RunPlacement)>,
         prepared: &mut PreparedPages,
-    ) {
+    ) -> bool {
+        let key = level.map(|(run, _)| run);
+        let mut moved = false;
         let mut dismissed = false;
+        let mut extra = usize::MAX;
         loop {
             if !navigator.is_mounted() || !self.places(level) {
-                return;
+                return moved;
             }
-            let desired = self.desired(level.map(|(run, _)| run));
+            let desired = self.desired(key);
             if desired.is_empty() {
-                return;
+                return moved;
             }
             let current = self.shown_on(navigator);
             let common = current
@@ -641,16 +772,23 @@ impl<R: Routable> RouterShared<R> {
                 .take_while(|((_, have), (want, _))| have == want)
                 .count();
             if common == desired.len() {
-                if common < current.len() {
-                    let keep = current[common - 1].0;
-                    navigator.pop_until(|id| id == keep);
+                let above = current.len() - common;
+                // None is left, or the navigator refused to pop.
+                if above == 0 || above >= extra {
+                    return moved;
                 }
-                return;
+                extra = above;
+                moved = true;
+                // The scope of a page that leaves may move the stack, and the
+                // navigator with it: what stays is read at each pop.
+                navigator.pop_until(|id| self.stays(id));
+                continue;
             }
             let added = &desired[common..];
             let mut built = false;
             for (shown, route) in added {
                 if !prepared.contains_key(shown) {
+                    let _building = BuildingPages::enter(self, key);
                     let page =
                         self.level_page(level.map(|(_, placement)| placement), *shown, route);
                     prepared.insert(*shown, page.into_route());
@@ -674,13 +812,15 @@ impl<R: Routable> RouterShared<R> {
                     self.pages.borrow_mut().insert(id, shown);
                 });
                 drop(result);
-                return;
+                return true;
             }
             if !dismissed && !current.is_empty() {
                 // The popups above the level's top page belong to it: they
                 // go before any page does.
                 dismissed = true;
+                let covered = navigator.current();
                 navigator.pop_until(|id| self.pages.borrow().contains_key(&id));
+                moved |= navigator.current() != covered;
                 continue;
             }
             if current.len() == common + 1 && added.len() == 1 {
@@ -691,7 +831,7 @@ impl<R: Routable> RouterShared<R> {
                     pages.remove(&target);
                     pages.insert(id, shown);
                 });
-                return;
+                return true;
             }
             let keep = common.checked_sub(1).map(|index| current[index].0);
             let (top, below) = added.split_last().expect("BUG: `added` is not empty");
@@ -706,18 +846,18 @@ impl<R: Routable> RouterShared<R> {
                 }
                 pages.extend(ids.into_iter().zip(added));
             });
-            return;
+            return true;
         }
     }
 
     /// Make `entries` the stack, record the runs they hold, `started` among them,
-    /// and drop the runs none of them holds. The old entries come back to be
-    /// retired once the navigators follow.
+    /// and take out the runs none of them holds. What the edit retires comes
+    /// back, to be dropped once the navigators follow: it runs user code.
     pub(super) fn commit(
         &self,
         entries: Vec<RouterEntry<R>>,
         started: StartedRuns,
-    ) -> RouterRetiredValues<RouterEntry<R>> {
+    ) -> (RetiredRuns, RouterRetiredValues<RouterEntry<R>>) {
         let old = std::mem::replace(&mut *self.stack.borrow_mut(), entries);
         {
             let stack = self.stack.borrow();
@@ -731,14 +871,14 @@ impl<R: Routable> RouterShared<R> {
                 }
             }
         }
-        self.prune_runs();
-        RouterRetiredValues(old)
+        let runs = self.prune_runs();
+        (runs, RouterRetiredValues(old))
     }
 
-    /// Drop the record of each run no entry holds, releasing its `Outlet`,
-    /// and complete the results of pushes into a run whose entries have
-    /// left before its `Outlet` placed them.
-    pub(super) fn prune_runs(&self) {
+    /// Take out the record of each run no entry holds, releasing its `Outlet`,
+    /// and the results of pushes into a run whose entries have left before its
+    /// `Outlet` placed them, which complete as they drop.
+    pub(super) fn prune_runs(&self) -> RetiredRuns {
         let (released, left) = {
             let stack = self.stack.borrow();
             let held: FxHashSet<RunKey> = stack
@@ -768,8 +908,7 @@ impl<R: Routable> RouterShared<R> {
                 self.release_placement(&**placement);
             }
         }
-        drop(RouterRetiredValues(released));
-        drop(RouterRetiredValues(left));
+        (RouterRetiredValues(released), RouterRetiredValues(left))
     }
 
     /// Stop observing `placement`'s navigator and forget its pages: its
@@ -805,9 +944,6 @@ impl<R: Routable> RouterShared<R> {
         holds: &dyn Fn() -> bool,
     ) -> Result<(), RouterEntry<R>> {
         let runs = RunPath::from_slice(&entry.runs[..shared]);
-        for &run in &runs {
-            self.catch_up(run);
-        }
         let run = *runs.last().expect("BUG: the push continues a run");
         let placement = self
             .runs
@@ -856,10 +992,10 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// Bring the stack and the navigators into step before a pop reads which
-    /// entry is on top.
-    pub(super) fn catch_up_top(&self) {
+    /// entry is on top. Whether a page or a popup moved.
+    pub(super) fn catch_up_top(&self) -> bool {
         self.forget_left();
-        self.end_cut_sync();
+        self.end_cut_syncs()
     }
 
     /// Forget the pages that have left their navigator. A navigator runs the
@@ -888,20 +1024,6 @@ impl<R: Routable> RouterShared<R> {
             .collect();
         for id in left {
             self.forget(id);
-        }
-    }
-
-    /// End the sync of the top run a panic cut short, if one was. The pages
-    /// it builds run route code that may navigate: the run on top then is
-    /// caught up too.
-    fn end_cut_sync(&self) {
-        while let Some(top) = self.top_entry() {
-            for &run in &top.runs {
-                self.catch_up(run);
-            }
-            if top.runs.iter().all(|&run| self.tops(run)) {
-                return;
-            }
         }
     }
 
@@ -968,7 +1090,9 @@ impl<R: Routable> RouterShared<R> {
 
     /// Take the top entry off the stack when no page shows it: an `Outlet` of
     /// a run that holds another entry has not placed it.
-    pub(super) fn take_unplaced_top(&self) -> Option<RouterRetiredValues<RouterEntry<R>>> {
+    pub(super) fn take_unplaced_top(
+        &self,
+    ) -> Option<(RetiredRuns, RouterRetiredValues<RouterEntry<R>>)> {
         let top = self.top_entry()?;
         if !(1..=top.runs.len()).any(|depth| self.is_unplaced(&top, depth)) {
             return None;
