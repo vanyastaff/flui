@@ -272,3 +272,286 @@ fn haptics_requested_in_a_contactless_dispatch_carry_its_sequence() {
         .collect();
     assert_eq!(tagged, [Some(action.id), None]);
 }
+
+#[test]
+fn flushed_contact_move_publishes_sequence_and_cancel_restores_it() {
+    use std::cell::RefCell;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let arena = binding.arena().clone();
+    let seen = Rc::new(RefCell::new(
+        Vec::<(&'static str, Option<InputSequenceId>)>::new(),
+    ));
+
+    let path = lane.enter(|| {
+        let log = Rc::clone(&seen);
+        let arena_for_cb = arena.clone();
+        let target = handle
+            .register_pointer(move |dispatch| {
+                let kind = match dispatch.local {
+                    PointerEvent::Down(_) => "down",
+                    PointerEvent::Move(_) => "move",
+                    PointerEvent::Cancel(_) => "cancel",
+                    _ => "other",
+                };
+                log.borrow_mut()
+                    .push((kind, arena_for_cb.dispatched_sequence()));
+            })
+            .expect("target");
+        let mut hit = HitTestResult::new();
+        hit.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+        hit
+    });
+
+    lane.enter(|| {
+        let seq = binding
+            .dispatch_pointer_on(InputSurface::Window, &down(1), |_| path.clone())
+            .sequence()
+            .expect("down sequence");
+        let _ = binding.dispatch_pointer_on(InputSurface::Window, &moved(1), |_| path.clone());
+        binding.flush_pending_moves();
+        assert_eq!(
+            *seen.borrow(),
+            [("down", Some(seq)), ("move", Some(seq))],
+            "flushed contact moves must publish the contact's InputSequenceId"
+        );
+
+        binding.cancel_active_pointers();
+        assert_eq!(
+            arena.dispatched_sequence(),
+            None,
+            "cancel_active_pointers must restore dispatched_sequence to None after returning"
+        );
+    });
+}
+
+#[test]
+fn abandon_all_clears_motion_latch_for_reused_pointer_id() {
+    use flui_interaction::gesture::{DragAxis, DragGestureRecognizer, RecognizerSet};
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let arena = binding.arena().clone();
+
+    let drag = DragGestureRecognizer::builder(arena, DragAxis::Horizontal)
+        .on_start(|_| {})
+        .build();
+    let mut set = RecognizerSet::default();
+    set.attach(&drag);
+
+    let drag_path = lane.enter(|| {
+        let target = handle
+            .register_pointer(move |dispatch| set.dispatch(dispatch))
+            .expect("drag target");
+        let mut hit = HitTestResult::new();
+        hit.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+        hit
+    });
+
+    let p = pointer(1);
+    lane.enter(|| {
+        let press =
+            make_down_event_for_id(p, Offset::ZERO, PointerKind::Mouse).expect("mouse down");
+        let slide =
+            make_move_event_for_id(p, Offset::new(40.0, 0.0), PointerKind::Mouse).expect("move");
+        binding.handle_pointer_event(&press, |_| drag_path.clone());
+        binding.handle_pointer_event(&slide, |_| drag_path.clone());
+        binding.flush_pending_moves();
+        binding.drain_deferred_arena_resolutions();
+        assert!(
+            binding.is_hover_frozen(),
+            "precondition: active horizontal drag latches motion and freezes hover"
+        );
+
+        // Lifecycle pause abandons all pointer sequences.
+        binding.cancel_all_pointer_sequences();
+
+        // Next click reuses PointerId(1) on empty background with no recognizers.
+        binding.handle_pointer_event(&press, |_| HitTestResult::new());
+        assert!(
+            !binding.is_hover_frozen(),
+            "a stale motion latch from an abandoned sequence must not freeze hover on a reused pointer id"
+        );
+    });
+}
+
+#[test]
+fn arm_down_does_not_close_reentrantly_replaced_contacts_arena() {
+    use flui_interaction::gesture::{GestureArenaMember, GestureContest, GestureDisposition};
+
+    struct PassiveMember;
+    impl GestureArenaMember for PassiveMember {
+        fn accept_gesture(&self, _contest: GestureContest) {}
+        fn reject_gesture(&self, _contest: GestureContest) {}
+    }
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = Rc::new(GestureBinding::new());
+    let arena = binding.arena().clone();
+    let first_down_seen = Rc::new(Cell::new(false));
+    let replacement_entry = Rc::new(std::cell::RefCell::new(None));
+
+    let path = lane.enter(|| {
+        let binding_cb = Rc::clone(&binding);
+        let arena_cb = arena.clone();
+        let first = Rc::clone(&first_down_seen);
+        let held_entry = Rc::clone(&replacement_entry);
+        let target = handle
+            .register_pointer(move |dispatch| {
+                if matches!(dispatch.local, PointerEvent::Down(_)) && !first.replace(true) {
+                    // End the outer contact reentrantly during its own Down and open
+                    // a fresh arena entry on the same pointer id: the outer arm_down
+                    // must not close this fresh contest when it unwinds to step 7.
+                    binding_cb.cancel_active_pointers();
+                    let member = Rc::new(PassiveMember);
+                    let entry = arena_cb.add(pointer(1), &member);
+                    assert!(
+                        arena_cb.is_open(pointer(1)),
+                        "fresh arena contest must start open"
+                    );
+                    *held_entry.borrow_mut() = Some(entry);
+                }
+            })
+            .expect("target");
+        let mut hit = HitTestResult::new();
+        hit.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+        hit
+    });
+
+    lane.enter(|| {
+        binding.handle_pointer_event(&down(1), |_| path.clone());
+    });
+    assert!(
+        arena.is_open(pointer(1)),
+        "outer arm_down must not close a fresh arena contest opened after its contact ended"
+    );
+    if let Some(entry) = replacement_entry.borrow_mut().take() {
+        entry.resolve(GestureDisposition::Rejected);
+    }
+    assert_eq!(
+        arena.dispatched_sequence(),
+        None,
+        "dispatched sequence must stay clean after reentrant cancel_active_pointers"
+    );
+}
+
+#[test]
+fn arm_down_cleans_up_reentrantly_replaced_contact_under_old_sequence() {
+    use flui_interaction::gesture::{GestureArenaMember, GestureContest};
+
+    struct SequenceSpy {
+        arena: flui_interaction::gesture::GestureArena,
+        binding: Rc<GestureBinding>,
+        cancel_outer: bool,
+        observed_reject_seq: Rc<Cell<Option<InputSequenceId>>>,
+    }
+    impl GestureArenaMember for SequenceSpy {
+        fn accept_gesture(&self, _: GestureContest) {}
+        fn reject_gesture(&self, _: GestureContest) {
+            self.observed_reject_seq
+                .set(self.arena.dispatched_sequence());
+            if self.cancel_outer {
+                self.binding.cancel_active_pointers();
+            }
+        }
+    }
+
+    for cancel_outer in [false, true] {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let binding = Rc::new(GestureBinding::new());
+        let arena = binding.arena().clone();
+        let observed_reject_seq = Rc::new(Cell::new(None));
+        let outer_down_heard = Rc::new(Cell::new(0_usize));
+        let inner_seq = Rc::new(Cell::new(None));
+
+        let spy = Rc::new(SequenceSpy {
+            arena: arena.clone(),
+            binding: Rc::clone(&binding),
+            cancel_outer,
+            observed_reject_seq: Rc::clone(&observed_reject_seq),
+        });
+        let (inner_path, outer_path) = lane.enter(|| {
+            let arena_cb = arena.clone();
+            let spy_cb = Rc::clone(&spy);
+            let inner_entry_hold = std::cell::RefCell::new(None);
+            let inner_target = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(dispatch.local, PointerEvent::Down(_)) {
+                        *inner_entry_hold.borrow_mut() = Some(arena_cb.add(pointer(1), &spy_cb));
+                    }
+                })
+                .expect("inner target");
+            let mut inner = HitTestResult::new();
+            inner.add(HitTestEntry::new(RenderId::new(1)).pointer_target(inner_target));
+
+            let heard = Rc::clone(&outer_down_heard);
+            let outer_target = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(dispatch.local, PointerEvent::Down(_)) {
+                        heard.set(heard.get() + 1);
+                    }
+                })
+                .expect("outer target");
+            let mut outer = HitTestResult::new();
+            outer.add(HitTestEntry::new(RenderId::new(2)).pointer_target(outer_target));
+            (inner, outer)
+        });
+
+        lane.enter(|| {
+            let binding_cb = Rc::clone(&binding);
+            let inner_seq_cb = Rc::clone(&inner_seq);
+            let inner_path_cb = inner_path.clone();
+            let _ = binding.dispatch_pointer_on(InputSurface::Window, &down(1), |_| {
+                // Reentrantly admit an older contact on pointer(1) during the
+                // outer Down's hit test so `self.contacts.admit` returns `Some(replaced)`.
+                let outcome =
+                    binding_cb.dispatch_pointer_on(InputSurface::Window, &down(1), |_| {
+                        inner_path_cb.clone()
+                    });
+                inner_seq_cb.set(outcome.sequence());
+                outer_path.clone()
+            });
+        });
+
+        assert_eq!(
+            observed_reject_seq.get(),
+            inner_seq.get(),
+            "replaced contact's arena abandonment must run under the replaced contact's own sequence"
+        );
+        if cancel_outer {
+            assert_eq!(
+                outer_down_heard.get(),
+                0,
+                "if replaced-contact cleanup cancels the incoming contact, arm_down must not deliver Down to step 3"
+            );
+        } else {
+            assert_eq!(outer_down_heard.get(), 1);
+        }
+        assert_eq!(arena.dispatched_sequence(), None);
+    }
+}
+
+#[test]
+fn supersede_on_refused_first_click_does_not_leak_old_sequence() {
+    let binding = GestureBinding::new();
+    let old_seq = send(&binding, &down(1)).expect("old contact sequence");
+
+    let PointerEvent::Down(press) = down(1) else {
+        unreachable!()
+    };
+    let outcome = binding.dispatch_pointer_on(
+        InputSurface::Window,
+        &PointerEvent::Down(press.with_first_click()),
+        |_| HitTestResult::new(),
+    );
+    assert_eq!(
+        outcome.sequence(),
+        None,
+        "a refused first-click Down that superseded an old contact must not report the old sequence {old_seq:?}"
+    );
+}
