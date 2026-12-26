@@ -106,8 +106,7 @@ impl PipelineOwner {
             local_drained: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
             semantics_error_once_for_test: None,
-            pending_child_requests: Vec::new(),
-            pending_retain_bands: Vec::new(),
+            pending_lazy_hosts: std::cell::RefCell::default(),
             counters: super::PipelineCounters::default(),
             #[cfg(any(test, feature = "testing"))]
             probes: crate::testing::ProbeTotals::default(),

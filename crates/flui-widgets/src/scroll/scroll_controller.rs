@@ -306,7 +306,7 @@ impl ScrollController {
     }
 
     /// Refuse a mutation while the attached scrollable's UI runtime builds.
-    fn check_build(&self) -> Result<(), MutatedDuringBuild> {
+    pub(super) fn check_build(&self) -> Result<(), MutatedDuringBuild> {
         MutatedDuringBuild::check(
             self.hooks()
                 .is_some_and(|hooks| hooks.build_phase.is_building()),

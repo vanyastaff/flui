@@ -21,12 +21,13 @@ use blocks::{Block, Blocks};
 
 use super::constraints::shaping_widths;
 use super::measurement::prepare;
+use super::placeholders::{Boxes, boxes_at};
 use super::sizing::{Policy, leased};
 use super::{
     Invalidation, TextBaseline, TextMeasurement, TextMeasurementError, TextPainter,
     TextResolvedSize, TextSizing,
 };
-use crate::parley_text::{Dropped, ParagraphLayout, ParagraphSpec};
+use crate::parley_text::{Dropped, InlineBoxSpec, ParagraphLayout, ParagraphSpec};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError};
 use crate::typography::{InlineSpan, TextAlign, TextOverflow, TextSpan, TextStyle};
 
@@ -48,11 +49,17 @@ use crate::typography::{InlineSpan, TextAlign, TextOverflow, TextSpan, TextStyle
 /// begins a paragraph after one in another script is shaped in the script of its
 /// own block, where a font has glyphs for it by script (ADR-0492 §1).
 ///
+/// A box in the text is a U+FFFC of it at a byte [`set_text`](Self::set_text) names, on the
+/// baseline of its line and sized by [`TextMeasurement::placeholders`]. A box of another size lays
+/// out the block that holds it alone.
+///
 /// A text it does not serve is a [`TextPainter`]'s: spans of several styles,
-/// placeholders, a line limit, an ellipsis.
+/// a line limit, an ellipsis.
 #[derive(Debug)]
 pub struct LongTextPainter {
     text: String,
+    /// The byte of each U+FFFC of the text that is a measured placeholder, in text order.
+    placeholders: Vec<usize>,
     style: TextStyle,
     text_align: TextAlign,
     text_direction: TextDirection,
@@ -117,6 +124,7 @@ impl LongTextPainter {
         let text = text.into();
         Self {
             blocks: Blocks::of(&text),
+            placeholders: Vec::new(),
             text,
             style,
             text_align: TextAlign::Start,
@@ -175,21 +183,30 @@ impl LongTextPainter {
 
     // ===== Setters =====
 
-    /// Sets the text. A change is a [`Layout`](Invalidation::Layout) of the
+    /// Sets the text, and the byte offset of each U+FFFC of it that is a measured placeholder,
+    /// in text order. A change is a [`Layout`](Invalidation::Layout) of the
     /// blocks it touches: the painter has no layout until the next
     /// [`layout`](Self::layout), and that one keeps the others.
-    pub fn set_text(&mut self, text: &str) -> Invalidation {
-        let Some(edit) = TextEdit::between(&self.text, text) else {
+    ///
+    /// An offset where the text has no U+FFFC, or out of order, fails the next layout with
+    /// [`InvalidPlaceholderOffset`](TextLayoutError::InvalidPlaceholderOffset).
+    pub fn set_text(&mut self, text: &str, placeholders: &[usize]) -> Invalidation {
+        let edit = TextEdit::between(&self.text, text);
+        if edit.is_none() && self.placeholders == placeholders {
             return Invalidation::None;
-        };
+        }
         // The blocks are read and laid out from again only once they are cut to
         // the new text: there is no layout until then.
         let laid = std::mem::take(&mut self.laid);
-        let inserted = edit.removed.start..edit.removed.start + edit.inserted;
-        self.text
-            .replace_range(edit.removed.clone(), &text[inserted]);
-        if let Some(dropped) = self.blocks.edit(&self.text, &edit) {
-            self.spare = Some(dropped);
+        self.placeholders.clear();
+        self.placeholders.extend_from_slice(placeholders);
+        if let Some(edit) = edit {
+            let inserted = edit.removed.start..edit.removed.start + edit.inserted;
+            self.text
+                .replace_range(edit.removed.clone(), &text[inserted]);
+            if let Some(dropped) = self.blocks.edit(&self.text, &edit) {
+                self.spare = Some(dropped);
+            }
         }
         self.laid = match laid {
             Laid::Whole(with, _) | Laid::InPart(with) => Laid::InPart(with),
@@ -285,6 +302,7 @@ impl LongTextPainter {
         }
         .filter(|with| with.stands_for(&fonts, &sizing));
         let kept = laid_as.is_some();
+        let boxes = boxes_at(&self.text, &self.placeholders, measurement.placeholders)?;
         let (least, most) = shaping_widths(min_width, max_width)?;
         let mut laid_as = if let Some(with) = laid_as {
             sizing.retain_resolved(&with.resolved.answers);
@@ -306,6 +324,8 @@ impl LongTextPainter {
             text_align: self.text_align,
             text_direction: self.text_direction,
             font_weight_adjustment: self.font_weight_adjustment,
+            boxes: &boxes,
+            own_boxes: Boxes::new(),
             span: [(String::new(), None)],
             room: self.spare.take(),
         };
@@ -320,7 +340,7 @@ impl LongTextPainter {
             if !kept && let Some(stale) = block.laid.take() {
                 shaper.room = Some(stale.layout);
             }
-            if same_lines && block.laid.is_some() {
+            if same_lines && block.laid.is_some() && shaper.has_its_boxes(block) {
                 continue;
             }
             shaper.bring(context, block, (guess, most), index == last)?;
@@ -367,7 +387,7 @@ impl LongTextPainter {
         sizing: &TextSizing,
     ) -> Result<Resolved, TextMeasurementError> {
         let root = InlineSpan::from(TextSpan::styled("", self.style.clone()));
-        let resolved = prepare(&root, sizing, context.spare_spans())?;
+        let resolved = prepare(&root, Boxes::new(), sizing, context.spare_spans())?;
         context.keep_spans(resolved.spans);
         Ok(Resolved {
             style: resolved.default_style,
@@ -405,6 +425,7 @@ impl LongTextPainter {
             fresh = self.resolve(measurement.context, &sizing)?;
             &fresh
         };
+        let boxes = boxes_at(&self.text, &self.placeholders, measurement.placeholders)?;
         // Content widths are the same whatever width the lines were broken at.
         let reads = kept.is_some_and(|with| widths.is_none_or(|(_, most)| with.max_width == most));
         let widths = widths.unwrap_or((0.0, None));
@@ -414,17 +435,26 @@ impl LongTextPainter {
             text_align: self.text_align,
             text_direction: self.text_direction,
             font_weight_adjustment: self.font_weight_adjustment,
+            boxes: &boxes,
+            own_boxes: Boxes::new(),
             span: [(String::new(), None)],
             room: None,
         };
         let last = self.blocks.all().len() - 1;
         for index in blocks {
             let block = &self.blocks.all()[index];
-            if let Some(laid) = block.laid.as_ref().filter(|_| reads) {
+            let has_its_boxes = shaper.has_its_boxes(block);
+            if let Some(laid) = block.laid.as_ref().filter(|_| reads && has_its_boxes) {
                 visit(&laid.layout);
                 continue;
             }
-            let mut layout = shaper.lay_out(measurement.context, block, widths, None)?;
+            // A block with boxes of other sizes is broken again from the shaping it has.
+            let before = block
+                .laid
+                .as_ref()
+                .filter(|_| kept.is_some() && !has_its_boxes);
+            let before = before.map(|laid| laid.layout.to_measure());
+            let mut layout = shaper.lay_out(measurement.context, block, widths, before)?;
             layout.leave_last_line_out(index != last);
             visit(&layout);
             shaper.room = Some(layout);
@@ -502,6 +532,10 @@ struct Shaper<'a> {
     text_align: TextAlign,
     text_direction: TextDirection,
     font_weight_adjustment: i32,
+    /// The boxes in the text, in its order,
+    boxes: &'a [InlineBoxSpec],
+    /// and those in the block asked of last, each at its byte in the block.
+    own_boxes: Boxes,
     /// The one span a block is shaped from, whose room every block's text takes
     /// in turn.
     span: [(String, Option<TextStyle>); 1],
@@ -519,13 +553,36 @@ impl Shaper<'_> {
         widths: Widths,
         last: bool,
     ) -> Result<(), TextLayoutError> {
-        if block.move_to_widths(widths, last) {
+        if self.has_its_boxes(block) && block.move_to_widths(widths, last) {
             return Ok(());
         }
         let before = block.laid.take().map(|laid| laid.layout);
         let layout = self.lay_out(context, block, widths, before)?;
         block.take(layout, last);
         Ok(())
+    }
+
+    /// Whether `block` is laid out around the boxes in its text.
+    fn has_its_boxes(&mut self, block: &Block) -> bool {
+        self.take_boxes_of(block);
+        block
+            .laid
+            .as_ref()
+            .is_some_and(|laid| laid.layout.has_the_boxes(&self.own_boxes))
+    }
+
+    fn take_boxes_of(&mut self, block: &Block) {
+        let bytes = block.text();
+        let from = self.boxes.partition_point(|of| of.offset < bytes.start);
+        let own = self.boxes[from..]
+            .iter()
+            .take_while(|of| of.offset < bytes.end)
+            .map(|of| InlineBoxSpec {
+                offset: of.offset - bytes.start,
+                ..*of
+            });
+        self.own_boxes.clear();
+        self.own_boxes.extend(own);
     }
 
     /// `block`'s text laid out at `(least, most)`, from `before` where that is its
@@ -537,12 +594,14 @@ impl Shaper<'_> {
         (min_width, max_width): Widths,
         before: Option<ParagraphLayout>,
     ) -> Result<ParagraphLayout, TextLayoutError> {
+        self.take_boxes_of(block);
         let text = &mut self.span[0].0;
         text.clear();
         text.push_str(&self.text[block.text()]);
         context.relayout_unshared(
             &ParagraphSpec {
                 spans: &self.span,
+                inline_boxes: &self.own_boxes,
                 default_style: self.resolved.style.as_ref(),
                 font_size: self.resolved.font_size,
                 font_weight_adjustment: self.font_weight_adjustment,

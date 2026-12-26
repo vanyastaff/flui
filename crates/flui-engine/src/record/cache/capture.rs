@@ -243,7 +243,8 @@ fn capture_regions(
     tail: Tail,
     base: usize,
 ) -> Option<Vec<ScissorRegion>> {
-    (tail.added(regions)?).capture(|region, range| Some(region.over(relative(range, base)?)))
+    tail.added(regions)?
+        .capture(|region, range| Some(region.over(relative(range, base)?)))
 }
 
 /// [`capture_regions`] for gradient runs, whose meshes are counted from `mesh_base` too.

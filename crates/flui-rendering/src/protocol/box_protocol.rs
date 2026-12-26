@@ -10,7 +10,8 @@ use crate::{
     pipeline::{TextContextMut, TextSource, lend_text},
     protocol::{
         erased_layout::{
-            DegradationProbe, ErasedLayoutContext, LeafLayoutContext, ProvisionalProbe,
+            DegradationProbe, ErasedLayoutContext, LazyHostRecord, LeafLayoutContext,
+            ProvisionalProbe,
         },
         protocol::{Protocol, sealed},
         sliver_protocol::{BoxChildLayoutCallback, SliverChildLayoutCallback},
@@ -308,6 +309,7 @@ pub(crate) struct DriverBoxLayoutContext<'ctx> {
     pub(crate) children: &'ctx mut [ErasedChildState],
     pub(crate) degradation: DegradationProbe<'ctx>,
     pub(crate) provisional: ProvisionalProbe<'ctx>,
+    pub(crate) lazy_host: LazyHostRecord<'ctx>,
     pub(crate) layout_child: BoxChildLayoutCallback<'ctx>,
     pub(crate) actual_baseline: ActualBaselineChildCallback<'ctx>,
     pub(crate) layout_sliver_child: SliverChildLayoutCallback<'ctx>,
@@ -403,6 +405,14 @@ impl ErasedLayoutContext<BoxProtocol> for DriverBoxLayoutContext<'_> {
 
     fn descendant_layout_provisional(&self) -> bool {
         self.provisional.provisional()
+    }
+
+    fn serves_lazy_children(&self) -> bool {
+        true
+    }
+
+    fn note_lazy_demand(&mut self) {
+        self.lazy_host.note();
     }
 }
 

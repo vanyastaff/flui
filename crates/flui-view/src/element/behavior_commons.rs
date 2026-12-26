@@ -74,51 +74,6 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
     }
 }
 
-/// Stamp `render_id`'s node with `SliverMultiBoxAdaptorParentData { index }`
-/// so its lazy-sliver parent can map `logical -> dense slot` from parent
-/// data alone.
-///
-/// Two callers, one invariant ("every direct render child of a sparse
-/// sliver host carries its logical index"): `render_custody::create`
-/// stamps a render object as it attaches, however deep below the sparse
-/// child it sits; `SparseChildren::ensure` stamps the first render
-/// descendants of a subtree that arrived by GlobalKey relocation, whose
-/// render objects exist already.
-///
-/// A node that already carries `SliverMultiBoxAdaptorParentData` — a
-/// relocated child that was laid out under its previous host — has only its
-/// `index` rewritten: `layout_offset` is the sliver's own state, and replacing
-/// the box would reset it until the next layout recomputed it. A fresh node
-/// (no parent data) or one carrying another type gets a new box.
-///
-/// Keep-alive is deliberately absent from this: a hold lives on the element
-/// side, keyed by element identity, so relocation carries it with no help from
-/// the stamp (ADR-0056).
-pub(crate) fn stamp_sliver_slot(
-    owner: &mut flui_rendering::pipeline::PipelineOwner,
-    render_id: flui_foundation::RenderId,
-    slot: flui_rendering::parent_data::SliverSlot,
-) {
-    use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
-    // The sliver reads the stamp at its next layout; the stamp itself
-    // reports no impact, so it marks nothing.
-    let _ = owner.update_parent_data(render_id, |parent_data| {
-        // Both halves, always together. Writing only the logical index on the
-        // update path would leave a stale semantic position beside a fresh
-        // logical one, which is the exact drift `SliverSlot` exists to make
-        // impossible.
-        if let Some(existing) = parent_data.downcast_mut::<SliverMultiBoxAdaptorParentData>() {
-            existing.index = slot.logical;
-            existing.semantic_index = slot.semantic;
-        } else {
-            parent_data.set(Box::new(
-                SliverMultiBoxAdaptorParentData::with_semantic_index(slot.logical, slot.semantic),
-            ));
-        }
-        flui_rendering::RenderUpdateImpact::NONE
-    });
-}
-
 /// Run a user `build()` closure under [`std::panic::catch_unwind`] and,
 /// on a caught panic, substitute the registered `ErrorView`.
 ///

@@ -688,6 +688,7 @@ fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
         .shape(&flui_painting::parley_text::ParagraphSpec {
             font_weight_adjustment: 0,
             spans: &spans,
+            inline_boxes: &[],
             default_style: Some(&style),
             font_size: 48.0,
             max_width: None,
@@ -833,6 +834,7 @@ fn changing_frames_register_only_the_faces_they_name(renderer: &crate::headless:
             text.shape(&flui_painting::parley_text::ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &[(label.to_owned(), None)],
+                inline_boxes: &[],
                 default_style: None,
                 font_size,
                 max_width: None,
@@ -888,6 +890,7 @@ fn off_scissor_paragraph_skips_atlas_rasterization() {
         text.shape(&flui_painting::parley_text::ParagraphSpec {
             font_weight_adjustment: 0,
             spans: &[("Off-screen paragraph".to_owned(), None)],
+            inline_boxes: &[],
             default_style: None,
             font_size: 16.0,
             max_width: None,

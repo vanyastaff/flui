@@ -93,11 +93,11 @@
 | RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | done |
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | done |
 | RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | none | with RC20 | done; ADR-0452 accepted |
-| RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | not started |
+| RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | done |
 | RC21 | `RenderParagraph` inline children, the span builder, `Text::rich` and `RichText` | R13 | `flui-objects`, `flui-view`, `flui-widgets` | RC20, RC43 | | not started |
 | RC22 | `RenderEditable` inline children; the editing value holds its placeholders with their ids and contents and is edited by range in the controller and the input session; the field builds its spans and children from it; the obscured field | R14 | `flui-objects`, `flui-widgets` | RC21 | | not started |
 | RC23 | ADR: lazy children are requested by a typed key | R16 | `docs/adr`, `docs/gaps.md` | none | with RC24 | done; ADR-0453 accepted |
-| RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view` | RC23 | yes | not started |
+| RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view` | RC23 | yes | done |
 | RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
 | RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | not started |
 | RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's transform, opacity and two-part rule | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | not started |
@@ -367,7 +367,7 @@ joining the field's group in RC15). Whoever lands second rebases.
   `protocol/erased_layout.rs`, `protocol/sliver_protocol.rs`, `protocol/box_protocol.rs`,
   `storage/entry.rs`, `pipeline/owner.rs`, `pipeline/owner/layout.rs`, `subtree_arena.rs`,
   `construction.rs` and the removal of a node, `semantics.rs` and `semantics/kept.rs`,
-  `parent_data/lazy_slot.rs` (new), `parent_data/sliver_variants.rs`, the parent data of a
+  `lazy/slot.rs` (new), `parent_data/sliver_variants.rs`, the parent data of a
   cell, and two paragraphs of `ARCHITECTURE.md`.
 - **Owns:** those, and the file set "What each change builds" of the record lists for the
   first change: in `flui-view`, `element/lazy_children.rs` (new, in place of

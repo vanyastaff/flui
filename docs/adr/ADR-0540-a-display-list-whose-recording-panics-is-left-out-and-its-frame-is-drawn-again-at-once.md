@@ -86,7 +86,7 @@ crossed. Its price, a painter made anew, is paid only by a frame that panicked.
 
 ### §1. The walk says where it stands
 
-`Recorder::enter` (`layers/walk.rs`) notes the `EntryAddress` of a display list or an effect layer
+`Recorder::enter` (`layers/recorder.rs`) notes the `EntryAddress` of a display list or an effect layer
 in the slot's `PoisonedEntries` (§2) before it records the list or opens the effect, and takes the
 note back when that is done. A note that is still there after an unwind names the entry whose
 recording panicked. It is one `Option<EntryAddress>` stored by value.
