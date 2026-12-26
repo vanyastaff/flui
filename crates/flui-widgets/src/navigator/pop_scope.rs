@@ -196,6 +196,7 @@ impl std::fmt::Debug for PopEntryRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PopEntryRegistry")
             .field("entries", &self.entries.borrow().len())
+            .field("hearing", &self.is_hearing())
             .finish()
     }
 }

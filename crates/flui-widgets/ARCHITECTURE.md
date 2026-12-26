@@ -3596,9 +3596,18 @@ route's, and, for a shell that leaves with its run's last entry, those of the
 pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
 too. A `go` that takes a whole run off tells the shell's scopes alone
 ([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)). Each runs under
-the `FirstPanic` of `apply`, so a scope that panics keeps neither the next one nor the result from
-its turn. A scope of another type than its page returns hears no value and is
-logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
+one `FirstPanic`, so a scope that panics keeps neither the next one nor the
+result from its turn. A scope of another type than its page returns hears no
+value and is logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
+
+A page's scopes hear one pop at a time (`navigator/maybe_pop.rs`). While they
+do, the page is marked, and what a callback does to that page waits or is
+refused: a pop of it leaves at once and is told, and its result completed, when
+the scopes have returned; `maybe_pop` answers `false` and `maybe_pop_with`
+`Busy`. A refusal is told by the one who asked, after `mutate` released the
+history, with the value lent; a panic of its callbacks comes back beside the
+value from `maybe_pop_with` and unwinds from `maybe_pop`. Pinned by
+`tests/pop_scope/maybe_pop_with.rs`.
 
 **Re-entrancy is permitted.** Refusing a synchronous navigation from inside the
 callback would mean never having to sequence the interleaving; FLUI permits it,

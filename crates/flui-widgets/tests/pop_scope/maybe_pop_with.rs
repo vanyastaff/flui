@@ -66,7 +66,7 @@ fn maybe_pop_with_hands_the_value_back_when_refused() {
             "{route:?}, {vetoes}: the scopes read the value"
         );
         settle(&mut t);
-        assert_eq!(app.router().stack(), [Home, route.clone()]);
+        assert_eq!(app.router().stack(), [Home, route]);
         assert_eq!(app.value(), Poll::Pending, "nothing was delivered");
         // As a caller that asked the user does.
         assert_eq!(app.router().pop_with(7_u32), Ok(true));

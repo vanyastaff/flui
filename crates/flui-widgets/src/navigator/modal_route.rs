@@ -95,7 +95,6 @@ use std::time::Duration;
 use std::cell::OnceCell;
 
 use flui_animation::{Animation, Curve, ProxyAnimation, curves};
-use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_painting::styling::Color;
 use flui_view::prelude::*;
