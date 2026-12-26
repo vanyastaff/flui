@@ -1160,7 +1160,7 @@ fn a_turn_is_judged_settled_after_its_late_destructors_ran() {
     }
 
     let clock = ManualClock::new();
-    let (mut runtime, agent, window) = idle_runtime(&clock, false);
+    let (runtime, agent, window) = idle_runtime(&clock, false);
     runtime.enter(|runtime| runtime.widgets().detach_root_widget());
     let root = Root {
         _asks: Rc::new(Asks(runtime.owner_frame().post_frame_handle())),
