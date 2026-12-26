@@ -636,7 +636,7 @@ pub trait LazyMultiBoxRender:
     + RenderSliver<Arity = Variable, ParentData = SliverMultiBoxAdaptorParentData>
 {
     /* unchanged from `main` (`sliver_adaptor.rs:104-177`): `Config`, `KIND`, `create`, `update`,
-       `item_count`, `set_item_count`, `set_semantic_set_size`, `set_collection_label` and
+       `item_count`, `set_item_count`, `set_semantic_set`, `set_collection_label` and
        `set_placement`. Removed: `set_pinned_indices` and `kept_outside_band` */
 }
 
