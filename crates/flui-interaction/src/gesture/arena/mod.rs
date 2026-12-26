@@ -2932,7 +2932,7 @@ impl GestureArena {
             }
             match follow_up {
                 ArenaFollowUp::DeferDefault | ArenaFollowUp::ResolveInFavorOf(_) => {
-                    self.queue_default_resolution(slot.pointer, &slot)
+                    self.queue_default_resolution(slot.pointer, &slot);
                 }
                 ArenaFollowUp::RemoveEmpty => {
                     self.remove_exact_slot(slot.pointer, &slot);
