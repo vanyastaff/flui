@@ -1263,6 +1263,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         }
     }
 
+    /// Drain and apply `slot`'s resolved asynchronous GPU error-scope events
     /// (browser WebGPU, ADR-0460 §1, §2); answers whether any late fault
     /// updated the slot's record for the owner.
     fn service_scope_events(&mut self, index: usize, first: &mut FirstPanic) -> bool {

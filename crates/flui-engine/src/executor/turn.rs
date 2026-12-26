@@ -6,8 +6,9 @@
 //! Every call into the backend is contained, and none is made under the inbox's lock. The panic
 //! or refusal of a setting is held in the slot's record at once. Those of the later steps join
 //! into one failure ([`Failures`]), which the record takes in the same hold of the lock as the
-//! settlement, since a settlement carries the mark of every panic held before it. What can run
-//! user code of its own (the drop of a scene or an error, a `tracing` event) comes last.
+//! settlement, since a settlement carries the mark of every panic held before it. The scenes a
+//! turn lets go of, those failures the record had no place for and the `tracing` events, each of
+//! which can run user code of its own, come after the settlement.
 
 use flui_foundation::{
     DebugOverlays, FrameLatency, FrameStamp, GpuFault, PresentGrant, SurfaceGeneration, SwapMode,
@@ -282,7 +283,8 @@ struct Turn<'a, B> {
 
 impl<B: RasterBackend> Turn<'_, B> {
     /// Whether the executor died: a call of this turn wedged past the owner's deadline, then
-    /// returned. The owner gave its windows up, so no further call reaches one (ADR-0305 §9).
+    /// returned, and the owner gave its windows up (ADR-0305 §9). Asked before every call up to the
+    /// draw; the calls after it do not ask yet (#4628).
     fn died(&self) -> bool {
         !self.shared.work_goes_on()
     }
