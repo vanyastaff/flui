@@ -191,7 +191,7 @@ hands placement to the system.
    - a press outside every window of the application: the grab on Wayland and X11, the parent's
      `WM_ACTIVATEAPP` on Win32, `NSApplicationDidResignActiveNotification` and a local event monitor on
      AppKit;
-   - a press in another window of the application (ADR-0446), which the runner, seeing every window's
+   - a press in another window of the application (ADR-0446), which the owner of the UI runtimes, seeing every window's
      input whatever runtime holds it, turns into a dismissal of every popup of the others, on every
      host;
    - a press on the system's frame of the parent (`WM_NCLBUTTONDOWN`, the AppKit title bar through the
