@@ -39,7 +39,7 @@ pub enum RevealAlignment {
     Trailing,
 }
 
-/// Why [`SliverTableController::reveal`] did not scroll.
+/// Why [`SliverTableController::reveal`] could not place a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RevealRowError {
@@ -109,7 +109,8 @@ impl SliverTableController {
 
     /// Scrolls the enclosing scroll view so that `row` sits where `alignment` says, clear of the
     /// table's header and of what is pinned before the table. The focus stays where it is.
-    /// A scroll view around that one is not scrolled.
+    /// A scroll view around that one is not scrolled, so a page as long as its content (`shrink_wrap`
+    /// inside another page) stays as it is. A scroll already under way stops.
     ///
     /// Rows are counted as the table was last built: after a change of the data, call it once a
     /// frame has shown the change. Under [`RowExtent::content`](super::RowExtent::content) the

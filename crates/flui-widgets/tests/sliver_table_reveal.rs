@@ -17,9 +17,12 @@ use flui_view::KeepAliveLease;
 use flui_view::prelude::*;
 use flui_widgets::{
     Column, CustomScrollView, Expanded, Focus, PinnedHeaderSliver, RevealAlignment, RevealRowError,
-    RowExtent, ScrollController, ScrollView, SizedBox, SliverPadding, SliverTable,
-    SliverTableController, SliverToBoxAdapter, TableRow, Text, Viewport,
+    RowExtent, ScrollController, ScrollView, SizedBox, SliverCrossAxisGroup, SliverMainAxisGroup,
+    SliverPadding, SliverTable, SliverTableController, SliverToBoxAdapter, SliverVariedExtentList,
+    StickyRows, TableRow, Text, Viewport,
 };
+
+use super::sticky_rows::Uniform;
 
 const HEADER: f64 = 40.0;
 
@@ -274,6 +277,101 @@ fn reveal_reaches_a_table_that_grows_in_reverse() {
     assert_eq!(after.reveal(500, RevealAlignment::Leading), Ok(()));
     t.pump();
     assert_eq!(t.rect(&find::text("After 500")).y, 0.0);
+    t.finish();
+}
+
+/// What a section before the table pinned left with it, and an app bar stays, whatever holds them.
+#[test]
+fn a_row_is_not_kept_clear_of_a_header_that_left() {
+    let section = || table(20, RowExtent::fixed(40.0), |_| 40.0);
+    let bar = || PinnedHeaderSliver::new(SizedBox::new(400.0, 56.0));
+    let list = || {
+        SliverVariedExtentList::builder(20, Uniform, |_| Some(SizedBox::new(10.0, 20.0).boxed()))
+            .sticky_rows(StickyRows::try_new([0]).expect("one header"))
+    };
+    let cases: [(&str, BoxedView, f64); 6] = [
+        ("a table", section().boxed(), 0.0),
+        (
+            "a padded table",
+            SliverPadding::all(10.0).child(section()).boxed(),
+            0.0,
+        ),
+        ("a sticky list", list().boxed(), 0.0),
+        (
+            "a table beside another",
+            SliverCrossAxisGroup::new((section(), section())).boxed(),
+            0.0,
+        ),
+        ("an app bar", bar().boxed(), 56.0),
+        (
+            "a bar beside a table",
+            SliverCrossAxisGroup::new((section(), bar())).boxed(),
+            56.0,
+        ),
+    ];
+    for (name, before, covered) in cases {
+        let controller = SliverTableController::new();
+        let mut t = mounted(CustomScrollView::new((before, fixed(&controller))));
+        assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
+        t.pump();
+        assert_eq!(top(&mut t, 500), covered + HEADER, "after {name}");
+        let at = top(&mut t, 501);
+        assert_eq!(controller.reveal(501, RevealAlignment::Nearest), Ok(()));
+        t.pump();
+        assert_eq!(top(&mut t, 501), at, "it shows whole, after {name}");
+        t.finish();
+    }
+}
+
+/// A bar that a group before the center pins at the trailing edge covers the rows before it.
+#[test]
+fn a_row_before_the_center_is_clear_of_the_bar_at_the_trailing_edge() {
+    let controller = SliverTableController::new();
+    let bar = PinnedHeaderSliver::new(SizedBox::new(400.0, 56.0));
+    let group = SliverMainAxisGroup::new((fixed(&controller), bar));
+    let end = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 4_000.0));
+    let mut t = mounted(CustomScrollView::new((group, end)).center(Some(1)));
+    assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
+    t.pump();
+    assert_eq!(top(&mut t, 500), 400.0 - 56.0 - 40.0);
+    t.finish();
+}
+
+/// The rows of a focusable table before the center run up the screen, and so do its keys.
+#[test]
+fn keys_follow_the_rows_of_a_table_that_grows_in_reverse() {
+    let rows = SliverTable::new(
+        [TrackSize::Flex(1.0)],
+        RowExtent::fixed(40.0),
+        1_000,
+        |row| {
+            let name = cell(40.0, &format!("Row {row}"));
+            TableRow::new(vec![Focus::new(name).boxed()])
+        },
+    );
+    let end = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 4_000.0));
+    let scroll = ScrollController::new();
+    let page = CustomScrollView::new((rows.focusable(true), end)).center(Some(1));
+    let mut t = mounted(page.anchor(0.5).controller(scroll.clone()));
+    t.press_keys(&["Tab"]);
+    let keys: [(&str, f64); 6] = [
+        ("ArrowUp", 1.0),
+        ("End", 999.0),
+        ("Home", 0.0),
+        ("ArrowUp", 1.0),
+        ("ArrowDown", 0.0),
+        ("End", 999.0),
+    ];
+    for (key, row) in keys {
+        t.press_keys(&[key]);
+        t.wait_settled();
+        let at = t.rect(&find::text(format!("Row {row}").as_str())).y;
+        assert!(
+            (0.0..=360.0).contains(&at),
+            "{key} shows row {row}, at {at}"
+        );
+    }
+    assert_eq!(scroll.pixels(), scroll.position().min_scroll_extent());
     t.finish();
 }
 

@@ -62,7 +62,7 @@
 //! `ScrollPosition` is merged into `ScrollController` (v1 restriction: one
 //! position per controller).
 
-use flui_foundation::{CreationSite, Subscription};
+use flui_foundation::{CreationSite, RenderId, Subscription};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -1666,6 +1666,49 @@ pub(super) struct PlaceInViewport {
     pub(super) is_in_inner_viewport: bool,
 }
 
+/// How much of a viewport, in logical pixels, `sliver` keeps covered once it has scrolled past the
+/// edge that it pins at.
+///
+/// What a group or a list pins leaves with it, so neither covers anything after its end, whatever
+/// obstruction its geometry reports for its own children.
+fn obstruction_past_its_end(owner: &PipelineOwner, sliver: RenderId) -> f64 {
+    use flui_objects::{
+        RenderSliverCrossAxisGroup, RenderSliverList, RenderSliverMainAxisGroup,
+        RenderSliverVariedExtentList,
+    };
+
+    let Some((_, geometry)) = owner.sliver_layout(sliver) else {
+        return 0.0;
+    };
+    let obstruction = geometry.max_scroll_obstruction_extent;
+    if obstruction <= 0.0
+        || owner
+            .render_object::<RenderSliverMainAxisGroup>(sliver)
+            .is_some()
+        || owner.render_object::<RenderSliverList>(sliver).is_some()
+        || owner
+            .render_object::<RenderSliverVariedExtentList>(sliver)
+            .is_some()
+    {
+        return 0.0;
+    }
+    // A sliver around others reports theirs: the largest across a cross-axis group, or its only
+    // child's.
+    let children = owner.render_tree().children(sliver);
+    let is_of_children = owner
+        .render_object::<RenderSliverCrossAxisGroup>(sliver)
+        .is_some()
+        || matches!(children, [child] if owner.sliver_layout(*child).is_some());
+    if is_of_children {
+        children
+            .iter()
+            .map(|&child| obstruction_past_its_end(owner, child))
+            .fold(0.0, f64::max)
+    } else {
+        obstruction
+    }
+}
+
 /// The place of `target` in the viewport scrolled by `position`, `None` when it is in none.
 ///
 /// Walks from `target` up the render tree to the viewport whose offset is `position`:
@@ -1683,7 +1726,7 @@ pub(super) struct PlaceInViewport {
 pub(super) fn place_in_viewport(
     owner: &PipelineOwner,
     position: &ScrollPosition,
-    target: flui_foundation::RenderId,
+    target: RenderId,
 ) -> Option<PlaceInViewport> {
     use flui_objects::{
         RenderShrinkWrappingViewport, RenderSliverList, RenderSliverMainAxisGroup,
@@ -1703,31 +1746,32 @@ pub(super) fn place_in_viewport(
                 .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
                 .map(|data| data.index)
         };
+        let covered_by = |before: &[RenderId]| -> f64 {
+            before
+                .iter()
+                .map(|&sliver| obstruction_past_its_end(owner, sliver))
+                .sum()
+        };
         let before_child = || -> f64 {
             let siblings = tree.children(parent);
             let at = siblings.iter().position(|&id| id == child);
             let is_reversed = owner.sliver_layout(child).is_some_and(|(constraints, _)| {
                 constraints.growth_direction == GrowthDirection::Reverse
             });
-            let before = match at {
+            covered_by(match at {
                 Some(at) if is_reversed => &siblings[at + 1..],
                 Some(at) => &siblings[..at],
                 None => &[],
-            };
-            before
-                .iter()
-                .filter_map(|&sibling| owner.sliver_layout(sibling))
-                .map(|(_, geometry)| geometry.max_scroll_obstruction_extent)
-                .sum()
+            })
         };
         if let Some(viewport) = owner.render_object::<RenderViewport<ScrollPosition>>(parent) {
             if viewport.offset().ptr_eq(position) {
-                let child_index = tree.children(parent).iter().position(|&id| id == child)?;
-                let before = viewport
-                    .max_scroll_obstruction_extent_before(child_index)
-                    .unwrap_or(0.0);
+                let siblings = tree.children(parent);
+                let child_index = siblings.iter().position(|&id| id == child)?;
+                let before = viewport.laid_out_before(child_index);
                 return Some(PlaceInViewport {
-                    obstruction: obstruction + before,
+                    obstruction: obstruction
+                        + before.map_or(0.0, |range| covered_by(&siblings[range])),
                     is_reverse_half: viewport.center().is_some_and(|c| child_index < c),
                     anchor: viewport.anchor(),
                     is_in_inner_viewport,
@@ -1774,7 +1818,7 @@ pub(super) fn place_in_viewport(
 fn obstruction_before_target(
     pipeline: Option<&WeakPipelineCell>,
     controller: &ScrollController,
-    target: flui_foundation::RenderId,
+    target: RenderId,
 ) -> (f64, bool) {
     pipeline
         .and_then(WeakPipelineCell::upgrade)
@@ -1840,7 +1884,7 @@ impl ScrollReveal {
 }
 
 impl RevealTarget for ScrollReveal {
-    fn reveal(&self, rect: Rect<f64>, target: Option<flui_foundation::RenderId>) {
+    fn reveal(&self, rect: Rect<f64>, target: Option<RenderId>) {
         let motion = self.motion.borrow().clone();
         let parent = self.parent.borrow().clone();
         let viewport = self.viewport.rect();

@@ -29,7 +29,6 @@ use flui_interaction::focus::{
     EntryTarget, FocusCause, FocusNode, FocusNodeRegistration, KeyEventResult,
 };
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
-use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::view::{ScrollPosition, ViewportOffset as _};
 use flui_view::element::ElementKind;
@@ -401,10 +400,10 @@ impl ListFocusController {
         let laid_out = self.inner.sliver.then(|| {
             self.inner.laid_out.read(|owner, anchor_id| {
                 let (constraints, _) = owner.sliver_layout(anchor_id)?;
-                let reversed = matches!(
-                    constraints.axis_direction,
-                    AxisDirection::BottomToTop | AxisDirection::RightToLeft
-                );
+                let reversed = constraints
+                    .growth_direction
+                    .apply_to_axis_direction(constraints.axis_direction)
+                    .is_reversed();
                 Some((constraints.axis(), reversed))
             })
         });

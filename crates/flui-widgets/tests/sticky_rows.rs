@@ -62,7 +62,7 @@ const LISTS: [Lazy; 2] = [Lazy::Measured, Lazy::Authored];
 
 /// Every row `ROW` high, whatever the window.
 #[derive(Debug)]
-struct Uniform;
+pub(crate) struct Uniform;
 
 impl ItemExtentDelegate for Uniform {
     fn extent(&self, _index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
