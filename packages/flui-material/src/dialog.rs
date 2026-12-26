@@ -550,11 +550,9 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 ///
 /// Return value: a [`RouteResult<T>`], a future of `Option<T>`: `Some(value)`
 /// for the value the dialog was popped with, `None` when it closed without one.
-/// `T` stays on
-/// the owner thread and needs no `Send`. A call made while the UI runtime
-/// builds, or from a page that has left its navigator or whose run has left its
-/// Router, pushes nothing and
-/// answers [`PageError`].
+/// `T` stays on the owner thread and needs no `Send`. A call made while the UI
+/// runtime builds, or from a page that has left its navigator or whose run has
+/// left its Router, pushes nothing and answers [`PageError`].
 ///
 /// **Not ported**, and named:
 ///

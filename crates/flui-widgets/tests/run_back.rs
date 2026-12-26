@@ -260,7 +260,7 @@ fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
         ("the page pops", |_, top, _| page(top).pop() == Ok(true)),
         ("its back button", |_, top, _| page(top).maybe_pop()),
         ("the shell pops", |seen, _, _| {
-            page(&seen.shell).pop_with(7) == Ok(true)
+            page(&seen.shell).pop() == Ok(true)
         }),
         ("the shell's back button", |seen, _, _| {
             page(&seen.shell).maybe_pop()

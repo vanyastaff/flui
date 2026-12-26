@@ -167,7 +167,8 @@ impl PageHandle {
     ///
     /// As [`pop`](Self::pop), and [`PageError::ResultType`] when the route is
     /// current and returns another type than `T`. A refused or unpopped `value`
-    /// is dropped after every navigator borrow is released.
+    /// is dropped after every navigator borrow is released: also under
+    /// `Ok(false)`, which a route whose own `result_type` navigates gets too.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
         self.current()?.map_or(Ok(false), |navigator| {
             self.pop_on(&navigator, &mut Some(AnyResult::new(value)))
@@ -192,11 +193,19 @@ impl PageHandle {
             return Ok(navigator.pop_erased(result.take()));
         };
         // An entry of the page's own history goes before the page.
-        if stack.is_top_page(self.route) && navigator.pops_internally(self.route) {
-            stack.result_type(self.route).map_or(Ok(()), refused)?;
-            return Ok(
-                navigator.current() == Some(self.route) && navigator.pop_erased(result.take())
-            );
+        let pops_internally =
+            || stack.is_top_page(self.route) && navigator.pops_internally(self.route);
+        if pops_internally() {
+            if result.is_some() {
+                let declared = stack.result_type(self.route);
+                // The route's own code ran: what this would take is covered or
+                // gone.
+                if self.current()?.is_none() || !pops_internally() {
+                    return Ok(false);
+                }
+                declared.map_or(Ok(()), refused)?;
+            }
+            return Ok(navigator.pop_erased(result.take()));
         }
         stack
             .pop(self.route, result)

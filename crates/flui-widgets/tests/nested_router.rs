@@ -24,11 +24,13 @@ use std::time::Duration;
 use flui_foundation::Listenable;
 use flui_testing::scenario::Tester;
 use flui_view::navigation::RouteParseError;
-use flui_widgets::__test_access::NavigatorHandle;
+use flui_widgets::__test_access::{LocalHistoryEntry, LocalHistoryHandle, NavigatorHandle};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Outlet, PageHandle, PopScope, PopupRoute, Restore, ResultType, RouterError, SizedBox,
 };
+
+use crate::navigator::local_history::HandleProbe;
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -861,28 +863,81 @@ impl Routable for Asked {
     }
 }
 
-#[test]
-fn a_pop_whose_route_navigates_as_it_is_asked_its_type_pops_nothing() {
-    let handle = Rc::new(RefCell::new(None));
+/// `[Home, First]` mounted: the handles of the Router and of `First`'s page,
+/// and that page's own history.
+fn open_asked() -> (Tester, RouterHandle<Asked>, PageHandle, LocalHistoryHandle) {
+    let handles = Rc::new(RefCell::new(None));
+    let local = Rc::new(RefCell::new(None));
     let router = Router::new(Asked::Home, {
-        let handle = Rc::clone(&handle);
-        move |_: &Asked, ctx: &dyn BuildContext| {
-            *handle.borrow_mut() = Router::<Asked>::of(ctx).ok();
-            SizedBox::new(10.0, 10.0).boxed()
+        let (handles, local) = (Rc::clone(&handles), Rc::clone(&local));
+        move |route: &Asked, ctx: &dyn BuildContext| {
+            if *route != Asked::First {
+                return SizedBox::new(10.0, 10.0).boxed();
+            }
+            *handles.borrow_mut() = Router::<Asked>::of(ctx).ok().zip(PageHandle::of(ctx));
+            HandleProbe {
+                sink: Rc::clone(&local),
+            }
+            .boxed()
         }
     })
     .restore(Restore::new(vec![Asked::Home, Asked::First]));
     let mut t = Tester::mount(router);
     settle(&mut t);
-    let router = handle.borrow().clone().expect("a page was built");
-    DETOUR.set(Some(Box::new({
-        let router = router.clone();
-        move || router.push(Asked::Second).expect("a push")
-    })));
-    assert_eq!(router.pop_with(7_u32), Ok(false));
-    settle(&mut t);
-    assert_eq!(router.stack(), [Asked::Home, Asked::First, Asked::Second]);
-    assert_eq!(router.pop(), Ok(true));
-    assert_eq!(router.pop_with(7_u32), Ok(true));
-    assert_eq!(router.stack(), [Asked::Home]);
+    let (router, page) = handles.borrow().clone().expect("the page was built");
+    let local = local.borrow().clone().expect("the page has a history");
+    (t, router, page, local)
+}
+
+/// Pops with 7 through the Router or through the page: whether it popped.
+type PopsSeven = fn(&RouterHandle<Asked>, &PageHandle) -> bool;
+
+#[test]
+fn a_pop_whose_route_navigates_as_it_is_asked_its_type_pops_nothing() {
+    let ways: [PopsSeven; 2] = [
+        |router, _| router.pop_with(7_u32).expect("the type is declared"),
+        |_, page| page.pop_with(7_u32).expect("the type is declared"),
+    ];
+    for pops in ways {
+        let (mut t, router, page, _) = open_asked();
+        DETOUR.set(Some(Box::new({
+            let router = router.clone();
+            move || router.push(Asked::Second).expect("a push")
+        })));
+        assert!(!pops(&router, &page));
+        settle(&mut t);
+        assert_eq!(router.stack(), [Asked::Home, Asked::First, Asked::Second]);
+        assert_eq!(router.pop(), Ok(true));
+        assert!(pops(&router, &page));
+        assert_eq!(router.stack(), [Asked::Home]);
+    }
+}
+
+#[test]
+fn a_page_asked_its_type_over_its_own_history_keeps_what_its_route_moved() {
+    // The route takes the history's entry itself, or covers the page.
+    let detours: [(fn(&RouterHandle<Asked>, &PageHandle), usize, bool); 2] = [
+        (|_, page| assert_eq!(page.pop(), Ok(true)), 2, true),
+        (
+            |router, _| router.push(Asked::Second).expect("a push"),
+            3,
+            false,
+        ),
+    ];
+    for (detour, entries, taken) in detours {
+        let (mut t, router, page, local) = open_asked();
+        let removed = Rc::new(Cell::new(0));
+        let _entry = local.add(LocalHistoryEntry::new().on_remove({
+            let removed = Rc::clone(&removed);
+            move || removed.set(removed.get() + 1)
+        }));
+        DETOUR.set(Some(Box::new({
+            let (router, page) = (router.clone(), page.clone());
+            move || detour(&router, &page)
+        })));
+        assert_eq!(page.pop_with(7_u32), Ok(false));
+        settle(&mut t);
+        assert_eq!(router.stack().len(), entries);
+        assert_eq!(removed.get(), usize::from(taken));
+    }
 }

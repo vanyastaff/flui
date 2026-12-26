@@ -177,7 +177,7 @@ impl<R: Routable> RouterHandle<R> {
     /// one, on the Router's navigator or on the `Outlet`'s that shows the
     /// top entry, else the top page.
     ///
-    /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
+    /// Answers `Ok(false)` and takes nothing when the only thing left is one
     /// page: a Router keeps its last page.
     ///
     /// # Errors
@@ -197,8 +197,9 @@ impl<R: Routable> RouterHandle<R> {
     /// declares ([`Routable::result_type`]), or a popup's own. The value goes
     /// to whoever holds the page's [`RouteResult`], and is dropped when nobody
     /// does.
-    /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
-    /// page; `value` is then dropped.
+    /// Answers `Ok(false)` and takes nothing when the only thing left is one
+    /// page, or when the route navigated as it was asked its `result_type`; `value` is
+    /// then dropped.
     ///
     /// # Errors
     ///
