@@ -133,8 +133,8 @@ impl StatelessView for Bar {
         let seen = Rc::clone(&self.seen);
         PopScope::new(SizedBox::new(10.0, 10.0))
             .can_pop(!(index && self.seen.index_refuses.get()))
-            .on_pop_invoked(move |_ctx, did_pop| {
-                let left = (top && did_pop).then(|| seen.on_leave.take()).flatten();
+            .on_pop_invoked(move |_ctx, pop| {
+                let left = (top && pop.outcome() == PopOutcome::Popped).then(|| seen.on_leave.take()).flatten();
                 if let Some(left) = left {
                     left();
                 }
@@ -204,7 +204,7 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
             let asked = Rc::clone(&pages);
             PopScope::new(Column::new(children))
                 .can_pop(!pages.refuses.get())
-                .on_pop_invoked(move |_ctx, _did_pop| asked.asked.set(asked.asked.get() + 1))
+                .on_pop_invoked(move |_ctx, _| asked.asked.set(asked.asked.get() + 1))
                 .boxed()
         },
     )

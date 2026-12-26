@@ -27,6 +27,7 @@
 // `pub(crate)` only so `crate::__test_access` can re-export the items the
 // integration tests still reach (ADR-0083 §4); nothing here is public.
 mod anchored_page;
+pub(crate) mod awaited_result;
 pub(crate) mod back_gesture;
 pub(crate) mod back_root;
 pub(crate) mod binding;
@@ -72,7 +73,7 @@ pub use page_handle::{PageError, PageHandle};
 pub use page_route::{PageRoute, PopupRoute};
 pub use page_transitions::{PageTransitionBuilder, PageTransitions};
 pub use parallax_transition::ParallaxPageTransition;
-pub use pop_scope::{PopInvokedCallback, PopScope};
+pub use pop_scope::{PopInvoked, PopOutcome, PopScope};
 pub use result::{ResultType, RouteResult};
 pub use route::{PushCompletion, Route, RouteId, RouteSettings};
 

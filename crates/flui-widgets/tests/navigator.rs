@@ -222,7 +222,7 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
         let outcomes = Rc::clone(&outcomes_for_scope);
         let scope = PopScope::new(SizedBox::new(10.0, 10.0))
             .can_pop(!blocking_for_page.get())
-            .on_pop_invoked(move |_ctx, did_pop| outcomes.borrow_mut().push(did_pop));
+            .on_pop_invoked(move |_ctx, pop| outcomes.borrow_mut().push(pop.outcome()));
         scope.into_view().boxed()
     }));
     harness.tick();

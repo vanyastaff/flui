@@ -455,7 +455,7 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
                         let invoked = Rc::clone(&invoked);
                         PopScope::new(page)
                             .can_pop(false)
-                            .on_pop_invoked(move |_ctx, did_pop| invoked.borrow_mut().push(did_pop))
+                            .on_pop_invoked(move |_ctx, pop| invoked.borrow_mut().push(pop.outcome()))
                             .into_view()
                             .boxed()
                     }
@@ -1110,8 +1110,8 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
                                 let root_invoked = Rc::clone(&root_invoked);
                                 PopScope::new(SizedBox::new(10.0, 10.0))
                                     .can_pop(root_can_pop.get())
-                                    .on_pop_invoked(move |_ctx, did_pop| {
-                                        root_invoked.borrow_mut().push(did_pop);
+                                    .on_pop_invoked(move |_ctx, pop| {
+                                        root_invoked.borrow_mut().push(pop.outcome());
                                     })
                                     .into_view()
                                     .boxed()

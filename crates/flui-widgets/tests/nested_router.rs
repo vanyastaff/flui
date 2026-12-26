@@ -489,7 +489,7 @@ fn push_popup(seen: &Seen, popped: impl Fn() + 'static) {
         move |_ctx, _animation, _secondary| {
             let popped = Rc::clone(&popped);
             PopScope::new(SizedBox::new(10.0, 10.0))
-                .on_pop_invoked(move |_ctx, _did_pop| popped())
+                .on_pop_invoked(move |_ctx, _| popped())
                 .boxed()
         },
     )));
@@ -629,7 +629,7 @@ fn a_pop_whose_catch_up_covers_the_run_moves_nothing_more() {
         drop(
             inner.push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
                 PopScope::new(SizedBox::new(10.0, 10.0))
-                    .on_pop_invoked(|_ctx, _did_pop| fails())
+                    .on_pop_invoked(|_ctx, _| fails())
                     .boxed()
             })),
         );

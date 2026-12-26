@@ -9,13 +9,13 @@ use flui_foundation::MutatedDuringBuild;
 use flui_view::navigation::{RouteParseError, RoutePath};
 use smallvec::SmallVec;
 
-use super::entry_result::EntryResult;
 use super::guard::{NavigationCause, Redirects, Stopped, leaves_out_root};
 use super::handle::RouterError;
 use super::placement::{PopTarget, StartedRuns};
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, stack_of};
 use super::run::{EntryKey, RunKey, RunPath};
+use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{NavigatorHandle, ResultType, RouteId};
 
@@ -116,7 +116,7 @@ impl<R: Routable> RouterShared<R> {
         &self,
         route: Rc<R>,
         within: Option<RunKey>,
-        mut result: Option<Box<dyn EntryResult>>,
+        mut result: Option<Box<dyn AwaitedResult>>,
     ) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;

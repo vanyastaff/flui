@@ -81,6 +81,7 @@
 // consumers and do not surface every knob. `ModalHandle::set_offstage` in
 // particular has no public caller until `Hero` drives it.
 
+use std::any::Any;
 use std::cell::Cell;
 #[expect(
     clippy::disallowed_types,
@@ -94,6 +95,7 @@ use std::time::Duration;
 use std::cell::OnceCell;
 
 use flui_animation::{Animation, Curve, ProxyAnimation, curves};
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_painting::styling::Color;
 use flui_view::prelude::*;
@@ -111,7 +113,7 @@ use super::overlay_route::{
 };
 use super::page_handle::{PageHandle, PageScope};
 use super::page_transitions::{AdoptedTransition, transitions_of};
-use super::pop_scope::{PopEntryRegistry, PopEntryScope};
+use super::pop_scope::{PopEntryRegistry, PopEntryScope, PopOutcome};
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 use super::route_keys::RouteKeys;
 use super::subtree::{RouteSubtreeAnchor, RouteSubtreeCell};
@@ -1318,12 +1320,19 @@ impl fmt::Debug for ModalHandle {
 }
 
 impl ModalHandle {
-    /// Deliver the pop-invoked callback (`did_pop`, …) to every `PopScope`
+    /// Tell a pop's outcome, and the value the route leaves with, to every `PopScope`
     /// registered in this route's page. Called by
     /// `NavigatorShared::apply` **outside** the history borrow — the callbacks
     /// are user code and may call back into the navigator.
-    pub(crate) fn notify_pop_invoked(&self, did_pop: bool) {
-        self.inner.pop_entries.notify_pop_invoked(did_pop);
+    pub(crate) fn notify_pop_invoked(
+        &self,
+        outcome: PopOutcome,
+        result: Option<&dyn Any>,
+        failure: &mut FirstPanic,
+    ) {
+        self.inner
+            .pop_entries
+            .notify_pop_invoked(outcome, result, failure);
     }
 
     /// Make this route's focus scope the active one and restore the focus it
@@ -1585,10 +1594,10 @@ impl<T: 'static> Route for ModalRoute<T> {
     /// The route-level hook only. The user-facing `PopScope` fan-out is **not** fired from here: this runs inside
     /// the flush, under the history borrow, where a user callback calling back
     /// into the navigator panics on a second borrow. The flush owes the fan-out through
-    /// `FlushOutcome::pop_invoked`, and `apply` delivers it via
+    /// `FlushOutcome::deferred`, and `apply` delivers it via
     /// `ModalHandle::notify_pop_invoked` outside the borrow.
-    fn on_pop_invoked(&mut self, did_pop: bool) {
-        self.transition.on_pop_invoked(did_pop);
+    fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {
+        self.transition.on_pop_invoked(outcome, result);
     }
 
     /// Close the relay **before** `TransitionRoute::dispose` drops the controller:

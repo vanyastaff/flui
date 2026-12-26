@@ -883,8 +883,8 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
             let recorded = Rc::clone(&recorded);
             PopScope::new(control("home", &counts))
                 .can_pop(allow_pop.get())
-                .on_pop_invoked(move |_ctx, did_pop| {
-                    recorded.borrow_mut().push(did_pop);
+                .on_pop_invoked(move |_ctx, pop| {
+                    recorded.borrow_mut().push(pop.outcome());
                 })
                 .into_view()
                 .boxed()

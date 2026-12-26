@@ -22,7 +22,6 @@ use flui_view::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use super::entry_result::EntryResult;
 use super::level::{LevelHost, NestedValue, RootLevel, RouteValue};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared, blank_route};
@@ -30,6 +29,7 @@ use super::run::{
     EntryKey, LevelPage, PageContent, RunKey, RunPath, RunPlacement, RunRecord, RunScopeData,
     ShellContent, ShellRoute, Shown,
 };
+use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::page_stack::{OfEntry, PagesOf};
 use crate::navigator::route::AnyResult;
@@ -104,7 +104,7 @@ pub(super) type PreparedPages = FxHashMap<Shown, EntryPage>;
 /// results of the entries that left, which complete as they drop.
 pub(super) type Retired = (
     RouterRetiredValues<RunRecord>,
-    RouterRetiredValues<Box<dyn EntryResult>>,
+    RouterRetiredValues<Box<dyn AwaitedResult>>,
 );
 
 /// How one navigator, the outer one or an `Outlet`'s, follows the entries.
@@ -899,7 +899,7 @@ impl<R: Routable> RouterShared<R> {
                 .extract_if(|run, _| !held.contains(run))
                 .map(|(_, record)| record)
                 .collect();
-            let left: Vec<Box<dyn EntryResult>> = self
+            let left: Vec<Box<dyn AwaitedResult>> = self
                 .results
                 .borrow_mut()
                 .extract_if(.., |(key, _)| !stack.iter().any(|entry| entry.key == *key))
@@ -915,10 +915,10 @@ impl<R: Routable> RouterShared<R> {
         (RouterRetiredValues(released), RouterRetiredValues(left))
     }
 
-    /// Give `value` to the result of the entry `key`, which leaves with it.
-    /// Gives it back when nobody waits for a value of its type: the caller
-    /// drops it once the entry is off the stack, since its `Drop` may
-    /// navigate.
+    /// Give `value` to the result of the entry `key`, which no page shows, as
+    /// it is popped with it. Gives it back when nobody waits for a value of its
+    /// type: the caller drops it once the entry is off the stack, since its
+    /// `Drop` may navigate.
     pub(super) fn give(&self, key: EntryKey, value: AnyResult) -> Option<AnyResult> {
         let mut results = self.results.borrow_mut();
         match results.iter_mut().find(|(entry, _)| *entry == key) {
@@ -955,7 +955,7 @@ impl<R: Routable> RouterShared<R> {
         shared: usize,
         entry: RouterEntry<R>,
         started: &mut StartedRuns,
-        result: &mut Option<Box<dyn EntryResult>>,
+        result: &mut Option<Box<dyn AwaitedResult>>,
         holds: &dyn Fn() -> bool,
     ) -> Result<(), RouterEntry<R>> {
         let runs = RunPath::from_slice(&entry.runs[..shared]);
@@ -1001,7 +1001,7 @@ impl<R: Routable> RouterShared<R> {
     pub(super) fn add_top(
         &self,
         entry: RouterEntry<R>,
-        result: Option<Box<dyn EntryResult>>,
+        result: Option<Box<dyn AwaitedResult>>,
         started: &mut StartedRuns,
     ) {
         self.results

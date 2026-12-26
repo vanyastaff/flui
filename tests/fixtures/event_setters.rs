@@ -62,7 +62,9 @@ fn navigation(
     count: Signal<u32>,
 ) -> (PopScope, PageView, RefreshIndicator) {
     (
-        pop.on_pop_invoked(move |ctx, popped| count.set(ctx, u32::from(popped))),
+        pop.on_pop_invoked(move |ctx, pop| {
+            count.set(ctx, u32::from(pop.outcome() == PopOutcome::Popped))
+        }),
         pages.on_page_changed(move |ctx, page| {
             let _ = count.set(ctx, u32::try_from(page).unwrap_or(u32::MAX));
         }),

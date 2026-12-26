@@ -27,7 +27,7 @@ enum Event {
     DidPopNext(RouteId),
     DidChangeNext(Option<RouteId>),
     DidChangePrevious(Option<RouteId>),
-    OnPopInvoked(bool),
+    OnPopInvoked(PopOutcome),
     Dispose,
 }
 
@@ -115,8 +115,8 @@ impl Route for Probe {
         self.record(Event::DidChangePrevious(previous));
     }
 
-    fn on_pop_invoked(&mut self, did_pop: bool) {
-        self.record(Event::OnPopInvoked(did_pop));
+    fn on_pop_invoked(&mut self, outcome: PopOutcome, _: Option<&dyn Any>) {
+        self.record(Event::OnPopInvoked(outcome));
     }
 
     fn dispose(&mut self) {

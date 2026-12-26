@@ -46,6 +46,7 @@ use flui_view::BuildContextExt;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 
+use super::awaited_result::LeavingResult;
 use super::binding::{
     PopPacing, RouteBinding, RouteCommand, RouteRegistries, RouteVsync, TransitionGroup,
     TransitionPeer,
@@ -59,8 +60,9 @@ use super::history::{DeferredEffect, FlushOutcome, RouteHistory};
 use super::modal_route::ModalHandle;
 use super::observer::{NavigatorObserver, Notification, deliver};
 use super::overlay_route::NavigatorRoute;
-use super::page_stack::PagesOf;
+use super::page_stack::{OfEntry, PagesOf};
 use super::page_transitions::{AdoptedTransitions, PageTransitions};
+use super::pop_scope::PopOutcome;
 use super::result::{ResultType, RouteResult};
 use super::route::{AnyResult, RouteId, RoutePopDisposition, UndeliveredResult};
 use super::subtree::RouteSubtree;
@@ -407,9 +409,8 @@ impl NavigatorShared {
     /// panic propagates once all of them have run.
     fn apply(&self, mut outcome: FlushOutcome) {
         let mut failure = flui_foundation::panic::FirstPanic::new();
-        let mut not_taken = Vec::new();
-        // Values of a Router's pages that nobody waits for.
-        let mut unawaited = Vec::new();
+        // What the routes of this flush left with, completed last.
+        let mut leaving = Vec::new();
         // 0. Everything the flush owed to user code, **in the order it was
         //    produced** — a multi-pass flush must not deliver a later pass's
         //    refusal ahead of an earlier pass's pop — and before the observers
@@ -433,36 +434,39 @@ impl NavigatorShared {
             let post_frame = self.post_frame.borrow().clone();
             for effect in std::mem::take(&mut outcome.deferred) {
                 match effect {
-                    DeferredEffect::PopInvoked(route, did_pop) => {
+                    DeferredEffect::Popped(mut left) => {
+                        let route = left.route;
+                        let value = left.value.as_ref().map(AnyResult::as_any);
+                        if let Some(stack) = self.page_stack().filter(|stack| stack.owns(route)) {
+                            // Claimed before a scope runs: one that navigates
+                            // may have the entry leave its stack, which would
+                            // complete the result with no value.
+                            left.awaited = stack.claim_result(route);
+                            for (inner, page) in stack.pages_inside(route) {
+                                if let Some(modal) = inner.route_modal(page) {
+                                    modal.notify_pop_invoked(
+                                        PopOutcome::Popped,
+                                        value,
+                                        &mut failure,
+                                    );
+                                }
+                            }
+                        }
                         let modals =
                             modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
                         if let Some(modal) = modals.get(&route) {
-                            failure.contain(|| modal.notify_pop_invoked(did_pop));
+                            modal.notify_pop_invoked(PopOutcome::Popped, value, &mut failure);
+                        }
+                        leaving.push(left);
+                    }
+                    DeferredEffect::PopRefused(route) => {
+                        let modals =
+                            modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
+                        if let Some(modal) = modals.get(&route) {
+                            modal.notify_pop_invoked(PopOutcome::Refused, None, &mut failure);
                         }
                     }
-                    DeferredEffect::NotTaken {
-                        route,
-                        expected,
-                        value,
-                    } => {
-                        // Whatever is left is dropped below, once the pop is
-                        // told: its `Drop` may navigate.
-                        let mut value = Some(value);
-                        let is_page = self
-                            .page_stack()
-                            .is_some_and(|stack| stack.give_result(route, &mut value));
-                        if let Some(value) = value {
-                            if is_page {
-                                unawaited.push(value);
-                            } else {
-                                not_taken.push(UndeliveredResult::TypeMismatch {
-                                    route,
-                                    expected,
-                                    value,
-                                });
-                            }
-                        }
-                    }
+                    DeferredEffect::Completed(left) => leaving.push(left),
                     DeferredEffect::LocalHistoryPopped(route) => {
                         let modals =
                             modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
@@ -553,11 +557,12 @@ impl NavigatorShared {
             };
             failure.contain(|| self.overlay.rearrange(&ordered));
         }
-        failure.contain(|| report_undelivered("pop", not_taken));
-        for value in unawaited {
-            failure.retire(value);
-        }
         failure.retire(outcome);
+        // Last: a task that waits for a result, or the value's own `Drop`, may
+        // navigate, and finds the navigator and its stack settled.
+        for left in leaving {
+            complete(left, &mut failure);
+        }
         failure.resume();
     }
 
@@ -689,13 +694,13 @@ impl NavigatorShared {
     }
 
     /// Complete every still-pending route result with no value: the
-    /// navigator is unmounting, and no pop will ever deliver them. The
-    /// completions are prepared under the history borrow and run, waking their
-    /// awaiting tasks, after it is released; each runs under `first`.
+    /// navigator is unmounting, and no pop will ever deliver them. They are
+    /// claimed under the history borrow and complete, waking their awaiting
+    /// tasks, after it is released; each under `first`.
     fn complete_terminal_results(&self, first: &mut flui_foundation::panic::FirstPanic) {
-        let completions = self.history.borrow_mut().terminal_result_completions();
-        for complete in completions {
-            first.contain(complete);
+        let results = self.history.borrow_mut().claim_results();
+        for result in results {
+            first.retire(result);
         }
     }
 
@@ -821,6 +826,41 @@ impl NavigatorShared {
         }
         (value, committed, undelivered)
     }
+}
+
+/// Give what a route left with to whoever awaits it, and wake them.
+///
+/// A page of a Router's stack leaves with a value nobody waits for when it was
+/// pushed without `push_for_result`, or by a redirect of a push that awaits
+/// another type: that is dropped with no report (ADR-0443 §6).
+fn complete(left: LeavingResult, failure: &mut flui_foundation::panic::FirstPanic) {
+    let LeavingResult {
+        route,
+        expected,
+        value,
+        mut awaited,
+    } = left;
+    let was_awaited = awaited.is_some();
+    let untaken = value.and_then(|value| match &mut awaited {
+        Some(awaited) => awaited.give(value),
+        None => Some(value),
+    });
+    failure.retire(awaited);
+    let Some(value) = untaken else { return };
+    if expected == ResultType::of::<OfEntry>() {
+        failure.retire(value);
+        return;
+    }
+    let undelivered = if was_awaited {
+        UndeliveredResult::TypeMismatch {
+            route,
+            expected,
+            value,
+        }
+    } else {
+        UndeliveredResult::no_target(value)
+    };
+    failure.contain(|| report_undelivered("pop", vec![undelivered]));
 }
 
 /// Drop caller-supplied results the history could not deliver, and say so.
