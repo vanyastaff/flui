@@ -9,7 +9,6 @@ use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::RoutePath;
 
 use super::__derive::Nest;
-use super::entry_result::EntryResult;
 use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
@@ -17,6 +16,7 @@ use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
 use super::run::NestLevel;
+use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::route::AnyResult;
 
 /// The stack a handle of `R` reads and edits, whatever the route type of the
@@ -42,7 +42,7 @@ pub(super) trait StackCore<R: Routable> {
     fn can_pop(&self) -> bool;
 
     /// Push `route`, whose entry owns `result`.
-    fn push(&self, route: R, result: Option<Box<dyn EntryResult>>) -> Result<(), RouterError>;
+    fn push(&self, route: R, result: Option<Box<dyn AwaitedResult>>) -> Result<(), RouterError>;
 
     /// Replace the top route with `route`.
     fn replace(&self, route: R) -> Result<(), RouterError>;
@@ -102,7 +102,7 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
         self.stack.borrow().len() > 1
     }
 
-    fn push(&self, route: R, result: Option<Box<dyn EntryResult>>) -> Result<(), RouterError> {
+    fn push(&self, route: R, result: Option<Box<dyn AwaitedResult>>) -> Result<(), RouterError> {
         RouterShared::push(self, Rc::new(route), None, result)
     }
 
@@ -227,7 +227,7 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
     fn push(
         &self,
         route: P::Child,
-        result: Option<Box<dyn EntryResult>>,
+        result: Option<Box<dyn AwaitedResult>>,
     ) -> Result<(), RouterError> {
         self.edit(|router| router.push_in(self.run, self.wrap(route), result))
     }
