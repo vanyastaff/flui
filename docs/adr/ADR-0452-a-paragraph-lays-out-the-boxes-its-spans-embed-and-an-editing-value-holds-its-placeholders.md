@@ -922,10 +922,13 @@ pub(super) struct ScopeData {
   the text is in (`PipelineOwner::presents_to_semantics`, in `flui-rendering`). Every paragraph on
   the way up answers for its own placeholder, whether it is a text of the area or a `RichText`,
   and by the record paint and the semantics walk read (§5). While semantics is on the last
-  publication is the answer, which is formed by the same tests, and an empty paragraph, which
-  publishes no node, is asked for in the tree. A dialog over the page keeps the reader out of it
-  and hides nothing of it, so only what stands inside the area is asked for its children. Where
-  a text is shown is its lines within the clip of every paragraph around it. Both are derived at
+  publication is the answer, and an empty paragraph, which publishes no node, is asked for in the
+  tree. The walk that forms the publication asks each render object the same and leaves out more: a
+  child the last layout did not place or whose place is not finite, what a clip leaves nothing of,
+  and what stands before a sibling that blocks it (`blocks_previous_siblings`). A dialog over the
+  page keeps the reader out of it and hides nothing of it, so only what stands inside the area is
+  asked for its children. Where a text is shown is its lines within the clip of every paragraph
+  around it. Both are derived at
   each read (`shown.rs`), and the order, the copy, the pointer and the keys read no other answer.
 - **One order.** `reading_order` (`mod.rs:986`) orders the texts that have no host as on
   `main` and lists each nested text after its host, by ordinal, under the text that has a place in
@@ -933,7 +936,9 @@ pub(super) struct ScopeData {
   area's own. A nested text that is not presented keeps its place, so an end of the selection in it
   is still one place of its host, and takes no other part: it is not copied, no pointer finds it,
   and no key steps into it. A text with no host that is not presented has no place, and a selection
-  with an end in it covers nothing until it is presented again. `Ordered` (`input.rs:125`) carries
+  with an end in it covers nothing until it is presented again. Each text keeps the part it has
+  until then, for when the page is back; a text that joins meanwhile is given one with the next
+  change of the texts or of the selection. `Ordered` (`input.rs:125`) carries
   the host's place in the order, the placeholder's byte and whether the text is presented. One
   function compares two positions by that rule, and the two places that each compare `(rank, byte)`
   today call it: `covered` (`mod.rs:860`) and `compare` (`input.rs:474`). With semantics on, the
@@ -947,22 +952,24 @@ pub(super) struct ScopeData {
   character for the earlier end, before it for the later one. A selection from P to Q, or between
   two bytes of P on either side of the chip, so covers the chip's text whole. An end in a chip that
   an ellipsis comes to hide stands at the chip's placeholder in the same way: the selection is
-  where it was, the listener hears nothing, the copy is what of it is presented, and the chip's
-  text is highlighted as before once there is room for it. The document selection published to
+  where it was, the listener hears nothing, the copy is what of it is presented, a touch handle of
+  that end hangs from the chip's place, and the chip's text is highlighted as before once there is
+  room for it. The document selection published to
   assistive technology names no text the publication leaves out, so it is withheld until then.
 - **The highlight.** P's part covers the placeholder, and P paints that highlight over the
-  chip (§5). A nested text whose placeholder its host's part covers is given no part to
-  paint, so the chip is tinted once. A nested text that holds an end paints its own part,
-  and its host's part stops at the placeholder.
+  chip (§5). A nested text whose placeholder its host's part covers, on a shown line or on one a
+  line limit cuts, is given no part to paint, so the chip is tinted once at every width. A nested
+  text that holds an end paints its own part, and its host's part stops at the placeholder.
 - **A part is kept by what bounds it.** Each side of the part of a text is the text's own edge, a
   byte the selection's end stands at, or the place beside a nested text that holds the end
   (`Bound`, `covered_part.rs`), and the bytes to highlight are derived from that. They are derived
   again in the build that changes the text's words and in the build that moves the nested text's
   ordinal, so an edit of the sentence, or a chip put in before the one that holds an end, moves the
   highlight in the frame it is shown in. An end that stands at a byte stays at that byte, in a text
-  with widgets as in one without. Where a change can alter which texts lie between the ends, as when a
-  text joins the area, a chip moves, or the words of a text with chips change, the parts are given
-  anew after the frame, from the order of that frame.
+  with widgets as in one without. An empty text between the ends has a part too, so the words it is
+  given are highlighted as they are copied. Where a change can alter which texts lie between the
+  ends, as when a text joins the area, a chip moves, or the words of a text with chips change, the
+  parts are given anew after the frame, from the order of that frame.
 - **`joined`** writes the parts of the presented texts in that order: a line break between two texts
   that have no host, a nested text's part at its placeholder with nothing before or after it, one
   space between two texts under one placeholder, and no placeholder's character. P to Q copies
@@ -980,7 +987,7 @@ pub(super) struct ScopeData {
   `:818`) read the lines of the text with no host: a moving end in a nested text is taken
   from its placeholder there.
 - **A text that leaves.** A nested text that leaves while it holds an end hands the end on
-  as any text does (`keep_what_remains`, `mod.rs:778`): to the edge of what stays
+  as any text does (`settle_selection`, `selection_area/mod.rs`): to the edge of what stays
   highlighted, which is its host's part beside the placeholder. A host that leaves takes
   its nested texts with it.
 - **A field's chip joins no area.** A field owns the selection of its own text and is no text
@@ -2028,6 +2035,10 @@ Each change carries its `changelog.d` fragment (§8).
   `an_end_in_a_text_whose_chip_passes_it_selects_the_other_way`,
   `a_selection_from_a_chip_follows_a_chip_inserted_before_it`,
   `a_text_that_joins_a_selection_is_highlighted`,
+  `an_empty_text_in_a_selection_is_highlighted_once_it_has_words` (between two texts, and beside the
+  end in a chip),
+  `a_selection_on_a_page_that_is_not_shown_stands_as_texts_join` (with semantics on and off),
+  `a_chip_past_a_line_limit_is_tinted_once_when_there_is_room_for_it`,
   `a_chip_that_leaves_hands_its_end_to_the_text_around_it`,
   `select_all_takes_a_text_in_a_chip_in_its_place`,
   `the_line_keys_take_an_end_in_a_chip_from_its_place_in_the_line`,

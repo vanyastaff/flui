@@ -120,9 +120,8 @@ impl SelectionMembership {
     /// The part of the text the selection covers, `None` where it covers
     /// nothing.
     pub(in crate::text) fn highlight(&self) -> Option<Highlight> {
-        let range = self.entry.part.borrow().as_ref()?.bytes();
-        (!range.is_empty()).then(|| Highlight {
-            range,
+        Some(Highlight {
+            range: self.entry.highlighted()?,
             color: self.color,
             handles: self.entry.handles.get(),
         })

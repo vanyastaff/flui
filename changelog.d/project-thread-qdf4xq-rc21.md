@@ -33,3 +33,8 @@
 - **`flui-semantics`**: `SemanticsOwner::document_texts` lists a text nested in another text, after that one. It listed
   the outer one alone.
 - **`flui-painting`**: `InlineSpan::to_semantics_text` leaves a placeholder out. It read as a U+FFFC.
+
+### Fixed
+
+- **`flui-widgets`**: an empty text between the ends of a `SelectionArea`'s selection is highlighted once it has words.
+  They were copied and not highlighted.

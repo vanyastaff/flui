@@ -721,12 +721,28 @@ impl SelectionModel {
         }
     }
 
-    /// Hands the texts the links of the ends they hold, or none, after the
-    /// handles were shown or hidden; the selection itself is unchanged.
+    /// Derives again what each text highlights and which ends it holds the links of; the selection
+    /// itself is unchanged.
+    ///
+    /// Where an end is in a text that has no place in the order, as one on a page that is covered,
+    /// no part can be derived: each text keeps the one it has for when the page is back, one that
+    /// joins has none until the parts are next derived, and the links of hidden handles are withdrawn
+    /// all the same.
     fn republish_ends(&self, failure: &mut FirstPanic) {
         let selection = self.selection.borrow().clone();
-        let covered = selection.and_then(|selection| self.covered(&selection));
-        self.highlight(covered.as_ref(), failure);
+        let covered = selection
+            .as_ref()
+            .and_then(|selection| self.covered(selection));
+        if selection.is_none() || covered.is_some() {
+            self.highlight(covered.as_ref(), failure);
+        } else if !self.handles.shown.get() {
+            let entries = self.registry.entries.borrow().clone();
+            for entry in entries {
+                if entry.handles.take() != (None, None) {
+                    failure.contain(|| entry.schedule_rebuild());
+                }
+            }
+        }
     }
 
     /// The direction the area reads in.
@@ -799,8 +815,8 @@ impl SelectionModel {
     }
 
     /// Settles the selection over the texts as they are now. While both of its ends are in texts of
-    /// the area, each text is given the part it covers in their order now, and nobody is told: the
-    /// selection is where it was.
+    /// the area, each text is given the part it covers in their order now, where they have one
+    /// ([`republish_ends`](Self::republish_ends)), and nobody is told: the selection is where it was.
     ///
     /// Otherwise it moves each end held by a text that left onto the edge of what the
     /// selection still highlights in the texts that stay: an end on the
@@ -829,8 +845,8 @@ impl SelectionModel {
         let highlighted: Vec<DocumentPosition> = ordered
             .iter()
             .filter_map(|text| {
-                let range = text.entry.part.borrow().as_ref()?.bytes();
-                (!range.is_empty()).then(|| [text.at(range.start), text.at(range.end)])
+                let range = text.entry.highlighted()?;
+                Some([text.at(range.start), text.at(range.end)])
             })
             .flatten()
             .collect();
@@ -913,13 +929,11 @@ impl SelectionModel {
         }
         let mut changed = Vec::new();
         for (entry, (part, ends)) in entries.into_iter().zip(by_entry) {
-            let bytes =
-                |entry: &SelectableEntry| entry.part.borrow().as_ref().map(CoveredPart::bytes);
-            let before = bytes(&entry);
+            let before = entry.highlighted();
             *entry.part.borrow_mut() = part;
             self.registry.settle_part(&entry);
             let moved = entry.handles.replace(ends) != ends;
-            if bytes(&entry) != before || moved {
+            if entry.highlighted() != before || moved {
                 changed.push(entry);
             }
         }
@@ -1031,6 +1045,14 @@ struct SelectableEntry {
 }
 
 impl SelectableEntry {
+    /// The bytes the selection covers of the text; `None` where it covers none.
+    fn highlighted(&self) -> Option<Range<usize>> {
+        let part = self.part.borrow();
+        part.as_ref()
+            .map(CoveredPart::bytes)
+            .filter(|bytes| !bytes.is_empty())
+    }
+
     /// Builds the text again, for the part of it the selection covers.
     fn schedule_rebuild(&self) {
         let rebuild = self.rebuild.borrow().clone();
