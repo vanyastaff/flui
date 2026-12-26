@@ -683,6 +683,27 @@ pub(crate) mod local_history {
         );
         assert_eq!(drops.get(), 1, "its captures are dropped once");
     }
+
+    /// A handle that outlives its navigator keeps the stack, and no pop will
+    /// deliver what its pages were pushed for.
+    pub(crate) fn an_unmounting_navigator_completes_what_is_awaited() {
+        let built = Built::default();
+        let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+        handle.seed_initial(page(&built, "/"));
+        let stage = |mounted| Stage {
+            navigator: handle.clone(),
+            mounted,
+            pop_in_build: Rc::default(),
+        };
+        let mut harness = mount(stage(true));
+        let mut result = handle.push(page(&built, "/awaited"));
+        harness.tick();
+        assert_eq!(result.try_take(), None, "the page is shown");
+
+        harness.swap_root(stage(false));
+        harness.tick();
+        assert_eq!(result.try_take(), Some(None), "completed with no value");
+    }
 }
 
 // ============================================================================

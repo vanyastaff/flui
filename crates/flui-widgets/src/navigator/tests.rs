@@ -417,6 +417,20 @@ fn a_flush_a_hook_cut_still_owes_the_popped_value() {
     assert_eq!(result.try_take(), Some(None), "it ends with its route");
 }
 
+/// A refused pop reaches the hook of the route on top, with no value.
+fn a_refused_pop_reaches_the_routes_hook() {
+    let log: Log = Log::default();
+    let mut history = RouteHistory::new();
+    history.add_initial(Probe::new(&log));
+    log.borrow_mut().clear();
+    history.notify_pop_refused();
+    assert_eq!(
+        *log.borrow(),
+        [Event::OnPopInvoked(PopOutcome::Refused, None)]
+    );
+    drop(history.take_outcome());
+}
+
 // ============================================================================
 // 11. PURITY
 // ============================================================================
@@ -430,6 +444,10 @@ fn history_reentrancy_and_completion_contracts() {
         (
             "a_flush_a_hook_cut_still_owes_the_popped_value",
             a_flush_a_hook_cut_still_owes_the_popped_value,
+        ),
+        (
+            "a_refused_pop_reaches_the_routes_hook",
+            a_refused_pop_reaches_the_routes_hook,
         ),
         (
             "route_identity_exhaustion_preserves_history_authority",
