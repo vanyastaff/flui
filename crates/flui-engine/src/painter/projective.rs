@@ -152,8 +152,18 @@ impl FramePainter {
             return TransformScope::Saved;
         };
         let pivot = device.transform_point2(DVec2::ZERO);
-        let shown = self.clip_bounds();
-        let scale = projection.largest_scale(shown).clamp(1.0, MAX_SUPERSAMPLE);
+        // Judged over the whole viewport: a scale that followed the clip would redraw a damaged part
+        // of the layer at another one than the pixels beside it.
+        let viewport = match self.whole_demand() {
+            Ok(viewport) => viewport,
+            Err(error) => {
+                self.current_segment.budget.record_error(error);
+                return TransformScope::Saved;
+            }
+        };
+        let scale = projection
+            .largest_scale(viewport)
+            .clamp(1.0, MAX_SUPERSAMPLE);
         let supersample = DMat3::from_translation(pivot)
             * DMat3::from_scale(DVec2::splat(scale))
             * DMat3::from_translation(-pivot);

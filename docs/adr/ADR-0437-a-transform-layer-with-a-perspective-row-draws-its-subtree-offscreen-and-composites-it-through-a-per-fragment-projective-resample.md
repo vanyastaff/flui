@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-26 (§2: a pixel shows the mean of what it covers), 2026-12-23 (§1: coordinate queries, hits,
+- **Revised:** 2026-12-26 (§2: a pixel shows the mean of what it covers, the scale follows no clip), 2026-12-23 (§1: coordinate queries, hits,
   semantics, the contrast audit and what a matrix hides read the same flattened maps)
 - **Superseded-by:** [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
   for §3 only (a canvas refuses an op under a perspective row when it records it, so the engine
@@ -101,7 +101,8 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
   parent's affine transform `P`, the plane map `H`) and its inverse. A homography whose
   determinant is not normal (a card seen exactly edge on) draws nothing: the transform collapses.
 - **Supersampling.** The subtree draws under `S · P`, `S` a uniform scale about the layer's origin
-  by the largest magnification the projection shows over the visible region
+  by the largest magnification the projection shows over the whole viewport, whatever clips and damage
+  leave of it, so a partial frame draws the layer at the scale of the pixels beside it
   (`Homography::largest_scale`, the greatest singular value of its Jacobian at the corners of the
   output's preimage), clamped to `1.0..=MAX_SUPERSAMPLE` (2.0). The pass's map is `F · S⁻¹`.
 - **The pass.** `apply_resample` takes the map as a homogeneous `glam::DMat3`: each output texel
@@ -194,7 +195,8 @@ layer, which §2 draws.
   (one `DrawItem::Filter` with one `ImageFilterPass::Projective`; its output support is the
   projected corners' box grown by at most 6 px; its input frame exceeds the card's 200 x 100
   device pixels; the frame graph gives it a stage) and
-  `painter::tests::projective::a_layer_seen_edge_on_records_nothing_and_fails_nothing`.
+  `painter::tests::projective::a_layer_seen_edge_on_records_nothing_and_fails_nothing`,
+  and `painter::tests::projective::a_projective_layers_scale_does_not_follow_its_clip`.
 - §1's reading by everything but the engine: `a_box_under_two_turns_is_answered_where_it_is_drawn` and
   `a_hit_under_two_turns_reads_the_point_drawn_there` (`crates/flui-rendering/tests/nested_turns.rs`),
   `a_text_under_two_turns_is_judged_on_the_fill_it_is_drawn_on` (`tests/text_contrast.rs`), and in
