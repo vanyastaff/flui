@@ -245,7 +245,7 @@ impl<R: Routable> RouterShared<R> {
             let returning = if awaited {
                 RouterRetiredValues(Vec::new())
             } else {
-                self.returning(&route, self.top_entry().as_ref())
+                self.returning_at_top(&route, cause == NavigationCause::Replace)
             };
             let added = match &returning.0[..] {
                 [] => std::slice::from_ref(&route),

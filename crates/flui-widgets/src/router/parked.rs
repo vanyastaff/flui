@@ -14,7 +14,7 @@ use std::rc::Rc;
 use super::level::NestedValue;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{RunKey, RunPath};
+use super::run::{EntryKey, RunKey, RunPath};
 use crate::support::retirement::RetiredValues;
 
 /// The entries of one branch that its branched run does not show, bottom to
@@ -105,28 +105,62 @@ pub(super) fn of_one_branch<R: Routable, T: Borrow<R>>(stack: Vec<T>) -> Vec<T> 
     std::mem::take(&mut kept.0)
 }
 
+/// How many of the runs of `near` an entry for `route` is of the same variants
+/// and printed prefixes as, from the outermost in, and how many of those there
+/// are down to the innermost branched one.
+fn continued<R: Routable>(route: &R, near: &RouterEntry<R>) -> (usize, usize) {
+    let (mut value, mut other): (&dyn NestedValue, &dyn NestedValue) = (route, &*near.route);
+    let (mut all, mut branched) = (0, 0);
+    for level in 1..=near.runs.len() {
+        if !value.continues(other) {
+            break;
+        }
+        all = level;
+        if value.branch().is_some() {
+            branched = level;
+        }
+        let (Some(child), Some(under)) = (value.child(), other.child()) else {
+            break;
+        };
+        (value, other) = (child, under);
+    }
+    (all, branched)
+}
+
 impl<R: Routable> RouterShared<R> {
-    /// The runs an edit that puts `route` in the place of `near` keeps: those
-    /// down to the innermost branched one `route` continues, whose shell stays
-    /// whatever branch it goes to.
-    pub(super) fn branched_runs(route: &R, near: &RouterEntry<R>) -> RunPath {
-        let (mut value, mut other): (&dyn NestedValue, &dyn NestedValue) = (route, &*near.route);
-        let mut held = 0;
-        if is_branched(route) {
-            for level in 1..=near.runs.len() {
-                if !value.continues(other) {
-                    break;
-                }
-                if value.branch().is_some() {
-                    held = level;
-                }
-                let (Some(child), Some(under)) = (value.child(), other.child()) else {
-                    break;
-                };
-                (value, other) = (child, under);
+    /// The runs that an entry for `route`, placed on `next`, takes over from
+    /// `leaving`, the entries the edit takes off the stack: those down to a
+    /// branched one, whose shell stays whatever branch the entry is of. A run
+    /// that `route` continues from the entry below it comes first, and one that
+    /// `next` holds further down is not taken: a run is of consecutive entries.
+    pub(super) fn taken_over(
+        route: &R,
+        next: &[RouterEntry<R>],
+        leaving: &[RouterEntry<R>],
+    ) -> RunPath {
+        let mut taken = RunPath::new();
+        if !is_branched(route) || leaving.is_empty() {
+            return taken;
+        }
+        let below = next.last();
+        let below = below.map_or(&[][..], |below| &below.runs[..continued(route, below).0]);
+        for (at, near) in leaving.iter().enumerate() {
+            if at > 0 && leaving[at - 1].runs == near.runs {
+                continue;
+            }
+            let runs = &near.runs[..continued(route, near).1];
+            let free = runs
+                .iter()
+                .enumerate()
+                .all(|(depth, run)| match below.get(depth) {
+                    Some(below) => below == run,
+                    None => !next.iter().any(|entry| entry.runs.contains(run)),
+                });
+            if free && runs.len() > taken.len() {
+                taken = RunPath::from_slice(runs);
             }
         }
-        RunPath::from_slice(&near.runs[..held])
+        taken
     }
 
     /// Whether an entry for `route` over `near` switches the branch of a run
@@ -146,14 +180,50 @@ impl<R: Routable> RouterShared<R> {
         false
     }
 
+    /// The routes parked for the branch `route` goes to, when `route` is that
+    /// branch's root and an edit places it on `next`, with the entries `leaving`
+    /// taken off: what comes back in its place. Empty when `route` stands for
+    /// itself. `between` are the routes the edit places under it.
+    pub(super) fn returning_over(
+        &self,
+        route: &R,
+        next: &[RouterEntry<R>],
+        leaving: &[RouterEntry<R>],
+        between: &[Rc<R>],
+    ) -> RouterRetiredValues<Rc<R>> {
+        let taken = Self::taken_over(route, next, leaving);
+        let near = if !taken.is_empty() {
+            let near = leaving.iter().find(|near| near.runs.starts_with(&taken));
+            // One of the same branch under it is the stack that branch shows.
+            near.filter(|near| {
+                !between
+                    .iter()
+                    .any(|under| parts_at(&**under, &*near.route).is_some())
+            })
+        } else if between.is_empty() {
+            next.last()
+        } else {
+            None
+        };
+        self.returning(route, near)
+    }
+
+    /// [`returning_over`](Self::returning_over) for a push of `route`, or for
+    /// one that `replaces` the top entry.
+    pub(super) fn returning_at_top(&self, route: &R, replaces: bool) -> RouterRetiredValues<Rc<R>> {
+        if self.parked.borrow().is_empty() {
+            return RouterRetiredValues(Vec::new());
+        }
+        let entries = self.entries();
+        let kept = entries.0.len().saturating_sub(usize::from(replaces));
+        let (next, leaving) = entries.0.split_at(kept);
+        self.returning_over(route, next, leaving, &[])
+    }
+
     /// The routes parked for the branch `route` goes to from `near`, when
     /// `route` is that branch's root: what comes back in its place. Empty when
     /// `route` stands for itself.
-    pub(super) fn returning(
-        &self,
-        route: &R,
-        near: Option<&RouterEntry<R>>,
-    ) -> RouterRetiredValues<Rc<R>> {
+    fn returning(&self, route: &R, near: Option<&RouterEntry<R>>) -> RouterRetiredValues<Rc<R>> {
         let none = RouterRetiredValues(Vec::new());
         if self.parked.borrow().is_empty() {
             return none;
@@ -195,13 +265,22 @@ impl<R: Routable> RouterShared<R> {
         if same { parked } else { none }
     }
 
-    /// The entry parked with `route`, when one of `runs` is the branched run
+    /// The entry parked with `route`, unless `next` has it back already, when one
+    /// of `runs` is the branched run
     /// it is parked in.
-    pub(super) fn parked_entry(&self, route: &Rc<R>, runs: &[RunKey]) -> Option<RouterEntry<R>> {
+    pub(super) fn parked_entry(
+        &self,
+        route: &Rc<R>,
+        runs: &[RunKey],
+        next: &[RouterEntry<R>],
+    ) -> Option<RouterEntry<R>> {
         let parked = self.parked.borrow();
         let here = parked.iter().filter(|it| runs.contains(&it.branched));
         let mut entries = here.flat_map(|parked| &parked.entries);
-        entries.find(|it| Rc::ptr_eq(&it.route, route)).cloned()
+        let back = |it: &&RouterEntry<R>| next.iter().any(|entry| entry.key == it.key);
+        entries
+            .find(|it| Rc::ptr_eq(&it.route, route) && !back(it))
+            .cloned()
     }
 
     /// Take out of `next` the entries of a branch that the edit switches from,
@@ -266,6 +345,35 @@ impl<R: Routable> RouterShared<R> {
             None => true,
         });
         parked
+    }
+
+    /// Hold `parked`, those an edit found hidden before it ran the code of its
+    /// routes, which may have made edits: an entry one of them took off is not
+    /// held, and one branch of a run is held once. Hands back what gives way.
+    /// Runs no user code.
+    pub(super) fn hold_parked(&self, parked: Vec<Parked<R>>) -> Vec<RouterEntry<R>> {
+        let stack = self.stack.borrow();
+        let mut held = self.parked.borrow_mut();
+        let mut gone = Vec::new();
+        for mut run in parked {
+            let live = stack.iter().chain(held.iter().flat_map(|it| &it.entries));
+            let live: Vec<EntryKey> = live.map(|entry| entry.key).collect();
+            let (kept, left) = run
+                .entries
+                .into_iter()
+                .partition(|entry| live.contains(&entry.key));
+            run.entries = kept;
+            gone.extend::<Vec<_>>(left);
+            if run.entries.is_empty() {
+                continue;
+            }
+            let same = |it: &&mut Parked<R>| it.branched == run.branched && it.branch == run.branch;
+            match held.iter_mut().find(same) {
+                Some(place) => gone.extend(std::mem::replace(&mut place.entries, run.entries)),
+                None => held.push(run),
+            }
+        }
+        gone
     }
 
     /// Take out the parked entries whose branched run has left, and those of a

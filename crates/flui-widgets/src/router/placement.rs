@@ -632,7 +632,10 @@ impl<R: Routable> RouterShared<R> {
         else {
             return;
         };
-        let desired = self.desired(Some(run));
+        // The shell may mount after another branch has taken its place: it
+        // shows its own pages as it leaves.
+        let entries = RouterRetiredValues(self.entries_in(run));
+        let desired = Self::desired_in(&entries.0, Some(run), self.depth_of(run));
         let current = self.shown_on(&navigator);
         if !current
             .iter()
@@ -882,8 +885,8 @@ impl<R: Routable> RouterShared<R> {
         parked: Vec<Parked<R>>,
         result: Option<(EntryKey, Box<dyn AwaitedResult>)>,
     ) -> (Retired<R>, RouterRetiredValues<RouterEntry<R>>) {
+        let replaced = self.hold_parked(parked);
         let old = std::mem::replace(&mut *self.stack.borrow_mut(), entries);
-        self.parked.borrow_mut().extend(parked);
         self.results.borrow_mut().extend(result);
         {
             let stack = self.stack.borrow();
@@ -897,8 +900,9 @@ impl<R: Routable> RouterShared<R> {
                 }
             }
         }
-        let runs = self.prune();
-        (runs, RouterRetiredValues(old))
+        let mut retired = self.prune();
+        retired.1.0.extend(replaced);
+        (retired, RouterRetiredValues(old))
     }
 
     /// Take out the parked entries whose branched run has left or shows their
@@ -984,6 +988,11 @@ impl<R: Routable> RouterShared<R> {
     ) -> Result<(), RouterEntry<R>> {
         let runs = RunPath::from_slice(&entry.runs[..shared]);
         let run = *runs.last().expect("BUG: the push continues a run");
+        // Whether the top entry shares those runs still, and their branches.
+        let placed = || {
+            let shares = |top: &RouterEntry<R>| !Self::switches(&entry.route, top, shared);
+            holds() && self.tops(run) && self.stack.borrow().last().is_some_and(shares)
+        };
         let placement = self
             .runs
             .borrow()
@@ -996,7 +1005,7 @@ impl<R: Routable> RouterShared<R> {
         if let (Some(placement), Some(navigator)) = (placement, navigator) {
             let shown = entry.page_at(shared);
             let page = self.level_page(Some(&*placement), shown, &entry.route);
-            if !holds() || !self.tops(run) {
+            if !placed() {
                 return Err(entry);
             }
             let mut added = Some((entry, result.take()));
@@ -1008,7 +1017,7 @@ impl<R: Routable> RouterShared<R> {
             });
             return Ok(());
         }
-        if !holds() || !self.tops(run) {
+        if !placed() {
             return Err(entry);
         }
         self.add_top(entry, result.take(), started);

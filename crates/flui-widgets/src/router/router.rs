@@ -1098,7 +1098,7 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
 #[derive(Default)]
 pub(super) struct StackAnnouncer {
     pub(super) notifier: ChangeNotifier,
-    /// The entries the listeners were last told of, bottom to top.
+    /// The entries the listeners were last told of: see `all_keys`.
     told: RefCell<Vec<EntryKey>>,
     /// Whether a delivery is queued and has not started yet.
     queued: Cell<bool>,
@@ -1222,9 +1222,11 @@ impl<R: Routable> RouterShared<R> {
         drop((runs, retired));
     }
 
-    /// The keys of the entries, bottom to top.
+    /// The keys of the entries, those of the branches not shown after the
+    /// stack's.
     fn entry_keys(&self) -> Vec<EntryKey> {
-        self.stack.borrow().iter().map(|entry| entry.key).collect()
+        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+        all_keys(&stack, &parked).collect()
     }
 
     /// An observer that keeps this router's stack in step with the pops of
@@ -1253,13 +1255,17 @@ impl<R: Routable> RouterShared<R> {
         if announcer.queued.get() {
             return;
         }
-        let (Ok(told), Ok(stack)) = (announcer.told.try_borrow(), self.stack.try_borrow()) else {
+        let (Ok(told), Ok(stack), Ok(parked)) = (
+            announcer.told.try_borrow(),
+            self.stack.try_borrow(),
+            self.parked.try_borrow(),
+        ) else {
             return;
         };
-        if told.iter().copied().eq(stack.iter().map(|entry| entry.key)) {
+        if told.iter().copied().eq(all_keys(&stack, &parked)) {
             return;
         }
-        drop((told, stack));
+        drop((told, stack, parked));
         let Some(driver) = announcer
             .driver
             .try_borrow()
@@ -1340,6 +1346,15 @@ impl<R: Routable> Drop for AnnounceOnExit<'_, R> {
         self.0.refresh_first_shell();
         self.0.announce();
     }
+}
+
+/// The keys of `stack`, bottom to top, then those of `parked`.
+fn all_keys<'a, R>(
+    stack: &'a [RouterEntry<R>],
+    parked: &'a [Parked<R>],
+) -> impl Iterator<Item = EntryKey> + 'a {
+    let parked = parked.iter().flat_map(|run| &run.entries);
+    stack.iter().chain(parked).map(|entry| entry.key)
 }
 
 /// Tell `shared`'s listeners of the stack, if it still differs from the one

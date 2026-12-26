@@ -6,6 +6,7 @@ use std::rc::Rc;
 use flui_foundation::panic::FirstPanic;
 use flui_view::navigation::RoutePath;
 
+use super::edit::Leaving;
 use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
 use super::placement::{PreparedPages, StartedRuns};
@@ -192,7 +193,14 @@ impl<R: Routable> RouterShared<R> {
                 if floor.0.is_empty() {
                     return Ok(Recheck::Vacant);
                 }
-                self.apply_over(RouterRetiredValues(Vec::new()), floor, &[], None, &[], None)?;
+                self.apply_over(
+                    RouterRetiredValues(Vec::new()),
+                    floor,
+                    &[],
+                    None,
+                    Leaving::none(),
+                    None,
+                )?;
                 Ok(Recheck::Floor)
             })
         };
