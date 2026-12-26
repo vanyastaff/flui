@@ -155,6 +155,13 @@ impl<R: Routable> PageStack for RouterShared<R> {
                 .is_some_and(|places| Some(*places.end()) == self.top_place())
     }
 
+    fn is_kept_hidden(&self, route: RouteId) -> bool {
+        let Some(shown) = self.pages.borrow().get(&route).copied() else {
+            return false;
+        };
+        self.slot_is_hidden(shown)
+    }
+
     fn handles_back(&self) -> bool {
         // The top entry leaves its run's shell to the one below it.
         let stays_in_run = {

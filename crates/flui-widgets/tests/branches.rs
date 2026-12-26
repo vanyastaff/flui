@@ -26,8 +26,8 @@ use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Guard, Nested, Outlet, PageHandle, PopScope, PopupRoute, Recheck, Restore, RouteResult,
-    RouterError, SizedBox,
+    Branches, Guard, Nested, Outlet, PageHandle, PopScope, PopupRoute, Recheck, Restore,
+    RouteResult, RouterError, SizedBox,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -137,6 +137,8 @@ struct Seen {
     fails: Cell<bool>,
     /// Whether it sends those to `/about` instead.
     redirects: Cell<bool>,
+    /// Whether `Branches` shows the branches, and not an `Outlet`.
+    keeps: Cell<bool>,
     /// The locations the guard was asked about.
     asked: RefCell<Vec<String>>,
 }
@@ -154,28 +156,41 @@ fn pages(seen: &Rc<Seen>, branch: &'static str) -> BoxedView {
     .boxed()
 }
 
+/// What shows the branches of a run: `Branches`, or an `Outlet`.
+fn branches<C: flui_widgets::__derive::Branched>(
+    seen: &Rc<Seen>,
+    page: impl Fn(&C, &dyn BuildContext) -> BoxedView + 'static,
+) -> BoxedView {
+    if seen.keeps.get() {
+        Branches::new(page).boxed()
+    } else {
+        Outlet::new(page).boxed()
+    }
+}
+
 fn sections(seen: &Rc<Seen>) -> BoxedView {
-    let seen = Rc::clone(seen);
-    Outlet::new(
+    let inner = Rc::clone(seen);
+    branches(
+        seen,
         move |route: &SectionRoute, _: &dyn BuildContext| match route {
-            SectionRoute::New(_) => pages(&seen, "new"),
-            SectionRoute::Sale(_) => pages(&seen, "sale"),
+            SectionRoute::New(_) => pages(&inner, "new"),
+            SectionRoute::Sale(_) => pages(&inner, "sale"),
         },
     )
-    .boxed()
 }
 
 fn tabs(seen: &Rc<Seen>) -> BoxedView {
-    let seen = Rc::clone(seen);
-    Outlet::new(move |route: &TabRoute, ctx: &dyn BuildContext| {
+    let inner = Rc::clone(seen);
+    branches(seen, move |route: &TabRoute, ctx: &dyn BuildContext| {
+        let seen = &inner;
         *seen.tabs.borrow_mut() = Router::<TabRoute>::of(ctx).ok();
         match route {
-            TabRoute::Feed(_) => pages(&seen, "feed"),
-            TabRoute::Search(_) => pages(&seen, "search"),
-            TabRoute::User { .. } => pages(&seen, "user"),
-            TabRoute::Shop(_) => sections(&seen),
+            TabRoute::Feed(_) => pages(seen, "feed"),
+            TabRoute::Search(_) => pages(seen, "search"),
+            TabRoute::User { .. } => pages(seen, "user"),
+            TabRoute::Shop(_) => sections(seen),
             TabRoute::Library(_) => {
-                let seen = Rc::clone(&seen);
+                let seen = Rc::clone(seen);
                 Outlet::new(
                     move |route: &LibraryRoute, _: &dyn BuildContext| match route {
                         LibraryRoute::Detail => SizedBox::new(10.0, 10.0).boxed(),
@@ -186,7 +201,6 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
             }
         }
     })
-    .boxed()
 }
 
 struct App {
@@ -199,6 +213,7 @@ impl App {
     /// The application on `stack`, over the feed's front page as its floor.
     fn open(stack: &[&str]) -> Self {
         let seen = Rc::new(Seen::default());
+        seen.keeps.set(std::env::var_os("KEEPS").is_some());
         let (built, asked) = (Rc::clone(&seen), Rc::clone(&seen));
         let router = Router::new(at("/"), move |route: &AppRoute, ctx: &dyn BuildContext| {
             *built.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();

@@ -335,13 +335,18 @@ pub(super) fn host_page(navigator: &NavigatorHandle) -> Option<(NavigatorHandle,
 
 /// Whether `route` is on top of `navigator`, and, for a navigator built in
 /// a page, that page is on top of its own navigator, up to the outermost:
-/// a page under a covered host page is not the one the user sees
+/// a page under a covered host page, or in a branch `Branches` does not show,
+/// is not the one the user sees
 /// (ADR-0330 §3).
 pub(super) fn is_shown_on_top(navigator: &NavigatorHandle, route: RouteId) -> bool {
     let mut navigator = navigator.clone();
     let mut route = route;
     loop {
         if navigator.current() != Some(route) {
+            return false;
+        }
+        let stack = super::page_stack::stack_of(&navigator, route);
+        if stack.is_some_and(|stack| stack.is_kept_hidden(route)) {
             return false;
         }
         match host_page(&navigator) {

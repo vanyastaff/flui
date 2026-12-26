@@ -57,6 +57,10 @@ pub(crate) trait PageStack {
     /// nor is the top page of an `Outlet` that has yet to place the entry.
     fn is_top_page(&self, route: RouteId) -> bool;
 
+    /// Whether the page `route` stays mounted in a slot `Branches` does not
+    /// show: it is on top of its navigator, and still out of sight.
+    fn is_kept_hidden(&self, route: RouteId) -> bool;
+
     /// Whether [`ask_top_to_pop`](Self::ask_top_to_pop) would handle a Back.
     fn handles_back(&self) -> bool;
 

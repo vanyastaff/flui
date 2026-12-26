@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use super::level::RouteValue;
 use super::routable::Routable;
-use super::router::RouterShared;
-use super::run::{PageContent, RunKey, RunPath, ShellRoute, Slot};
+use super::router::{RouterEntry, RouterShared};
+use super::run::{PageContent, RunKey, RunPath, ShellRoute, Shown, Slot};
 use crate::navigator::route::AnyResult;
 
 impl<R: Routable> RouterShared<R> {
@@ -86,6 +86,29 @@ impl<R: Routable> RouterShared<R> {
         if let Some(placement) = moved {
             placement.rebuild();
         }
+    }
+
+    /// Whether what `shown` stands for is in a slot that is not shown: parked,
+    /// or below the top entry's.
+    pub(super) fn slot_is_hidden(&self, shown: Shown) -> bool {
+        let beside = {
+            let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+            let stands = |entry: &&RouterEntry<R>| shown.stands_for(entry);
+            let Some(entry) = stack.iter().rev().find(stands) else {
+                return parked
+                    .iter()
+                    .flat_map(|it| &it.entries)
+                    .any(|it| stands(&it));
+            };
+            let shared = stack.last().map_or(0, |top| entry.shared_depth(top));
+            // The run of the entry beside the top entry's own, if there is one.
+            entry
+                .runs
+                .get(shared)
+                .and(entry.runs[..shared].last())
+                .copied()
+        };
+        beside.is_some_and(|within| self.places_slots(within))
     }
 
     /// How many runs hold both the top entry and the slot below its own, which
