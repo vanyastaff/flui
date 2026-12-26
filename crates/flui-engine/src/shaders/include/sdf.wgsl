@@ -234,6 +234,14 @@ fn normalPixel(derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {
     return length(vec2<f32>(dot(normal, derivatives.dx), dot(normal, derivatives.dy)));
 }
 
+/// Units of `p` per device pixel along each axis of `p`, the length of the screen gradient of
+/// each of its components.
+fn axisPixels(derivatives: ScreenDerivatives) -> vec2<f32> {
+    let dx = derivatives.dx;
+    let dy = derivatives.dy;
+    return vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y)));
+}
+
 /// The smoothstep edge one device pixel (`pixel` local units) wide, centred
 /// on `dist = 0`: 1 inside, 0 outside.
 fn edgeCoverage(dist: f32, pixel: f32) -> f32 {
@@ -305,7 +313,7 @@ fn subpixelShape(
 ) -> SubpixelShape {
     let jx = derivatives.dx;
     let jy = derivatives.dy;
-    let pixel = vec2<f32>(length(vec2<f32>(jx.x, jy.x)), length(vec2<f32>(jx.y, jy.y)));
+    let pixel = axisPixels(derivatives);
     var shape: SubpixelShape;
     shape.grown = max(half, 0.5 * pixel);
     let ratio = half / max(shape.grown, vec2<f32>(1e-30));
@@ -381,6 +389,31 @@ fn bandCoverage(d: f32, width: f32, derivatives: ScreenDerivatives, normal: vec2
     return edgeCoverage(ink, pixel) * select(1.0, width / drawn, band);
 }
 
+/// Coverage at `p` of the circle inscribed in the square of half size `half`, an ellipse under
+/// the map an oval is drawn with (`RectInstance::disc`).
+///
+/// The field of an ellipse a pixel or less across says little of how thick it is there: along
+/// its long axis the field's gradient points to the far ends. Such a one is drawn chord by
+/// chord. The chord across the thin axis is a span, and one thinner than a pixel is a pixel wide
+/// at the share of its thickness, as a band is (`bandCoverage`), so each chord covers its length
+/// at every phase. The two blend as the ellipse grows from one pixel across to two.
+fn discCoverage(p: vec2<f32>, derivatives: ScreenDerivatives, half: vec2<f32>) -> f32 {
+    let shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, half.xxxx, false), true);
+    let pixel = max(axisPixels(derivatives), vec2<f32>(1e-30));
+    let place = p / pixel;
+    let across = 2.0 * half / pixel;
+    let is_flat = across.y < across.x;
+    let along = select(p.y / max(half.y, 1e-30), p.x / max(half.x, 1e-30), is_flat);
+    let thickness = min(across.x, across.y);
+    let chord = thickness * sqrt(max(1.0 - along * along, 0.0));
+    let drawn = max(chord, 1.0);
+    let by_chord = edgeCoverage(abs(select(place.x, place.y, is_flat)) - 0.5 * drawn, 1.0) * chord / drawn;
+    let normal = p / max(length(p), 1e-20);
+    let by_field = sdfToAlpha(length(p) - half.x, derivatives, normal);
+    let coverage = mix(by_field, by_chord, clamp(2.0 - thickness, 0.0, 1.0));
+    return mix(coverage, shape.point_coverage, shape.point_weight);
+}
+
 /// Coverage at `p` of the box of half size `half` whose corners are circles of the radii `r`,
 /// or for a positive `width` of the concentric band that wide inside it (`bandCoverage`). It
 /// takes no derivative, `p`'s are `derivatives`, so a shader may evaluate it after its clip.
@@ -399,17 +432,14 @@ fn roundedBoxCoverage(
         let dist = sdRoundedBox(p, half, r);
         return bandCoverage(dist, width, derivatives, sdRoundedBoxNormal(p, half, r));
     }
-    // Radii that reach the middle of both sides leave a circle, or an ellipse under the map a
-    // circle is drawn with (`RectInstance::disc`). It grows to an ellipse and not to a box: the
-    // position is carried back to the circle, whose field it is measured in.
-    let round = all(r >= vec4<f32>(max(half.x, half.y)));
-    let shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, r, false), round);
-    let back = select(vec2<f32>(1.0), half / max(shape.grown, vec2<f32>(1e-30)), round);
-    let box_half = select(shape.grown, half, round);
-    let at = p * back;
-    let edge = ScreenDerivatives(derivatives.dx * back, derivatives.dy * back);
-    let dist = sdRoundedBox(at, box_half, r);
-    return subpixelCoverage(shape, sdfToAlpha(dist, edge, sdRoundedBoxNormal(at, box_half, r)));
+    // Radii that reach the middle of both sides leave a circle.
+    if (all(r >= vec4<f32>(max(half.x, half.y)))) {
+        return discCoverage(p, derivatives, half);
+    }
+    let shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, r, false), false);
+    let dist = sdRoundedBox(p, shape.grown, r);
+    let normal = sdRoundedBoxNormal(p, shape.grown, r);
+    return subpixelCoverage(shape, sdfToAlpha(dist, derivatives, normal));
 }
 
 /// Coverage at `p` of the box of half size `half` whose corners are the

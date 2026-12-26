@@ -719,6 +719,8 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "roundedBoxArea"
             | "bandCoverage"
             | "roundedBoxCoverage"
+            | "discCoverage"
+            | "axisPixels"
             | "ellipticalRoundedBoxCoverage"
             | "ClipShape"
             | "CLIP_SUPERELLIPSE"
