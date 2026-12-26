@@ -34,8 +34,8 @@ pub struct Positioner {
     pub anchor: Corner,
     /// The way the popup extends from that point.
     pub gravity: Corner,
-    /// How far from that point the popup starts: the gap, away from the first side's edge.
-    pub offset: Offset<f64>,
+    /// How far from the anchor rectangle it stands, on whichever side it ends up.
+    pub gap: f64,
     /// Whether it may go to the opposite side, along the horizontal and the vertical axis.
     pub flip: [bool; 2],
     /// Whether it may move, by axis: along the edge it hangs from, and over the anchor under
@@ -43,6 +43,46 @@ pub struct Positioner {
     pub slide: [bool; 2],
     /// Whether it may be cut to the room there is, by axis.
     pub resize: [bool; 2],
+}
+
+impl Positioner {
+    /// The anchor rectangle and the offset that leave the gap where the parent holds an anchor
+    /// rectangle inside `bounds`, as an `xdg_positioner` has it.
+    ///
+    /// A compositor that flips a popup inverts its anchor and its gravity and leaves the offset as it
+    /// is, so a gap told as an offset would push a flipped popup over its anchor. The rectangle
+    /// therefore holds the gap on both sides, and the offset only what `bounds` cut off it on the
+    /// first one: there the gap is always whole, and a flipped popup misses it where the anchor
+    /// lies closer to an edge of `bounds` than the gap.
+    #[must_use]
+    pub fn anchor_within(&self, bounds: Rect) -> (Rect, Offset<f64>) {
+        // Along the edge the popup hangs from the gravity points away from the anchor's corner.
+        let away = |anchor: i8, gravity: i8| if anchor == gravity { anchor } else { 0 };
+        let along = |low: f64, high: f64, (from, to): (f64, f64), away: i8| {
+            let (low, high) = (low.max(from).min(to), high.max(from).min(to));
+            let gap = if away == 0 { 0.0 } else { self.gap };
+            let (start, end) = ((low - gap).max(from), (high + gap).min(to));
+            let held = if away < 0 { low - start } else { end - high };
+            (start, end, (gap - held) * f64::from(away))
+        };
+        let rect = self.anchor_rect;
+        let (left, right, dx) = along(
+            rect.left(),
+            rect.right(),
+            (bounds.left(), bounds.right()),
+            away(self.anchor.x, self.gravity.x),
+        );
+        let (top, bottom, dy) = along(
+            rect.top(),
+            rect.bottom(),
+            (bounds.top(), bounds.bottom()),
+            away(self.anchor.y, self.gravity.y),
+        );
+        (
+            Rect::from_ltrb(left, top, right, bottom),
+            Offset::new(dx, dy),
+        )
+    }
 }
 
 impl PopupPage {
@@ -87,7 +127,6 @@ impl PopupPage {
                 Corner { x: away, y: along }
             }
         };
-        let gap = placement.gap * f64::from(away);
         let resize = placement.no_fit == NoFit::Shrink;
         Positioner {
             size: self.size.get(),
@@ -95,11 +134,7 @@ impl PopupPage {
             anchor: corner(along),
             // From the anchor's start corner towards its end, and the other way round.
             gravity: corner(-along),
-            offset: if vertical {
-                Offset::new(0.0, gap)
-            } else {
-                Offset::new(gap, 0.0)
-            },
+            gap: placement.gap,
             flip: [flips && !vertical, flips && vertical],
             // A page that keeps its size may cover its anchor: it moves away from the edge too.
             slide: [vertical || !resize, !vertical || !resize],

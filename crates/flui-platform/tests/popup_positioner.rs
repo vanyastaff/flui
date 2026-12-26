@@ -23,15 +23,18 @@ fn asked(placement: PopupPlacement, direction: TextDirection) -> Positioner {
         .positioner()
 }
 
-/// Where a compositor with room on every side puts the popup, by xdg-shell's rules.
-fn put(asked: &Positioner) -> Offset<f64> {
-    let along = |start: f64, extent: f64, at: i8| start + extent * f64::from(at + 1) / 2.0;
+/// Where a compositor puts the popup by xdg-shell's rules over a window of `bounds`, on the first
+/// side or flipped to the other: a flip inverts the anchor and the gravity, not the offset.
+fn put(asked: &Positioner, bounds: Rect, flipped: bool) -> Offset<f64> {
+    let (rect, offset) = asked.anchor_within(bounds);
+    let on = |start: f64, extent: f64, at: i8| start + extent * f64::from(at + 1) / 2.0;
     let from = |point: f64, extent: f64, gravity: i8| point - extent * f64::from(1 - gravity) / 2.0;
-    let x = along(ANCHOR.left(), ANCHOR.width(), asked.anchor.x);
-    let y = along(ANCHOR.top(), ANCHOR.height(), asked.anchor.y);
+    let sign = |axis: usize| if flipped && asked.flip[axis] { -1 } else { 1 };
+    let x = on(rect.left(), rect.width(), sign(0) * asked.anchor.x);
+    let y = on(rect.top(), rect.height(), sign(1) * asked.anchor.y);
     Offset::new(
-        from(x, asked.size.width, asked.gravity.x) + asked.offset.dx,
-        from(y, asked.size.height, asked.gravity.y) + asked.offset.dy,
+        from(x, asked.size.width, sign(0) * asked.gravity.x) + offset.dx,
+        from(y, asked.size.height, sign(1) * asked.gravity.y) + offset.dy,
     )
 }
 
@@ -39,7 +42,7 @@ fn put(asked: &Positioner) -> Offset<f64> {
 /// and direction.
 ///
 /// Red-check: leave the reading direction out of the side or of the alignment, or the gravity on
-/// the side of the anchor.
+/// the side of the anchor, or drop what the window cuts off the gap.
 #[test]
 fn a_placement_maps_to_the_positioner_it_means() {
     let area = Rect::from_ltrb(0.0, 0.0, 1000.0, 800.0);
@@ -54,8 +57,39 @@ fn a_placement_maps_to_the_positioner_it_means() {
                 let placed = placement.place(ANCHOR, CHILD, area, direction, None);
                 let asked = asked(placement, direction);
                 let case = format!("{side:?} {alignment:?} {direction:?}: {asked:?}");
-                assert_eq!(put(&asked), placed.offset, "{case}");
+                // The gap stays whole where the anchor fills its window too.
+                for window in [area, ANCHOR] {
+                    assert_eq!(put(&asked, window, false), placed.offset, "{case}");
+                }
             }
+        }
+    }
+}
+
+/// A popup the compositor flips keeps its gap to the anchor: it stands where FLUI puts one that
+/// fits on its fallback side alone.
+///
+/// Red-check: tell the gap as an offset.
+#[test]
+fn a_flipped_popup_keeps_its_gap() {
+    use PlacementSide::{Above, Below, End, Start};
+    let window = Rect::from_ltrb(0.0, 0.0, 1000.0, 800.0);
+    for (side, other) in [(Above, Below), (Below, Above), (Start, End), (End, Start)] {
+        for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+            let area = match (side, direction) {
+                (Above, _) => Rect::from_ltrb(0.0, 280.0, 1000.0, 800.0),
+                (Below, _) => Rect::from_ltrb(0.0, 0.0, 1000.0, 340.0),
+                (Start, TextDirection::Ltr) | (End, TextDirection::Rtl) => {
+                    Rect::from_ltrb(380.0, 0.0, 1000.0, 800.0)
+                }
+                _ => Rect::from_ltrb(0.0, 0.0, 480.0, 800.0),
+            };
+            let placement = PopupPlacement::new(side).fallback(other).gap(8.0);
+            let placed = placement.place(ANCHOR, CHILD, area, direction, None);
+            assert_eq!(placed.side, other, "{side:?} {direction:?}");
+            let asked = asked(placement, direction);
+            let case = format!("{side:?} {direction:?}: {asked:?}");
+            assert_eq!(put(&asked, window, true), placed.offset, "{case}");
         }
     }
 }

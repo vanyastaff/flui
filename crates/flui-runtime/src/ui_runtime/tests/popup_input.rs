@@ -1,19 +1,27 @@
 //! A popup's surface shows its page from the frame that commits the page (ADR-0536 §6).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::geometry::Offset;
-use flui_foundation::{IdMint, PopupId};
+use flui_foundation::generation::Generation;
+use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::{DataTransferId, IdMint, PopupId, TextDirection};
 use flui_interaction::events::{PointerKind, make_down_event};
 use flui_interaction::ids::InputSurface;
 use flui_interaction::pointer::HitTestBehavior;
-use flui_platform::PlatformInput;
+use flui_platform::transfer::data::{
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
+    TransferRequest,
+};
+use flui_platform::{DragDropEvent, PlatformInput};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{BoxedView, Child, ConfiguredView, RenderObjectContext};
-use flui_widgets::{Listener, SizedBox, Stack};
+use flui_widgets::{
+    CommandAppearance, Directionality, DropCommands, DropTarget, Listener, SizedBox, Stack, Text,
+};
 
 use super::*;
 use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
@@ -217,4 +225,99 @@ fn a_popup_hook_that_panics_costs_the_settlement_nothing_else() {
 
     scene.frame(&mut ScriptedSink::always_presents());
     assert!(scene.is_shown());
+}
+
+/// What the source of an OS drag was told of its drops.
+#[derive(Default)]
+struct Concluded(RefCell<Vec<DropConclusion>>);
+
+impl DragTransport for Concluded {
+    fn request(
+        &self,
+        id: DataTransferId,
+        _: RepresentationIndex,
+        _: TransferLimits,
+    ) -> TransferRequest {
+        TransferRequest::ready(Err(TransferError::StaleOffer(id)))
+    }
+
+    fn update_drop_feedback(&self, _: DataTransferId, _: DropFeedback) {}
+
+    fn conclude_drop(&self, _: DataTransferId, conclusion: DropConclusion) {
+        self.0.borrow_mut().push(conclusion);
+    }
+}
+
+/// An OS drag a host reports on a popup, where it belongs to the window at a point of the window,
+/// reaches no target of the window at the popup's point: it is not entered, and a drop ends failed,
+/// so its source is not left waiting.
+///
+/// Red-check: route it to the window as a key is.
+#[test]
+fn a_drag_reported_on_a_popup_is_refused() {
+    let source = Rc::new(Concluded::default());
+    let ui_runtime = UiRuntime::try_new(
+        test_window(),
+        1.0,
+        crate::runtime_services::RuntimeHostServices::new(
+            Arc::new(|| {}),
+            Arc::new(AtomicBool::new(false)),
+            &flui_painting::FontCollection::new(),
+            flui_scheduler::ClockSource::Platform,
+        )
+        .with_data_transfer(Rc::clone(&source) as Rc<dyn DragTransport>),
+    )
+    .expect("runtime");
+    let asked = Rc::<Cell<usize>>::default();
+    let count = Rc::clone(&asked);
+    let target = DropTarget::try_new(
+        DropCommands::new(CommandAppearance::new("Paste", Text::new("v"))),
+        move |_| {
+            count.set(count.get() + 1);
+            Some(TransferActions::COPY)
+        },
+        |_| SizedBox::new(40.0, 40.0).into_view().boxed(),
+    )
+    .expect("a labelled command");
+    let root = Directionality::new(TextDirection::Ltr, target);
+    ui_runtime.attach_root_widget(&root).expect("root attaches");
+    let presentation = ui_runtime.presentation_id();
+    ui_runtime.synchronize_window_snapshot(
+        presentation,
+        flui_platform::WindowExecutionState::Running,
+        true,
+        true,
+    );
+    let mut sink = ScriptedSink::always_presents();
+    ui_runtime.enter(|runtime| runtime.render_frame(&mut sink));
+
+    let id = DataTransferId::new_gen(0, Generation::FIRST);
+    let position = Point::new(10.0, 10.0);
+    let entered = || {
+        let text = RepresentationDescriptor {
+            format: TransferFormat::Text,
+            declared_len: None,
+        };
+        DragDropEvent::Entered {
+            offer: DataTransferOffer::new(id, Arc::from(vec![text])),
+            allowed: TransferActions::COPY,
+            position: Some(position),
+        }
+    };
+    let report = |surface, event| {
+        let input = PlatformInput::DragDrop(event);
+        ui_runtime.enter(|runtime| runtime.handle_input_on(presentation, surface, input))
+    };
+    let popup = InputSurface::Popup(IdMint::<PopupId>::new().next().expect("an id"));
+    assert!(!report(popup, entered()));
+    assert_eq!(asked.get(), 0, "no target of the window is there");
+    report(InputSurface::Window, entered());
+    assert!(asked.get() > 0, "the drag is the window's");
+    let dropped = DragDropEvent::Dropped {
+        id,
+        action: TransferActions::COPY,
+        position: Some(position),
+    };
+    assert!(!report(popup, dropped));
+    assert_eq!(*source.0.borrow(), [DropConclusion::Failed]);
 }
