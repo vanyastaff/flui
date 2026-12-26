@@ -1989,3 +1989,29 @@ fn a_size_asked_of_a_laid_out_text_is_not_kept_beside_the_layout() {
     };
     assert_eq!(held(true), held(false), "bytes held by the painter");
 }
+
+/// The words a narrow box cut apart stay counted when a box of another size has the lines of
+/// the text broken again: their pieces are held beside it.
+#[test]
+fn words_cut_apart_stay_counted_when_a_box_changes_its_size() {
+    let word = format!("{}\u{FFFC}", "a".repeat(30));
+    let spans = [(word, None)];
+    let [whole, cut] = [1000.0, 40.0].map(|first| {
+        let mut context = context();
+        let mut kept_after = |width: f32, boxed: f32| {
+            let boxes = [at_byte(30, boxed, 10.0)];
+            // A layout is kept from its second shaping on.
+            for _ in 0..2 {
+                drop(
+                    context
+                        .shape(&spec(&spans, &boxes, width))
+                        .expect("lays out"),
+                );
+            }
+            kept_text_bytes(&context)
+        };
+        let before = kept_after(first, 10.0);
+        kept_after(1000.0, 20.0) - before
+    });
+    assert!(cut > whole, "{cut} bytes against {whole}");
+}
