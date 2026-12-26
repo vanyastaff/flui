@@ -125,16 +125,7 @@ fn armed_hook_failed(
     context: &'static str,
     caught: FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
-        owner.record_armed_lifecycle_panic(
-            core.self_id,
-            core.site,
-            view_type,
-            hook,
-            payload,
-            context,
-        );
-    }
+    owner.record_armed_lifecycle_panic(core.self_id, core.site, view_type, hook, &caught, context);
     caught.resume();
 }
 
@@ -162,26 +153,23 @@ where
         mark_lifecycle_records(owner, sink_start);
         return state;
     }
-    if let Some(payload) = caught.held() {
-        owner.record_armed_lifecycle_panic(
-            core.self_id(),
-            core.creation_site(),
-            TypeId::of::<V>(),
-            LifecycleHook::InitState,
-            payload,
-            context,
-        );
-    }
+    owner.record_armed_lifecycle_panic(
+        core.self_id(),
+        core.creation_site(),
+        TypeId::of::<V>(),
+        LifecycleHook::InitState,
+        &caught,
+        context,
+    );
     // A released value's destructor panic is discarded behind the
     // initialization panic, which stays the first.
     if let Some(element) = core.self_id() {
         caught.contain(|| owner.release_reactive(element));
     }
-    std::panic::resume_unwind(
-        caught
-            .into_payload()
-            .expect("BUG: a state that was not made holds its panic"),
-    )
+    caught
+        .into_caught()
+        .expect("BUG: a state that was not made holds its panic")
+        .raise()
 }
 
 /// Runs a state's hook on the way out (`deactivate`, `dispose`): a panic is
@@ -223,9 +211,7 @@ fn record_contained_hook(
     context: &'static str,
     caught: &FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
-        owner.record_hook_panic(core.self_id, core.site, view_type, hook, payload, context);
-    }
+    owner.record_hook_panic(core.self_id, core.site, view_type, hook, caught, context);
 }
 
 /// Run an element's `provide` hook and publish what it wrote (ADR-0322 §5).
@@ -266,7 +252,7 @@ fn provide_failed(
     view_type: TypeId,
     caught: FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
+    if caught.is_held() {
         if let Some(id) = core.self_id {
             owner.reactive.end_element_build(id, false);
         }
@@ -275,7 +261,7 @@ fn provide_failed(
             core.site,
             view_type,
             LifecycleHook::Provide,
-            payload,
+            &caught,
             "publishing the element's values",
         );
     }

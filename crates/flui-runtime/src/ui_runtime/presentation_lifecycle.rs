@@ -1,9 +1,8 @@
 //! Presentation observations and UI runtime scheduler aggregation.
 use flui_foundation::panic::catch;
-use std::panic::resume_unwind;
 
 use flui_foundation::PresentationId;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_scheduler::AppLifecycleState;
 use flui_view::__runtime::BindingRuntime as _;
 
@@ -35,7 +34,7 @@ fn terminal_close_mode(failure_held: bool) -> flui_interaction::__runtime::Close
 /// lifecycle, a stop) and of a pass started inside another one.
 struct SiblingFailures<'runtime> {
     origin: Option<PresentationId>,
-    held: Vec<(PresentationId, Box<dyn std::any::Any + Send>)>,
+    held: Vec<(PresentationId, CaughtPanic)>,
     /// The UI runtime's count of running passes, which this one holds a
     /// place in until it drops.
     passes: &'runtime std::cell::Cell<u32>,
@@ -74,25 +73,24 @@ impl<'runtime> SiblingFailures<'runtime> {
     fn contain(&mut self, owner: PresentationId, step: impl FnOnce()) {
         let mut failure = FirstPanic::new();
         failure.contain(step);
-        let Some(payload) = failure.into_payload() else {
+        let Some(caught) = failure.into_caught() else {
             return;
         };
-        if self.held.iter().any(|(held, _)| *held == owner) {
-            flui_foundation::panic::discard_payload(payload);
-        } else {
-            self.held.push((owner, payload));
+        // A later failure of the same owner drops here, which discards its
+        // payload (ADR-0281).
+        if !self.held.iter().any(|(held, _)| *held == owner) {
+            self.held.push((owner, caught));
         }
     }
 }
 
 impl Drop for SiblingFailures<'_> {
     /// Leave the pass. A failure still held here is one a step that unwound
-    /// past the pass never reported; its payload is discarded (ADR-0281).
+    /// past the pass never reported; dropping its `CaughtPanic` discards the
+    /// payload (ADR-0281).
     fn drop(&mut self) {
         self.passes.set(self.passes.get() - 1);
-        for (_, payload) in std::mem::take(&mut self.held) {
-            flui_foundation::panic::discard_payload(payload);
-        }
+        drop(std::mem::take(&mut self.held));
     }
 }
 
@@ -369,6 +367,7 @@ impl UiRuntime {
                             presentation_id: id,
                         },
                         payload.payload(),
+                        payload.location(),
                     );
                     drop(payload);
                 }
@@ -583,8 +582,8 @@ impl UiRuntime {
                 failure,
                 SiblingFailures::start(&self.lifecycle_passes, None),
             );
-        } else if let Some(payload) = failure.into_payload() {
-            resume_unwind(payload);
+        } else {
+            failure.resume();
         }
     }
 
@@ -709,15 +708,16 @@ impl UiRuntime {
     fn report_sibling_failures(&self, mut siblings: SiblingFailures<'_>) {
         let held = std::mem::take(&mut siblings.held);
         drop(siblings);
-        for (id, payload) in held {
+        for (id, caught) in held {
             self.report_contained_panic(
                 flui_foundation::PresentationAddress {
                     ui_runtime_id: self.id,
                     presentation_id: id,
                 },
-                payload.as_ref(),
+                caught.payload(),
+                caught.location(),
             );
-            flui_foundation::panic::discard_payload(payload);
+            drop(caught);
         }
     }
 
