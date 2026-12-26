@@ -563,7 +563,7 @@ fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
 #[test]
 fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
     type Answer = fn() -> ScriptedAnswer;
-    let rows: [(Answer, FrameStatus); 3] = [
+    let rows: [(Answer, FrameStatus); 4] = [
         (
             || ScriptedAnswer::Answer(PresentOutcome::Presented),
             FrameStatus::Presented,
@@ -576,6 +576,7 @@ fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
             || ScriptedAnswer::Fail(Error::DeviceLost),
             FrameStatus::DeviceLost,
         ),
+        (|| ScriptedAnswer::Panic, FrameStatus::Retry),
     ];
     for (answer, status) in rows {
         let thread = spawn();
@@ -612,7 +613,11 @@ fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
             panic!("one frame was sent: {settled:?}");
         };
         assert_eq!(settled.status, status);
-        assert!(!settled.panicked, "{status:?}: a later call panicked");
+        assert_eq!(
+            settled.panicked,
+            status == FrameStatus::Retry,
+            "{status:?}: only the render itself may panic"
+        );
         assert_eq!(settled.counters, None, "{status:?}");
         assert!(
             thread.sender.take_left_out_panic(wedged.slot).is_none(),
@@ -638,6 +643,108 @@ fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
              {calls:?}"
         );
     }
+}
+
+/// An executor that dies while a memory budget holds it reclaims nothing once the budget is set,
+/// though a trim was asked for meanwhile (ADR-0305 §9).
+///
+/// Red-check: contain the reclaim without asking whether the executor lives.
+#[test]
+fn an_executor_that_died_on_a_memory_budget_reclaims_nothing() {
+    let thread = spawn();
+    let at = attach(&thread.sender);
+    let hold = thread.backend.hold_next_memory_budget();
+    thread
+        .sender
+        .send(RasterCommand::SetMemoryBudget(Some(1)))
+        .expect("accepted");
+    assert!(hold.has_begun_within(PATIENCE), "the budget is being set");
+    thread
+        .sender
+        .send(RasterCommand::Trim(MemoryPressureLevel::Critical))
+        .expect("accepted");
+    let waited = Duration::from_millis(50);
+    assert_eq!(
+        thread.handle.detach(&thread.sender, at.slot, waited),
+        Err(ExecutorFailure::Wedged { waited })
+    );
+    hold.release();
+    eventually("stopped", || {
+        thread
+            .sender
+            .slot_status(at.slot)
+            .is_none_or(|record| record.phase == SlotPhase::Detached)
+    });
+    let calls = thread.backend.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, SlotCall::Reclaim(_))),
+        "a dead executor reclaims nothing: {calls:?}"
+    );
+}
+
+/// The owner's clock, whose reads wait while the test holds it.
+#[derive(Debug, Default)]
+struct HeldClock {
+    time: ManualClock,
+    held: AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl flui_foundation::MonotonicClock for HeldClock {
+    fn now(&self) -> web_time::Instant {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        while self.held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.time.now()
+    }
+
+    fn epoch(&self) -> web_time::Instant {
+        self.time.epoch()
+    }
+}
+
+/// An executor that dies while the owner's clock holds it, between finding its device lost and
+/// asking for another, asks for none (ADR-0305 §9).
+///
+/// Red-check: ask for the device whenever one is due.
+#[test]
+fn an_executor_that_died_at_the_clock_asks_for_no_device() {
+    let clock = Arc::new(HeldClock::default());
+    let backend = ScriptedSlots::new();
+    let (handle, sender) =
+        RasterExecutor::spawn(backend.clone(), Arc::clone(&clock) as _, || {}, None)
+            .expect("the raster thread starts");
+    let at = attach(&sender);
+    eventually("attached the slot", || {
+        sender
+            .slot_status(at.slot)
+            .is_some_and(|record| record.phase == SlotPhase::Attached)
+    });
+    // The attach's turn may still be reading the clock.
+    std::thread::sleep(Duration::from_millis(50));
+    backend.hold_device_requests();
+    backend.lose_device();
+    clock.held.store(true, Ordering::SeqCst);
+    let reads = clock.reads.load(Ordering::SeqCst);
+    sender.send(frame(at, 1)).expect("accepted");
+    eventually("read the clock", || {
+        clock.reads.load(Ordering::SeqCst) > reads
+    });
+    let waited = Duration::from_millis(50);
+    assert_eq!(
+        handle.detach(&sender, at.slot, waited),
+        Err(ExecutorFailure::Wedged { waited })
+    );
+    clock.held.store(false, Ordering::SeqCst);
+    eventually("detached the slot", || {
+        sender
+            .slot_status(at.slot)
+            .is_none_or(|record| record.phase == SlotPhase::Detached)
+    });
+    assert_eq!(backend.held_device_requests(), 0);
 }
 
 /// A turn's panic outside a slot's command (here the host's wake) is

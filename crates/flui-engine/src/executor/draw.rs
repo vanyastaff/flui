@@ -51,7 +51,8 @@ pub(super) enum Drawn {
         owes_redraw: Option<RedrawOwed>,
     },
     /// The slot is shown and nobody saw a frame of it: its surface had no image to draw into (an
-    /// occluded window), or the window refused the layer the frame was presented on (ADR-0500 §4).
+    /// occluded window), the window refused the layer the frame was presented on (ADR-0500 §4), or
+    /// the executor died before the draw was asked for (ADR-0305 §9).
     NotShown,
     /// The backend refused: the error, the verdict a frame settles with, and what the refusal
     /// did to the slot's surface, which the caller commits.

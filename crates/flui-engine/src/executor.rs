@@ -440,10 +440,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut refused_inboxes: smallvec::SmallVec<[Arc<SlotInbox>; 2]> =
             smallvec::SmallVec::new();
         if let shared::PendingMemoryBudget::Set(budget) = self.shared.take_memory_budget() {
-            first.contain(|| self.backend.set_memory_budget(budget));
+            self.shared
+                .ask_backend(&mut first, || self.backend.set_memory_budget(budget));
         }
         if let Some(level) = self.shared.take_trim() {
-            first.contain(|| self.backend.reclaim(level));
+            self.shared
+                .ask_backend(&mut first, || self.backend.reclaim(level));
         }
         while self.shared.work_goes_on()
             && let Some(message) = self
@@ -847,7 +849,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut failure = None;
         let mut failed = None;
         let mut now = self.now(first);
-        if self.rebuilds.is_due(now) {
+        // An executor that died while it read the device or the clock asks for no device.
+        if self.shared.work_goes_on() && self.rebuilds.is_due(now) {
             if !self.backend.can_request_devices() {
                 // No request can be answered here: give up at once instead of
                 // walking the backoff (the web, ADR-0305 §8).
@@ -1124,7 +1127,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
     fn poll_snapshots(&mut self, first: &mut FirstPanic) -> usize {
         let now = self.now(first);
         let mut ready = Vec::new();
-        let _still_pending = first.contain(|| self.backend.poll_snapshots(now, &mut ready));
+        let _still_pending = self
+            .shared
+            .ask_backend(first, || self.backend.poll_snapshots(now, &mut ready));
         let mut written = 0;
         for (slot, outcome) in ready {
             if let Some(held) = self.attached(slot) {
