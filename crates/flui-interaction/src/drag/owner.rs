@@ -622,9 +622,10 @@ impl DragOwner {
                 // answer: the pointer is over its window.
                 let waiting = {
                     let mut state = self.shared.borrow_mut();
-                    let answering = state
-                        .offer_mut(id)
-                        .is_some_and(|offer| offer.answering == Some(presentation));
+                    let answering = state.offer_mut(id).is_some_and(|offer| {
+                        offer.answering == Some(presentation)
+                            && !offer.record.requests.has_dropped()
+                    });
                     answering
                         && state
                             .incoming_mut(presentation, id)
@@ -681,6 +682,8 @@ impl DragOwner {
     /// is, when this runtime started it (so a touch drag gets touch-sized
     /// targets), and [`PointerKind::Unknown`] for another application's drag,
     /// whose pointer the OS does not name.
+    /// `None` says that the tree cannot answer now: the receivers and the OS keep what they were last
+    /// told, and the position waits as one [`hold`](Self::hold) keeps.
     /// Runs in the owner's lane scope, where dispatch runs. The target's answer
     /// to each enter and move reaches the OS as drop feedback.
     pub fn deliver(
@@ -697,6 +700,7 @@ impl DragOwner {
             } => {
                 let id = offer.id();
                 self.admit_offer(presentation, offer, allowed);
+                self.moves_over(presentation, id);
                 if let Some(position) = position {
                     self.update_incoming(
                         presentation,
@@ -714,6 +718,7 @@ impl DragOwner {
                 if let Some(incoming) = self.shared.borrow_mut().incoming_mut(presentation, id) {
                     incoming.os_allowed = allowed;
                 }
+                self.moves_over(presentation, id);
                 self.update_incoming(presentation, id, Offset::new(position.x, position.y), hit);
             }
             DragDropEvent::Dropped {
@@ -741,6 +746,7 @@ impl DragOwner {
                             .is_some_and(|inc| inc.position == Some(drop_pos))
                     };
                     if !resting_at_same_point {
+                        self.moves_over(presentation, id);
                         failure.invoke(|| {
                             self.update_incoming(presentation, id, drop_pos, hit);
                         });
@@ -793,13 +799,17 @@ impl DragOwner {
             } => {
                 let id = offer.id();
                 self.admit_offer(presentation, offer, allowed);
+                self.moves_over(presentation, id);
                 (id, None, position)
             }
             DragDropEvent::Moved {
                 id,
                 allowed,
                 position,
-            } => (id, Some(allowed), Some(position)),
+            } => {
+                self.moves_over(presentation, id);
+                (id, Some(allowed), Some(position))
+            }
             DragDropEvent::Dropped { id, action, .. } => {
                 if let Some(incoming) = self.shared.borrow_mut().incoming_mut(presentation, id) {
                     incoming.held_position = None;
@@ -933,17 +943,17 @@ impl DragOwner {
         let mut changed = false;
         let mut failure = ClosePanic::new();
         for (id, pos, tracker, pointer) in offers {
-            let path = hit(pos, pointer);
-            let hits = path
-                .as_ref()
-                .and_then(|p| receivers_on_path(p, pos).ok())
-                .unwrap_or_default();
+            // A tree that cannot answer now is asked again after its next commit.
+            let Some(path) = hit(pos, pointer) else {
+                continue;
+            };
+            let hits = receivers_on_path(&path, pos).unwrap_or_default();
             if tracker.matches_entered(&hits) {
                 continue;
             }
             changed = true;
             failure.invoke(|| {
-                self.update_incoming(presentation, id, pos, &mut |_, _| path.clone());
+                self.update_incoming(presentation, id, pos, &mut |_, _| Some(path.clone()));
             });
         }
         failure.finish();
@@ -973,6 +983,13 @@ impl DragOwner {
         };
         if let Some((id, position)) = held {
             self.update_incoming(presentation, id, position, hit);
+        }
+    }
+
+    /// The OS says that the drag of offer `id` is over `presentation`'s window.
+    fn moves_over(&self, presentation: PresentationId, id: DataTransferId) {
+        if let Some(offer) = self.shared.borrow_mut().offer_mut(id) {
+            offer.over = Some(presentation);
         }
     }
 
@@ -1014,6 +1031,7 @@ impl DragOwner {
             state.offers.push(OfferState {
                 id: offer.id(),
                 record: record.clone(),
+                over: None,
                 answering: None,
             });
             record
@@ -1034,6 +1052,10 @@ impl DragOwner {
         });
     }
 
+    /// Move the hover of offer `id` over `presentation` to `position`. While the tree cannot say
+    /// what is there the hover keeps its receivers and the OS its answer, and the position is held
+    /// as [`hold`](Self::hold) keeps one. The OS hears the answer of the window the drag is over,
+    /// until the offer is dropped.
     fn update_incoming(
         &self,
         presentation: PresentationId,
@@ -1041,27 +1063,41 @@ impl DragOwner {
         position: Offset<f64>,
         hit: &mut dyn FnMut(Offset<f64>, PointerKind) -> Option<Vec<HitTestEntry>>,
     ) {
-        let found = {
+        let pointer = {
+            let mut state = self.shared.borrow_mut();
+            match state.incoming_mut(presentation, id) {
+                Some(incoming) if !incoming.dropped => incoming.pointer,
+                _ => return,
+            }
+        };
+        let path = hit(position, pointer);
+        let (tracker, parts) = {
             let mut state = self.shared.borrow_mut();
             let Some(incoming) = state.incoming_mut(presentation, id) else {
                 return;
             };
+            // The hit test may have run the drop.
             if incoming.dropped {
+                return;
+            }
+            if path.is_none() {
+                incoming.held_position = Some(position);
                 return;
             }
             incoming.position = Some(position);
             // A position delivered is newer than one held.
             incoming.held_position = None;
-            let found = (incoming.tracker.clone(), ViewParts::of_incoming(incoming));
-            if let Some(offer) = state.offer_mut(id) {
+            let (tracker, parts) = (incoming.tracker.clone(), ViewParts::of_incoming(incoming));
+            if let Some(offer) = state.offer_mut(id)
+                && offer.answers(presentation)
+            {
                 offer.answering = Some(presentation);
             }
-            found
+            (tracker, parts)
         };
-        let (tracker, parts) = found;
         // The debts this move's answer replaces: a receiver the move itself runs can owe a newer one.
         let replaced = tracker.owed_withdrawal();
-        let hits = hit(position, parts.pointer)
+        let hits = path
             .and_then(|path| receivers_on_path(&path, position).ok())
             .unwrap_or_default();
         // A failed hover still answers the OS, with nothing accepting, before
@@ -1074,8 +1110,16 @@ impl DragOwner {
                 })
             })
             .flatten();
-        self.source
-            .update_drop_feedback(id, DropFeedback { accept: accepted });
+        let answers = {
+            let mut state = self.shared.borrow_mut();
+            state
+                .offer_mut(id)
+                .is_some_and(|offer| offer.answers(presentation))
+        };
+        if answers {
+            self.source
+                .update_drop_feedback(id, DropFeedback { accept: accepted });
+        }
         // The OS holds this move's answer now, which replaces the withdrawals owed before it.
         if let Some(replaced) = replaced {
             tracker.withdrawal_passed_on(replaced);

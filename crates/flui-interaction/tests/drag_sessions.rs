@@ -4440,3 +4440,146 @@ fn escape_cancels_a_drag_waiting_for_the_os() {
         assert!(f.owner.take_pending_os_drags().is_empty());
     });
 }
+
+fn entered(f: &Fixture, over: PresentationId, offer: &DataTransferOffer, x: f64) {
+    f.deliver(
+        over,
+        DragDropEvent::Entered {
+            offer: offer.clone(),
+            allowed: COPY,
+            position: Some(Point::new(x, 5.0)),
+        },
+    );
+}
+
+/// An OS drag that moves while the tree cannot answer a hit test is over what it was over: nobody
+/// leaves, the OS keeps its answer, and the move is made once the tree answers.
+///
+/// Red-check: take no answer for an empty path, and the receiver is left and the OS refused.
+#[test]
+fn a_move_over_a_busy_tree_waits_for_an_answer() {
+    in_lane(|f| {
+        let _spot = f.spot("R", 0.0, 100.0, Some(COPY));
+        let offer = f.text_offer();
+        entered(f, f.presentation, &offer, 5.0);
+        f.owner.deliver(
+            f.presentation,
+            DragDropEvent::Moved {
+                id: offer.id(),
+                allowed: COPY,
+                position: Point::new(6.0, 5.0),
+            },
+            &mut |_, _| None,
+        );
+        let accepted = [(offer.id(), DropFeedback { accept: Some(COPY) })];
+        assert_eq!(logged(&f.log), ["R:enter"], "nobody left");
+        assert_eq!(*f.source.feedback.borrow(), accepted, "the answer stands");
+        assert_eq!(f.owner.held_count(f.presentation), 1, "the move waits");
+        assert_eq!(f.owner.resting_offer_count(f.presentation), 0);
+        f.owner.release_next_held(f.presentation, &mut |at, kind| {
+            f.hit.hit_test_at(at, kind).ok().map(|s| s.path().to_vec())
+        });
+        assert_eq!(logged(&f.log), ["R:enter", "R:move"]);
+        assert_eq!(f.owner.held_count(f.presentation), 0);
+    });
+}
+
+/// A resting drag is not rechecked against a tree that cannot answer.
+///
+/// Red-check: take no answer for an empty path, and the receiver is left.
+#[test]
+fn a_recheck_over_a_busy_tree_keeps_the_receivers() {
+    in_lane(|f| {
+        let _spot = f.spot("R", 0.0, 100.0, Some(COPY));
+        let offer = f.text_offer();
+        entered(f, f.presentation, &offer, 5.0);
+        let _ = f
+            .owner
+            .recheck_resting_offers(f.presentation, &mut |_, _| None);
+        assert_eq!(count(&f.log, "R:left"), 0, "{:?}", logged(&f.log));
+    });
+}
+
+fn two_windows(f: &Fixture) -> (PresentationId, DataTransferOffer) {
+    let second = presentation(2);
+    f.owner.attach_presentation(
+        second,
+        WindowId::try_from_raw(2).expect("id"),
+        f.hit.clone(),
+    );
+    let offer = f.text_offer();
+    entered(f, second, &offer, 80.0);
+    entered(f, f.presentation, &offer, 5.0);
+    (second, offer)
+}
+
+/// What the receivers of a window the drag has left behind say is not the offer's answer.
+///
+/// Red-check: let any hover answer the OS, and the background window withdraws the answer.
+#[test]
+fn a_recheck_of_a_background_window_leaves_the_answer_standing() {
+    in_lane(|f| {
+        let _a = f.spot("A", 0.0, 50.0, Some(COPY));
+        let _b = f.spot("B", 50.0, 100.0, Some(COPY));
+        let (second, offer) = two_windows(f);
+        let _ = f
+            .owner
+            .recheck_resting_offers(second, &mut |_, _| Some(Vec::new()));
+        assert_eq!(
+            f.source.feedback.borrow().last(),
+            Some(&(offer.id(), DropFeedback { accept: Some(COPY) })),
+            "{:?}",
+            f.source.feedback.borrow()
+        );
+    });
+}
+
+/// Once an offer dropped, no hover of it answers the OS any more: not the window the OS last said
+/// the drag is over, when the drop came through another one.
+///
+/// Red-check: ask only whose window the drag is over, in `OfferState::answers` or in
+/// `accepting_gone`, and the OS hears one more answer while the drop is awaited.
+#[test]
+fn no_feedback_follows_a_drop() {
+    for unmounted in [false, true] {
+        in_lane(|f| {
+            let mut a = f.unregistered("A", Some(COPY), None);
+            Rc::get_mut(&mut a).expect("sole").fetch_text = true;
+            f.register(&a, 0.0, 50.0);
+            let b = f.unregistered("B", Some(COPY), None);
+            let ticket = f.register(&b, 50.0, 100.0);
+            let (second, offer) = two_windows(f);
+            entered(f, second, &offer, 80.0);
+            f.deliver(
+                f.presentation,
+                DragDropEvent::Dropped {
+                    id: offer.id(),
+                    action: COPY,
+                    position: None,
+                },
+            );
+            assert!(
+                f.source.concluded.borrow().is_empty(),
+                "the fetch is in flight"
+            );
+            let before = f.source.feedback.borrow().len();
+            if unmounted {
+                f.dispatch
+                    .unregister_local_payload(ticket)
+                    .expect("registered");
+                f.owner.withdraw_unregistered_answers();
+            } else {
+                let _ = f
+                    .owner
+                    .recheck_resting_offers(second, &mut |_, _| Some(Vec::new()));
+                assert_eq!(count(&f.log, "B:left"), 1, "the recheck reached the hover");
+            }
+            assert_eq!(
+                f.source.feedback.borrow().len(),
+                before,
+                "unmounted: {unmounted}, {:?}",
+                f.source.feedback.borrow()
+            );
+        });
+    }
+}
