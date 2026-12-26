@@ -175,7 +175,8 @@ pub(crate) enum ShaderGeometry<'a> {
         radii_y: [f32; 4],
     },
     /// Triangles in the local space of the draw, inside its bounds, except
-    /// a fragment program's fill past its box ([`DrawBatcher::fill_past_box`]).
+    /// a fragment program's fill past its box
+    /// ([`DrawBatcher::fill_past_box`](super::DrawBatcher::fill_past_box)).
     /// The triangles are the coverage; the gradient is evaluated where they
     /// land.
     Mesh {
