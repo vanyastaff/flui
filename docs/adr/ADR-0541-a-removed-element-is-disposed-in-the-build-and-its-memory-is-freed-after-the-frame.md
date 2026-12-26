@@ -110,12 +110,12 @@ pub struct Retired<T> { /* values in the order they left */ }
 
 impl<T> Retired<T> {
     pub fn push(&mut self, value: T);
-    /// Puts `group`, in its order, before the values pushed since `mark` (§5).
-    /// Values may have been taken since `mark`; then the group goes to the end that is left.
-    pub fn insert_at(&mut self, mark: RetiredMark, group: Vec<T>);
+    pub fn append(&mut self, values: &mut Vec<T>);
     pub fn mark(&self) -> RetiredMark;
-    /// Moves up to `count` of the newest into `batch`, for the caller to destroy.
-    pub fn take_into(&mut self, count: NonZeroUsize, batch: &mut Vec<T>);
+    /// Puts the values added since `late` before every other of the pass, and ends the pass (§5).
+    pub fn end_pass(&mut self, late: RetiredMark);
+    /// Hands out the newest, for the caller to destroy.
+    pub fn take_newest(&mut self) -> Option<T>;
     pub fn len(&self) -> usize;
 }
 ```
@@ -147,9 +147,12 @@ impl UiRuntime {
 }
 ```
 
-- **Trigger.** A runner calls it at the end of each operation that can remove an element: a pump whatever its
+- **Trigger.** Each operation that can remove an element frees a portion at its end: a pump whatever its
   outcome (painted, idle, failed or deferred), a turn without a frame, a detach. After a painted frame, that
-  is after the scene is handed to the sink.
+  is after the scene is handed to the sink. This first portion runs inside the turn, before the turn reads its
+  deadlines and answers who waits for it to settle, so a frame that a destructor asks for counts in both. Values
+  that still wait keep no runtime unsettled: a destructor of a later portion that asks for a frame wakes the
+  runtime as any other request does.
 - **More to free.** On `Waiting` the runner asks its loop for a freeing turn. This is a new position of
   `flui-native`'s loop beside `on_wake`, on every backend and headless: it runs when no input and no frame
   waits. On Win32 that is once the message queue is empty, since posted messages are taken before input; on
@@ -165,7 +168,7 @@ impl UiRuntime {
 - **Text.** The portion that empties a pipeline's queue trims its text context: the trim after layout ran
   while the hidden rows still held their paragraphs.
 
-A batch is moved out of its owner and destroyed with no borrow of either tree held.
+A value is taken out of its owner and destroyed with no borrow of either tree held, before the next is taken.
 
 `flui_testing`'s `HeadlessHost` calls `free_retired` with a budget of values until it answers `All`, at the end
 of the turn that `pump` and `pump_past_failures` share, and before it raises a failure. A test sees no value
@@ -179,12 +182,15 @@ The close of a presentation, the drop of its owners and a memory-pressure notice
 - A panic of `dispose`, of a hook or of a render object's `detach` is recorded in the build. A panic of a destructor of
   the `State` or of a value it published goes on out of the removal once the subtree has left, the first of
   several, and each of them drops under `FirstPanic::retire`.
-- A late destructor runs under `FirstPanic::retire`, one value at a time. The rest of the batch is destroyed,
-  and the first panic is reported at once through `UiRuntime::report_contained_panic`, with the type of the
-  view or render object that raised it. It does not join the build's recovered panics, which the next frame
-  discards. It fails no frame and stops no reconcile. For a view this is a change: today its panic goes on out
-  of the removal. A render object's is recorded against its element today.
-- At a close the first panic goes on once every value is destroyed.
+- A late destructor runs under `FirstPanic::retire`, one value at a time. The rest of the portion is destroyed,
+  and the first panic of a presentation is reported at once as a contained
+  `FrameFailureKind::DestructorPanic`, with the type of the view or the kind of the render object, which every
+  `FrameFailureDetail` policy tells; the others are logged by that name. It does not join the build's recovered
+  panics, which the next frame discards. It fails no frame and stops no reconcile. For a view this is a change:
+  today its panic goes on out of the removal. A render object's is recorded against its element today.
+- Under test the report is kept, and the host's next pump, or the tester's next verb or end, raises it unless the test takes it
+  (`take_destructor_panics`), as a paint panic is (ADR-0478 §5).
+- At a close the first panic, that of the detach among them, goes on once every value is destroyed.
 
 ### §5 Global keys
 
@@ -223,13 +229,13 @@ The change that builds this writes these tests through the public API:
 - a removal in a frame that paints nothing, and one by a detach, are freed too;
 - one inline subtree of 3 000 views, with a `GlobalKey` in its middle, is freed with no value destroying more
   than its own;
-- a destructor that panics in a batch leaves the others destroyed, is reported once, and the next frame
+- a destructor that panics in a portion leaves the others destroyed, is reported once, and the next frame
   is shown;
 - a window closed with values waiting destroys them before its owners are gone;
 - an operation never ends with more than the bound waiting;
 - a late destructor that schedules a build, writes a signal or reads the pipeline finds no borrow held.
 
-The last is held by its test, not by a type: a batch can still be destroyed inside a borrow. The
+The last is held by its test, not by a type: a taken value can still be destroyed inside a borrow. The
 `dashboard_click_filter_*` scenarios hold the count of nodes freed before the scene is handed over: 0.
 
 ## Pros and cons of the options

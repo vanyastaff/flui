@@ -131,8 +131,8 @@ Chosen: option 5, in builds with `debug_assertions` only.
 
 ### §4. A report keeps the location where the policy keeps text
 
-- `FrameFailureKind::SegmentPanic`, `SamplingPanic`, `RecoveredPanic`, `PaintPanic` and
-  `CallbackPanic` carry `panic_location: Option<PanicLocation>`, kept under
+- `FrameFailureKind::SegmentPanic`, `SamplingPanic`, `RecoveredPanic`, `PaintPanic`,
+  `CallbackPanic` and `DestructorPanic` carry `panic_location: Option<PanicLocation>`, kept under
   `FrameFailureDetail::Verbatim` and dropped under `Redacted`, whether or not the payload has
   text. The name tells it from the location of the code a report is about, such as a recovered
   panic's element path.

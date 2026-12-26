@@ -11,19 +11,20 @@
 use std::{
     cell::{Cell, RefCell},
     fmt,
+    num::NonZeroUsize,
     rc::Rc,
 };
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
+use flui_foundation::{RenderId, Retired};
 
 use flui_layer::LayerLink;
 use flui_scheduler::PostFrameHandle;
 
 use crate::protocol::Protocol;
-use crate::storage::RenderNode;
+use crate::storage::{RemovedNode, RenderNode};
 use crate::traits::RenderObject;
 
 use super::removed_nodes::RemovedNodes;
@@ -68,6 +69,10 @@ use super::{InsertedRenderObject, LeaderWatch, LeaderWatches, PipelineOwner};
 pub struct PipelineCell(Rc<PipelineSlot>);
 
 struct PipelineSlot {
+    /// The render objects that left the tree and wait to be freed (ADR-0541). Outside `owner`, so
+    /// that a destructor finds neither borrowed, and before it, so that a dropped slot destroys
+    /// them while the text context they measured through is still held.
+    retired: RefCell<Retired<RemovedNode>>,
     owner: RefCell<PipelineOwner>,
     layout_available: Cell<bool>,
     /// The owner's live leader watches, registered here without a checkout.
@@ -87,6 +92,7 @@ impl PipelineCell {
         let leader_watches = Rc::clone(&owner.leader_watches);
         let device_pixel_ratio = Rc::clone(&owner.device_pixel_ratio);
         Self(Rc::new(PipelineSlot {
+            retired: RefCell::new(Retired::new()),
             owner: RefCell::new(owner),
             leader_watches,
             layout_available: Cell::new(true),
@@ -404,24 +410,64 @@ impl PipelineCell {
             .unwrap_or_else(|removed| removed.refuse())
     }
 
-    /// Removes the render subtree rooted at `id` and drops the removed render
-    /// objects outside this cell's borrow, so their `Drop` implementations
-    /// (and any delegates they own) can read the pipeline cleanly.
+    /// Removes the render subtree rooted at `id` and answers how many nodes left. The removed
+    /// render objects wait for [`free_retired`](Self::free_retired) (ADR-0541).
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of a node's `detach`, or of the wake of the parent it left, once
+    /// the whole subtree is out.
     #[must_use]
     pub fn remove_render_object(&self, id: flui_foundation::RenderId) -> usize {
         let removed = self.with_mut(|owner| owner.take_removed_render_object(id));
         let count = removed.count();
-        self.destroy(removed);
+        self.retire(removed);
         count
     }
 
-    /// Drops the nodes of a removal outside this cell's borrow and gives the
-    /// owner their buffer back.
-    fn destroy(&self, removed: RemovedNodes) {
-        let room = removed.destroy();
-        if room.capacity() > 0 {
-            self.with_mut(|owner| owner.keep_removal_room(room));
+    /// Keeps the render objects of a removal until they are freed, gives the owner their buffer
+    /// back, and resumes the first panic of the removal.
+    fn retire(&self, removed: RemovedNodes) {
+        let RemovedNodes { mut nodes, failure } = removed;
+        self.0.retired.borrow_mut().append(&mut nodes);
+        if nodes.capacity() > 0 {
+            self.with_mut(|owner| owner.keep_removal_room(nodes));
         }
+        failure.resume();
+    }
+
+    /// Frees up to `count` of the render objects that left the tree, the one that left last
+    /// first, and answers how many still wait. The call that frees the last of them also has the
+    /// text context let go of the texts they held.
+    ///
+    /// Each is destroyed on its own with neither this owner nor its queue borrowed, since it may
+    /// hold values of the application whose destructors come back here. A destructor that panics
+    /// keeps no other from running: `on_panic` is given the
+    /// [`kind`](flui_foundation::inspect::Inspect::kind) of the render object and the panic.
+    pub fn free_retired(
+        &self,
+        count: NonZeroUsize,
+        on_panic: &mut dyn FnMut(&'static str, CaughtPanic),
+    ) -> usize {
+        let mut freed = false;
+        for _ in 0..count.get() {
+            let Some(node) = self.0.retired.borrow_mut().take_newest() else {
+                break;
+            };
+            freed = true;
+            // `Inspect::kind` is the application's too, and only names the object here.
+            let kind = catch(|| node.kind()).unwrap_or("render object");
+            let mut failure = FirstPanic::new();
+            failure.retire(node);
+            if let Some(panic) = failure.into_caught() {
+                on_panic(kind, panic);
+            }
+        }
+        let waiting = self.0.retired.borrow().len();
+        if freed && waiting == 0 {
+            self.try_with(PipelineOwner::trim_text);
+        }
+        waiting
     }
 
     /// Runs `f`, during which every
@@ -495,7 +541,7 @@ impl PipelineCell {
         let result = f();
         let removed = self.with_mut(PipelineOwner::end_teardown);
         drop(abandon);
-        self.destroy(removed);
+        self.retire(removed);
         result
     }
 

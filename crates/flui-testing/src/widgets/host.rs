@@ -48,6 +48,10 @@ pub(super) struct WidgetHost {
 }
 
 impl WidgetHost {
+    pub(super) fn take_destructor_panics(&mut self) -> Vec<crate::host::DestructorPanicSeen> {
+        self.ui_runtime.take_destructor_panics()
+    }
+
     /// Attach `tree` to a UI runtime over `window` and run the first frame.
     pub(super) fn mount(
         tree: BoxedView,

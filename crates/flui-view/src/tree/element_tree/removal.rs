@@ -205,9 +205,10 @@ impl ElementTree {
     ///
     /// Does NOT automatically remove children — caller must handle that.
     ///
-    /// Returns the `ElementNode`, without its state, for an eager removal (so `BuildOwner`
-    /// gets back ownership) OR `None` for a soft removal (the node
-    /// still lives in the slab). Returns `None` if `id` doesn't exist.
+    /// Answers whether the element left the tree: `false` for a soft removal, whose node still
+    /// lives in the slab, and for an `id` that names no element. The state of an element that
+    /// left is dropped here; its view and the rest of its memory wait in the owner, which
+    /// [`BuildOwner::take_retired`](crate::owner::BuildOwner::take_retired) hands out.
     ///
     /// Threads the split-borrow `owner` handle.
     ///
@@ -219,14 +220,12 @@ impl ElementTree {
     /// Raises the first panic of a destructor of the application that runs here, such as the one of
     /// the state, once the element has left the tree. A panic of `dispose` or of an unmount hook is
     /// recorded with the build instead.
-    pub fn remove(
-        &mut self,
-        id: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) -> Option<ElementNode> {
+    pub fn remove(&mut self, id: ElementId, owner: &mut crate::ElementOwner<'_>) -> bool {
         // Staleness-checked: a stale id (slot already freed/reused) resolves
-        // to `None` here rather than touching the slot's new occupant.
-        let index = self.resolve_index(id)?;
+        // to nothing here rather than touching the slot's new occupant.
+        let Some(index) = self.resolve_index(id) else {
+            return false;
+        };
 
         // Soft-remove for keyed elements: push to inactive queue
         // without slab-removing. State stays intact for same-frame
@@ -271,9 +270,7 @@ impl ElementTree {
                 caught.raise();
             }
 
-            // Soft-remove yields no owned node — the caller doesn't
-            // get the element back.
-            return None;
+            return false;
         }
 
         // Refuse an exhausted identity before lifecycle, dependency or slot changes.
@@ -298,7 +295,7 @@ impl ElementTree {
         owner: &mut crate::ElementOwner<'_>,
         announce: bool,
         mut failure: FirstPanic,
-    ) -> Option<ElementNode> {
+    ) -> bool {
         // Drops any stale `did_change_dependencies` flag as well: the dependent
         // leaves the tree before its rebuild ever runs.
         failure.contain(|| Self::release_reads(id, owner));
@@ -325,12 +322,9 @@ impl ElementTree {
         // Last of what an application can time its code by (ADR-0541 §1).
         node.element_mut().drop_state(&mut failure);
 
-        if failure.is_held() {
-            failure.retire(node);
-            failure.resume();
-            return None;
-        }
-        Some(node)
+        owner.retired.push(node);
+        failure.resume();
+        true
     }
 
     /// Remove `id` and its entire descendant subtree.
@@ -547,10 +541,10 @@ impl ElementTree {
         // because its own update panicked must never be retakeable, or the
         // half-configured render object resurfaces on the next retake.
         failure.contain(|| {
-            drop(match mode {
+            match mode {
                 SubtreeRemoval::Finalize => self.remove_finalized(id, owner),
                 SubtreeRemoval::DeactivateKeyed => self.remove(id, owner),
-            });
+            };
         });
         failure
     }
@@ -592,11 +586,7 @@ impl ElementTree {
     /// An exhausted slot generation refuses removal before teardown or key
     /// unregistration, leaving the current occupant live.
     /// Raises the first panic of a destructor as [`remove`](Self::remove) does.
-    pub fn remove_finalized(
-        &mut self,
-        id: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) -> Option<ElementNode> {
+    pub fn remove_finalized(&mut self, id: ElementId, owner: &mut crate::ElementOwner<'_>) -> bool {
         self.remove_finalized_inner(id, owner, true)
     }
 
@@ -619,7 +609,7 @@ impl ElementTree {
         &mut self,
         id: ElementId,
         owner: &mut crate::ElementOwner<'_>,
-    ) -> Option<ElementNode> {
+    ) -> bool {
         self.remove_finalized_inner(id, owner, false)
     }
 
@@ -628,9 +618,11 @@ impl ElementTree {
         id: ElementId,
         owner: &mut crate::ElementOwner<'_>,
         announce: bool,
-    ) -> Option<ElementNode> {
+    ) -> bool {
         // Staleness-checked entry (mirror of `remove`).
-        let index = self.resolve_index(id)?;
+        let Some(index) = self.resolve_index(id) else {
+            return false;
+        };
 
         // Even keyed finalization must refuse before unregistering or unmounting.
         let next_generation = self.next_generation(index);

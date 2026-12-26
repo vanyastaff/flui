@@ -775,7 +775,7 @@ mod tests {
             name: "a".to_string(),
         };
         let id_a = tree.insert(&child_a.boxed(), root_id, 0, &mut owner.element_owner_mut());
-        assert!(tree.remove(id_a, &mut owner.element_owner_mut()).is_some());
+        assert!(tree.remove(id_a, &mut owner.element_owner_mut()));
 
         // Insert child B — the slab hands back the slot A just vacated.
         let child_b = TestView {
@@ -801,7 +801,7 @@ mod tests {
         assert!(tree.get(id_b).is_some(), "live id must resolve");
         assert!(tree.contains(id_b));
         // A stale remove must be a no-op, not a removal of B.
-        assert!(tree.remove(id_a, &mut owner.element_owner_mut()).is_none());
+        assert!(!tree.remove(id_a, &mut owner.element_owner_mut()));
         assert!(tree.contains(id_b), "stale remove must not touch B");
     }
 

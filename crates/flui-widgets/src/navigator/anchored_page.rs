@@ -132,8 +132,7 @@ impl StatefulView for AnchoredPage {
 }
 
 impl ViewState<AnchoredPage> for AnchoredPageState {
-    /// The popup leaves the screen with its page, in the build that removed
-    /// it: the state itself is dropped after the frame (ADR-0541).
+    /// The popup leaves the screen with its page, in the build that removes it.
     fn dispose(&mut self) {
         drop(self.on_popup.take());
     }

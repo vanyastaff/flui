@@ -638,7 +638,9 @@ impl ElementTree {
         owner: &mut crate::ElementOwner<'_>,
     ) {
         contain_cleanup(|| match inserted {
-            InsertedChild::Minted(id) => drop(self.discard_unannounced(id, owner)),
+            InsertedChild::Minted(id) => {
+                self.discard_unannounced(id, owner);
+            }
             InsertedChild::Retaken(id) => self.remove_subtree(id, owner, SubtreeRemoval::Finalize),
         });
     }

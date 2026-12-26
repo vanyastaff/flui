@@ -563,6 +563,23 @@ pub enum FrameFailureKind {
         /// `debug_assertions` (ADR-0537).
         panic_location: Option<PanicLocation>,
     },
+    /// The destructor of a removed view or render object panicked when its memory was freed,
+    /// after the frame that removed it (ADR-0541 §4). It fails no frame, and the rest of what
+    /// was removed is destroyed. A turn reports the first in each window and logs the others.
+    #[non_exhaustive]
+    DestructorPanic {
+        /// The type of the view, or the kind of the render object, that was destroyed: a name
+        /// of the program, told under every [`FrameFailureDetail`] policy.
+        destroyed: &'static str,
+        /// The panic payload text allowed by the configured
+        /// [`FrameFailureDetail`] policy.
+        message: PanicText,
+        /// Whether the payload carries the `BUG:` prefix of
+        /// `docs/PANIC-POLICY.md`'s invariant convention.
+        internal_invariant: bool,
+        /// Where the panic was raised, as in a [`CallbackPanic`](Self::CallbackPanic).
+        panic_location: Option<PanicLocation>,
+    },
 }
 
 /// How far the rebuild of a lost GPU device stands, as a
@@ -630,9 +647,10 @@ impl FrameFailureKind {
             | Self::Pipeline { .. }
             | Self::DeviceLost { .. }
             | Self::GpuFault { .. } => FailureDisposition::FrameDropped,
-            Self::RecoveredPanic { .. } | Self::PaintPanic { .. } | Self::CallbackPanic { .. } => {
-                FailureDisposition::Contained
-            }
+            Self::RecoveredPanic { .. }
+            | Self::PaintPanic { .. }
+            | Self::CallbackPanic { .. }
+            | Self::DestructorPanic { .. } => FailureDisposition::Contained,
         }
     }
 }

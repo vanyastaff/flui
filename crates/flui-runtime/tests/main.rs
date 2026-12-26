@@ -149,6 +149,8 @@ mod failed_frame;
 mod frame_rate_demand;
 #[path = "contracts/frame_settlement.rs"]
 mod frame_settlement;
+#[path = "contracts/freeing.rs"]
+mod freeing;
 #[path = "contracts/gpu_fault.rs"]
 mod gpu_fault;
 #[path = "contracts/host_capabilities.rs"]
