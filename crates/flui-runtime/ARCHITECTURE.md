@@ -674,10 +674,13 @@ Between the layout of a frame and its paint `show_popups` asks the window for ea
 out or stands elsewhere since it was asked last (ADR-0536 §3), at the point the tree puts the page's corner
 (`a_menu_at_the_window_edge_opens_past_it`). A minimized window is asked for nothing: the page rebuilds as
 the window comes back, and that frame asks (`a_popup_opened_while_minimized_is_shown_on_return`).
-A press that reaches one window takes away the popups of the others before it is routed: those of the same UI
-runtime inside `apply_platform_input`, where an agent's press passes too, and those of the other runtimes as
-work `OwnerCore::queue_press_of` puts behind what was accepted (ADR-0536 §9;
-`a_press_in_a_window_dismisses_the_popups_of_the_others`).
+A press that reaches one window takes away the popups of the others that were open as it arrived, and none
+that its own handlers open (ADR-0536 §9). Those of the same UI runtime go inside `apply_platform_input`,
+where an agent's press passes too, before the press is routed. Those of the other runtimes go once the
+pressed runtime is back with its owner, ahead of everything the queue already holds: `RuntimeWork::run`
+reads them before the press and `OwnerCore::dismiss_next` puts them first
+(`a_press_elsewhere_closes_a_popup_before_the_input_that_follows`). A press its window refuses, one that
+is closing for example, takes away nothing.
 The refresh is told the presentation's hit revision at the time its hit tests read tracks
 (`PipelineOwner::hit_revision`), so after a frame that changed nothing a resting pointer is not
 probed. A surface's binding is not part of that revision, since a rebind or a release already

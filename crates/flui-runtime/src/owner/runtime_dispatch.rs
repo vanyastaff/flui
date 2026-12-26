@@ -116,9 +116,9 @@ pub(super) enum RuntimeWork {
     ),
     Runtime(UiRuntimeId, RuntimeOperation),
     Preferences(UiRuntimeId, super::SystemPreferencesSnapshot),
-    /// The user pressed in a window of another UI runtime
+    /// The user pressed in a window of another UI runtime, with these popups open
     /// (`UiRuntime::dismiss_popups_for_a_press`).
-    PressedElsewhere(UiRuntimeId),
+    PressedElsewhere(UiRuntimeId, crate::ui_runtime::popups::OpenPopups),
     #[cfg(feature = "testing")]
     TestCallback(PresentationAddress, Box<dyn FnOnce(&UiRuntime)>),
     Input {
@@ -146,7 +146,7 @@ impl RuntimeWork {
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => *address,
-            Self::Runtime(_, _) | Self::Preferences(_, _) | Self::PressedElsewhere(_) => {
+            Self::Runtime(_, _) | Self::Preferences(_, _) | Self::PressedElsewhere(..) => {
                 PresentationAddress {
                     ui_runtime_id: runtime.id(),
                     presentation_id: runtime.presentation_id(),
@@ -221,7 +221,7 @@ impl RuntimeWork {
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.authorizer(*address),
-            Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id) => {
+            Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id, _) => {
                 state.runtime_index(*id)
             }
             #[cfg(feature = "testing")]
@@ -249,7 +249,7 @@ impl RuntimeWork {
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.presentation_index(*address),
-            Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id) => {
+            Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id, _) => {
                 state.runtime_index(*id)
             }
             #[cfg(feature = "testing")]
@@ -258,15 +258,33 @@ impl RuntimeWork {
         .map_err(DispatchError::from)
     }
 
+    /// Whether the work can bring a press to a window of `runtime`: input that is one, or, while a
+    /// development agent is attached, whatever may run what the agent injects.
+    fn may_press(&self, runtime: &UiRuntime) -> bool {
+        match self {
+            Self::Input { input, .. } => crate::ui_runtime::begins_contact(input),
+            _ => runtime.may_inject_input(),
+        }
+    }
+
     pub(super) fn run(self, core: &OwnerCore, runtime: &mut UiRuntime, effects: &dyn OwnerEffects) {
         let mut first = FirstPanic::new();
+        // Read before the press reaches the application, whose handler may open a popup in another
+        // window.
+        let popups = if self.may_press(runtime) {
+            core.popups_elsewhere(runtime.id())
+        } else {
+            Vec::new()
+        };
         first.contain(|| self.run_in_turn(core, runtime, effects));
         // The dispatch's turn has closed. Every entry of a host's loop comes through here, and a
         // turn the runtime ran inside it was not the outermost: a host that composes no half of
         // its own has the waits that read settledness answered now, from the runtime's
         // (ADR-0400 §3), behind the work's own failure.
         first.contain(|| runtime.answer_settled_from_own_half());
-        core.queue_press_of(runtime);
+        if runtime.take_press() {
+            core.dismiss_next(popups);
+        }
         first.resume();
     }
 
@@ -292,9 +310,9 @@ impl RuntimeWork {
             Self::Preferences(_, snapshot) => {
                 runtime.enter(|runtime| runtime.apply_preferences(snapshot));
             }
-            Self::PressedElsewhere(_) => {
+            Self::PressedElsewhere(_, popups) => {
                 runtime
-                    .enter(|runtime| runtime.dismiss_popups_for_a_press(None))
+                    .enter(|runtime| runtime.dismiss_popups_for_a_press(popups))
                     .resume();
             }
             #[cfg(feature = "testing")]

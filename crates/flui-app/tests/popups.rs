@@ -5,16 +5,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_app::Application;
-use flui_app::testing::{HeadlessPlatform, HeadlessRun};
+use flui_app::testing::{HeadlessPlatform, HeadlessRun, HeadlessRunHandle};
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_interaction::events::{PointerKind, make_down_event};
+use flui_interaction::pointer::HitTestBehavior;
+use flui_native::testing::HeadlessHostWindow;
 use flui_platform::popup::{
     PlacementSide, PopupDismissal, PopupEvent, PopupGeneration, PopupPage, PopupPlacement,
 };
 use flui_platform::{PlatformInput, PlatformWindow as _};
 use flui_view::prelude::*;
-use flui_view::{NewWindow, WindowHandle};
-use flui_widgets::SizedBox;
+use flui_view::{NewWindow, OpenWindow, WindowHandle, WindowPopup};
+use flui_widgets::{Listener, SizedBox};
 
 /// A root that hands its window out.
 #[derive(Clone, StatefulView)]
@@ -83,57 +85,163 @@ fn a_report_of_a_popup_reaches_what_opened_it() {
     assert_eq!(native.popups(), [], "the move opened it again");
 }
 
-/// A press in one window of an application takes away the popups of its other windows, each of which
-/// is a UI runtime of its own, and leaves the pressed window's.
+/// A window's root that hands its window out and runs code at a press.
+#[derive(Clone, StatefulView)]
+struct Pressable {
+    window: Rc<RefCell<Option<WindowHandle>>>,
+    pressed: Rc<dyn Fn()>,
+}
+
+struct PressableState;
+
+impl StatefulView for Pressable {
+    type State = PressableState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> PressableState {
+        self.window.replace(ctx.window());
+        PressableState
+    }
+}
+
+impl ViewState<Pressable> for PressableState {
+    fn build(&self, view: &Pressable, _: &dyn BuildContext) -> impl IntoView {
+        let pressed = Rc::clone(&view.pressed);
+        Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_down(move |_, _| pressed())
+            .child(SizedBox::new(40.0, 40.0))
+    }
+}
+
+/// Two windows of an application, each a UI runtime of its own, with what became of their popups
+/// and presses, in order.
+struct TwoWindows {
+    run: HeadlessRunHandle,
+    handles: [Rc<RefCell<Option<WindowHandle>>>; 2],
+    log: Rc<RefCell<Vec<String>>>,
+    at_a_press: Rc<RefCell<Option<Box<dyn FnOnce()>>>>,
+    _second: Rc<RefCell<Option<OpenWindow>>>,
+}
+
+const NAMES: [&str; 2] = ["main", "other"];
+
+impl TwoWindows {
+    fn open() -> Self {
+        let handles: [Rc<RefCell<Option<WindowHandle>>>; 2] = Default::default();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let at_a_press: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::default();
+        let root = |index: usize| {
+            let (log, once) = (Rc::clone(&log), Rc::clone(&at_a_press));
+            Pressable {
+                window: Rc::clone(&handles[index]),
+                pressed: Rc::new(move || {
+                    log.borrow_mut().push(format!("{} pressed", NAMES[index]));
+                    let once = once.borrow_mut().take();
+                    if let Some(once) = once {
+                        once();
+                    }
+                }),
+            }
+        };
+        let second = Rc::new(RefCell::new(None));
+        let (keep, content) = (Rc::clone(&second), root(1));
+        let application = Application::new().on_ready(move |_, windows| {
+            let windows = windows.expect("the desktop runner opens windows");
+            let window = windows.open(NewWindow::new().title(NAMES[1]), content.clone());
+            keep.replace(Some(window.expect("the runner admits the open")));
+        });
+        let platform = HeadlessPlatform::new().with_window_placement();
+        let run = HeadlessRun::start_on(application, root(0), platform);
+        for _ in 0..8 {
+            run.run_owner_turn();
+        }
+        Self {
+            run,
+            handles,
+            log,
+            at_a_press,
+            _second: second,
+        }
+    }
+
+    fn native(&self, index: usize) -> HeadlessHostWindow {
+        let is_second =
+            |window: &HeadlessHostWindow| window.state().title.as_deref() == Some(NAMES[1]);
+        let mut windows = self.run.open_windows().into_iter();
+        windows
+            .find(|window| is_second(window) == (index == 1))
+            .expect("the window is open")
+    }
+
+    /// What shows a popup named `name` in window `index`, for a caller to keep.
+    fn opener(&self, index: usize, name: &'static str) -> impl Fn() -> WindowPopup + use<> {
+        let (handle, log) = (self.handles[index].borrow().clone(), Rc::clone(&self.log));
+        let handle = handle.expect("the root has a window");
+        move || {
+            let log = Rc::clone(&log);
+            let popup = handle.open_popup(move |event| {
+                assert_eq!(event, PopupEvent::Dismissed(PopupDismissal::PressOutside));
+                log.borrow_mut().push(format!("{name} gone"));
+            });
+            let popup = popup.expect("the window shows popups");
+            let page = PopupPage::new(
+                flui_platform::WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent"),
+                Rect::from_ltrb(10.0, 10.0, 60.0, 30.0),
+                PopupPlacement::new(PlacementSide::Below),
+            );
+            popup.show(page).expect("the window takes the request");
+            popup
+        }
+    }
+}
+
+fn press(window: &HeadlessHostWindow) {
+    let press = make_down_event(Offset::new(5.0, 5.0), PointerKind::Mouse).expect("finite");
+    window.inject_event(PlatformInput::Pointer(press));
+}
+
+/// A press in one window of an application takes away the popups of its other windows and leaves
+/// the pressed window's, and one its own handler opens in another window.
 ///
-/// Red-check: leave `queue_press_of` out of `RuntimeWork::run`.
+/// Red-check: leave `dismiss_next` out of `RuntimeWork::run`, or read the popups after the work.
 #[test]
 fn a_press_in_a_window_dismisses_the_popups_of_the_others() {
-    let window = Rc::new(RefCell::new(None));
-    let other = Rc::new(RefCell::new(None));
-    let opened = Rc::new(RefCell::new(None));
-    let (keep, root) = (Rc::clone(&opened), Root(Rc::clone(&other)));
-    let application = Application::new().on_ready(move |_, windows| {
-        let windows = windows.expect("the desktop runner opens windows");
-        let window = windows.open(NewWindow::new().title("Other"), root.clone());
-        keep.replace(Some(window.expect("the runner admits the open")));
-    });
-    let platform = HeadlessPlatform::new().with_window_placement();
-    let run = HeadlessRun::start_on(application, Root(Rc::clone(&window)), platform);
-    for _ in 0..8 {
-        run.run_owner_turn();
-    }
-    let heard = Rc::new(RefCell::new(Vec::new()));
-    let open = |window: &RefCell<Option<WindowHandle>>, name: &'static str| {
-        let handle = window.borrow().clone().expect("the root has a window");
-        let log = Rc::clone(&heard);
-        let popup = handle.open_popup(move |event| log.borrow_mut().push((name, event)));
-        let popup = popup.expect("the window shows popups");
-        let page = PopupPage::new(
-            flui_platform::WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent"),
-            Rect::from_ltrb(10.0, 10.0, 60.0, 30.0),
-            PopupPlacement::new(PlacementSide::Below),
-        );
-        popup.show(page).expect("the window takes the request");
-        popup
-    };
-    let _popups = (open(&window, "main"), open(&other, "other"));
-    run.run_owner_turn();
-    let windows = run.open_windows();
-    let native = |title: &str| {
-        let mut windows = windows.iter();
-        windows
-            .find(|window| window.state().title.as_deref() == Some(title))
-            .expect("the window is open")
-    };
-    let pressed = native("Other");
-    assert_eq!(pressed.popups().len(), 1);
+    let windows = TwoWindows::open();
+    let _popups = [
+        windows.opener(0, "main's")(),
+        windows.opener(1, "other's")(),
+    ];
+    let kept = Rc::new(RefCell::new(None));
+    let (keep, open) = (Rc::clone(&kept), windows.opener(0, "new"));
+    let opens = move || drop(keep.replace(Some(open())));
+    windows.at_a_press.replace(Some(Box::new(opens)));
+    windows.run.run_owner_turn();
 
-    let press = make_down_event(Offset::new(5.0, 5.0), PointerKind::Mouse).expect("finite");
-    pressed.inject_event(PlatformInput::Pointer(press));
-    run.run_owner_turn();
-    let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
-    assert_eq!(*heard.borrow(), [("main", gone)]);
-    let shown: usize = windows.iter().map(|window| window.popups().len()).sum();
-    assert_eq!((pressed.popups().len(), shown), (1, 1));
+    press(&windows.native(1));
+    windows.run.run_owner_turn();
+    assert_eq!(*windows.log.borrow(), ["other pressed", "main's gone"]);
+    let new = kept.borrow().as_ref().map(WindowPopup::id);
+    let shown: Vec<_> = windows.native(0).popups().iter().map(|p| p.id).collect();
+    assert_eq!(shown, Vec::from_iter(new), "what the press opened stays");
+    assert_eq!(windows.native(1).popups().len(), 1);
+}
+
+/// Input accepted for a window behind the press finds the window's popups gone.
+///
+/// Red-check: queue the dismissal behind the accepted work.
+#[test]
+fn a_press_elsewhere_closes_a_popup_before_the_input_that_follows() {
+    let windows = TwoWindows::open();
+    let _popup = windows.opener(0, "main's")();
+    let main = windows.native(0);
+    windows
+        .at_a_press
+        .replace(Some(Box::new(move || press(&main))));
+    windows.run.run_owner_turn();
+
+    press(&windows.native(1));
+    windows.run.run_owner_turn();
+    assert_eq!(
+        *windows.log.borrow(),
+        ["other pressed", "main's gone", "main pressed"]
+    );
 }

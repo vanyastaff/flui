@@ -138,7 +138,7 @@ mod frame_wait;
 mod input;
 mod late_fault;
 mod navigation;
-mod popups;
+pub(crate) mod popups;
 mod presentations;
 mod pump;
 mod recording;
@@ -164,6 +164,7 @@ pub(crate) use agent_wait::PendingWait;
 pub use commands::{CommandSendError, DrainReport, UiCommand, UiCommandSender};
 pub use embedded_surfaces::EmbedSurfaceError;
 use input::FocusCoordinator;
+pub(crate) use input::begins_contact;
 pub(crate) use presentations::start_os_drags;
 pub(crate) use settlement::{IN_FLIGHT_FLOOR, PendingFrame};
 

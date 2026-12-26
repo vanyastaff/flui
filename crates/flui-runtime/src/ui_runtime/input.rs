@@ -154,7 +154,7 @@ impl Drop for PressCommit<'_> {
 /// Whether `input` begins a pointer contact: a press, alone or in a frame.
 /// A press resolves the presentation's composition before it is dispatched
 /// (ADR-0142 item 4).
-fn begins_contact(input: &PlatformInput) -> bool {
+pub(crate) fn begins_contact(input: &PlatformInput) -> bool {
     let is_press = |event: &PointerEvent| matches!(event, PointerEvent::Down(_));
     match input {
         PlatformInput::Pointer(event) => is_press(event),
@@ -513,15 +513,15 @@ impl UiRuntime {
         // and is dropped. The commit's failure is the first, raised once the
         // press was dispatched.
         let mut committed = FirstPanic::new();
+        // Read before any of the application's code runs: a popup the press opens stays.
+        let popups = self.popups_outside(Some(target_id));
         {
             let _commit = PressCommit::begin(&self.press_commit, target_id);
             // Completing a composition runs contained before the press dispatches.
             committed.contain(|| {
                 presentation.text_input().complete_composition();
             });
-            // The popups of the other windows go before the press is seen, as the window system's
-            // own do (ADR-0536 §9). What shows one is the application's too.
-            committed.absorb(self.dismiss_popups_for_a_press(Some(target_id)));
+            committed.absorb(self.dismiss_popups_for_a_press(popups));
         }
         // Input routing runs contained so the press commit is released.
         let mut routing_failure = FirstPanic::new();

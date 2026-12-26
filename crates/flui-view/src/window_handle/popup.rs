@@ -392,7 +392,8 @@ impl WindowHandle {
     /// [`show`](WindowPopup::show) until the returned value is dropped.
     /// `heard` runs on the owner thread with what becomes of it: where the
     /// window system placed the newest request, and, once and last, that it
-    /// was taken away: by the window system, or because the window moved, was
+    /// was taken away: by the window system, because the user pressed in another
+    /// window of the application, or because the window moved, was
     /// resized or left the screen
     /// ([`PopupDismissal::WindowChanged`]).
     ///
@@ -468,19 +469,25 @@ impl WindowSource {
         first.resume();
     }
 
-    /// Take away every popup of the window, the last opened first, whether the
-    /// window shows it yet or not, and tell what shows each.
+    /// Run `found` for each popup that is open, the last opened first. It must
+    /// open and drop none.
+    pub fn each_popup(&self, mut found: impl FnMut(PopupId)) {
+        for entry in self.shared.popups.open.borrow().iter().rev() {
+            if entry.stage.get() != Stage::Dismissed {
+                found(entry.id);
+            }
+        }
+    }
+
+    /// Take popup `id` away, whether the window shows it yet or not, and tell
+    /// its owner. Nothing for one closed or dismissed since.
     ///
     /// # Panics
-    /// With what shows a popup, once every one was told.
-    pub fn dismiss_popups(&self, dismissal: PopupDismissal) {
-        // One opened by what hears of another is none of these.
-        let open = self.shared.popups.open.borrow().clone();
-        let mut first = FirstPanic::new();
-        for entry in open.iter().rev() {
-            first.contain(|| self.shared.dismiss_popup(entry, dismissal));
+    /// With the owner's code, once the popup's own state is settled.
+    pub fn dismiss_popup(&self, id: PopupId, dismissal: PopupDismissal) {
+        if let Some(entry) = self.shared.popups.find(id) {
+            self.shared.dismiss_popup(&entry, dismissal);
         }
-        first.resume();
     }
 
     /// The window reported `event` of popup `id`: tell the popup's owner. A

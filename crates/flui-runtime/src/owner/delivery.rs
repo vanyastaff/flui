@@ -5,6 +5,7 @@ use std::rc::{Rc, Weak};
 use flui_foundation::{PresentationAddress, UiRuntimeId, panic::FirstPanic};
 
 use crate::ui_runtime::UiRuntime;
+use crate::ui_runtime::popups::OpenPopups;
 
 use super::text_sizing::{AnsweringDelivery, FrameRun};
 use super::{
@@ -660,30 +661,33 @@ impl OwnerCore {
         }
     }
 
-    /// Where the work that ran on `pressed` brought a press to one of its windows, the popups of
-    /// every other UI runtime's windows go, behind the work already accepted (ADR-0536 §9).
-    pub(super) fn queue_press_of(&self, pressed: &UiRuntime) {
-        if !pressed.take_press() {
-            return;
-        }
+    /// The popups open in the windows of every UI runtime but `pressed`, by runtime: what a press
+    /// that runtime is about to route takes away. Allocates nothing where none is open.
+    pub(super) fn popups_elsewhere(&self, pressed: UiRuntimeId) -> Vec<(UiRuntimeId, OpenPopups)> {
+        let state = self.state.borrow();
+        let others = state.runtimes.iter().filter(|entry| entry.id != pressed);
+        others
+            .filter_map(|entry| match &entry.residence {
+                Residence::Resident(runtime) => {
+                    let open = runtime.popups_outside(None);
+                    (!open.is_empty()).then_some((entry.id, open))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Take `popups` away before any work already accepted, which came after the press that closes
+    /// them (ADR-0536 §9): each runtime's in a work item of its own, once this one's is back.
+    pub(super) fn dismiss_next(&self, popups: Vec<(UiRuntimeId, OpenPopups)>) {
         let mut state = self.state.borrow_mut();
         if state.closed {
             return;
         }
-        let super::OwnerState {
-            runtimes, queue, ..
-        } = &mut *state;
-        let others = runtimes.iter().filter(|entry| {
-            entry.id != pressed.id()
-                && match &entry.residence {
-                    Residence::Resident(runtime) => runtime.has_popups(),
-                    _ => false,
-                }
-        });
-        queue.extend(others.map(|entry| {
-            let work = RuntimeWork::PressedElsewhere(entry.id);
-            OwnerWork::Runtime(work)
-        }));
+        for (runtime, open) in popups {
+            let work = RuntimeWork::PressedElsewhere(runtime, open);
+            state.queue.push_front(OwnerWork::Runtime(work));
+        }
     }
 
     pub(super) fn drive(self: &Rc<Self>, effects: &dyn OwnerEffects) {
