@@ -78,7 +78,7 @@ impl CounterTarget {
         &self.dir
     }
 
-    /// What a `flui` command builds there with.
+    /// The variable that has a `flui` command build there.
     pub(crate) fn env(&self) -> (&'static str, Option<&OsStr>) {
         ("CARGO_TARGET_DIR", Some(self.dir.as_os_str()))
     }
