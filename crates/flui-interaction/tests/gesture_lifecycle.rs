@@ -503,9 +503,14 @@ fn a_refused_second_press_ends_the_double_tap_that_waited() {
         }));
     let (doubles, cancels) = (counter(), counter());
     let (d, c) = (Rc::clone(&doubles), Rc::clone(&cancels));
+    let failing = Rc::new(Cell::new(false));
+    let fails = Rc::clone(&failing);
     let double_tap = DoubleTapGestureRecognizer::builder(lane.arena.clone())
         .on_double_tap(move |_| d.set(d.get() + 1))
-        .on_double_tap_cancel(move |_| c.set(c.get() + 1))
+        .on_double_tap_cancel(move |_| {
+            c.set(c.get() + 1);
+            assert!(!fails.get(), "cancel failed");
+        })
         .build();
     lane.join(&double_tap);
     let (touch, spot) = (PointerKind::Touch, at(10.0, 10.0));
@@ -519,11 +524,30 @@ fn a_refused_second_press_ends_the_double_tap_that_waited() {
     assert_eq!((doubles.get(), cancels.get()), (0, 1));
     assert!(lane.arena.is_empty(), "nothing of the first press is held");
 
-    for pointer in [4, 5] {
-        click(&lane, id(pointer), spot, touch);
-        lane.frames(80);
-    }
+    let double = |first: u64| {
+        for pointer in [first, first + 1] {
+            click(&lane, id(pointer), spot, touch);
+            lane.frames(80);
+        }
+    };
+    double(4);
     assert_eq!((doubles.get(), cancels.get()), (1, 1));
+
+    // The callback that hears it may panic: its failure is the press's, and the attempt still ends.
+    lane.frames(600);
+    click(&lane, id(6), spot, touch);
+    lane.frames(80);
+    moving.set(true);
+    failing.set(true);
+    let press = down(id(7), spot, touch);
+    let failure = catch_unwind(AssertUnwindSafe(|| lane.send(&press)));
+    moving.set(false);
+    failing.set(false);
+    let failure = failure.expect_err("the cancel callback's failure");
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"cancel failed"));
+    lane.send(&up(id(7), spot, touch));
+    double(8);
+    assert_eq!((doubles.get(), cancels.get()), (2, 2));
     assert!(lane.arena.is_empty());
 }
 
