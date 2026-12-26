@@ -2,7 +2,7 @@
 //
 // A path's drop shadow as three passes over one tile (`replay/path_shadow.rs`):
 // `vs_mask`/`fs_mask` rasterize the silhouette's triangles into an `R8Unorm`
-// coverage mask, and `vs_fullscreen`/`fs_blur` run one axis of a normalized
+// coverage mask, and `vs_fullscreen`/`fs_blur` run one line of a normalized
 // Gaussian over it, into another `R8Unorm` tile or into the premultiplied
 // white tile the composite tints. `fs_blur` reads with `textureLoad`, so a
 // texel past the tile reads as zero and no derivative is taken.

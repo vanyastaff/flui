@@ -1,11 +1,12 @@
 //! A path's drop shadow as a chain of the frame's `RenderGraph` (ADR-0428,
 //! ADR-0429).
 //!
-//! The silhouette's triangles are drawn into an `R8Unorm` coverage mask, a
-//! horizontal and a vertical pass of a normalized Gaussian blur it, the second
-//! into a premultiplied white tile, and the tile is composited tinted by the
-//! shadow's colour at the shadow's offset, under the clip and scissor the
-//! shadow was recorded with. The mask, the first blur and the tile are
+//! The silhouette's triangles are drawn into an `R8Unorm` coverage mask, two
+//! passes of a normalized Gaussian blur it (`BlurPass::pair`), the first along a
+//! device axis and the second along the other or, where the blur leans, along a
+//! line across both, into a premultiplied white tile, and the tile is composited
+//! tinted by the shadow's colour at the shadow's offset, under the clip and scissor
+//! the shadow was recorded with. The mask, the first blur and the tile are
 //! transients of the frame graph, which the lowering declared before replay:
 //! they alias with every other offscreen stage of the frame.
 //!
@@ -189,10 +190,7 @@ impl PathShadowPipeline {
 }
 
 /// The uniforms of `pass`, whose result is combined with the silhouette as `style`.
-fn shadow_blur_uniforms(
-    pass: BlurPass,
-    style: flui_painting::paint::BlurStyle,
-) -> BlurUniforms {
+fn shadow_blur_uniforms(pass: BlurPass, style: flui_painting::paint::BlurStyle) -> BlurUniforms {
     let blur_style = match style {
         flui_painting::paint::BlurStyle::Normal => 0,
         flui_painting::paint::BlurStyle::Solid => 1,
@@ -307,9 +305,8 @@ impl GpuReplay {
                 } else {
                     (&blurred.0.view, second, op.blur_style, &pipeline.blur_tile)
                 };
-                let uniform = uniform_pool.alloc(bytemuck::bytes_of(&shadow_blur_uniforms(
-                    pass, style,
-                )));
+                let uniform =
+                    uniform_pool.alloc(bytemuck::bytes_of(&shadow_blur_uniforms(pass, style)));
                 encoder.count_bind_group_creations(1);
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Path Shadow Blur Bind Group"),
@@ -467,7 +464,13 @@ mod tests {
             );
         }
         assert_eq!(
-            ShadowTile::plan(silhouette, on_device([2.0, 2.0]), [f32::INFINITY, 0.0], VISIBLE, 8192),
+            ShadowTile::plan(
+                silhouette,
+                on_device([2.0, 2.0]),
+                [f32::INFINITY, 0.0],
+                VISIBLE,
+                8192
+            ),
             None
         );
     }
@@ -477,8 +480,14 @@ mod tests {
     #[test]
     fn each_axis_takes_its_own_sigma() {
         let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
-        let tile = ShadowTile::plan(silhouette, on_device([40.0, 2.0]), [0.0, 0.0], VISIBLE, 8192)
-            .expect("a visible shadow has a tile");
+        let tile = ShadowTile::plan(
+            silhouette,
+            on_device([40.0, 2.0]),
+            [0.0, 0.0],
+            VISIBLE,
+            8192,
+        )
+        .expect("a visible shadow has a tile");
         // reach across = ceil(3 * 40) + 1 = 121, down = ceil(3 * 2) + 1 = 7
         assert_eq!(tile.output, Rect::from_ltrb(0.0, 53.0, 200.0, 107.0));
         assert_eq!(tile.texel, [5.0, 1.0]);
@@ -495,9 +504,9 @@ mod tests {
     #[test]
     fn two_passes_hold_the_covariance_of_a_leaning_blur() {
         let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
-        let sheared = Matrix4::from_array([1.0, 0.0, 0.0, 0.0, 0.7, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
-        let turned = Matrix4::scaling(2.0, 0.5, 1.0) * Matrix4::rotation_z(0.6);
-        let across = Matrix4::scaling(0.5, 2.0, 1.0) * Matrix4::rotation_z(-0.6);
+        let sheared = Matrix4::skew_2d(0.6, 0.0);
+        let turned = Matrix4::rotation_z(0.6) * Matrix4::scaling(2.0, 0.5, 1.0);
+        let across = Matrix4::rotation_z(-0.6) * Matrix4::scaling(0.5, 2.0, 1.0);
         for (map, line_along) in [(sheared, 0), (turned, 0), (across, 1)] {
             let blur = carried([3.0; 2], &map);
             let [x, y] = blur.lengths();
@@ -517,7 +526,10 @@ mod tests {
             let stated = [x * x, y * y, blur.correlation() * x * y];
             let held = [sum(0, 0), sum(1, 1), sum(0, 1)];
             for (held, stated) in held.into_iter().zip(stated) {
-                assert!((held - stated).abs() < 1.0e-4, "{held} for {stated} of {blur:?}");
+                assert!(
+                    (held - stated).abs() < 1.0e-4,
+                    "{held} for {stated} of {blur:?}"
+                );
             }
             let line = tile.passes[1];
             assert_eq!(line.step[line_along], 1.0, "{line:?}");
@@ -535,8 +547,14 @@ mod tests {
     #[test]
     fn a_wide_blur_or_a_large_tile_coarsens_the_texel() {
         let silhouette = Rect::from_ltrb(50.0, 50.0, 150.0, 150.0);
-        let tile = ShadowTile::plan(silhouette, on_device([40.0, 40.0]), [0.0, 20.0], VISIBLE, 8192)
-            .expect("a visible shadow has a tile");
+        let tile = ShadowTile::plan(
+            silhouette,
+            on_device([40.0, 40.0]),
+            [0.0, 20.0],
+            VISIBLE,
+            8192,
+        )
+        .expect("a visible shadow has a tile");
         assert_eq!(tile.texel, [5.0, 5.0]);
         assert_eq!(tile.passes.map(|pass| pass.sigma), [MAX_SIGMA_TEXELS; 2]);
         assert_eq!(tile.passes.map(|pass| pass.radius), [24, 24]);

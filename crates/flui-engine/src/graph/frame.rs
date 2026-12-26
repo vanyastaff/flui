@@ -762,14 +762,15 @@ impl FrameGraphBuilder<'_> {
             });
             let format = self.format();
             let shadow = self.transient("Path Shadow Second Blur Pass", tile.extent, format);
-            let second_pass =
-                self.frame
-                    .graph
-                    .add_pass("Path Shadow Second Blur Pass", PassKind::Filter, |pass| {
-                        pass.read(blurred)
-                            .read(mask)
-                            .write_color(shadow, Some(wgpu::Color::TRANSPARENT));
-                    });
+            let second_pass = self.frame.graph.add_pass(
+                "Path Shadow Second Blur Pass",
+                PassKind::Filter,
+                |pass| {
+                    pass.read(blurred)
+                        .read(mask)
+                        .write_color(shadow, Some(wgpu::Color::TRANSPARENT));
+                },
+            );
             self.frame.steps.push(Step {
                 pass: second_pass,
                 texture: shadow,

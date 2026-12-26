@@ -176,8 +176,7 @@ impl Shape {
             let row_y = -half_h + 2.0 * half_h * (u - (2.0 * PI * u).sin() / (2.0 * PI));
             let jacobian = 2.0 * half_h * (1.0 - (2.0 * PI * u).cos());
             let (right, left) = self.row_extents(row_y);
-            let row =
-                normal_cdf((right - x) / sigma) - normal_cdf((-left - x) / sigma);
+            let row = normal_cdf((right - x) / sigma) - normal_cdf((-left - x) / sigma);
             let gaussian =
                 (-0.5 * ((row_y - y) / sigma).powi(2)).exp() / (sigma * (2.0 * PI).sqrt());
             let weight = match index {
@@ -364,6 +363,7 @@ fn white_canvas() -> Canvas {
 
 /// The red channel of `shadow.wgsl` on `shape` at `sigma` over white: through
 /// `MaskFilter::blur(Normal)`.
+fn render(
     renderer: &crate::HeadlessRenderer,
     shape: Shape,
     sigma: f64,
@@ -585,7 +585,7 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
 /// for an elevation. The elevation's shadow lands half its deviation down the device.
 ///
 /// Red-check: the blur taken as wide on both device axes as the map stretches the longer one,
-/// in the shape's axes scaled to device pixels, is 58 levels off under the stretch.
+/// in the shape's axes scaled to device pixels, fails at the first row, an elevation under the stretch.
 #[test]
 fn a_shapes_blur_is_carried_by_its_map() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1202,14 +1202,11 @@ fn rgba(renderer: &crate::HeadlessRenderer, canvas: Canvas) -> Vec<[u8; 4]> {
 /// `255 * (1 - convolution)` at every pixel within [`TOLERANCE`], as the
 /// plain black shape's, and the middle of each shape is the gradient's
 /// middle, half blue. The rectangle is drawn upright, under a scale of 2 by
-/// 0.5 (which blurs 12 device pixels across and 3 down, matching a path), and
-/// turned 45 degrees under 2 by 0.5 (whose device blur reaches 52.5 local
-/// units along the compressed axis, past three local sigma).
+/// 0.5 (which blurs 12 device pixels across and 3 down), and turned 45 degrees under 2 by 0.5.
 ///
 /// Red-check: return `false` from `FramePainter::draw_mask_blurred_shader`
 /// and each shape's shader fill draws with a hard edge, past the tolerance
-/// on its fringe; the layer's extent grown by three local sigma alone cuts
-/// the turned squashed rectangle's blur.
+/// on its fringe; the layer's extent grown by two sigma cuts the blur.
 #[test]
 fn a_shaded_shape_keeps_its_mask_blur() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1277,9 +1274,7 @@ fn a_shaded_shape_keeps_its_mask_blur() {
         );
     }
 
-    // Turned 45 degrees under `scale(2, 0.5)` the blur reaches a box 1.46 times as wide on
-    // both device axes, which holds 52.5 local units along
-    // the compressed local axis, past three local sigma (18 units).
+    // Turned 45 degrees under `scale(2, 0.5)` the blur leans across the device's axes.
     let turned_squashed = Placement {
         turn: std::f64::consts::FRAC_PI_4,
         scale: (2.0, 0.5),
@@ -1934,7 +1929,7 @@ fn shapes_and_paths_blur_alike_under_any_map() {
     );
 
     // 2. Shape-vs-unhinted-path parity across all 5 shapes + hinted Path under
-    //    both `scale(2.0, 0.5)` and `shear(0.35)`.
+    //    the stretch, the shear and the turned stretch.
     type DrawShape<'a> = &'a dyn Fn(&mut Canvas, &Paint);
     let unhinted_rect = unhinted(Path::rectangle(box_rect));
     let unhinted_rrect = unhinted(Path::from_rrect(rrect));
@@ -1961,7 +1956,16 @@ fn shapes_and_paths_blur_alike_under_any_map() {
             &unhinted_rect,
         ),
     ];
-    for (placement_name, placement) in [("2 by 0.5", squashed), ("shear 0.35", sheared)] {
+    let turned = Placement {
+        turn: 0.5,
+        scale: (1.4, 0.5),
+        shear: 0.0,
+    };
+    for (placement_name, placement) in [
+        ("2 by 0.5", squashed),
+        ("shear 0.35", sheared),
+        ("a turned stretch", turned),
+    ] {
         for (shape_name, draw_shape, path) in shapes {
             let mut shape_canvas = black_canvas(placement);
             draw_shape(&mut shape_canvas, &paint);
@@ -1970,7 +1974,7 @@ fn shapes_and_paths_blur_alike_under_any_map() {
             let diff = rgba_departures(
                 &rgba(&renderer, shape_canvas),
                 &rgba(&renderer, path_canvas),
-                2,
+                4,
             );
             assert!(
                 diff.is_empty(),

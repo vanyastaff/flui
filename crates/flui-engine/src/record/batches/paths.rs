@@ -412,7 +412,8 @@ impl DrawBatcher {
             BlurStyle::Outer => SHADOW_FLAG_MASK_OUTER,
             BlurStyle::Inner => SHADOW_FLAG_MASK_INNER,
         };
-        let params = crate::record::effects::ShadowParams::new(glam::Vec2::ZERO, sigma as f32, color);
+        let params =
+            crate::record::effects::ShadowParams::new(glam::Vec2::ZERO, sigma as f32, color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
