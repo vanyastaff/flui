@@ -6,4 +6,4 @@
 ### Added
 
 - `UiRuntime::free_retired`, `has_retired` and `set_free_budget` with `FreeBudget` and `Freed`, `OwnerHost::runtimes_to_free` and `RuntimeOperation::FreeRetired`, for a host that runs its own loop.
-- `HeadlessRunHandle::set_free_budget`, for a test of the portions.
+- `HeadlessRun::start_freeing`, for a test of the portions.

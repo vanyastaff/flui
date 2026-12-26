@@ -34,6 +34,7 @@ use flui_native::testing::{
     HeadlessExitReevaluation, HeadlessHostEvents, HeadlessOpenWindows, HeadlessOwnerTurns,
 };
 use flui_platform::{SessionEndAnswer, SessionEndPhase};
+use flui_runtime::ui_runtime::FreeBudget;
 use flui_view::View;
 
 use crate::app::application::{DesktopRun, StartupWindow};
@@ -87,6 +88,7 @@ impl HeadlessRun {
             application.into_run(move |_: &AppHandle| root.clone(), StartupWindow::Open),
             platform,
             flui_scheduler::ClockSource::Platform,
+            FreeBudget::EVERYTHING,
         )
     }
 
@@ -108,6 +110,28 @@ impl HeadlessRun {
             application.into_run(move |_: &AppHandle| root.clone(), StartupWindow::Open),
             platform,
             flui_scheduler::ClockSource::Manual(clock),
+            FreeBudget::EVERYTHING,
+        )
+    }
+
+    /// [`start_on_clock`](Self::start_on_clock) on a fresh platform, with each runtime destroying
+    /// `free_budget` of what left its trees at a time, as a running application destroys 2 ms of
+    /// it (ADR-0541 §3). The other forms destroy everything at the end of its frame.
+    #[must_use]
+    pub fn start_freeing<V>(
+        application: Application,
+        root: V,
+        clock: flui_foundation::ManualClock,
+        free_budget: FreeBudget,
+    ) -> HeadlessRunHandle
+    where
+        V: View + Clone + 'static,
+    {
+        Self::start_run(
+            application.into_run(move |_: &AppHandle| root.clone(), StartupWindow::Open),
+            HeadlessPlatform::new(),
+            flui_scheduler::ClockSource::Manual(clock),
+            free_budget,
         )
     }
 
@@ -138,6 +162,7 @@ impl HeadlessRun {
             application.into_run(factory, StartupWindow::None),
             platform,
             flui_scheduler::ClockSource::Platform,
+            FreeBudget::EVERYTHING,
         )
     }
 
@@ -156,6 +181,7 @@ impl HeadlessRun {
             application.into_run(factory, StartupWindow::None),
             HeadlessPlatform::new(),
             flui_scheduler::ClockSource::Manual(clock),
+            FreeBudget::EVERYTHING,
         )
     }
 
@@ -175,6 +201,7 @@ impl HeadlessRun {
             crate::app::hot_reload::launcher::first_run(hook)?,
             HeadlessPlatform::new(),
             flui_scheduler::ClockSource::Platform,
+            FreeBudget::EVERYTHING,
         ))
     }
 
@@ -182,6 +209,7 @@ impl HeadlessRun {
         application: DesktopRun<V, F>,
         platform: HeadlessPlatform,
         clock: flui_scheduler::ClockSource,
+        free_budget: FreeBudget,
     ) -> HeadlessRunHandle
     where
         V: View + Clone + 'static,
@@ -201,6 +229,7 @@ impl HeadlessRun {
                 Rc::clone(&teardown),
                 RasterFactory::StandIn(renderers.clone()),
                 clock,
+                free_budget,
             )
         });
         let state = match started {
@@ -266,13 +295,6 @@ impl HeadlessRunHandle {
     #[must_use]
     pub fn is_running(&self) -> bool {
         self.turns.is_running()
-    }
-
-    /// Sets how much of what left the trees a runtime destroys at a time, for
-    /// the windows opened from now on: everything at the end of its frame until
-    /// a test asks for the portions a running application has (ADR-0541 §3).
-    pub fn set_free_budget(&self, budget: flui_runtime::ui_runtime::FreeBudget) {
-        crate::app::runner::set_free_budget(budget);
     }
 
     /// The instant the application asks its loop to wake at, as a desktop

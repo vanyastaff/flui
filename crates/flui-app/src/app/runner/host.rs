@@ -1862,18 +1862,6 @@ pub(crate) fn loop_presentation(
     flui_protocol::tree::WindowId::from_u64(address.presentation_id.as_u64())
 }
 
-/// Sets the budget of the runtimes this thread's application builds from now
-/// on (`AppRuntime::free_budget`).
-#[cfg(all(
-    feature = "testing",
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-pub(crate) fn set_free_budget(budget: flui_runtime::ui_runtime::FreeBudget) {
-    APP_RUNTIME.with(|slot| slot.borrow().free_budget.set(budget));
-}
-
 /// The instant the running loop is asked to give the owner a turn at: the
 /// answer of the turn-deadline route [`install_wake_deadline_hook`] set.
 #[cfg(all(

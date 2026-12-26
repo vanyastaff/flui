@@ -9,7 +9,6 @@ use std::time::Duration;
 use flui_app::testing::HeadlessRun;
 use flui_app::{AppConfig, Application, ExitPolicy};
 use flui_foundation::{ManualClock, MonotonicClock};
-use flui_native::testing::HeadlessPlatform;
 use flui_runtime::ui_runtime::FreeBudget;
 use flui_view::prelude::*;
 use flui_widgets::{Column, SizedBox};
@@ -81,9 +80,8 @@ pub(crate) fn what_left_a_window_is_freed_between_its_frames() {
     let application =
         Application::new().config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed));
     let clock = ManualClock::new();
-    let run =
-        HeadlessRun::start_on_clock(application, root, HeadlessPlatform::new(), clock.clone());
-    run.set_free_budget(FreeBudget::Values(std::num::NonZeroUsize::MIN));
+    let one = FreeBudget::Values(std::num::NonZeroUsize::MIN);
+    let run = HeadlessRun::start_freeing(application, root, clock.clone(), one);
     run.run_owner_turn();
     let window = run.open_windows().pop().expect("the main window opened");
     let renderer = run.renderer(&window).expect("the window renders");

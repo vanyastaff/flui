@@ -1000,6 +1000,7 @@ where
         Rc::default(),
         RasterFactory::Gpu,
         flui_scheduler::ClockSource::Platform,
+        flui_runtime::ui_runtime::FreeBudget::EVERYTHING,
     )?
     .finish()
 }
@@ -1075,7 +1076,8 @@ impl StartedLoop {
 /// teardown step that ends to `teardown_log`, on unwind too. Its windows
 /// render with what `renderers` builds, on an executor the owner turns
 /// inline, as in every test and on the headless host (ADR-0305 §10). The run reads time from
-/// `clock`, and its text shapes without the host's fonts.
+/// `clock`, its text shapes without the host's fonts, and each of its runtimes destroys
+/// `free_budget` of what left its trees at a time (ADR-0541 §3).
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn start_loop<V, F>(
     application: DesktopRun<V, F>,
@@ -1083,6 +1085,7 @@ pub(crate) fn start_loop<V, F>(
     teardown_log: Rc<RefCell<Vec<TeardownStep>>>,
     renderers: RasterFactory,
     clock: flui_scheduler::ClockSource,
+    free_budget: flui_runtime::ui_runtime::FreeBudget,
 ) -> Result<StartedLoop, LaunchError>
 where
     V: View + Clone + 'static,
@@ -1092,10 +1095,7 @@ where
     APP_RUNTIME.with(|slot| {
         let state = slot.borrow();
         state.leave_out_host_fonts();
-        // How far a portion of 2 ms gets differs from run to run.
-        state
-            .free_budget
-            .set(flui_runtime::ui_runtime::FreeBudget::EVERYTHING);
+        state.free_budget.set(free_budget);
     });
     let started = start_or_forward(
         application,
