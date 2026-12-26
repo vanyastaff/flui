@@ -44,7 +44,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{Bounds, Point};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
-use flui_platform::text::store::{TextStoreHost, TextStoreStatus};
+use flui_platform::text::store::{EditCommand, TextStoreHost, TextStoreStatus};
 use objc2::msg_send;
 use objc2::runtime::AnyObject;
 
@@ -226,6 +226,10 @@ impl ViewText for TextView {
 
     fn key_window_changed(&self) {
         self.client.key_window_changed();
+    }
+
+    fn edit_command_enabled(&self, command: EditCommand) -> Option<bool> {
+        self.client.focused_would(command)
     }
 
     fn insert_text(&self, text: String, replacement: Option<Utf16Range>) {

@@ -474,7 +474,7 @@ Quality bar: 2 of 17 met (no process-global state, one monotonic clock); 11 part
 
 | Feature | Windows | macOS | Wayland | X11 | iOS | Android | Web | Headless | Notes |
 |:--|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:--|
-| App menu bar | – | ❌ | – | – | ❌ | – | – | ❌ | A macOS app without one has no Quit or Edit menu; iPadOS 26 has a menu bar; elsewhere the app draws its own |
+| App menu bar | – | 🟡 | – | – | ❌ | – | – | ❌ | The macOS host installs the standard menus (the application's, File, Edit, View, Window, Help) in 14 languages, Portuguese as in Brazil and as in Portugal, and the content hears a key before them (ADR-0535); missing: an application's own menus and their keys, and a run on a Mac (`the_standard_menus_are_there_while_the_loop_runs`, `the_content_hears_a_key_before_the_menu_bar`). iPadOS 26 has a menu bar; elsewhere the app draws its own |
 | Native context menus | ❌ | ❌ | – | – | – | – | – | ❌ | The mobile system edit menu is under Text input; the in-app, theme-free `ContextMenuArea` draws its own menu on every platform, run headless only |
 | Dock menu, jump list, recent documents | 🟡 | ❌ | ❌ | ❌ | – | – | – | 🟡 | Linux: desktop actions in the `.desktop` file. Windows: `flui-system`'s `JumpList` writes the application's tasks through `ICustomDestinationList` on a thread of its own, each a shell link to the running executable with its arguments quoted as `CommandLineToArgvW` reads them back; recent documents are not built; tested with the quoting and the task links as values, never committed on a machine (owed: the tasks shown in the taskbar button's menu, and a task starting the application with its arguments) |
 

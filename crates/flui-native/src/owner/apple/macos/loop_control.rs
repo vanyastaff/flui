@@ -636,6 +636,7 @@ pub(super) struct LoopOwnership {
     control: Arc<LoopControl>,
     previous_policy: NSApplicationActivationPolicy,
     _key_up: Option<KeyUpRoute>,
+    _menu_bar: Option<super::menu_bar::MenuBar>,
     main: MainThreadMarker,
 }
 
@@ -711,6 +712,7 @@ impl LoopOwnership {
             control,
             previous_policy,
             _key_up: KeyUpRoute::install(),
+            _menu_bar: super::menu_bar::MenuBar::install(app, main),
             main,
         })
     }

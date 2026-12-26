@@ -7,12 +7,14 @@
 
 use std::cell::{Cell, RefCell};
 
+use flui_platform::PlatformInput;
 use flui_platform::input::regions::InputRegion;
 use objc2_app_kit::{NSEvent, NSEventType};
 
 use crate::input::apple::title_bar::{self, DoubleClick, Press};
 use crate::input::regions::ProjectedInputRegions;
 use crate::owner::apple::macos::content_view::{ContentView, ViewInput};
+use crate::owner::apple::standard_menus::EditEntry;
 use events::MacInputState;
 
 /// The input of one content view: its pointer contacts, its trackpad
@@ -138,6 +140,12 @@ impl ViewInput for ViewInputs {
             self.first_click.issue(stamp);
         }
         answer.delivers()
+    }
+
+    fn press_entry(&self, view: &ContentView<'_>, entry: EditEntry) {
+        let [down, up] = self.state.borrow().presses(&entry.chord(), entry.code());
+        view.dispatch_input(PlatformInput::Keyboard(down));
+        view.dispatch_input(PlatformInput::Keyboard(up));
     }
 
     fn set_input_regions(
