@@ -750,11 +750,19 @@ fn a_decoration_fills_the_row() {
     t.finish();
 }
 
-/// The children of `node` in `tree`, in the order of the tree.
+/// The children of `node` that a reader is told. A container says nothing, so AccessKit's filter
+/// puts its children in its place: the wrapper of a row that the window hides is one.
 fn children<'a>(tree: &'a A11yTree, node: &A11yNode<'_>) -> Vec<A11yNode<'a>> {
-    let ids = node.child_ids();
-    let child = |id| tree.nodes().find(|node| node.id() == id);
-    ids.iter().map(|&id| child(id).expect("a child")).collect()
+    let mut told = Vec::new();
+    for &id in node.child_ids() {
+        let child = tree.nodes().find(|node| node.id() == id).expect("a child");
+        if child.role() == Role::GenericContainer {
+            told.extend(children(tree, &child));
+        } else {
+            told.push(child);
+        }
+    }
+    told
 }
 
 /// A screen reader is told the table, its rows and their cells with nothing between them, and how
