@@ -533,7 +533,7 @@ fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
     }
 
     for closing in [false, true] {
-        let clock = flui_foundation::ManualClock::new();
+        let mut clock = flui_foundation::ManualClock::new();
         let asked = Arc::new(AtomicBool::new(false));
         let ask = Arc::clone(&asked);
         let mut runtime = crate::owner_publication::runtime_with_wake_on(
@@ -558,7 +558,7 @@ fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
         let over = make_move_event(Offset::new(10.0, 10.0), PointerKind::Mouse);
         let over = PlatformInput::Pointer(over.expect("a finite position"));
         runtime.enter(|runtime| runtime.handle_input_addressed(runtime.presentation_id(), over));
-        let _ = runtime.pump(&mut clock.clone(), &mut sink);
+        let _ = runtime.pump(&mut clock, &mut sink);
         assert_eq!(*heard.borrow(), ["enter"]);
 
         if closing {
