@@ -320,3 +320,61 @@ fn a_gesture_of_two_contests_needs_both() {
         }
     }
 }
+
+/// A member that cancels the double tap as it loses to it, or a callback that cancels it as it is
+/// announced, ends it once: cancelled while a contact is undecided, and not after the tap was heard.
+///
+/// Red-check: keep the second contact tracked while the verdicts are asked for, and each row hears
+/// one cancel more.
+#[test]
+fn a_double_tap_cancelled_as_it_completes_ends_once() {
+    type Slot = Rc<RefCell<std::rc::Weak<DoubleTapGestureRecognizer>>>;
+    /// Cancels the recognizer in the slot when it loses.
+    struct Canceller(Slot);
+    impl GestureArenaMember for Canceller {
+        fn accept_gesture(&self, _: GestureContest) {}
+        fn reject_gesture(&self, _: GestureContest) {
+            let recognizer = self.0.borrow().upgrade();
+            if let Some(recognizer) = recognizer {
+                recognizer.cancel();
+            }
+        }
+    }
+
+    for (rival_cancels, heard) in [(true, &["cancel"][..]), (false, &["tap"][..])] {
+        let clock = ManualClock::new();
+        let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
+        let slot = Slot::default();
+        let log = Log::default();
+        let (tap, cancel, tapped) = (note(&log, "tap"), note(&log, "cancel"), Rc::clone(&slot));
+        let recognizer = DoubleTapGestureRecognizer::builder(arena.clone())
+            .on_double_tap(move |_| {
+                tap();
+                let recognizer = tapped.borrow().upgrade();
+                recognizer.expect("a live recognizer").cancel();
+            })
+            .on_double_tap_cancel(move |_| cancel())
+            .build();
+        *slot.borrow_mut() = Rc::downgrade(&recognizer);
+        let rival = Rc::new(Canceller(slot));
+        for (pointer, time) in [(1, 0), (2, 100)] {
+            clock.advance(Duration::from_millis(time));
+            // The rival contends for the first contact alone, so the second is won at its Down.
+            if rival_cancels && pointer == 1 {
+                let _ = arena.add(id(pointer), &rival);
+            }
+            let down = make_down_event_for_id(id(pointer), Offset::ZERO, PointerKind::Touch)
+                .expect("a down");
+            recognizer.add_pointer(PointerDispatch::at_root(&down));
+            arena.close(id(pointer));
+            arena.drain_deferred_resolutions();
+            let up =
+                make_up_event_for_id(id(pointer), Offset::ZERO, PointerKind::Touch).expect("an up");
+            recognizer.handle_event(PointerDispatch::at_root(&up));
+            arena.sweep(id(pointer));
+            arena.drain_deferred_resolutions();
+        }
+        assert_eq!(*log.borrow(), heard, "the rival cancels: {rival_cancels}");
+        assert!(arena.is_empty(), "no contest is left");
+    }
+}
