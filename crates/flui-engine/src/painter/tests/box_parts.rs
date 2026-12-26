@@ -242,7 +242,7 @@ fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
                     let draw = |painter: &mut _| put(painter, form, place, Pass::Ordered);
                     stage.boxes(true, draw).pixels
                 });
-                let mut ties = 0;
+                let mut ties = std::collections::BTreeSet::new();
                 let painted = whole
                     .as_chunks::<4>()
                     .0
@@ -260,9 +260,9 @@ fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
                     let (x, y) = (at / 4 % SIDE as usize, at / 4 / SIDE as usize);
                     let is_tie = (smooth.as_ref())
                         .is_some_and(|smooth| is_a_tie(smooth[at], *got, *expected));
-                    ties += usize::from(is_tie);
+                    ties.extend(is_tie.then_some(at / 4));
                     assert!(
-                        is_tie && ties <= 4 * MOST_TIES,
+                        is_tie && ties.len() <= MOST_TIES,
                         "{form:?} {place:?} {pass:?}, channel {} of ({x}, {y}): {got} for {expected}",
                         at % 4
                     );

@@ -66,9 +66,8 @@ pub(crate) fn inspect_scene_overlay_marks(
     let walk_result = {
         let mut backend = crate::layers::dispatcher::LayerDispatcher::new(painter);
         backend.painter_mut().begin_frame_in_scope();
-        crate::layers::walk::record_scene(
-            scene.version(),
-            None,
+        crate::layers::walk::record_surface(
+            scene,
             crate::record::cache::CachePolicy::Bypass,
             &mut backend,
         )
@@ -98,7 +97,7 @@ fn record_passes(
         // partial-damage scissors from frame N cannot leak into frame N+1.
         backend.painter_mut().begin_frame_in_scope();
         backend.painter_mut().clear_missing_textures();
-        return crate::layers::walk::record_scene(scene.version(), None, reads, &mut backend);
+        return crate::layers::walk::record_surface(scene, reads, &mut backend);
     };
     let mut recorded = RasterCounters::default();
     // A list two damage rects reach is one list left out of the frame.
@@ -131,6 +130,7 @@ fn record_passes(
             // reach.
             recorded += crate::layers::walk::record_pass(
                 scene.version(),
+                scene.popup(),
                 Some(redrawn),
                 reads,
                 &mut backend,
@@ -268,6 +268,8 @@ pub(crate) struct FrameProtocol {
     /// The time the tracks stand at in the image the damage owed is counted
     /// from ([`Self::include_tracks`]).
     tracks_at: flui_layer::TrackTime,
+    /// The scene and the view of it the last frame owed for, where it is a popup's.
+    popup_shown: Option<(flui_layer::SceneVersionId, flui_layer::PopupView)>,
     redraw: flui_layer::RedrawScratch,
     /// The font namespace this presentation's last frame drew with.
     font_source: FontSource,
@@ -302,6 +304,7 @@ impl FrameProtocol {
             retained: RetainedTarget::default(),
             // The first frame is drawn in full, wherever its tracks stand.
             tracks_at: flui_layer::TrackTime::REST,
+            popup_shown: None,
             redraw: flui_layer::RedrawScratch::default(),
             font_source: FontSource::Ordinary,
             counters: None,
@@ -489,9 +492,36 @@ impl FrameProtocol {
         size: (u32, u32),
         at: flui_layer::TrackTime,
     ) {
+        let view = scene.popup().map(|&popup| (scene.version().id(), popup));
+        let changed = std::mem::replace(&mut self.popup_shown, view) != view;
+        if view.is_some() {
+            self.include_popup(scene, changed, at);
+            return;
+        }
+        if changed {
+            // The last frame showed a popup.
+            self.damage.mark_full(flui_layer::FullReason::Unbounded);
+        }
         self.include_tracks(scene, size, at);
         if self.can_be_partial() {
             self.include_backdrop_dependencies(scene, size, at);
+        }
+    }
+
+    /// As [`Self::complete_damage`] for the page of a popup: it is redrawn whole for another
+    /// version or view of the scene and as a track of the scene moves. The damage sent with a
+    /// version counts the window's surface alone, so a change of the page is not in it, and a
+    /// region of it is no place on the page.
+    fn include_popup(
+        &mut self,
+        scene: &flui_layer::Scene,
+        changed: bool,
+        at: flui_layer::TrackTime,
+    ) {
+        let from = std::mem::replace(&mut self.tracks_at, at);
+        let moved = from != at && scene.version().tracks_settle_at().is_some();
+        if changed || moved || self.damage.region().is_some() {
+            self.damage.mark_full(flui_layer::FullReason::Unbounded);
         }
     }
 

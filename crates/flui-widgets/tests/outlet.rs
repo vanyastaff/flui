@@ -63,14 +63,27 @@ enum AppRoute {
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum SettingsRoute {
-    #[route("/")]
+    #[route("/", returns = i32)]
     Index,
-    #[route("/privacy")]
+    #[route("/privacy", returns = i32)]
     Privacy,
-    #[route("/security")]
+    #[route("/security", returns = i32)]
     Security,
+    #[route("/gate", returns = OnDrop)]
+    Gate,
     #[route("/note/:fuse")]
     Note { fuse: Fuse },
+}
+
+/// A value that runs code of its own as it drops.
+pub(crate) struct OnDrop(pub(crate) Option<Box<dyn FnOnce()>>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        if let Some(run) = self.0.take() {
+            run();
+        }
+    }
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -850,7 +863,7 @@ fn a_go_whose_page_fails_to_build_changes_nothing() {
 }
 
 #[test]
-fn a_push_into_a_run_no_outlet_placed_yet_resolves_without_its_value() {
+fn a_push_into_a_run_no_outlet_placed_yet_resolves_to_its_value() {
     let (mut t, seen, _) = open(vec![AppRoute::Home]);
     let router = seen.router();
     router
@@ -867,8 +880,8 @@ fn a_push_into_a_run_no_outlet_placed_yet_resolves_without_its_value() {
     );
     assert_eq!(
         privacy.try_take(),
-        Some(Ok(None)),
-        "an entry no page showed leaves without the value"
+        Some(Some(42)),
+        "the entry owns the result, whether a page showed it or not"
     );
     settle(&mut t);
     assert_eq!(seen.outer_pages(), 2, "the shell stays");
@@ -971,6 +984,117 @@ fn an_outlet_replaced_in_one_build_keeps_its_run_shown() {
     settle(&mut t);
     assert!(!seen.inner().is_same(&old), "the new Outlet");
     assert_eq!(seen.inner_pages(), 2, "the new Outlet shows the run");
+}
+
+#[test]
+fn a_result_outlives_the_outlet_that_showed_its_page() {
+    let (mut t, seen, rebuild) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let result = seen
+        .router()
+        .push_for_result::<i32>(settings(SettingsRoute::Privacy))
+        .expect("the Router takes the push");
+    settle(&mut t);
+    let old = seen.inner();
+    seen.inner.borrow_mut().clear();
+    seen.shell_layout.set(3);
+    rebuild.notify();
+    settle(&mut t);
+    assert!(!seen.inner().is_same(&old), "the new Outlet");
+    assert_eq!(result.try_take(), None, "its entry is on the stack");
+    assert_eq!(seen.router().pop_with(42_i32), Ok(true));
+    settle(&mut t);
+    assert_eq!(result.try_take(), Some(Some(42)));
+}
+
+#[test]
+fn a_waker_of_a_pages_result_may_navigate() {
+    use std::future::Future as _;
+
+    thread_local! {
+        static ROUTER: RefCell<Option<RouterHandle<AppRoute>>> = const { RefCell::new(None) };
+    }
+    struct GoesToSecurity;
+    impl std::task::Wake for GoesToSecurity {
+        fn wake(self: std::sync::Arc<Self>) {
+            let router = ROUTER.take().expect("woken once");
+            router
+                .push(settings(SettingsRoute::Security))
+                .expect("a waker may navigate");
+        }
+    }
+    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = seen.router();
+    let result = router
+        .push_for_result::<i32>(settings(SettingsRoute::Privacy))
+        .expect("the Router takes the push");
+    settle(&mut t);
+    ROUTER.set(Some(router.clone()));
+    let mut result = std::pin::pin!(result);
+    let waker = std::task::Waker::from(std::sync::Arc::new(GoesToSecurity));
+    let mut context = std::task::Context::from_waker(&waker);
+    assert!(result.as_mut().poll(&mut context).is_pending());
+
+    assert_eq!(router.pop_with(42_i32), Ok(true));
+    assert_eq!(
+        result.as_mut().poll(&mut context),
+        std::task::Poll::Ready(Some(42))
+    );
+    settle(&mut t);
+    assert_eq!(
+        seen.stack(),
+        [
+            AppRoute::Home,
+            settings(SettingsRoute::Index),
+            settings(SettingsRoute::Security)
+        ]
+    );
+    assert_eq!(seen.inner_pages(), 2, "the page the waker pushed is shown");
+}
+
+#[test]
+fn a_value_nobody_awaits_drops_once_its_page_has_left() {
+    let gate = || settings(SettingsRoute::Gate);
+    let (index, security) = (
+        settings(SettingsRoute::Index),
+        settings(SettingsRoute::Security),
+    );
+    // What is pushed, whether its pages are placed before the pop, and what is
+    // left once the value has pushed `Security`.
+    let cases = [
+        (vec![gate()], true, vec![AppRoute::Home, security.clone()]),
+        (
+            vec![index.clone(), gate()],
+            true,
+            vec![AppRoute::Home, index.clone(), security.clone()],
+        ),
+        (
+            vec![index.clone(), gate()],
+            false,
+            vec![AppRoute::Home, index, security.clone()],
+        ),
+    ];
+    for (pushed, placed, left) in cases {
+        let (mut t, seen, _) = open(vec![AppRoute::Home]);
+        let router = seen.router();
+        for route in &pushed {
+            router.push(route.clone()).expect("the Router takes it");
+            if placed {
+                settle(&mut t);
+            }
+        }
+        let value = OnDrop(Some(Box::new({
+            let (router, security) = (router.clone(), security.clone());
+            move || {
+                router
+                    .push(security)
+                    .expect("a value that drops may navigate");
+            }
+        })));
+        assert_eq!(router.pop_with(value), Ok(true));
+        assert_eq!(router.stack(), left, "{pushed:?}, placed: {placed}");
+        settle(&mut t);
+        assert_eq!(router.stack(), left, "{pushed:?}, placed: {placed}");
+    }
 }
 
 #[test]
@@ -1468,13 +1592,13 @@ fn a_result_of_an_entry_no_outlet_placed_waits_for_that_entry_to_leave() {
     let privacy = push(SettingsRoute::Privacy);
     let security = push(SettingsRoute::Security);
     assert_eq!(router.pop(), Ok(true));
-    assert_eq!(security.try_take(), Some(Ok(None)));
+    assert_eq!(security.try_take(), Some(None));
     assert_eq!(privacy.try_take(), None, "Privacy is still on the stack");
     settle(&mut t);
     assert_eq!(privacy.try_take(), None);
     assert_eq!(router.pop(), Ok(true));
     settle(&mut t);
-    assert_eq!(privacy.try_take(), Some(Ok(None)));
+    assert_eq!(privacy.try_take(), Some(None));
 
     // A shell popped by its navigator takes the entries it never placed.
     drop(push(SettingsRoute::Index));
@@ -1485,7 +1609,7 @@ fn a_result_of_an_entry_no_outlet_placed_waits_for_that_entry_to_leave() {
         .push_for_result::<i32>(org(1, SettingsRoute::Privacy))
         .expect("the Router takes the push");
     assert!(seen.outer().pop());
-    assert_eq!(unplaced.try_take(), Some(Ok(None)), "its run has left");
+    assert_eq!(unplaced.try_take(), Some(None), "its run has left");
     drop(other);
 }
 
@@ -1501,7 +1625,7 @@ fn a_result_of_an_entry_no_outlet_placed_ends_when_the_router_unmounts() {
     drop(t);
     // The handle is still held, and keeps the entries to read.
     assert_eq!(router.stack().len(), 3);
-    assert_eq!(privacy.try_take(), Some(Ok(None)));
+    assert_eq!(privacy.try_take(), Some(None));
 }
 #[test]
 fn a_go_to_the_stack_shown_tells_nobody() {
