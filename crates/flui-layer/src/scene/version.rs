@@ -15,6 +15,7 @@ use super::footprint::RedrawScratch;
 use super::geometry::{Geometry, Scope};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
+use super::popups::Popups;
 use super::table::{Spares, Table, TableCost};
 use crate::damage::{DamageRegion, Region};
 use crate::layer::{Layer, PopupLayer};
@@ -250,8 +251,8 @@ pub(crate) struct VersionInner {
     pub(crate) filtered: Table<NodeKey>,
     /// The nodes whose content states a track (ADR-0439 §4), by slot.
     pub(crate) tracked: Table<NodeKey>,
-    /// Every popup layer of the scene, in the order they entered the index: a window has a few.
-    pub(crate) popups: SmallVec<[(PopupId, Address); 1]>,
+    /// The popups the scene shows.
+    pub(crate) popups: Popups,
     /// Total node retirements applied on this lineage.
     pub(crate) retired_total: u64,
     /// What a frame of this version clears to before content.
@@ -476,14 +477,27 @@ impl SceneVersion {
     #[must_use]
     pub fn popup(&self, popup: PopupId) -> Option<(EntryAddress, &PopupLayer)> {
         let geometry = Geometry::new(&self.0);
-        let of_popup = |(id, _): &&(PopupId, Address)| *id == popup;
-        let (_, at) = (self.0.popups.iter().rev())
-            .filter(of_popup)
-            .find(|(_, at)| geometry.is_attached(at.node))?;
+        let at = self.0.popups.layer(popup, geometry)?;
         match self.0.record(at.node)?.content().effect_layer(at.entry)? {
-            Layer::Popup(layer) => Some((self.address(*at), layer)),
+            Layer::Popup(layer) => Some((self.address(at), layer)),
             _ => None,
         }
+    }
+
+    /// The version that last changed what the surface of `popup` shows, `None` where the root
+    /// reaches no layer of it. The damage a patch answers is of the window's surface alone: a
+    /// popup's is drawn again where this is another version than the one it was drawn from, as
+    /// well as for a track ([`Self::popup_moved`]) and a new image of a texture on it.
+    #[must_use]
+    pub fn popup_changed(&self, popup: PopupId) -> Option<SceneVersionId> {
+        self.0.popups.changed(popup)
+    }
+
+    /// Whether a track draws anything the surface of `popup` shows otherwise at `to` than at
+    /// `from`.
+    #[must_use]
+    pub fn popup_moved(&self, popup: PopupId, from: TrackTime, to: TrackTime) -> bool {
+        super::popups::page_moved(&self.0, popup, (from, to))
     }
 
     /// The transform the renderer applies at the follower entry `at` so its
@@ -734,7 +748,7 @@ impl VersionInner {
         cost: &mut TableCost,
     ) {
         let kept = |address: &Address| !removed(address.node);
-        self.popups.retain(|(_, address)| !removed(address.node));
+        self.popups.unindex(&removed);
         for &link in links {
             if let Some(users) = self.links.get_mut(link, cost) {
                 users.leaders.retain(|address| kept(address));
@@ -769,10 +783,7 @@ impl VersionInner {
                 LinkRole::Follower => users.followers.push(address),
             }
         }
-        for (popup, entry) in content.popups() {
-            let entry = *entry;
-            self.popups.push((*popup, Address { node, entry }));
-        }
+        self.popups.index(node, content);
         for (texture, entry) in content.textures() {
             self.textures
                 .get_or_default(texture.get(), cost)

@@ -35,8 +35,9 @@ const NOTHING: [u8; 4] = [0; 4];
 struct Window {
     owner: SceneOwner,
     popup: PopupId,
-    /// The green, one recording for every page.
+    /// The green and the page last published, each recorded once.
     ground: Option<Arc<Chunk>>,
+    page: Option<(Color, Arc<Chunk>)>,
     /// What moves the page in its own space.
     moves: Option<TransformTrack>,
 }
@@ -47,6 +48,7 @@ impl Window {
             owner: SceneOwner::new(),
             popup: IdMint::new().next().expect("a fresh mint issues"),
             ground: None,
+            page: None,
             moves: None,
         }
     }
@@ -79,7 +81,11 @@ impl Window {
         if let Some(moves) = moves {
             content.push_effect(moves, RenderId::new(5), 0);
         }
-        content.chunk(fill(1, PAGE, color));
+        let page = self.page.take().filter(|(of, _)| *of == color);
+        let (_, page) = self
+            .page
+            .insert(page.unwrap_or_else(|| (color, fill(1, PAGE, color))));
+        content.chunk(Arc::clone(page));
         if on_a_track {
             content.pop_effect();
         }
@@ -198,9 +204,51 @@ fn the_surface_of_a_popup_shows_its_page_alone() {
     holds(&pixels, Rect::ZERO, RED, GREEN);
 }
 
-/// A page that moves by a track is drawn at each time of it, and once more at none after it.
+/// A patch draws again the surfaces it changed: a window under whose popup the page changed keeps
+/// its frame, and a popup keeps its own while its window changes around it.
 ///
-/// Red-check: owe a popup nothing for the time its last frame was drawn at.
+/// Red-check: owe a popup a frame for each version of its scene.
+#[test]
+fn damage_under_a_popup_counts_toward_its_surface() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut window = Window::new();
+    let view = PopupView::new(window.popup, DevicePixelRatio::ONE);
+    let mut captures =
+        [(); 2].map(|()| renderer.retained_capture((SIDE, SIDE)).expect("a capture"));
+    let mut skips = |(version, damage): (SceneVersion, DamageRegion)| {
+        let scenes = [
+            Scene::from_version(version.clone()),
+            Scene::of_popup(version, view),
+        ];
+        let [on_window, on_popup] = &mut captures;
+        // The damage of a publication is its window's.
+        let owed = [damage, DamageRegion::Unchanged];
+        let drawn = [
+            (on_window, &scenes[0], owed[0]),
+            (on_popup, &scenes[1], owed[1]),
+        ];
+        drawn.map(|(capture, scene, damage)| {
+            capture.apply_damage(damage);
+            capture.render_scene(scene).expect("the frame renders");
+            capture.last_plan() == Some(FramePlan::Skip)
+        })
+    };
+    assert_eq!(skips(window.publish(Color::RED)), [false, false], "first");
+    assert_eq!(skips(window.publish(Color::BLUE)), [true, false], "a page");
+    window.ground = None;
+    assert_eq!(
+        skips(window.publish(Color::BLUE)),
+        [false, true],
+        "the ground"
+    );
+}
+
+/// A page that moves by a track is drawn at each time of it, and not again once it rests.
+///
+/// Red-check: owe a popup nothing for the time its last frame was drawn at, or a frame for any
+/// other time.
 #[test]
 fn a_page_on_a_track_is_drawn_as_it_moves() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -227,4 +275,11 @@ fn a_page_on_a_track_is_drawn_as_it_moves() {
         let pixels = capture.read_rgba().expect("the pixels read back");
         holds(&pixels, Rect::from_xywh(x, 0.0, 6.0, 5.0), RED, NOTHING);
     }
+    capture
+        .painter_mut()
+        .sample_tracks_at(start.saturating_add(whole * 2));
+    capture
+        .render_scene(&Scene::of_popup(version, view))
+        .expect("the frame renders");
+    assert_eq!(capture.last_plan(), Some(FramePlan::Skip), "at rest");
 }

@@ -13,6 +13,7 @@ mod inspect;
 mod marks;
 mod owner;
 mod pending;
+mod popups;
 mod siblings;
 mod table;
 mod version;
