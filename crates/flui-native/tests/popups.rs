@@ -449,9 +449,12 @@ fn a_popup_closed_as_another_gets_its_surface_is_given_none() {
     // Both get another surface at another scale.
     mock(&window).simulate_scale_factor_change(2.0);
     let calls = window.handler.take_calls().into_iter();
-    let last = calls.filter_map(|call| match call {
+    let mut last = calls.filter_map(|call| match call {
         HandlerCall::PopupSurfaceChanged(id, change) if id == second => Some(change),
         _ => None,
     });
-    assert!(matches!(last.last(), Some(PopupSurfaceChange::Release)));
+    assert!(matches!(
+        last.next_back(),
+        Some(PopupSurfaceChange::Release)
+    ));
 }

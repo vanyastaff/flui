@@ -64,7 +64,7 @@ impl HandlerCall {
 }
 
 /// Compares the kind of call and what it carried, an input by its kind only
-/// (input has no equality of its own).
+/// (input has no equality of its own), and the surface of a popup by whether it came or went.
 impl PartialEq for HandlerCall {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {

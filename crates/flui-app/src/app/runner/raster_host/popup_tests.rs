@@ -559,6 +559,29 @@ fn a_refused_surface_waits_for_its_host() {
     assert_eq!(menu.drawn(), [false, false, true]);
 }
 
+/// A size the device refuses is refused again, so nothing is drawn or woken for until the surface
+/// has another.
+///
+/// Red-check: leave `SlotSize::Refused` out of `PopupSlot::owed`.
+#[test]
+fn a_page_at_a_refused_size_waits_for_another() {
+    let mut menu = Menu::open();
+    menu.frame();
+    let limit = flui_engine::Error::InvalidTargetSize {
+        width: 60,
+        height: 30,
+    };
+    menu.slots.script_resize(ScriptedAnswer::Fail(limit));
+    menu.change(Menu::surface(60));
+    assert_eq!(menu.retry(), None);
+    let calls = menu.slots.calls().len();
+    menu.wake(Duration::from_secs(5));
+    assert_eq!(menu.slots.calls().len(), calls);
+    menu.change(Menu::surface(50));
+    assert_eq!(menu.drawn().last(), Some(&true));
+    assert_eq!(menu.retry(), None);
+}
+
 /// What a host made a surface over, whose last reference panics as it goes.
 struct PanicsAsItGoes(FakeWindow);
 

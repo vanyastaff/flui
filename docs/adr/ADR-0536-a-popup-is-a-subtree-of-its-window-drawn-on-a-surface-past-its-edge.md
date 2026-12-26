@@ -286,6 +286,7 @@ hands placement to the system.
   `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`,
   `a_menu_is_drawn_on_the_surface_of_its_popup`, `a_page_is_drawn_for_its_own_changes_and_for_its_surface`,
   `a_page_that_was_not_shown_is_drawn_again_at_its_deadline`,
+  `a_page_is_drawn_again_on_a_new_device`, `a_popup_follows_its_window`,
   `a_released_surface_is_let_go_of_before_the_windows` and `a_release_waits_for_the_raster_thread`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,
   `a_press_elsewhere_survives_a_popup_that_fails_to_hear`.
