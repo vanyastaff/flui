@@ -19,6 +19,7 @@ use flui_widgets::{
     RouterError, SizedBox,
 };
 
+#[path = "pop_scope/maybe_pop_with.rs"]
 mod maybe_pop_with;
 
 use Site::{Home, Login, Picker};
@@ -77,10 +78,11 @@ const fn refused(scope: &'static str) -> Heard {
 #[derive(Default)]
 struct App {
     router: RefCell<Option<RouterHandle<Site>>>,
+    /// The page built last on the outer navigator, `Home` only when alone.
     page: RefCell<Option<PageHandle>>,
     navigator: RefCell<Option<NavigatorHandle>>,
     result: RefCell<Option<RouteResult<u32>>>,
-    /// The history of the page built last on the outer navigator.
+    /// The history of `page`.
     own: RefCell<Option<LocalHistoryHandle>>,
     heard: RefCell<Vec<Heard>>,
     /// Runs once, in the first scope that hears a pop.
@@ -141,8 +143,11 @@ fn open(app: &Rc<App>, stack: Vec<Site>) -> Tester {
     let pages = Rc::clone(app);
     let router = Router::new(Home, move |route: &Site, ctx: &dyn BuildContext| {
         *pages.router.borrow_mut() = Router::<Site>::of(ctx).ok();
-        *pages.page.borrow_mut() = PageHandle::of(ctx);
-        *pages.own.borrow_mut() = LocalHistoryHandle::maybe_of(ctx);
+        // `Home` builds again when it is covered.
+        if *route != Home || pages.page.borrow().is_none() {
+            *pages.page.borrow_mut() = PageHandle::of(ctx);
+            *pages.own.borrow_mut() = LocalHistoryHandle::maybe_of(ctx);
+        }
         *pages.navigator.borrow_mut() = NavigatorHandle::maybe_of(ctx);
         let square = SizedBox::new(10.0, 10.0);
         match route {

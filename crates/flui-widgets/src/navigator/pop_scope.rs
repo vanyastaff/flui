@@ -57,7 +57,8 @@ impl<'a, T> PopInvoked<'a, T> {
 
     /// The value the route left with, or, when the pop was refused, the one it
     /// would have ([`PageHandle::maybe_pop_with`] hands that one back). `None`
-    /// on a system Back and a back button, which carry none.
+    /// on a system Back and a back button, which carry none, and in a scope of
+    /// another type than the page returns.
     #[must_use]
     pub fn result(&self) -> Option<&'a T> {
         self.result
