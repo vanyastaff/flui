@@ -365,7 +365,7 @@ fn a_removal_batch_whose_scope_unwinds_still_marks_the_parent() {
 
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             cell.with_batched_removals(top, || {
-                let _ = cell.remove_render_object(row);
+                cell.with_mut(|owner| owner.remove_render_object(row));
                 panic!("a hook of the batch panics");
             })
         }))
@@ -504,11 +504,11 @@ fn a_teardown_removes_at_its_end_the_members_still_in_the_tree() {
     });
 }
 
-/// The sweep at a teardown's end takes out every member still in the tree, past two whose
-/// destructors panic, and raises the first panic once it is done; the destructors run outside the
-/// cell's borrow.
+/// The sweep at a teardown's end takes out every member still in the tree, and freeing them
+/// destroys each, the one that left last first, past two whose destructors panic; each panic is
+/// told of with the kind of its render object, and none is raised.
 #[test]
-fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
+fn the_end_of_a_teardown_removes_every_member_and_freeing_goes_past_the_panicking_ones() {
     let log = DropLog::default();
     let (cell, top, rows) = parent_of_rows(2, &log);
     let failing = cell
@@ -521,16 +521,25 @@ fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
         .with_mut(|owner| owner.insert_child_render_object(rows[1], object("after", &log)))
         .expect("live parent");
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cell.with_teardown(&[failing, failing_too, after], || {});
-    }))
-    .expect_err("the panic goes on");
+    cell.with_teardown(&[failing, failing_too, after], || {});
+    assert!(log.borrow().is_empty(), "nothing is destroyed yet");
 
-    assert_eq!(
-        flui_foundation::panic::payload_text(unwound.as_ref()),
-        Some("the row's destructor panics")
-    );
-    assert_eq!(*log.borrow(), ["panicking row", "panicking row", "after"]);
+    let mut told = Vec::new();
+    let mut free = |count| {
+        cell.free_retired(
+            std::num::NonZeroUsize::new(count).expect("at least one"),
+            &mut |kind, payload| {
+                let text = flui_foundation::panic::payload_text(&*payload).map(str::to_owned);
+                told.push((kind, text));
+            },
+        )
+    };
+    assert_eq!(free(2), 1);
+    assert_eq!(*log.borrow(), ["after", "panicking row"]);
+    assert_eq!(free(2), 0);
+    assert_eq!(*log.borrow(), ["after", "panicking row", "panicking row"]);
+    let panic = ("Dropped", Some("the row's destructor panics".to_owned()));
+    assert_eq!(told, [panic.clone(), panic]);
     cell.with(|owner| {
         assert_eq!(owner.render_tree().len(), 3);
         assert_eq!(owner.render_tree().children(top), rows);

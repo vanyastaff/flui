@@ -572,7 +572,7 @@ fn a_removal_finishes_past_every_hook_that_panics() {
                     cell.with_mut(|owner| owner.remove_render_object(outer))
                 }
             };
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if !failing.contains(&Hook::Event) {
                     return remove();
                 }
@@ -583,22 +583,39 @@ fn a_removal_finishes_past_every_hook_that_panics() {
                     tracing::callsite::rebuild_interest_cache();
                     remove()
                 })
-            }))
-            .expect_err("the panic goes on");
+            }));
 
+            // Through a cell the destructors run when the nodes are freed, after the removal.
+            let mut late = Vec::new();
+            cell.free_retired(std::num::NonZeroUsize::MAX, &mut |_, payload| {
+                late.push(payload.downcast_ref::<Hook>().copied());
+            });
+            let raised = match removed {
+                Ok(_) => late.first().copied().flatten(),
+                Err(payload) => payload.downcast_ref::<Hook>().copied(),
+            };
             assert_eq!(
-                payload.downcast_ref::<Hook>(),
-                Some(&first),
+                raised,
+                Some(first),
                 "{row}: the first panic is the one raised"
             );
+            let destroyed = if through_cell {
+                if failing.contains(&Hook::Destructor) {
+                    assert_eq!(late, [Some(Hook::Destructor); 2], "{row}: each is told of");
+                }
+                ["outer", "inner"]
+            } else {
+                assert!(late.is_empty(), "{row}: the owner destroyed them itself");
+                ["inner", "outer"]
+            };
             assert_eq!(
                 *hooks.ran.borrow(),
                 [
                     (Hook::ParentData, "outer"),
                     (Hook::Detach, "outer"),
                     (Hook::Detach, "inner"),
-                    (Hook::Destructor, "inner"),
-                    (Hook::Destructor, "outer"),
+                    (Hook::Destructor, destroyed[0]),
+                    (Hook::Destructor, destroyed[1]),
                 ],
                 "{row}: every hook ran once"
             );
