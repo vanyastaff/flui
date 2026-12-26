@@ -1,6 +1,6 @@
 //! Stack-allocated, fixed-capacity LRU cache for small GPU resource sets
-//! (bind-group ping-pong pairs, Early-Z depth buffers, multi-viewport 3D
-//! attachments). Zero heap allocations; most-recently-used entry sits at index `0`.
+//! (bind-group ping-pong pairs, the targets the 3D scenes keep, refused
+//! textures). Zero heap allocations; most-recently-used entry sits at index `0`.
 
 /// Fixed-capacity LRU cache storing up to `N` `(K, V)` pairs inline.
 pub(crate) struct SmallLru<K, V, const N: usize> {

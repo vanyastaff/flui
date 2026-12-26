@@ -2,6 +2,9 @@
 
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-26: the attachments one pass alone touches, those of a 3D scene and early-Z's depth included, are one
+  holder's
+  ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2); §1 to §4 say so
 - **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
   for a window's candidate and spare in §1 and §4 only: a shown window holds one retained image
   (ADR-0464 §1), with no spare to drop or hold under pressure;
@@ -134,12 +137,12 @@ Each charge has one class:
   pages' growth past their first size, colour LUTs, 3D meshes, the still 3D scenes' images each
   window keeps (ADR-0473), the clip masks of the last draws (ADR-0499 §6).
 - **Transient:** what only saves an allocation: the buffer and uniform pools, the gradient-stop
-  ramp texture, the layer texture pool's idle textures, the early-Z depth attachments, the 3D
-  scenes' attachments.
+  ramp texture, the layer texture pool's idle textures, the 3D
+  scenes' shadow map and the targets a later pass of a scene reads, and the idle attachments one pass alone touches.
 - **Retained:** a window's committed target and its spare, charged by the slot's `RetainedTarget`
   through the painter's ledger when it makes them, and the offscreen slots' targets.
 
-`flui_foundation::MemoryHolderKind` names the fifteen holders, and each count and charge names
+`flui_foundation::MemoryHolderKind` names the fourteen holders, and each count and charge names
 one. The device domain counts prepared objects and admits submissions; it counts no bytes, so a
 retained target is charged once, to `RetainedImages`. A frame's `DrawItem` metadata and the
 segment pool are CPU scratch, outside the ledger, and released under `Critical`
@@ -164,14 +167,17 @@ frame. Every entry records the tick of its last use; holders' frame counters wen
 built in the middle of a turn, after a panicked one, stamps its entries with the ledger's tick
 (`FramePainter::begin_draw_at`), not with a tick of its own.
 
-Ages are counted in ticks: 120 for the layer texture pool's idle textures, the idle multisample
-attachments, the uniform ring and the path cache, 60 for the 3D scenes' attachments, 8 for the clip
-masks, which a clip that moves makes anew in every draw; the other holders keep their entries until
-the budget or pressure needs them. An age bounds how long an entry no frame uses outlives its last
-use while the screen keeps drawing: 120 turns is two seconds at 60 Hz, long enough for a scroll
+Ages are counted in ticks: 120 for the layer texture pool's idle textures, the idle attachments one pass
+alone touches, the uniform ring and the path cache, 60 for the shadow map and the targets a later
+pass of a 3D scene reads, 8 for the clip masks, which a clip that moves makes anew in every draw; the
+other holders keep their entries until the budget or pressure needs them. An age bounds how long an
+entry no frame uses outlives its last use while the screen keeps drawing: 120 turns is two seconds at
+60 Hz, long enough for a scroll
 or a transition to come back to what it left. It is the figure the holders used before; no
-measurement has set it. The 3D attachments age at half that because each is the size of a
-window and a resize leaves the old size unused for good. An entry used at the current tick is
+measurement has set it. The targets a later pass of a 3D scene reads age at half that because each is the
+size of a window and a resize leaves the old size unused for good. The attachments one pass alone touches are as large and
+keep the longer age of the 2D passes they also serve: a size a resize left is held for 120 draws, unless the budget
+needs the room. An entry used at the current tick is
 never evicted by the budget. Nothing ages while nothing draws: a context whose windows stop
 drawing releases through the executor's idle timer (`executor/idle.rs`).
 
@@ -275,12 +281,12 @@ atlas-wide generation. The generation here is per entry, so an eviction of one g
 miss the draws of its neighbours, and no callback runs inside a holder's eviction.
 
 Count bounds stay where they bound a lookup rather than memory: the path cache's 4096 entries, 256
-3D meshes, 32 colour LUTs, the two early-Z attachments and the image atlas's four pages.
+3D meshes, 32 colour LUTs and the image atlas's four pages.
 
 ### §4. One pass, and pressure
 
 `FramePainter::finish_frame` ends every painter frame: it rewinds the buffer and uniform pools,
-ends the multisample attachments and closes the frame's memory (`FramePainter::end_frame_memory`).
+ends the attachments of its passes and closes the frame's memory (`FramePainter::end_frame_memory`).
 A pooled texture is lent until its handle drops, on whatever exit of the frame (`PooledTexture`). In
 an executor's turn the memory pass waits for `end_turn`, after every window of the turn has drawn,
 so no window's pass evicts the entries a window the turn has not drawn yet is about to use;
@@ -327,11 +333,18 @@ only pressure level an application is sent, and AOSP's HWUI frees every GPU reso
 send no `Moderate` to end its hold, so the hold also ends once 120 draws pass with no new
 `Critical`.
 
-ADR-0454 §3's attachment cache (`resources/sample_attachments.rs`) is the holder of the 2D
-passes' multisample attachments: it charges each attachment through this ledger, pinned while
+ADR-0454 §3's attachment cache (`resources/pass_attachments.rs`) is the holder of the attachments one pass
+alone touches, of the 2D passes and of the 3D scenes: it charges each attachment through this ledger, pinned while
 the open frame holds it and transient when idle, keeps no byte bound of its own, and downgrades a
-pass whose attachment the hard limit refuses
-(`sample_attachments_are_shared_aged_and_bounded`).
+pass, or a scene, whose attachments the hard limit refuses. The boxes of an early-Z pass have another route, the
+ordered one, so its depth is memory the frame can do without (`MemoryLedger::admit_spare`): it is taken where it fits
+beside the rest and the depths taken so before it, and the frame that makes it is not weighed with it, so nothing that
+frame asks for later is refused on its account. A frame can pass the hard limit by such depths. From the next reading
+on they are memory the engine holds, as any other attachment is
+(`pass_attachments_are_shared_aged_and_bounded`, `an_attachment_to_spare_takes_no_room_of_the_frame`,
+`a_granted_early_z_depth_refuses_no_later_pass`). The targets a later pass of a 3D scene reads are counted and not
+admitted, so such a scene can pass the hard limit
+([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2).
 
 ### §5. Report
 
@@ -414,7 +427,7 @@ levels of a mip chain) are a few for each, and the ledger bounds the textures' b
   `the_survivor_of_a_panicked_painter_retires_what_its_holders_held` and
   `the_whole_past_the_hard_limit_refuses_the_frame`.
 - A count lives as long as the memory: `a_dropped_target_keeps_its_charge_until_its_submissions_retire`,
-  `an_early_z_attachment_stays_charged_while_it_sits_in_its_lru` and
+  `pass_attachments_are_shared_aged_and_bounded` and
   `a_dropped_pool_texture_stays_counted_until_its_submission_completes`; a 4K `Rgba16Float`
   window's target and spare are admitted above the old 256 MiB prepared cap
   (`a_4k_rgba16float_window_is_admitted_above_the_old_256_mib_prepared_cap`), and a foreground

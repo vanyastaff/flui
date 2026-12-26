@@ -29,13 +29,14 @@ pub struct GpuWork {
     /// Clip coverage masks resolved; each is also counted in
     /// [`Self::render_passes`].
     pub clip_masks: u64,
-    /// Render passes drawn at four samples, each holding tessellated geometry
+    /// 2D render passes drawn at four samples, each holding tessellated geometry
     /// and resolving into its target's image when it ends; each is also
     /// counted in [`Self::render_passes`].
     pub multisample_passes: u64,
     /// Render passes whose tessellated geometry was drawn at one sample
     /// because the target's format, its seed source or the multisample
-    /// attachment cache could not serve four.
+    /// attachment cache could not serve four, and 3D scenes drawn at one because
+    /// that cache could not serve the four they ask for.
     pub sample_downgrades: u64,
     /// Textures created for the frame.
     pub texture_creations: u64,
@@ -423,9 +424,8 @@ pub enum MemoryHolderKind {
     Buffers,
     /// The uniform buffers and gradient-stop ramp kept for reuse.
     Uniforms,
-    /// The early-Z depth attachments kept for reuse.
-    DepthAttachments,
-    /// The 3D scenes' attachments and shadow map kept for reuse.
+    /// The 3D scenes' shadow map, and the targets a later pass of a scene reads,
+    /// kept for reuse.
     SceneAttachments,
     /// The recordings of chunks kept for replay.
     Recordings,
@@ -444,15 +444,15 @@ pub enum MemoryHolderKind {
     /// The resolved images of still 3D scenes each window keeps between
     /// frames, the cache class.
     SceneImages,
-    /// The four-sample attachments of the 2D passes that draw a tessellated
-    /// edge: pinned while the open frame's passes hold them, transient when
-    /// idle.
-    MultisampleAttachments,
+    /// The attachments one pass alone touches, the four-sample colour of a 2D
+    /// pass or a 3D scene and the depth of either: pinned while the open
+    /// frame's passes hold them, transient when idle.
+    PassAttachments,
 }
 
 impl MemoryHolderKind {
     /// How many holders there are.
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 14;
 
     /// Every holder, in the order [`EngineMemory::holder`] stores them.
     pub const ALL: [Self; Self::COUNT] = [
@@ -460,7 +460,6 @@ impl MemoryHolderKind {
         Self::LayerTextures,
         Self::Buffers,
         Self::Uniforms,
-        Self::DepthAttachments,
         Self::SceneAttachments,
         Self::Recordings,
         Self::Paths,
@@ -470,7 +469,7 @@ impl MemoryHolderKind {
         Self::SceneMeshes,
         Self::OffscreenTargets,
         Self::SceneImages,
-        Self::MultisampleAttachments,
+        Self::PassAttachments,
     ];
 
     const fn index(self) -> usize {
@@ -479,17 +478,16 @@ impl MemoryHolderKind {
             Self::LayerTextures => 1,
             Self::Buffers => 2,
             Self::Uniforms => 3,
-            Self::DepthAttachments => 4,
-            Self::SceneAttachments => 5,
-            Self::Recordings => 6,
-            Self::Paths => 7,
-            Self::Images => 8,
-            Self::Glyphs => 9,
-            Self::ColorLuts => 10,
-            Self::SceneMeshes => 11,
-            Self::OffscreenTargets => 12,
-            Self::SceneImages => 13,
-            Self::MultisampleAttachments => 14,
+            Self::SceneAttachments => 4,
+            Self::Recordings => 5,
+            Self::Paths => 6,
+            Self::Images => 7,
+            Self::Glyphs => 8,
+            Self::ColorLuts => 9,
+            Self::SceneMeshes => 10,
+            Self::OffscreenTargets => 11,
+            Self::SceneImages => 12,
+            Self::PassAttachments => 13,
         }
     }
 
@@ -502,7 +500,6 @@ impl MemoryHolderKind {
             Self::LayerTextures => "layer_textures",
             Self::Buffers => "buffers",
             Self::Uniforms => "uniforms",
-            Self::DepthAttachments => "depth_attachments",
             Self::SceneAttachments => "scene_attachments",
             Self::Recordings => "recordings",
             Self::Paths => "paths",
@@ -512,7 +509,7 @@ impl MemoryHolderKind {
             Self::SceneMeshes => "scene_meshes",
             Self::OffscreenTargets => "offscreen_targets",
             Self::SceneImages => "scene_images",
-            Self::MultisampleAttachments => "multisample_attachments",
+            Self::PassAttachments => "pass_attachments",
         }
     }
 }

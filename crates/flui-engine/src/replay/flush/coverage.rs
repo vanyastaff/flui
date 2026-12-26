@@ -158,13 +158,13 @@ pub(super) fn isolation_pass<'a>(
     single_coverage: SingleCoverage,
 ) -> crate::device::encoder::CountedPass<'a> {
     let depth_view = if single_coverage == SingleCoverage::Required {
-        match resources.take_sample_attachment(
+        match resources.take_pass_attachments(
             crop.region.width(),
             crop.region.height(),
-            wgpu::TextureFormat::Depth16Unorm,
+            [wgpu::TextureFormat::Depth16Unorm],
             Samples::One,
         ) {
-            Ok(view) => Some(view),
+            Ok([view]) => Some(view),
             Err(refused) => {
                 tracing::debug!(
                     requested = refused.requested,

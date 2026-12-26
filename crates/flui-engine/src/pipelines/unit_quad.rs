@@ -34,10 +34,13 @@ fn multisample_state(samples: Samples) -> wgpu::MultisampleState {
     }
 }
 
+/// The depth an early-Z pass tests against.
+pub(crate) const EARLY_Z_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
 /// Depth state for Early-Z pass 1 opaque occluders (`Less`, depth write on).
 pub(crate) fn opaque_depth_write() -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
-        format: wgpu::TextureFormat::Depth32Float,
+        format: EARLY_Z_DEPTH,
         depth_write_enabled: Some(true),
         depth_compare: Some(wgpu::CompareFunction::Less),
         stencil: wgpu::StencilState::default(),
@@ -49,7 +52,7 @@ pub(crate) fn opaque_depth_write() -> wgpu::DepthStencilState {
 /// off so translucent batches blend in submission order behind pass-1 occluders).
 pub(crate) fn translucent_depth_test() -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
-        format: wgpu::TextureFormat::Depth32Float,
+        format: EARLY_Z_DEPTH,
         depth_write_enabled: Some(false),
         depth_compare: Some(wgpu::CompareFunction::LessEqual),
         stencil: wgpu::StencilState::default(),

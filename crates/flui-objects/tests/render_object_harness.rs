@@ -1774,11 +1774,13 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
     );
 }
 
-/// A control that takes presses is cut out of a window's move area.
+/// A control that takes presses is cut out of a window's move area while it is shown: not under a
+/// follower whose leader is not.
 fn harness_interactive_claims_presses_for_the_input_regions() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-    let regions = |claims: bool| {
+    let regions = |claims: bool, shown: bool| {
         let listener = RenderListener::new(HitTestBehavior::Opaque).with_claims_presses(claims);
+        let follower = RenderFollowerLayer::new(LayerLink::new()).with_show_when_unlinked(shown);
         let run = RenderTester::mount(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
@@ -1787,8 +1789,11 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                 box_node(RenderStack::new())
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(
-                        box_node(RenderInteractive::new(listener))
-                            .child(box_node(RenderColoredBox::green(20.0, 20.0)))
+                        box_node(Mounted::new(follower))
+                            .child(
+                                box_node(RenderInteractive::new(listener))
+                                    .child(box_node(RenderColoredBox::green(20.0, 20.0))),
+                            )
                             .with_stack_parent_data(
                                 StackParentData::new().with_top(6.0).with_left(10.0),
                             ),
@@ -1803,9 +1808,10 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
         InputRegionKind::WindowMove,
         Rect::from_ltrb(0.0, 0.0, 200.0, 32.0),
     );
-    assert_eq!(regions(false), vec![move_area]);
+    assert_eq!(regions(false, true), vec![move_area]);
+    assert_eq!(regions(true, false), vec![move_area]);
     assert_eq!(
-        regions(true),
+        regions(true, true),
         vec![
             move_area,
             InputRegion::new(

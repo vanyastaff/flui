@@ -8,7 +8,7 @@
 - **Supersedes:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
     for double-blended stroke overlaps only: §1's "no other variant" clause gains the `Depth16Unorm`
-    pass pipelines, §3's `RenderTarget::begin_pass`, `CountedPass` and `SampleAttachments` gain the
+    pass pipelines, §3's `RenderTarget::begin_pass`, `CountedPass` and `PassAttachments` gain the
     pass's `StrokeDepth` and `Samples`, and the Consequence on overlapping stroke triangles goes
   - [ADR-0455](ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md)
     for §4's `PointMode::Lines` segment-by-segment dispatch when `points.len() >= 4` and the paint
@@ -95,7 +95,7 @@ passes and zero depth traffic on passes that draw only fills and idempotent stro
 ## Considered options
 
 1. Per-draw depth test and write (`CompareFunction::Greater`) in a transient `Depth16Unorm`
-   attachment from `SampleAttachments`, attached only to passes that draw a non-idempotent stroke,
+   attachment from `PassAttachments`, attached only to passes that draw a non-idempotent stroke,
    with each stroke's constant depth `z = step / 65535.0` supplied through `RenderPass::set_viewport`
    and `PointMode::Lines` folded into one multi-subpath stroke when non-idempotent.
 2. Two-draw stencil cover-then-clear per non-idempotent stroke in a `Stencil8` attachment.
@@ -244,7 +244,7 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   patch a depth coordinate: a kept chunk spliced into a pass after any number of earlier
   translucent strokes receives the pass's next step at replay.
 
-### §3. Transient `Depth16Unorm` attachment in `SampleAttachments`, atomic admission, and passes
+### §3. Transient `Depth16Unorm` attachment in `PassAttachments`, atomic admission, and passes
 
 `RenderTarget::begin_pass` gains `stroke_depth: StrokeDepth`, derived from whether the pass's
 `cursor..pass_end` runs contain any `SingleCoverage::Required` batch:
@@ -252,10 +252,11 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
 - When `StrokeDepth::Absent`, `begin_pass` sets `depth_stencil_attachment: None` and returns a
   `CountedPass` with `stroke_depth() == StrokeDepth::Absent`. Passes with only fills, shapes,
   glyphs, images and idempotent strokes allocate and clear zero depth bytes.
-- When `StrokeDepth::Present`, `SampleAttachments` (`resources/sample_attachments.rs`) lends a
+- When `StrokeDepth::Present`, `PassAttachments` (`resources/pass_attachments.rs`) lends a
   transient `wgpu::TextureFormat::Depth16Unorm` view at the pass's resolved `(width, height)` and
   `Samples` (`AttachmentKey { width, height, format, samples }`), created with
-  `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT` and attached with
+  `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT` (without the second in a browser that does not know
+  it, ADR-0542 §2) and attached with
   `depth_ops: Some(Operations { load: LoadOp::Clear(0.0), store: StoreOp::Discard })`,
   `stencil_ops: None`.
 - `Depth16Unorm` is chosen over `Depth24Plus` and `Depth32Float`: `wgpu` guarantees `Depth16Unorm`
@@ -266,8 +267,8 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   `2` bytes per sample (`8` bytes/pixel at 4 samples: `16,588,800` B at `1920x1080`, `66,355,200` B
   at `3840x2160`, half of `Depth32Float`). On tile-based GPUs `TRANSIENT_ATTACHMENT` with `Clear` +
   `Discard` keeps the depth buffer in tile memory.
-- `EarlyZState` (`replay/flush/early_z.rs`) keeps its single-sample `Depth32Float` LRU unchanged:
-  `EarlyZ` never admits a segment with tessellated geometry (`early_z.rs:572,714`), so the two
+- An early-Z pass takes its single-sample `Depth32Float` from the same cache (ADR-0542 §2), another entry: `EarlyZ`
+  never admits a segment with tessellated geometry (`DrawSegment::early_z_has_a_pipeline_for_all`), so the two
   mechanisms never share a pass.
 - **Strokes of images and programs (`FillPass::Stepped`,
   [ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2):**
@@ -277,15 +278,15 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
 - **Portable coverage isolation (`isolation_pass`, `replay/flush/coverage.rs:202-231`):** when an
   isolated `Tess` or `Gradient` mesh batch has `SingleCoverage::Required`, `isolation_pass`
   requests a `(crop.region.width(), crop.region.height(), Depth16Unorm, Samples::One)` attachment
-  from `SampleAttachments`; when granted (`pass.stroke_depth() == StrokeDepth::Present`), it takes
+  from `PassAttachments`; when granted (`pass.stroke_depth() == StrokeDepth::Present`), it takes
   the pass's first step over `crop.region`'s size, and when refused by the hard limit
   it opens with `depth_stencil_attachment: None` (`StrokeDepth::Absent`) and binds the depth-free
   isolation pipeline.
-- **Atomic pair admission and hard-limit downgrade:** `SampleAttachments` charges `Depth16Unorm`
-  entries to `ADR-0461`'s `MemoryLedger` under `MemoryHolderKind::MultisampleAttachments` (pinned
+- **Atomic pair admission and hard-limit downgrade:** `PassAttachments` charges `Depth16Unorm`
+  entries to `ADR-0461`'s `MemoryLedger` under `MemoryHolderKind::PassAttachments` (pinned
   while the open frame holds them, transient when idle, aged at `IDLE_EVICTION_DRAWS`). When a
   four-sample pass asks for both a colour attachment and a `Depth16Unorm` attachment,
-  `SampleAttachments` sums the bytes of whichever of the two keys are not already cached and checks
+  `PassAttachments` sums the bytes of whichever of the two keys are not already cached and checks
   that sum in one `MemoryLedger::admit` call before creating either texture, so a failed depth
   admission never creates and strands a 4-sample colour texture. If the 4-sample pair exceeds the
   hard limit, `begin_pass` downgrades to `Samples::One` (counting `GpuWork::sample_downgrades`) and
@@ -379,7 +380,7 @@ draws with. The registered stroked-mesh fragment programs are built ahead with t
 - Counting and resource tests:
   - `opaque_strokes_open_no_extra_pass_and_take_no_depth_attachment`: opaque `SrcOver`, `Src` and
     `Clear` self-crossing strokes and `PointMode::Lines` open `1` render pass and record `0`
-    `Depth16Unorm` entries in `SampleAttachments`.
+    `Depth16Unorm` entries in `PassAttachments`.
   - `translucent_strokes_share_their_content_pass`: `100` translucent strokes interleaved with
     rects, glyphs and fills draw in `1` four-sample render pass and reuse `1` `Depth16Unorm` entry
     across frames; a unit test of `DrawSegment::record_run` and `ordered::pass_end` over `65_536`

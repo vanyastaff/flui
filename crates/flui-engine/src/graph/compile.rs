@@ -24,16 +24,7 @@ pub(crate) enum CompileError {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CompiledColorAttachment {
     pub(crate) target: TextureHandle,
-    pub(crate) resolve_target: Option<TextureHandle>,
     pub(crate) load: wgpu::LoadOp<wgpu::Color>,
-    pub(crate) store: wgpu::StoreOp,
-}
-
-/// Synthesized attachment operations for a compiled depth target.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct CompiledDepthAttachment {
-    pub(crate) target: TextureHandle,
-    pub(crate) load: wgpu::LoadOp<f32>,
     pub(crate) store: wgpu::StoreOp,
 }
 
@@ -44,7 +35,6 @@ pub(crate) struct CompiledPass {
     pub(crate) label: &'static str,
     pub(crate) kind: PassKind,
     pub(crate) color_attachments: SmallVec<[CompiledColorAttachment; 2]>,
-    pub(crate) depth_attachment: Option<CompiledDepthAttachment>,
 }
 
 /// Inclusive `[first_step, last_step]` execution interval of a transient texture.
@@ -108,16 +98,6 @@ pub(crate) fn compile_graph(
             if (cw.target.0 as usize) >= tex_count {
                 return Err(CompileError::InvalidTexture(cw.target));
             }
-            if let Some(resolve) = cw.resolve_target
-                && (resolve.0 as usize) >= tex_count
-            {
-                return Err(CompileError::InvalidTexture(resolve));
-            }
-        }
-        if let Some(dw) = pass.depth_write
-            && (dw.target.0 as usize) >= tex_count
-        {
-            return Err(CompileError::InvalidTexture(dw.target));
         }
     }
 
@@ -137,12 +117,7 @@ pub(crate) fn compile_graph(
     for (pass_idx, pass) in passes.iter().enumerate() {
         let edge_start = scratch.pred_edges.len();
         for &read_tex in &pass.reads {
-            if pass
-                .color_writes
-                .iter()
-                .any(|cw| cw.target == read_tex || cw.resolve_target == Some(read_tex))
-                || pass.depth_write.is_some_and(|dw| dw.target == read_tex)
-            {
+            if pass.color_writes.iter().any(|cw| cw.target == read_tex) {
                 return Err(CompileError::CycleDetected);
             }
             let slot = read_tex.0 as usize;
@@ -164,12 +139,6 @@ pub(crate) fn compile_graph(
 
         for cw in &pass.color_writes {
             record_write(cw.target.0 as usize);
-            if let Some(resolve) = cw.resolve_target {
-                record_write(resolve.0 as usize);
-            }
-        }
-        if let Some(dw) = pass.depth_write {
-            record_write(dw.target.0 as usize);
         }
         scratch
             .pred_ranges
@@ -222,12 +191,6 @@ pub(crate) fn compile_graph(
         }
         for cw in &pass.color_writes {
             note_touch(cw.target);
-            if let Some(resolve) = cw.resolve_target {
-                note_touch(resolve);
-            }
-        }
-        if let Some(dw) = pass.depth_write {
-            note_touch(dw.target);
         }
         exec_step += 1;
     }
@@ -266,47 +229,18 @@ pub(crate) fn compile_graph(
                     }
                 }
             };
-            if let Some(resolve) = cw.resolve_target {
-                scratch.has_initialized[resolve.0 as usize] = true;
-            }
             color_attachments.push(CompiledColorAttachment {
                 target: cw.target,
-                resolve_target: cw.resolve_target,
                 load,
                 store,
             });
         }
-
-        let depth_attachment = pass.depth_write.map(|dw| {
-            let slot = dw.target.0 as usize;
-            let load = if let Some(depth) = dw.clear_depth {
-                wgpu::LoadOp::Clear(depth)
-            } else if !scratch.has_initialized[slot] {
-                wgpu::LoadOp::Clear(1.0)
-            } else {
-                wgpu::LoadOp::Load
-            };
-            scratch.has_initialized[slot] = true;
-            let needed_later =
-                scratch.last_touch_step[slot].is_some_and(|last_touch| last_touch > step);
-            let store = match textures[slot].kind {
-                TextureBacking::Imported { exported: true } => wgpu::StoreOp::Store,
-                _ if needed_later => wgpu::StoreOp::Store,
-                _ => wgpu::StoreOp::Discard,
-            };
-            CompiledDepthAttachment {
-                target: dw.target,
-                load,
-                store,
-            }
-        });
 
         out.passes.push(CompiledPass {
             id: PassId(pass_idx as u32),
             label: pass.label,
             kind: pass.kind,
             color_attachments,
-            depth_attachment,
         });
     }
 

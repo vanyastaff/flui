@@ -142,6 +142,60 @@ fn every_popup_a_window_left_behind_is_told_of() {
     );
 }
 
+/// A press in one window tells every popup of another, the last opened first, though one fails to
+/// hear, and still reaches what it was made on. A popup opened as another goes stays.
+///
+/// Red-check: stop at the first failure, walk the popups as they opened, or let the failure end the
+/// press.
+#[test]
+fn a_press_elsewhere_survives_a_popup_that_fails_to_hear() {
+    let area = PopupArea::Screen(
+        WorkAreas::try_new([Rect::from_ltrb(-100.0, -100.0, 900.0, 700.0)]).expect("an area"),
+    );
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+    let other = host.open_window(HeadlessWindow::new(40, 40).with_popups(area));
+    let window = Rc::new(RefCell::new(None::<WindowHandle>));
+    host.attach_to(other, &Root(Rc::clone(&window)))
+        .expect("a new window has no root");
+    let _ = host.pump(TICK);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let pressed = GestureDetector::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_tap_down(move |_, _| log.borrow_mut().push("press"))
+        .child(SizedBox::new(40.0, 40.0));
+    host.attach(&pressed).expect("a fresh host has no root");
+    let _ = host.pump(TICK);
+    let handle = window.borrow().clone().expect("the root has a window");
+    let later = Rc::new(RefCell::new(None));
+    let open = |name: &'static str| {
+        let (log, later, opener) = (Rc::clone(&heard), Rc::clone(&later), handle.clone());
+        let popup = handle.open_popup(move |_| {
+            log.borrow_mut().push(name);
+            if name == "under" {
+                later.replace(
+                    opener
+                        .open_popup(|event| panic!("the press was before it: {event:?}"))
+                        .ok(),
+                );
+            }
+            assert_ne!(name, "top", "no luck");
+        });
+        popup.expect("the window shows popups")
+    };
+    let _popups = (open("under"), open("top"));
+
+    let id = PointerId::try_from(4_u64).expect("nonzero pointer");
+    let at = Offset::new(5.0, 5.0);
+    let down = make_down_event_for_id(id, at, PointerKind::Touch).expect("finite");
+    let up = make_up_event_for_id(id, at, PointerKind::Touch).expect("finite");
+    let press = std::panic::AssertUnwindSafe(|| host.dispatch(PlatformInput::Pointer(down)));
+    assert!(std::panic::catch_unwind(press).is_err(), "it is raised");
+    host.dispatch(PlatformInput::Pointer(up));
+    assert_eq!(*heard.borrow(), ["top", "under", "press"]);
+    assert!(later.borrow().is_some(), "opened as another went");
+}
+
 /// The page of a popup, over `child`.
 #[derive(Clone)]
 struct Page {
