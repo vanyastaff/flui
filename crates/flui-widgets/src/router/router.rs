@@ -135,13 +135,20 @@ pub struct Router<R: Routable> {
 
 impl<R: Routable> Drop for Router<R> {
     fn drop(&mut self) {
-        let floor = RetiredValues(vec![self.floor.take_value()]);
-        let restore = self.restore.take();
-        let page = self.page.withdraw();
-        let transitions = Terminal::new(self.transitions.take());
-        let on_unknown = Terminal::new(self.on_unknown.take());
-        let guard = Terminal::new(self.guard.take());
-        drop((floor, restore, page, transitions, on_unknown, guard));
+        let floor = self.floor.take_value();
+        let others = (
+            self.restore.take(),
+            self.page.withdraw(),
+            Terminal::new(self.transitions.take()),
+            Terminal::new(self.on_unknown.take()),
+            Terminal::new(self.guard.take()),
+        );
+        // Contained, so a floor whose destructor panics while a panic unwinds
+        // does not abort (ADR-0281).
+        let mut first = FirstPanic::new();
+        first.contain(|| drop(floor));
+        first.contain(|| drop(others));
+        first.resume();
     }
 }
 
@@ -213,11 +220,9 @@ impl<R: Routable> Router<R> {
     /// parse back to it. A [`restore`](Self::restore) or a URL that launches
     /// the application replaces that stack, never the floor.
     ///
-    /// The pages below are built and Back reaches them. A page that must open
-    /// alone, such as a sign-in page over a home it protects, is restored
-    /// alone: `Router::new(login, page).restore(Restore::new(vec![login]))`.
-    /// That orders the pages and protects nothing: a URL that launches the
-    /// application still opens the page it names.
+    /// The pages below are built and Back reaches them. A page a user may not
+    /// see yet is kept off the stack by a [`guard`](Self::guard), whatever
+    /// opens the router.
     #[must_use]
     #[track_caller]
     pub fn new(floor: R, page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static) -> Self {

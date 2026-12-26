@@ -718,7 +718,7 @@ fn an_admitted_push_replaces_the_blank_page() {
     let users = path("/admin/users");
     for (op, expected) in [
         (NavigationOp::Push(users.clone()), vec![Users]),
-        (NavigationOp::Replace(users.clone()), vec![Users]),
+        (NavigationOp::Replace(users), vec![Users]),
         (
             NavigationOp::Go(path("/shop")),
             vec![shop(ShopRoute::Front)],

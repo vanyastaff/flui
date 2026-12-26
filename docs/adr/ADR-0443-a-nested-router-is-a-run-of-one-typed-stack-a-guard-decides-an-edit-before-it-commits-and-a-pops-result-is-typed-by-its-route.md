@@ -615,15 +615,17 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   bottom to top, then over each parked run, outer level first, then the runs parked inside it.
 - **What it decides, after mount.** `Allow` admits the entry. `Redirect(target)` restarts the edit
   at `target` with the same kind (a push pushes the target, so Back returns where the user was; a
-  `go`, a link or a restore goes to the target's back stack) and counts a hop. `Refuse` refuses the
-  edit: `RouterError::Refused` or `NavigationRefused::Refused`, the stack unchanged.
+  `go`, a link or a restore goes to the target's back stack) and counts a hop. A redirect is the
+  Router's, so one of an edit a run's handle made leaves the run: it may name any route. `Refuse`
+  refuses the edit: `RouterError::Refused` or `NavigationRefused::Refused`, the stack unchanged.
 - **The floor, where no stack is left to keep.** At mount there is no stack to leave unchanged,
   and after a `recheck` the stack may have no admitted bottom. The Router's **floor** is the value
   `Router::new` takes, kept apart from every stack it opens with: a cold link and a
   restore (`Router::restore`) replace the stack the Router opens with and never the floor. So the
   floor is never the linked or restored bottom, and a refused restored bottom does not fall back to
   itself. At mount the guard runs over the stack the Router opens with (a cold link, cause `Link`;
-  a restored stack, `Restore`; the floor's back stack, `Floor`), bottom to top: a refused entry
+  a restored stack or the one `Router::from_location` derives, `Restore`; the floor's back stack,
+  `Floor`), bottom to top: a refused entry
   above the bottom cuts the stack below it, so its pages and the ones above are never built; a
   refused bottom entry, or a chain that loops, opens the floor's back stack instead, guarded with
   `Floor` and cut the same way. An empty restored stack restores nothing, so the Router opens as
@@ -645,7 +647,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   ends.
 - **A floor its guard does not admit leaves the Router vacant.** The Router places one blank page
   that is no entry and shows no route: the refused value is not on the stack, so `stack()` answers
-  an empty `Vec` (which a later restore opens as the floor), `location()` answers `None` and the
+  an empty `Vec` (which a later restore opens as the floor), `location()` and `current()` answer
+  `None` and the
   presentation publishes no location, `can_pop` is `false` on the blank page, and a Back finds
   nothing to pop at this Router. The Router reports it once (`tracing::error!`, naming the floor
   and, for a loop, the chain), and `recheck` answers `Recheck::Vacant`. The next edit the guard admits (a push, a replace or a `go`, with `from`
@@ -917,8 +920,9 @@ pub enum PopOutcome { Popped, Refused }
   `recheck_drops_a_redirected_entry_whose_target_loops`,
   `recheck_of_a_refused_bottom_opens_the_floor`, `recheck_prunes_parked_runs`,
   `a_recheck_cut_of_a_parked_run_resolves_its_results_to_none`, `guard_map_wraps_a_child_redirect`,
-  `a_redirected_push_for_result_of_another_type_resolves_to_none`; in `url_owner.rs`,
-  `an_intent_the_guard_refuses_is_refused`.
+  `a_redirected_push_for_result_resolves_with_the_targets_value`,
+  `a_redirect_out_of_a_run_leaves_the_run`, `an_intent_the_guard_refuses_is_refused`;
+  `a_redirected_push_for_result_of_another_type_resolves_to_none` comes with §6.
 - §6, `crates/flui-widgets/tests/router.rs`: `push_for_result_of_another_type_is_refused_before_the_push`,
   `pop_with_a_value_of_another_type_keeps_the_page`, `a_pop_scope_hears_the_value_the_page_pops_with`,
   `maybe_pop_with_hands_the_value_back_when_refused`,
@@ -929,9 +933,9 @@ pub enum PopOutcome { Popped, Refused }
   `a_pop_scope_of_another_result_type_is_reported_and_still_vetoes`;
   `tests/ui/pop_scope_new_infers_unit.rs` (pass) pins that
   `PopScope::new(…).on_pop_invoked(|_, pop| pop.outcome())` compiles unannotated.
-- `tests/perf/navigation.rs`: `perf_a_guarded_push_allocates_what_an_unguarded_one_does`, held by
-  `Baselines`; `crates/flui-widgets/tests/outlet.rs`:
-  `perf_a_nested_push_allocates_no_more_than_a_flat_push`, counted by `HeapCounts`.
+- Counted by `HeapCounts`: `perf_a_guarded_push_allocates_what_an_unguarded_one_does`
+  (`crates/flui-widgets/tests/router_guard.rs`) and
+  `perf_a_nested_push_allocates_no_more_than_a_flat_push` (`crates/flui-widgets/tests/outlet.rs`).
 
 ## Pros and cons of the options
 
