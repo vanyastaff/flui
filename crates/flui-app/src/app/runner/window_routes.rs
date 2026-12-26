@@ -560,7 +560,7 @@ impl RouteBook {
 /// runs, which is how a test reaches a panic of the routing's own.
 #[cfg(test)]
 pub(crate) struct Jammed<'a> {
-    _input: std::cell::RefMut<'a, Option<Route<PlatformInput, DispatchEventResult>>>,
+    _input: std::cell::RefMut<'a, Option<Route<WindowInput, DispatchEventResult>>>,
     _state_changed: std::cell::RefMut<'a, Option<Route<(), ()>>>,
     _frame_requested: std::cell::RefMut<'a, Option<Route<FrameRequest, FrameOutcome>>>,
     _close_requested: std::cell::RefMut<'a, Option<Route<(), CloseDecision>>>,
