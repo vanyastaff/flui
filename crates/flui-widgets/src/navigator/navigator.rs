@@ -646,7 +646,7 @@ impl NavigatorShared {
     /// [`mutate_committing`](Self::mutate_committing) and
     /// `NavigatorHandle::push_prepared` are the others. Every such driver owes two
     /// drains, not one: `take_outcome` **and** `take_undelivered`. A flush can
-    /// refuse a pop that carries a value, which then waits in the history — and
+    /// refuse a pop that carries a value, which then waits in the history, and
     /// a driver that only takes the outcome would leave it there until some later
     /// operation happened to pick it up, reporting it under the wrong operation
     /// name and dropping it at an unrelated moment.

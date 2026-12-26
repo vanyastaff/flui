@@ -104,7 +104,7 @@ impl fmt::Debug for AnyResult {
 }
 
 /// A caller-supplied result that reached no route, or reached one that could not
-/// take it — carried out of the history's locked section and reported there.
+/// take it, reported once the history's borrow is released.
 ///
 /// **Why this is a value and not a `tracing` call at the site.** An `AnyResult`
 /// wraps a value the *caller* supplied, so dropping it runs user `Drop`; and a

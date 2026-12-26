@@ -809,7 +809,7 @@ pub enum PopOutcome { Popped, Refused }
   the navigator settled. A shell that leaves with its run's last entry takes that entry's page with
   it, whose scopes hear the value before the shell's, as they hear a refusal of the shell's.
   A route hook that panics cuts the flush, not what it owes: the next one tells the scopes and
-  completes the result.
+  completes a popup's result.
   A scope that panics is contained by `FirstPanic`: the later scopes still run, the result is
   still delivered, and the first panic resumes after (ADR-0281).
 - **System Back carries no value.** A page that must return one on Back vetoes it

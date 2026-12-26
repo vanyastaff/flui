@@ -4155,7 +4155,9 @@ in its route until it leaves, and then travels in the flush's outcome as a
 page's does (`LeavingResult`). `NavigatorShared::apply` completes both last,
 after the scopes, the observers and the disposals of that flush, so the waker of
 a waiting task may navigate. What a flush owes is the history's, so a route hook
-that panics delays it to the next flush and loses no value.
+that panics delays a popup's value to the navigator's next flush. The result of
+a Router's page then ends with no value: the Router's next edit finds the page
+gone and lets its entry go first.
 history borrow is released, each contained so that a panicking waker or observer
 leaves the rest to complete. Completion does not pop a route: a pop
 through a handle that outlived the navigator still runs the route's `did_pop`,

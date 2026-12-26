@@ -527,8 +527,7 @@ pub(crate) struct RouteHistory {
     /// pure data, so it hands the overlay work out instead of doing it inline.
     last_outcome: Option<FlushOutcome>,
     /// What the running flush owes to user code. Of the history, not of the
-    /// walk: what a route hook's panic cuts off goes out with the next flush,
-    /// and a popped value reaches whoever awaits it.
+    /// walk: what a route hook's panic cuts off goes out with the next flush.
     owed: Vec<DeferredEffect>,
     /// Caller-supplied results nothing consumed, awaiting a drop with the guard
     /// released — see [`take_undelivered`](Self::take_undelivered).

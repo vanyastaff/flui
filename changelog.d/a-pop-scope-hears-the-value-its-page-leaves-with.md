@@ -25,6 +25,5 @@
   takes the shell off with that page, and only the scopes around the shell heard it, or its refusal.
 - **A scope that navigates as its page leaves keeps what it opened** (`flui-widgets`): a push or a
   `go` to a route equal to the leaving one, or into the run that leaves, went away with it.
-- **A route's panicking hook loses no result** (`flui-widgets`): the value a page or popup was
-  popped with is delivered by the navigator's next change, and a popup whose own `did_pop` panics
-  ends its result with no value. The task awaiting it waited for ever.
+- **A route's panicking hook leaves no popup's result pending** (`flui-widgets`): the value a popup
+  was popped with is delivered by the navigator's next change, and one whose own `did_pop` panics
