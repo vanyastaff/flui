@@ -745,9 +745,10 @@ pub enum MaybePopped<T> {
     Refused(RefusedPop<T>),
     /// A scope's callback popped the page while it heard this refusal; the value was not delivered.
     PoppedByScope(RefusedPop<T>),
-    /// The page stays and none of its scopes was asked: it is covered, it is the Router's last
-    /// page, or an entry of its own history (an open drawer) went in its place.
-    Stayed(T),
+    /// None of the page's scopes was asked and nothing left with the value: the page is covered or
+    /// is the Router's last page, the guard is deciding, or an entry of its own history (an open
+    /// drawer) went in its place.
+    NotAsked(T),
     /// The page's scopes are hearing a pop already; nothing was asked of them.
     Busy(T),
 }
@@ -1193,7 +1194,7 @@ The order of building, one pull request each, each with its tests and the record
    `crates/flui-widgets/src/router/handle.rs`) and rewrites the records that
    teach it.
 4. Typed results: `returns`, `ResultType`, the refusals before the edit, `maybe_pop_with` with
-   `RefusedPop`, `PoppedByScope`, `Stayed` and `Busy`, the delivering mark, `PopScope<T>`,
+   `RefusedPop`, `PoppedByScope`, `NotAsked` and `Busy`, the delivering mark, `PopScope<T>`,
    `Route::on_pop_invoked`'s new shape, and the deletion of `RouteResultError`. It rewrites
    `crates/flui-widgets/ARCHITECTURE.md` ("A Router page's result is typed, owner-local and always
    delivered", which states the `TypeMismatch` after the pop).

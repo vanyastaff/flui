@@ -16,18 +16,26 @@ fn refusing(route: Site, vetoes: &'static str) -> (Tester, Rc<App>) {
 }
 
 impl App {
-    /// Ask the page built last on the outer navigator to leave with `value`.
-    fn ask<T: 'static>(&self, value: T) -> Result<MaybePopped<T>, PageError> {
-        let page = self.page.borrow().clone().expect("a page was built");
-        page.maybe_pop_with(value)
+    /// The page a caller asks: the one built last on the outer navigator.
+    fn asker(&self) -> PageHandle {
+        self.page.borrow().clone().expect("a page was built")
     }
 
-    /// The value and the panic's text of a refusal.
+    /// Ask that page to leave with `value`.
+    fn ask<T: 'static>(&self, value: T) -> Result<MaybePopped<T>, PageError> {
+        self.asker().maybe_pop_with(value)
+    }
+
     fn refusal(&self, value: u32) -> (u32, Option<String>) {
-        match self.ask(value) {
-            Ok(MaybePopped::Refused(refused)) => parts(refused),
-            answer => panic!("not a refusal: {answer:?}"),
-        }
+        refusal(&self.asker(), value)
+    }
+}
+
+/// The value and the panic's text of `page`'s refusal.
+fn refusal(page: &PageHandle, value: u32) -> (u32, Option<String>) {
+    match page.maybe_pop_with(value) {
+        Ok(MaybePopped::Refused(refused)) => parts(refused),
+        answer => panic!("not a refusal: {answer:?}"),
     }
 }
 
@@ -146,7 +154,7 @@ fn a_page_that_is_not_asked_hands_the_value_back() {
     let (mut t, app) = open_over(Picker);
     let own = app.own.borrow().clone().expect("a page was built");
     let _entry = own.add(LocalHistoryEntry::new());
-    assert!(matches!(app.ask(7_u32), Ok(MaybePopped::Stayed(7))));
+    assert!(matches!(app.ask(7_u32), Ok(MaybePopped::NotAsked(7))));
     assert_eq!(app.take_heard(), []);
     assert_eq!(app.router().stack(), [Home, Picker]);
 
@@ -155,7 +163,7 @@ fn a_page_that_is_not_asked_hands_the_value_back() {
     push_popup(&mut t, &app);
     assert!(matches!(
         page.maybe_pop_with(7_u32),
-        Ok(MaybePopped::Stayed(7))
+        Ok(MaybePopped::NotAsked(7))
     ));
     assert_eq!(app.router().pop(), Ok(true));
     settle(&mut t);
@@ -178,5 +186,128 @@ fn a_page_that_is_not_asked_hands_the_value_back() {
     // The Router's last page.
     let app = Rc::new(App::default());
     let _t = open(&app, vec![Home]);
-    assert!(matches!(app.ask(()), Ok(MaybePopped::Stayed(()))));
+    assert!(matches!(app.ask(()), Ok(MaybePopped::NotAsked(()))));
+}
+
+/// The page an `Outlet` shows asks for the run's top entry, as its shell does.
+#[test]
+fn a_page_of_a_run_asks_as_its_shell_does() {
+    for (route, vetoes, hear) in refusals() {
+        if route == Picker {
+            continue;
+        }
+        let (_t, app) = refusing(route.clone(), vetoes);
+        let inner = app.inner.borrow().clone().expect("a page was built");
+        assert_eq!(refusal(&inner, 7), (7, None), "{route:?}, {vetoes}");
+        assert_eq!(app.take_heard(), heard(hear, PopOutcome::Refused, 7));
+    }
+    for route in [shop(), shelf()] {
+        let (_t, app) = open_over(route.clone());
+        let inner = app.inner.borrow().clone().expect("a page was built");
+        assert!(matches!(
+            inner.maybe_pop_with(true),
+            Err(PageError::ResultType { .. })
+        ));
+        assert!(matches!(
+            inner.maybe_pop_with(7_u32),
+            Ok(MaybePopped::Popped)
+        ));
+        assert_eq!(app.take_heard(), scopes_of(&route, Some(7)));
+        assert_eq!(app.value(), Poll::Ready(Some(7)));
+    }
+}
+
+#[test]
+fn a_popup_is_asked_as_a_page_is() {
+    let asked = |vetoes| {
+        let app = Rc::new(App::default());
+        app.vetoes.set(vetoes);
+        let mut t = open(&app, vec![Home]);
+        push_popup(&mut t, &app);
+        let popup = app.popup.borrow().clone().expect("a popup was built");
+        (t, app, popup)
+    };
+    let names = ["outer", "inner"];
+    let (_t, app, popup) = asked(Some("inner"));
+    assert_eq!(refusal(&popup, 7), (7, None));
+    assert_eq!(app.take_heard(), heard(&names, PopOutcome::Refused, 7));
+    assert!(matches!(
+        popup.maybe_pop_with(true),
+        Err(PageError::ResultType { .. })
+    ));
+    assert_eq!(app.take_heard(), []);
+
+    let (_t, app, popup) = asked(None);
+    assert!(matches!(
+        popup.maybe_pop_with(7_u32),
+        Ok(MaybePopped::Popped)
+    ));
+    assert_eq!(app.take_heard(), heard(&names, PopOutcome::Popped, 7));
+    assert_eq!(app.value(), Poll::Ready(Some(7)));
+}
+
+#[test]
+fn a_panic_as_the_scopes_hear_a_pop_made_from_a_refusal_comes_back() {
+    let (_t, app) = refusing(Picker, "outer");
+    let (router, next) = (app.router(), Rc::clone(&app));
+    *app.on_pop.borrow_mut() = Some(Box::new(move || {
+        assert_eq!(router.pop_with(9_u32), Ok(true));
+        *next.on_pop.borrow_mut() = Some(Box::new(|| panic!("a later scope")));
+    }));
+    match app.ask(7_u32) {
+        Ok(MaybePopped::PoppedByScope(refused)) => {
+            assert_eq!(parts(refused), (7, Some("a later scope".to_owned())));
+        }
+        answer => panic!("{answer:?}"),
+    }
+    assert_eq!(app.value(), Poll::Ready(Some(9)), "delivered all the same");
+}
+
+#[test]
+fn a_panicking_scope_of_a_refused_maybe_pop_unwinds() {
+    let (_t, app) = refusing(Picker, "outer");
+    *app.on_pop.borrow_mut() = Some(Box::new(|| panic!("the first scope")));
+    let page = app.asker();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test reads the panic the ask resumes"
+    )]
+    let panic = catch_unwind(AssertUnwindSafe(|| page.maybe_pop()))
+        .expect_err("a bool has no place for the panic");
+    assert_eq!(payload_text(panic.as_ref()), Some("the first scope"));
+    let refusals = ["outer", "inner"].map(refused);
+    assert_eq!(app.take_heard(), refusals, "the next scope heard it");
+    assert!(page.maybe_pop(), "the veto handles the next one");
+}
+
+/// The entry above the one a shell without an `Outlet` shows has no page: it
+/// has no scope to refuse, and leaves with the value.
+#[test]
+fn an_entry_no_page_shows_leaves_with_the_value() {
+    let shell = Rc::new(RefCell::new(None));
+    let seen = Rc::clone(&shell);
+    let handle = Rc::new(RefCell::new(None));
+    let router = Rc::clone(&handle);
+    let mut t = Tester::mount(
+        Router::new(Home, move |route: &Site, ctx: &dyn BuildContext| {
+            if matches!(route, Site::Shop(_)) {
+                *seen.borrow_mut() = PageHandle::of(ctx);
+            }
+            *router.borrow_mut() = Router::<Site>::of(ctx).ok();
+            SizedBox::new(10.0, 10.0).boxed()
+        })
+        .restore(Restore::new(vec![Home, shop()])),
+    );
+    settle(&mut t);
+    let router: RouterHandle<Site> = handle.borrow().clone().expect("a page was built");
+    let sold = Site::Shop(Nested::new(Shop::Sold));
+    let result = router.push_for_result::<bool>(sold).expect("the push");
+    settle(&mut t);
+    let shell = shell.borrow().clone().expect("the shell was built");
+    assert!(matches!(
+        shell.maybe_pop_with(true),
+        Ok(MaybePopped::Popped)
+    ));
+    assert_eq!(result.try_take(), Some(Some(true)));
+    assert_eq!(router.stack(), [Home, shop()]);
 }

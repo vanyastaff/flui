@@ -12,6 +12,7 @@ use super::route::AnyResult;
 
 /// What [`PageHandle::maybe_pop_with`](super::PageHandle::maybe_pop_with) did.
 /// Every answer but [`Popped`](Self::Popped) hands the value back.
+#[must_use = "a page that did not leave with the value hands it back"]
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum MaybePopped<T> {
@@ -23,10 +24,14 @@ pub enum MaybePopped<T> {
     /// off itself. This value was not delivered: the page's result completed
     /// with what the callback popped with, if anything.
     PoppedByScope(RefusedPop<T>),
-    /// The page stays and none of its scopes was asked: it is covered, it is a
-    /// Router's last page, or an entry of its own history, such as an open
-    /// drawer, went in its place.
-    Stayed(T),
+    /// None of the page's scopes was asked, and nothing left with the value:
+    /// the page is covered or is a Router's last page, the Router's guard is
+    /// deciding an edit, or an entry of the page's own history, such as an open
+    /// drawer, went in its place. Also a page the Router had taken off its
+    /// stack already, whose handle answers [`PageError::Gone`] from then on.
+    ///
+    /// [`PageError::Gone`]: super::PageError::Gone
+    NotAsked(T),
     /// The page's scopes are hearing of a pop already, and one of their
     /// callbacks asks again; nothing was asked of them.
     Busy(T),
@@ -124,7 +129,7 @@ impl PopRequest {
             }
             PopAnswer::Busy => MaybePopped::Busy(value),
             PopAnswer::Popped | PopAnswer::Stayed | PopAnswer::Unhandled => {
-                MaybePopped::Stayed(value)
+                MaybePopped::NotAsked(value)
             }
         }
     }

@@ -4,8 +4,8 @@
 //! programmatic `pop()` still pops — `can_pop` guards
 //! the routes the *user* can leave, not the ones code can. Either way, every
 //! registered scope hears the outcome through
-//! [`on_pop_invoked`](PopScope::on_pop_invoked), with the value the route left
-//! with lent to a scope of its type (ADR-0443 §6).
+//! [`on_pop_invoked`](PopScope::on_pop_invoked), with the value the pop carries
+//! lent to a scope of its type (ADR-0443 §6).
 //!
 //! # Scope of the surface
 //!
@@ -274,7 +274,7 @@ impl_inherited_view!(PopEntryScope);
 /// [`on_pop_invoked`](Self::on_pop_invoked) hears the outcome.
 ///
 /// `T` is the type the page returns. [`PopScope::new`] reads no value;
-/// [`PopScope::returning`] hears the one the page left with.
+/// [`PopScope::returning`] hears the one a pop carries.
 ///
 /// Outside any route, a `PopScope` is inert — there is nothing to veto.
 ///
@@ -336,8 +336,8 @@ impl PopScope {
 }
 
 impl<T: 'static> PopScope<T> {
-    /// A scope on a page that returns a `T`: its callback hears the value the
-    /// page left with. It allows popping, as [`new`](PopScope::new) does.
+    /// A scope on a page that returns a `T`: its callback hears the value a pop
+    /// carries. It allows popping, as [`new`](PopScope::new) does.
     ///
     /// On a page that returns another type the scope still vetoes and still
     /// hears each outcome, with no value; that is logged as an error when it

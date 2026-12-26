@@ -163,33 +163,37 @@ impl PageHandle {
     /// The scopes of the page hear a refusal with the value lent, before it is
     /// handed back. A callback that panics then does not unwind through here,
     /// which would drop the value; the first panic comes back beside it
-    /// ([`RefusedPop::into_parts`](super::RefusedPop::into_parts)).
+    /// ([`RefusedPop::into_parts`](super::RefusedPop::into_parts)). A panic of
+    /// other code, such as the build of a page or the route's own
+    /// `result_type`, unwinds and drops the value.
     ///
     /// # Errors
     ///
     /// As [`pop_with`](Self::pop_with), whose `Ok(false)` is
-    /// [`MaybePopped::Stayed`] here.
+    /// [`MaybePopped::NotAsked`] here.
     ///
     /// # Examples
     ///
     /// ```rust
     /// # use flui_widgets::{MaybePopped, PageError, PageHandle};
+    /// /// Leave with `note`; the note again when the page did not take it.
     /// fn save(page: &PageHandle, note: String) -> Result<Option<String>, PageError> {
-    ///     Ok(match page.maybe_pop_with(note)? {
-    ///         MaybePopped::Refused(refused) => {
-    ///             let (note, panic) = refused.into_parts();
-    ///             if let Some(panic) = panic {
-    ///                 panic.raise();
-    ///             }
-    ///             Some(note)
-    ///         }
-    ///         _ => None,
-    ///     })
+    ///     let refused = match page.maybe_pop_with(note)? {
+    ///         MaybePopped::Popped => return Ok(None),
+    ///         MaybePopped::NotAsked(note) | MaybePopped::Busy(note) => return Ok(Some(note)),
+    ///         MaybePopped::Refused(refused) | MaybePopped::PoppedByScope(refused) => refused,
+    ///         _ => return Ok(None),
+    ///     };
+    ///     let (note, panic) = refused.into_parts();
+    ///     if let Some(panic) = panic {
+    ///         eprintln!("a scope panicked: {:?}", panic.text());
+    ///     }
+    ///     Ok(Some(note))
     /// }
     /// ```
     pub fn maybe_pop_with<T: 'static>(&self, value: T) -> Result<MaybePopped<T>, PageError> {
         let Some(navigator) = self.current()? else {
-            return Ok(MaybePopped::Stayed(value));
+            return Ok(MaybePopped::NotAsked(value));
         };
         let asked = ResultType::of::<T>();
         let mut request = PopRequest::with(value);

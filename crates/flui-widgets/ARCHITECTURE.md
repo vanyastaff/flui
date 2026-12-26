@@ -3551,8 +3551,8 @@ narrows it: a pop result is typed and stays on the owner thread. There are no
 named routes (ADR-0330 §4): a page an application navigates to is a value of
 its `Router`'s route type, and a value the page needs travels in that value.
 
-**Choice:** every caller-supplied result is either delivered to a route or
-reported exactly once, and dropped outside any guard. Its `Drop` is user code,
+**Choice:** every result a caller supplies is delivered to a route, handed back
+(`PageHandle::maybe_pop_with`), or reported exactly once and dropped outside any guard. Its `Drop` is user code,
 and user code that runs under the history borrow and re-enters the navigator
 panics on a second borrow. `warn` when there was no route to deliver to; `error`
 when a route received it and the type did not match its `Output`. An application's
@@ -3563,7 +3563,8 @@ for is dropped there, not reported.
 The undelivered paths are not the edge cases a reader expects: an empty stack,
 a top mid-exit-transition, a target already completed, an id belonging to
 another navigator, an unmounted handle, a user `Route::did_pop` returning
-`false`, `maybe_pop_with` under a `PopScope` veto (which reports *handled*
+`false`, the testing `NavigatorHandle::maybe_pop_with` under a `PopScope` veto
+(which reports *handled*
 while discarding), and `maybe_pop` on a lone route. That last one is the
 commonest stack shape: a lone present route's disposition is `Bubble`
 (`RoutePopDisposition`, from `pop_disposition_of_top`), so the bottom-most route

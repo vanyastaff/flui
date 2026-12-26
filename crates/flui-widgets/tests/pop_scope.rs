@@ -82,6 +82,9 @@ struct App {
     page: RefCell<Option<PageHandle>>,
     navigator: RefCell<Option<NavigatorHandle>>,
     result: RefCell<Option<RouteResult<u32>>>,
+    /// The page an `Outlet` built last, and the popup built last.
+    inner: RefCell<Option<PageHandle>>,
+    popup: RefCell<Option<PageHandle>>,
     /// The history of `page`.
     own: RefCell<Option<LocalHistoryHandle>>,
     heard: RefCell<Vec<Heard>>,
@@ -155,13 +158,15 @@ fn open(app: &Rc<App>, stack: Vec<Site>) -> Tester {
             Login | Picker => pages.hears("outer", pages.hears("inner", square)).boxed(),
             Site::Shop(_) => {
                 let shelves = Rc::clone(&pages);
-                let run = Outlet::new(move |route: &Shop, _: &dyn BuildContext| {
+                let run = Outlet::new(move |route: &Shop, ctx: &dyn BuildContext| {
+                    *shelves.inner.borrow_mut() = PageHandle::of(ctx);
                     let square = SizedBox::new(10.0, 10.0);
                     if !matches!(route, Shop::Shelf(_)) {
                         return shelves.hears("inner", square).boxed();
                     }
                     let page = Rc::clone(&shelves);
-                    let run = Outlet::new(move |_: &Shelf, _: &dyn BuildContext| {
+                    let run = Outlet::new(move |_: &Shelf, ctx: &dyn BuildContext| {
+                        *page.inner.borrow_mut() = PageHandle::of(ctx);
                         page.hears("inner", SizedBox::new(10.0, 10.0)).boxed()
                     });
                     shelves.hears("shelf", run).boxed()
@@ -200,7 +205,8 @@ fn open_popup() -> (Tester, Rc<App>) {
 
 fn push_popup(t: &mut Tester, app: &Rc<App>) {
     let scopes = Rc::clone(app);
-    let popup = PopupRoute::<u32>::new(move |_, _, _| {
+    let popup = PopupRoute::<u32>::new(move |ctx, _, _| {
+        *scopes.popup.borrow_mut() = PageHandle::of(ctx);
         scopes
             .hears("outer", scopes.hears("inner", SizedBox::new(10.0, 10.0)))
             .boxed()

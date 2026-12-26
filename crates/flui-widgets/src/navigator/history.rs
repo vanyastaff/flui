@@ -661,9 +661,8 @@ impl RouteHistory {
     ///
     /// `pub(crate)` so a caller already **holding this history's guard** can route
     /// a result it could not deliver into the same channel, rather than dropping
-    /// it inline — `NavigatorHandle::maybe_pop_erased` decides inside
-    /// `NavigatorShared::mutate`'s closure and cannot drop safely there. One
-    /// channel, one reporting path.
+    /// it inline: a value's `Drop` is user code. One channel, one reporting
+    /// path.
     pub(crate) fn record_undelivered(&mut self, result: Option<AnyResult>) {
         self.undelivered
             .extend(result.map(UndeliveredResult::no_target));
