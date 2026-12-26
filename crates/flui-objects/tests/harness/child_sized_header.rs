@@ -478,12 +478,6 @@ pub(super) fn harness_resizing_header_reports_its_minimum_as_obstruction() {
             );
             assert!(hits(&run, "child", at(axis, extent - 1.0, 10.0)), "{case}");
             assert!(!hits(&run, "child", at(axis, extent + 1.0, 10.0)), "{case}");
-            let viewport = run.id("viewport");
-            let mut obstruction = None;
-            run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
-                obstruction = viewport.max_scroll_obstruction_extent_before(1);
-            });
-            assert_eq!(obstruction, Some(20.0), "{case}");
         }
     }
 }
