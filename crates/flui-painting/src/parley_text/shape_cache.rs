@@ -326,8 +326,6 @@ impl Shaping {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
         self.content_widths = (widths.min, widths.max);
-        // A box is spaced as a letter is, and closer than it is wide where it is narrow.
-        self.steps_back = OnceBool::new();
         Ok(true)
     }
 

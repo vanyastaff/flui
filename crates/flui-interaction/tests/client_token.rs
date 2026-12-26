@@ -8,10 +8,13 @@ use flui_interaction::testing::InMemoryTextStore;
 use flui_interaction::text_input::{
     DetachOutcome, TextInputBackend, TextInputClient, TextInputOwner,
 };
-use flui_platform::PlatformTextInput;
+use flui_platform::{ImeEvent, PlatformTextInput};
 
 #[derive(Default)]
 struct Platform {
+    /// What the outgoing field still composed at each discard.
+    discarded: RefCell<Vec<bool>>,
+    outgoing: RefCell<Option<Rc<InMemoryTextStore>>>,
     allowed: RefCell<Vec<bool>>,
 }
 
@@ -23,7 +26,11 @@ impl PlatformTextInput for Platform {
     fn set_ime_cursor_area(&self, _: Bounds<f64>) {}
     fn set_field_status(&self, _status: flui_platform::text::store::TextStoreStatus) {}
 
-    fn discard_composition(&self) {}
+    fn discard_composition(&self) {
+        let outgoing = self.outgoing.borrow().clone();
+        let composing = outgoing.is_some_and(|store| store.composition().is_some());
+        self.discarded.borrow_mut().push(composing);
+    }
 }
 
 fn owner() -> (Rc<TextInputOwner>, Rc<Platform>) {
@@ -64,4 +71,33 @@ fn a_token_detaches_only_on_the_owner_that_minted_it() {
         "B's input method stays on"
     );
     assert!(owner_a.is_attached(token_a), "A's field is untouched");
+}
+
+/// A field that takes the input from one still composing takes it with a clean input method: the
+/// platform forgets the old field's preedit, before that field commits it, so the next event is not
+/// the old field's text.
+///
+/// Red-check: commit the outgoing field alone, and the platform is never asked.
+#[test]
+fn a_replaced_field_takes_its_preedit_along() {
+    let (owner, platform) = owner();
+    let outgoing = InMemoryTextStore::new("");
+    *platform.outgoing.borrow_mut() = Some(Rc::clone(&outgoing));
+    let _old = owner
+        .handle()
+        .attach(TextInputClient::new(outgoing.clone()))
+        .expect("the first field");
+    owner.dispatch(&ImeEvent::Preedit {
+        text: "ka".to_owned(),
+        cursor: Some((2, 2)),
+    });
+    assert!(outgoing.composition().is_some(), "the field composes");
+    let _new = owner.handle().attach(client()).expect("the next field");
+    assert_eq!(*platform.discarded.borrow(), [true]);
+    assert_eq!(outgoing.composition(), None);
+    assert_eq!(
+        outgoing.text(),
+        "ka",
+        "the old field keeps what it composed"
+    );
 }

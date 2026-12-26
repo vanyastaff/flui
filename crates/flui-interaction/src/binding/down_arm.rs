@@ -3,10 +3,11 @@
 
 use std::rc::Rc;
 
-use flui_platform::input::pointer::PointerPress;
+use flui_platform::input::pointer::{CancelReason, PointerCancel, PointerPress};
 
 use super::{
-    GestureBinding, MAX_SIMULTANEOUS_POINTERS, first_click_route, keep_only,
+    DetachedPointerSequence, GestureBinding, MAX_SIMULTANEOUS_POINTERS, first_click_route,
+    keep_only,
     pointer_sequences::{CachedPointerRoute, PointerSequence},
     tap_contact::{TapContact, TapEnd},
 };
@@ -198,7 +199,7 @@ impl GestureBinding {
         // Clear any stale motion latch on this pointer before admitting the fresh contact.
         self.arena.arena().release_motion_latch(pointer_id);
         // 1. `admit`. A route a callback earlier in this arm admitted for the pointer
-        //    ends here, and the regions that heard its down hear its cancel.
+        //    ends here: its targets, regions and arena members hear its cancel.
         let replaced = self.contacts.admit(
             pointer_id,
             CachedPointerRoute {
@@ -215,43 +216,26 @@ impl GestureBinding {
         if let Some(replaced) = replaced {
             let (route, owed) = replaced.end(TapEnd::Cancel);
             route.capture.end();
-            route.resampler.clear();
-            let stale_moves = self.moves.remove_pointer(pointer_id);
-            let stale_arena = self.arena.detach(pointer_id);
-            // Teardown callbacks for the replaced contact belong to its own
-            // sequence, not the incoming contact's sequence.
-            {
-                let _dispatched = self.scoped_dispatched();
-                self.publish_contact_sequence(pointer_id, route.sequence.0, route.surface);
-                keep_first(
-                    &mut first_panic,
-                    caught(|| {
-                        crate::gesture::arena::GestureArena::abandon_detached(
-                            stale_arena,
-                            crate::gesture::ContestCancel::Abandoned,
-                        );
-                    }),
-                    "replaced pointer arena abandon",
-                );
-                if let Some(owed) = owed {
-                    owed.tell(&mut first_panic);
-                }
-            }
-            let route_cleanup = Self::release_route_capturing_panic(route.token.clone());
-            keep_first(
-                &mut first_panic,
-                route_cleanup,
-                "replaced pointer route release",
+            let cancel = PointerEvent::Cancel(PointerCancel::new(
+                route.pointer,
+                route.time,
+                CancelReason::Superseded,
+            ));
+            // The cancellation belongs to the replaced contact's own sequence, not to the
+            // incoming one's.
+            let _dispatched = self.scoped_dispatched();
+            self.publish_contact_sequence(pointer_id, route.sequence.0, route.surface);
+            let cleanup = self.finish_terminal_sequence(
+                &cancel,
+                DetachedPointerSequence {
+                    cached: Some(route),
+                    tap: owed,
+                    pending_moves: self.moves.remove_pointer(pointer_id),
+                    arena: self.arena.detach(pointer_id),
+                },
             );
-            for state in stale_moves {
-                keep_first(
-                    &mut first_panic,
-                    caught(|| drop(state)),
-                    "replaced pointer move drop",
-                );
-            }
-            let dropped = caught(|| drop(route));
-            keep_first(&mut first_panic, dropped, "replaced pointer route drop");
+            keep_first(&mut first_panic, cleanup, "replaced pointer teardown");
+            self.arena.arena().release_motion_latch(pointer_id);
             // Callbacks during replaced-contact cleanup may have cancelled or
             // replaced this newly admitted contact before steps 2 and 3 run.
             if !self.contacts.is_current(pointer_id, sequence) {

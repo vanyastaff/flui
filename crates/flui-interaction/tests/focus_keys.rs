@@ -169,6 +169,14 @@ fn focus_transition_contracts() {
             a_close_after_a_failed_focus_listener_keeps_the_failure,
         ),
         (
+            "a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure",
+            a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure,
+        ),
+        (
+            "a_close_that_failed_tells_no_manager_listener",
+            a_close_that_failed_tells_no_manager_listener,
+        ),
+        (
             "a_request_from_the_parent_a_focused_node_left_waits_for_the_move",
             a_request_from_the_parent_a_focused_node_left_waits_for_the_move,
         ),
@@ -543,6 +551,70 @@ fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
         assert!(g.manager.is_closed());
         assert_eq!(*heard.borrow(), [("closer", moves)]);
     }
+}
+
+/// The same for two listeners of one node, of a node that changes whether it can take focus, and of
+/// the manager.
+///
+/// Red-check: read the failure once for a channel's delivery, and the close tells the nodes.
+fn a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure() {
+    type Listen = fn(&Grouped, Box<dyn Fn()>) -> flui_foundation::Subscription;
+    type Change = fn(&Grouped);
+    let on_node: Listen = |g, heard| g.node.subscribe(heard);
+    let on_beside: Listen = |g, heard| g.beside.subscribe(heard);
+    let on_manager: Listen = |g, heard| g.manager.listen(move |_, _| heard());
+    let focus: Change = |g| {
+        let _ = g.beside.request_focus();
+    };
+    let bar: Change = |g| g.beside.set_can_request_focus(false);
+    let cases = [
+        ("a node", on_node, focus),
+        ("eligibility", on_beside, bar),
+        ("the manager", on_manager, focus),
+    ];
+    for (case, listen, change) in cases {
+        let g = grouped();
+        let _failing = listen(&g, Box::new(|| panic!("first failed")));
+        let (heard, told) = (Rc::<Cell<usize>>::default(), Rc::<Cell<usize>>::default());
+        let (manager, before, at) = (
+            Rc::downgrade(&g.manager),
+            Rc::clone(&told),
+            Rc::clone(&heard),
+        );
+        let _closing = listen(
+            &g,
+            Box::new(move || {
+                let already = before.get();
+                manager.upgrade().expect("alive").close();
+                at.set(before.get() - already);
+            }),
+        );
+        let _told = [&g.first, &g.node, &g.beside].map(|node| {
+            let told = Rc::clone(&told);
+            node.subscribe(move || told.set(told.get() + 1))
+        });
+
+        let failure = catch_unwind(AssertUnwindSafe(|| change(&g))).expect_err("resumes");
+        assert_eq!(
+            failure.downcast_ref::<&str>(),
+            Some(&"first failed"),
+            "{case}"
+        );
+        assert!(g.manager.is_closed(), "{case}");
+        assert_eq!(heard.get(), 0, "{case}: the close told nobody");
+    }
+}
+
+/// A close whose node listener failed tells neither the nodes after it nor the manager's listeners.
+///
+/// Red-check: tell the manager's listeners whatever the nodes' did, and they hear the close.
+fn a_close_that_failed_tells_no_manager_listener() {
+    let g = grouped();
+    let (edges, _edges) = record_edges(&g.manager);
+    let _failing = g.first.subscribe(|| panic!("first failed"));
+    let failure = catch_unwind(AssertUnwindSafe(|| g.manager.close())).expect_err("resumes");
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first failed"));
+    assert_eq!(*edges.borrow(), []);
 }
 
 /// A parent that asks for the focus elsewhere as a focused node leaves it is served once both

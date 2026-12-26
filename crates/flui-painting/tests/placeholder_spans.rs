@@ -101,3 +101,44 @@ fn a_link_covers_a_placeholder_it_holds() {
     let nested = linked(TextSpan::with_children(vec![inner()]));
     assert_eq!(nested.links()[0].as_str(), "app://inner");
 }
+
+/// A link covers its own text or what stands under it; a span without a link covers nothing,
+/// and neither does a child that holds nothing.
+#[test]
+fn a_link_covers_content_only_where_there_is_some() {
+    let empty_child = || TextSpan::with_children(vec![TextSpan::default()]);
+    let cases = [
+        (
+            "text of its own",
+            TextSpan::new("a").with_link("app://l"),
+            true,
+        ),
+        ("text and no link", TextSpan::new("a"), false),
+        (
+            "a child that holds nothing",
+            empty_child().with_link("app://l"),
+            false,
+        ),
+    ];
+    for (name, span, covers) in cases {
+        assert_eq!(span.link_covers_content(), covers, "{name}");
+    }
+}
+
+/// A placeholder is spoken as its character, and visiting the text spans passes over it.
+#[test]
+fn a_placeholder_is_spoken_and_holds_no_span_to_visit() {
+    let text = TextSpan::new("a ")
+        .with_child(measured())
+        .with_child(TextSpan::new(" b"));
+    assert_eq!(
+        InlineSpan::from(text.clone()).to_semantics_text(),
+        "a \u{FFFC} b"
+    );
+    let mut visited = Vec::new();
+    text.visit(&mut |span| {
+        visited.push(span.text().map(str::to_owned));
+        true
+    });
+    assert_eq!(visited, [Some("a ".to_owned()), Some(" b".to_owned())]);
+}

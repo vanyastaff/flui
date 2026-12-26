@@ -9,8 +9,9 @@ use std::rc::Rc;
 use flui_view::navigation::RoutePath;
 
 use super::handle::RouterError;
+use super::parked::of_one_branch;
 use super::routable::Routable;
-use super::router::{RouterShared, stack_of};
+use super::router::{RouterRetiredValues, RouterShared, stack_of};
 use super::run::RunKey;
 use crate::navigator::lifecycle::RetiredValues;
 
@@ -157,6 +158,16 @@ pub(super) struct Stopped<R> {
     pub(super) redirect: Option<R>,
 }
 
+/// What a push or a replacement puts on the stack once the guard admits it.
+pub(super) struct Admitted<R> {
+    pub(super) route: Rc<R>,
+    /// What is parked for the branch `route` is the root of, bottom to top: it
+    /// comes back in place of `route`.
+    pub(super) returning: RouterRetiredValues<Rc<R>>,
+    /// The run the edit stays in.
+    pub(super) within: Option<RunKey>,
+}
+
 /// Whether an edit to `stack` goes on without its bottom entry, which the
 /// guard does not admit: the page at `/`, under another. Every location has
 /// that page below it, so it says nothing of the ones above, and a sign-in
@@ -215,26 +226,46 @@ impl<R: Routable> RouterShared<R> {
         None
     }
 
-    /// The value a push or a replacement asked `within` a run puts on the
-    /// stack, and the run the edit stays in: `route`, or what the guard
-    /// redirects it to. A redirect is the Router's, so it leaves the run.
+    /// What a push or a replacement asked `within` a run puts on the stack:
+    /// `route`, or what the guard redirects it to. A redirect is the Router's,
+    /// so it leaves the run. The root of a branch the stack does not show
+    /// brings back what is parked for it, unless a result is `awaited`, which
+    /// an entry of its own answers.
     pub(super) fn admit(
         &self,
         mut route: Rc<R>,
         mut within: Option<RunKey>,
         cause: NavigationCause,
-    ) -> Result<(Rc<R>, Option<RunKey>), RouterError> {
-        let Some(guard) = self.guard() else {
-            return Ok((route, within));
-        };
+        awaited: bool,
+    ) -> Result<Admitted<R>, RouterError> {
+        let guard = self.guard();
         let from = self.top_entry().map(|top| top.route);
         let mut redirects = Redirects::default();
         loop {
-            match self.decide(&guard, from.as_deref(), [&*route], cause) {
-                None => return Ok((route, within)),
-                Some(Stopped { redirect: None, .. }) => {
+            let returning = if awaited {
+                RouterRetiredValues(Vec::new())
+            } else {
+                self.returning_at_top(&route, cause == NavigationCause::Replace)
+            };
+            let added = match &returning.0[..] {
+                [] => std::slice::from_ref(&route),
+                back => back,
+            };
+            let decided = guard.as_ref().and_then(|guard| {
+                let added = added.iter().map(|to| &**to);
+                self.decide(guard, from.as_deref(), added, cause)
+            });
+            match decided {
+                None => {
+                    return Ok(Admitted {
+                        route,
+                        returning,
+                        within,
+                    });
+                }
+                Some(Stopped { at, redirect: None }) => {
                     return Err(RouterError::Refused {
-                        to: route.to_path(),
+                        to: added[at].to_path(),
                     });
                 }
                 Some(Stopped {
@@ -257,6 +288,7 @@ impl<R: Routable> RouterShared<R> {
         cause: NavigationCause,
         floor: impl FnOnce() -> Vec<R>,
     ) -> Vec<R> {
+        let opening = of_one_branch::<R, _>(opening);
         let Some(guard) = self.guard() else {
             return opening;
         };
@@ -277,7 +309,7 @@ impl<R: Routable> RouterShared<R> {
                     tracing::debug!(?cause, %refused, "a Router opens on its floor");
                 }
             }
-            floor()
+            of_one_branch::<R, _>(floor())
         });
         match self.open_guarded(&guard, std::mem::take(&mut floor.0), NavigationCause::Floor) {
             Ok(admitted) => admitted,
@@ -337,7 +369,7 @@ impl<R: Routable> RouterShared<R> {
                 } => {
                     let at = || stack.0.last().map_or_else(RoutePath::root, R::to_path);
                     redirects.follow(at, to.to_path())?;
-                    stack = RetiredValues(stack_of(&to));
+                    stack = RetiredValues(of_one_branch::<R, _>(stack_of(&to)));
                 }
             }
         }

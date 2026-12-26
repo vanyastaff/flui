@@ -5,6 +5,9 @@
 - **Supersedes:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   §8 for its stored bounds only (two bounds for each node, one read where the chain above scales by
   less than 1)
+- **Superseded-by:** [ADR-0545](ADR-0545-a-draws-blur-is-measured-in-its-own-space-and-the-map-carries-it-whole.md)
+  for what is kept of a blur beside the bound: the map carries a blur with its box, so its reach is in the
+  bound, a clip cuts it as any ink, and `Scope` has no `spread`
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §4 (what a stored bound is for, and how a patch refits it),
   [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
@@ -32,7 +35,7 @@ draws depend on the chain above it, which the node does not know:
 | Fact | Evidence |
 |---|---|
 | The strip kept of a clip was measured with the scale above taken as 1, so under a scale of 0.5 content between one and two units short of the clip fell outside it: the cull dropped the node, and moving it left the pixel stale | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, `crates/flui-layer/tests/scene_damage.rs`, which pinned the miss before |
-| A blur was grown in its own space and mapped after, so under a scale of `(1, 0.1)` the bound held a tenth of it along the second axis | `a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both`, the same file |
+| A blur was grown in its own space and mapped after, so under a scale of `(1, 0.1)` the bound held a tenth of it along the second axis, where the renderer of the time drew all of it (since ADR-0545 it draws that tenth) | `a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box`, the same file |
 | A turn inside a content grew the box under it by what a pixel no wider than a unit of the node reaches, so under a scale of 0.1 above it the cull left out a pixel six units from the corner | the first case of `a_pixel_that_shows_ink_through_a_clip_is_never_lost`, `crates/flui-layer/tests/clipped_ink.rs`, which fails without the distance |
 
 What does a node keep, so that its bound holds whatever stands above it, and nothing is measured again
@@ -139,7 +142,7 @@ upright scale, so there is nothing to pick between.
 ### Confirmation
 
 - `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`,
-  `a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both`
+  `a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box`
   (`crates/flui-layer/tests/scene_damage.rs`) and
   `a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts` (`scene_bounds.rs`).
 - `a_pixel_that_shows_ink_through_a_clip_is_never_lost` (`crates/flui-layer/tests/clipped_ink.rs`) over

@@ -250,6 +250,24 @@ pub trait Nest<M>: Routable {
     /// The prefix with its parameters filled, when `self` is this variant:
     /// what tells two runs of one variant apart.
     fn prefix(&self) -> Option<RoutePath>;
+
+    /// The branch the child is of, for a `#[nest("/prefix", branches)]` variant
+    /// when `self` is this one.
+    fn branch(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// A child route type whose variants are all `#[nest]`: what
+/// `#[nest("/prefix", branches)]` over it keeps a stack per variant of
+/// (ADR-0443 §4). The derive implements it for such a type and for no other.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has a branch that is not a `#[nest]` variant",
+    label = "every variant of the child of `#[nest(\"/prefix\", branches)]` is a `#[nest]`"
+)]
+pub trait Branched: Routable {
+    /// Which variant this value is, in declaration order.
+    fn branch(&self) -> usize;
 }
 
 /// The `#[nest]` variant a route value is, for code that holds the value
@@ -262,6 +280,9 @@ pub struct NestSite<R: Routable> {
     prefix: fn(&R) -> Option<RoutePath>,
     /// The child, for the runs below this one.
     child_value: fn(&R) -> Option<&dyn NestedValue>,
+    /// The branch the child is of, for a variant that keeps a stack per
+    /// branch.
+    branch: fn(&R) -> Option<usize>,
     /// Whether every value of the variant prints the same prefix.
     literal: bool,
     /// Builds the level an `Outlet` of the child type reaches a run of this
@@ -288,6 +309,7 @@ impl<R: Routable> NestSite<R> {
             child_value: |route| {
                 <R as Nest<M>>::child(route).map(|child| child as &dyn NestedValue)
             },
+            branch: <R as Nest<M>>::branch,
             literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
             level: super::run::nest_level::<R, M>,
             scope: super::run::scope_shell::<<R as Nest<M>>::Child>,
@@ -335,6 +357,12 @@ impl<R: Routable> NestSite<R> {
     /// The child of `route`, when `route` is this site's variant.
     pub(super) fn child<'a>(&self, route: &'a R) -> Option<&'a dyn NestedValue> {
         (self.child_value)(route)
+    }
+
+    /// The branch the child of `route` is of, when this variant keeps a stack
+    /// per branch and `route` is it.
+    pub(super) fn branch(&self, route: &R) -> Option<usize> {
+        (self.branch)(route)
     }
 
     /// The level a run of this variant, whose own level is `host`, is read,

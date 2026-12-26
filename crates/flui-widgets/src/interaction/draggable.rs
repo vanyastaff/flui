@@ -23,7 +23,7 @@ use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::drag::{
     AllowedActions, DragAndDrop, DragItem, DragObserver, DragOutcome, DragPoint, DragReach,
-    DragSession, DragTrigger, MoveOutcome,
+    DragSession, DragStage, DragTrigger, MoveOutcome,
 };
 use flui_interaction::gesture::SequencedBranch;
 use flui_interaction::{
@@ -304,8 +304,8 @@ impl Draggable {
 
     /// The view shown under the pointer while the drag runs in the window, in
     /// the nearest [`Overlay`]. It takes no pointer input, so the targets
-    /// beneath it are found. The operating system draws its own image once
-    /// the drag leaves the window.
+    /// beneath it are found. The operating system draws its own image once it has the
+    /// drag: when it leaves the window or, on iOS and the web, from its start.
     #[must_use]
     pub fn feedback(mut self, feedback: impl Fn() -> BoxedView + 'static) -> Self {
         self.feedback = Some(Rc::new(feedback));
@@ -541,6 +541,16 @@ impl Source {
                 return None;
             }
         };
+        // A backend that takes the drag over as it starts draws it from here on, and may send the
+        // window no further move of the pointer.
+        if let Some(feedback) = &feedback
+            && matches!(
+                session.stage(),
+                Ok(DragStage::EscalationPending | DragStage::System)
+            )
+        {
+            feedback.remove();
+        }
         self.haptic(HapticFeedback::DragLift, HapticTiming::FramePresented);
         self.started();
         Some(Rc::new(Contact { session, feedback }))

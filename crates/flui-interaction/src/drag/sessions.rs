@@ -151,9 +151,19 @@ pub(crate) struct OfferState {
     /// OS is told once this says how the drop ended, whichever windows its hovers have left or
     /// closed.
     pub(crate) record: DragRecord,
+    /// The window the OS last said the drag is over, by an enter or a move.
+    pub(crate) over: Option<PresentationId>,
     /// The window whose hover last answered the OS: only its answer stands,
     /// so a hover elsewhere cannot withdraw it.
     pub(crate) answering: Option<PresentationId>,
+}
+
+impl OfferState {
+    /// Whether what the receivers of `presentation` say is the offer's answer: the drag is over its
+    /// window and has not dropped.
+    pub(crate) fn answers(&self, presentation: PresentationId) -> bool {
+        self.over == Some(presentation) && !self.record.requests.has_dropped()
+    }
 }
 
 impl Incoming {

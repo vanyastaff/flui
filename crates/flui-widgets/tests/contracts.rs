@@ -153,6 +153,7 @@ fn drag_and_drop() {
         &[
             ("drag_and_drop::a_drag_drops_on_the_target_that_accepted_its_last_move", crate::drag_and_drop::a_drag_drops_on_the_target_that_accepted_its_last_move as fn()),
             ("drag_and_drop::a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it", crate::drag_and_drop::a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it),
+            ("drag_and_drop::a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window", crate::drag_and_drop::a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window),
             ("drag_and_drop::escape_cancels_a_drag_in_its_window", crate::drag_and_drop::escape_cancels_a_drag_in_its_window),
             ("drag_and_drop::cut_and_paste_by_keyboard_drop_like_a_drag", crate::drag_and_drop::cut_and_paste_by_keyboard_drop_like_a_drag),
             ("drag_and_drop::a_target_removed_mid_drag_takes_no_drop", crate::drag_and_drop::a_target_removed_mid_drag_takes_no_drop),
