@@ -487,7 +487,8 @@ impl SceneVersion {
     /// The version that last changed what the surface of `popup` shows, `None` where the root
     /// reaches no layer of it. The damage a patch answers is of the window's surface alone: a
     /// popup's is drawn again where this is another version than the one it was drawn from, as
-    /// well as for a track ([`Self::popup_moved`]) and a new image of a texture on it.
+    /// well as for a track ([`Self::popup_moved`]) and a new image of a texture on it
+    /// ([`Self::popup_draws`]).
     #[must_use]
     pub fn popup_changed(&self, popup: PopupId) -> Option<SceneVersionId> {
         self.0.popups.changed(popup)
@@ -498,6 +499,18 @@ impl SceneVersion {
     #[must_use]
     pub fn popup_moved(&self, popup: PopupId, from: TrackTime, to: TrackTime) -> bool {
         super::popups::page_moved(&self.0, popup, (from, to))
+    }
+
+    /// Whether the surface of `popup` shows one of `textures`, so a new image of it draws the page
+    /// again: neither [`Self::popup_changed`] nor [`Self::texture_damage`] says so. It costs the
+    /// users of `textures`, each by the depth of its node, and nothing without a popup.
+    #[must_use]
+    pub fn popup_draws(
+        &self,
+        popup: PopupId,
+        textures: impl IntoIterator<Item = TextureId>,
+    ) -> bool {
+        super::popups::page_draws(&self.0, popup, textures)
     }
 
     /// The transform the renderer applies at the follower entry `at` so its

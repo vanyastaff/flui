@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use flui_foundation::PopupId;
+use flui_painting::paint::TextureId;
 use smallvec::SmallVec;
 
 use super::content::{BoundaryContent, EntryIndex, LinkRole};
@@ -159,6 +160,24 @@ pub(crate) fn page_moved(
         }
     }
     false
+}
+
+/// Whether an attached entry on the page of `popup` draws one of `textures`.
+pub(crate) fn page_draws(
+    version: &VersionInner,
+    popup: PopupId,
+    textures: impl IntoIterator<Item = TextureId>,
+) -> bool {
+    if version.popups.layers.is_empty() {
+        return false;
+    }
+    let geometry = Geometry::new(version);
+    let mut above = Above::new(geometry);
+    textures
+        .into_iter()
+        .filter_map(|texture| version.textures.get(texture.get()))
+        .flatten()
+        .any(|user| geometry.is_attached(user.node) && above.entry(*user) == Some(popup))
 }
 
 /// The popup whose page a node or an entry of a version is on: that of the nearest popup layer

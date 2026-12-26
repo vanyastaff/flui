@@ -10,6 +10,8 @@ use flui_layer::{
     FollowerLayer, LayerLink, LeaderLayer, MotionTrack, PopupLayer, SceneBackground, SceneNodeId,
     SceneOp, SceneOwner, SceneWriter, TrackTime, TransformLayer, TransformTrack,
 };
+use flui_painting::Canvas;
+use flui_painting::paint::{FilterQuality, TextureId};
 use flui_painting::styling::OpaqueColor;
 
 use crate::scene_damage::{SURFACE, chunk, place, publish};
@@ -478,4 +480,47 @@ pub(crate) fn a_page_changes_as_a_recording_leaves_its_effect() {
         version.popup_changed(menu) == Some(version.id())
     };
     assert_eq!([true, true, false].map(&mut changed), [true, false, true]);
+}
+
+/// A new image of a texture draws the page it is on again, and no other: not a page whose popup
+/// shows on it, nor one of a popup the window took out.
+///
+/// Red-check: answer for every user of the texture, or for the detached ones too.
+pub(crate) fn a_texture_draws_the_page_it_is_on() {
+    let (menu, submenu) = two_popups();
+    let [window, on_menu, on_submenu] = [1, 2, 3].map(TextureId::new);
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let page = writer.mint_node();
+    let textured = |writer: &mut SceneWriter<'_>, texture| {
+        let mut canvas = Canvas::new();
+        canvas.draw_texture(texture, AREA, None, FilterQuality::Low, 1.0);
+        let version = writer.next_content_version().expect("a version");
+        Arc::new(Chunk::new(RenderId::new(3), 0, version, canvas.finish()))
+    };
+    let drawn = [window, on_menu, on_submenu].map(|texture| textured(&mut writer, texture));
+    let mut held = BoundaryContent::builder();
+    held.chunk(Arc::clone(&drawn[1]));
+    under(&mut held, popup_layer(submenu, 10.0), |page| {
+        page.chunk(Arc::clone(&drawn[2]));
+    });
+    writer.push(publish(page, held.finish()));
+    let mut content = BoundaryContent::builder();
+    content.chunk(Arc::clone(&drawn[0]));
+    under(&mut content, popup_layer(menu, 10.0), |content| {
+        content.slot(page);
+    });
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("the menu applies");
+    let version = owner.current();
+    let draws = |popup| [window, on_menu, on_submenu].map(|t| version.popup_draws(popup, [t]));
+    assert_eq!(draws(menu), [false, true, false]);
+    assert_eq!(draws(submenu), [false, false, true]);
+    assert!(version.popup_draws(menu, [window, on_submenu, on_menu]));
+
+    let empty = BoundaryContent::builder().finish();
+    owner.writer().push(publish(root, empty));
+    owner.apply(SURFACE).expect("the menu leaves");
+    assert!(!owner.current().popup_draws(submenu, [on_submenu]));
 }
