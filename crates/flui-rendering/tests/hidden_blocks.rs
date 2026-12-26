@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect, Size};
 use flui_foundation::{RenderId, Variable};
-use flui_rendering::{RenderError, RenderUpdateImpact};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{BoxHitTestContext, BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::BoxParentData;
@@ -19,6 +18,7 @@ use flui_rendering::testing::{
     DrawList, SceneHost, TreeNode, box_node, tree, update_render_object,
 };
 use flui_rendering::traits::RenderBox;
+use flui_rendering::{RenderError, RenderUpdateImpact};
 
 use crate::measured_children::{draw_label, drawn};
 use crate::paint_reach::{STRIP_HEIGHT, Strip, Window};

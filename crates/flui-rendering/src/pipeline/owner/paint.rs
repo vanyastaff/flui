@@ -839,12 +839,12 @@ impl PipelineOwner {
         let mut painted_slots = PaintedSlots::default();
         let mut reach = FragmentReach::new(cull, own);
         // Blocks of children the clips hide together; a parent of few has none.
-        let mut blocks =
-            composer
-                .work
-                .reach
-                .blocks
-                .take(node_id, children, render_node.layout_generation());
+        let mut blocks = composer.work.reach.blocks.take(
+            node_id,
+            children,
+            render_node.links().child_edits(),
+            render_node.layout_generation(),
+        );
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {

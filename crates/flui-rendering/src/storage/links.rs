@@ -38,6 +38,11 @@ pub struct NodeLinks {
     /// Depth in the tree (root = 0).
     depth: u16,
 
+    /// How often the child list was edited, so that what is kept by child slot is told from a
+    /// list of as many other children. It wraps: a reader compares it with the one of the last
+    /// paint, which is not 2³² edits away.
+    child_edits: u32,
+
     /// The layout-mark walk epoch in which a walk last passed this node on
     /// its way to a queued relayout boundary; 0 when none has. Derived from
     /// ancestry like `depth`, so the edge primitives reset both together.
@@ -65,6 +70,7 @@ impl NodeLinks {
         Self {
             children: ChildIds::new(),
             depth,
+            child_edits: 0,
             layout_walk: 0,
         }
     }
@@ -94,9 +100,17 @@ impl NodeLinks {
         self.children.is_empty()
     }
 
+    /// How often the child list was edited: equal to an earlier answer of the same node only while
+    /// each slot holds the child it held then.
+    #[inline]
+    pub(crate) fn child_edits(&self) -> u32 {
+        self.child_edits
+    }
+
     /// Adds a child ID to the end.
     #[inline]
     pub(crate) fn add_child(&mut self, child: RenderId) {
+        self.child_edits = self.child_edits.wrapping_add(1);
         self.children.push(child);
     }
 
@@ -105,6 +119,7 @@ impl NodeLinks {
     /// Returns `true` if the child was found and removed.
     pub(crate) fn remove_child(&mut self, child: RenderId) -> bool {
         if let Some(pos) = self.children.iter().position(|&id| id == child) {
+            self.child_edits = self.child_edits.wrapping_add(1);
             self.children.remove(pos);
             true
         } else {
@@ -115,6 +130,7 @@ impl NodeLinks {
     /// Removes all children.
     #[inline]
     pub(crate) fn clear_children(&mut self) {
+        self.child_edits = self.child_edits.wrapping_add(1);
         self.children.clear();
     }
 
@@ -129,6 +145,7 @@ impl NodeLinks {
     /// Puts back a list [`Self::take_children`] took.
     #[inline]
     pub(crate) fn restore_children(&mut self, children: ChildIds) {
+        self.child_edits = self.child_edits.wrapping_add(1);
         self.children = children;
     }
 
