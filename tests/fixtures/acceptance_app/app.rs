@@ -37,8 +37,8 @@ use flui::scheduler::{AsyncDriver, TaskToken};
 use flui::view::persist::{DecodeError, Document, PersistError, Persisted, Revision, SaveStatus};
 use flui::view::{CloseGuard, StaleClose};
 use flui::widgets::{
-    AnimatedBuilder, BoxedResultFuture, ConnectionState, Form, FormHandle, FutureBuilder, SafeArea,
-    WidgetStateProperty,
+    AnimatedBuilder, BoxedResultFuture, ConnectionState, Form, FormHandle, FutureBuilder, Restore,
+    SafeArea, WidgetStateProperty,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1040,7 +1040,7 @@ impl StatefulView for Loaded {
 impl ViewState<Loaded> for LoadedState {
     fn build(&self, _view: &Loaded, _ctx: &dyn BuildContext) -> impl IntoView {
         let shared = self.shared.clone();
-        let router = Router::from_stack(self.stack.clone(), move |route: &Route, _ctx| {
+        let router = Router::new(Route::Home, move |route: &Route, _ctx| {
             Screen {
                 route: route.clone(),
                 shared: shared.clone(),
@@ -1048,7 +1048,7 @@ impl ViewState<Loaded> for LoadedState {
             }
             .boxed()
         })
-        .expect("BUG: a restored stack holds Home at least");
+        .restore(Restore::new(self.stack.clone()));
         WidgetsApp::router(router)
     }
 
