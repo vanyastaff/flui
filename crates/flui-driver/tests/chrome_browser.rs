@@ -246,6 +246,40 @@ fn a_page_hears_the_events_of_a_persons_devices() {
     }
 }
 
+/// A page that draws to its canvas by WebGPU, as FLUI does, keeps its device from frame to frame, on a host
+/// with no GPU too.
+#[test]
+fn a_page_drawing_by_webgpu_keeps_its_device() {
+    const DRAW: &str = "async () => {
+        const canvas = document.createElement('canvas');
+        document.body.append(canvas);
+        const adapter = await navigator.gpu.requestAdapter();
+        const device = await adapter.requestDevice();
+        let lost = null;
+        device.lost.then((info) => { lost = info.message; });
+        const context = canvas.getContext('webgpu');
+        context.configure({ device, format: 'rgba8unorm', alphaMode: 'premultiplied' });
+        let frames = 0;
+        while (frames < 10 && lost === null) {
+            const encoder = device.createCommandEncoder();
+            const view = context.getCurrentTexture().createView();
+            encoder.beginRenderPass({
+                colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }],
+            }).end();
+            device.queue.submit([encoder.finish()]);
+            await device.queue.onSubmittedWorkDone().catch(() => {});
+            await new Promise(requestAnimationFrame);
+            frames += 1;
+        }
+        return { frames, lost };
+    }";
+    let Some((page, _lane, _, _served)) = opened("webgpu") else {
+        return;
+    };
+    let drawn = page.call(DRAW).expect("the page draws");
+    assert_eq!(drawn, json!({ "frames": 10, "lost": null }));
+}
+
 /// A cluster of each length lands in the field as it is, and a composition left open leaves the text the
 /// field has selected alone.
 #[test]
