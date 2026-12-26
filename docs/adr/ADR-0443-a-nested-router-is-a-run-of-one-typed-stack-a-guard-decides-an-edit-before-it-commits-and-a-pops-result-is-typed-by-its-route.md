@@ -655,8 +655,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   vacant when the floor's bottom entry is refused, when its chain loops (a guard that redirects
   `Home` to `Home` repeats `Home` at the first hop, so the guard is called once), or when the chain
   ends at a refused bottom. A Router opened with no link and no restore starts at this pass. So a
-  mount or a `recheck` makes at most two guarded passes, the opening stack's and the floor's, and
-  ends.
+  mount makes at most two guarded passes, the opening stack's and the floor's, a `recheck` its own and
+  the floor's or that of the go it redirects to, and ends.
 - **A floor its guard does not admit leaves the Router vacant.** The Router places one blank page
   that is no entry and shows no route: the refused value is not on the stack, so `stack()` answers
   an empty `Vec` (which a later restore opens as the floor), `location()` and `current()` answer
@@ -667,14 +667,16 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   stack, and its bottom entry's page replaces the blank page;
   a `pop` answers `Ok(false)`. With no entry there is no run, so a floor that is a nest variant
   raises no "run without an `Outlet`" report (§2).
-- **`recheck` never keeps a refused entry.** The guard runs over the flat stack bottom to top and
+- **`recheck` never keeps a refused entry.** It is the whole Router's, from a run's handle too, a
+  covered one included. The guard runs over the flat stack bottom to top and
   stops at the first entry it does not admit. That entry and every entry above it leave in one
-  edit, whatever comes next, and their pending results resolve to `None`. A `Refuse` leaves the
+  edit, committed before any other user code runs, whatever comes next, and their pending results resolve to `None`. A `Refuse` leaves the
   stack cut there (`Recheck::Cut`). A `Redirect(target)` then goes to `target` from the cut stack,
   as a `go`: admitted, it answers `Recheck::Redirected`; refused or looping, the cut stack stays as
   it is (`Recheck::Cut`) and the refusal is logged with its chain. When the first entry not
   admitted is the bottom one, nothing is left to cut to: the floor opens as at mount
-  (`Recheck::Floor`), or the Router goes vacant (`Recheck::Vacant`). So a protected page never
+  (`Recheck::Floor`), or the Router goes vacant (`Recheck::Vacant`); a page the guard admitted
+  while the popups above were dismissed stands instead (`Recheck::Cut`). So a protected page never
   stays on screen after a sign-out, whether its redirect works or not. Each parked run is then
   guarded bottom to top and cut below its first refused or redirected entry (a parked run shows
   nothing to redirect), outer level first, then the runs parked inside what is left of it: the
@@ -692,7 +694,7 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   receives `Rc` clones of the entries (`RouterEntry::route` is already an `Rc<R>`), so no borrow of
   the stack is held while it runs. An edit made from inside the guard is refused with
   `RouterError::InGuard` (an intent with `Busy`). A guard that panics leaves the stack and the
-  pages as they were, the `Editing` count is released by its guard on the unwind, no `RouteResult`
+  pages as they were (a `recheck` whose cut is committed keeps the cut), the `Editing` count is released by its guard on the unwind, no `RouteResult`
   was created, and the panic reaches the caller of the edit; at mount it fails the Router's
   `create_state`, as any panic there does.
 - **Synchronous.** A check that needs the network is not a guard: the application redirects to a
@@ -917,7 +919,7 @@ pub enum PopOutcome { Popped, Refused }
   `a_restored_parked_run_is_refused_by_kind` (rows: no branched run at `at`, no entry, mixed
   variants, the active branch, a branch parked twice; each attached by `Restore::park` and by
   `ParkedRun::park`), `recheck_prunes_runs_parked_inside_a_parked_run`.
-- §5, `crates/flui-widgets/tests/router_guard.rs`: `a_guard_redirect_keeps_the_edits_kind`,
+- §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,
   `a_go_redirect_guards_each_entry_its_target_adds`,
   `a_redirect_chain_past_five_hops_is_a_loop`, `a_redirect_back_to_a_visited_location_is_a_loop_at_once`,
@@ -930,7 +932,20 @@ pub enum PopOutcome { Popped, Refused }
   `recheck_cuts_the_stack_below_the_first_refused_entry`,
   `recheck_drops_a_redirected_entry_whose_target_is_refused`,
   `recheck_drops_a_redirected_entry_whose_target_loops`,
-  `recheck_of_a_refused_bottom_opens_the_floor`, `recheck_prunes_parked_runs`,
+  `recheck_of_a_refused_bottom_opens_the_floor`,
+  `a_recheck_of_an_admitted_stack_moves_nothing`,
+  `recheck_goes_where_the_first_entry_is_redirected`,
+  `a_recheck_takes_the_pages_that_left_off_the_screen`,
+  `a_recheck_cut_takes_the_popup_of_the_page_that_leaves`,
+  `a_page_that_fails_as_it_leaves_leaves_no_refused_page_behind`,
+  `a_popup_that_fails_as_a_recheck_dismisses_it_keeps_no_refused_entry`,
+  `a_guard_that_fails_after_a_recheck_cut_leaves_the_cut_stack`,
+  `a_page_pushed_as_a_recheck_dismisses_a_popup_stays`,
+  `a_recheck_cut_in_a_run_takes_every_popup_of_the_page`,
+  `a_page_pushed_as_the_whole_stack_leaves_stands_in_for_the_floor`,
+  `a_waker_that_fails_as_the_whole_stack_leaves_keeps_no_page`,
+  `a_recheck_from_the_guard_or_of_a_router_gone_is_an_error`,
+  `a_runs_handle_rechecks_the_whole_stack`, `recheck_prunes_parked_runs`,
   `a_recheck_cut_of_a_parked_run_resolves_its_results_to_none`, `guard_map_wraps_a_child_redirect`,
   `a_redirected_push_for_result_resolves_with_the_targets_value`,
   `a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone`,

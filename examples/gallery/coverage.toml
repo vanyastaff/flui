@@ -262,6 +262,7 @@ support = [
     "RawGestureDetectorState",
     "RawTextFieldState",
     "RawTextFormFieldState",
+    "Recheck",
     "RecognizerContext",
     "RefreshController",
     "RefreshIndicatorPhase",

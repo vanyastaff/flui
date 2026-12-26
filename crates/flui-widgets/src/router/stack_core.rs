@@ -12,6 +12,7 @@ use super::__derive::Nest;
 use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
+use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
 use super::run::{NestLevel, PushedPage};
@@ -51,6 +52,9 @@ pub(super) trait StackCore<R: Routable> {
 
     /// Reconcile to the stack `location` derives.
     fn go(&self, location: &str) -> Result<(), RouterError>;
+
+    /// Ask the guard about the whole stack of the Router again.
+    fn recheck(&self) -> Result<Recheck, RouterError>;
 
     /// Tell `listener` of each change of the stack.
     fn listen(&self, listener: ListenerCallback) -> Subscription;
@@ -113,6 +117,10 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
     fn go(&self, location: &str) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         self.go_path(&RoutePath::parse(location)?, NavigationCause::Go)
+    }
+
+    fn recheck(&self) -> Result<Recheck, RouterError> {
+        RouterShared::recheck(self)
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
@@ -235,6 +243,10 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
             let target = children.into_iter().map(|child| self.wrap(child));
             router.go_in(self.run, RouterRetiredValues(target.collect()), &path)
         })
+    }
+
+    fn recheck(&self) -> Result<Recheck, RouterError> {
+        self.live_owner().ok_or(RouterError::Disposed)?.recheck()
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
