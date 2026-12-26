@@ -2342,7 +2342,9 @@ fn paint_gradient_triangle(canvas: &mut Canvas, at: Offset<f64>) {
         [Color::RED, Color::BLUE],
         TileMode::Clamp,
     );
-    let paint = Paint::fill(Color::WHITE).with_shader(gradient);
+    let paint = Paint::fill(Color::WHITE)
+        .with_shader(gradient)
+        .with_shared_edges(true);
     canvas.draw_path(&triangle_at(at), &paint);
 }
 
@@ -2367,6 +2369,14 @@ fn paint_shadow(canvas: &mut Canvas, card: Rect<f64>) {
         BlurSigma::try_new(3.0).expect("a finite sigma"),
         Color::BLACK,
     );
+}
+
+/// A gradient over a path and one over a box, which leave stops and triangles
+/// before what follows them.
+fn paint_gradients(canvas: &mut Canvas) {
+    paint_gradient_triangle(canvas, Offset::new(80.0, 80.0));
+    let below = Rect::from_xywh(60.0, 60.0, 40.0, 8.0);
+    paint_gradient(canvas, below, [Color::GREEN, Color::BLACK]);
 }
 
 /// A draw of each kind that names its clip, its stops or its triangles by an
@@ -3229,7 +3239,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     // (row, first chunk in frame one, in frame two, the kept chunk, its
     // rounded clip's radius in each frame, where there is one)
     type Radii = [Option<f64>; 2];
-    let rows: [(&str, Painting, Painting, Painting, Radii); 21] = [
+    let rows: [(&str, Painting, Painting, Painting, Radii); 22] = [
         (
             "a rect after a path, then after a rect",
             path,
@@ -3420,16 +3430,16 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
             "a draw of each kind after gradients of a box and of a path, \
              under a rounded clip whose radius changes",
             rect,
-            |canvas| {
-                paint_gradient_triangle(canvas, Offset::new(80.0, 80.0));
-                paint_gradient(
-                    canvas,
-                    Rect::from_xywh(60.0, 60.0, 40.0, 8.0),
-                    [Color::GREEN, Color::BLACK],
-                );
-            },
+            paint_gradients,
             paint_each_kind,
             [Some(4.0), Some(12.0)],
+        ),
+        (
+            "a draw of each kind after gradients, entered under a rounded clip",
+            rect,
+            paint_gradients,
+            paint_each_kind,
+            [None, Some(12.0)],
         ),
         (
             "a path, text the clip's scissor hides whole and a path",

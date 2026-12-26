@@ -404,8 +404,12 @@ mod tests {
         Circle([u16; 4]),
         /// The triangle over the box's top left half, tessellated.
         Path([u16; 4]),
+        /// As [`Self::Path`], in another blend, so a batch of its own in one run.
+        PathUnder([u16; 4]),
         /// A resident mesh, a unit square, scaled to the box.
         Mesh([u16; 4]),
+        /// As [`Self::Mesh`], in another blend.
+        MeshUnder([u16; 4]),
     }
 
     impl Draw {
@@ -416,7 +420,11 @@ mod tests {
 
         fn area(self) -> [u16; 4] {
             match self {
-                Self::Glyph(area) | Self::Path(area) | Self::Mesh(area) => area,
+                Self::Glyph(area)
+                | Self::Path(area)
+                | Self::PathUnder(area)
+                | Self::Mesh(area)
+                | Self::MeshUnder(area) => area,
                 Self::Circle([x, y, width, height]) => {
                     let across = width.min(height);
                     [x, y, across, across]
@@ -427,6 +435,10 @@ mod tests {
 
     fn record(segment: &mut DrawSegment, draw: Draw, scissor: ScissorRect) {
         let [x, y, width, height] = draw.area().map(f32::from);
+        let blend = match draw {
+            Draw::PathUnder(_) | Draw::MeshUnder(_) => BlendMode::DstOver,
+            _ => BlendMode::SrcOver,
+        };
         let run = match draw {
             Draw::Glyph(_) => {
                 let glyph = GlyphInstance::with_rgba(
@@ -457,19 +469,13 @@ mod tests {
                 );
                 DrawRun::Circle(segment.circle_batch.len() - 1..segment.circle_batch.len())
             }
-            Draw::Path(_) => {
+            Draw::Path(_) | Draw::PathUnder(_) => {
                 let area = [x, y, width, height];
-                record_path(
-                    segment,
-                    area,
-                    scissor,
-                    BlendMode::SrcOver,
-                    &ClipChain::default(),
-                );
+                record_path(segment, area, scissor, blend, &ClipChain::default());
                 return;
             }
-            Draw::Mesh(_) => {
-                record_mesh(segment, [x, y, width, height], scissor);
+            Draw::Mesh(_) | Draw::MeshUnder(_) => {
+                record_mesh(segment, [x, y, width, height], scissor, blend);
                 return;
             }
         };
@@ -660,6 +666,7 @@ mod tests {
         segment: &mut DrawSegment,
         [x, y, width, height]: [f32; 4],
         scissor: ScissorRect,
+        blend: BlendMode,
     ) {
         let instance = segment.resident_mesh_instances.len() as u32;
         segment.resident_mesh_instances.push(
@@ -676,7 +683,7 @@ mod tests {
                 geometry: crate::record::command_ir::PathGeometry::Mesh,
                 fill: crate::record::command_ir::PathFill::Color,
                 mesh_bounds: [0.0, 0.0, 1.0, 1.0],
-                pipeline_key: PipelineKey::with_blend(BlendMode::SrcOver),
+                pipeline_key: PipelineKey::with_blend(blend),
                 scissor,
                 clip: ClipSlot::NONE,
                 instance_start: instance,
@@ -822,7 +829,12 @@ mod tests {
             (BOUND - 10.0, -20.0, false),
         ] {
             let recording = recording_after(&[], |segment| {
-                record_mesh(segment, [-from, 0.0, 100.0 + from, 8.0], None);
+                record_mesh(
+                    segment,
+                    [-from, 0.0, 100.0 + from, 8.0],
+                    None,
+                    BlendMode::SrcOver,
+                );
             });
             let row = format!("from {from} by {by}");
             let mut segment = DrawSegment::new();
@@ -845,7 +857,7 @@ mod tests {
     #[test]
     fn a_run_that_rounds_over_the_edge_of_its_scissor_holds_nothing() {
         let recording = recording_after(&[], |segment| {
-            record_mesh(segment, [0.0, 900.4, 8.0, 99.6], None);
+            record_mesh(segment, [0.0, 900.4, 8.0, 99.6], None, BlendMode::SrcOver);
             record(segment, Draw::Glyph([0, 1000, 8, 8]), None);
             record(segment, Draw::Mesh([20, 1000, 8, 8]), None);
             record(segment, Draw::Glyph([40, 1000, 8, 8]), None);
@@ -912,7 +924,10 @@ mod tests {
             let first = batch.index_start as usize;
             let indices = &segment.indices[first..first + batch.index_count as usize];
             let corners: Vec<_> = indices.iter().map(corner).collect();
-            format!("path {:?} {corners:?}", batch.scissor)
+            format!(
+                "path {:?} {:?} {corners:?}",
+                batch.pipeline_key, batch.scissor
+            )
         });
         let meshes = segment.resident_mesh_batches.iter().map(|batch| {
             let (first, count) = (batch.instance_start as usize, batch.instance_count as usize);
@@ -920,7 +935,10 @@ mod tests {
                 .iter()
                 .map(|draw| draw.affine)
                 .collect();
-            format!("mesh {:?} {places:?}", batch.scissor)
+            format!(
+                "mesh {:?} {:?} {places:?}",
+                batch.pipeline_key, batch.scissor
+            )
         });
         let runs = segment.runs.iter().map(|run| format!("{:?}", run.kind));
         runs.chain(paths).chain(meshes).collect()
@@ -928,22 +946,24 @@ mod tests {
 
     /// Whatever a chunk draws and wherever it was recorded, splicing its recording
     /// after other draws leaves the runs and the batches that recording it there
-    /// leaves: over every chunk of up to four draws of two kinds of triangles, of
-    /// glyphs the scissor leaves and hides, and of circles, after each kind.
+    /// leaves: over every chunk of up to four draws of both kinds of triangles in two
+    /// blends, of glyphs the scissor leaves and hides, and of circles, after each.
     #[test]
     fn a_splice_leaves_the_runs_recording_there_leaves() {
         const HIDDEN: u16 = 900;
         let window = Some(RootRect::new(0, 0, 200, 200));
         let kinds = [
             Draw::Path([10, 10, 8, 8]),
+            Draw::PathUnder([10, 30, 8, 8]),
             Draw::Mesh([30, 10, 8, 8]),
+            Draw::MeshUnder([30, 30, 8, 8]),
             Draw::Circle([50, 10, 8, 8]),
             Draw::Glyph([70, 10, 8, 8]),
             Draw::Glyph([70, HIDDEN, 8, 8]),
         ];
         let prefixes: Vec<Vec<Draw>> = std::iter::once(Vec::new())
-            .chain(kinds[..4].iter().map(|&draw| vec![draw]))
-            .chain([vec![kinds[0], kinds[1]], vec![kinds[1], kinds[0]]])
+            .chain(kinds[..5].iter().map(|&draw| vec![draw]))
+            .chain([vec![kinds[0], kinds[1]], vec![kinds[1], kinds[2]]])
             .collect();
         let mut chunks: Vec<Vec<Draw>> = vec![Vec::new()];
         let mut compared = 0;
@@ -982,7 +1002,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(compared, (5 + 25 + 125 + 625) * 7 * 7);
+        assert_eq!(compared, (7 + 49 + 343 + 2_401) * 8 * 8);
     }
 
     /// A splice fills the table of stops to its last place, and one stop more
