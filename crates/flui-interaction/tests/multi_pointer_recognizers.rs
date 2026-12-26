@@ -18,7 +18,7 @@ use flui_interaction::events::{
     make_move_event_for_id, make_up_event_for_id,
 };
 use flui_interaction::gesture::GestureArena;
-use flui_interaction::gesture::{ScaleEndDetails, ScaleUpdateDetails};
+use flui_interaction::gesture::{ScaleEndDetails, ScaleStartMode, ScaleUpdateDetails};
 use flui_interaction::pointer::PointerDispatch;
 use flui_interaction::{
     binding::GestureBinding,
@@ -702,6 +702,73 @@ fn a_flush_measures_a_pinch_once_with_every_contact_moved() {
     );
 }
 
+/// A finger that goes down, moves past the slop and is cancelled in one pointer frame began
+/// nothing: the move the frame still held goes with the contact.
+///
+/// Red-check: apply the held moves before the cancel, and the scale starts, updates and cancels.
+fn a_cancel_in_the_frame_of_the_move_begins_no_scale() {
+    let rig = Rig::new();
+    let heard = Rc::new(Cell::new(0));
+    let count = || {
+        let heard = Rc::clone(&heard);
+        move || heard.set(heard.get() + 1)
+    };
+    let (start, update, cancel) = (count(), count(), count());
+    let recognizer = ScaleGestureRecognizer::builder(rig.binding.arena().clone())
+        .start_mode(ScaleStartMode::PanOrScale)
+        .on_start(move |_| start())
+        .on_update(move |_| update())
+        .on_cancel(cancel)
+        .build();
+    let _live = rig.attach(&recognizer, None);
+    rig.down(1, 100.0, 100.0);
+    rig.binding.pointer_frame(|| {
+        for event in [
+            make_move_event_for_id(id(1), Offset::new(180.0, 100.0), PointerKind::Touch)
+                .expect("valid fixture sample"),
+            make_cancel_event_for_id(id(1), PointerKind::Touch),
+        ] {
+            recognizer.handle_event(PointerDispatch::at_root(&event));
+        }
+    });
+    assert_eq!(heard.get(), 0, "a cancelled contact began nothing");
+}
+
+/// A callback that fails while the moves a frame held are settled before an Up does not cost the
+/// Up: the finger is lifted, and the next gesture starts with two contacts.
+///
+/// Red-check: let the failure leave before the contact is lifted, and the next pinch counts three.
+fn a_failed_start_from_held_moves_still_lifts_the_finger() {
+    let rig = Rig::new();
+    let counts = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&counts);
+    let recognizer = ScaleGestureRecognizer::builder(rig.binding.arena().clone())
+        .start_mode(ScaleStartMode::PanOrScale)
+        .on_start(move |start| {
+            log.borrow_mut().push(start.pointer_count);
+            assert!(log.borrow().len() > 1, "the first start fails");
+        })
+        .build();
+    let _live = rig.attach(&recognizer, None);
+    rig.down(1, 100.0, 100.0);
+    expect_panic("the held start", || {
+        rig.binding.pointer_frame(|| {
+            for event in [
+                make_move_event_for_id(id(1), Offset::new(180.0, 100.0), PointerKind::Touch)
+                    .expect("valid fixture sample"),
+                make_up_event_for_id(id(1), Offset::new(180.0, 100.0), PointerKind::Touch)
+                    .expect("valid fixture sample"),
+            ] {
+                recognizer.handle_event(PointerDispatch::at_root(&event));
+            }
+        });
+    });
+    pinch_out(&rig, 2, 3);
+    rig.up(2, 50.0, 200.0);
+    rig.up(3, 350.0, 200.0);
+    assert_eq!(counts.borrow().last(), Some(&2), "{:?}", counts.borrow());
+}
+
 /// A frame the platform reported delivers every event in order, with the
 /// frame open for each, and ends once however many events panic.
 fn a_pointer_frame_delivers_every_event_and_closes_after_a_failure() {
@@ -808,6 +875,14 @@ fn scale_publishes_finite_continuous_values_and_owns_its_contacts() {
             (
                 "a flush measures a pinch once",
                 a_flush_measures_a_pinch_once_with_every_contact_moved,
+            ),
+            (
+                "a cancel in the frame of the move",
+                a_cancel_in_the_frame_of_the_move_begins_no_scale,
+            ),
+            (
+                "a failed start from held moves",
+                a_failed_start_from_held_moves_still_lifts_the_finger,
             ),
             (
                 "a pointer frame delivers every event",

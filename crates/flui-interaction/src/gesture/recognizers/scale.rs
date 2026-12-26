@@ -1517,6 +1517,15 @@ impl ScaleGestureRecognizer {
         }
     }
 
+    /// Settle what the frame held back, then run `then`, which an earlier failure of a callback
+    /// does not skip: a contact still lifts, joins, wins or loses. The first failure is raised
+    /// after both.
+    fn after_frame_moves(&self, then: impl FnOnce()) {
+        let mut first = caught(|| self.settle_frame_moves());
+        keep_first(&mut first, caught(then), "scale contact change");
+        finish_containment(first, std::thread::panicking());
+    }
+
     /// Move a tracked contact: its history, then its place. Returns whether a
     /// step of the history crossed an admission threshold, or `None` when the
     /// contact is not tracked. The gesture is measured by
@@ -1619,7 +1628,10 @@ impl ScaleGestureRecognizer {
 
     /// Handle a tracked contact lifting.
     fn handle_pointer_up(&self, pointer: PointerId, stamp: Option<u64>) {
-        self.settle_frame_moves();
+        self.after_frame_moves(|| self.lift_contact(pointer, stamp));
+    }
+
+    fn lift_contact(&self, pointer: PointerId, stamp: Option<u64>) {
         let id = {
             let state = self.gesture_state.borrow();
             let Some(index) = state.index_of(pointer) else {
@@ -1688,13 +1700,14 @@ impl ScaleGestureRecognizer {
         }
     }
 
-    /// Handle a cancel for a tracked contact: the whole sequence ends.
+    /// Handle a cancel for a tracked contact: the whole sequence ends. A move the frame still held
+    /// goes with it, since a cancelled contact begins nothing.
     fn handle_cancel(&self, pointer: PointerId) {
-        self.settle_frame_moves();
         let mut state = self.gesture_state.borrow_mut();
         if state.index_of(pointer).is_none() {
             return;
         }
+        self.frame_moves.borrow_mut().clear();
         let started = state.phase == ScalePhase::Started;
         let entries: Vec<_> = std::mem::take(&mut state.contacts)
             .into_iter()
@@ -1748,108 +1761,110 @@ impl GestureRecognizer for ScaleGestureRecognizer {
         self.settle_frame_moves();
     }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
-        self.settle_frame_moves();
-        if self.native.borrow().is_some() || self.takes_down(down).is_none() {
-            return;
-        }
-        let (Some(pointer), Some(position), Some(global)) = (
-            down.local.pointer_id(),
-            down.local.position(),
-            down.global.position(),
-        ) else {
-            return;
-        };
-        if self.gesture_state.borrow().index_of(pointer).is_some() {
-            return;
-        }
-        let Some(id) = ContactId::next(&self.next_contact) else {
-            return;
-        };
-        let settings = self
-            .settings
-            .snapshot_for(super::recognizer::admission_kind(down.local));
-        let Some(entry) =
-            self.membership
-                .join_from(pointer, down.feeder(), MotionFrame::of_down(down))
-        else {
-            return;
-        };
+        self.after_frame_moves(|| {
+            if self.native.borrow().is_some() || self.takes_down(down).is_none() {
+                return;
+            }
+            let (Some(pointer), Some(position), Some(global)) = (
+                down.local.pointer_id(),
+                down.local.position(),
+                down.global.position(),
+            ) else {
+                return;
+            };
+            if self.gesture_state.borrow().index_of(pointer).is_some() {
+                return;
+            }
+            let Some(id) = ContactId::next(&self.next_contact) else {
+                return;
+            };
+            let settings = self
+                .settings
+                .snapshot_for(super::recognizer::admission_kind(down.local));
+            let Some(entry) =
+                self.membership
+                    .join_from(pointer, down.feeder(), MotionFrame::of_down(down))
+            else {
+                return;
+            };
 
-        let (claim, sequence) = {
+            let (claim, sequence) = {
+                let mut state = self.gesture_state.borrow_mut();
+                // A contact added while this recognizer owns the gesture is claimed
+                // with it.
+                if state.contacts.is_empty()
+                    && let PointerEvent::Down(data) = down.local
+                {
+                    state.settings = settings;
+                    state.smoother = state
+                        .settings
+                        .position_smoothing()
+                        .map(PositionSmoother::new);
+                    state.scale_velocity_tracker = VelocityTracker::for_gesture(
+                        data.pointer.kind,
+                        state.settings.velocity_estimator(),
+                    );
+                    state.focal_velocity_tracker = VelocityTracker::for_gesture(
+                        data.pointer.kind,
+                        state.settings.velocity_estimator(),
+                    );
+                }
+                let claim = state.won.then(|| entry.clone());
+                state.contacts.push(Contact {
+                    id,
+                    pointer,
+                    position,
+                    global_position: global,
+                    down: global,
+                    entry,
+                });
+                if state.phase == ScalePhase::Idle {
+                    state.phase = ScalePhase::Possible;
+                    state.sequence = Some(id);
+                }
+                state.rebaseline();
+                (claim, state.sequence)
+            };
+            let clock = self.membership.arena().sample_now();
             let mut state = self.gesture_state.borrow_mut();
-            // A contact added while this recognizer owns the gesture is claimed
-            // with it.
-            if state.contacts.is_empty()
-                && let PointerEvent::Down(data) = down.local
+            // Clocks may cancel or admit a new generation using this same pointer.
+            if state.sequence != sequence || !state.contacts.iter().any(|contact| contact.id == id)
             {
-                state.settings = settings;
-                state.smoother = state
-                    .settings
-                    .position_smoothing()
-                    .map(PositionSmoother::new);
-                state.scale_velocity_tracker = VelocityTracker::for_gesture(
-                    data.pointer.kind,
-                    state.settings.velocity_estimator(),
-                );
-                state.focal_velocity_tracker = VelocityTracker::for_gesture(
-                    data.pointer.kind,
-                    state.settings.velocity_estimator(),
-                );
+                return;
             }
-            let claim = state.won.then(|| entry.clone());
-            state.contacts.push(Contact {
-                id,
-                pointer,
-                position,
-                global_position: global,
-                down: global,
-                entry,
-            });
-            if state.phase == ScalePhase::Idle {
-                state.phase = ScalePhase::Possible;
-                state.sequence = Some(id);
-            }
-            state.rebaseline();
-            (claim, state.sequence)
-        };
-        let clock = self.membership.arena().sample_now();
-        let mut state = self.gesture_state.borrow_mut();
-        // Clocks may cancel or admit a new generation using this same pointer.
-        if state.sequence != sequence || !state.contacts.iter().any(|contact| contact.id == id) {
-            return;
-        }
-        let now = state.timeline.instant(event_time(down.local), clock);
-        let focal = state.focal_point;
-        state.track_focal(now, focal);
-        let start = state.try_start();
-        let sequence = state.sequence;
-        drop(state);
-        self.sync_motion_role();
+            let now = state.timeline.instant(event_time(down.local), clock);
+            let focal = state.focal_point;
+            state.track_focal(now, focal);
+            let start = state.try_start();
+            let sequence = state.sequence;
+            drop(state);
+            self.sync_motion_role();
 
-        let mut first = FirstPanic::new();
-        if let Some(entry) = claim {
-            keep_first(
-                &mut first,
-                caught(|| entry.resolve(GestureDisposition::Accepted)),
-                "scale arena claim",
-            );
-        }
-        let live = {
-            let state = self.gesture_state.borrow();
-            state.phase == ScalePhase::Started
-                && state.sequence == sequence
-                && state.contacts.iter().any(|contact| contact.id == id)
-        };
-        if let Some(details) = start.filter(|_| live) {
-            keep_first(
-                &mut first,
-                caught(|| self.deliver(Outcome::Start(details))),
-                "scale start callback",
-            );
-        }
-        // Entered while the thread is already unwinding, the failure is retained
-        // rather than resumed: a second unwind would abort.
-        finish_containment(first, std::thread::panicking());
+            let mut first = FirstPanic::new();
+            if let Some(entry) = claim {
+                keep_first(
+                    &mut first,
+                    caught(|| entry.resolve(GestureDisposition::Accepted)),
+                    "scale arena claim",
+                );
+            }
+            let live = {
+                let state = self.gesture_state.borrow();
+                state.phase == ScalePhase::Started
+                    && state.sequence == sequence
+                    && state.contacts.iter().any(|contact| contact.id == id)
+            };
+            if let Some(details) = start.filter(|_| live) {
+                keep_first(
+                    &mut first,
+                    caught(|| self.deliver(Outcome::Start(details))),
+                    "scale start callback",
+                );
+            }
+            // Entered while the thread is already unwinding, the failure is retained
+            // rather than resumed: a second unwind would abort.
+            finish_containment(first, std::thread::panicking());
+        });
     }
 
     fn handle_event(&self, dispatch: PointerDispatch<'_>) {
@@ -1887,7 +1902,6 @@ impl GestureRecognizer for ScaleGestureRecognizer {
     }
 
     fn cancel(&self) -> CancelOutcome {
-        self.settle_frame_moves();
         let native = self.native.borrow_mut().take();
         if let Some(native) = native {
             if native.started {
@@ -1911,77 +1925,79 @@ impl GestureRecognizer for ScaleGestureRecognizer {
 
 impl GestureArenaMember for ScaleGestureRecognizer {
     fn accept_gesture(&self, contest: GestureContest) {
-        self.settle_frame_moves();
-        let pointer = contest.pointer();
-        let mut state = self.gesture_state.borrow_mut();
-        if state.index_of_contest(contest).is_none() {
-            return;
-        }
-        let first_win = !state.won;
-        state.won = true;
-        if state.claiming {
-            // `claim` is resolving the arenas and starts afterwards.
-            return;
-        }
-        if first_win {
-            // Winning one contact (a lone member's default win, say) makes
-            // the gesture this recognizer's: claim the other contacts too, so
-            // a competitor cannot take one of the pinch's fingers.
-            state.claiming = true;
-            let others = state
-                .contacts
-                .iter()
-                .filter(|c| c.pointer != pointer)
-                .map(|c| (c.entry.clone(), None))
-                .collect();
-            drop(state);
-            self.claim(others);
-        } else {
-            let start = state.try_start();
-            drop(state);
-            if let Some(details) = start {
-                self.deliver(Outcome::Start(details));
+        self.after_frame_moves(|| {
+            let pointer = contest.pointer();
+            let mut state = self.gesture_state.borrow_mut();
+            if state.index_of_contest(contest).is_none() {
+                return;
             }
-        }
+            let first_win = !state.won;
+            state.won = true;
+            if state.claiming {
+                // `claim` is resolving the arenas and starts afterwards.
+                return;
+            }
+            if first_win {
+                // Winning one contact (a lone member's default win, say) makes
+                // the gesture this recognizer's: claim the other contacts too, so
+                // a competitor cannot take one of the pinch's fingers.
+                state.claiming = true;
+                let others = state
+                    .contacts
+                    .iter()
+                    .filter(|c| c.pointer != pointer)
+                    .map(|c| (c.entry.clone(), None))
+                    .collect();
+                drop(state);
+                self.claim(others);
+            } else {
+                let start = state.try_start();
+                drop(state);
+                if let Some(details) = start {
+                    self.deliver(Outcome::Start(details));
+                }
+            }
+        });
     }
 
     fn reject_gesture(&self, contest: GestureContest) {
-        self.settle_frame_moves();
-        let pointer = contest.pointer();
-        // The contact's arena went to a competitor: it no longer belongs to
-        // this scale.
-        let id = {
-            let state = self.gesture_state.borrow();
-            let Some(index) = state.index_of_contest(contest) else {
+        self.after_frame_moves(|| {
+            let pointer = contest.pointer();
+            // The contact's arena went to a competitor: it no longer belongs to
+            // this scale.
+            let id = {
+                let state = self.gesture_state.borrow();
+                let Some(index) = state.index_of_contest(contest) else {
+                    return;
+                };
+                state.contacts[index].id
+            };
+            let now = self.membership.arena().sample_now();
+            let mut state = self.gesture_state.borrow_mut();
+            let Some(index) = state.index_of(pointer) else {
                 return;
             };
-            state.contacts[index].id
-        };
-        let now = self.membership.arena().sample_now();
-        let mut state = self.gesture_state.borrow_mut();
-        let Some(index) = state.index_of(pointer) else {
-            return;
-        };
-        if state.contacts[index].id != id {
-            return;
-        }
-        if state.phase == ScalePhase::Started {
-            // A started scale that loses one of its contacts is over: it is
-            // cancelled, and the remaining contacts are released, exactly as
-            // a pointer cancel ends it.
+            if state.contacts[index].id != id {
+                return;
+            }
+            if state.phase == ScalePhase::Started {
+                // A started scale that loses one of its contacts is over: it is
+                // cancelled, and the remaining contacts are released, exactly as
+                // a pointer cancel ends it.
+                drop(state);
+                self.handle_cancel(pointer);
+                return;
+            }
+            state.contacts.remove(index);
+            let now = state.timeline.instant(None, now);
+            let outcome = if state.after_contact_removed(now).is_some() {
+                Outcome::Cancel
+            } else {
+                Outcome::Nothing
+            };
             drop(state);
-            self.handle_cancel(pointer);
-            return;
-        }
-        state.contacts.remove(index);
-        let now = state.timeline.instant(None, now);
-        let outcome = if state.after_contact_removed(now).is_some() {
-            Outcome::Cancel
-        } else {
-            Outcome::Nothing
-        };
-        drop(state);
-        self.sync_motion_role();
-        self.deliver(outcome);
+            self.sync_motion_role();
+            self.deliver(outcome);
+        });
     }
 }
