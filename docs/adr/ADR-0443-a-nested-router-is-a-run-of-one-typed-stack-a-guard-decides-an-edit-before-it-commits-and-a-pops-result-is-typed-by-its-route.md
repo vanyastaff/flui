@@ -745,9 +745,9 @@ pub enum MaybePopped<T> {
     Refused(RefusedPop<T>),
     /// A scope's callback popped the page while it heard this refusal; the value was not delivered.
     PoppedByScope(RefusedPop<T>),
-    /// None of the page's scopes was asked and nothing left with the value: the page is covered or
-    /// is the Router's last page, the guard is deciding, or an entry of its own history (an open
-    /// drawer) went in its place.
+    /// None of the page's scopes was asked and nothing left with the value: the page is covered; it
+    /// is the Router's last page and no scope of it refuses; the guard is deciding; an entry of its
+    /// own history (an open drawer) went in its place; or the page moved as it was asked.
     NotAsked(T),
     /// The page's scopes are hearing a pop already; nothing was asked of them.
     Busy(T),

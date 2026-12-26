@@ -248,7 +248,8 @@ fn a_popup_is_asked_as_a_page_is() {
 
 #[test]
 fn a_panic_as_the_scopes_hear_a_pop_made_from_a_refusal_comes_back() {
-    let (_t, app) = refusing(Picker, "outer");
+    // One scope hears the refusal, so the panic is of one that hears the pop.
+    let (_t, app) = refusing(shop(), "inner");
     let (router, next) = (app.router(), Rc::clone(&app));
     *app.on_pop.borrow_mut() = Some(Box::new(move || {
         assert_eq!(router.pop_with(9_u32), Ok(true));
@@ -260,6 +261,9 @@ fn a_panic_as_the_scopes_hear_a_pop_made_from_a_refusal_comes_back() {
         }
         answer => panic!("{answer:?}"),
     }
+    let mut told = heard(&["inner"], PopOutcome::Refused, 7);
+    told.extend(scopes_of(&shop(), Some(9)));
+    assert_eq!(app.take_heard(), told);
     assert_eq!(app.value(), Poll::Ready(Some(9)), "delivered all the same");
 }
 

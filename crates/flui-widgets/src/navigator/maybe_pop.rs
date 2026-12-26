@@ -25,10 +25,15 @@ pub enum MaybePopped<T> {
     /// with what the callback popped with, if anything.
     PoppedByScope(RefusedPop<T>),
     /// None of the page's scopes was asked, and nothing left with the value:
-    /// the page is covered or is a Router's last page, the Router's guard is
-    /// deciding an edit, or an entry of the page's own history, such as an open
-    /// drawer, went in its place. Also a page the Router had taken off its
-    /// stack already, whose handle answers [`PageError::Gone`] from then on.
+    ///
+    /// - the page is covered, or it is a Router's last page and no scope of it
+    ///   refuses;
+    /// - the Router's guard is deciding an edit;
+    /// - an entry of the page's own history, such as an open drawer, went in
+    ///   its place;
+    /// - the page moved as it was asked: its route's `result_type` navigated,
+    ///   or the Router had taken it off its stack already. A handle of a page
+    ///   that left answers [`PageError::Gone`] from then on.
     ///
     /// [`PageError::Gone`]: super::PageError::Gone
     NotAsked(T),
