@@ -10,7 +10,7 @@
   whole device pixel),
   [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)
   §1 (which glyphs a scaled item draws),
-  [ADR-0437](ADR-0437-a-transform-with-a-perspective-row-draws-its-subtree-into-an-offscreen-in-its-own-space.md)
+  [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
   §1 and §2 (the flattened map of a transform, and the offscreen a perspective row costs),
   [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §1, §4 and §5 (the lazy key,
   its semantic place and the view key that keeps an item's state),
@@ -18,6 +18,8 @@
   window is published and neither painted nor hit),
   [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md)
   §2 (a kept semantics subtree may move by a translation alone),
+  [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  §6 (the hook `present`, whose record §1 begins) and §8 (slivers move to that form last),
   [ADR-0113](ADR-0113-finite-inverse-hit-admission.md) (a transform without an admitted inverse
   is not hit), [ADR-0157](ADR-0157-native-scroll-range-actions.md) and
   [ADR-0273](ADR-0273-a-scroll-position-reaches-platforms-from-the-top-or-left-edge.md) (the scroll
@@ -133,7 +135,7 @@ is arithmetic on a slot number.
 | The same counts at 10 items, 10 000 000 items and a looping wheel of 7 | equal | the same row |
 | Offscreens and opacity groups of a wheel's frame | 0 and at most 3 | `a_wheel_frame_opens_no_offscreen` (engine readback suite), `harness_wheel_paints_at_most_three_opacity_groups` |
 | Transforms inverted by a hit test | one per item asked, none for a sliver without transforms | `a_hit_under_a_transformed_sliver_child_carries_its_transform` |
-| Cost of the seam for a child without a transform | one flag test per reader, no byte in `RenderState` | the size assertion beside `RenderState`; `list_10k_scroll_one_screen` and `app_start` unchanged |
+| Cost of the seam for a child without a transform | one flag test per reader, no byte in `RenderState` | a `const` size assertion on `RenderState` the seam adds; `list_10k_scroll_one_screen` and `app_start` unchanged |
 | Error of a looping wheel's item position | under 1e-4 px after any scroll the run admits | `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run` |
 | What an application writes for a looping wheel that snaps | item extent, count, builder and `.looping(true)`: no matrix, no modulo, no snap policy | the gallery page of `ListWheelScrollView` |
 
@@ -177,16 +179,23 @@ impl<A: Arity, PD: ParentData> LayoutContext<'_, SliverProtocol, A, PD> {
    the child is not placed: not painted, hit or published. The object decides whether that is also
    an error of its layout.
 7. **Opacity is not placement.** It moves nothing, and only paint and presented nodes read it. It
-   stays with what the object shows: a part of `SliverParts` gains an opacity, and consecutive parts
+   stays with what the object shows until `present` (point 9) carries both: a part of `SliverParts`
+   gains an opacity, and consecutive parts
    of one opacity share a group. Presented nodes read it from the paint order, as today.
 8. **A slot is visited once.** `last_child_paint_orders` may hold a slot more than once. The
    input-region walk, the presented-node walk and `painted_before` count a slot at its *last* entry,
    the paint that lies on top, with that entry's opacity. A child without a second paint is
    unaffected. Nothing in this record paints a child twice; the rule closes the defect for whatever
    does.
-9. **Slivers only.** A box's transform can change with no layout (a paint property, a motion track),
-   which is why `RenderBox` keeps `apply_paint_transform`. A sliver's is a function of the scroll
-   offset, which only layout sees.
+9. **It is the record of ADR-0521 §6, begun for slivers.** That record gives a parent a `present` hook:
+   "the matrix and the opacity each child is seen through", kept as one record that paint, hits,
+   semantics and coordinates read, and run again without a layout when a paint field changes. The
+   entry of point 2 is that record's matrix. A `RenderSliver` has no `present`, and slivers are the last family to move, so
+   until then a sliver writes the entry from its layout through `place_child_under`. When the family
+   moves, the body leaves the poses in its `Out`, `present` writes the same entry from them, `order`
+   states the wheel's paint order, and `place_child_under` goes with the contexts it is on. The readers
+   do not change. A box keeps `RenderBox::apply_paint_transform` until its family moves: its transform
+   can change with no layout, which this method cannot say.
 10. **A scroller off the owner thread** (ADR-0209 §10) refuses a viewport one of whose slivers
     placed a child under a transform, with a typed reason of its own: the picture there is not the
     last one moved.
@@ -318,7 +327,8 @@ to `0.5 − e / (2V)`, makes it depend on the viewport's size and mends the seco
    pinned copy past them, which holds the focus, is published too.
 3. *The range told to a platform.* A looping wheel publishes no scroll range: its offset is a
    coordinate of the run and not a position in the content. Item steps stay.
-4. *Going to an item* goes to its nearest copy. `scroll_to_slot` is not offered.
+4. *Going to an item* goes to its nearest copy. The wheel saves its item for restoration, not its offset,
+   since a changed base gives an old offset another item.
 
 **A change of the count keeps the slot.** The offset does not move. The new `base` is the one for
 which the selected slot keeps its turn and names the selected item: by its key where the builder can
@@ -400,7 +410,7 @@ dismissible's policy keep `None`, and a scrollable under them scrolls a notch as
    `x + v / −ln(drag)`: 1 500 px, 47 items, for 3 000 px/s and a drag of 0.135. The spring would cover
    them at a peak near `1500 · 14.1 / e` = 7 800 px/s, faster than the finger let go. Under
    `SnapTravel::Coast` the run is a `FrictionSimulation` from the release velocity whose drag,
-   `exp(−v / (target − x))`, ends it on the target. Where the target lies against the velocity, or is
+   `exp(−v / (target − x))`, ends it on the target, which the last tick takes exactly. Where the target lies against the velocity, or is
    the item it is on, the spring runs.
 
 ### §5 An item effect writes the same placement
@@ -439,3 +449,293 @@ pub trait ItemEffect: Debug {
 The wheel is not built from an effect: its magnifier moves neighbours, its window is wider than the
 viewport and its paint order is not the list's.
 
+### State and its owners
+
+| State | Owner | Ends or changes when |
+|---|---|---|
+| A child's transform | the render tree, beside the offset | the parent's next successful layout; the node's removal |
+| What a sliver shows, with each part's opacity and clip | the sliver's `SliverParts` | its next layout, emptied when that begins |
+| The wheel's pose of each item | nobody: a function of the geometry and the offset | either changes |
+| The offset, and with it the selected item | `ScrollPosition` | a scroll |
+| The item last reported | `ListWheelScrollView`'s state | the selected item changes |
+| `Turns` (count and base) | `ListWheelScrollView`'s state | the count changes, or the wheel starts or stops looping |
+| Where the wheel is heading | the scrollable's `WheelMotion` and the run it names | the run ends or is replaced |
+| The fraction of a detent carried, with its device | the scrollable, beside `WheelMotion` | §4.3 |
+| The quiet deadline | the leaf's scroll owner, on the arena's clock | a packet, a contact, the latch's end, the owner's retirement |
+
+### Failure paths
+
+| Event | Result |
+|---|---|
+| A sliver's layout returns an error or panics after placing children under transforms | No transform is committed. The children's stamps are those of the last good pass, and the sliver's record is empty: nothing is painted, hit or published by it |
+| A child was under a transform and the next pass places it plainly | The entry goes in the same commit |
+| A child is evicted, detached or moved to another parent | The node's removal drops the entry; under another parent the stamp does not match |
+| A singular but finite transform | Placed. Paint shows nothing, a hit misses, the semantics rect is empty |
+| A builder panics for an item | ADR-0453 §9; the item's slot stays empty on the wheel |
+| A policy's `step` panics | Before the target or the sequence changed: the packet is contained as any handler's panic, and the wheel stands |
+| `step` answers a value that is not finite | The packet is not handled, with the diagnostic of a target that is not finite |
+| `target` answers one under `Coast` | Clamped as today, by the spring |
+| The deadline fires after a contact took the wheel | The contact cancelled it; the ticket does not match |
+| No vsync or arena in scope | A step behaves as a notch does there today; the settle comes at the sequence's end |
+| The count drops under a run in flight | §3 for a loop. For a plain wheel the extents shrink and the run is rebuilt or clamped by the rule every scrollable has |
+
+### What acceptance writes, and what each change rewrites
+
+Acceptance supersedes in part, each pair of links written then:
+
+- ADR-0209 §9 where it gives the trait `target` alone and every release a
+  spring, by §4; and §5 with §6a for the one case of §4.4, a leaf whose policy steps.
+
+It revises, with a `Revised:` line and no change of decision:
+
+- ADR-0453 §1 and "More information", which leave a signed index to the record of a looping wheel:
+  none is needed;
+- ADR-0425 §2's table, which gains the row "a child a sliver places under a transform: `at_rest`".
+
+It adds the bullets of §1 to §5 to `docs/gaps.md` ("Accepted ADR sections not built yet"), and in the
+spec `render-object-coverage` rewrites: the requirement of the wheel, where the magnifier's item is
+drawn once and not "in both parts"; the design of the seam, contracts 2 and 4 of the shown children
+(no `transform_of`, no two-part rule); the wheel's looping and the open question about the reverse
+group; the item effect's "hook".
+
+Each change rewrites the documents that teach what it replaces:
+
+- *The seam:* the documentation of `RenderObject::apply_paint_transform` ("slivers take the
+  default") and of `HitTestContext` ("a sliver opens no scope", `context/hit_test.rs:66`), the module
+  documentation of `placement.rs`, and the mapping section of `crates/flui-rendering/ARCHITECTURE.md`.
+- *The wheel sliver:* the module documentation of `shown.rs` and `crates/flui-objects/ARCHITECTURE.md`.
+- *The wheel widget:* "Wheel precision selects local animation policy" and the paragraph on keys
+  under a snap policy in `crates/flui-widgets/ARCHITECTURE.md`; the web and Android rows of
+  `platform-parity.toml` for a notch.
+
+### What each change builds
+
+1. **The seam** (`flui-rendering`): §1.1 to §1.6, §1.8 and §1.10's typed reason if the scroller
+   exists by then. §1.8 is a defect fix and may land alone and first.
+2. **The wheel sliver** (`flui-objects`, its element in `flui-view`): §2 and the opacity of §1.7.
+3. **The wheel widget** (`flui-widgets`): §3 and §4, `ListWheelScrollView`, its controller,
+   `WheelSnap`, the gallery page.
+4. **Item effects** (`flui-objects`, the list and grid widgets): §5. It needs the seam and §1.7,
+   nothing of the wheel.
+
+### Consequences
+
+- Good, because paint, a press, a screen reader's rectangle and an inspector cannot disagree about a
+  transformed child: there is one value and one function that composes it.
+- Good, because the wheel adds no viewport, no lazy key, no element and no reveal of its own, and
+  item effects add nothing to the pipeline.
+- Good, because a scrolled wheel records its items once: their pictures hold no place on the wheel.
+- Good, because one notch is one item on Windows, macOS, iOS, Wayland and X11, and the keyboard and a
+  screen reader step by the same rule.
+- Bad, because an item has no trapezoid (§2.4). Next to a photograph of a drum it is flatter.
+- Bad, because an item under a transform is painted wherever it lies: the test that leaves a
+  subtree out of the clip (ADR-0490) does not look through a transform. A wheel's window is what it
+  shows; a list with an effect paints its cache band too, 250 px each way.
+- Bad, because an item whose scale changed is walked again for semantics (ADR-0483 §2 keeps a
+  subtree that moved by a translation alone): with a screen reader on, a frame walks the items of the
+  window.
+- Bad, because on the web and Android one click of a mouse wheel still moves by its pixels, about
+  three 32 px items for Chrome's 100 px, and lands on an item 150 ms after the last packet.
+- Bad, because a stream slower than about 7 px/s, one pixel in each quiet time, is pulled back every
+  time and never leaves its item.
+- Bad, because `place_child_under` is a method with an end: it goes when the slivers are written in the
+  form of ADR-0521, and its two callers are rewritten then.
+- Bad, because an open trait grows by two provided methods before the first release.
+- Neutral, because the offset of a looping wheel is a large number. A scrollbar around one stands in
+  the middle of its track; an application reads the item and not the offset.
+- Neutral, because edges of a scaled item snap to device pixels in every frame of a scroll, as all
+  scrolled content does, up to one pixel against the true scale.
+
+### Confirmation
+
+In `flui-rendering` (`tests/`):
+
+- `a_sliver_without_the_hook_maps_its_children_as_before`,
+  `a_hit_under_a_transformed_sliver_child_carries_its_transform`;
+- `every_reader_of_a_placed_transform_answers_the_same_corner`: `transform_to`, an input region, a
+  presented node, the semantics rect, a hit and the painted layer, over the four axis directions;
+- `a_child_placed_plainly_drops_its_transform`,
+  `a_failed_layout_commits_no_transform`, `a_non_finite_transform_places_no_child`;
+- `a_child_painted_twice_reports_its_regions_once`, for regions, presented nodes and
+  `painted_before`, at the entry on top;
+- the scrolled frame of a placed child keeps its chunk:
+  `a_child_whose_transform_changed_keeps_its_recording`.
+
+In `flui-objects` (`tests/harness/wheel.rs`), the rows the requirement names:
+`harness_wheel_hits_an_item_through_its_cylinder_transform_before_the_first_paint`,
+`harness_wheel_hits_the_magnified_item_through_the_magnifier_transform`,
+`harness_wheel_magnification_is_continuous_across_the_band_edge`,
+`harness_wheel_skips_items_beyond_a_quarter_turn`, `harness_wheel_semantics_rect_follows_its_transform`,
+`harness_wheel_item_across_the_band_edge_reports_its_regions_once`,
+`harness_wheel_under_unbounded_constraints_is_a_layout_error`,
+`harness_wheel_relays_out_when_its_item_count_changes`,
+`harness_wheel_lays_out_along_the_horizontal_axis`; and those of this record:
+`harness_wheel_lays_out_its_window_whatever_the_item_count`,
+`harness_wheel_paints_at_most_three_opacity_groups`,
+`harness_wheel_pulled_past_its_first_item_keeps_its_window`,
+`harness_wheel_at_rest_draws_its_centre_item_under_no_scale` (an extent of 33.3 at a ratio of 1.5),
+`harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does`.
+`harness_a_sliver_without_an_effect_maps_its_children_as_before` and the `harness_item_effect_*` rows
+hold §5.
+
+In `flui-widgets`, through `Tester`:
+
+- `one_notch_of_a_mouse_wheel_moves_one_item`, `two_quick_notches_move_two_items`,
+  `a_wheel_packet_steps_or_scrolls_by_its_unit_and_precision` (the packets of §4.3's table),
+  `a_high_resolution_wheel_steps_once_per_whole_detent` (120 packets of 1/120, and a reversal),
+  `a_notch_after_a_programmatic_scroll_steps_from_where_the_list_is`,
+  `a_shifted_notch_steps_a_horizontal_wheel`,
+  `a_scrollable_whose_policy_has_no_step_scrolls_a_notch_as_before` and the four tests the record of
+  wheel precision names, unchanged;
+- `an_arrow_key_moves_a_wheel_one_item_and_a_second_one_two`,
+  `a_quiet_stream_settles_a_wheel_before_its_latch_ends`,
+  `a_packet_after_a_quiet_settle_scrolls_from_what_is_shown`,
+  `a_flung_wheel_never_moves_faster_than_its_release`;
+- `a_looping_wheel_scrolls_past_its_last_item_to_its_first`,
+  `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run`,
+  `a_looping_wheel_of_three_items_keeps_a_state_for_each_copy_and_announces_each_item_once`,
+  `a_looping_wheel_keeps_its_item_and_its_state_when_the_count_changes`,
+  `a_looping_wheel_goes_to_the_nearest_copy_of_an_item`,
+  `a_wheel_child_reads_the_selected_item_in_its_first_build`,
+  `a_wheel_reports_its_selected_item_once_per_change`, `a_wheel_settles_on_an_item`,
+  `a_tap_on_a_wheel_item_reaches_its_detector`,
+  `scrolling_a_list_with_an_item_effect_rebuilds_nothing`.
+
+The compiler holds that no sliver states a child's transform twice: `RenderSliver` has no hook to override and
+no scope to open, and `place_child_under` exists on the sliver's layout context alone.
+
+## Pros and cons of the options
+
+### 1. The transform is part of the placement (chosen)
+
+- Good, because Compose's lazy layouts work this way and it has lasted: `placeWithLayer` gives a child
+  a layer as it is placed, and every coordinate query and hit goes through that layer's matrix
+  (`NodeCoordinator.kt:1313-1342`).
+- Good, because staleness is excluded by the stamp the offset already has.
+- Good, because the object's `hit_test` stays a list of children in order.
+- Bad, because a change of the effect alone costs a layout of the sliver. A scroll is one anyway.
+
+### 2. A hook, a hit-test scope and a record
+
+- Good, because it mirrors `RenderBox` and adds no storage to the tree.
+- Bad, because three implementations per sliver must agree, held by tests: `paint` opens the scope,
+  `hit_test` inverts and maps a position given along and across the scroll axis, the hook composes.
+  Flutter's wheel is three places that did not agree.
+- Runner-up: it is the smaller change to the pipeline today. ADR-0521 §6 keeps the hook and takes away
+  the three copies by storing what it answers, which is option 1 reached from the other side.
+
+### 3. A wrapper render object per item
+
+- Good, because boxes already carry transforms to every reader.
+- Bad, because the wrapper reads the scroll offset outside layout, one listener and one repaint per
+  item per frame, and paints one frame behind what layout placed. SwiftUI's `visualEffect` is this
+  form with the framework's own update order under it.
+
+### 4. A transform saved by paint
+
+- Bad, because a press before the first paint, and one after an item turned away, reads the wrong
+  matrix (#126491).
+
+### 5. One sliver alone in a viewport (chosen)
+
+- Good, because demand, eviction, leases, pins, reveal, semantics and the scrollable are the list's.
+- Bad, because it fills its viewport: two wheels do not share one.
+
+### 6. A box viewport with a signed key
+
+- Good, because a signed index has no origin and no end, and a box places its children as it likes.
+- Bad, because it needs what only slivers have today beside the key: a reveal, a scroll range, a
+  semantics clip, a stale offset's correction; two of each from then on.
+- Runner-up. It wins if item effects are struck and the two-axis viewport is built: the seam of §1
+  would then serve the wheel alone.
+
+### 7. A list with an effect
+
+- Good, because it is no new render object. Wear Compose's picker is a scaling lazy column with a
+  graphics layer per option (`material3/Picker.kt:220-284`), and an
+  application may.
+- Bad, because the window of a squeezed cylinder is wider than the viewport, the magnifier moves the
+  neighbours, and the centre item is painted under the next one.
+
+### 8. One sliver over 2^31 slots (chosen)
+
+- Good, because the loop is a division, and every rule of the plain wheel holds unchanged.
+- Good, because it is proven at a smaller size: Wear Compose's picker repeats its options over a run
+  of 100 000 000 (`Picker.kt:454`, `:716`).
+- Bad, because there is an end, 49 days away at the fling cap.
+
+### 9. Two slivers around the centre
+
+- Good, because `RenderViewport` has the reverse group and the offsets stay small.
+- Bad, because it fails as §3 works out.
+
+### 10. A signed index and no extents
+
+- Good, because nothing ends.
+- Bad, because an extent that is not finite goes against the rule for published geometry, and it needs
+  option 6. As a third sealed `LazyKey` it would add a host and a slot variant for one widget.
+
+### 11. A short run, re-centred
+
+- Good, because offsets stay small.
+- Bad, because each re-centring moves every resident's key and every run in flight, to save a
+  precision nobody can see.
+
+### 12. A continuous magnifier, drawn once (chosen)
+
+- Good, because it is what #131544 asks, one child is one picture, and there is no clip.
+- Bad, because an item half in the band has one size between the two, where Flutter shows a half in
+  each.
+
+### 13. A band with a clip
+
+- Good, because it matches Flutter's picture.
+- Bad, because each item at an edge is painted twice, and every reader needs a rule for which of the two
+  a press, a region and a rectangle mean.
+
+### 14. A provided method of the policy (chosen)
+
+- Good, because the policy already owns where a scroll rests, and nothing else has to be retired when
+  the target is.
+- Bad, because a policy that forgets it keeps scrolling a notch in pixels, silently.
+
+### 15. A synthetic flick
+
+- Good, because it needs no method; keys do it today.
+- Bad, because a policy that follows a fling to its end takes the flick for several items.
+
+### 16. A second trait with its own target
+
+- Bad, because two owners would answer where the wheel is heading, and every drag, programmatic scroll
+  and replaced scrollable would have to retire both.
+
+### 17. The host's pixels, then a settle
+
+- Good, because it is the platform's own speed, and it is what CSS scroll snap does for a wheel.
+- Bad, because one click is one to six items by host and settings (#125291).
+
+## More information
+
+What other frameworks do, where it shaped a rule:
+
+- **Wear Compose's rotary input** (
+  `wear/compose/compose-foundation/src/main/java/androidx/wear/compose/foundation/rotary/RotaryScrollable.kt`)
+  tells two kinds of device apart: a bezel's event is an item, a crown's distance adds up to a
+  threshold and settles on the closest item when it pauses. §4 is that split, taken from the packet
+  instead of from the device.
+- **`TransformingLazyColumn`** ([Wear lists](https://developer.android.com/training/wearables/compose/lists))
+  scales and fades rows by their place and lets an effect change the measured height; §5.3 does not.
+- **CSS Scroll Snap** §6.1 calls an arrow key a scroll with an intended direction, which snaps to the
+  next position that way, and leaves the wheel to the browser. **Scroll-driven Animations** measure
+  progress from the box without its transforms and may run off the main thread, which §1.10 gives up
+  for these viewports.
+- **SwiftUI** gives `visualEffect` a geometry proxy and applies the result without a layout;
+  `scrollTransition` has three phases by the visible region. §5's progress is a number, from which
+  phases are derived.
+
+The defects of Flutter's wheel that §1 to §4 answer: #126491, #131544, #96427, #85504, #125291,
+#88954, #25074; #38803 (children take no tap; closed without a stated cause) is pinned by the tap test.
+
+Revisit when: a browser or Android reports a notch (one row of §4.3 changes); a scroller off the owner
+thread is built (§1.10 becomes a curve per child or a refusal); a design asks for the trapezoid, which
+is a perspective matrix in the same `place_child_under` at the cost of an offscreen per item.
