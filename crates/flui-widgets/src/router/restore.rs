@@ -8,8 +8,10 @@ use crate::support::retirement::RetiredValues;
 /// A saved stack for [`Router::restore`](super::Router::restore) to open on.
 ///
 /// An application saves what [`RouterHandle::stack`](super::RouterHandle::stack)
-/// reads, in a form of its own, and reads it back as untrusted input: the
-/// routes that parse are the stack.
+/// reads, in a form of its own, and reads it back as untrusted input: a path
+/// may no longer parse, or name what is gone. What it does then is its choice;
+/// a stack with one page missing reads oddly, so the floor alone is the safe
+/// one.
 ///
 /// ```
 /// # use flui_widgets::prelude::*; use flui_widgets::{Restore, Routable, Router};
@@ -23,8 +25,8 @@ pub struct Restore<R> {
 }
 
 impl<R: Routable> Restore<R> {
-    /// Open on `stack`, bottom to top. An empty one restores nothing: the
-    /// router opens on its floor.
+    /// Open on `stack`, bottom to top. An empty one restores nothing: the router
+    /// opens as it would without it.
     #[must_use]
     pub fn new(stack: Vec<R>) -> Self {
         Self {
@@ -32,7 +34,7 @@ impl<R: Routable> Restore<R> {
         }
     }
 
-    /// The stack to open on, bottom to top; empty to open on the floor.
+    /// The stack to open on, bottom to top.
     pub(super) fn stack(&self) -> &[R] {
         &self.stack.0
     }

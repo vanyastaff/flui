@@ -1544,6 +1544,7 @@ fn router_and_widgets_app() {
             ("router::removing_a_router_value_retires_it_after_releasing_the_stack_borrow", crate::router::removing_a_router_value_retires_it_after_releasing_the_stack_borrow),
             ("router::an_empty_restore_opens_the_floor", crate::router::an_empty_restore_opens_the_floor),
             ("router::a_floor_opens_with_the_pages_its_path_derives", crate::router::a_floor_opens_with_the_pages_its_path_derives),
+            ("router::a_floor_its_path_does_not_parse_back_to_opens_alone", crate::router::a_floor_its_path_does_not_parse_back_to_opens_alone),
             ("router::a_restored_stack_keeps_its_back_order", crate::router::a_restored_stack_keeps_its_back_order),
             ("router::stack_reads_every_committed_edit", crate::router::stack_reads_every_committed_edit),
             ("router::stack_listeners_hear_each_committed_change_once", crate::router::stack_listeners_hear_each_committed_change_once),

@@ -246,8 +246,9 @@ the last confirmed write is lost if the process is killed before the application
 over the Router's floor (ADR-0443 §5), and `RouterHandle::stack(&self) -> Vec<R>` reads it as every
 committed edit left it; an empty stack restores nothing, and the Router opens on its floor. The
 application stores the stack as paths (`Routable::to_path`) in its own document and parses them
-back with `from_path`, dropping a path that no longer parses or names an item that is gone. This is
-the whole of the router's stack restoration; web history, query and fragment belong to ADR-0330.
+back with `from_path`, falling back to its home route when a path no longer parses or names an item
+that is gone. This is the whole of the router's stack restoration; web history, query and fragment
+belong to ADR-0330.
 
 ### Consequences
 

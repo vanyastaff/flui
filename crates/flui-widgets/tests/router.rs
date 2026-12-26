@@ -1171,7 +1171,7 @@ fn terminal_router_construction_matrix(case: &str) {
         assert_eq!(
             COPIES_DROPPED.get(),
             3,
-            "the copies made before the failing clone are destroyed by its unwind"
+            "the floors are destroyed with their routers, the copy by the unwind"
         );
     }
     let healthy = Router::new(AppRoute::Home, |_, _| Text::new("recovery").boxed());
@@ -1492,6 +1492,15 @@ pub(crate) fn an_empty_restore_opens_the_floor() {
         probe.handle().stack(),
         [AppRoute::Home, AppRoute::Note { id: 5 }]
     );
+
+    // It leaves the location a router was opened at, too.
+    let probe = Probe::default();
+    let router = Router::from_location("/tag/x", recording_pages(&probe))
+        .expect("a known location")
+        .restore(Restore::new(Vec::new()));
+    let mut laid = mount(router);
+    settle(&mut laid);
+    assert_eq!(probe.handle().location().as_str(), "/tag/x");
 }
 
 /// A restored stack opens on its top with no entrance transition, and the
@@ -2758,4 +2767,60 @@ pub(crate) fn a_floor_opens_with_the_pages_its_path_derives() {
         settle(&mut laid);
         assert_eq!(probe.handle().stack(), opened);
     }
+}
+
+/// A route with a name that its path does not print and `==` ignores.
+#[derive(Clone)]
+struct Named {
+    name: &'static str,
+    path: &'static str,
+}
+
+impl PartialEq for Named {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Routable for Named {
+    fn to_path(&self) -> RoutePath {
+        RoutePath::parse(self.path).expect("a path")
+    }
+
+    fn from_path(path: &RoutePath) -> Result<Self, RouteParseError> {
+        let path = match path.as_str() {
+            "/" | "/moved" => "/",
+            "/detail" => "/detail",
+            _ => return Err(RouteParseError::NoMatch { path: path.clone() }),
+        };
+        Ok(Self {
+            name: "parsed",
+            path,
+        })
+    }
+}
+
+/// The names on the stack a Router over `Named { name: "own", path }` opens
+/// with.
+fn names_opened_over(path: &'static str) -> Vec<&'static str> {
+    let handle = Rc::new(RefCell::new(None));
+    let router = Router::new(Named { name: "own", path }, {
+        let handle = Rc::clone(&handle);
+        move |_route: &Named, ctx: &dyn BuildContext| {
+            *handle.borrow_mut() = Router::<Named>::of(ctx).ok();
+            text("page".to_owned())
+        }
+    });
+    let mut laid = mount(router);
+    settle(&mut laid);
+    let handle: RouterHandle<Named> = handle.borrow().clone().expect("a page was built");
+    handle.stack().iter().map(|route| route.name).collect()
+}
+
+/// A floor opens as the application's own value, and alone when its path
+/// parses to another route or to none.
+pub(crate) fn a_floor_its_path_does_not_parse_back_to_opens_alone() {
+    assert_eq!(names_opened_over("/detail"), ["parsed", "own"]);
+    assert_eq!(names_opened_over("/moved"), ["own"], "parses to another");
+    assert_eq!(names_opened_over("/gone"), ["own"], "parses to none");
 }

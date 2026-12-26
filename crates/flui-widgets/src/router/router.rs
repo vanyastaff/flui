@@ -132,7 +132,7 @@ pub struct Router<R: Routable> {
 
 impl<R: Routable> Drop for Router<R> {
     fn drop(&mut self) {
-        let floor = self.floor.withdraw();
+        let floor = RetiredValues(vec![self.floor.take_value()]);
         let restore = self.restore.take();
         let page = self.page.withdraw();
         let transitions = Terminal::new(self.transitions.take());
@@ -170,11 +170,16 @@ pub(super) fn clone_routes<'a, R: Clone + 'a>(
 /// `floor` with the pages below it that its path derives, bottom to top:
 /// `floor` alone when the path does not parse back to it.
 fn floor_stack<R: Routable>(floor: &R) -> Vec<R> {
-    if let Ok(stack) = R::back_stack(&floor.to_path()) {
-        let mut stack = RetiredValues(stack);
-        if stack.0.last() == Some(floor) {
-            return std::mem::take(&mut stack.0);
-        }
+    let derived = R::back_stack(&floor.to_path()).map(RetiredValues);
+    if let Ok(mut stack) = derived
+        && stack.0.last() == Some(floor)
+    {
+        // The application's own value opens, not the one its path parses to:
+        // it may hold what the path does not print.
+        stack.0.push(floor.clone());
+        let parsed = stack.0.len() - 2;
+        drop(stack.0.swap_remove(parsed));
+        return std::mem::take(&mut stack.0);
     }
     vec![floor.clone()]
 }
@@ -201,6 +206,10 @@ impl<R: Routable> Router<R> {
     /// derives from its path, or on `floor` alone when that path does not
     /// parse back to it. A [`restore`](Self::restore) or a URL that launches
     /// the application replaces that stack, never the floor.
+    ///
+    /// The pages below are built and Back reaches them. A page that must open
+    /// alone, such as a sign-in page over a home it protects, is restored
+    /// alone: `Router::new(login, page).restore(Restore::new(vec![login]))`.
     #[must_use]
     #[track_caller]
     pub fn new(floor: R, page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static) -> Self {
@@ -247,7 +256,7 @@ impl<R: Routable> Router<R> {
     /// Open on the stack `restore` holds, bottom to top, in place of the
     /// floor's: the one [`RouterHandle::stack`] read when the application last
     /// ran, so Back leads through the same pages it did then. An empty one
-    /// opens the floor's.
+    /// changes nothing.
     ///
     /// Every route becomes a page, bottom to top, without a transition; the
     /// top is the location the router opens at.
@@ -259,16 +268,18 @@ impl<R: Routable> Router<R> {
     /// stacks may trim what it restores.
     #[must_use]
     pub fn restore(mut self, restore: Restore<R>) -> Self {
-        let replaced = self.restore.replace(restore);
-        drop(replaced);
+        if !restore.stack().is_empty() {
+            let replaced = self.restore.replace(restore);
+            drop(replaced);
+        }
         self
     }
 
     /// The stack the router opens on, bottom to top; never empty.
     fn opening(&self) -> Vec<R> {
         match &self.restore {
-            Some(restore) if !restore.stack().is_empty() => clone_routes(restore.stack().iter()),
-            _ => floor_stack(&self.floor),
+            Some(restore) => clone_routes(restore.stack().iter()),
+            None => floor_stack(&self.floor),
         }
     }
 
@@ -424,16 +435,21 @@ impl<R: Routable> StatefulView for Router<R> {
     ///
     /// The router that becomes the URL owner first opens on the location of a
     /// URL the platform opened before the first frame, if there is one: the
-    /// stack [`Routable::back_stack`] derives from it replaces the initial
-    /// one. A location no route matches keeps the initial stack and reaches
+    /// stack [`Routable::back_stack`] derives from it stands in for the restored
+    /// one or the floor's. A location no route matches keeps those and reaches
     /// [`on_unknown`](Router::on_unknown) after the frame, where the hook may
     /// navigate.
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let slot = url_slot(ctx);
         let opened = slot.as_ref().and_then(UrlOwnerSlot::take_initial);
-        let mut state = RouterState::new(self, ctx.build_phase(), slot);
-        if let Some(path) = opened {
-            state.open_on(path, ctx.post_frame_handle());
+        let (stack, unknown) = match opened.map(|path| (R::back_stack(&path), path)) {
+            Some((Ok(stack), _)) if !stack.is_empty() => (stack, None),
+            Some((_, path)) => (self.opening(), Some(path)),
+            None => (self.opening(), None),
+        };
+        let state = RouterState::new(self, stack, ctx.build_phase(), slot);
+        if let Some(path) = unknown {
+            state.report_unopened(path, ctx.post_frame_handle());
         }
         state
     }
@@ -453,7 +469,13 @@ impl<R: Routable> RouterState<R> {
     /// The state of `router`: its shared stack, observer and a copy of its
     /// opening stack, registered as the URL owner of `url_slot` when there
     /// is one.
-    fn new(router: &Router<R>, build_phase: BuildPhase, url_slot: Option<UrlOwnerSlot>) -> Self {
+    fn new(
+        router: &Router<R>,
+        opening: Vec<R>,
+        build_phase: BuildPhase,
+        url_slot: Option<UrlOwnerSlot>,
+    ) -> Self {
+        let mut opening = RetiredValues(opening);
         let navigator = NavigatorHandle::addressed(type_name::<R>(), build_phase.clone());
         let shared = Rc::new_cyclic(|this| RouterShared {
             this: Weak::clone(this),
@@ -485,7 +507,7 @@ impl<R: Routable> RouterState<R> {
             observer: Terminal::new(observer),
             url_owner,
             url,
-            initial: router.opening(),
+            opening: std::mem::take(&mut opening.0),
         }
     }
 }
@@ -516,7 +538,7 @@ pub struct RouterState<R: Routable> {
     /// router nested in another's page, or one mounted outside a runtime.
     url: Option<UrlOwnerRegistration>,
     /// Seeded in `init_state`, which receives no view.
-    initial: Vec<R>,
+    opening: Vec<R>,
 }
 
 impl<R: Routable> fmt::Debug for RouterState<R> {
@@ -533,38 +555,28 @@ impl<R: Routable> Drop for RouterState<R> {
         let shared = self.shared.withdraw();
         let navigator = self.navigator.withdraw();
         let observer = self.observer.withdraw();
-        let initial = RetiredValues(std::mem::take(&mut self.initial));
-        drop((shared, navigator, observer, initial));
+        let opening = RetiredValues(std::mem::take(&mut self.opening));
+        drop((shared, navigator, observer, opening));
     }
 }
 
 impl<R: Routable> RouterState<R> {
-    /// Open on `path`, the location of a URL the platform opened before the
-    /// first frame, in place of the initial stack. A location no route
-    /// matches keeps the initial stack and is reported to `on_unknown` after
-    /// the frame, where a navigation from the hook is not refused as one
-    /// from a build.
-    fn open_on(&mut self, path: RoutePath, post_frame: Option<PostFrameHandle>) {
-        match R::back_stack(&path) {
-            Ok(stack) if !stack.is_empty() => {
-                let replaced = RetiredValues(std::mem::replace(&mut self.initial, stack));
-                drop(replaced);
-            }
-            _ => {
-                let report = (Rc::downgrade(&*self.shared), path);
-                let queued =
-                    post_frame.map(|handle| handle.schedule_or_return(report, report_unknown::<R>));
-                if !matches!(queued, Some(Ok(()))) {
-                    tracing::warn!(
-                        "a URL opened before the first frame matches no route, and no frame is \
-                         left to tell `on_unknown`"
-                    );
-                }
-            }
+    /// Report `path`, the location of a URL the platform opened before the
+    /// first frame that no route matches, to `on_unknown` after the frame,
+    /// where a navigation from the hook is not refused as one from a build.
+    fn report_unopened(&self, path: RoutePath, post_frame: Option<PostFrameHandle>) {
+        let report = (Rc::downgrade(&*self.shared), path);
+        let queued =
+            post_frame.map(|handle| handle.schedule_or_return(report, report_unknown::<R>));
+        if !matches!(queued, Some(Ok(()))) {
+            tracing::warn!(
+                "a URL opened before the first frame matches no route, and no frame is left to \
+                 tell `on_unknown`"
+            );
         }
     }
 
-    /// Seed each initial value as a page, bottom to top.
+    /// Seed each value of the opening stack as a page, bottom to top.
     ///
     /// Pages seeded before a failure (a route-identity refusal, a panicking
     /// page builder) stay committed; the value being seeded and the unseeded
@@ -573,8 +585,8 @@ impl<R: Routable> RouterState<R> {
     /// A value that continues the run below it gets no page here: the run's
     /// `Outlet` places it when it registers, in the frame that builds the
     /// shell.
-    fn seed_initial_pages(&mut self) {
-        for route in std::mem::take(&mut self.initial) {
+    fn seed_opening_pages(&mut self) {
+        for route in std::mem::take(&mut self.opening) {
             let below = self.shared.top_entry();
             let mut started = StartedRuns::new();
             let runs = self
@@ -606,14 +618,14 @@ impl<R: Routable> RouterState<R> {
 impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
     /// Observe the navigator before it mounts, so every pop it makes — from
     /// this router's handle, the facade, a back gesture or a barrier — reaches
-    /// the stack; then seed the initial pages, which the navigator flushes
+    /// the stack; then seed the opening pages, which the navigator flushes
     /// once when it mounts.
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.shared.mounted.set(true);
         self.navigator.add_observer(Rc::clone(&self.observer));
         self.navigator
             .set_pages_of(PagesOf::Stack(self.shared.page_stack()));
-        self.seed_initial_pages();
+        self.seed_opening_pages();
         self.shared.refresh_first_shell();
         // The stack it opens on is not a change.
         let announcer = &self.shared.announcer;
@@ -668,8 +680,8 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
     /// Take the new page builder and transitions, and rebuild every page so a
     /// parent rebuild or hot reload reaches the pages already on the stack. A
     /// new transition duration reaches only the pages placed afterwards: a
-    /// page's animation controller is made with its duration. A changed
-    /// initial stack is ignored after mount.
+    /// page's animation controller is made with its duration. A new floor or
+    /// restored stack is ignored after mount.
     fn did_update_view(&mut self, _old_view: &Router<R>, new_view: &Router<R>) {
         // The replaced closures' captures are dropped with nothing borrowed.
         let page = self.shared.page.replace(Rc::clone(&new_view.page));
@@ -1266,10 +1278,10 @@ mod seed_tests {
     }
 
     child_test! {
-        /// Route-identity refusal while seeding the initial stack keeps the
+        /// Route-identity refusal while seeding the opening stack keeps the
         /// pages already seeded, and destroys the value being seeded and the
         /// unseeded tail (ADR-0281).
-        fn seeding_refusal_destroys_the_initial_tail() {
+        fn seeding_refusal_destroys_the_opening_tail() {
             let armed = Arc::new(AtomicBool::new(false));
             let drops = Arc::new(AtomicUsize::new(0));
             let value = |index| InitialValue {
@@ -1279,12 +1291,12 @@ mod seed_tests {
             };
             let router = Router::new(value(0), |_, _| crate::Text::new("page").boxed());
             let router = router.restore(Restore::new(vec![value(0), value(1), value(2)]));
-            let mut state = RouterState::new(&router, BuildPhase::default(), None);
+            let mut state = RouterState::new(&router, router.opening(), BuildPhase::default(), None);
             drop(router);
             RouteId::leave_process_identities(1);
             armed.store(true, Ordering::SeqCst);
             let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                state.seed_initial_pages();
+                state.seed_opening_pages();
             }))
             .expect_err("the second seed is refused");
             assert_eq!(
@@ -1345,7 +1357,7 @@ mod seed_tests {
     }
 
     child_test! {
-        /// A copy of the initial stack that fails while the state is made
+        /// A copy of the opening stack that fails while the state is made
         /// destroys the copies made before it (ADR-0281), and the router
         /// keeps its own stack.
         fn state_construction_destroys_the_copies_before_a_failing_clone() {
@@ -1358,7 +1370,7 @@ mod seed_tests {
             let router = Router::new(route(false), |_, _| crate::Text::new("page").boxed());
             let router = router.restore(Restore::new(vec![route(false), route(true)]));
             let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drop(RouterState::new(&router, BuildPhase::default(), None));
+                drop(RouterState::new(&router, router.opening(), BuildPhase::default(), None));
             }))
             .expect_err("the second route's copy fails");
             assert_eq!(
