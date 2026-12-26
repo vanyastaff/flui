@@ -50,6 +50,7 @@ use flui_rendering::{
     virtualization::Virtualizer,
 };
 
+use super::announced_set::AnnouncedSet;
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::band_parts::{BandParts, add_correction};
 use super::logical_slot_map::LogicalSlotMap;
@@ -94,9 +95,8 @@ pub struct RenderSliverList {
     /// Total known item count (may be updated via `set_item_count` once
     /// the child manager learns the real count from the data source).
     item_count: usize,
-    collection: Option<flui_semantics::SemanticsCollection>,
-    /// The collection's accessible name, published on its list or grid node.
-    collection_label: Option<std::sync::Arc<str>>,
+    /// What the children are announced as.
+    announced: AnnouncedSet,
 
     /// Estimate currently assigned to unmeasured children.
     default_extent_estimate: f64,
@@ -155,8 +155,7 @@ impl RenderSliverList {
         );
         Self {
             item_count,
-            collection: None,
-            collection_label: None,
+            announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::List),
             default_extent_estimate,
             virtualizer: Virtualizer::new(item_count, default_extent_estimate),
             logical_to_slot: LogicalSlotMap::new(),
@@ -183,26 +182,17 @@ impl RenderSliverList {
         &mut self,
         label: Option<&std::sync::Arc<str>>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.collection_label.as_ref() == label {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection_label = label.cloned();
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.set_label(label)
     }
 
-    /// Overrides the declared accessible member count independently of logical
-    /// slots and residency. `None` declares an unknown total.
-    pub fn set_semantic_set_size(
+    /// Declares how many members the set of this sliver's children has, in place of the count of its
+    /// items. `None` declares no set: the sliver has no node, and one above it says what the
+    /// children are.
+    pub fn set_semantic_set(
         &mut self,
-        count: Option<usize>,
+        set: Option<flui_semantics::SetSize>,
     ) -> flui_rendering::RenderUpdateImpact {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::List, count);
-        if self.collection == Some(collection) {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection = Some(collection);
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.declare(set)
     }
 
     /// Updates the known item count.  Call when the data source length changes.
@@ -325,8 +315,7 @@ impl Clone for RenderSliverList {
     fn clone(&self) -> Self {
         Self {
             item_count: self.item_count,
-            collection: self.collection,
-            collection_label: self.collection_label.clone(),
+            announced: self.announced.clone(),
             default_extent_estimate: self.default_extent_estimate,
             virtualizer: self.virtualizer.clone(),
             logical_to_slot: LogicalSlotMap::new(), // transient: reset each pass
@@ -495,13 +484,7 @@ impl RenderSliver for RenderSliverList {
         &self,
         config: &mut flui_semantics::SemanticsConfiguration,
     ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
+        self.announced.describe(self.item_count, config);
     }
 
     fn perform_layout(

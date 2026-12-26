@@ -133,10 +133,10 @@ pub trait LazyMultiBoxRender:
     /// Update the known item count. Call when the data-source length changes.
     fn set_item_count(&mut self, item_count: usize) -> flui_rendering::RenderUpdateImpact;
 
-    /// Installs the effective semantic mapping's declared member count.
+    /// Installs the size of the set the effective semantic mapping declares, or, with `None`, that
+    /// the children are of no set of this sliver's ([`SemanticSetMapping::none`]).
     /// Unknown totals remain unknown even when layout probes a finite length.
-    fn set_semantic_set_size(&mut self, count: Option<usize>)
-    -> flui_rendering::RenderUpdateImpact;
+    fn set_semantic_set(&mut self, set: Option<SetSize>) -> flui_rendering::RenderUpdateImpact;
 
     /// Names the collection for assistive technology: the label of the list
     /// or grid node the render object publishes. `None` publishes no name.
@@ -583,7 +583,7 @@ impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdaptor<R> {
         let mut render_object = R::create(&self.config, self.resolved_item_count());
         // A fresh object reports layout for any placement; it lays out anyway.
         let _ = render_object.set_placement(self.placement.as_ref());
-        let _ = render_object.set_semantic_set_size(self.effective_semantics().declared_count());
+        let _ = render_object.set_semantic_set(self.effective_semantics().declared_set());
         let _ = render_object.set_collection_label(self.semantics_label.as_ref());
         render_object
     }
@@ -608,7 +608,7 @@ impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdaptor<R> {
             ItemCount::Unknown => flui_rendering::RenderUpdateImpact::NONE,
         };
         count_impact
-            | render_object.set_semantic_set_size(self.effective_semantics().declared_count())
+            | render_object.set_semantic_set(self.effective_semantics().declared_set())
             | render_object.set_collection_label(self.semantics_label.as_ref())
             | render_object.update(&self.config)
             | render_object.set_placement(self.placement.as_ref())
@@ -1303,11 +1303,8 @@ impl ListConfig {
 }
 
 impl LazyMultiBoxRender for RenderSliverList {
-    fn set_semantic_set_size(
-        &mut self,
-        count: Option<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverList::set_semantic_set_size(self, count)
+    fn set_semantic_set(&mut self, set: Option<SetSize>) -> flui_rendering::RenderUpdateImpact {
+        RenderSliverList::set_semantic_set(self, set)
     }
 
     fn set_collection_label(
@@ -1643,11 +1640,8 @@ impl SliverList {
 // ============================================================================
 
 impl LazyMultiBoxRender for RenderSliverGrid {
-    fn set_semantic_set_size(
-        &mut self,
-        count: Option<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverGrid::set_semantic_set_size(self, count)
+    fn set_semantic_set(&mut self, set: Option<SetSize>) -> flui_rendering::RenderUpdateImpact {
+        RenderSliverGrid::set_semantic_set(self, set)
     }
 
     fn set_collection_label(
@@ -1755,11 +1749,8 @@ impl FixedExtentConfig {
 }
 
 impl LazyMultiBoxRender for RenderSliverFixedExtentList {
-    fn set_semantic_set_size(
-        &mut self,
-        count: Option<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverFixedExtentList::set_semantic_set_size(self, count)
+    fn set_semantic_set(&mut self, set: Option<SetSize>) -> flui_rendering::RenderUpdateImpact {
+        RenderSliverFixedExtentList::set_semantic_set(self, set)
     }
 
     fn set_collection_label(
@@ -1855,11 +1846,8 @@ impl CarouselSliverConfig {
 }
 
 impl LazyMultiBoxRender for RenderSliverCarousel {
-    fn set_semantic_set_size(
-        &mut self,
-        count: Option<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverCarousel::set_semantic_set_size(self, count)
+    fn set_semantic_set(&mut self, set: Option<SetSize>) -> flui_rendering::RenderUpdateImpact {
+        RenderSliverCarousel::set_semantic_set(self, set)
     }
     fn set_pinned_indices(
         &mut self,
@@ -2103,8 +2091,8 @@ mod probe_tests {
 pub struct SemanticSetMapping {
     /// Logical index -> position in the set, or `None` for a non-member.
     index_of: Option<Rc<dyn Fn(usize) -> Option<usize>>>,
-    /// How many members the set has.
-    set_size: SetSize,
+    /// How many members the set has; `None` when there is no set.
+    set_size: Option<SetSize>,
     /// Added to every position this mapping produces.
     ///
     /// Two slivers in one viewport each number their own children from zero
@@ -2124,11 +2112,12 @@ impl fmt::Debug for SemanticSetMapping {
 }
 
 impl SemanticSetMapping {
-    /// The declared total after separator/composed mapping, independent of the
+    /// The size of the declared set after separator/composed mapping, independent of the
     /// resident band and of layout-only unknown-count probing.
+    /// `None` when there is no set.
     #[must_use]
-    pub fn declared_count(&self) -> Option<usize> {
-        self.set_size.known()
+    pub fn declared_set(&self) -> Option<SetSize> {
+        self.set_size
     }
     /// Whether this mapping would announce differently from `other`.
     ///
@@ -2148,12 +2137,23 @@ impl SemanticSetMapping {
         }
     }
 
+    /// The children are of no set of the sliver's: it has no node in the semantics tree, and a node
+    /// above it says what they are, as the table of a sliver of rows does.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            index_of: None,
+            set_size: None,
+            offset: 0,
+        }
+    }
+
     /// Every child is a member, at its own logical index.
     #[must_use]
     pub fn one_to_one(item_count: ItemCount) -> Self {
         Self {
             index_of: None,
-            set_size: set_size_of(item_count),
+            set_size: Some(set_size_of(item_count)),
             offset: 0,
         }
     }
@@ -2168,7 +2168,7 @@ impl SemanticSetMapping {
     #[must_use]
     pub fn composed_at(mut self, offset: usize, set_size: SetSize) -> Self {
         self.offset = offset;
-        self.set_size = set_size;
+        self.set_size = Some(set_size);
         self
     }
 
@@ -2178,7 +2178,7 @@ impl SemanticSetMapping {
     pub fn interleaved(index_of: Rc<dyn Fn(usize) -> Option<usize>>, members: usize) -> Self {
         Self {
             index_of: Some(index_of),
-            set_size: SetSize::Known(members),
+            set_size: Some(SetSize::Known(members)),
             offset: 0,
         }
     }
@@ -2188,6 +2188,9 @@ impl SemanticSetMapping {
     #[must_use]
     pub fn slot_for(&self, logical: usize) -> flui_rendering::parent_data::SliverSlot {
         use flui_rendering::parent_data::SliverSlot;
+        if self.set_size.is_none() {
+            return SliverSlot::unindexed(logical);
+        }
         let base = match &self.index_of {
             Some(map) => match map(logical) {
                 Some(semantic) => SliverSlot {

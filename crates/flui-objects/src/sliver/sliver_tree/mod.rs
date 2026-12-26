@@ -70,6 +70,7 @@ use flui_rendering::{
 };
 
 use self::reveal::{RevealMap, RevealedRows, RowPlace};
+use super::announced_set::AnnouncedSet;
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions};
 use super::logical_slot_map::LogicalSlotMap;
@@ -188,8 +189,8 @@ pub struct RenderTreeSliver {
     laid_reveals: Vec<(Range<usize>, f64)>,
     /// Where the samples are subscribed while the object is attached.
     handle: Option<LocalRenderInvalidationHandle>,
-    collection: Option<flui_semantics::SemanticsCollection>,
-    collection_label: Option<std::sync::Arc<str>>,
+    /// What the children are announced as.
+    announced: AnnouncedSet,
 
     /// The dimensions the stored answers were asked under; `None` before the first layout.
     dimensions: Option<ItemExtentDimensions>,
@@ -221,8 +222,7 @@ impl RenderTreeSliver {
             reveals: Vec::new(),
             laid_reveals: Vec::new(),
             handle: None,
-            collection: None,
-            collection_label: None,
+            announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::Tree),
             dimensions: None,
             virtualizer: Virtualizer::new(len, FIRST_ESTIMATE),
             logical_to_slot: LogicalSlotMap::new(),
@@ -444,22 +444,17 @@ impl RenderTreeSliver {
         &mut self,
         label: Option<&std::sync::Arc<str>>,
     ) -> RenderUpdateImpact {
-        if self.collection_label.as_ref() == label {
-            return RenderUpdateImpact::NONE;
-        }
-        self.collection_label = label.cloned();
-        RenderUpdateImpact::SEMANTICS
+        self.announced.set_label(label)
     }
 
-    /// Declares the accessible member count of the tree node. `None` declares an unknown total.
-    pub fn set_semantic_set_size(&mut self, count: Option<usize>) -> RenderUpdateImpact {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::Tree, count);
-        if self.collection == Some(collection) {
-            return RenderUpdateImpact::NONE;
-        }
-        self.collection = Some(collection);
-        RenderUpdateImpact::SEMANTICS
+    /// Declares how many members the set of this sliver's children has, in place of the count of its
+    /// items. `None` declares no set: the sliver has no node, and one above it says what the
+    /// children are.
+    pub fn set_semantic_set(
+        &mut self,
+        set: Option<flui_semantics::SetSize>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        self.announced.declare(set)
     }
 
     /// The logical indices of pinned residents outside the band: each is laid out after the
@@ -723,13 +718,7 @@ impl RenderSliver for RenderTreeSliver {
         &self,
         config: &mut flui_semantics::SemanticsConfiguration,
     ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::Tree, Some(self.rows.len()))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
+        self.announced.describe(self.rows.len(), config);
     }
 
     fn perform_layout(

@@ -63,6 +63,7 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::announced_set::AnnouncedSet;
 use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
@@ -192,9 +193,8 @@ pub struct RenderSliverGrid {
     grid_delegate: Rc<dyn SliverGridDelegate>,
     /// Total known item count.
     item_count: usize,
-    collection: Option<flui_semantics::SemanticsCollection>,
-    /// The collection's accessible name, published on its list or grid node.
-    collection_label: Option<std::sync::Arc<str>>,
+    /// What the children are announced as.
+    announced: AnnouncedSet,
     /// Logical-index → dense-slot map rebuilt each pass from parent-data.
     /// Kept as a field to reuse its [`LogicalSlotMap`] buffer across passes.
     logical_to_slot: LogicalSlotMap,
@@ -238,26 +238,17 @@ impl RenderSliverGrid {
         &mut self,
         label: Option<&std::sync::Arc<str>>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.collection_label.as_ref() == label {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection_label = label.cloned();
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.set_label(label)
     }
 
-    /// Overrides the accessible member count independently of tile residency.
-    /// `None` declares an unknown total.
-    pub fn set_semantic_set_size(
+    /// Declares how many members the set of this sliver's children has, in place of the count of its
+    /// items. `None` declares no set: the sliver has no node, and one above it says what the
+    /// children are.
+    pub fn set_semantic_set(
         &mut self,
-        count: Option<usize>,
+        set: Option<flui_semantics::SetSize>,
     ) -> flui_rendering::RenderUpdateImpact {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::Grid, count);
-        if self.collection == Some(collection) {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection = Some(collection);
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.declare(set)
     }
     /// Creates a new lazy grid sliver driven by `grid_delegate` over
     /// `item_count` items.
@@ -277,8 +268,7 @@ impl RenderSliverGrid {
         Self {
             grid_delegate,
             item_count,
-            collection: None,
-            collection_label: None,
+            announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::Grid),
             logical_to_slot: LogicalSlotMap::new(),
             shown: SliverParts::new(),
             warned_truncation_for: None,
@@ -350,8 +340,7 @@ impl fmt::Debug for RenderSliverGrid {
 impl Clone for RenderSliverGrid {
     fn clone(&self) -> Self {
         Self {
-            collection: self.collection,
-            collection_label: self.collection_label.clone(),
+            announced: self.announced.clone(),
             grid_delegate: self.grid_delegate.clone(),
             item_count: self.item_count,
             logical_to_slot: LogicalSlotMap::new(), // transient: reset each pass
@@ -673,13 +662,7 @@ impl RenderSliver for RenderSliverGrid {
         &self,
         config: &mut flui_semantics::SemanticsConfiguration,
     ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::Grid, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
+        self.announced.describe(self.item_count, config);
     }
 
     fn perform_layout(

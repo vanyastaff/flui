@@ -263,7 +263,7 @@ impl Table {
     pub fn new(rows: Vec<TableRow>) -> Self {
         let rows = square_up(rows);
         Self {
-            cells: identified_cells(&rows),
+            cells: identified_cells(&rows, |_, cell| cell.clone()),
             rows,
             column_widths: HashMap::new(),
             default_column_width: TrackSize::Flex(1.0),
@@ -374,7 +374,12 @@ pub(crate) fn square_up_to(columns: usize, mut rows: Vec<TableRow>) -> Vec<Table
     rows
 }
 
-pub(crate) fn identified_cells(rows: &[TableRow]) -> Vec<BoxedView> {
+/// The cells of `rows`, each under the identity it has in its table. `shown` answers the view of the
+/// cell in a column.
+pub(crate) fn identified_cells(
+    rows: &[TableRow],
+    shown: impl Fn(usize, &BoxedView) -> BoxedView,
+) -> Vec<BoxedView> {
     let mut unkeyed_ordinal = 0usize;
     let mut cells = Vec::new();
     for row in rows {
@@ -399,7 +404,7 @@ pub(crate) fn identified_cells(rows: &[TableRow]) -> Vec<BoxedView> {
                         row: row_part.clone(),
                         cell: cell_part,
                     },
-                    cell.clone(),
+                    shown(column, cell),
                 )
                 .boxed(),
             );
@@ -487,6 +492,14 @@ impl TableCell {
             child: child.into_view().boxed(),
             site: CreationSite::here(),
         }
+    }
+}
+
+impl TableCell {
+    /// The same cell around what `wrap` makes of its child.
+    pub(crate) fn map_child(mut self, wrap: impl FnOnce(BoxedView) -> BoxedView) -> Self {
+        self.child = wrap(self.child);
+        self
     }
 }
 

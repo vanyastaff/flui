@@ -63,6 +63,7 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::announced_set::AnnouncedSet;
 use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
@@ -83,9 +84,8 @@ pub const PRECISION_ERROR_TOLERANCE: f64 = flui_foundation::geometry::PRECISION_
 pub struct RenderSliverFixedExtentList {
     item_extent: f64,
     item_count: usize,
-    collection: Option<flui_semantics::SemanticsCollection>,
-    /// The collection's accessible name, published on its list or grid node.
-    collection_label: Option<std::sync::Arc<str>>,
+    /// What the children are announced as.
+    announced: AnnouncedSet,
     /// Logical index → dense slot of every attached child, rebuilt each pass
     /// from the children's parent data.
     logical_to_slot: LogicalSlotMap,
@@ -118,26 +118,17 @@ impl RenderSliverFixedExtentList {
         &mut self,
         label: Option<&std::sync::Arc<str>>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.collection_label.as_ref() == label {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection_label = label.cloned();
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.set_label(label)
     }
 
-    /// Overrides the accessible set size rather than deriving it from logical
-    /// slots. `None` declares an unknown total.
-    pub fn set_semantic_set_size(
+    /// Declares how many members the set of this sliver's children has, in place of the count of its
+    /// items. `None` declares no set: the sliver has no node, and one above it says what the
+    /// children are.
+    pub fn set_semantic_set(
         &mut self,
-        count: Option<usize>,
+        set: Option<flui_semantics::SetSize>,
     ) -> flui_rendering::RenderUpdateImpact {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::List, count);
-        if self.collection == Some(collection) {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection = Some(collection);
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.declare(set)
     }
     /// Creates a list of `item_count` children, each `item_extent` pixels along
     /// the main axis.
@@ -155,8 +146,7 @@ impl RenderSliverFixedExtentList {
         Self {
             item_extent,
             item_count,
-            collection: None,
-            collection_label: None,
+            announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::List),
             logical_to_slot: LogicalSlotMap::new(),
             shown: SliverParts::new(),
             warned_truncation_for: None,
@@ -577,13 +567,7 @@ impl RenderSliver for RenderSliverFixedExtentList {
         &self,
         config: &mut flui_semantics::SemanticsConfiguration,
     ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
+        self.announced.describe(self.item_count, config);
     }
 
     fn perform_layout(

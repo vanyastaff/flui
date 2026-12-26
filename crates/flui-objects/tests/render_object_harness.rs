@@ -2570,7 +2570,10 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
 
     let text = |size| TextSpan::styled("words", TextStyle::default().with_font_size(size));
     let mut paragraph = RenderParagraph::new(text(14.0), TextDirection::Ltr);
-    assert_eq!(paragraph.set_text(text(14.0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_text(text(14.0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
     assert_eq!(
         paragraph.set_text(text(20.0)),
         RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
@@ -14612,11 +14615,88 @@ fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
     let decorations = vec![Some(BoxDecoration::with_color(Color::RED))];
 
-    assert_eq!(table.set_border(Some(border)), RenderUpdateImpact::PAINT);
+    assert_eq!(
+        table.set_border(Some(border)),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
     assert_eq!(
         table.set_row_decorations(decorations),
         RenderUpdateImpact::PAINT
     );
+}
+
+/// A row of a larger table is a node of its own under any parent, and so is each of its cells.
+fn harness_table_with_a_row_index_is_a_row_of_nodes() {
+    let mut config = SemanticsConfiguration::new();
+    RenderBox::describe_semantics_configuration(&RenderTable::new(1), &mut config);
+    assert!(!config.is_semantics_boundary());
+
+    let mut row = RenderTable::new(1);
+    let third = std::num::NonZeroUsize::new(3);
+    assert_eq!(
+        row.set_row_index(third),
+        flui_rendering::RenderUpdateImpact::SEMANTICS
+    );
+    assert_eq!(
+        row.set_row_index(third),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    RenderBox::describe_semantics_configuration(&row, &mut config);
+    assert_eq!(config.role(), SemanticsRole::Row);
+    assert_eq!(config.row_index(), third);
+    assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
+}
+
+/// Until something else is declared, the set that a lazy sliver announces is all its items, under
+/// the label it was given.
+fn harness_sliver_lists_announce_all_their_items() {
+    macro_rules! announces {
+        ($sliver:expr) => {{
+            let mut sliver = $sliver;
+            let label = std::sync::Arc::from("Orders");
+            for impact in [RenderUpdateImpact::SEMANTICS, RenderUpdateImpact::NONE] {
+                assert_eq!(sliver.set_collection_label(Some(&label)), impact);
+            }
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            let collection = config.collection().expect("a set");
+            assert_eq!(
+                (config.label(), collection.count()),
+                (Some("Orders"), Some(7))
+            );
+
+            for impact in [RenderUpdateImpact::SEMANTICS, RenderUpdateImpact::NONE] {
+                assert_eq!(sliver.set_semantic_set(None), impact);
+            }
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            assert_eq!((config.label(), config.collection()), (None, None));
+        }};
+    }
+    use flui_rendering::traits::RenderSliver as _;
+
+    announces!(RenderSliverList::new(7, 50.0));
+    announces!(RenderSliverFixedExtentList::new(50.0, 7));
+    announces!(RenderSliverVariedExtentList::new(
+        Rc::new(varied_extent::Extents::fixed(50.0)),
+        7,
+    ));
+    announces!(RenderSliverGrid::new(
+        SliverGridDelegateWithFixedCrossAxisCount::new(6),
+        7,
+    ));
+    announces!(RenderSliverCarousel::new(
+        CarouselConfig::new(
+            CarouselLayout::uncontained(50.0).expect("a positive extent"),
+            0.0,
+        ),
+        7,
+        CarouselItemFrames::new(),
+    ));
+    announces!(RenderTreeSliver::new(
+        tree_sliver::Tree::flat(7, 50.0).revision(),
+        TreeIndentation::STANDARD,
+    ));
 }
 
 /// A table whose rows go on in another one draws the line between two rows on that edge.
@@ -14659,9 +14739,18 @@ fn harness_table_draws_the_line_it_shares_with_another() {
 /// `max_lines` of zero is no limit, so setting it again changes nothing.
 fn harness_paragraph_max_lines_of_zero_changes_nothing() {
     let mut paragraph = RenderParagraph::new(TextSpan::new("text"), TextDirection::Ltr);
-    assert_eq!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
-    assert_ne!(paragraph.set_max_lines(Some(2)), RenderUpdateImpact::NONE);
-    assert_ne!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_max_lines(Some(0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_ne!(
+        paragraph.set_max_lines(Some(2)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_ne!(
+        paragraph.set_max_lines(Some(0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
 }
 
 /// A quarter turn keeps rectangles upright to the last bit, which the engine asks for before it
@@ -20191,6 +20280,14 @@ fn family_wrap_flow_table() {
             (
                 "table_draws_the_line_it_shares_with_another",
                 harness_table_draws_the_line_it_shares_with_another,
+            ),
+            (
+                "table_with_a_row_index_is_a_row_of_nodes",
+                harness_table_with_a_row_index_is_a_row_of_nodes,
+            ),
+            (
+                "sliver_lists_announce_all_their_items",
+                harness_sliver_lists_announce_all_their_items,
             ),
             (
                 "paragraph_max_lines_of_zero_changes_nothing",

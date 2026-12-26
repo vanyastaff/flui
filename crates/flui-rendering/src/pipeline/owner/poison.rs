@@ -177,6 +177,11 @@ impl LayoutPoison {
             }
     }
 
+    /// Each node with a failure since its last success.
+    pub(super) fn failed(&self) -> impl Iterator<Item = RenderId> + '_ {
+        self.entries.keys().copied()
+    }
+
     /// True when `id` has open (not yet poisoned) failures on record. Used
     /// by the walk's success bookkeeping: a poisoned node is skipped rather
     /// than laid out, so an `Ok` for it must not be read as a recovery.
