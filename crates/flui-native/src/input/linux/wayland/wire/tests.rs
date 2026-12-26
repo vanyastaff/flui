@@ -1043,7 +1043,6 @@ fn every_button_of_a_tablet_frame_is_delivered() {
         events.extend((0..5).map(|index| {
             eraser(ToolWire::Button {
                 code: 0x14b + index,
-                serial: 0,
                 pressed,
             })
         }));
@@ -1112,7 +1111,6 @@ fn a_tablet_frame_gathers_a_bounded_number_of_buttons() {
         eraser(ToolWire::Button {
             code,
             pressed: code % 2 == 0,
-            serial: 0,
         })
     }));
     let lines = feed(&mut assembly, &events);
@@ -1158,12 +1156,6 @@ fn a_press_keeps_the_serial_it_was_reported_by() {
         eraser(ToolWire::Frame),
         eraser(ToolWire::Up),
         eraser(ToolWire::Frame),
-        eraser(ToolWire::Button {
-            code: 0x14b,
-            pressed: true,
-            serial: 52,
-        }),
-        eraser(ToolWire::Frame),
     ];
     let mut presses = Vec::new();
     for (index, event) in events.into_iter().enumerate() {
@@ -1187,13 +1179,10 @@ fn a_press_keeps_the_serial_it_was_reported_by() {
         let named = presses.iter().map(|press| assembly.press_named(*press));
         named.map(|named| Some(named?.serial)).collect()
     };
-    assert_eq!(
-        serials(&assembly),
-        [Some(31), Some(41), Some(42), Some(51), Some(52)]
-    );
+    assert_eq!(serials(&assembly), [Some(31), Some(41), Some(42), Some(51)]);
     let _ended = assembly.assemble(SeatWire {
         time: at(60),
         event: SeatEvent::SeatRemoved(SEAT),
     });
-    assert_eq!(serials(&assembly), [None; 5]);
+    assert_eq!(serials(&assembly), [None; 4]);
 }

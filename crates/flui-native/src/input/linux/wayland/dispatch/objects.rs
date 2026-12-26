@@ -917,12 +917,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
             },
             zwp_tablet_tool_v2::Event::Rotation { degrees } => ToolWire::Rotation(degrees),
             zwp_tablet_tool_v2::Event::Slider { position } => ToolWire::Slider(position),
-            zwp_tablet_tool_v2::Event::Button {
-                button,
-                state,
-                serial,
-            } => ToolWire::Button {
-                serial,
+            zwp_tablet_tool_v2::Event::Button { button, state, .. } => ToolWire::Button {
                 code: button,
                 pressed: state == WEnum::Value(ButtonState::Pressed),
             },

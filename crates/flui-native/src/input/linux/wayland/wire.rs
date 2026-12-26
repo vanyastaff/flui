@@ -320,8 +320,6 @@ pub enum ToolWire {
         code: u32,
         /// Down rather than up.
         pressed: bool,
-        /// The serial of the event.
-        serial: u32,
     },
     /// The events since the last frame happened together, at the frame's
     /// time.
@@ -641,7 +639,7 @@ struct ToolFrame {
     moved: bool,
     /// Every button change of the frame, in order: none is dropped, so none
     /// is left held.
-    buttons: SmallVec<[(u32, bool, u32); 4]>,
+    buttons: SmallVec<[(u32, bool); 4]>,
 }
 
 /// The button changes a tablet frame gathers before it is delivered unclosed:
@@ -1377,20 +1375,13 @@ impl SeatAssembly {
                 state.sensors.tangential_pressure = Some(f64::from(position) / 65_535.0);
                 frame.moved = true;
             }
-            ToolWire::Button {
-                code,
-                pressed,
-                serial,
-            } => {
+            ToolWire::Button { code, pressed } => {
                 // A frame the compositor never closes is delivered in parts
                 // rather than gathered without end.
                 if frame.buttons.len() >= MAX_FRAME_BUTTONS {
                     self.tool_frame(device, kind, time, &mut out);
                 }
-                self.tool_state(device)
-                    .frame
-                    .buttons
-                    .push((code, pressed, serial));
+                self.tool_state(device).frame.buttons.push((code, pressed));
             }
             ToolWire::Frame => self.tool_frame(device, kind, time, &mut out),
         }
@@ -1435,14 +1426,15 @@ impl SeatAssembly {
         } else if frame.moved {
             readings.push((self.at(reading(ReadingAction::Move), (x, y)), None));
         }
-        for (code, pressed, serial) in frame.buttons {
+        for (code, pressed) in frame.buttons {
             let button = button_of(code);
             let action = if pressed {
                 ReadingAction::Press(button)
             } else {
                 ReadingAction::Release(button)
             };
-            readings.push((reading(action), pressed.then_some(serial)));
+            // No press begins with one: a pen presses with its tip.
+            readings.push((reading(action), None));
         }
         if frame.up {
             let lift = reading(ReadingAction::Release(PointerButton::PRIMARY));
