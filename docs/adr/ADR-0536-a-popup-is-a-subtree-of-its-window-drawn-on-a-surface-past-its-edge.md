@@ -283,7 +283,10 @@ hands placement to the system.
   position measured on another display, which dismisses nothing.
 - `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles`.
 - `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
-  `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`.
+  `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`,
+  `a_menu_is_drawn_on_the_surface_of_its_popup`, `a_page_is_drawn_for_its_own_changes_and_for_its_surface`,
+  `a_page_that_was_not_shown_is_drawn_again_at_its_deadline`,
+  `a_released_surface_is_let_go_of_before_the_windows` and `a_release_waits_for_the_raster_thread`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,
   `a_press_elsewhere_survives_a_popup_that_fails_to_hear`.
 - `flui-layer`: `a_version_finds_the_page_of_a_popup`, `damage_under_a_popup_counts_toward_its_surface`,
@@ -292,7 +295,7 @@ hands placement to the system.
   `a_page_changes_as_a_recording_leaves_its_effect`.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
-- `flui-native`: `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
+- `flui-native`: `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
   `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs` and
   `a_window_closes_its_popups_before_itself` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the

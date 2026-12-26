@@ -10,7 +10,7 @@ use flui_native::Platform as _;
 use flui_native::testing::{DisplaySpec, HeadlessHostWindow, HeadlessPlatform};
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
-    PopupPlacement, PopupShow,
+    PopupPlacement, PopupShow, PopupSurfaceChange,
 };
 use flui_platform::{
     WindowCapabilities, WindowCapability, WindowCommand, WindowExtent, WindowMode, WindowOptions,
@@ -276,6 +276,7 @@ fn a_window_says_what_became_of_the_popups_it_shows() {
         window.handler.take_calls(),
         [
             HandlerCall::Popup(shown, placed),
+            HandlerCall::PopupSurfaceChanged(shown, PopupSurfaceChange::Release),
             HandlerCall::Popup(shown, gone)
         ],
         "each once, and nothing of a popup not shown"
@@ -345,4 +346,77 @@ fn a_handler_that_fails_still_hears_of_every_popup_taken_away() {
     let raised = std::panic::catch_unwind(hide).expect_err("it is raised");
     assert_eq!(raised.downcast_ref(), Some(&"the state"));
     assert_eq!(*heard.borrow(), [first, second]);
+}
+
+/// The surface of each popup reaches the handler as the popup is shown and again at another size
+/// or scale, and is taken back, the last shown first, before the popup is reported gone and before
+/// the window is.
+///
+/// Red-check: leave `follow_popup_surfaces` out of `report_left_popups`, of `simulate_popup` or of
+/// `complete_close`.
+#[test]
+fn a_popup_has_a_surface_for_as_long_as_it_is_shown() {
+    let platform = desktop();
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+    let moved = |id, by: f64| {
+        let mut show = popup(id, 120.0).generation(PopupGeneration::FIRST.next().next());
+        show.page.at = Some(Point::new(by, 0.0));
+        show
+    };
+    let said = |window: &Opened| {
+        let calls = window.handler.take_calls().into_iter();
+        let said = calls.filter_map(|call| match call {
+            HandlerCall::PopupSurfaceChanged(id, PopupSurfaceChange::Shown(surface)) => {
+                let (size, scale) = (surface.size, surface.scale.get());
+                Some((id, Said::Has(size.width, size.height, scale)))
+            }
+            HandlerCall::PopupSurfaceChanged(id, PopupSurfaceChange::Release) => {
+                Some((id, Said::Loses))
+            }
+            HandlerCall::Popup(id, PopupEvent::Dismissed(_)) => Some((id, Said::Gone)),
+            _ => None,
+        });
+        said.collect::<Vec<_>>()
+    };
+
+    let window = open(&platform);
+    show(&window, &popup(first, 100.0));
+    assert_eq!(said(&window), [(first, Said::Has(100, 80, 1.0))]);
+    let wider = popup(first, 120.0).generation(PopupGeneration::FIRST.next());
+    show(&window, &wider);
+    assert_eq!(said(&window), [(first, Said::Has(120, 80, 1.0))]);
+    show(&window, &moved(first, 5.0));
+    assert_eq!(said(&window), [], "the same surface at another place");
+    mock(&window).simulate_scale_factor_change(2.0);
+    assert_eq!(said(&window), [(first, Said::Has(240, 160, 2.0))]);
+    mock(&window).simulate_popup(first, gone);
+    assert_eq!(said(&window), [(first, Said::Loses), (first, Said::Gone)]);
+    show(&window, &popup(first, 100.0));
+    do_it(&window, WindowCommand::Popup(PopupCommand::Close(first)));
+    let last = said(&window);
+    assert_eq!(last.last(), Some(&(first, Said::Loses)), "{last:?}");
+
+    for (away, told) in [(WindowCommand::Hide, true), (WindowCommand::Close, false)] {
+        let window = open(&platform);
+        show(&window, &popup(first, 100.0));
+        show(&window, &popup(second, 50.0));
+        said(&window);
+        do_it(&window, away);
+        let mut expected = vec![(second, Said::Loses), (first, Said::Loses)];
+        if told {
+            expected.extend([(first, Said::Gone), (second, Said::Gone)]);
+        }
+        assert_eq!(said(&window), expected);
+    }
+}
+
+/// What a handler heard of a popup: its surface's size and scale, that it loses it, or that the
+/// popup is gone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Said {
+    Has(i32, i32, f64),
+    Loses,
+    Gone,
 }
