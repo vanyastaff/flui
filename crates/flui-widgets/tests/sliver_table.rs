@@ -11,7 +11,7 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderTable, TrackSize};
 use flui_painting::DrawOp;
 use flui_painting::styling::{
-    BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, Color, TableBorder,
+    BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, BoxDecoration, Color, TableBorder,
 };
 use flui_painting::typography::{TextBaseline, TextStyle};
 use flui_platform::{Locale, SystemPreferences};
@@ -382,9 +382,9 @@ fn line(width: f64) -> BorderSide {
 }
 
 /// What a border of black outer sides and blue lines inside draws around each row, in tree order:
-/// the widths of the outer sides (top, bottom, left, right), the radius of the first top and the
-/// last bottom corner; and the height of each blue line in the row it is drawn by.
-fn borders(header: bool, rows: usize) -> (Vec<[f64; 6]>, Vec<f64>) {
+/// the widths of the outer sides (top, bottom, left, right) and the radii of the corners (top left, top
+/// right, bottom left, bottom right); and where each blue line is in the table.
+fn borders(header: bool, rows: usize) -> (Vec<[f64; 8]>, Vec<f64>) {
     let inside = BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid);
     let border = TableBorder::new(line(1.0), line(2.0), line(3.0), line(4.0), inside, inside)
         .with_border_radius(BorderRadius::circular(8.0));
@@ -407,6 +407,8 @@ fn borders(header: bool, rows: usize) -> (Vec<[f64; 6]>, Vec<f64>) {
             border.left.width,
             border.right.width,
             border.border_radius.top_left.x,
+            border.border_radius.top_right.x,
+            border.border_radius.bottom_left.x,
             border.border_radius.bottom_right.x,
         ]
     });
@@ -417,7 +419,7 @@ fn borders(header: bool, rows: usize) -> (Vec<[f64; 6]>, Vec<f64>) {
                 assert_eq!(paint.color, Color::BLUE);
                 // Between the inner edges of the left and the right side.
                 assert_eq!((p1.x, p2.x, p1.y), (4.0, 398.0, p2.y));
-                lines.push(p1.y);
+                lines.push(command.transform.transform_point(p1.x, p1.y).1);
             }
             DrawOp::Rect { paint, .. } | DrawOp::DRRect { paint, .. } => {
                 assert_eq!(paint.color, Color::BLACK, "a line inside is no outer side");
@@ -437,30 +439,30 @@ fn a_border_is_drawn_once_around_and_between_the_rows() {
     assert_eq!(
         outer,
         [
-            [1.0, none, 4.0, 2.0, 8.0, 0.0],
-            [none, none, 4.0, 2.0, 0.0, 0.0],
-            [none, none, 4.0, 2.0, 0.0, 0.0],
-            [none, 3.0, 4.0, 2.0, 0.0, 8.0],
+            [1.0, none, 4.0, 2.0, 8.0, 8.0, 0.0, 0.0],
+            [none, none, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+            [none, none, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+            [none, 3.0, 4.0, 2.0, 0.0, 0.0, 8.0, 8.0],
         ]
     );
     lines.sort_by(f64::total_cmp);
     assert_eq!(
         lines,
-        [0.0, 0.0, 24.0],
-        "two over data rows, one under the header"
+        [24.0, 64.0, 104.0],
+        "one under the header, and one under each row but the last"
     );
     let (outer, lines) = borders(false, 2);
     assert_eq!(
         outer,
         [
-            [1.0, none, 4.0, 2.0, 8.0, 0.0],
-            [none, 3.0, 4.0, 2.0, 0.0, 8.0],
+            [1.0, none, 4.0, 2.0, 8.0, 8.0, 0.0, 0.0],
+            [none, 3.0, 4.0, 2.0, 0.0, 0.0, 8.0, 8.0],
         ]
     );
-    assert_eq!(lines, [0.0]);
+    assert_eq!(lines, [40.0]);
     assert_eq!(
         borders(true, 0),
-        (vec![[1.0, 3.0, 4.0, 2.0, 8.0, 8.0]], vec![])
+        (vec![[1.0, 3.0, 4.0, 2.0, 8.0, 8.0, 8.0, 8.0]], vec![])
     );
 }
 
@@ -469,7 +471,11 @@ fn a_border_is_drawn_once_around_and_between_the_rows() {
 fn a_border_of_two_colors_is_square_at_every_row() {
     let red = BorderSide::new(Color::RED, 1.0, BorderStyle::Solid);
     let hidden = BorderSide::new(Color::BLUE, 0.0, BorderStyle::Solid);
-    for (top, right, radius) in [(red, line(1.0), 0.0), (line(1.0), hidden, 8.0)] {
+    for (top, right, radius) in [
+        (red, line(1.0), 0.0),
+        (line(1.0), red, 0.0),
+        (line(1.0), hidden, 8.0),
+    ] {
         let border = TableBorder::new(top, right, line(1.0), line(1.0), red, red)
             .with_border_radius(BorderRadius::circular(8.0));
         let extent = RowExtent::fixed(40.0);
@@ -667,4 +673,70 @@ fn an_extent_no_row_can_have_shows_no_row() {
         assert_eq!(rows, 0, "{extent:?}");
         t.finish();
     }
+}
+
+/// A table that shows all its rows closes its columns, though they do not fill the window.
+#[test]
+fn a_table_shorter_than_the_window_closes_its_columns() {
+    let (mut t, page, _) = shown(Page::long(3));
+    page.rows.borrow_mut()[1].1 = 200.0;
+    page.change();
+    t.pump();
+    assert_eq!(column(&mut t, "Row 1"), 30.0);
+    t.finish();
+}
+
+/// A table that names no version of its data keeps the columns it measured, and one that starts to
+/// name it measures them again.
+#[test]
+fn a_rebuild_measures_nothing_again_without_a_version_of_the_data() {
+    let page = Page::long(100);
+    let width = Rc::new(Cell::new(30.0));
+    let versioned = Rc::new(Cell::new(false));
+    let (row_width, is_versioned) = (Rc::clone(&width), Rc::clone(&versioned));
+    page.given.replace(Some(Box::new(move |_| {
+        let width = Rc::clone(&row_width);
+        let columns = [CONTENT, TrackSize::Flex(1.0)];
+        let table = SliverTable::new(columns, RowExtent::fixed(40.0), 100, move |index| {
+            cells(width.get(), &format!("Row {index}"))
+        });
+        if is_versioned.get() {
+            table.measured_by(1)
+        } else {
+            table
+        }
+    })));
+    let (mut t, page, _) = shown(page);
+    width.set(90.0);
+    page.change();
+    t.pump();
+    assert_eq!(column(&mut t, "Row 0"), 30.0);
+    versioned.set(true);
+    page.change();
+    t.pump();
+    assert_eq!(column(&mut t, "Row 0"), 90.0);
+    t.finish();
+}
+
+/// The decoration of a row fills the height the row is given, and not that of its cells.
+#[test]
+fn a_decoration_fills_the_row() {
+    let table = SliverTable::new([TrackSize::Flex(1.0)], RowExtent::fixed(40.0), 2, |index| {
+        let color = [Color::RED, Color::BLUE][index];
+        TableRow::new(vec![SizedBox::new(10.0, 10.0).boxed()])
+            .decoration(BoxDecoration::with_color(color))
+    });
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(400.0, 400.0)).child(CustomScrollView::new((table,))),
+    );
+    t.pump();
+    let rows: Vec<_> = t
+        .frame()
+        .draw_list()
+        .rects()
+        .into_iter()
+        .map(|(rect, color)| (rect.min.y, rect.max.y, color))
+        .collect();
+    assert_eq!(rows, [(0.0, 40.0, Color::RED), (40.0, 80.0, Color::BLUE)]);
+    t.finish();
 }
