@@ -21,11 +21,13 @@
 //! [anchor]: SemanticsAnchor
 
 mod controller;
+mod covered_part;
 pub(crate) mod handles;
 mod input;
 mod membership;
 mod menu;
 mod order;
+mod shown;
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -56,6 +58,7 @@ use flui_view::{
 };
 
 pub use self::controller::{SelectError, SelectionController};
+use self::covered_part::CoveredPart;
 pub use self::handles::{DotHandles, HandleInfo, HandleSide, SelectionHandles};
 use self::handles::{HandleState, Look};
 use self::input::{CaretMemory, PointerState, SelectionGestures};
@@ -330,7 +333,7 @@ impl StatefulView for SelectionArea {
                 focused: Cell::new(false),
                 pointer: PointerState::default(),
                 post_frame: RefCell::new(None),
-                clamp_pending: Cell::new(false),
+                settle_pending: Cell::new(false),
                 mounted: Cell::new(true),
                 backward: Cell::new(false),
                 caret: Cell::new(CaretMemory::default()),
@@ -367,9 +370,9 @@ impl ViewState<SelectionArea> for SelectionAreaState {
         *self.model.post_frame.borrow_mut() = ctx.post_frame_handle();
         *self.model.handles.overlay.borrow_mut() = Overlay::maybe_of(ctx);
         let model = Rc::downgrade(&self.model);
-        *self.model.registry.on_departure.borrow_mut() = Some(Box::new(move |anchor| {
+        *self.model.registry.on_change.borrow_mut() = Some(Box::new(move |change| {
             if let Some(model) = model.upgrade() {
-                model.departed(anchor);
+                model.texts_changed(change);
             }
         }));
         self.model.watch_handle_lines();
@@ -562,9 +565,9 @@ struct SelectionModel {
     /// Where a text that leaves while holding an end has the selection
     /// moved after the frame, acquired in `init_state`.
     post_frame: RefCell<Option<PostFrameHandle>>,
-    /// Whether a move after the frame is already scheduled.
-    clamp_pending: Cell<bool>,
-    /// Cleared when the area is disposed, so a move scheduled before then
+    /// Whether the selection is already to be settled after the frame.
+    settle_pending: Cell<bool>,
+    /// Cleared when the area is disposed, so what was scheduled before then
     /// finds no area to tell.
     mounted: Cell<bool>,
     /// Whether the last committed selection runs backward, its anchor
@@ -644,16 +647,15 @@ impl SelectionModel {
         if let Some(covered) = &covered {
             self.backward.set(covered.backward);
         }
-        let has_selection = covered.is_some();
+        let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
         let take_focus = matches!(cause, SelectionChangeCause::User(_)) && selection.is_some();
         let selected_any = selection.is_some();
         *self.selection.borrow_mut() = selection;
         let rebuild = self.rebuild.borrow().clone();
         let listener = self.on_selection_changed.borrow().clone();
         let selected = if listener.is_some() {
-            covered.as_ref().map(|covered| SelectedText {
-                text: covered.text(),
-            })
+            let text = covered.as_ref().and_then(Coverage::text);
+            text.map(|text| SelectedText { text })
         } else {
             None
         };
@@ -753,62 +755,82 @@ impl SelectionModel {
         failure.resume();
     }
 
-    /// The text under `anchor` left the area. When it held an end of the
-    /// selection, the selection moves after the frame, once the texts that
-    /// stay are laid out: see [`keep_what_remains`](Self::keep_what_remains).
-    /// Without a post-frame lane the selection keeps naming the departed
+    /// The area's texts changed as `change` says, in a build or as it ends. While something is
+    /// selected, the selection is settled over them after the frame, once they are laid out: see
+    /// [`settle_selection`](Self::settle_selection). A text that holds no end leaves nothing to
+    /// settle. A text that moved takes the edge of its host's part along at once, in the build that
+    /// moved it.
+    /// Without a post-frame lane a selection keeps naming a departed
     /// text, which selects nothing until the user selects again.
-    fn departed(self: &Rc<Self>, anchor: &SemanticsAnchor) {
-        let holds_an_end = self.selection.borrow().as_ref().is_some_and(|selection| {
-            selection.anchor().text() == anchor || selection.focus().text() == anchor
-        });
-        if !holds_an_end || self.clamp_pending.replace(true) {
+    fn texts_changed(self: &Rc<Self>, change: TextsChange<'_>) {
+        let holds_an_end = |text: &SemanticsAnchor| {
+            self.selection.borrow().as_ref().is_some_and(|selection| {
+                selection.anchor().text() == text || selection.focus().text() == text
+            })
+        };
+        let settles = match change {
+            TextsChange::Joined | TextsChange::Reworded => self.selection.borrow().is_some(),
+            TextsChange::Moved(text) => {
+                for beside in self.registry.settle_beside(text) {
+                    beside.schedule_rebuild();
+                }
+                self.selection.borrow().is_some()
+            }
+            TextsChange::Left(text) => holds_an_end(text),
+        };
+        if !settles || self.settle_pending.replace(true) {
             return;
         }
         let Some(post_frame) = self.post_frame.borrow().clone() else {
-            self.clamp_pending.set(false);
-            tracing::warn!("SelectionArea: no post-frame lane to move a departed selection end");
+            self.settle_pending.set(false);
+            tracing::warn!("SelectionArea: no post-frame lane to settle the selection");
             return;
         };
         let model = Rc::downgrade(self);
         let scheduled = post_frame.schedule(move |_| {
             if let Some(model) = Weak::upgrade(&model) {
-                model.keep_what_remains();
+                model.settle_selection();
             }
         });
         if let Err(error) = scheduled {
-            self.clamp_pending.set(false);
+            self.settle_pending.set(false);
             tracing::warn!(?error, "SelectionArea: the post-frame lane is closed");
         }
     }
 
-    /// Moves each end held by a text that left onto the edge of what the
+    /// Settles the selection over the texts as they are now. While both of its ends are in texts of
+    /// the area, each text is given the part it covers in their order now, and nobody is told: the
+    /// selection is where it was.
+    ///
+    /// Otherwise it moves each end held by a text that left onto the edge of what the
     /// selection still highlights in the texts that stay: an end on the
     /// earlier side moves to the start of the first of them, an end on the
     /// later side to the end of the last; when both ends left, the selection
     /// keeps the direction it was committed in. Nothing left highlighted clears
     /// the selection. The listener hears of the result; the focus stays
     /// where it is.
-    fn keep_what_remains(&self) {
-        self.clamp_pending.set(false);
+    fn settle_selection(&self) {
+        self.settle_pending.set(false);
         if !self.mounted.get() {
             return;
         }
         let Some(selection) = self.selection.borrow().clone() else {
             return;
         };
+        if self.registry.snap(&selection).is_some() {
+            let mut failure = FirstPanic::new();
+            self.republish_ends(&mut failure);
+            failure.resume();
+            return;
+        }
         let ordered = self.ordered();
         let held = |at: &DocumentPosition| ordered.rank_of(at).is_some();
         let (anchor_held, focus_held) = (held(selection.anchor()), held(selection.focus()));
-        if anchor_held && focus_held {
-            return;
-        }
         let highlighted: Vec<DocumentPosition> = ordered
             .iter()
             .filter_map(|text| {
-                let range = text.entry.highlight.borrow().clone()?;
-                let range = range.start.min(text.text.len())..range.end.min(text.text.len());
-                Some([text.at(range.start), text.at(range.end)])
+                let range = text.entry.part.borrow().as_ref()?.bytes();
+                (!range.is_empty()).then(|| [text.at(range.start), text.at(range.end)])
             })
             .flatten()
             .collect();
@@ -860,82 +882,88 @@ impl SelectionModel {
     fn selected_text(&self) -> Option<String> {
         let selection = self.selection.borrow().clone()?;
         let selection = self.registry.snap(&selection)?;
-        Some(self.covered(&selection)?.text())
+        self.covered(&selection)?.text()
     }
 
-    /// Gives each registered text its part of `covered` to highlight, and
-    /// rebuilds only the texts whose part changed. A part that runs to its
-    /// text's end is kept open-ended, so a text edited while selected
-    /// highlights what it holds now; the paragraph bounds it when it builds,
-    /// and its layout paints only the lines it shows. A rebuild that panics
-    /// stops neither the others nor the caller's listener: its failure is
-    /// held in `failure`. While the handles are shown, the first text with
-    /// a part publishes the start for its handle and the last the end.
+    /// Gives each registered text its part of `covered` to highlight, and rebuilds only the texts
+    /// whose part takes other bytes. A part is what bounds it ([`covered_part`]), so a text edited
+    /// while selected highlights what it covers now; its layout paints only the lines it shows. A
+    /// rebuild that panics stops neither the others nor the caller's listener: its failure is
+    /// held in `failure`. While the handles are shown, the first text with a part publishes the
+    /// start for its handle and the last the end.
     fn highlight(&self, covered: Option<&Coverage>, failure: &mut FirstPanic) {
         let shown = self.handles.shown.get();
-        let changed: Vec<Rc<SelectableEntry>> = {
-            let entries = self.registry.entries.borrow();
-            let mut by_entry: Vec<(Option<Range<usize>>, HandleEnds)> =
-                vec![(None, (None, None)); entries.len()];
-            if let Some(covered) = covered {
-                for part in covered.highlighted() {
-                    if let Some((highlight, _)) = by_entry.get_mut(covered.order[part.rank].index) {
-                        let end = if part.to_end {
-                            usize::MAX
-                        } else {
-                            part.range.end
-                        };
-                        *highlight = Some(part.range.start..end);
-                    }
-                }
-                if let (true, Some(((start, _), (end, _)))) = (shown, covered.bounds()) {
-                    if let Some((_, ends)) = by_entry.get_mut(covered.order[start].index) {
-                        ends.0 = Some(self.handles.link(HandleSide::Start));
-                    }
-                    if let Some((_, ends)) = by_entry.get_mut(covered.order[end].index) {
-                        ends.1 = Some(self.handles.link(HandleSide::End));
-                    }
+        let entries = self.registry.entries.borrow().clone();
+        let mut by_entry: Vec<(Option<CoveredPart>, HandleEnds)> =
+            entries.iter().map(|_| (None, (None, None))).collect();
+        if let Some(covered) = covered {
+            for part in covered.highlighted() {
+                if let Some((highlight, _)) = by_entry.get_mut(covered.order[part.rank].index) {
+                    *highlight = Some(part.part());
                 }
             }
-            entries
-                .iter()
-                .zip(by_entry)
-                .filter_map(|(entry, (part, ends))| {
-                    let moved = entry.handles.replace(ends) != ends;
-                    (entry.highlight.replace(part.clone()) != part || moved)
-                        .then(|| Rc::clone(entry))
-                })
-                .collect()
-        };
-        for entry in changed {
-            let rebuild = entry.rebuild.borrow().clone();
-            failure.contain(|| {
-                if let Some(rebuild) = rebuild {
-                    rebuild.schedule(RebuildReason::StateChange);
+            if let (true, Some(((start, _), (end, _)))) = (shown, covered.bounds()) {
+                if let Some((_, ends)) = by_entry.get_mut(covered.order[start].index) {
+                    ends.0 = Some(self.handles.link(HandleSide::Start));
                 }
-            });
+                if let Some((_, ends)) = by_entry.get_mut(covered.order[end].index) {
+                    ends.1 = Some(self.handles.link(HandleSide::End));
+                }
+            }
+        }
+        let mut changed = Vec::new();
+        for (entry, (part, ends)) in entries.into_iter().zip(by_entry) {
+            let bytes =
+                |entry: &SelectableEntry| entry.part.borrow().as_ref().map(CoveredPart::bytes);
+            let before = bytes(&entry);
+            *entry.part.borrow_mut() = part;
+            self.registry.settle_part(&entry);
+            let moved = entry.handles.replace(ends) != ends;
+            if bytes(&entry) != before || moved {
+                changed.push(entry);
+            }
+        }
+        for entry in changed {
+            failure.contain(|| entry.schedule_rebuild());
         }
     }
 }
 
-/// Told the anchor of a text that left an area.
-type DepartureHook = Box<dyn Fn(&SemanticsAnchor)>;
+/// What happened to the texts of an area.
+pub(super) enum TextsChange<'a> {
+    /// A text joined it.
+    Joined,
+    /// This one stands in another widget of a text, or in one of another text.
+    Moved(&'a SemanticsAnchor),
+    /// A text with widgets among its words shows other words, so an end of the selection in it may
+    /// have come to the other side of one of them.
+    Reworded,
+    /// This one left it.
+    Left(&'a SemanticsAnchor),
+}
+
+/// Told of each change of an area's texts.
+type TextsListener = Box<dyn Fn(TextsChange<'_>)>;
 
 /// The texts registered with one area, in registration order.
 #[derive(Default)]
 pub(super) struct SelectionRegistry {
     entries: RefCell<Vec<Rc<SelectableEntry>>>,
-    /// Told the anchor of each text that leaves, once the entries are no
+    /// Told of each change of the texts, once the entries are no
     /// longer borrowed.
-    on_departure: RefCell<Option<DepartureHook>>,
+    on_change: RefCell<Option<TextsListener>>,
 }
 
 impl SelectionRegistry {
     fn register(&self, entry: &Rc<SelectableEntry>) {
-        let mut entries = self.entries.borrow_mut();
-        if !entries.iter().any(|held| Rc::ptr_eq(held, entry)) {
+        {
+            let mut entries = self.entries.borrow_mut();
+            if entries.iter().any(|held| Rc::ptr_eq(held, entry)) {
+                return;
+            }
             entries.push(Rc::clone(entry));
         }
+        self.tell(TextsChange::Joined);
     }
 
     /// Lets `entry` go, with its highlight: a text that moves to another
@@ -950,9 +978,13 @@ impl SelectionRegistry {
         if !left {
             return;
         }
-        entry.highlight.borrow_mut().take();
-        if let Some(on_departure) = self.on_departure.borrow().as_ref() {
-            on_departure(&entry.anchor);
+        entry.part.borrow_mut().take();
+        self.tell(TextsChange::Left(&entry.anchor));
+    }
+
+    fn tell(&self, change: TextsChange<'_>) {
+        if let Some(on_change) = self.on_change.borrow().as_ref() {
+            on_change(change);
         }
     }
 
@@ -974,6 +1006,7 @@ impl SelectionRegistry {
         ))
     }
 }
+
 /// One registered text: the anchor its node declares, its plain text, where
 /// its paragraph is read, the part of it the selection highlights and what
 /// rebuilds it when that part changes.
@@ -983,17 +1016,28 @@ struct SelectableEntry {
     text: RefCell<Rc<str>>,
     /// The byte of each placeholder in the text, with the ordinal of each one a widget fills.
     placeholders: RefCell<Vec<(usize, Option<PlaceholderOrdinal>)>>,
-    /// The text the widget around this one stands in; `None` for a text of the area'"'"'s own.
+    /// The text the widget around this one stands in; `None` for a text of the area's own.
     host: RefCell<Option<InlineHost>>,
     /// Holds the paragraph's id while it is mounted.
     subtree: SubtreeAnchor,
-    highlight: RefCell<Option<Range<usize>>>,
+    /// The part of it the selection covers.
+    part: RefCell<Option<CoveredPart>>,
     /// The links it publishes the selection's start and end under, for the
     /// handles, while it holds them.
     handles: Cell<HandleEnds>,
     /// Made when the text joins; a text that leaves takes it, since what
     /// reads the area can still hold the entry.
     rebuild: RefCell<Option<RebuildHandle>>,
+}
+
+impl SelectableEntry {
+    /// Builds the text again, for the part of it the selection covers.
+    fn schedule_rebuild(&self) {
+        let rebuild = self.rebuild.borrow().clone();
+        if let Some(rebuild) = rebuild {
+            rebuild.schedule(RebuildReason::StateChange);
+        }
+    }
 }
 
 /// The links a text publishes the selection's start and end under.

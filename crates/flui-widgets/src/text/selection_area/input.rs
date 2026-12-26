@@ -31,7 +31,8 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 
 use super::handles::{play_step, run_direction_at};
-use super::order::{ReadingOrder, paragraph_of};
+use super::order::ReadingOrder;
+use super::shown::LaidParagraph;
 use super::{HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel};
 use crate::interaction::actions::ErasedAction;
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
@@ -131,12 +132,8 @@ impl SelectionModel {
         let pipeline = self.pipeline.borrow().clone()?;
         pipeline
             .try_with_layout(|owner| {
-                let (node, paragraph) = paragraph_of(owner, &entry.subtree)?;
-                if !paragraph.painter().has_layout() {
-                    return None;
-                }
-                let to_root = owner.transform_to(node, owner.root_id()?)?;
-                f(paragraph, &to_root, owner.box_size(node)?)
+                let laid = LaidParagraph::of(owner, &entry.subtree)?;
+                f(laid.paragraph, &laid.to_root, laid.size)
             })
             .flatten()
     }
@@ -334,7 +331,11 @@ impl SelectionModel {
     }
 
     /// The position nearest `pointer`, a point of the surface that shows the area.
-    pub(super) fn position_under(&self, ordered: &[Ordered], pointer: Offset<f64>) -> Option<Hit> {
+    pub(super) fn position_under(
+        &self,
+        ordered: &ReadingOrder,
+        pointer: Offset<f64>,
+    ) -> Option<Hit> {
         let pipeline = self.pipeline.borrow().clone()?;
         let global = surface_point_in_root(&pipeline, &self.anchor, pointer)?;
         self.position_at(ordered, global)
@@ -342,17 +343,21 @@ impl SelectionModel {
 
     /// The position nearest `global` (render-root coordinates): in the text
     /// under it, the innermost where one is nested in another, else in the nearest text, nearer by
-    /// line first.
+    /// line first. A text is where the paragraphs around it show it, so one a paragraph clips away
+    /// is under no pointer.
     pub(super) fn position_at(&self, ordered: &ReadingOrder, global: Offset<f64>) -> Option<Hit> {
-        ordered
-            .iter()
-            .enumerate()
-            .filter_map(|(rank, text)| {
-                self.with_paragraph(&text.entry, |paragraph, to_root, size| {
-                    let (x, y) = to_root.try_inverse()?.transform_point(global.dx, global.dy);
+        let pipeline = self.pipeline.borrow().clone()?;
+        let nearest = pipeline.try_with_layout(|owner| {
+            ordered
+                .iter()
+                .enumerate()
+                .filter(|(_, text)| text.presented)
+                .filter_map(|(rank, text)| {
+                    let laid = LaidParagraph::of(owner, &text.entry.subtree)?;
                     // Texts are ranked by distance in root coordinates, so
                     // a scaled ancestor does not shrink its texts' gaps.
-                    let bounds = to_root.transform_rect(&paragraph.shown_bounds(size));
+                    let shown = laid.shown_box(owner)?;
+                    let bounds = shown.rect;
                     let gap = |at: f64, low: f64, high: f64| {
                         if at < low {
                             low - at
@@ -366,23 +371,26 @@ impl SelectionModel {
                         gap(global.dy, bounds.top(), bounds.bottom()),
                         gap(global.dx, bounds.left(), bounds.right()),
                     );
-                    let hit = paragraph.shown_position(Offset::new(x, y), size);
+                    let at = shown.nearest(global);
+                    let (x, y) = laid.to_root.try_inverse()?.transform_point(at.dx, at.dy);
+                    let hit = laid.paragraph.shown_position(Offset::new(x, y), laid.size);
                     Some((
                         distance,
                         rank,
                         Hit {
-                            at: DocumentPosition::new(text.entry.anchor.clone(), hit.offset),
+                            at: text.at(hit.offset),
                             affinity: hit.affinity,
                         },
                     ))
                 })
-            })
-            .min_by(|(a, inner, _), (b, other, _)| {
-                (a.0.total_cmp(&b.0))
-                    .then(a.1.total_cmp(&b.1))
-                    .then(ordered.depth(*other).cmp(&ordered.depth(*inner)))
-            })
-            .map(|(_, _, at)| at)
+                .min_by(|(a, inner, _), (b, other, _)| {
+                    (a.0.total_cmp(&b.0))
+                        .then(a.1.total_cmp(&b.1))
+                        .then(ordered.depth(*other).cmp(&ordered.depth(*inner)))
+                })
+                .map(|(_, _, at)| at)
+        });
+        nearest.flatten()
     }
 
     /// The ends of the `unit` around `at`.
@@ -621,17 +629,10 @@ impl SelectionModel {
     /// Write the selected text to the clipboard.
     fn copy(&self) -> ActionOutcome {
         let clipboard = self.clipboard.borrow().clone();
-        let selection = self.selection.borrow().clone();
-        let (Some(clipboard), Some(selection)) = (clipboard, selection) else {
+        let text = self.selected_text().filter(|text| !text.is_empty());
+        let (Some(clipboard), Some(text)) = (clipboard, text) else {
             return ActionOutcome::NotPerformed;
         };
-        let Some(covered) = self.covered(&selection) else {
-            return ActionOutcome::NotPerformed;
-        };
-        let text = covered.text();
-        if text.is_empty() {
-            return ActionOutcome::NotPerformed;
-        }
         // A copy has nothing to undo when the write fails.
         drop(clipboard.write_text(text));
         ActionOutcome::Performed

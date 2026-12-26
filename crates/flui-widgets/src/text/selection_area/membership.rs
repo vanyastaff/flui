@@ -1,7 +1,7 @@
 //! A mounted text's place in the [`SelectionArea`](super::SelectionArea)
 //! around it.
 
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_objects::SubtreeAnchor;
@@ -11,7 +11,9 @@ use flui_semantics::SemanticsAnchor;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 
 use super::order::InlineHost;
-use super::{Highlight, ScopeData, SelectableEntry, SelectionRegistry, SelectionScope};
+use super::{
+    Highlight, ScopeData, SelectableEntry, SelectionRegistry, SelectionScope, TextsChange,
+};
 
 /// A text's entry in the registry of the area it belongs to. The text's
 /// state holds it while an area is above the text, and gives it up with
@@ -42,11 +44,14 @@ impl SelectionMembership {
         };
         if let Some(membership) = held {
             membership.color = color;
-            membership.entry.host.replace(host);
+            let stands_elsewhere = membership.entry.host.replace(host.clone()) != host;
             if !Rc::ptr_eq(&membership.registry, &registry) {
                 let left = std::mem::replace(&mut membership.registry, registry);
                 left.unregister(&membership.entry);
                 membership.registry.register(&membership.entry);
+            } else if stands_elsewhere {
+                let moved = TextsChange::Moved(&membership.entry.anchor);
+                membership.registry.tell(moved);
             }
             return;
         }
@@ -56,7 +61,7 @@ impl SelectionMembership {
             placeholders: RefCell::default(),
             host: RefCell::new(host),
             subtree: anchor.cloned().unwrap_or_default(),
-            highlight: RefCell::new(None),
+            part: RefCell::new(None),
             handles: Cell::new((None, None)),
             rebuild: RefCell::new(Some(ctx.rebuild_handle())),
         });
@@ -82,8 +87,17 @@ impl SelectionMembership {
         text: Rc<str>,
         placeholders: Vec<(usize, Option<PlaceholderOrdinal>)>,
     ) {
-        self.entry.text.replace(text);
-        self.entry.placeholders.replace(placeholders);
+        let old = self.entry.text.replace(text);
+        let is_other = *old != **self.entry.text.borrow();
+        let hosted = |placeholders: &[(usize, Option<PlaceholderOrdinal>)]| {
+            placeholders.iter().any(|(_, ordinal)| ordinal.is_some())
+        };
+        let hosts = hosted(&placeholders);
+        let hosted_before = hosted(&self.entry.placeholders.replace(placeholders));
+        self.registry.text_replaced(&self.entry, &old);
+        if is_other && (hosts || hosted_before) {
+            self.registry.tell(TextsChange::Reworded);
+        }
     }
 
     /// `child`, the widget at `ordinal` among this text's words, with the texts in it told that
@@ -106,9 +120,7 @@ impl SelectionMembership {
     /// The part of the text the selection covers, `None` where it covers
     /// nothing.
     pub(in crate::text) fn highlight(&self) -> Option<Highlight> {
-        let range = Ref::filter_map(self.entry.highlight.borrow(), Option::as_ref).ok()?;
-        let length = self.entry.text.borrow().len();
-        let range = range.start.min(length)..range.end.min(length);
+        let range = self.entry.part.borrow().as_ref()?.bytes();
         (!range.is_empty()).then(|| Highlight {
             range,
             color: self.color,

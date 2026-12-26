@@ -87,22 +87,9 @@ impl Scene {
         Self { t, heard }
     }
 
-    /// The same area over `content` instead, its state kept.
-    pub(crate) fn replace(&mut self, content: impl Into<BoxedView>) {
-        let app = area(content, &self.heard);
-        self.t.replace_root(app);
-        self.settle();
-    }
-
     /// An area over [`FIRST`] above [`SECOND`].
     fn two_texts() -> Self {
         Self::over(Column::new((Text::new(FIRST), Text::new(SECOND))).boxed())
-    }
-
-    /// Press `chord` to the window's focused element.
-    pub(crate) fn key(&mut self, chord: &str) {
-        self.t.press_keys(&[chord]);
-        self.settle();
     }
 }
 
@@ -119,6 +106,31 @@ impl<S> Scene<S>
 where
     Headless<S>: Target,
 {
+    /// The same area over `content` instead, its state kept.
+    pub(crate) fn replace(&mut self, content: impl Into<BoxedView>) {
+        self.replace_in_one_frame(content);
+        self.settle();
+    }
+
+    /// [`replace`](Self::replace), with the frame that builds `content` and no other.
+    pub(crate) fn replace_in_one_frame(&mut self, content: impl Into<BoxedView>) {
+        let app = area(content, &self.heard);
+        self.t.replace_root(app);
+    }
+
+    /// Press `chord` to the window's focused element.
+    pub(crate) fn key(&mut self, chord: &str) {
+        let mut keys = Keys::new();
+        for key in chord.split('+') {
+            keys = keys.down(key);
+        }
+        for key in chord.rsplit('+') {
+            keys = keys.up(key);
+        }
+        self.t.perform(&Gesture::new().keys(keys).build());
+        self.settle();
+    }
+
     /// The laid-out paragraphs, in tree order.
     pub(crate) fn paragraphs(&mut self) -> Vec<Shown> {
         paragraphs(&mut self.t)

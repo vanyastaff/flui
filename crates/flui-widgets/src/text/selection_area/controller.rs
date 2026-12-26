@@ -133,6 +133,7 @@ impl SelectionController {
         self.area().map_or_else(Vec::new, |area| {
             area.ordered()
                 .iter()
+                .filter(|text| text.presented)
                 .map(|text| text.entry.anchor.clone())
                 .collect()
         })
@@ -153,7 +154,7 @@ impl SelectionController {
         for end in [selection.anchor(), selection.focus()] {
             let text = ordered
                 .iter()
-                .find(|text| text.entry.anchor == *end.text())
+                .find(|text| text.presented && text.entry.anchor == *end.text())
                 .ok_or_else(|| SelectError::UnknownText(end.text().clone()))?;
             if text_boundaries::grapheme_floor(&text.text, end.byte()) != end.byte() {
                 return Err(SelectError::NotABoundary {
