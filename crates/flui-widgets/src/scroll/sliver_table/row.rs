@@ -6,7 +6,9 @@ use std::rc::Rc;
 use flui_foundation::ViewKey;
 use flui_foundation::geometry::Radius;
 use flui_objects::{ColumnContent, RenderTable, TrackSize};
-use flui_painting::styling::{BorderSide, BoxDecoration, TableBorder};
+use flui_painting::styling::{
+    BorderRadius, BorderRadiusExt as _, BorderSide, BoxDecoration, TableBorder,
+};
 use flui_painting::typography::TextBaseline;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
@@ -161,6 +163,10 @@ impl RowBorder {
             ),
         };
         let mut outer = *border;
+        // A row draws some of the sides, and a border of several colours has square corners.
+        if !is_of_one_color(border) {
+            outer.border_radius = BorderRadius::ZERO;
+        }
         if !is_first {
             outer.top = BorderSide::NONE;
             outer.border_radius.top_left = Radius::ZERO;
@@ -177,4 +183,16 @@ impl RowBorder {
             line_below,
         }
     }
+}
+
+/// Whether the outer sides of `border` that paint have one colour.
+fn is_of_one_color(border: &TableBorder) -> bool {
+    let sides = [border.top, border.right, border.bottom, border.left];
+    let mut colors = sides
+        .iter()
+        .filter(|side| side.style.is_solid() && side.width > 0.0)
+        .map(|side| side.color);
+    colors
+        .next()
+        .is_none_or(|first| colors.all(|color| color == first))
 }

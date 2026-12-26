@@ -210,7 +210,7 @@ measures nothing, and reads nothing of what the cells are laid out by.
   each from the row where it is widest. Those are views made to be measured, in a sliver of no extent
   at the head of the group, under `Offstage` and `ExcludeFocus`: laid out, not painted, hit, focused
   or announced.
-- **The record belongs to what was measured.** The table's state reads the columns, the `widest`
+- **The record belongs to what was measured.** With a content column, the state reads the columns, the `widest`
   cells, the text scaler, the font weight adjustment, the default text style, the locale and the text
   direction, and a change of any starts a new open record, which the rows of the band measure. What
   the cells carry themselves the table cannot see, so it takes it as a value:

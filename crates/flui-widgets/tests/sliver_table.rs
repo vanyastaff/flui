@@ -415,7 +415,8 @@ fn borders(header: bool, rows: usize) -> (Vec<[f64; 6]>, Vec<f64>) {
         match &command.op {
             DrawOp::Line { p1, p2, paint } => {
                 assert_eq!(paint.color, Color::BLUE);
-                assert_eq!((p1.x, p2.x, p1.y), (0.0, 400.0, p2.y));
+                // Between the inner edges of the left and the right side.
+                assert_eq!((p1.x, p2.x, p1.y), (4.0, 398.0, p2.y));
                 lines.push(p1.y);
             }
             DrawOp::Rect { paint, .. } | DrawOp::DRRect { paint, .. } => {
@@ -461,6 +462,30 @@ fn a_border_is_drawn_once_around_and_between_the_rows() {
         borders(true, 0),
         (vec![[1.0, 3.0, 4.0, 2.0, 8.0, 8.0]], vec![])
     );
+}
+
+/// `TableBorder::border_radius` rounds a border of one colour alone, whichever sides a row draws.
+#[test]
+fn a_border_of_two_colors_is_square_at_every_row() {
+    let red = BorderSide::new(Color::RED, 1.0, BorderStyle::Solid);
+    let hidden = BorderSide::new(Color::BLUE, 0.0, BorderStyle::Solid);
+    for (top, right, radius) in [(red, line(1.0), 0.0), (line(1.0), hidden, 8.0)] {
+        let border = TableBorder::new(top, right, line(1.0), line(1.0), red, red)
+            .with_border_radius(BorderRadius::circular(8.0));
+        let extent = RowExtent::fixed(40.0);
+        let table = SliverTable::new([TrackSize::Flex(1.0)], extent, 2, |_| {
+            TableRow::new(vec![SizedBox::new(10.0, 10.0).boxed()])
+        });
+        let mut t = Tester::mount(CustomScrollView::new((table.border(border),)));
+        t.pump();
+        let radii = t.frame().read_all::<RenderTable, _>(|table| {
+            let radius = table.border().expect("each row has a border").border_radius;
+            (radius.top_left.x, radius.bottom_right.x)
+        });
+        let radii: Vec<_> = radii.into_iter().map(|(_, radii)| radii).collect();
+        assert_eq!(radii, [(radius, 0.0), (0.0, radius)]);
+        t.finish();
+    }
 }
 
 /// A tap beside the cells of the header does not go through it to the row under it.

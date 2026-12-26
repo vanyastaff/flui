@@ -52,7 +52,7 @@ impl Inputs {
         given: Option<&Rc<dyn MeasuredBy>>,
         ctx: &dyn BuildContext,
     ) -> Self {
-        let is_by_content = columns.iter().any(TrackSize::is_by_content);
+        let is_by_content = columns.iter().any(TrackSize::reads_content);
         Self {
             columns: Rc::clone(columns),
             cells: is_by_content.then(|| CellInputs::read(given, ctx)),
@@ -96,7 +96,8 @@ impl CellInputs {
     }
 }
 
-/// The record of the present [`Inputs`], open until the rows that measured it filled a window.
+/// The record of the present [`Inputs`], open until the rows that measured it filled a window, and
+/// closed from the start where no column is as wide as its content.
 pub(super) struct WidthRecord(Rc<Shared>);
 
 struct Shared {
