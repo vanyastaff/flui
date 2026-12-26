@@ -33,6 +33,7 @@ impl<K: LazyKey> KeySlots<K> {
         PD: LazyParentData<Key = K> + Default,
     {
         self.entries.clear();
+        self.entries.reserve(ctx.child_count());
         self.entries
             .extend((0..ctx.child_count()).filter_map(|slot| {
                 let data = ctx.child_parent_data(slot)?;

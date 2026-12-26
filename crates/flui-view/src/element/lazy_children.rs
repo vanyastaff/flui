@@ -455,6 +455,7 @@ impl<K: LazyKey> LazyChildren<K> {
         scope: &mut ServiceScope<'_, '_>,
     ) {
         self.keys.clear();
+        self.keys.reserve(self.old.len());
         self.keys.extend(
             self.old
                 .iter()
@@ -578,6 +579,7 @@ impl<K: LazyKey> LazyChildren<K> {
             })
         };
         self.spare.clear();
+        self.spare.reserve(old.len());
         self.spare.extend(
             old.iter()
                 .filter(|old| old.carried_over)
@@ -740,6 +742,7 @@ struct Merge<'a, K: LazyKey> {
 impl<'a, K: LazyKey> Merge<'a, K> {
     fn of(residents: &'a mut Vec<Resident<K>>, spare: &'a mut Vec<Resident<K>>) -> Self {
         spare.clear();
+        spare.reserve(residents.len());
         Self {
             residents,
             merged: spare,
