@@ -5,6 +5,10 @@
 - **Revised:** 2026-12-24: the pipelines are an entry of the warm-up's list, where a worker built them (ADR-0513 §4).
 - **Revised:** 2026-12-25: §1's op carries no mapping to the root, which was the identity in every one (ADR-0102 §3).
 - **Superseded-by:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) for §2 the graph the passes join (the frame graph) and the tile (a transient of that graph)
+- **Superseded-by:** [ADR-0545](ADR-0545-a-draws-blur-is-measured-in-its-own-space-and-the-map-carries-it-whole.md)
+  for §1's deviation of each axis and §2's two axis passes, where a blur leans across the device's axes:
+  the op holds what the map makes of its deviation, an elevation's shadow lands where the map takes half
+  an elevation, and the second pass runs along a line
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md) (the
   `RenderGraph` that schedules, aliases and discards the chain's passes),
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the

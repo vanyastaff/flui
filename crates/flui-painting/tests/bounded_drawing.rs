@@ -27,7 +27,7 @@ fn red() -> Paint {
 /// Fails against a canvas that adds up the commands of a bounded drawing: the frame that made
 /// it and the one that measured it then keep other scenes.
 pub(crate) fn a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured() {
-    let rect = |rect| Some(DamageExtent::rect(rect));
+    let rect = |rect| Some(DamageExtent::Bounded(rect));
     let upside_down = Rect {
         min: BOUND.max,
         max: BOUND.min,
@@ -93,10 +93,7 @@ pub(crate) fn a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured() {
             runs
         };
         let close = |reached: Option<DamageExtent>, how: &str| match (reached, expected) {
-            (
-                Some(DamageExtent::Bounded { rect, spread: 0.0 }),
-                Some(DamageExtent::Bounded { rect: expected, .. }),
-            ) => assert!(
+            (Some(DamageExtent::Bounded(rect)), Some(DamageExtent::Bounded(expected))) => assert!(
                 rect.expand(1e-9).contains_rect(&expected)
                     && expected.expand(1e-9).contains_rect(&rect),
                 "{name}, {how}: {rect:?}"
@@ -255,7 +252,9 @@ pub(crate) fn a_bounded_drawing_is_a_scope_of_its_canvas() {
             let list = canvas.finish();
             assert_eq!(
                 list.damage_extent(),
-                Some(DamageExtent::rect(Rect::from_ltrb(5.0, 0.0, 105.0, 100.0))),
+                Some(DamageExtent::Bounded(Rect::from_ltrb(
+                    5.0, 0.0, 105.0, 100.0
+                ))),
                 "{name}"
             );
             assert_eq!(
@@ -339,7 +338,7 @@ pub(crate) fn a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leave
         assert_eq!(recorded.list.len(), 1, "{name}");
         assert_eq!(
             recorded.list.damage_extent(),
-            Some(DamageExtent::rect(small)),
+            Some(DamageExtent::Bounded(small)),
             "{name}: where the painter put them"
         );
     }
@@ -419,8 +418,8 @@ pub(crate) fn a_bound_adds_no_volatile_part_and_no_empty_drawing() {
             canvas.draw_texture(texture, picture, None, FilterQuality::Low, 1.0);
         });
     });
-    assert_eq!(list.damage_extent(), Some(DamageExtent::rect(BOUND)));
-    assert_eq!(list.volatile_extent(), Some(DamageExtent::rect(picture)));
+    assert_eq!(list.damage_extent(), Some(DamageExtent::Bounded(BOUND)));
+    assert_eq!(list.volatile_extent(), Some(DamageExtent::Bounded(picture)));
 
     let mut nothing = record(|canvas| canvas.draw_within(BOUND, |_| {}));
     assert!(nothing.is_empty());
@@ -428,7 +427,7 @@ pub(crate) fn a_bound_adds_no_volatile_part_and_no_empty_drawing() {
     let small = Rect::from_ltrb(0.0, 0.0, 1.0, 1.0);
     let mut list = record(|canvas| canvas.draw_rect(small, &red()));
     list.append(&mut nothing);
-    assert_eq!(list.damage_extent(), Some(DamageExtent::rect(small)));
+    assert_eq!(list.damage_extent(), Some(DamageExtent::Bounded(small)));
 }
 
 /// Whether `draw`, in a bound of [`BOUND`], is refused, and with which words.

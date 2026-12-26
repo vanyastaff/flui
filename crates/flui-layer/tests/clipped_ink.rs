@@ -154,31 +154,15 @@ fn area_in(quad: [Point<f64>; 4], pixel: Rect<f64>) -> f64 {
     twice.abs() / 2.0
 }
 
-/// How far `at` stands from `quad`, a convex polygon, 0 inside it.
-fn distance_to(quad: [Point<f64>; 4], at: Point<f64>) -> f64 {
-    let cross = |from: Point<f64>, to: Point<f64>, at: Point<f64>| {
-        (to.x - from.x) * (at.y - from.y) - (to.y - from.y) * (at.x - from.x)
-    };
-    let sides = [0, 1, 2, 3].map(|side| (quad[side], quad[(side + 1) % 4]));
-    let turns = sides.map(|(from, to)| cross(from, to, at));
-    if turns.iter().all(|&turn| turn >= 0.0) || turns.iter().all(|&turn| turn <= 0.0) {
-        return 0.0;
-    }
-    sides
-        .map(|(from, to)| {
-            let (along_x, along_y) = (to.x - from.x, to.y - from.y);
-            let long = along_x * along_x + along_y * along_y;
-            let part = ((at.x - from.x) * along_x + (at.y - from.y) * along_y) / long;
-            let part = part.clamp(0.0, 1.0);
-            (at.x - from.x - along_x * part).hypot(at.y - from.y - along_y * part)
-        })
-        .into_iter()
-        .fold(f64::INFINITY, f64::min)
+/// How far `at` stands from `rect`, 0 inside it.
+fn distance_to(rect: Rect<f64>, at: Point<f64>) -> f64 {
+    let past = |low: f64, at: f64, high: f64| (low - at).max(at - high).max(0.0);
+    past(rect.min.x, at.x, rect.max.x).hypot(past(rect.min.y, at.y, rect.max.y))
 }
 
 /// The pixels of the surface that show some of the ink through the clip, as the renderer draws
-/// them: each covers a part of the pixel, and it multiplies the two. A blur is as wide along both
-/// axes of the surface, three sigmas by the longer side the map makes of a unit.
+/// them: each covers a part of the pixel, and it multiplies the two. A blur reaches three sigmas
+/// around the ink in its own space, and the map carries it (ADR-0545 §1).
 fn pixels(case: &Case) -> Vec<Rect<f64>> {
     let map = case.map();
     let quad = |rect: Rect<f64>| {
@@ -194,13 +178,13 @@ fn pixels(case: &Case) -> Vec<Rect<f64>> {
         })
     };
     let (clip, ink) = (quad(case.clip), quad(case.ink));
-    let m = &map.m;
-    let blurred = 3.0 * case.sigma * m[0].hypot(m[1]).max(m[4].hypot(m[5]));
+    let back = map.try_inverse().expect("a map of full rank");
+    let blurred = 3.0 * case.sigma;
     let window = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let Some(near) = map
         .transform_rect(&case.clip)
         .expand(1.0)
-        .intersect(&map.transform_rect(&case.ink).expand(1.0 + blurred))
+        .intersect(&map.transform_rect(&case.ink.expand(blurred)).expand(1.0))
         .and_then(|near| near.intersect(&window))
     else {
         return Vec::new();
@@ -211,7 +195,10 @@ fn pixels(case: &Case) -> Vec<Rect<f64>> {
         let mut left = near.min.x.floor();
         while left < near.max.x {
             let pixel = Rect::from_xywh(left, top, 1.0, 1.0);
-            let inked = area_in(ink, pixel) > 1e-6 || distance_to(ink, pixel.center()) < blurred;
+            let centre = pixel.center();
+            let (x, y) = back.transform_point(centre.x, centre.y);
+            let inked =
+                area_in(ink, pixel) > 1e-6 || distance_to(case.ink, Point::new(x, y)) < blurred;
             if inked && area_in(clip, pixel) > 1e-6 {
                 shown.push(pixel);
             }

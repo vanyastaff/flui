@@ -28,7 +28,7 @@ struct InstanceInput {
     @location(5) outer_radii_x: vec4<f32>,         // Local X corner radii [tl, tr, br, bl]
     @location(6) outer_radii_y: vec4<f32>,         // Local Y corner radii [tl, tr, br, bl]
     @location(7) inner_and_offset: vec4<f32>,      // [inner_local_w, inner_local_h, dev_offset_x, dev_offset_y]
-    @location(8) blur_and_spread: vec2<f32>,       // [device_blur_sigma, local_spread]
+    @location(8) blur_and_spread: vec2<f32>,       // [local_blur_sigma, local_spread]
     @location(9) flags_and_depth: vec2<u32>,       // [SHADOW_FLAG_* and the clip entry, early-Z depth bits]
     @location(10) shadow_color: vec4<f32>,         // Linear RGBA
 }
@@ -56,12 +56,10 @@ struct Viewport {
 @group(0) @binding(0)
 var<uniform> viewport: Viewport;
 
-// The blur of a shape is its coverage convolved with an isotropic Gaussian of `sigma` device
-// pixels (ADR-0479). It is evaluated in the shape's own axes scaled to device pixels
-// (`shadowFrameScale`). Where the map's columns are orthogonal (a rotation or reflection of a
-// per-axis scale) that frame is the device's up to a turn, so the Gaussian stays isotropic and
-// the result is the convolution; under a shear the frame stretches the Gaussian and the result
-// is an approximation (ADR-0479 §3). `sd = sigma * sqrt(2)` is the scale every `erf` term takes.
+// The blur of a shape is its coverage convolved with a Gaussian of `sigma` units of the shape's own
+// space, and the map carries both to the device (ADR-0545 §1). It is evaluated in that space, at the
+// place the inverse map takes the pixel to, so the result is the convolution under every map,
+// a shear too. `sd = sigma * sqrt(2)` is the scale every `erf` term takes.
 
 /// `erf` to 2.4e-4, one square root (Vello's and Impeller's `erf7`).
 fn erf7(x: f32) -> f32 {
@@ -69,15 +67,6 @@ fn erf7(x: f32) -> f32 {
     let yy = y * y;
     let z = y + (0.24295 + (0.03395 + 0.0104 * yy) * yy) * (y * yy);
     return z / sqrt(1.0 + z * z);
-}
-
-/// Device pixels per local unit across each pair of faces: the distance to a face in device
-/// pixels is the local distance times this, under any invertible linear map.
-fn shadowFrameScale(inv_linear: vec4<f32>) -> vec2<f32> {
-    return vec2<f32>(
-        1.0 / max(length(inv_linear.xz), 1e-12),
-        1.0 / max(length(inv_linear.yw), 1e-12),
-    );
 }
 
 /// The exact convolution of the sharp box of half extent `b`: the product of its two edges'
@@ -166,7 +155,7 @@ fn rowIntegratedCoverage(
 }
 
 /// Coverage of the box `b` with corner radii `rx`, `ry` (`[tl, tr, br, bl]`) at `p`, blurred
-/// by `sigma`; all in device pixels of the shape's axes. A sharp box, and a rounded one where no
+/// by `sigma`; all in the shape's own units. A sharp box, and a rounded one where no
 /// corner is in reach, is the exact product of its edges; near a rounded corner it integrates
 /// rows.
 fn blurredBoxCoverage(
@@ -339,7 +328,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let inv_m = mat2x2<f32>(in.inv_linear.xy, in.inv_linear.zw);
     let is_inset = (in.flags & SHADOW_FLAG_INSET) != 0u;
     let is_superellipse = (in.flags & SHADOW_FLAG_SUPERELLIPSE) != 0u;
-    let sigma_dev = in.blur_and_spread.x;
+    let sigma = in.blur_and_spread.x;
     let spread_local = in.blur_and_spread.y;
     let offset_dev = in.inner_and_offset.zw;
 
@@ -377,7 +366,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             );
 
             let hole_p = inv_m * (in.d_dev - offset_dev);
-            if (sigma_dev <= 1e-5) {
+            if (sigma <= 0.0) {
                 let hole_field = shadowShapeDeviceField(
                     hole_p,
                     inner_b,
@@ -394,13 +383,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                     align,
                 );
             } else {
-                let frame = shadowFrameScale(in.inv_linear);
                 let inner_lit = blurredBoxCoverage(
-                    hole_p * frame,
-                    inner_b * frame,
-                    inner_rx * frame.x,
-                    inner_ry * frame.y,
-                    sigma_dev,
+                    hole_p,
+                    inner_b,
+                    inner_rx,
+                    inner_ry,
+                    sigma,
                     is_superellipse,
                 );
                 shadow_alpha = outer_cov * (1.0 - inner_lit);
@@ -412,7 +400,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // The distance field draws the shape's own anti-aliased edge: the hard shadow and
         // every mask style but the plain blur.
         var shape_alpha = 0.0;
-        if (sigma_dev <= 1e-5 || mask_style != 0u) {
+        if (sigma <= 0.0 || mask_style != 0u) {
             let field = shadowShapeDeviceField(
                 sample_p,
                 in.local_size * 0.5,
@@ -424,14 +412,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             shape_alpha = 1.0 - smoothstep(-0.5, 0.5, field.x);
         }
         var blur_alpha = shape_alpha;
-        if (sigma_dev > 1e-5) {
-            let frame = shadowFrameScale(in.inv_linear);
+        if (sigma > 0.0) {
             blur_alpha = blurredBoxCoverage(
-                sample_p * frame,
-                in.local_size * 0.5 * frame,
-                in.outer_radii_x * frame.x,
-                in.outer_radii_y * frame.y,
-                sigma_dev,
+                sample_p,
+                in.local_size * 0.5,
+                in.outer_radii_x,
+                in.outer_radii_y,
+                sigma,
                 is_superellipse,
             );
         }

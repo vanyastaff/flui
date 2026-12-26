@@ -993,9 +993,7 @@ fn extents_are_finite(list: &DisplayList) -> bool {
     let bounds_finite = list.bounds().is_none_or(|rect| rect.is_finite());
     let damage_finite = match list.damage_extent() {
         None | Some(flui_painting::DamageExtent::Unbounded) => true,
-        Some(flui_painting::DamageExtent::Bounded { rect, spread }) => {
-            rect.is_finite() && spread.is_finite()
-        }
+        Some(flui_painting::DamageExtent::Bounded(rect)) => rect.is_finite(),
     };
     bounds_finite && damage_finite
 }
@@ -1239,7 +1237,7 @@ pub(crate) fn a_measure_hands_back_what_a_callers_code_may_drop() {
     use flui_painting::scene3d::{Camera3d, Scene3d};
 
     let rect = Rect::from_xywh(0.0, 0.0, 400.0, 400.0);
-    let extent = |rect| Some(DamageExtent::Bounded { rect, spread: 0.0 });
+    let extent = |rect| Some(DamageExtent::Bounded(rect));
     let mut measuring = MeasuringCanvas::new();
     let paragraph = paragraph_that_panics_on_drop();
     let canvas = measuring.start_at(Offset::new(7.0, 9.0));

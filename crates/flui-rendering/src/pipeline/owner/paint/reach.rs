@@ -63,8 +63,7 @@ impl Reach {
     pub(super) fn of_run(extent: Option<DamageExtent>) -> Self {
         match extent {
             None => Self::Nothing,
-            Some(DamageExtent::Bounded { rect, spread }) => Self::Within(rect).grown(spread),
-            Some(DamageExtent::Unbounded) => Self::Unbounded,
+            Some(extent) => extent.covering_rect().map_or(Self::Unbounded, Self::Within),
         }
     }
 
@@ -1149,17 +1148,13 @@ mod tests {
     fn ink_or_a_clip_that_is_not_finite_bounds_nothing() {
         let endless = Rect::from_min_max(Point::new(0.0, 0.0), Point::new(f64::INFINITY, 10.0));
         assert_eq!(
-            Reach::of_run(Some(DamageExtent::Bounded {
-                rect: endless,
-                spread: 0.0,
-            })),
+            Reach::of_run(Some(DamageExtent::Bounded(endless))),
             Reach::Unbounded,
         );
         assert_eq!(
-            Reach::of_run(Some(DamageExtent::Bounded {
-                rect: rect(0.0, 0.0, 10.0, 10.0),
-                spread: 2.0,
-            })),
+            Reach::of_run(Some(DamageExtent::Bounded(
+                rect(0.0, 0.0, 10.0, 10.0).expand(2.0)
+            ))),
             Reach::Within(rect(-2.0, -2.0, 12.0, 12.0)),
         );
         assert_eq!(Reach::of_run(None), Reach::Nothing);

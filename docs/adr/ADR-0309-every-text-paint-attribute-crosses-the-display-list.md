@@ -18,6 +18,8 @@
   joins), [ADR-0149](ADR-0149-interpolation-contracts.md) (`TextStyle` interpolation),
   [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md) (the
   command representation the new op follows)
+- **Superseded-by:** [ADR-0545](ADR-0545-a-draws-blur-is-measured-in-its-own-space-and-the-map-carries-it-whole.md)
+  for §4's conversion of a text shadow's sigma by the transform's largest scale
 - **Revised:** 2026-12-23: §4 is the rule of a box decoration's shadow too, whose blur radius was
   an elevation until `DrawOp::BoxShadow` took a `BlurSigma`; the clamps it gives the engine are for
   text. 2026-12-24: §1 names what a style paints, not how it holds it.

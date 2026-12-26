@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::Geometry;
 use super::links::{Link, Links, Map};
-use super::reach::{Reach, blurred, clipped, filtered, mapped, meet, pixels_of};
+use super::reach::{Reach, clipped, filtered, mapped, meet, pixels_of};
 use super::scope::Scope;
 use super::to_surface::ToSurface;
 use crate::damage::sweep::Sweep;
@@ -22,16 +22,15 @@ use crate::scene::version::Address;
 /// the chain stands beside what a clip left ([`ToSurface::turned`]) and by those pixels.
 pub(super) fn landed(ctm: &Matrix4, scope: Scope, carried: f64) -> Reach {
     match scope.local {
-        Reach::Rect(rect) => blurred(ctm, rect, scope.spread)
+        Reach::Rect(rect) => mapped(ctm, rect)
             .spread(scope.kernel + ToSurface::of(ctm).turned(scope.turned) + carried),
         other => other,
     }
 }
 
 /// `scope`, in the innermost space of `links` (listed outermost first), mapped
-/// out through each of them to the surface, grown by its kernel and by what a
-/// blur in it reaches along the shorter axis once mapped and before the links'
-/// clips and filters: the spread of the filters and blurs inside it, which bounds
+/// out through each of them to the surface, grown by its kernel once mapped and before the links'
+/// clips and filters: the device pixels of the filters inside it, which bounds
 /// in a local space cannot hold. Each moving translation of the chain grows what
 /// it holds by one device pixel more, the clips, filters and extents inside it
 /// with the reach (ADR-0425 §3).

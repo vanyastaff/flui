@@ -234,7 +234,7 @@ platform-contract and frame-transaction changes (ADR-0082, ADR-0083); ordering i
   `damage_meeting_a_foreground_blur_takes_its_footprint`,
   `a_shrunk_blurs_footprint_reaches_the_renderers_kernel`,
   `layers_that_paint_transparent_pixels_damage_everything`,
-  `a_shadow_under_a_non_uniform_scale_damages_its_blur_on_both_axes`,
+  `a_shadow_under_a_non_uniform_scale_damages_its_blur_along_each_axis`,
   `a_leader_move_damages_its_follower`, `damage_meeting_a_backdrop_includes_the_backdrop`,
   `damage_disjoint_from_a_backdrop_does_not_expand`, `damage_over_threshold_is_full`,
   `off_retains_nothing_and_is_always_full`, `a_boundary_stamped_twice_is_full`),
@@ -243,7 +243,7 @@ platform-contract and frame-transaction changes (ADR-0082, ADR-0083); ordering i
   `pipeline_frames_diff_to_the_changed_boundary_rect` end to end); `flui-painting`'s
   `a_color_fill_makes_the_extent_unbounded`, `paragraph_extent_covers_every_rasterized_glyph`,
   `stroke_and_shadow_extents_cover_their_outsets`,
-  `shadow_extent_spreads_by_the_largest_scale_on_both_axes`,
+  `a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart`,
   `fill_style_lines_and_points_reach_their_stroke_width`, `atlas_extent_covers_the_sprite_destination`; `flui-app`'s raster-lane tests
   `a_changed_boundary_reaches_the_backend_as_a_dirty_rect`, `an_identical_scene_does_not_present`,
   `damage_off_sends_every_frame_full_and_retains_nothing`, `the_damage_variable_selects_the_mode`.

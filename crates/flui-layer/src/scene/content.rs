@@ -6,7 +6,7 @@ use flui_foundation::geometry::Rect;
 use flui_foundation::{PopupId, RenderId};
 use flui_painting::paint::Paint;
 use flui_painting::paint::TextureId;
-use flui_painting::{DamageExtent, DisplayList, DrawOp};
+use flui_painting::{DisplayList, DrawOp};
 use smallvec::SmallVec;
 
 use super::geometry::{Reach, Scope};
@@ -67,9 +67,6 @@ pub struct Chunk {
     version: ContentVersion,
     commands: DisplayList,
     bounds: Bounds,
-    /// How far a blur in it reaches, already in `bounds`, equally in every direction of the
-    /// surface ([`Scope::spread`]).
-    spread: f64,
     textures: SmallVec<[TextureId; 1]>,
     reads_destination: bool,
 }
@@ -91,7 +88,6 @@ impl Chunk {
             version,
             commands,
             bounds: Bounds::Finite(Rect::ZERO),
-            spread: 0.0,
             textures: SmallVec::new(),
             reads_destination: false,
         };
@@ -122,7 +118,6 @@ impl Chunk {
     /// so a caller runs this with no borrow held.
     pub(crate) fn empty(&mut self) {
         self.bounds = Bounds::Finite(Rect::ZERO);
-        self.spread = 0.0;
         self.reads_destination = false;
         self.textures.clear();
         self.commands.clear();
@@ -138,10 +133,6 @@ impl Chunk {
     fn measure(&mut self) {
         let commands = &self.commands;
         let extent = commands.damage_extent();
-        self.spread = match extent {
-            Some(DamageExtent::Bounded { spread, .. }) => spread,
-            Some(DamageExtent::Unbounded) | None => 0.0,
-        };
         self.bounds = match extent {
             None => Bounds::Finite(Rect::ZERO),
             Some(extent) => match extent.covering_rect() {
@@ -198,10 +189,7 @@ impl Chunk {
 
     /// What replaying it draws, in the boundary's space.
     pub(crate) fn scope(&self) -> Scope {
-        Scope {
-            spread: self.spread,
-            ..Scope::drawn(Reach::of(self.bounds))
-        }
+        Scope::drawn(Reach::of(self.bounds))
     }
 
     /// The external textures it draws, each once.

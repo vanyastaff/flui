@@ -620,8 +620,8 @@ fn scene_patch_damage() {
                 d::an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares,
             ),
             (
-                "a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both",
-                d::a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both,
+                "a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box",
+                d::a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box,
             ),
             (
                 "a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel",

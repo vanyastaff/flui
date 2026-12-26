@@ -10,6 +10,8 @@
   for §4's `PointMode::Lines` segment-by-segment dispatch when `points.len() >= 4` and the paint
   classifies as `SingleCoverage::Required` only: those pairs fold into one multi-subpath stroked
   `Path` so crossing segments share one depth step and blend once.
+- **Superseded-by:** [ADR-0545](ADR-0545-a-draws-blur-is-measured-in-its-own-space-and-the-map-carries-it-whole.md)
+  for §2's condition of a conformal transform and its deviation of each device axis
 - **Revised:** 2026-12-24: no first set is named in the consequences, since there is none (ADR-0513).
 - **Related:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   (analytic SDF instances),
@@ -134,9 +136,7 @@ pub struct MaskFilter {
 
 `MaskFilter::blur(style: BlurStyle, sigma: f64) -> Option<Self>` returns `None` when
 `!sigma.is_finite() || sigma <= 0.0` (ADR-0447). `sigma` is in logical pixels, matching
-`dart:ui` `MaskFilter.blur`; the engine scales it to device pixels along each device axis by the
-norm of that axis's row of the active transform's linear part
-(`GpuStateStack::device_blur_scales`, §2).
+`dart:ui` `MaskFilter.blur`; the map of the draw carries the blur with the shape (ADR-0545).
 
 `Paint` gains `pub mask_filter: Option<MaskFilter>` (default `None`) and builder
 `Paint::with_mask_filter(mut self, filter: MaskFilter) -> Self`. `display_list/fingerprint.rs`
@@ -145,14 +145,13 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
 ### §2 Analytic SDF blur and path mask blur in `flui-engine`
 
 - **SDF shapes (`draw_rect`, `draw_rrect`, `draw_circle`, `draw_oval`, `draw_rsuperellipse`)**:
-  when `paint.mask_filter` is `Some(filter)` with a solid `SrcOver` fill (no shader) under a
-  conformal 2D transform (orthogonal basis columns of equal length, where both device-axis row
-  norms equal `max_scale` and the local Gaussian stays isotropic in device pixels), the engine
+  when `paint.mask_filter` is `Some(filter)` with a solid `SrcOver` fill (no shader) under an
+  affine transform of full rank, the engine
   encodes `BlurStyle` in two unused bits of `ShadowInstance::flags`
   (`shaders/effects/shadow.wgsl`, bits 2 and 3; bits 0 and 1 hold `SHADOW_FLAG_INSET` and
   `SHADOW_FLAG_SUPERELLIPSE`). Because `ShadowInstance` already carries four independent
   elliptical radii (`outer_radii_x`, `outer_radii_y`), an inverse 2x2 affine (`inv_linear`) and
-  `device_blur_sigma`, from which its shader blurs the shape by its convolution
+  the sigma, from which its shader blurs the shape by its convolution
   ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)),
   analytic `MaskFilter` adds zero new pipelines and
   zero extra render passes:
@@ -161,13 +160,13 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
     shape over the blurred mask, avoiding the 1-px AA-edge dip of `max`)
   - `Outer`: `blur_alpha * (1.0 - shape_alpha)`
   - `Inner`: `blur_alpha * shape_alpha`
-- **Arbitrary paths, lines, strokes, non-`SrcOver` blends, non-conformal transforms, and shader
-  fills**: any shape draw with `paint.mask_filter` past the conformal solid `SrcOver` fill route
+- **Arbitrary paths, lines, strokes, non-`SrcOver` blends, and shader
+  fills**: any shape draw with `paint.mask_filter` past the solid `SrcOver` fill route
   converts its outline to `Path` and shares the path coverage-blur route. The engine rasterizes
   the draw's coverage into an aliased render-graph transient (ADR-0429), blurs it with the
   existing separable Gaussian pass (at most 2 passes), and composites with the `BlurStyle` mask
-  formula above. The pass along each device axis takes `sigma` times that axis's scale, the norm
-  of its row of the transform's linear part (`device_mask_sigma`). Destination-replacing and
+  formula above. The passes hold the covariance the map makes of `sigma` (ADR-0545 §2).
+  Destination-replacing and
   saturating Porter-Duff modes (`Clear`, `Src`, `SrcIn`, `SrcOut`, `DstIn`, `DstAtop`,
   `Modulate`, `Plus`) composite through `blend_porter_duff_covered` so partial blur coverage
   feathers the blend and zero coverage outside the halo leaves the destination untouched. A
@@ -243,11 +242,11 @@ continuous through the corners.
 | Extra render passes for path with `MaskFilter` | at most 2 | `mask_filter_readback_arbitrary_path` (pass counter) |
 | All four `BlurStyle` variants on SDF shape and path | exact coverage inside, outside, and on fringe | `mask_filter_readback_analytic_sdf`, `mask_filter_readback_arbitrary_path` |
 | Stroked shapes and all 29 blend modes with `MaskFilter` | every shape stroked across all four `BlurStyle`s and filled across all 29 `BlendMode`s feathers on its fringe and leaves pixels outside the halo untouched | `mask_filter_shapes_blur_strokes_and_every_blend_mode` |
-| Every route's sigma per device axis | shapes, hinted paths, unhinted paths, and lines take `sigma` local units per axis within 6 levels under `scale(2, 0.5)`, `scale(4, 0.5)`, a 30-degree turn, and shear | `anisotropic_and_sheared_shapes_take_per_axis_mask_sigma`, `a_shaded_path_is_its_gradient_times_its_blurred_coverage`, `a_blurred_line_takes_its_sigma_per_axis`, `a_wide_path_blur_samples_each_axis_at_its_own_texel`, `each_axis_takes_its_own_sigma` |
+| Every route carries the blur by the map | shapes, hinted paths, unhinted paths, and lines blur by `sigma` local units within 6 levels under `scale(2, 0.5)`, `scale(4, 0.5)`, a 30-degree turn, and shear | `a_shapes_blur_is_carried_by_its_map`, `shapes_and_paths_blur_alike_under_any_map`, `a_shaded_path_is_its_gradient_times_its_blurred_coverage`, `a_blurred_line_takes_its_sigma_per_axis`, `a_wide_path_blur_samples_each_axis_at_its_own_texel`, `each_axis_takes_its_own_sigma` |
 | A shader through a mask blur | the shader times the blurred coverage within 6 levels for a rectangle (also at 2 by 0.5), a rounded rectangle, a circle and a path; a stroked rectangle and an acute mitred path, an oval, a stroked oval, a rounded superellipse and a line as their plain blurred draw | `a_shaded_shape_keeps_its_mask_blur`, `a_shaded_path_is_its_gradient_times_its_blurred_coverage`, `a_shaded_stroke_keeps_its_blur_past_its_miters`, `a_shaded_oval_superellipse_and_line_keep_their_blur` |
 | A shaded mask blur's paint | half alpha, `Multiply` and both within 6 levels of the expected composite; a fragment program's `uv` on its own box within 6 levels; a circle of radius 0 or less as without the blur; a negative stroke as a hairline; a frame under a scale of 1 by 1e-5 renders | `a_shaded_blur_keeps_its_paint_alpha_and_blend`, `a_blurred_fragment_program_keeps_its_uv_on_its_box`, `a_shaded_circle_of_no_radius_draws_as_without_its_blur`, `a_shaded_blur_of_a_negative_stroke_is_a_hairline`, `a_shaded_blur_under_a_nearly_singular_transform_renders` |
 | A mask filter no route draws | each image op, an atlas, a vertex mesh, an arc and a double rounded rectangle kept whole, counted once, drawn sharp | `a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept`, `an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once` |
-| Damage of a mask blur | three sigma and a pixel past the ink on shapes, lines, points (including width 0), and paths; partial repaint clears and draws the full halo | `a_mask_filter_extent_spreads_by_its_blur`, `a_blurred_point_repaints_its_full_halo_on_partial_damage` |
+| Damage of a mask blur | three sigma and a pixel past the ink on shapes, lines, points (including width 0), and paths; partial repaint clears and draws the full halo | `a_mask_filters_extent_holds_its_blur`, `a_blurred_point_repaints_its_full_halo_on_partial_damage` |
 | Miter limit at and past threshold | sharp miter below limit, bevel past limit, a right angle mitred at exactly √2 | `miter_limit_readback`, `a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join` |
 | Damage of a mitred stroke | covers the miter tip at limits 8 and 16, two widths under a limit of 4; an extent past the `f64` range is unbounded | `a_mitred_join_extent_reaches_its_miter_limit`, `an_extent_past_the_f64_range_is_unbounded` |
 | Square points under rotation | rotated square corners covered and outer corners empty | `square_points_readback` |

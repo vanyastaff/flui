@@ -403,8 +403,8 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         .render_scene(&b_aniso.build(), (128, 64))
         .expect("render anisotropic drop shadow");
     // Offset center in device space: `rect` is `[16..96] x [10..30]`, center `(56, 20)`,
-    // `dev_offset.y = 4 * 0.5 * 4 = +8` -> shifted center `(56, 28)`.
-    // Displacements `(+32, +7.5)` -> pixel `(88, 35)` and `(+32, +8.5)` -> pixel `(88, 36)` must be continuous!
+    // `dev_offset.y = 0.5 * 4 = +2` -> shifted center `(56, 22)`, and its lower edge at 32.
+    // `(88, 35)` and `(88, 36)`, beside each other past that edge, must be continuous.
     let seam_a = pixel_at(&aniso_bytes, 128, 88, 35)[0];
     let seam_b = pixel_at(&aniso_bytes, 128, 88, 36)[0];
     assert!(

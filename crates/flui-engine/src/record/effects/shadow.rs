@@ -20,7 +20,7 @@ pub(crate) const SHADOW_FLAG_MASK_INNER: u32 = 12;
 /// `ClipTable` that cuts the shadow, 0 for none.
 const SHADOW_CLIP_SHIFT: u32 = 8;
 
-/// A shadow's displacement, device-space Gaussian blur sigma, and colour.
+/// A shadow's displacement on the device, Gaussian blur sigma in its own space, and colour.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ShadowParams {
     offset: Vec2,
@@ -29,7 +29,7 @@ pub(crate) struct ShadowParams {
 }
 
 impl ShadowParams {
-    /// A shadow offset by `offset` device pixels with device-space Gaussian `blur_sigma`
+    /// A shadow offset by `offset` device pixels blurred by `blur_sigma` local units
     /// (clamped to `>= 0.0`; `NaN` becomes `0.0`) in `color`.
     #[must_use]
     pub(crate) fn new(offset: Vec2, blur_sigma: f32, color: Color) -> Self {
@@ -50,7 +50,7 @@ impl ShadowParams {
         self.offset
     }
 
-    /// The Gaussian blur's standard deviation in device pixels, `>= 0.0`.
+    /// The Gaussian blur's standard deviation in local units, `>= 0.0`.
     #[must_use]
     pub(crate) fn blur_sigma(&self) -> f32 {
         self.blur_sigma
@@ -83,7 +83,7 @@ pub(crate) struct ShadowInstance {
     pub inner_size: [f32; 2],
     /// Shadow displacement `[dx, dy]` in device pixels.
     pub shadow_offset: [f32; 2],
-    /// `[device_blur_sigma, local_spread]`.
+    /// `[local_blur_sigma, local_spread]`.
     pub blur_and_spread: [f32; 2],
     /// `[flags, depth]`: the `SHADOW_FLAG_*` bits and the shadow's entry of the clip table
     /// ([`Self::clip_id`]), then the early-Z depth as `f32` bits, zero outside an early-Z pass

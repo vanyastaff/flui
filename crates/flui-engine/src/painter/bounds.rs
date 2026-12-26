@@ -130,7 +130,7 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
             }
         }
         DrawItem::PathShadow(op) => {
-            let [sx, sy] = op.sigma.map(f64::from);
+            let [sx, sy] = op.blur.lengths();
             let [dx, dy] = op.offset.map(f64::from);
             if !(sx.is_finite()
                 && sy.is_finite()

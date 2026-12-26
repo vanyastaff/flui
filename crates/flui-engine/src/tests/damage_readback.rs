@@ -1288,10 +1288,9 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
     );
 }
 
-/// A removed shadow under `scale(4, 0.25)` leaves no penumbra on the axis
-/// the scale compresses: the renderer blurs with one sigma from the largest
-/// scale (4 x elevation) on both axes, so the damage reaches that far
-/// vertically too, not a quarter of it.
+/// A removed shadow under `scale(4, 0.25)` leaves no penumbra on either axis: its blur is
+/// carried by the scale, eight pixels across and half a pixel down, and the damage reaches as
+/// far as it does along each.
 #[test]
 fn a_removed_shadow_under_a_non_uniform_scale_leaves_no_penumbra() {
     use flui_foundation::geometry::RRect;
@@ -1329,8 +1328,14 @@ fn a_removed_shadow_under_a_non_uniform_scale_leaves_no_penumbra() {
         plan == FramePlan::Direct
     });
     warm(&mut partial, &before);
+    let shadowed_pixels = partial.read_rgba().expect("readback");
     assert_ne!(
-        px(&partial.read_rgba().expect("readback"), 56, 62),
+        px(&shadowed_pixels, 84, 48),
+        WHITE,
+        "precondition: the penumbra reaches far beside the shape on the stretched axis"
+    );
+    assert_ne!(
+        px(&shadowed_pixels, 56, 56),
         WHITE,
         "precondition: the penumbra reaches below the shape on the compressed axis"
     );
