@@ -130,14 +130,17 @@ hands placement to the system.
    the anchor's corner along that edge with a slide, a fallback on the opposite side of the same axis is
    a flip, and `NoFit::Shrink` is a resize. A fallback on the other axis, the margin and the slack before
    flipping back (`FLIP_BACK_SLACK`) have no positioner field: the host drops them, and the parity row
-   says so. The size requested is the page's dry layout under the output's limit, read every frame, so
-   a page shrunk by the compositor, or whose content grows, asks again. The popup is `set_reactive`:
+   says so. The size requested is the one the page takes in its layout under the output's limit, so a page
+   whose content changes asks again, and until the answer stands at its own size where it was placed. A page
+   the compositor cut keeps asking for what it asked, and for nothing else until it is given that. It is no
+   second, dry layout that says what the page would take: a page that builds in its layout, or holds a
+   shrink-wrapped list, has none, or one that is too small. The popup is `set_reactive`:
    every `configure` reaches the window's handler as
    `WindowHandler::popup(PopupId, PopupEvent::Placed { generation, rect, side })`, on the next turn, the
    generation being the newest `Show` the compositor answered (`repositioned` names its token); an answer
    to an older generation is dropped. The page is not painted or hit before its first `Placed`, and is
-   laid out tight at the rectangle last placed, so the user sees, presses and hears one rectangle. A page
-   whose dry layout has no area, as one that builds during layout, keeps the size it asked for first. The
+   laid out tight at the rectangle last placed where that is less than was asked for, so the user sees,
+   presses and hears what the surface has room for. The
    host sets the surface's window geometry (`xdg_surface.set_window_geometry`) to the page, so the
    compositor places the page and not its shadow.
 5. **The popup is a scene node with a surface of its own.** The route puts a `RenderPopup` boundary around
@@ -264,7 +267,9 @@ hands placement to the system.
   dismisses a popup as a system would.
 - `flui-widgets`, over a headless host that places as a compositor does:
   `a_menu_the_compositor_places_waits_for_its_place`,
-  `a_page_fills_the_rectangle_the_compositor_gives_it` and
+  `a_page_fills_the_rectangle_the_compositor_gives_it`,
+  `a_page_that_builds_in_layout_keeps_its_size_once_placed`,
+  `a_placed_page_of_an_inset_navigator_stands_where_it_was_put` and
   `a_page_the_compositor_flipped_asks_to_stay_on_its_side`; `flui-objects`:
   `a_popup_that_is_not_shown_is_laid_out_alone`.
 - `flui-view`: `a_placed_answer_of_an_older_generation_is_dropped`, `a_laid_out_popup_is_asked_for_as_it_changes`,

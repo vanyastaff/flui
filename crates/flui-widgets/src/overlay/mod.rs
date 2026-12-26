@@ -85,8 +85,8 @@ use flui_objects::SubtreeAnchor;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, RebuildHandle, ValueKey, impl_inherited_view};
-pub(crate) use placement::PopupRoom;
 pub use placement::{AnchoredLayout, PlacementArea, PlacementMemory};
+pub(crate) use placement::{PlacedPage, PopupRoom};
 
 use self::theater::Theater;
 use crate::anchored_box::AnchoredBox;

@@ -12,7 +12,7 @@ const INLINE_QUERY_CHILDREN: usize = 8;
 
 use crate::parent_data::ParentData;
 use crate::pipeline::{RatioLender, TextLender};
-use crate::storage::{EnterRefusal, RenderTree, TreeLease};
+use crate::storage::{EnterRefusal, RenderTree};
 
 use super::{
     PipelineOwner,
@@ -161,10 +161,7 @@ impl PipelineOwner {
         &mut self,
         id: RenderId,
         memo: Memo,
-        query: impl FnOnce(
-            &QueryWalk<'_, '_>,
-            &mut QueryPoisonContext<'_>,
-        ) -> crate::error::RenderResult<T>,
+        query: impl FnOnce(&QueryWalk<'_>, &mut QueryPoisonContext<'_>) -> crate::error::RenderResult<T>,
     ) -> crate::error::RenderResult<T> {
         if memo == Memo::Cache {
             self.scheduler.forget_layout_walks();
@@ -182,8 +179,7 @@ impl PipelineOwner {
         if !render_tree.contains(id) {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
-        let lease = render_tree.lease();
-        let walk = QueryWalk::new(&lease);
+        let walk = QueryWalk::new(render_tree);
         let mut ctx = QueryPoisonContext::new(
             layout_poison,
             TextLender::new(
@@ -228,7 +224,7 @@ pub(super) enum Memo {
 /// dirty root's in `run_layout`. The failure closures only see parent/child pairs, so the
 /// root of the query must be counted here or it would never accrue budget itself.
 fn intrinsic_root(
-    walk: &QueryWalk<'_, '_>,
+    walk: &QueryWalk<'_>,
     ctx: &mut QueryPoisonContext<'_>,
     id: RenderId,
     dimension: crate::storage::IntrinsicDimension,
@@ -375,7 +371,7 @@ fn apply_query_poison_drain(
 /// The slice is built from owned `Box<dyn ParentData>` values so it can
 /// coexist with the entered nodes that the recursion closure needs.
 fn build_child_parent_data(
-    walk: &QueryWalk<'_, '_>,
+    walk: &QueryWalk<'_>,
     children: &[RenderId],
 ) -> SmallVec<[Option<Box<dyn ParentData>>; INLINE_QUERY_CHILDREN]> {
     children
@@ -405,7 +401,7 @@ fn parent_data_refs(
 /// in) and child-query failures feed the same retry budget the layout
 /// walk uses.
 pub(super) fn intrinsic_query(
-    walk: &QueryWalk<'_, '_>,
+    walk: &QueryWalk<'_>,
     ctx: &mut QueryPoisonContext<'_>,
     id: RenderId,
     dimension: crate::storage::IntrinsicDimension,
@@ -417,7 +413,7 @@ pub(super) fn intrinsic_query(
 /// Body of [`intrinsic_query`]; split out so every recursion level
 /// enters through the [`ensure_stack`] probe.
 fn intrinsic_query_impl(
-    walk: &QueryWalk<'_, '_>,
+    walk: &QueryWalk<'_>,
     ctx: &mut QueryPoisonContext<'_>,
     id: RenderId,
     dimension: crate::storage::IntrinsicDimension,
@@ -529,24 +525,6 @@ fn intrinsic_query_impl(
     })()
 }
 
-/// The dry layout of box `id` for a layout walk over `lease`, asked by the parent it is laying
-/// out, and whether a poisoned node's stand-in went into it. A failure below is not recorded
-/// here: the layout the parent gives the box next meets it again and records it.
-pub(super) fn dry_layout_in_layout(
-    lease: &TreeLease<'_>,
-    poison: &LayoutPoison,
-    text: TextLender<'_>,
-    id: RenderId,
-    constraints: crate::constraints::BoxConstraints,
-) -> (
-    crate::error::RenderResult<flui_foundation::geometry::Size>,
-    bool,
-) {
-    let mut ctx = QueryPoisonContext::new(poison, text, Memo::Cache);
-    let size = dry_layout_query(&QueryWalk::new(lease), &mut ctx, id, constraints);
-    (size, ctx.stand_ins > 0)
-}
-
 /// Recursive memoized dry-layout query; same skeleton as
 /// [`intrinsic_query`] with `(constraints → Size)` payloads.
 ///
@@ -554,7 +532,7 @@ pub(super) fn dry_layout_in_layout(
 /// poison skip; dry-layout's own collapse sites do not feed the retry
 /// budget (out of the intrinsic channel's scope).
 pub(super) fn dry_layout_query(
-    walk: &QueryWalk<'_, '_>,
+    walk: &QueryWalk<'_>,
     ctx: &mut QueryPoisonContext<'_>,
     id: RenderId,
     constraints: crate::constraints::BoxConstraints,
@@ -565,7 +543,7 @@ pub(super) fn dry_layout_query(
 /// Body of [`dry_layout_query`]; split out so every recursion level
 /// enters through the [`ensure_stack`] probe.
 fn dry_layout_query_impl(
-    walk: &QueryWalk<'_, '_>,
+    walk: &QueryWalk<'_>,
     ctx: &mut QueryPoisonContext<'_>,
     id: RenderId,
     constraints: crate::constraints::BoxConstraints,
@@ -656,7 +634,7 @@ fn dry_layout_query_impl(
 /// payloads. `ctx` is threaded through for intrinsic sub-queries only
 /// (see [`dry_layout_query`]).
 pub(super) fn dry_baseline_query(
-    walk: &QueryWalk<'_, '_>,
+    walk: &QueryWalk<'_>,
     ctx: &mut QueryPoisonContext<'_>,
     id: RenderId,
     constraints: crate::constraints::BoxConstraints,
@@ -668,7 +646,7 @@ pub(super) fn dry_baseline_query(
 /// Body of [`dry_baseline_query`]; split out so every recursion level
 /// enters through the [`ensure_stack`] probe.
 fn dry_baseline_query_impl(
-    walk: &QueryWalk<'_, '_>,
+    walk: &QueryWalk<'_>,
     ctx: &mut QueryPoisonContext<'_>,
     id: RenderId,
     constraints: crate::constraints::BoxConstraints,

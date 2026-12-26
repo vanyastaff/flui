@@ -11,7 +11,7 @@ use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::{PopupId, TextDirection};
 use flui_objects::RenderPopup;
 use flui_platform::popup::{PlacementSide, PopupArea, PopupEvent, PopupPlacement};
-use flui_platform::{WindowMode, WindowState};
+use flui_platform::{WindowExtent, WindowMode, WindowState};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
 use flui_view::{
@@ -20,7 +20,7 @@ use flui_view::{
 };
 
 use super::page_handle::PageHandle;
-use crate::overlay::PopupRoom;
+use crate::overlay::{PlacedPage, PopupRoom};
 use crate::{AnchoredLayout, CustomSingleChildLayout, PlacementArea, PlacementMemory};
 
 /// Where a popup route's page hangs from.
@@ -91,9 +91,9 @@ impl OnPopup {
                     let Some(around) = placed_in.upgrade() else {
                         return;
                     };
-                    if around.placed.replace(Some((rect, side))) != Some((rect, side)) {
-                        placed.schedule(RebuildReason::StateChange);
-                    }
+                    // The same place says something new of a page that asked for more since.
+                    around.placed.set(Some((rect, side)));
+                    placed.schedule(RebuildReason::StateChange);
                 }
                 _ => {}
             })
@@ -171,7 +171,7 @@ impl ViewState<AnchoredPage> for AnchoredPageState {
         let Some(on) = &self.on_popup else {
             return CustomSingleChildLayout::new(layout).child(view.page.clone());
         };
-        let Some(room) = on.around.room_in_overlay(anchor, ctx) else {
+        let Some(room) = on.room_in_overlay(anchor, ctx) else {
             return CustomSingleChildLayout::new(layout).child(view.page.clone());
         };
         let page = PopupSurface {
@@ -183,19 +183,25 @@ impl ViewState<AnchoredPage> for AnchoredPageState {
     }
 }
 
-impl Around {
+impl OnPopup {
     /// The room for a popup of `anchor`. `anchor` and the answer are in the coordinates of the
     /// overlay above `ctx`.
     fn room_in_overlay(&self, anchor: Rect, ctx: &dyn BuildContext) -> Option<PopupRoom> {
         let overlay = overlay_corner(ctx).unwrap_or(Point::ZERO) - Point::ZERO;
-        match &*self.area.borrow() {
+        match &*self.around.area.borrow() {
             PopupArea::Screen(monitors) => {
                 let monitor = monitors.holding(anchor.translate(overlay));
                 Some(PopupRoom::Monitor(monitor.translate(-overlay)))
             }
             PopupArea::Compositor { output } => Some(PopupRoom::Output {
                 size: output.get(),
-                placed: (self.placed.get()).map(|(page, side)| (page.translate(-overlay), side)),
+                placed: self.around.placed.get().map(|(page, side)| {
+                    let asked = self
+                        .popup
+                        .asked_size()
+                        .map_or(page.size(), WindowExtent::get);
+                    PlacedPage::new(page.translate(-overlay), side, asked)
+                }),
             }),
             _ => None,
         }

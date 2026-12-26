@@ -1635,19 +1635,6 @@ override signatures and still downcast inside the driver, which holds `dyn` node
 **Trade-off.** Typed parent data on the hot path, erased in the query contexts (touched only by
 multi-child containers); the container downcasts to the type it declared itself.
 
-### A layout may ask what a child would take
-
-**Rule.** `BoxLayoutContext::child_dry_layout` answers a parent that gives its child another size than the
-child would take and has to know both, as the page of a popup a compositor placed (ADR-0536 §4). The
-layout walk runs the dry query on its own lease of the tree and shares the per-node caches, so a change
-below the child lays the parent out again although the child's constraints are tight
-(`a_page_fills_the_rectangle_the_compositor_gives_it` in `flui-widgets`). An answer built on a poisoned
-node's stand-in counts as a degradation of the pass.
-
-**Alternatives.** Laying the child out twice, loose and then tight: a child that builds during layout
-builds for two constraints in one pass, and a tight child is a relayout boundary, so the parent never
-hears that it would take less.
-
 ### Dry contexts query child intrinsics through the safe take-out walk
 
 **Rule.** `BoxDryLayoutContext` and `BoxDryBaselineContext` expose the same `child_intrinsic` /

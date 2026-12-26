@@ -155,11 +155,6 @@ pub(crate) type BoxChildIntrinsicCallback<'a> = &'a dyn Fn(
     f64,
 ) -> crate::error::RenderResult<f64>;
 
-/// Answers a box parent's question what a box child would take under given constraints, asked
-/// from within the parent's layout.
-pub(crate) type BoxChildDryLayoutCallback<'a> =
-    &'a dyn Fn(flui_foundation::RenderId, BoxConstraints) -> crate::error::RenderResult<Size>;
-
 /// What the layout walk answers a box with beyond [`ErasedLayoutContext`]: text to measure with,
 /// the display's scale, and the questions only a box parent asks of its children.
 ///
@@ -209,13 +204,6 @@ pub trait ErasedBoxLayoutContext: ErasedLayoutContext<BoxProtocol> {
         extent: f64,
     ) -> crate::error::RenderResult<f64>;
 
-    /// The size box child `index` would take under `constraints`, without laying it out.
-    fn child_dry_layout(
-        &mut self,
-        index: usize,
-        constraints: BoxConstraints,
-    ) -> crate::error::RenderResult<Size>;
-
     /// Says that this node's layout wrote state `compute_dry_layout` or
     /// `compute_dry_baseline` reads, so the dry answers cached on this node
     /// and its ancestors are dropped.
@@ -258,14 +246,6 @@ impl ErasedBoxLayoutContext for LeafLayoutContext<'_, BoxProtocol> {
         _extent: f64,
     ) -> crate::error::RenderResult<f64> {
         Ok(0.0)
-    }
-
-    fn child_dry_layout(
-        &mut self,
-        _index: usize,
-        _constraints: BoxConstraints,
-    ) -> crate::error::RenderResult<Size> {
-        Ok(Size::ZERO)
     }
 
     fn invalidate_dry_cache(&mut self) {
@@ -333,7 +313,6 @@ pub(crate) struct DriverBoxLayoutContext<'ctx> {
     pub(crate) layout_sliver_child: SliverChildLayoutCallback<'ctx>,
     pub(crate) settled_sliver: SettledSliverCallback<'ctx>,
     pub(crate) child_intrinsic: BoxChildIntrinsicCallback<'ctx>,
-    pub(crate) child_dry_layout: BoxChildDryLayoutCallback<'ctx>,
     /// The UI runtime's text context, lent to the node this context lays out.
     pub(crate) text: TextSource<'ctx>,
     /// Set when the node's layout writes state read by `compute_dry_layout`
@@ -476,17 +455,6 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
             return Ok(0.0);
         };
         (self.child_intrinsic)(child_id, dimension, extent)
-    }
-
-    fn child_dry_layout(
-        &mut self,
-        index: usize,
-        constraints: BoxConstraints,
-    ) -> crate::error::RenderResult<Size> {
-        let Some(child_id) = self.child_id(index) else {
-            return Ok(Size::ZERO);
-        };
-        (self.child_dry_layout)(child_id, constraints)
     }
 
     fn invalidate_dry_cache(&mut self) {

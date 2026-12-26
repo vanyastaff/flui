@@ -74,13 +74,8 @@ impl RenderCustomSingleChildLayoutBox {
         constraints.constrain(self.delegate.size(constraints))
     }
 
-    /// The constraints the child is laid out under: tight to the size the delegate fixes, if it
-    /// fixes one.
     fn child_constraints(&self, constraints: BoxConstraints) -> BoxConstraints {
-        match self.delegate.fixed_child_size() {
-            Some(size) => BoxConstraints::tight(size),
-            None => self.delegate.constraints_for_child(constraints),
-        }
+        self.delegate.constraints_for_child(constraints)
     }
 
     fn child_size_for_position(child_constraints: BoxConstraints, actual_child_size: Size) -> Size {
@@ -163,11 +158,6 @@ impl RenderBox for RenderCustomSingleChildLayoutBox {
         }
 
         self.has_child = true;
-        if self.delegate.fixed_child_size().is_some() {
-            let own = self.delegate.constraints_for_child(constraints);
-            self.delegate
-                .child_would_take(ctx.child_dry_layout(0, own)?);
-        }
         let child_constraints = self.child_constraints(constraints);
         let child_size = ctx.layout_child(0, child_constraints)?;
         let child_size_for_position = Self::child_size_for_position(child_constraints, child_size);

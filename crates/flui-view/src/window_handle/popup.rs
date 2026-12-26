@@ -74,9 +74,16 @@ impl WindowPopup {
         }
     }
 
+    /// The size of the page the frames' layout asked the window for last
+    /// ([`follow_layout`](Self::follow_layout)). `None` before the first request.
+    #[must_use]
+    pub fn asked_size(&self) -> Option<WindowExtent> {
+        self.entry.followed.borrow().as_ref().map(|page| page.size)
+    }
+
     /// Layout placed the popup's page: `page` in the coordinates of whatever
-    /// lays it out, with its corner; its size is the one the page would take, though it is laid out at
-    /// another a compositor gave it. The window is asked to show it once the
+    /// lays it out, with its corner; its size is the one to ask for, which a page the window system cut
+    /// is not laid out at. The window is asked to show it once the
     /// frame's layout is done, where the tree then puts the page, and again
     /// only as what it is asked for changes. A page with no area is shown nowhere: the
     /// popup leaves the screen until one that has some. For a layout to call: it runs no code

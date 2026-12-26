@@ -4374,58 +4374,6 @@ pub(super) fn harness_custom_single_child_layout_feeds_its_delegate_what_it_meas
     mismatches.assert_none("custom single child layout");
 }
 
-/// A delegate whose child is given 30×50, whatever it would take of at most 60×60, at (5, 7).
-#[derive(Debug, Default)]
-struct GivenSizeDelegate {
-    would_take: std::cell::Cell<Option<Size>>,
-}
-
-impl SingleChildLayoutDelegate for GivenSizeDelegate {
-    fn constraints_for_child(&self, _: BoxConstraints) -> BoxConstraints {
-        BoxConstraints::loose(Size::new(60.0, 60.0))
-    }
-
-    fn fixed_child_size(&self) -> Option<Size> {
-        Some(Size::new(30.0, 50.0))
-    }
-
-    fn child_would_take(&self, size: Size) {
-        self.would_take.set(Some(size));
-    }
-
-    fn position_for_child(&self, _: Size, child_size: Size) -> Offset {
-        assert_eq!(child_size, Size::new(30.0, 50.0), "the size it was given");
-        Offset::new(5.0, 7.0)
-    }
-
-    fn should_relayout(&self, _: &dyn SingleChildLayoutDelegate) -> bool {
-        false
-    }
-}
-
-/// A child of a size the delegate fixes is laid out at it, and the delegate hears what the child
-/// would take under its own constraints.
-pub(super) fn harness_custom_single_child_layout_gives_its_child_a_fixed_size() {
-    let mut mismatches = Mismatches::default();
-    for (own, would_take) in [(40.0, 40.0), (90.0, 60.0)] {
-        let delegate = Rc::new(GivenSizeDelegate::default());
-        let run = frame(
-            over(
-                box_node(RenderCustomSingleChildLayoutBox::new(
-                    Rc::clone(&delegate) as _
-                )),
-                vec![leaf(own, own)],
-            ),
-            BoxConstraints::tight(Size::new(100.0, 100.0)),
-        );
-        let child = placed(5.0, 7.0, 30.0, 50.0);
-        mismatches.check("fixed", "child", placements(&run, 1)[0], child);
-        let told = delegate.would_take.get();
-        assert_eq!(told, Some(Size::new(would_take, would_take)));
-    }
-    mismatches.assert_none("custom single child layout, a fixed child");
-}
-
 /// A delegate that stacks children by id: `header` tight to the width at
 /// its own height, `footer` (when present) loose at the bottom, and `body`
 /// half the width, centred, in the height left between them.

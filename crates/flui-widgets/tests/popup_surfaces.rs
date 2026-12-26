@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size, Vec2};
 use flui_foundation::{PopupId, TextDirection};
 use flui_interaction::events::{
     PointerKind, make_down_event_for_id, make_move_event, make_up_event_for_id,
@@ -24,8 +24,8 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, DefaultTextStyle, Directionality, GestureCommand, Intent,
-    Listener, MenuAnchor, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
-    SizedBox, Text, WidgetsApp,
+    LayoutBuilder, Listener, MenuAnchor, Padding, PageHandle, PlacementSide, PopupPlacement,
+    PopupRoute, RawButton, SizedBox, Text, WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -470,59 +470,142 @@ fn a_menu_the_compositor_places_waits_for_its_place() {
     assert!(shows_none(&host), "choosing closes the menu");
 }
 
-/// A page the compositor gave less, or more, than it would take fills the rectangle it was
-/// given, and still asks as what it would take changes.
-///
-/// Red-check: lay the page out at its own size, ask for the size it was given, or leave
-/// `child_dry_layout` out of the page's layout, so that a page of a fixed size asks no more.
-#[test]
-fn a_page_fills_the_rectangle_the_compositor_gives_it() {
-    let height = SharedSignal::new(400.0);
+/// A page `height` tall that fills what it is given, and what counts the
+/// presses on it.
+fn counted(height: &SharedSignal<f64>) -> (Opener, Rc<Cell<u32>>) {
     let pressed = Rc::new(Cell::new(0));
-    let (page, log) = (
-        Grows {
-            height: height.clone(),
-        },
-        Rc::clone(&pressed),
-    );
+    let (height, count) = (height.clone(), Rc::clone(&pressed));
     let opener = Opener::new(move || {
-        let (page, log) = (page.clone(), Rc::clone(&log));
+        let (height, count) = (height.clone(), Rc::clone(&count));
         below(move |_| {
-            let log = Rc::clone(&log);
+            let (page, count) = (
+                Grows {
+                    height: height.clone(),
+                },
+                Rc::clone(&count),
+            );
             Listener::new()
                 .behavior(HitTestBehavior::Opaque)
-                .on_pointer_down(move |_, _| log.set(log.get() + 1))
-                .child(page.clone())
+                .on_pointer_down(move |_, _| count.set(count.get() + 1))
+                .child(page)
                 .boxed()
         })
     });
+    (opener, pressed)
+}
+
+/// A page with less room than it asked for fills what it was given and asks
+/// for the same still, so that it has its size once there is room; then it asks
+/// as it changes, and one whose growth is refused is cut again.
+///
+/// Red-check: lay the page out at its own size, ask for the size it was given, or miss an
+/// answer that leaves the page where it was.
+#[test]
+fn a_page_fills_the_rectangle_the_compositor_gives_it() {
+    let height = SharedSignal::new(400.0);
+    let (opener, pressed) = counted(&height);
     let mut host = open(opener.clone(), Some(output()));
     opener.push();
     settle(&mut host);
     let first = shown(&host);
     assert_eq!(first.page.size.get(), Size::new(80.0, 400.0));
 
-    let given = Rect::from_ltwh(10.0, 100.0, 90.0, 250.0);
-    place(&mut host, &first, given, PlacementSide::Below);
-    assert_eq!(shown(&host), first, "given less, it does not ask for less");
-    for y in [249.0, 251.0] {
-        tap(&mut host, Some(first.id), 85.0, y);
-    }
-    assert_eq!(pressed.get(), 1, "it is where it was put");
-
+    // Presses at the foot of a page `tall` and past it hit it once.
+    let ends_at = |host: &mut HeadlessHost, x: f64, tall: f64| {
+        let before = pressed.get();
+        for y in [tall - 1.0, tall + 1.0] {
+            tap(host, Some(first.id), x, y);
+        }
+        assert_eq!(pressed.get(), before + 1, "it is {tall} tall");
+    };
+    let below = |width, height| Rect::from_ltwh(10.0, 100.0, width, height);
+    place(&mut host, &first, below(90.0, 250.0), PlacementSide::Below);
+    assert_eq!(shown(&host), first, "it does not ask for less");
+    ends_at(&mut host, 85.0, 250.0);
     height.set(300.0);
     settle(&mut host);
+    assert_eq!(
+        shown(&host),
+        first,
+        "a page that is cut asks for no other size"
+    );
+
+    place(&mut host, &first, below(80.0, 400.0), PlacementSide::Below);
     let second = shown(&host);
     assert_eq!(second.page.size.get(), Size::new(80.0, 300.0));
-    assert_eq!(
-        second.generation,
-        first.generation.next(),
-        "asked once more"
-    );
+    assert_eq!(second.generation, first.generation.next(), "asked once");
     // An answer to the first request says nothing of the second.
-    place(&mut host, &first, BUTTON, PlacementSide::Below);
-    tap(&mut host, Some(first.id), 85.0, 200.0);
-    assert_eq!(pressed.get(), 2, "still where it was");
+    place(&mut host, &first, below(80.0, 20.0), PlacementSide::Below);
+    ends_at(&mut host, 75.0, 300.0);
+    // The window system counts in whole pixels: this is all the room.
+    place(&mut host, &second, below(80.0, 299.5), PlacementSide::Below);
+
+    height.set(500.0);
+    settle(&mut host);
+    let third = shown(&host);
+    assert_eq!(third.page.size.get(), Size::new(80.0, 500.0));
+    place(&mut host, &third, below(80.0, 299.5), PlacementSide::Below);
+    assert_eq!(shown(&host), third);
+    ends_at(&mut host, 75.0, 299.5);
+}
+
+/// A page that builds for the room it has is asked for as its layout says, and keeps that size
+/// once it is placed.
+///
+/// Red-check: ask for the page's dry size, which such a page does not have.
+#[test]
+fn a_page_that_builds_in_layout_keeps_its_size_once_placed() {
+    let opener = Opener::new(|| {
+        below(|_| {
+            let page = LayoutBuilder::new(|_, room| {
+                SizedBox::new(120.0, room.max_height.min(90.0)).boxed()
+            });
+            Padding::all(5.0).child(page).boxed()
+        })
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let asked = shown(&host);
+    assert_eq!(asked.page.size.get(), Size::new(130.0, 100.0));
+    for tall in [100.0, 60.0] {
+        let rect = Rect::from_ltwh(10.0, 100.0, 130.0, tall);
+        place(&mut host, &asked, rect, PlacementSide::Below);
+        assert_eq!(shown(&host), asked, "{tall}");
+    }
+}
+
+/// A navigator that does not start at the window's corner puts its page where the window system
+/// said, in the window, and asks no more for being put there.
+///
+/// Red-check: read the rectangle in the navigator's own coordinates.
+#[test]
+fn a_placed_page_of_an_inset_navigator_stands_where_it_was_put() {
+    let opener = Opener::new(|| {
+        below(|_| {
+            let button = RawButton::new(Text::new("Save")).on_pressed(|_| {});
+            SizedBox::new(50.0, 50.0).child(button).boxed()
+        })
+    });
+    let window = HeadlessWindow::new(WINDOW.0, WINDOW.1).with_popups(output());
+    let mut host = HeadlessHost::new(window);
+    let inset = Padding::new(EdgeInsets::new(20.0, 0.0, 0.0, 30.0));
+    let app = Directionality::new(
+        TextDirection::Ltr,
+        inset.child(WidgetsApp::new(opener.clone())),
+    );
+    host.enable_semantics();
+    host.attach(&app).expect("a fresh host has no root");
+    settle(&mut host);
+    opener.push();
+    settle(&mut host);
+    let asked = shown(&host);
+    assert_eq!(asked.page.anchor, BUTTON.translate(Vec2::new(30.0, 20.0)));
+    let rect = Rect::from_ltwh(55.0, 120.0, 50.0, 50.0);
+    place(&mut host, &asked, rect, PlacementSide::Below);
+    assert_eq!(shown(&host), asked, "the anchor stands where it stood");
+    let page = host.find_center(host.primary_window(), accesskit::Role::Button, "Save");
+    assert_eq!(page.expect("one page"), Offset::new(80.0, 145.0));
 }
 
 /// A page the compositor put on its other side asks to stay there.
