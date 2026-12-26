@@ -76,7 +76,7 @@ enum SettingsRoute {
 }
 
 /// A value that runs code of its own as it drops.
-struct OnDrop(Option<Box<dyn FnOnce()>>);
+pub(crate) struct OnDrop(pub(crate) Option<Box<dyn FnOnce()>>);
 
 impl Drop for OnDrop {
     fn drop(&mut self) {

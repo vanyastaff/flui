@@ -27,7 +27,8 @@ use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{LocalHistoryEntry, LocalHistoryHandle, NavigatorHandle};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Nested, Outlet, PageHandle, PopScope, PopupRoute, Restore, ResultType, RouterError, SizedBox,
+    Nested, Outlet, PageError, PageHandle, PopScope, PopupRoute, Restore, ResultType, RouterError,
+    SizedBox,
 };
 
 use crate::navigator::local_history::HandleProbe;
@@ -918,29 +919,53 @@ type Navigates = fn(&RouterHandle<Asked>, &PageHandle);
 
 #[test]
 fn a_page_asked_its_type_over_its_own_history_keeps_what_its_route_moved() {
-    // The route takes the history's entry itself, or covers the page.
-    let detours: [(Navigates, usize, bool); 2] = [
-        (|_, page| assert_eq!(page.pop(), Ok(true)), 2, true),
+    // The route leaves things as they are, takes the history's entry itself,
+    // or covers the page with another or with a popup. The outcome of the pop,
+    // the entries of the stack and whether the history's entry went.
+    let detours: [(Navigates, bool, usize, bool); 4] = [
+        (|_, _| {}, true, 2, true),
+        (|_, page| assert_eq!(page.pop(), Ok(true)), false, 2, true),
         (
             |router, _| router.push(Asked::Second).expect("a push"),
+            false,
             3,
             false,
         ),
+        (
+            |_, page| {
+                let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(10.0, 10.0).boxed());
+                drop(page.push_popup(popup).expect("a popup"));
+            },
+            false,
+            2,
+            false,
+        ),
     ];
-    for (detour, entries, taken) in detours {
+    for (detour, popped, entries, taken) in detours {
         let (mut t, router, page, local) = open_asked();
         let removed = Rc::new(Cell::new(0));
         let _entry = local.add(LocalHistoryEntry::new().on_remove({
             let removed = Rc::clone(&removed);
             move || removed.set(removed.get() + 1)
         }));
+        assert!(matches!(
+            page.pop_with(true),
+            Err(PageError::ResultType { .. })
+        ));
+        assert_eq!(removed.get(), 0, "a refused value takes nothing");
         DETOUR.set(Some(Box::new({
             let (router, page) = (router.clone(), page.clone());
             move || detour(&router, &page)
         })));
-        assert_eq!(page.pop_with(7_u32), Ok(false));
+        assert_eq!(page.pop_with(7_u32), Ok(popped));
         settle(&mut t);
         assert_eq!(router.stack().len(), entries);
         assert_eq!(removed.get(), usize::from(taken));
     }
+    let (_t, router, page, _) = open_asked();
+    assert!(matches!(
+        page.pop_with(true),
+        Err(PageError::ResultType { .. })
+    ));
+    assert_eq!(router.stack().len(), 2, "with no history, the page stays");
 }

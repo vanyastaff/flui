@@ -1471,6 +1471,7 @@ impl NavigatorHandle {
     /// A value of another type than the route delivers does not keep the route:
     /// it completes with no value, and the value is reported and dropped outside
     /// the history borrow. The application's handles refuse it before the pop.
+    #[cfg(any(test, feature = "testing"))]
     pub fn pop_with<T: 'static>(&self, result: T) -> bool {
         self.pop_erased(Some(AnyResult::new(result)))
     }
