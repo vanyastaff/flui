@@ -9,10 +9,11 @@
   (a backdrop's stages come from `backdrop::Geometry::plan`, which the lowering and replay both
   call: this record widens that plan's filter, not its owner),
   [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) (§5, a filter's
-  lengths map to the device through one function, with a bounding kernel under a turn)
+  lengths map to the device through one function, with a box around a turned morphology)
 - **Revised:** 2026-12-24: §1 has a backdrop and a chain draw every kernel, since ADR-0447 §5's bounding
   kernel is built and a filter's lengths are finite by their type; it refused a kernel the device axes do
-  not hold, a stated length out of range and a device length an `f32` cannot hold
+  not hold, a stated length out of range and a device length an `f32` cannot hold; 2026-12-26: §1 has a
+  blur off the device axes drawn as stated (ADR-0447 §5)
 
 ## Context and problem statement
 
@@ -76,10 +77,10 @@ pub(crate) fn lower<A: smallvec::Array<Item = ImageFilterPass>>(
 - **A stated length** is a `FilterLength`, finite and not negative by construction (ADR-0447 §8). No
   length is refused: a device length past the greatest a pass draws is that greatest
   (`BlurAxis::MAX_SIGMA`, `MAX_MORPHOLOGY_RADIUS`), and one too small for an `f32` is zero.
-- **Every kernel is drawn on the device axes.** `ImageFilter::device_sigma` and
-  `ImageFilter::device_radius` (ADR-0447 §5) give each leaf its two device lengths: the stated kernel's
-  own where the device axes hold it under the lengths map (a map that keeps or quarter-turns the axes,
-  and an even blur under any turn of an even scale), and elsewhere those of the box that bounds it.
+- **A blur is drawn as stated, and every other kernel on the device axes.** `ImageFilter::device_sigma`
+  and `ImageFilter::device_radius` (ADR-0447 §5) give each leaf its two device lengths, and a blur how its
+  axes go together, which takes a kernel turned or sheared off them along an oblique line. A morphology
+  the device axes do not hold under the lengths map is drawn by the box that bounds it.
 - **Typed refusals.** A chain of more than `filter_chain::MAX_STEPS` (16) leaves and one nested
   deeper than `filter_chain::MAX_DEPTH` (8) compositions are refused on both paths, as are a
   sampling with no lowering and a `Transform` step that takes the lengths map past the finite range
@@ -149,9 +150,10 @@ same composition gives it.
   `a_kernel_after_a_magnifier_spreads_by_the_magnified_lengths` the damage closure's.
 - `backdrop_resize_attachment_coordinates` runs a two-step chain beside the lone blur and
   copies no texel past the backing.
-- `a_blur_after_a_rotating_transform_step_is_drawn_by_the_kernel_that_bounds_it`,
+- `a_blur_after_a_rotating_transform_step_keeps_its_slant`,
   `a_morphology_under_a_turn_draws_the_box_around_it`,
-  `a_kernel_under_a_shear_is_drawn_by_the_kernel_that_bounds_it`,
+  `a_blur_off_the_device_axes_is_the_stated_gaussian`,
+  `a_kernel_under_a_shear_takes_the_shear_in`,
   `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it` and
   `quarter_turn_backdrops_match_baked_axes` hold §1's kernel rule;
   `a_backdrop_compose_past_the_step_limit_is_refused_before_planning` and

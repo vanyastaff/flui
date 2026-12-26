@@ -401,7 +401,7 @@ fn settle_retaken(
         }
         Err(payload) => {
             tree.withdraw_insert(inserted, owner);
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 

@@ -94,6 +94,15 @@ pub trait WindowHandler {
     /// platform needs the answer.
     fn input(&self, event: PlatformInput) -> DispatchEventResult;
 
+    /// [`input`](Self::input) that popup `id` of this window reported (ADR-0536 §6): the user
+    /// pointed at its surface, or typed while the keyboard was in it.
+    ///
+    /// Positions count from the corner of the popup's page, in logical pixels. It is delivered in
+    /// the window's causal FIFO, in order with the window's own input, and answered as that is.
+    /// A drag over the popup is the window's: it is reported through [`input`](Self::input), at a
+    /// point of the window's content.
+    fn popup_input(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult;
+
     /// The window published a new [`WindowState`](crate::WindowState): one
     /// call per revision, whichever facts changed, and no payload: the handler
     /// reads the snapshot and compares it with the one it saw last. A host

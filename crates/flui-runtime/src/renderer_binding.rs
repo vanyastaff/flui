@@ -82,7 +82,7 @@ pub enum ViewHitTest {
     /// has been delivered to the path.
     Answered {
         /// The first contained render-object panic, if any.
-        panic: Option<Box<dyn std::any::Any + Send>>,
+        panic: Option<flui_foundation::panic::CaughtPanic>,
     },
     /// The tree cannot answer now — its layout is withdrawn (before the
     /// first complete frame, or after a failed one) or a frame phase has it
@@ -382,7 +382,7 @@ impl RenderingBinding {
             Ok(Some(_hit)) => ViewHitTest::Answered { panic: None },
             Ok(None) => ViewHitTest::TreeBusy,
             Err(payload) => ViewHitTest::Answered {
-                panic: Some(payload.into_payload()),
+                panic: Some(payload),
             },
         }
     }

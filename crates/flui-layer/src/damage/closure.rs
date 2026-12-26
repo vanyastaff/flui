@@ -13,7 +13,7 @@
 
 use flui_foundation::geometry::{Matrix4, Rect, cover};
 use flui_painting::DamageExtent;
-use flui_painting::paint::{BlurAxis, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
+use flui_painting::paint::{BlurKernel, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -518,7 +518,7 @@ fn backdrop_reach(filter: &ImageFilter, bounds: Rect<f64>, transform: &Matrix4) 
 /// along the device's x axis and along its y axis, with its lengths mapped to
 /// the surface by `lengths`: what `flui-engine` plans its passes by.
 ///
-/// A blur reaches [`BlurAxis::reach`] of the sigma
+/// A blur reaches [`BlurKernel::reach`] of the kernel
 /// [`ImageFilter::device_sigma`] gives it, whatever its tile mode, and a
 /// morphology `ceil` of the radius [`ImageFilter::device_radius`] gives it, up
 /// to [`MAX_MORPHOLOGY_RADIUS`].
@@ -531,13 +531,17 @@ fn kernel_reach(kernel: &ImageFilter, lengths: &Matrix4) -> [f64; 2] {
         ImageFilter::Blur {
             sigma_x, sigma_y, ..
         } => {
-            // A reach never falls as sigma grows. The engine composes the map
-            // of a chain by other arithmetic, whose last bits can land past a
-            // halving's threshold where these do not.
+            // A reach never falls as a sigma grows, nor as the axes come to
+            // correlate. The engine composes the map of a chain by other
+            // arithmetic, whose last bits can land past the threshold of a
+            // halving or of an oblique line where these do not.
             const ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
-            ImageFilter::device_sigma([*sigma_x, *sigma_y], lengths)
-                .lengths()
-                .map(|sigma| BlurAxis::of(sigma * (1.0 + ROUNDING)).reach())
+            let kernel = ImageFilter::device_sigma([*sigma_x, *sigma_y], lengths);
+            BlurKernel::of_sigma(
+                kernel.lengths().map(|sigma| sigma * (1.0 + ROUNDING)),
+                kernel.correlation().abs() + ROUNDING,
+            )
+            .reach()
         }
         ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
             ImageFilter::device_radius(*radius, lengths)
@@ -678,7 +682,7 @@ mod tests {
     use super::*;
     use crate::BackdropFilterLayer;
     use flui_foundation::geometry::Point;
-    use flui_painting::paint::{BlendMode, FilterLength};
+    use flui_painting::paint::{BlendMode, BlurAxis, FilterLength};
 
     /// A layer kernel after a 2x magnifier blurs the magnified content by
     /// twice its sigma (ADR-0468 §1), under a scale of 3 above the layer by

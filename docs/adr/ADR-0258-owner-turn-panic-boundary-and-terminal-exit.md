@@ -97,9 +97,10 @@ still knows whether the UI runtime it belongs to can go on.
 
 Every owner operation (`RuntimeWork` taken from the host FIFO) runs under its own catch. A panic in
 it that §2 does not classify terminal is reported once, as `FrameFailureKind::CallbackPanic {
-message, internal_invariant }` with the `Contained` disposition, through
-`UiRuntime::report_contained_panic(address, &payload)` at the operation's presentation address; the
-UI runtime returns to its slot; the FIFO tail runs; and the panic does not resume. Its payload is
+message, internal_invariant, panic_location }` with the `Contained` disposition, through
+`UiRuntime::report_contained_panic(address, &payload, location)` at the operation's presentation
+address (ADR-0537); the UI runtime returns to its slot; the FIFO tail runs; and the panic does not
+resume. Its payload is
 dropped under a catch, or retained (ADR-0127 §2) when its own destructor panics. A post-frame
 callback's panic leaves the scheduler idle, so the next frame is scheduled normally.
 

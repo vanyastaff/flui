@@ -884,7 +884,7 @@ impl Driver {
     ) -> T {
         let ran = catch(|| run(&mut *self));
         after(self);
-        ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic.into_payload()))
+        ran.unwrap_or_else(|caught| caught.raise())
     }
 
     /// The trace being recorded.
@@ -1064,11 +1064,10 @@ impl Driver {
                         drop(first);
                         Err(error)
                     }
-                    _ => std::panic::resume_unwind(
-                        first
-                            .into_payload()
-                            .expect("BUG: a hold that returned nothing held its panic"),
-                    ),
+                    _ => first
+                        .into_caught()
+                        .expect("BUG: a hold that returned nothing held its panic")
+                        .raise(),
                 }
             }
         }

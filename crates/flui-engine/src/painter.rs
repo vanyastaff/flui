@@ -208,8 +208,8 @@ pub struct FramePainter {
     /// outlives the dispatcher of one pass, and cleared when a frame begins,
     /// so a frame that failed or unwound leaves nothing for the next.
     walk_scopes: Vec<walk_scope::WalkScope>,
-    /// The filter layers said to be drawn by a kernel that bounds the stated
-    /// one (ADR-0447 §5).
+    /// The filter layers whose morphology was said to be drawn by the box around
+    /// it (ADR-0447 §5).
     bounded_kernels: bounded_kernels::BoundedKernels,
     /// Debug-overlay marks collected during the current frame's scene walk
     /// (ADR-0459 §4); disarmed when no overlay is active.

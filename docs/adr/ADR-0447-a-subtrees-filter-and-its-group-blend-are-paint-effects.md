@@ -12,7 +12,9 @@
 - **Date:** 2026-12-14
 - **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md));
   2026-12-25 (a clip's edge is one unit under every map, so §6's margin has a measure everywhere,
-  [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md))
+  [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md));
+  2026-12-26 (§5 draws a blur as it is stated under every map, by the oblique pass it named as a later
+  improvement; the bounding kernel stays for a morphology)
 - **Supersedes:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §4 for the kernel a filter adds and §6 for the closures of a filter only;
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §1, §2
@@ -179,7 +181,8 @@ A group's alpha is not one of these parameters: it keeps the mapping it has on `
 | A partial frame beside a clipped tint that colours transparent pixels | stays partial, and presents the pixels of a full frame | `damage_beside_a_clipped_tint_stays_partial`, `a_partial_frame_beside_a_tint_matches_a_full_frame` |
 | A partial frame beside a clipped blur whose tile mode is not `Decal`, and an icon that moves under one | stays partial; the pixels of a full frame | `damage_beside_a_clipped_tiled_blur_stays_partial`, `a_moved_icon_under_a_clamp_blur_leaves_no_smear` |
 | A blur of sigma 4 at device pixel ratio 2 | the pixels of a blur of sigma 8 over the same scene authored at twice the size at ratio 1 | `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it` |
-| A blur with two sigmas under a turn, and a blur under a shear | a frame is presented, drawn with the device sigmas of §5, and 1 diagnostic for the layer over any number of frames | `a_kernel_is_drawn_by_its_lengths_under_the_map_above_it`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` |
+| A blur with two sigmas under a turn, and a blur under a shear | the levels of the stated Gaussian, within 3 of 255 on lavapipe, and the pixels of a full frame in a partial one | `a_blur_off_the_device_axes_is_the_stated_gaussian`, `a_box_moved_under_a_turned_streak_leaves_no_edge` |
+| A morphology under a turn or a shear | a frame is presented, drawn with the device radii of §5, and 1 diagnostic for the layer over any number of frames | `a_kernel_under_a_shear_takes_the_shear_in`, `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` |
 | A filtered row whose halo reaches into a clip its ink misses | painted | `a_blurred_child_outside_a_clip_is_painted_for_its_halo` |
 | A column of 500 rows, each under a blur of its own, in a clip that shows 3 | the rows whose reach, grown by the step of its margin, meets the clip are painted and no other; a second paint walks 0 clean rows | `a_blurred_row_far_from_its_clip_is_left_out` |
 | A group over a subtree smaller than the clip in force, under a mode that keeps the destination | a target of the subtree's footprint | `a_group_takes_the_footprint_of_its_content_and_a_destructive_one_its_clip` |
@@ -502,12 +505,14 @@ scene already share:
 // crates/flui-painting/src/paint/device_kernel.rs
 /// A kernel on the device axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DeviceKernel { /* the two lengths, exact: private */ }
+pub struct DeviceKernel { /* the two lengths, their correlation, exact: private */ }
 
 impl DeviceKernel {
     /// The sigma, or the radius, along the device's x axis and along its y axis.
     pub const fn lengths(self) -> [f64; 2];
-    /// Whether this is the stated kernel under the map, and not the box that bounds it.
+    /// How a blur's two axes go together: its covariance over the product of its sigmas.
+    pub const fn correlation(self) -> f64;
+    /// Whether the two lengths alone are the stated kernel under the map.
     pub const fn is_exact(self) -> bool;
 }
 
@@ -528,21 +533,43 @@ impl ImageFilter {
   the larger scale for both. A morphology's square of radius `r` maps to a parallelogram, and
   its device radii are the half sides of the box around it, `r·(|a| + |b|)` and
   `r·(|c| + |d|)`.
-- **The kernel is exact where the device axes hold it.** For a blur that is where the
+- **The two lengths are the kernel where the device axes hold it.** For a blur that is where the
   off-diagonal term of `Σ`, `a·c·σx² + b·d·σy²`, is zero within roundoff: under a map that
   keeps the axes or quarter-turns them, and for a blur with one sigma under any turn of an even
   scale, which `main`'s backdrop blur draws (ADR-0468). For a morphology it is a map that keeps the
   axes or quarter-turns them.
-- **Elsewhere the same formulas give the kernel whose box bounds the stated one, and the frame
-  is drawn** (option 11). That is a blur with two sigmas under a turn, any blur under a shear
-  or under an uneven scale that is then turned, and a morphology under a turn that is not a
-  quarter turn. The stated blur's `k`-sigma contour on the device is the ellipse of `Σ`, and
-  the box around that ellipse has the half sides `k` times the two device sigmas. The drawn
-  kernel has the stated kernel's deviation along each device axis, so no pixel the stated
-  kernel reaches lies outside the drawn one. Between the axes the two differ: the drawn blur
-  is narrower along the long axis of the ellipse and wider across it, never narrower than the
-  stated blur's narrowest direction and never wider than its widest. A blur of `(σ, 0)` under
-  an eighth of a turn is drawn as an even blur of `σ/√2`. `DeviceKernel::is_exact` answers
+- **A blur the axes do not hold is drawn along an axis and an oblique line.** That is a blur with two
+  sigmas under a turn, and any blur under a shear or under an uneven scale that is then turned. A
+  Gaussian of covariance `[[A, B], [B, D]]` is one along x of variance `A - B²/D` after one along the
+  line `(B/D, 1)`, whose variance down y is `D`, or the same with the axes exchanged (Geusebroek,
+  Smeulders and van de Weijer, "Fast anisotropic Gauss filtering", IEEE Transactions on Image
+  Processing 12(8), 2003). `BlurKernel::of` splits it so, with the line along the axis of the greater
+  variance, where it moves at most a texel aside for each it takes:
+  - *Halvings.* An axis is halved as often as a blur of `σ · √(1 - ρ²)` is, `ρ` the correlation: the
+    deviation at one place of the other axis, since what lies along the kernel stays sharp across it. A
+    long kernel is halved further, while the halvings of each axis soften it across by at most 1/48 of its
+    length, which is a pixel for a streak of sigma 48. Without that every pass of a wide streak ran
+    at full size, and one over a window of 3840 by 2160 took the whole sampling budget of a frame.
+    A streak of sigma 60 by 1 turned by an eighth is drawn with 1.6 across it, up to 14 levels of 255 from
+    the stated edge; one of 60 by 6 is within three.
+  - *Passes of the line.* A pass weighs five places on each side, each by one bilinear fetch. The first
+    draws a sigma of up to 5/3 texels over neighbouring texels, and each later one makes the blur before
+    it at most 3.05 times wider, over places up to 1.75 of that blur's sigma apart, whose sum is a
+    Gaussian within a third of a percent. Four passes hold the greatest sigma (`BlurLine::MAX_STEPS`).
+  - *What a fetch between texels adds.* It blurs by `f · (1 - f)` texels² for a share `f` past a texel.
+    The line and the Gaussian beside it are narrowed by the sum of that, so the drawn covariance is the
+    stated one (`the_passes_of_a_kernel_draw_its_covariance`). A streak thinner than its fetches is drawn
+    as thin as they are, about a pixel.
+  - *Its cost* is at most 55 fetches a pixel, for a streak of sigma 16 to 48, against 8 for a blur the axes
+    hold. Two such layers over the whole of a 3840 by 2160 window fit the sampling budget of a frame
+    (`a_streak_costs_at_most_half_a_frames_sampling`), and a frame of three is refused.
+  - *Its reach* is `BlurKernel::reach`, a bound on what the passes read: `8.25 · σ + 8` pixels
+    along each axis, rounded up (`a_kernel_reads_within_its_reach`). What the passes read past five sigma
+    weighs under a level of 255, so §6's stored bound stays at five.
+  - A correlation under 1/512 is drawn along the axes alone.
+- **A morphology the axes do not hold is drawn by the box around it, and the frame is drawn** (option
+  11): the formulas above under a turn that is not a quarter turn, or a shear. The box holds every pixel
+  the stated parallelogram reaches, and more towards its corners. `DeviceKernel::is_exact` answers
   false for it.
 - **No filter is refused for its kernel under a transform.** Before this record a `Compose` chain on a
   layer and any backdrop filter were left out of the frame for a kernel a `Transform` step or the
@@ -569,14 +596,14 @@ impl ImageFilter {
   mapped rectangle of the local sigmas, and the same holds along y. §6's stored bound grows a
   rect by a multiple of the local sigmas and maps it, so it covers the drawn kernel under any
   affine map, exact or not. A morphology's device radii are that half side exactly.
-- **Said once for a layer.** The engine reports a filter layer it draws with a kernel that is
-  not exact, at `tracing::debug!`, with the layer's address, the stated lengths and the drawn
+- **Said once for a layer.** The engine reports a filter layer with a morphology it draws by the box
+  around it, at `tracing::debug!`, with the layer's address, the stated radius and the drawn
   ones. It keeps, for a surface, the addresses (`EntryAddress`) it has reported. A layer is
   reported when its address joins the set, and the address joins before the event is emitted,
   since a subscriber is user code. The address leaves when the layer is drawn exactly, or when
   the presented version holds no filter layer at it, which the engine tests for each member on
   each frame. The set holds no more than the scene's filter layers, and it is empty in a scene
-  with no turned or sheared kernel. A blur that stays under a shear for a thousand frames is
+  with no turned or sheared morphology. One that stays under a shear for a thousand frames is
   reported once, and a repaint that moves the layer to another entry of its node reports it
   again.
 - **A program's reach is a length of the node too** (ADR-0467 §2), and it is not a kernel: what a
@@ -592,7 +619,7 @@ impl ImageFilter {
 - **Three callers, no other formula.** The engine's `push_image_filter` and the backdrop's
   `filter_chain::lower` take their device kernel from it, with the map the painter holds. The scene's
   `kernel_reach` (`closure.rs`), which its backdrop closure and its footprint call, takes the reach of
-  a filter under a chain as `BlurAxis::reach` of it. The backdrop closure takes the larger of the two
+  a filter under a chain as `BlurKernel::reach` of it. The backdrop closure takes the larger of the two
   axes for both.
 - **Nothing stores a device length.** The engine reads the live map on each frame, and the
   scene reads the chain it is mapping through. §6 says what a stored bound holds instead.
@@ -605,11 +632,7 @@ Skia separates the same two spaces in types: filter parameters "such as blur sig
 (`src/core/SkImageFilterTypes.h:101-168`), and Flutter maps the filter through the matrix
 (`flow/layers/image_filter_layer.cc:94-95`). Skia then draws a turned kernel by rastering the
 content in a layer space the filter is axis-aligned in and resampling the result, which §6's
-whole-pixel rule refuses. An exact turned Gaussian without a resample is two passes, one along
-an axis and one along an oblique line (Geusebroek, Smeulders and van de Weijer, "Fast
-anisotropic Gauss filtering", IEEE Transactions on Image Processing 12(8), 2003). That pass
-draws the stated kernel where this record draws the box around it. It is the later
-improvement, and an entry of `docs/gaps.md` on acceptance.
+whole-pixel rule refuses. The oblique line draws the same kernel on the device's own pixels.
 
 ### §6 Reach, bounds and damage have one answer each
 
@@ -679,8 +702,9 @@ nothing where the whole chain is known, while the program draws over more of the
 The renderer's reach is not linear in the sigma: it is `2^h · r + 3 · (2^h - 1)` device pixels for
 the `h` halvings and the `r` texels of kernel `BlurAxis` gives it (ADR-0506 §4). For a `Decal`
 blur it is at most `BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis, the pixel for a sigma under
-one, whose kernel is rounded up to whole pixels. A morphology reaches its radius, rounded up,
-at most `MAX_MORPHOLOGY_RADIUS`.
+one, whose kernel is rounded up to whole pixels. A blur with an oblique line reads further, up to
+`BlurKernel::reach`, and what it reads past the linear bound weighs under a level of 255 (§5). A
+morphology reaches its radius, rounded up, at most `MAX_MORPHOLOGY_RADIUS`.
 
 **The tile mode decides whether a length bounds a blur.** For a blur of any other tile mode
 the engine takes the whole region asked of the filter as its output (`queue_image_filter`,
@@ -840,11 +864,10 @@ past what an `f64` holds, the reach is `Unbounded`.
   turn maps back to `2·r`, the sum exactly. At a scale of 1 or more a device pixel maps back inside `√2`
   edges. Below it the pixels a kernel is rounded up to can reach past the margin, by at most one for each
   stage of the chain, which the clip owes nothing (ADR-0539).
-- **What it does not cover.** Under a map that shears, or that turns an uneven scale, §5 draws a
-  kernel wider than the stated one, and the margin is measured from the stated one. A row whose
+- **What it does not cover.** Under a map that shears, §5 draws a morphology by a box wider than the
+  stated kernel, and the margin is measured from the stated one. A row whose
   stated kernel misses the clip is left out while the drawn one would reach into it, wherever the
-  map stands (ADR-0539). The miss goes with the oblique pass that draws the stated kernel
-  ([gaps.md](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)).
+  map stands (ADR-0539) ([gaps.md](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)).
 
 **The scene's footprint (ADR-0304 §4).**
 
@@ -858,7 +881,7 @@ past what an `f64` holds, the reach is `Unbounded`.
   bounds makes what it takes unbounded, so its footprint is what its clips allow, and nothing where it
   takes nothing.
 - **A filter under a chain that ends on the surface** grows what it takes by
-  `BlurAxis::reach` of §5's device kernel under the map at that link, on each axis
+  `BlurKernel::reach` of §5's device kernel under the map at that link, on each axis
   (`map_out_spread`, and the chain above a node). The footprint never covers less than the
   renderer draws.
 - **A stored bound holds the filter's reach in the filter's own space.** A node does not know
@@ -1249,7 +1272,7 @@ Three rules follow:
   after them past the finite range (ADR-0468 §1).
 - **A filter whose passes go past the engine's sampling budget** is the engine's to refuse
   (`GpuResources::admit_effect_work`), as for a backdrop filter.
-- **A kernel the device axes cannot hold** is drawn by the kernel whose box bounds it, and
+- **A morphology the device axes cannot hold** is drawn by the box around its kernel, and
   reported once for its layer (§5). No frame is refused for it.
 - **A transform filter that cannot follow its node** (the move leaves a coefficient that is not
   finite) keeps the filter as stated, with a warning, as the backdrop filter's lowering does
@@ -1302,10 +1325,10 @@ This record supersedes these clauses:
 | ADR-0490 §2 | "Inside a transform scope, under a node's own transform effect and inside a pinned scope a cull that is not `Shut` is `Open` again: no transform shows what no clip leaves room for" | Also under a node whose own effects hold one whose `effect_reach` is not `Ink`, and `Shut` stays shut under every class (§6) |
 | ADR-0490 §2 | "An update of a node's own effects can bring or take a transform and so open or close the cull below it" | So can one that takes an effect to another class. It is refused like a change of layer kind, and the paint in its place records the chunks below the node again (§6) |
 | ADR-0490 §3 | "The parts decide, and not the reach of the whole" | A node under a `Near` effect of its own is one part: the filter draws one group over one box (§6) |
-| ADR-0490 §3 | "A scale the scene applies above the content is the one case the walk cannot see" | The walk reads no map (ADR-0539). A shear or a turned uneven scale widens the kernel drawn for a node under a blur of its own past the stated one, which the walk answers by (§6) |
+| ADR-0490 §3 | "A scale the scene applies above the content is the one case the walk cannot see" | The walk reads no map (ADR-0539). A shear widens the box drawn for a node under a morphology of its own past the stated kernel, which the walk answers by (§6) |
 | ADR-0490 §7 | "Three things keep the two equal" | A fourth: an update is settled as a patch or a paint before any boundary is served, so a paint reaches every boundary it places (§6) |
 | ADR-0321 §1 | `opacity`: "its own, every ancestor's and their paint scopes', multiplied" | Each factor is the composite's `shown_alpha` (§3): a subtree drawn under a mode that shows no colour of its source is presented at 0 |
-| ADR-0468 §1, as decided on 2026-12-16 | "Any other kernel is refused with `TURNED_KERNEL`, never drawn along snapped axes, until ADR-0447 §5's bounding kernel is built" | It is drawn by the kernel that bounds it (§5). §1 states this rule now |
+| ADR-0468 §1, as decided on 2026-12-16 | "Any other kernel is refused with `TURNED_KERNEL`, never drawn along snapped axes, until ADR-0447 §5's bounding kernel is built" | A blur is drawn as stated and a morphology by the box around it (§5). §1 states this rule now |
 | ADR-0468 §1, as decided on 2026-12-16 | "Every leaf's sigma or radius is held to `filter_chain::stated_length`", and "A device length the lengths map takes past an `f32` or rounds to zero is `GeometryError::Unrepresentable`" | A stated length is a `FilterLength`, which no leaf holds wrong, and a device length past the greatest a pass draws is that greatest, one too small for an `f32` zero (§8). §1 states this rule now |
 
 ADR-0102 §6 stands: a group composites its whole region with its mode. ADR-0099 §1 to §4 state
@@ -1341,7 +1364,7 @@ The changes that build each section rewrite these, by path:
   changes because the rule does: the halo shrinks with the content.
 - `crates/flui-engine/ARCHITECTURE.md`: its sentence that on both paths a kernel the device
   axes do not hold under the lengths map is refused, which becomes §5's rule for both filters:
-  every affine transform, with the kernel that bounds the stated one where the axes do not hold
+  every affine transform, with the box around a morphology where the axes do not hold
   it. Beside it, "a non-finite matrix omits
   the draw" for a decoded image's filter, which no `ColorMatrix` reaches once its cells are
   finite by construction (§8).
@@ -1361,10 +1384,10 @@ The changes that build each section rewrite these, by path:
 - `crates/flui-rendering/src/pipeline/owner/paint/reach.rs`: the module documentation and
   `ScopeReach::Through` ("an opacity, a clip this module does not bound").
 - `docs/gaps.md`: the entry "No widget filters its subtree's colours or pixels" closes with
-  the filter field. Two entries open: the oblique pass that draws a turned or sheared kernel
-  as stated (§5), and the fold of a node's composite, clip and colour filter into one saved
+  the filter field. Two entries open: the box a turned or sheared morphology is drawn by
+  (§5), and the fold of a node's composite, clip and colour filter into one saved
   layer (§7). The entry on the engine's limits
-  gains the blurred node under a shear or a turned uneven scale (§6), and "A hidden row
+  gains the node with a morphology under a shear (§6), and "A hidden row
   that holds a repaint boundary or a transform is painted to learn its reach" gains the row with a
   filter of its own around the boundary (§6).
 
@@ -1431,10 +1454,9 @@ Four changes build this record, the filter first.
 - Bad, because a foreground blur under a scale draws a kernel of another size than it does
   today: its sigma becomes logical. A backdrop blur does not change, since its sigma already
   is. The change is a changelog entry of the change that builds §5.
-- Bad, because a blur with two sigmas under a turn, any blur under a shear or under a turned
-  uneven scale, and a morphology under a turn are not the stated kernel until the oblique pass
-  of §5 is built: the drawn one is wider across its long axis and narrower along it. Flutter
-  and CSS draw the stated kernel. Every filter is drawn, where `main`'s backdrop leaves out of
+- Bad, because a morphology under a turn or a shear is drawn by the box around its kernel, wider
+  towards the corners. Skia draws it in a space the filter is aligned with and resamples (§5). Every
+  filter is drawn, where `main`'s backdrop leaves out of
   the frame a layer whose kernel a turn moves off the device axes.
 - Bad, because a node with an alpha and an image filter is two groups, and a fade over a blur
   rasters the blur again on every frame of the fade (§7's blur row). Option 9 would avoid it.
@@ -1550,11 +1572,14 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   backdrop's, a filter under a map draws the pixels of one under no map, over the same mapped content,
   whose lengths are worked out by hand. Its rows are a blur and an erosion at a pixel ratio of 2 and a
   blur under an uneven scale (three that differ on `main` for a subtree's filter; the backdrop's pass
-  there, ADR-0468, and pin that the shared function keeps them), an even blur, a morphology and a blur
-  of two sigmas under a turn, a blur under a shear, and a blur of two sigmas and a dilation under a
-  quarter turn.
+  there, ADR-0468, and pin that the shared function keeps them), an even blur and a morphology under a
+  turn, and a blur of two sigmas and a dilation under a quarter turn.
+  `a_blur_off_the_device_axes_is_the_stated_gaussian` compares a blur of two sigmas under six turns and
+  an even one under a shear with the Gaussian, for both filters; in `flui-painting`
+  `the_passes_of_a_kernel_draw_its_covariance`, `a_kernel_reads_within_its_reach` and
+  `a_long_streak_takes_few_fetches` hold how it is split.
   `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` counts the events over frames of a
-  blur under a shear, then under none, then under the shear again, then taken out of the scene and
+  dilation under a shear, then under none, then under the shear again, then taken out of the scene and
   put back: one, none, one, none and one, for both filters. In `flui-objects`' harness:
   `harness_image_filtered_keeps_its_pivot_in_the_box`.
 - **§6**, in `flui-painting`: `the_linear_bound_covers_the_renderer_reach_at_every_sigma` (the linear
@@ -1803,8 +1828,8 @@ The device sigmas are the roots of the mapped covariance's diagonal, for every m
   `(√(Σxx + |Σxy|), √(Σyy + |Σxy|))`. Under a shear `k` its sigma across the shear is
   `σ·√(1 + |k|)`, past the `σ` a bound in local units maps to on that axis, so a stored bound
   would need the map above it. It is refused for that.
-- Neutral, because the oblique pass of §5 draws the stated kernel and can replace the bounding
-  one layer by layer.
+- Neutral, because the oblique line of §5 draws a blur as stated, which leaves this option to the
+  morphologies.
 
 ### 12. A kernel the device axes cannot hold leaves its layer out
 

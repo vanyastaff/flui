@@ -50,7 +50,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, discard_payload};
 use flui_protocol::input::PointerDevice;
 use flui_protocol::session::{Isolation, Placement};
 use flui_protocol::tree::Tree;
@@ -718,7 +718,7 @@ impl LaneWorker {
             }
             let outcome = value.ok_or_else(|| {
                 first
-                    .into_payload()
+                    .into_caught()
                     .expect("BUG: a job that returned no value held its panic")
             });
             // A ticket dropped before or after this send leaves the answer to whoever drops it
@@ -810,7 +810,7 @@ impl<R> Ticket<R> {
     pub fn wait(self) -> Result<R> {
         match self.answered.recv().map(Answer::take) {
             Ok(Ok(answer)) => return Ok(answer),
-            Ok(Err(payload)) => std::panic::resume_unwind(payload),
+            Ok(Err(caught)) => caught.raise(),
             Err(_) => {}
         }
         Err(Error::Lane {
@@ -829,11 +829,11 @@ impl<R> Ticket<R> {
 /// the job sent it, or after, with the answer still buffered) is destroyed wherever its last
 /// owner lets it go, the lane's thread or the caller's, under containment: a value whose
 /// destructor panics, or the job's panic payload, never raises from that drop (ADR-0281).
-struct Answer<R>(Option<std::thread::Result<R>>);
+struct Answer<R>(Option<std::result::Result<R, CaughtPanic>>);
 
 impl<R> Answer<R> {
     /// The answer, taken by the ticket that waits for it.
-    fn take(mut self) -> std::thread::Result<R> {
+    fn take(mut self) -> std::result::Result<R, CaughtPanic> {
         self.0
             .take()
             .expect("BUG: an answer is taken once, by the ticket's wait")
@@ -850,7 +850,7 @@ impl<R> Drop for Answer<R> {
                     discard_payload(payload);
                 }
             }
-            Some(Err(payload)) => discard_payload(payload),
+            Some(Err(caught)) => drop(caught),
             None => {}
         }
     }

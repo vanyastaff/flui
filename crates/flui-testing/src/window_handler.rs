@@ -37,6 +37,8 @@ use flui_platform::{
 pub enum HandlerCall {
     /// [`WindowHandler::input`], with the event.
     Input(PlatformInput),
+    /// [`WindowHandler::popup_input`], with the popup and the event.
+    PopupInput(PopupId, PlatformInput),
     /// [`WindowHandler::state_changed`].
     StateChanged,
     /// [`WindowHandler::frame_requested`], with the request.
@@ -71,6 +73,9 @@ impl PartialEq for HandlerCall {
             (Self::Input(a), Self::Input(b)) => {
                 std::mem::discriminant(a) == std::mem::discriminant(b)
             }
+            (Self::PopupInput(id, a), Self::PopupInput(of, b)) => {
+                id == of && std::mem::discriminant(a) == std::mem::discriminant(b)
+            }
             (Self::FrameRequested(a), Self::FrameRequested(b)) => a == b,
             (Self::SurfaceChanged(a), Self::SurfaceChanged(b)) => a == b,
             (Self::Popup(id, event), Self::Popup(of, other)) => (id, event) == (of, other),
@@ -97,6 +102,7 @@ struct Reactions {
     closed: Option<Reaction<(), ()>>,
     surface_changed: Option<Reaction<SurfaceChange, ()>>,
     back_requested: Option<Reaction<(), ()>>,
+    popup_input: Option<Reaction<(PopupId, PlatformInput), DispatchEventResult>>,
     popup: Option<Reaction<(PopupId, PopupEvent), ()>>,
     popup_surface: Option<Reaction<(PopupId, PopupSurfaceChange), ()>>,
 }
@@ -165,6 +171,15 @@ impl RecordingWindowHandler {
         reaction: impl Fn(PlatformInput) -> DispatchEventResult + 'static,
     ) {
         self.reactions.borrow_mut().input = Some(Rc::new(reaction));
+    }
+
+    /// Answer each later input of a popup with `reaction`.
+    pub fn react_to_popup_input(
+        &self,
+        reaction: impl Fn(PopupId, PlatformInput) -> DispatchEventResult + 'static,
+    ) {
+        self.reactions.borrow_mut().popup_input =
+            Some(Rc::new(move |(id, event)| reaction(id, event)));
     }
 
     /// Run `reaction` on each later state change.
@@ -237,6 +252,15 @@ impl WindowHandler for RecordingWindowHandler {
             &reactions.input
         })
         .map_or_else(DispatchEventResult::default, |reaction| reaction(event))
+    }
+
+    fn popup_input(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult {
+        self.record(HandlerCall::PopupInput(id, event.clone()), |reactions| {
+            &reactions.popup_input
+        })
+        .map_or_else(DispatchEventResult::default, |reaction| {
+            reaction((id, event))
+        })
     }
 
     fn state_changed(&self) {
