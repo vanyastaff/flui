@@ -14,6 +14,8 @@ pub(crate) enum WalkVisit {
     Entries {
         node: SceneNodeId,
         next: usize,
+        /// Where they end: the node's last, or the last under the layer the walk starts at.
+        end: usize,
         open: SmallVec<[EntryIndex; 8]>,
     },
     /// A node's exit, after its entries.

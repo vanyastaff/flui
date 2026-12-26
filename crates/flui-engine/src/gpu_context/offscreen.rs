@@ -169,7 +169,7 @@ impl OffscreenSlot {
             scene,
             // The texture keeps alpha: a transparent background reads as
             // alpha 0 (ADR-0469 §2).
-            clear: ClearColor::offscreen(scene.version().background()),
+            clear: ClearColor::offscreen(scene.background()),
         };
         let (_, owed) = self.frame.run(
             FramePlan::Direct,

@@ -16,6 +16,7 @@ mod pending;
 mod siblings;
 mod table;
 mod version;
+mod view;
 mod watched;
 
 pub use background::SceneBackground;
@@ -33,7 +34,10 @@ pub use owner::{
 #[cfg(feature = "testing")]
 pub use version::SubtreeBounds;
 pub use version::{AnnotationScratch, EntryAddress, LeaderPlacement, SceneNode, SceneVersion};
+pub use view::PopupView;
 pub use watched::WatchedLeaders;
+
+use view::SceneView;
 
 use crate::tree::LayerTree;
 
@@ -58,6 +62,7 @@ use crate::tree::LayerTree;
 #[derive(Debug)]
 pub struct Scene {
     version: SceneVersion,
+    view: SceneView,
 }
 
 impl Default for Scene {
@@ -75,10 +80,46 @@ impl Scene {
         Self::from_version(SceneVersion::from_tree(&tree))
     }
 
-    /// Holds `version`.
+    /// `version` as its window shows it.
     #[must_use]
     pub fn from_version(version: SceneVersion) -> Self {
-        Self { version }
+        Self {
+            version,
+            view: SceneView::Window,
+        }
+    }
+
+    /// `version` as the surface of one of its popups shows it: nothing where the version holds no
+    /// page of that popup.
+    #[must_use]
+    pub fn of_popup(version: SceneVersion, view: PopupView) -> Self {
+        Self {
+            version,
+            view: SceneView::Popup(view),
+        }
+    }
+
+    /// What its surface clears to before content: the version's background on a window's, and
+    /// nothing on a popup's, around whose page the shadow it casts and what is behind it show.
+    #[must_use]
+    pub fn background(&self) -> SceneBackground {
+        let background = self.version.background();
+        match self.view {
+            SceneView::Window => background,
+            SceneView::Popup(_) => SceneBackground::Transparent {
+                fallback: background.opaque_color(),
+            },
+        }
+    }
+
+    /// The popup whose surface it is drawn on, `None` for the window's own.
+    #[inline]
+    #[must_use]
+    pub fn popup(&self) -> Option<&PopupView> {
+        match &self.view {
+            SceneView::Window => None,
+            SceneView::Popup(view) => Some(view),
+        }
     }
 
     /// The version it holds.

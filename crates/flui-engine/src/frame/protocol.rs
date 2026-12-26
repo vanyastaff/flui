@@ -66,9 +66,8 @@ pub(crate) fn inspect_scene_overlay_marks(
     let walk_result = {
         let mut backend = crate::layers::dispatcher::LayerDispatcher::new(painter);
         backend.painter_mut().begin_frame_in_scope();
-        crate::layers::walk::record_scene(
-            scene.version(),
-            None,
+        crate::layers::walk::record_surface(
+            scene,
             crate::record::cache::CachePolicy::Bypass,
             &mut backend,
         )
@@ -98,7 +97,7 @@ fn record_passes(
         // partial-damage scissors from frame N cannot leak into frame N+1.
         backend.painter_mut().begin_frame_in_scope();
         backend.painter_mut().clear_missing_textures();
-        return crate::layers::walk::record_scene(scene.version(), None, reads, &mut backend);
+        return crate::layers::walk::record_surface(scene, reads, &mut backend);
     };
     let mut recorded = RasterCounters::default();
     // A list two damage rects reach is one list left out of the frame.
@@ -131,6 +130,7 @@ fn record_passes(
             // reach.
             recorded += crate::layers::walk::record_pass(
                 scene.version(),
+                scene.popup(),
                 Some(redrawn),
                 reads,
                 &mut backend,
@@ -489,9 +489,24 @@ impl FrameProtocol {
         size: (u32, u32),
         at: flui_layer::TrackTime,
     ) {
+        if scene.popup().is_some() {
+            self.include_popup(scene, at);
+            return;
+        }
         self.include_tracks(scene, size, at);
         if self.can_be_partial() {
             self.include_backdrop_dependencies(scene, size, at);
+        }
+    }
+
+    /// As [`Self::complete_damage`] for the page of a popup, which is redrawn whole once anything
+    /// of it changed or a track of its scene moved: a region is measured on the window's surface,
+    /// and a page is small.
+    fn include_popup(&mut self, scene: &flui_layer::Scene, at: flui_layer::TrackTime) {
+        let from = std::mem::replace(&mut self.tracks_at, at);
+        let moved = from != at && scene.version().tracks_settle_at().is_some();
+        if moved || self.damage.region().is_some() {
+            self.damage.mark_full(flui_layer::FullReason::Unbounded);
         }
     }
 

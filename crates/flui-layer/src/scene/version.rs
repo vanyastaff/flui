@@ -5,6 +5,7 @@ use std::sync::Arc;
 use flui_painting::paint::TextureId;
 use smallvec::SmallVec;
 
+use flui_foundation::PopupId;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
 
@@ -16,6 +17,7 @@ use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
 use super::table::{Spares, Table, TableCost};
 use crate::damage::{DamageRegion, Region};
+use crate::layer::{Layer, PopupLayer};
 use crate::link::LayerLink;
 use crate::track::TrackTime;
 
@@ -248,6 +250,8 @@ pub(crate) struct VersionInner {
     pub(crate) filtered: Table<NodeKey>,
     /// The nodes whose content states a track (ADR-0439 §4), by slot.
     pub(crate) tracked: Table<NodeKey>,
+    /// Every popup layer of the scene, in the order they entered the index: a window has a few.
+    pub(crate) popups: SmallVec<[(PopupId, Address); 1]>,
     /// Total node retirements applied on this lineage.
     pub(crate) retired_total: u64,
     /// What a frame of this version clears to before content.
@@ -464,6 +468,22 @@ impl SceneVersion {
             .into_iter()
             .flatten()
             .any(|user| geometry.is_attached(user.node))
+    }
+
+    /// The layer whose subtree the surface of `popup` shows, with where it stands. Two of the
+    /// scene name one popup only while one takes the place of another; the later stands for it.
+    /// `None` when the root reaches none.
+    #[must_use]
+    pub fn popup(&self, popup: PopupId) -> Option<(EntryAddress, &PopupLayer)> {
+        let geometry = Geometry::new(&self.0);
+        let of_popup = |(id, _): &&(PopupId, Address)| *id == popup;
+        let (_, at) = (self.0.popups.iter().rev())
+            .filter(of_popup)
+            .find(|(_, at)| geometry.is_attached(at.node))?;
+        match self.0.record(at.node)?.content().effect_layer(at.entry)? {
+            Layer::Popup(layer) => Some((self.address(*at), layer)),
+            _ => None,
+        }
     }
 
     /// The transform the renderer applies at the follower entry `at` so its
@@ -714,6 +734,7 @@ impl VersionInner {
         cost: &mut TableCost,
     ) {
         let kept = |address: &Address| !removed(address.node);
+        self.popups.retain(|(_, address)| !removed(address.node));
         for &link in links {
             if let Some(users) = self.links.get_mut(link, cost) {
                 users.leaders.retain(|address| kept(address));
@@ -747,6 +768,10 @@ impl VersionInner {
                 LinkRole::Leader => users.leaders.push(address),
                 LinkRole::Follower => users.followers.push(address),
             }
+        }
+        for (popup, entry) in content.popups() {
+            let entry = *entry;
+            self.popups.push((*popup, Address { node, entry }));
         }
         for (texture, entry) in content.textures() {
             self.textures

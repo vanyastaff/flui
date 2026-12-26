@@ -247,7 +247,7 @@ fn a_caret_frame_copies_its_rect_on_the_swapchain_host_and_on_the_capture_host()
             output: OutputEncoding::Identity,
             stripes: None,
             scene,
-            clear: ClearColor::offscreen(scene.version().background()),
+            clear: ClearColor::offscreen(scene.background()),
         };
         let (_, owed) = protocol
             .run(

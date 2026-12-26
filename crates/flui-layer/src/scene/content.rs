@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Rect;
+use flui_foundation::{PopupId, RenderId};
 use flui_painting::paint::Paint;
 use flui_painting::paint::TextureId;
 use flui_painting::{DamageExtent, DisplayList, DrawOp};
@@ -699,6 +699,8 @@ fn children<'s>(
 struct LayerIndexes {
     /// Each link layer, in paint order.
     links: Vec<(LayerLink, LinkRole, EntryIndex)>,
+    /// Each popup layer, by popup, in paint order.
+    popups: Vec<(PopupId, EntryIndex)>,
     /// Each texture layer, by texture, in paint order.
     textures: Vec<(TextureId, EntryIndex)>,
     /// Each effect that reads pixels other than those it draws, in paint
@@ -761,6 +763,7 @@ impl LayerIndexes {
                 Layer::Leader(leader) => {
                     self.links.push((leader.link(), LinkRole::Leader, index));
                 }
+                Layer::Popup(popup) => self.popups.push((popup.id(), index)),
                 Layer::Follower(follower) => {
                     self.links
                         .push((follower.link(), LinkRole::Follower, index));
@@ -780,6 +783,7 @@ impl LayerIndexes {
 
     fn clear(&mut self) {
         self.links.clear();
+        self.popups.clear();
         self.textures.clear();
         self.closures.clear();
         self.tracked.clear();
@@ -790,6 +794,7 @@ impl LayerIndexes {
     /// The room its vectors hold but for the blocks, summed.
     fn room(&self) -> usize {
         self.links.capacity()
+            + self.popups.capacity()
             + self.textures.capacity()
             + self.closures.capacity()
             + self.tracked.capacity()
@@ -947,6 +952,10 @@ impl BoundaryContent {
     /// Whether `other` holds this very stream, its layers aside.
     pub(crate) fn shares_stream(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.stream, &other.stream)
+    }
+
+    pub(crate) fn popups(&self) -> &[(PopupId, EntryIndex)] {
+        &self.indexes.popups
     }
 
     pub(crate) fn links(&self) -> &[(LayerLink, LinkRole, EntryIndex)] {
@@ -1183,6 +1192,7 @@ impl BoundaryContent {
         // equal lists, and halves that differ only reindex.
         (self.shares_stream(other) || self.stream.chunk_textures == other.stream.chunk_textures)
             && self.indexes.links == other.indexes.links
+            && self.indexes.popups == other.indexes.popups
             && self.indexes.textures == other.indexes.textures
             && self.is_filtered() == other.is_filtered()
             && self.tracks_settle_at().is_some() == other.tracks_settle_at().is_some()

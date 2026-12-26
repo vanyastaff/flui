@@ -31,8 +31,8 @@ use std::ops::ControlFlow;
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{
-    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, SubtreeCull,
-    TransformLayer,
+    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, PopupView, SceneNodeId, SceneVersion,
+    SubtreeCull, TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -165,13 +165,15 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
     visitor: &mut V,
 ) -> u64 {
     let mut scratch = WalkScratch::default();
-    walk_scene_with_scratch(version, cull, &mut scratch, visitor)
+    walk_scene_with_scratch(version, None, cull, &mut scratch, visitor)
 }
 
 /// As `walk_scene`, reusing `scratch`'s cull path and traversal stack across
-/// frames so a warm walk of any depth allocates nothing (ADR-0463 §6).
+/// frames so a warm walk of any depth allocates nothing (ADR-0463 §6), and visiting only what
+/// is under the layer at `under`, where it names one.
 pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
     version: &SceneVersion,
+    under: Option<EntryAddress>,
     cull: Option<Rect<f64>>,
     scratch: &mut WalkScratch,
     visitor: &mut V,
@@ -180,7 +182,16 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
         cull.map(|rect| version.subtree_cull_with(rect, std::mem::take(&mut scratch.cull)));
     let stack = &mut scratch.stack;
     stack.clear();
-    stack.push(Visit::Node(version.root()));
+    let content_of = |node| version.node(node).map(flui_layer::SceneNode::content);
+    stack.push(match under {
+        None => Visit::Node(version.root()),
+        Some(at) => Visit::Entries {
+            node: at.node,
+            next: at.entry.get() + 1,
+            end: content_of(at.node).map_or(0, |content| content.scope_end(at.entry.get())),
+            open: SmallVec::new(),
+        },
+    });
     while let Some(visit) = stack.pop() {
         match visit {
             Visit::Node(id) => {
@@ -195,6 +206,7 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
                 stack.push(Visit::Entries {
                     node: id,
                     next: 0,
+                    end: node.content().entries().len(),
                     open: SmallVec::new(),
                 });
             }
@@ -207,13 +219,14 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
             Visit::Entries {
                 node: id,
                 next,
+                end,
                 mut open,
             } => {
                 let Some(node) = version.node(id) else {
                     continue;
                 };
                 let content = node.content();
-                let entries = content.entries();
+                let entries = &content.entries()[..end];
                 let mut position = next;
                 let mut descended = false;
                 while let Some(entry) = entries.get(position) {
@@ -256,6 +269,7 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
                             stack.push(Visit::Entries {
                                 node: id,
                                 next: position + 1,
+                                end,
                                 open: std::mem::take(&mut open),
                             });
                             stack.push(Visit::Node(*child));
@@ -313,6 +327,7 @@ fn close_until<V: SceneVisitor>(
 /// other error is the frame's.
 ///
 /// [`ChunkScope`]: crate::painter::ChunkScope
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn record_scene(
     scene: &SceneVersion,
     cull: Option<Rect<f64>>,
@@ -320,7 +335,21 @@ pub(crate) fn record_scene(
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
 ) -> crate::Result<flui_foundation::RasterCounters> {
     let mut left_out = LeftOutTally::default();
-    let mut counters = record_pass(scene, cull, reads, backend, &mut left_out)?;
+    let mut counters = record_pass(scene, None, cull, reads, backend, &mut left_out)?;
+    left_out.write_into(&mut counters);
+    Ok(counters)
+}
+
+/// As [`record_scene`], in full, of what the surface of `scene` shows: its window, or the page of
+/// one of its popups.
+pub(crate) fn record_surface(
+    scene: &flui_layer::Scene,
+    reads: crate::record::cache::CachePolicy,
+    backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
+) -> crate::Result<flui_foundation::RasterCounters> {
+    let mut left_out = LeftOutTally::default();
+    let (version, popup) = (scene.version(), scene.popup());
+    let mut counters = record_pass(version, popup, None, reads, backend, &mut left_out)?;
     left_out.write_into(&mut counters);
     Ok(counters)
 }
@@ -382,9 +411,11 @@ fn union_of_pixels(a: Rect<i32>, b: Rect<i32>) -> Rect<i32> {
 }
 
 /// One pass of [`record_scene`], culled by `cull`: what it left out goes to
-/// `left_out`, which the frame's passes share, and not to its answer.
+/// `left_out`, which the frame's passes share, and not to its answer. For a surface of a popup it
+/// records the popup's page alone, uncut: `cull` is measured in the window.
 pub(crate) fn record_pass(
     scene: &SceneVersion,
+    popup: Option<&PopupView>,
     cull: Option<Rect<f64>>,
     reads: crate::record::cache::CachePolicy,
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
@@ -675,7 +706,22 @@ pub(crate) fn record_pass(
     backend.painter_mut().evict_retired_scene_nodes(scene);
     backend.painter_mut().forget_gone_filters(scene);
     backend.painter_mut().end_mesh_surfaces();
-    let cull = cull.unwrap_or_else(|| backend.painter().viewport_bounds());
+    // Where the page lies on the surface, and the layer it is under; `None` for a popup the scene
+    // holds no page of, whose surface is empty.
+    let page = match popup {
+        None => None,
+        Some(view) => {
+            let Some((under, layer)) = scene.popup(view.popup()) else {
+                return Ok(flui_foundation::RasterCounters::default());
+            };
+            let placed = TransformLayer::at_rest(view.to_surface(layer.page().min));
+            Some((under, Layer::from(placed)))
+        }
+    };
+    let cull = match page {
+        None => Some(cull.unwrap_or_else(|| backend.painter().viewport_bounds())),
+        Some(_) => None,
+    };
     let surfaces = MeshSurfaceScope(backend);
     let mut scratch = surfaces.0.painter_mut().take_walk_scratch();
     let mut recorder = Recorder {
@@ -685,7 +731,15 @@ pub(crate) fn record_pass(
         reads,
         left_out,
     };
-    let cull_tests = walk_scene_with_scratch(scene, Some(cull), &mut scratch, &mut recorder);
+    if let Some((_, placed)) = &page {
+        recorder.backend.enter_layer(placed);
+    }
+    let under = page.as_ref().map(|(under, _)| *under);
+    let cull_tests = walk_scene_with_scratch(scene, under, cull, &mut scratch, &mut recorder);
+    if let Some((_, placed)) = &page {
+        recorder.backend.flush_active_transform();
+        recorder.backend.exit_layer(placed);
+    }
     let error = recorder.error;
     let mut counters = recorder.counters;
     surfaces.0.painter_mut().restore_walk_scratch(scratch);
