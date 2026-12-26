@@ -18,6 +18,13 @@ struct KeptTarget {
     last_used_frame: u64,
 }
 
+/// What [`KeptTargets::take`] gives a pass.
+pub(super) struct Taken {
+    pub(super) view: wgpu::TextureView,
+    /// Whether another target was let go for this one.
+    pub(super) pushed_out: bool,
+}
+
 /// The kept targets, the least recently used of a full set pushed out by a
 /// missing one, so a frame of several 3D viewports of different sizes makes
 /// none anew.
@@ -33,7 +40,8 @@ pub(super) struct KeptTargets {
 
 impl KeptTargets {
     /// The target of `px` in `format` at `samples`, used in `frame`. A colour
-    /// target is one a shader samples.
+    /// target is one a shader samples. A full set lets go of its least recently
+    /// used target for a new one.
     pub(super) fn take(
         &mut self,
         device: &wgpu::Device,
@@ -41,19 +49,17 @@ impl KeptTargets {
         format: wgpu::TextureFormat,
         samples: Samples,
         frame: u64,
-    ) -> wgpu::TextureView {
+    ) -> Taken {
         let key = AttachmentKey {
             width: px.0,
             height: px.1,
             format,
             samples,
         };
-        // A full set pushes its least recently used target out, the last of
-        // the iteration.
-        if self.entries.len() == KEPT_TARGETS
-            && !self.entries.iter().any(|(held, _)| *held == key)
-            && let Some((victim, _)) = self.entries.iter().last()
-        {
+        let pushed_out = self.entries.len() == KEPT_TARGETS
+            && !self.entries.iter().any(|(held, _)| *held == key);
+        // The least recently used target is the last of the iteration.
+        if pushed_out && let Some((victim, _)) = self.entries.iter().last() {
             self.dropped = self.dropped.saturating_add(target_bytes(victim));
         }
         let creations = &mut self.creations;
@@ -69,17 +75,23 @@ impl KeptTargets {
             },
         );
         entry.last_used_frame = frame;
-        entry.view.clone()
+        Taken {
+            view: entry.view.clone(),
+            pushed_out,
+        }
     }
 
-    /// Drops the targets last used before `before`.
-    pub(super) fn evict_before(&mut self, before: u64) {
+    /// Drops the targets last used before `before`; answers whether it dropped
+    /// any.
+    pub(super) fn evict_before(&mut self, before: u64) -> bool {
         let held = self.bytes();
-        self.entries
+        let dropped = self
+            .entries
             .retain(|_, target| target.last_used_frame >= before);
         self.dropped = self
             .dropped
             .saturating_add(held.saturating_sub(self.bytes()));
+        dropped
     }
 
     /// The frame the least recently used target was last used in.
@@ -153,27 +165,39 @@ mod tests {
         let device = crate::tests::support::noop_device();
         let mut kept = KeptTargets::default();
         let take = |kept: &mut KeptTargets, px, samples, frame| {
-            let _ = kept.take(&device, px, DEPTH_FORMAT, samples, frame);
+            kept.take(&device, px, DEPTH_FORMAT, samples, frame)
+                .pushed_out
         };
         for frame in 0..4 {
-            take(&mut kept, (32, 32), Samples::Four, frame);
-            take(&mut kept, (64, 48), Samples::One, frame);
+            assert!(!take(&mut kept, (32, 32), Samples::Four, frame));
+            assert!(!take(&mut kept, (64, 48), Samples::One, frame));
         }
         assert_eq!(kept.take_creations(), 2, "one texture for each viewport");
         assert_eq!(kept.bytes(), 32 * 32 * 4 * 4 + 64 * 48 * 4);
 
-        // A set past its bound pushes out what was used longest ago, and
-        // reports its bytes.
-        for more in 0..KEPT_TARGETS as u32 {
-            take(&mut kept, (16 + more, 16), Samples::One, 10);
+        // Room is made for a new target alone, by what was used longest ago.
+        for more in 0..KEPT_TARGETS as u32 - 2 {
+            assert!(!take(&mut kept, (16 + more, 16), Samples::One, 4));
         }
-        assert_eq!(kept.entries.len(), KEPT_TARGETS);
-        assert_eq!(kept.take_dropped(), 32 * 32 * 4 * 4 + 64 * 48 * 4);
-        assert_eq!(kept.oldest(), Some(10));
-        kept.evict_before(10);
-        assert_eq!(kept.take_dropped(), 0, "used in the frame asked about");
-        let held = kept.bytes();
-        kept.evict_before(11);
-        assert_eq!((kept.is_empty(), kept.take_dropped()), (true, held));
+        assert!(!take(&mut kept, (32, 32), Samples::Four, 5));
+        assert_eq!(kept.take_dropped(), 0, "a full set that holds the target");
+        assert!(take(&mut kept, (8, 8), Samples::One, 6));
+        assert_eq!(kept.take_dropped(), 64 * 48 * 4);
+    }
+
+    #[test]
+    fn a_target_goes_by_the_frame_that_last_used_it() {
+        let device = crate::tests::support::noop_device();
+        let mut kept = KeptTargets::default();
+        for (size, frame) in [(8, 1), (16, 2), (8, 3)] {
+            let _ = kept.take(&device, (size, size), DEPTH_FORMAT, Samples::One, frame);
+        }
+        assert_eq!(kept.oldest(), Some(2));
+        assert!(!kept.evict_before(2), "none is older");
+        assert_eq!(kept.take_dropped(), 0);
+        assert!(kept.evict_before(3));
+        assert_eq!((kept.oldest(), kept.take_dropped()), (Some(3), 16 * 16 * 4));
+        assert!(kept.evict_before(4) && kept.is_empty());
+        assert_eq!(kept.take_dropped(), 8 * 8 * 4);
     }
 }

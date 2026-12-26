@@ -510,12 +510,11 @@ impl GpuReplay {
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
         // A refused depth leaves the segment to the ordered route, before a
         // gradient stop slot is reserved or an instance uploaded.
-        let (width, height) = size;
-        let taken =
-            ctx.resources
-                .take_pass_attachments(width, height, [EARLY_Z_DEPTH], Samples::One);
+        let taken = ctx
+            .resources
+            .take_spare_attachment(size, EARLY_Z_DEPTH, Samples::One);
         let depth_view = match taken {
-            Ok([depth]) => depth,
+            Ok(depth) => depth,
             Err(refused) => {
                 tracing::debug!(
                     requested = refused.requested,

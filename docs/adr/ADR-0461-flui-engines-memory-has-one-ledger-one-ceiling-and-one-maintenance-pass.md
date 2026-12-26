@@ -336,9 +336,10 @@ send no `Moderate` to end its hold, so the hold also ends once 120 draws pass wi
 ADR-0454 §3's attachment cache (`resources/pass_attachments.rs`) is the holder of the attachments one pass
 alone touches, of the 2D passes and of the 3D scenes: it charges each attachment through this ledger, pinned while
 the open frame holds it and transient when idle, keeps no byte bound of its own, and downgrades a
-pass, or a scene, whose attachments the hard limit refuses, or leaves a segment to the ordered route where it refuses
-early-Z its depth
-(`pass_attachments_are_shared_aged_and_bounded`). The targets a later pass of a 3D scene reads are counted and not
+pass, or a scene, whose attachments the hard limit refuses. The boxes of an early-Z pass have another route, the
+ordered one, so its depth is only taken where it fits and is no part of what the frame was admitted: nothing the frame
+asks for after it is refused on its account (`pass_attachments_are_shared_aged_and_bounded`,
+`a_granted_early_z_depth_refuses_no_later_pass`). The targets a later pass of a 3D scene reads are counted and not
 admitted, so such a scene can pass the hard limit
 ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2).
 

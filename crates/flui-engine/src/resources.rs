@@ -432,6 +432,19 @@ impl GpuResources {
             .take(&mut self.memory, width, height, formats, samples)
     }
 
+    /// An attachment of a pass whose draws have another route, refused where it
+    /// would not fit under the hard limit, and never the reason a later request
+    /// of the frame is ([`pass_attachments::PassAttachments::take_spare`]).
+    pub(crate) fn take_spare_attachment(
+        &mut self,
+        (width, height): (u32, u32),
+        format: wgpu::TextureFormat,
+        samples: crate::device::samples::Samples,
+    ) -> Result<wgpu::TextureView, pass_attachments::AttachmentRefused> {
+        self.pass_attachments
+            .take_spare(&self.memory, width, height, format, samples)
+    }
+
     /// The attachments one pass alone touches.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn pass_attachments(&self) -> &pass_attachments::PassAttachments {

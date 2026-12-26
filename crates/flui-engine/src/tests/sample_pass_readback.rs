@@ -873,6 +873,47 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
     assert_eq!(refused, granted);
 }
 
+/// The depth of an early-Z pass takes no room of what the frame needs: the
+/// path after the boxes gets its attachment and its seed scratch under a limit
+/// that holds those two and not the depth beside them, as it does in a frame
+/// without the boxes (ADR-0461 §1).
+///
+/// Red-check: admit the depth through `take` and the frame is refused.
+#[test]
+fn a_granted_early_z_depth_refuses_no_later_pass() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("an early-Z depth and a seeded pass")
+    else {
+        return;
+    };
+    const MIB: u64 = 1024 * 1024;
+    // A 4 MiB depth, a 16 MiB attachment and a 4 MiB scratch under a 22 MiB
+    // hard limit.
+    let side = 1024;
+    let mut painter = painter_with_budget(&device, &queue, 22 * MIB / 4, side);
+    draw_whole(&mut painter);
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "boxes, then a seeded pass",
+        side,
+        side,
+        FORMAT,
+    );
+    let (result, work) = render(
+        &mut painter,
+        &texture,
+        wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        |painter| {
+            four_opaque_boxes(painter);
+            break_at(painter, 72.0);
+            wedge_at(painter, 96.0, Color::BLUE);
+        },
+    );
+    result.expect("the path's pass has the room it has without the boxes");
+    assert_eq!(painter.pass_attachments().entries_of(EARLY_Z_DEPTH), 1);
+    assert_eq!((work.multisample_passes, work.sample_downgrades), (1, 0));
+}
+
 /// A loading pass whose attachment the ledger refuses draws at one sample
 /// before its seed scratch is admitted, so a limit that cannot hold the
 /// scratch does not refuse the frame: the scratch is admitted only once the

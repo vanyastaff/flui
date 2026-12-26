@@ -91,7 +91,8 @@ caller chooses none. The accumulation pass and the composite can be had only fro
 
 - **What one pass alone touches comes from `PassAttachments`,** the cache of ADR-0454 §3: the
   four-sample colour, the four-sample accumulation and weight, and the depth of a scene with
-  nothing translucent. So does the depth an early-Z pass tests against (`replay/flush/early_z.rs`).
+  nothing translucent. So does the depth an early-Z pass tests against (`replay/flush/early_z.rs`), which is taken only
+  where it fits and is no part of what the frame was admitted (ADR-0461 §4): its boxes have another route.
   They are created with `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT`, cleared
   as their pass begins and dropped as it ends. Every scene of a size takes them in turn, and the 2D passes of that size
   the colour among them. A scene at one sample and an early-Z pass of its size share a depth; a stroke's has another
@@ -174,7 +175,8 @@ The bytes are for an image of four bytes a pixel, its shadow map aside.
 - `resources::pass_attachments::tests::a_format_named_twice_is_one_attachment`.
 - `resources::pass_attachments::tests::every_attachment_is_transient`, and in a browser's or Node's VM
   `resources::pass_attachments::browser_tests::a_page_has_transient_attachments_where_its_webgpu_names_them`.
-- `tests::sample_pass_readback::a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route`.
+- `tests::sample_pass_readback::a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route` and
+  `tests::sample_pass_readback::a_granted_early_z_depth_refuses_no_later_pass`.
 - `tests::sample_pass_readback::a_scene_and_a_path_of_one_size_draw_through_one_colour`.
 - `scene3d_instancing::a_warm_frame_of_many_viewport_sizes_creates_no_texture`
   (`crates/flui-engine/tests/scene3d_instancing.rs`).

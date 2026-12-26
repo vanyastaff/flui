@@ -185,16 +185,18 @@ impl Scene3dResources {
     }
 
     /// Drops the attachments and the shadow map last used before `before`,
-    /// and the groups over the map; answers the bytes dropped.
+    /// and the kept groups that name one, which would hold it alive; answers the
+    /// bytes dropped.
     fn evict_attachments(&mut self, before: u64) -> u64 {
         let held = self.attachment_bytes();
-        self.kept_targets.evict_before(before);
+        if self.kept_targets.evict_before(before) {
+            self.bind_groups.forget_wboit_resolve();
+        }
         if self
             .shadow_map
             .take_if(|(_, used)| *used < before)
             .is_some()
         {
-            // A kept group holds the views it names alive.
             self.bind_groups.forget_scene_groups();
             self.dropped.add(MemoryClass::Transient, shadow_map_bytes());
         }
@@ -450,6 +452,23 @@ impl Scene3dResources {
         }
     }
 
+    /// A target of `px` a later pass of the scene reads. One let go for it goes
+    /// with the composite's group, which holds the targets it samples alive.
+    fn kept_target(
+        &mut self,
+        device: &wgpu::Device,
+        px: (u32, u32),
+        format: wgpu::TextureFormat,
+        samples: Samples,
+    ) -> wgpu::TextureView {
+        let frame = self.current_frame;
+        let taken = self.kept_targets.take(device, px, format, samples, frame);
+        if taken.pushed_out {
+            self.bind_groups.forget_wboit_resolve();
+        }
+        taken.view
+    }
+
     /// The depth of `px` at `samples` that outlives the pass writing it.
     pub(super) fn kept_depth(
         &mut self,
@@ -457,9 +476,7 @@ impl Scene3dResources {
         px: (u32, u32),
         samples: Samples,
     ) -> wgpu::TextureView {
-        let frame = self.current_frame;
-        self.kept_targets
-            .take(device, px, DEPTH_FORMAT, samples, frame)
+        self.kept_target(device, px, DEPTH_FORMAT, samples)
     }
 
     /// The accumulation and weight targets of `px` the composite samples.
@@ -468,11 +485,8 @@ impl Scene3dResources {
         device: &wgpu::Device,
         px: (u32, u32),
     ) -> [wgpu::TextureView; 2] {
-        let frame = self.current_frame;
-        [WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT].map(|format| {
-            self.kept_targets
-                .take(device, px, format, Samples::One, frame)
-        })
+        [WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT]
+            .map(|format| self.kept_target(device, px, format, Samples::One))
     }
 }
 
@@ -487,13 +501,7 @@ impl MemoryHolder for Scene3dResources {
             attachments,
         );
         let mut attachments = DroppedBytes::default();
-        let dropped = self.kept_targets.take_dropped();
-        if dropped > 0 {
-            // The composite's group holds the targets it samples alive: they are
-            // freed once it goes too, whether evicted or pushed out.
-            self.bind_groups.forget_wboit_resolve();
-        }
-        attachments.add(MemoryClass::Transient, dropped);
+        attachments.add(MemoryClass::Transient, self.kept_targets.take_dropped());
         let mut meshes = DroppedBytes::default();
         std::mem::swap(&mut meshes, &mut self.dropped);
         // The shadow map is an attachment; the meshes the only cache bytes.
@@ -550,9 +558,9 @@ mod tests {
     /// as idle, take the kept groups over them along, so nothing holds a dropped
     /// texture alive.
     ///
-    /// Red-check: drop the `forget_scene_groups` call from `evict_attachments` or
-    /// the `forget_wboit_resolve` one from `report` and a group outlives the
-    /// texture it names.
+    /// Red-check: drop the `forget_scene_groups` or the `forget_wboit_resolve` call
+    /// from `evict_attachments`, or the one of `kept_target`, and a group outlives
+    /// the texture it names.
     #[test]
     fn a_dropped_shadow_map_or_wboit_target_drops_the_groups_over_it() {
         let Some((device, queue)) =
@@ -593,11 +601,9 @@ mod tests {
         composite(&mut resources);
         assert_eq!(resources.bind_groups.held_groups(), (false, 1, true));
 
-        let mut ledger = crate::resources::memory::MemoryLedger::default();
         for size in 1..=super::super::kept_targets::KEPT_TARGETS as u32 {
             let _ = resources.kept_depth(&device, (size, 8), Samples::One);
         }
-        let _ = ledger.measure(&mut [&mut resources]);
         assert_eq!(
             resources.bind_groups.held_groups(),
             (false, 1, false),
@@ -606,21 +612,23 @@ mod tests {
         composite(&mut resources);
         assert_eq!(resources.bind_groups.held_groups(), (false, 1, true));
 
+        // The groups go with the textures: an idle release reads no ledger.
+        let mut ledger = crate::resources::memory::MemoryLedger::default();
         for _ in 0..=MAX_ATTACHMENT_IDLE_FRAMES {
             ledger.advance_tick();
             resources.begin_draw(ledger.tick());
             let _ = crate::resources::memory::evict_aged(&ledger, &mut [&mut resources]);
         }
         assert!(resources.shadow_map.is_none() && resources.kept_targets.is_empty());
-        let _ = ledger.measure(&mut [&mut resources]);
-        let done = crate::device::domain::SubmissionSerial::default();
-        ledger.sweep(done, done);
-        assert_eq!(ledger.measure(&mut [&mut resources]).transient, 0);
         assert_eq!(
             resources.bind_groups.held_groups(),
             (false, 0, false),
             "no kept group names an evicted texture"
         );
+        let _ = ledger.measure(&mut [&mut resources]);
+        let done = crate::device::domain::SubmissionSerial::default();
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut resources]).transient, 0);
     }
 
     /// A frame buffer replaced by a larger one takes the kept groups over

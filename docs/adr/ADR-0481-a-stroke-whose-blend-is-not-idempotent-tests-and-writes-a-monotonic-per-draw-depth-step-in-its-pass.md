@@ -58,7 +58,7 @@ At `328e196c87`, paths from `crates/flui-engine/src/`:
 | `LayerDispatcher::render_points` draws `PointMode::Lines` by calling `FramePainter::draw_line` in a loop, one analytic `RectInstance` or stroke draw per pair, so two crossing pairs of one `draw_points` call blend twice at their crossing | `layers/dispatcher/commands.rs:168-171`, `record/batches/paths.rs:761-883` |
 | Strokes painted with `Shader::Image` or `Shader::Fragment` tessellate through `StrokeTessellator` and record `DrawItem::ShaderFill(Box<ShaderFillOp>)` with `mesh: Some(ShaderFillMesh::Positions { .. })`, replayed in a one-sample pass with `depth_stencil: None` | `record/batches/gradients.rs:869-897,1143-1204`, `replay.rs:766-865` |
 | Consecutive `SrcOver` tessellated draws under one scissor and clip merge into one `TessellatedBatch` and `DrawSegment::record_run` coalesces consecutive `DrawRun::Tess` and `DrawRun::*Gradient` spans into one `RecordedRun`; ordered shaders emit NDC `z = 0.0` (`shape.wgsl:52`, `gradients/linear.wgsl:83` where `instance.transform_translate.z == 0.0` on ordered runs) | `record/batches.rs:416-430`, `record/command_ir.rs:781-815`, `pipelines/variants.rs:881` |
-| `RenderTarget::begin_pass` opens a four-sample colour pass on `PassAttachments` (`key = (width, height, format)`, `sample_count = 4`, `RENDER_ATTACHMENT \| TRANSIENT_ATTACHMENT`) with `depth_stencil_attachment: None` | `frame/sample_pass.rs:120-146,289`, `resources/pass_attachments.rs:34-50` |
+| `RenderTarget::begin_pass` opens a four-sample colour pass on `SampleAttachments` (`key = (width, height, format)`, `sample_count = 4`, `RENDER_ATTACHMENT \| TRANSIENT_ATTACHMENT`) with `depth_stencil_attachment: None` | `frame/sample_pass.rs:120-146,289`, `resources/sample_attachments.rs:34-50` |
 | `EarlyZState` holds a 2-slot single-sample `Depth32Float` LRU and never runs on a segment that holds a `DrawRun::Tess` run or a gradient mesh | `replay/flush/early_z.rs:55-68,572,714` |
 | A stroke with `MaskFilter::blur` draws its silhouette into an `R8Unorm` mask with `BlendState::REPLACE` (`1.0`) before blurring, so overlapping triangles already cover its mask once | `record/batches/paths.rs:1042-1060`, `replay/path_shadow.rs:169` |
 
@@ -266,8 +266,8 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   `2` bytes per sample (`8` bytes/pixel at 4 samples: `16,588,800` B at `1920x1080`, `66,355,200` B
   at `3840x2160`, half of `Depth32Float`). On tile-based GPUs `TRANSIENT_ATTACHMENT` with `Clear` +
   `Discard` keeps the depth buffer in tile memory.
-- `EarlyZState` (`replay/flush/early_z.rs`) keeps its single-sample `Depth32Float` LRU unchanged:
-  `EarlyZ` never admits a segment with tessellated geometry (`early_z.rs:572,714`), so the two
+- An early-Z pass takes its single-sample `Depth32Float` from the same cache (ADR-0542 §2), another entry: `EarlyZ`
+  never admits a segment with tessellated geometry (`DrawSegment::early_z_has_a_pipeline_for_all`), so the two
   mechanisms never share a pass.
 - **Strokes of images and programs (`FillPass::Stepped`,
   [ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2):**

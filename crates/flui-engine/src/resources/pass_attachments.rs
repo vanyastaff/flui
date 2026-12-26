@@ -1,7 +1,7 @@
 //! The attachments one pass alone touches (ADR-0454 §3, ADR-0481 §3,
 //! ADR-0542 §2): the four-sample colour a pass resolves, and the depth a pass
 //! clears, tests against and drops. They serve the passes that draw
-//! tessellated geometry and those of the 3D scenes.
+//! tessellated geometry, the early-Z passes and those of the 3D scenes.
 //!
 //! An attachment never outlives its pass: it loads `Clear` and stores
 //! `Discard`, and what the pass leaves is in the image it writes or resolves
@@ -16,9 +16,11 @@
 //! frame ends, and an idle one is transient, aged by the draw that last took
 //! it and evicted after [`IDLE_EVICTION_DRAWS`] draws, by the ledger's one
 //! order when the budget needs room, and by the transient reclaims. The
-//! ledger's hard limit is what refuses a new entry
-//! ([`MemoryLedger::admit`]). An entry the cache drops may still be read by
-//! submitted work, so its bytes are retired, not released.
+//! ledger's hard limit is what refuses a new entry ([`MemoryLedger::admit`]);
+//! one whose pass has another route is refused by it too, and takes nothing of
+//! what the frame was admitted ([`PassAttachments::take_spare`]). An entry the
+//! cache drops may still be read by submitted work, so its bytes are retired,
+//! not released.
 
 use std::sync::Arc;
 
@@ -67,6 +69,29 @@ pub(crate) struct AttachmentRefused {
     pub(crate) requested: u64,
     /// The ledger's hard limit when it refused.
     pub(crate) limit: u64,
+}
+
+impl AttachmentRefused {
+    fn of(requested: u64, ledger: &MemoryLedger) -> Self {
+        Self {
+            requested,
+            limit: ledger.hard_limit(),
+        }
+    }
+}
+
+fn keys<const N: usize>(
+    width: u32,
+    height: u32,
+    formats: [wgpu::TextureFormat; N],
+    samples: Samples,
+) -> [AttachmentKey; N] {
+    formats.map(|format| AttachmentKey {
+        width: width.max(1),
+        height: height.max(1),
+        format,
+        samples,
+    })
 }
 
 /// The usage of a texture no pass loads or stores: an attachment, transient
@@ -146,14 +171,42 @@ impl PassAttachments {
         formats: [wgpu::TextureFormat; N],
         samples: Samples,
     ) -> Result<[wgpu::TextureView; N], AttachmentRefused> {
-        let keys = formats.map(|format| AttachmentKey {
-            width: width.max(1),
-            height: height.max(1),
-            format,
-            samples,
-        });
-        let limit = ledger.hard_limit();
-        let refused = |requested| AttachmentRefused { requested, limit };
+        let keys = keys(width, height, formats, samples);
+        let missing = self.missing_bytes(ledger, &keys)?;
+        if missing > 0 && ledger.admit("pass attachment bytes", missing).is_err() {
+            return Err(AttachmentRefused::of(missing, ledger));
+        }
+        Ok(self.grant(keys))
+    }
+
+    /// [`Self::take`] of one attachment for a pass whose draws have another
+    /// route: refused where the hard limit has no room for it, and no part of
+    /// what the frame was admitted, so nothing the frame asks for after it is
+    /// refused on its account. The ledger counts it from its next reading on.
+    pub(crate) fn take_spare(
+        &mut self,
+        ledger: &MemoryLedger,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        samples: Samples,
+    ) -> Result<wgpu::TextureView, AttachmentRefused> {
+        let keys = keys(width, height, [format], samples);
+        let missing = self.missing_bytes(ledger, &keys)?;
+        if missing > 0 && !ledger.has_room(missing) {
+            return Err(AttachmentRefused::of(missing, ledger));
+        }
+        let [view] = self.grant(keys);
+        Ok(view)
+    }
+
+    /// The bytes of the attachments of `keys` the cache does not hold, refused
+    /// where they overflow.
+    fn missing_bytes(
+        &self,
+        ledger: &MemoryLedger,
+        keys: &[AttachmentKey],
+    ) -> Result<u64, AttachmentRefused> {
         let mut missing = 0_u64;
         for (index, key) in keys.iter().enumerate() {
             if keys[..index].contains(key) || self.entries.iter().any(|entry| entry.key == *key) {
@@ -162,20 +215,23 @@ impl PassAttachments {
             missing = key
                 .bytes()
                 .and_then(|bytes| missing.checked_add(bytes))
-                .ok_or_else(|| refused(u64::MAX))?;
+                .ok_or_else(|| AttachmentRefused::of(u64::MAX, ledger))?;
         }
-        if missing > 0 && ledger.admit("pass attachment bytes", missing).is_err() {
-            return Err(refused(missing));
-        }
+        Ok(missing)
+    }
+
+    /// The attachments of `keys`, held by the open frame: those the cache has,
+    /// and the rest made now.
+    fn grant<const N: usize>(&mut self, keys: [AttachmentKey; N]) -> [wgpu::TextureView; N] {
         let now = self.now;
         self.holding = Some(now);
-        Ok(keys.map(|key| {
+        keys.map(|key| {
             if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key) {
                 entry.last_taken = now;
                 return entry.view.clone();
             }
             self.create_entry(key, now)
-        }))
+        })
     }
 
     fn create_entry(&mut self, key: AttachmentKey, now: DrawTick) -> wgpu::TextureView {
@@ -487,6 +543,40 @@ mod tests {
             evict_aged(ledger, &mut [&mut cache]);
         }
         assert_eq!(cache.take_creations(), 2);
+    }
+
+    /// An attachment taken to spare is refused where it does not fit, is no
+    /// part of what the open frame was admitted, and is counted by the next
+    /// reading.
+    #[test]
+    fn an_attachment_to_spare_takes_no_room_of_the_frame() {
+        let bytes = 64 * 32 * 4;
+        let ledger = &mut MemoryLedger::default();
+        ledger.set_explicit_budget(Some(bytes / 4));
+        assert_eq!(ledger.hard_limit(), bytes);
+        let mut cache = PassAttachments::new(crate::tests::support::noop_device());
+        cache.begin_draw(ledger.tick());
+        let refused = cache
+            .take_spare(ledger, 64, 33, RGBA, Samples::One)
+            .expect_err("a row past the limit");
+        assert_eq!((refused.requested, refused.limit), (bytes / 32 * 33, bytes));
+        assert_eq!(cache.len(), 0);
+
+        let spare = cache
+            .take_spare(ledger, 64, 32, RGBA, Samples::One)
+            .expect("the limit to the byte");
+        assert_eq!(cache.held_bytes(), bytes);
+        ledger
+            .admit("what the frame needs", bytes)
+            .expect("the whole limit is left");
+        let again = cache
+            .take_spare(ledger, 64, 32, RGBA, Samples::One)
+            .expect("held, so it needs no room");
+        assert_eq!((spare == again, cache.take_creations()), (true, 1));
+
+        let memory = ledger.measure(&mut [&mut cache]);
+        assert_eq!((memory.pinned, memory.transient), (bytes, 0));
+        assert!(!ledger.has_room(1), "the next request weighs it");
     }
 
     /// A colour a pass resolves and a depth it tests against ask for no memory

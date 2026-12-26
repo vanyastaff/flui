@@ -4,9 +4,9 @@
 //!
 //! The holders are the painter's resources ([`GpuResources::memory_holders`])
 //! and its own caches: the glyph atlas, the recording cache, the path cache,
-//! the early-Z attachments, the gradient stops and the clip masks. One order
-//! evicts across all of them: transient before cache, the entry the oldest
-//! draw used first, never one the current draw used ([`evict_to`]).
+//! the gradient stops and the clip masks. One order evicts across all of them:
+//! transient before cache, the entry the oldest draw used first, never one the
+//! current draw used ([`evict_to`]).
 //!
 //! [`GpuResources::memory_holders`]: crate::resources::GpuResources::memory_holders
 
