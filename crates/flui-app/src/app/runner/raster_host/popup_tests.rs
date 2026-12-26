@@ -108,7 +108,7 @@ impl Menu {
         self.shared.try_with(draw).expect("the host is idle");
     }
 
-    fn surface(&self, width: i32) -> PopupSurfaceChange {
+    fn surface(width: i32) -> PopupSurfaceChange {
         let size = DeviceSize::new(width, 30);
         let target = Arc::new(FakeWindow::new(1));
         PopupSurfaceChange::Shown(PopupSurface::new(target, size, DevicePixelRatio::ONE))
@@ -126,9 +126,12 @@ impl Menu {
 
     fn detached(&self) -> Vec<SlotId> {
         let calls = self.slots.calls().into_iter();
-        let detached = calls.filter_map(|call| match call {
-            SlotCall::Detach(slot) => Some(slot),
-            _ => None,
+        let detached = calls.filter_map(|call| {
+            if let SlotCall::Detach(slot) = call {
+                Some(slot)
+            } else {
+                None
+            }
         });
         detached.collect()
     }
@@ -152,22 +155,21 @@ fn a_page_is_drawn_for_its_own_changes_and_for_its_surface() {
     let mut menu = Menu::open();
     assert_eq!(menu.frame(), SubmitVerdict::Presented);
     assert_eq!(menu.drawn(), [false], "the popup has no surface yet");
-    menu.change(menu.surface(60));
+    menu.change(Menu::surface(60));
     assert_eq!(menu.drawn(), [false, true], "its surface came");
-    menu.change(menu.surface(60));
+    menu.change(Menu::surface(60));
     menu.wake(Duration::ZERO);
     assert_eq!(menu.drawn().len(), 2, "it shows the page");
 
-    menu.change(menu.surface(90));
+    menu.change(Menu::surface(90));
     let popup = menu.slots.attach_configs()[1].0;
-    let resizes = menu
-        .slots
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            SlotCall::Resize(slot, size) if slot == popup => Some(size.width),
-            _ => None,
-        });
+    let resizes = menu.slots.calls().into_iter().filter_map(|call| {
+        if let SlotCall::Resize(slot, size) = call {
+            (slot == popup).then_some(size.width)
+        } else {
+            None
+        }
+    });
     assert_eq!(resizes.collect::<Vec<_>>(), [60, 90]);
     let drawn = menu.drawn().len();
 
@@ -204,7 +206,7 @@ fn a_page_that_was_not_shown_is_drawn_again_at_its_deadline() {
     menu.frame();
     menu.slots
         .script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
-    menu.change(menu.surface(60));
+    menu.change(Menu::surface(60));
     assert_eq!(menu.drawn(), [false, true]);
     // The surface came on the run's clock, a little past the test's.
     menu.now = Instant::now();
@@ -231,7 +233,7 @@ fn a_page_that_panics_waits_for_its_next_change() {
     let mut menu = Menu::open();
     menu.frame();
     menu.slots.script_render(ScriptedAnswer::Panic);
-    menu.change(menu.surface(60));
+    menu.change(Menu::surface(60));
     assert_eq!(menu.retry(), None);
     menu.wake(Duration::from_secs(5));
     assert_eq!(menu.drawn(), [false, true]);
@@ -255,7 +257,7 @@ fn a_page_that_panics_waits_for_its_next_change() {
 fn a_released_surface_is_let_go_of_before_the_windows() {
     let mut menu = Menu::open();
     menu.frame();
-    menu.change(menu.surface(60));
+    menu.change(Menu::surface(60));
     let first = menu.slots.attach_configs()[1].0;
     menu.change(PopupSurfaceChange::Release);
     assert_eq!(menu.detached(), [first]);
@@ -263,7 +265,7 @@ fn a_released_surface_is_let_go_of_before_the_windows() {
     menu.frame();
     assert_eq!(menu.drawn(), [false, true, false]);
 
-    menu.change(menu.surface(60));
+    menu.change(Menu::surface(60));
     let second = menu.slots.attach_configs()[2].0;
     menu.shared.detach(address());
     assert_eq!(menu.detached(), [first, second, menu.window]);
@@ -279,19 +281,19 @@ fn a_surface_changed_in_a_turn_of_the_host_is_followed_when_it_ends() {
     menu.frame();
     menu.shared
         .try_with(|_| {
-            menu.change(menu.surface(60));
+            menu.change(Menu::surface(60));
             menu.change(PopupSurfaceChange::Release);
         })
         .expect("the host is idle");
     assert_eq!(menu.drawn(), [false]);
     assert_eq!(menu.slots.attach_configs().len(), 1, "no slot over it");
 
-    menu.change(menu.surface(60));
+    menu.change(Menu::surface(60));
     let first = menu.slots.attach_configs()[1].0;
     menu.shared
         .try_with(|_| {
             menu.change(PopupSurfaceChange::Release);
-            menu.change(menu.surface(70));
+            menu.change(Menu::surface(70));
         })
         .expect("the host is idle");
     assert_eq!(menu.detached(), [first]);
@@ -313,7 +315,7 @@ fn a_release_waits_for_the_raster_thread() {
             std::thread::sleep(Duration::from_millis(1));
         }
         let held = menu.slots.hold_next_render();
-        menu.change(menu.surface(60));
+        menu.change(Menu::surface(60));
         assert!(held.has_begun_within(THREAD_WAIT), "the page is drawn");
         let released = Arc::new(AtomicBool::new(false));
         let releaser = std::thread::spawn({
@@ -329,8 +331,9 @@ fn a_release_waits_for_the_raster_thread() {
             assert!(released.load(Ordering::SeqCst), "busy {busy}: it waited");
         };
         if busy {
-            let turned = menu.shared.try_with(|_| let_go());
-            turned.expect("the host is idle");
+            menu.shared
+                .try_with(|_| let_go())
+                .expect("the host is idle");
         } else {
             let_go();
         }

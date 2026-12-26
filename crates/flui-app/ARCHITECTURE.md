@@ -266,6 +266,13 @@ the dispatch layer moves there too.
   (`OwnerHostClearGuard`), never in the thread's teardown, where wgpu's own
   thread-locals are gone. `two_windows_draw_on_one_device` and `native_linux`
   exercise it.
+- **A popup is drawn on its own surface, after its window.** The host hands the surface over through
+  `WindowHandler::popup_surface_changed`, and `RasterHost` keeps a slot for it beside its window's
+  (`raster_host/popup_slots.rs`, ADR-0536 §5). The page is drawn from the scene the window last sent,
+  kept for as long as it shows a popup, so a surface that comes late needs no frame of the window's.
+  What becomes of the page's frame never changes the window's verdict: one that was not shown is
+  drawn again on a pace of its own. The slot lets go of the surface before the call that releases it
+  returns, a raster thread waited for, and before its window's slot goes.
 - **A run reads time from its own clock.** `AppRuntime::clock` is a `ClockSource`, the system's
   or the `ManualClock` `HeadlessRun::start_on_clock` installs, and the runner's deadlines, its UI
   runtimes, the placement host, clipboard expiries and the raster executors read it
