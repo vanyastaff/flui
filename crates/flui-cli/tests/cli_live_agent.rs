@@ -49,6 +49,41 @@ pub(crate) fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The target directory the counter's desktop scenarios build into, held for one of them: under
+/// this test binary's own (`CARGO_TARGET_TMPDIR`) and kept between runs, so each scenario after
+/// the first compiles its generated crate and not the framework under it, which on a Windows
+/// runner takes a quarter of an hour each time. The scenario's project has a name no other has,
+/// so its build never writes over a program Windows still holds open after another's run.
+///
+/// Held because the agent's session file is written there too: beside another scenario its client
+/// would read the other's credentials. nextest's `live-counter` group keeps the processes apart,
+/// this the threads of one. Bound before the run, it is given back after the run stopped.
+pub(crate) struct CounterTarget {
+    dir: PathBuf,
+    _held: flui_foundation::sync::CrossThreadMutexGuard<'static, ()>,
+}
+
+impl CounterTarget {
+    pub(crate) fn hold() -> Self {
+        static HELD: flui_foundation::sync::CrossThreadMutex<()> =
+            flui_foundation::sync::CrossThreadMutex::new(());
+        let held = HELD.lock();
+        Self {
+            dir: Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-agent/counter"),
+            _held: held,
+        }
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// What a `flui` command builds there with.
+    pub(crate) fn env(&self) -> (&'static str, Option<&OsStr>) {
+        ("CARGO_TARGET_DIR", Some(self.dir.as_os_str()))
+    }
+}
+
 /// The counter project `name` generated against this checkout, with the workspace's
 /// lockfile so it builds offline.
 pub(crate) fn counter_project(workdir: &Path, name: &str) -> PathBuf {
@@ -353,14 +388,21 @@ fn an_agent_presses_the_counter_on_a_live_device() {
         );
         return;
     };
+    // Another device builds its app into the project, for a system of its own.
+    let target = (device == "desktop").then(CounterTarget::hold);
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), "flui_live_agent");
 
     // Dropped last, after `mcp`: on every exit, a failed assertion included.
-    let (received, _run, started) = launch(&project, &device, Edits::Ignored, &[]);
+    let (received, _run, started) = launch(
+        &project,
+        &device,
+        Edits::Ignored,
+        &target.iter().map(CounterTarget::env).collect::<Vec<_>>(),
+    );
     started.unwrap_or_else(|message| panic!("{message}"));
 
-    let mut mcp = connect(&project, None, &received);
+    let mut mcp = connect(&project, target.as_ref().map(CounterTarget::dir), &received);
     let increment = mcp.read_until(&received, "Increment button with a count of 0", |tree| {
         (count(tree) == Some(0)).then(|| button(tree, "Increment"))?
     });
@@ -542,6 +584,7 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
     if !on_the_desktop(TEST) {
         return;
     }
+    let target = CounterTarget::hold();
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), "flui_two_images");
     let lib = project.join("src/lib.rs");
@@ -566,11 +609,15 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
     std::fs::write(&lib, with_swatch).expect("save the counter with its swatch");
     // A rustc wrapper the host names (an `sccache`) builds every image through cargo; an empty one
     // names none, over the environment and cargo's configuration alike.
-    let (received, _run, started) =
-        launch(&project, "desktop", Edits::Reloaded, &[no_rustc_wrapper()]);
+    let (received, _run, started) = launch(
+        &project,
+        "desktop",
+        Edits::Reloaded,
+        &[no_rustc_wrapper(), target.env()],
+    );
     started.unwrap_or_else(|message| panic!("{message}"));
 
-    let mut mcp = connect(&project, None, &received);
+    let mut mcp = connect(&project, Some(target.dir()), &received);
     let increment = mcp.read_until(&received, "Increment button with a count of 0", |tree| {
         (count(tree) == Some(0)).then(|| button(tree, "Increment"))?
     });

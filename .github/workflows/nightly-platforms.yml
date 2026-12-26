@@ -319,7 +319,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    # Each scenario builds a project of its own from cold, about 16 minutes on Windows.
+    # On Windows a build of the framework takes 17 minutes, and the step makes six.
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -348,9 +348,10 @@ jobs:
         run: cargo fetch --locked
 
       - name: Counter and acceptance scenarios on the desktop
-        # The step takes 50 to 80 min, most of it building the scenarios' apps: a
-        # scenario that stops answering fails the step at 100 min instead of holding the job.
-        timeout-minutes: 100
+        # On Windows the step takes about 95 min, most of it six builds of the framework (the tests, the
+        # acceptance app, the counter with and without its development dylib, every package): a
+        # scenario that stops answering fails the step at 130 min instead of holding the job.
+        timeout-minutes: 130
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           FLUI_FRAME_TIMES: ${{ runner.temp }}/frame-times.jsonl
