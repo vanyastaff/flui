@@ -68,8 +68,8 @@ impl ClipBox {
             self.bounds = Some(Rect::ZERO);
             return;
         }
-        if let DamageExtent::Bounded { rect, .. } =
-            DamageExtent::rect(shape).transformed(command.transform)
+        if let DamageExtent::Bounded(rect) =
+            DamageExtent::Bounded(shape).transformed(command.transform)
         {
             self.bounds = Some(self.bounds.map_or(rect, |open| rect.shown_through(&open)));
         }
@@ -84,8 +84,8 @@ impl ClipBox {
         if open.is_empty() {
             return None;
         }
-        let whole = DamageExtent::rect(open);
-        let DamageExtent::Bounded { rect, spread } = extent else {
+        let whole = DamageExtent::Bounded(open);
+        let DamageExtent::Bounded(rect) = extent else {
             return Some(whole);
         };
         let Some(ink) = extent.covering_rect() else {
@@ -94,13 +94,6 @@ impl ClipBox {
         if open.contains_rect(&ink) {
             return Some(extent);
         }
-        if spread > 0.0 {
-            // How far a blur reaches is told in the target's space, where the axes of this one
-            // may stand at no right angle: the part of a rect in the box does not tell what the
-            // blur of the rest brings into it, nor does a strip what that of one beside it does.
-            let kept = open.contains_rect(&rect) && ink.area() < open.area();
-            return Some(if kept { extent } else { whole });
-        }
-        Some(DamageExtent::rect(rect.shown_through(&open)))
+        Some(DamageExtent::Bounded(rect.shown_through(&open)))
     }
 }

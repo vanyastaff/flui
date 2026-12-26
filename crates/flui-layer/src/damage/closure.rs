@@ -73,7 +73,7 @@ pub enum Closure {
 pub fn read_closure(effect: &Layer, ctm: &Matrix4, content: Rect<f64>) -> Closure {
     match effect {
         Layer::BackdropFilter(backdrop) => {
-            let Some(writes) = DamageExtent::rect(backdrop.bounds())
+            let Some(writes) = DamageExtent::Bounded(backdrop.bounds())
                 .transformed(ctm)
                 .covering_rect()
                 .filter(Rect::is_finite)

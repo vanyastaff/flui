@@ -8,15 +8,15 @@
   error under a shear);
   [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) §4 for the engine's
   conversion of a text shadow's sigma by the transform's largest scale only;
+  [ADR-0428](ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md) for
+  §1's deviation of each axis and §2's two axis passes, where a blur leans across the device's axes;
   [ADR-0455](ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §2 for the
-  conformal map its analytic route asks for and the path route's sigma of each device axis alone
-- **Related:**
-  [ADR-0428](ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md)
-  (the passes a path's blur takes),
-  [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §5 (an image
-  filter's blur, carried by the map in the same way),
+  conformal map its analytic route asks for and the path route's deviation of each device axis alone;
   [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
-  (the bounds that hold a blur)
+  for what is kept of a blur beside a stored bound
+- **Related:**
+  [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §5 (an image
+  filter's blur, carried by the map in the same way)
 - **Sources:** `flutter/flutter@3.50.3` `engine/src/flutter/impeller/display_list/canvas.cc:756-773`
   (a path's blur mesh, by the longest basis), `:788-801` and `:879-892` (a rounded rectangle's blur,
   built from the stated sigma and drawn under the current transform),
@@ -77,9 +77,11 @@ The deviation of every blur a draw carries along the device axes, and the covari
 `ImageFilter::device_sigma`'s for the current transform: for its linear part `M` and a sigma `σ`, the
 covariance is `σ² · M · Mᵀ`. No route reads a scale of the map for a blur otherwise.
 
-An elevation's shadow lands half of the vertical deviation down the device (ADR-0428 gives half an
-elevation, which is this under a scale alike): it falls down the screen whatever way the card is
-turned, and as far as its blur reaches there.
+An elevation's shadow lands half an elevation away in the path's own space, towards what the map takes
+lowest on the device: at half the lowest point of the blur's ellipse, `(½ρσ_x, ½σ_y)`. Under a turn and
+under a scale alike that is ADR-0428's half an elevation straight down the screen. A light above the
+screen would drop it straight down under every map, but a shift no length of the path's space bounds
+would leave §3 without a rule for it.
 
 ### §2 The routes
 
@@ -98,9 +100,17 @@ turned, and as far as its blur reaches there.
 
 ### §3 The bounds
 
-A blur of sigma `σ` reaches `3σ` in the draw's space, and what the map makes of the box grown by it
-there holds the blur on the surface. A bound therefore keeps the reach in its rect alone, as a stroke's
-width is.
+```rust
+// crates/flui-painting/src/display_list/command_ops.rs
+pub enum DamageExtent { Bounded(Rect<f64>), Unbounded }
+```
+
+A blur of sigma `σ` reaches `3σ` in the draw's space, and an elevation's shadow half an elevation more.
+What the map makes of the box grown by that there holds the blur on the surface, so a bound keeps the
+reach in its rect alone, as it does a stroke's width: `DamageExtent`, the scopes and stored bounds of
+`flui-layer`, a chunk and the contrast audit of `flui-rendering` have no length of a blur beside their
+rect. A clip cuts a blurred draw as it cuts sharp ink, by the strip rule of ADR-0517, and a node whose
+child begins to blur, or draws a blur in, is refitted as for any other change of what the child draws.
 
 ### Consequences
 
@@ -109,6 +119,8 @@ width is.
 - Good, because a shear and a stretch are as exact as an upright shape: within 6 levels at every pixel.
 - Good, because the shader loses its frame, and the engine the check for a conformal map and two readings
   of its scale.
+- Good, because a stored bound, a scope and a chunk lose a number, and a bound under a scale of the axes apart
+  is as tight as the picture where it was the longer axis's on both.
 - Neutral, because a shadow squeezed along one axis is squeezed with its box. An application that wants a
   shadow of one width around a stretched card draws the card at its size and does not stretch it.
 - Bad, because a tap of the line reads two texels: a path's blur that leans costs up to a half more reads
@@ -126,8 +138,12 @@ width is.
 - `shape_shadow_readback::a_box_shadow_is_the_convolution_of_its_silhouette`: a box's shadow, under a
   turned stretch too.
 - `replay::path_shadow::two_passes_hold_the_covariance_of_a_leaning_blur`: the two passes' sums.
-- `paragraph_readback::a_text_shadows_blur_is_carried_by_its_map`: a text's shadow is the picture of its
+- `paragraph_readback::text_shadows_read_back`, its row `a_text_shadows_blur_is_carried_by_its_map`: a text's shadow is the picture of its
   glyphs under an image filter of that sigma, under a turned stretch.
+- `a_pixel_that_shows_ink_through_a_clip_is_never_lost` (`crates/flui-layer/tests/clipped_ink.rs`): every pixel
+  a carried blur shows through a clip is damaged and culled in, under random maps in, above and between the
+  nodes. `a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box` (`scene_damage.rs`): and no pixel the
+  longer axis would have added.
 
 ## Pros and cons of the options
 

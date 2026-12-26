@@ -1348,11 +1348,13 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
     Rect::from_ltrb(left, top, right, bottom)
 }
 
-/// Where the shadow of an elevation lands beside its path, in device pixels: half of what the
-/// map makes of the elevation, its blur's sigma, down the device.
+/// Where the shadow of an elevation lands beside its path, in device pixels: half an elevation
+/// away in the path's own space, towards what the map takes lowest on the device. `blur` is what
+/// the map makes of a deviation of one elevation, and half of the lowest point of its ellipse is
+/// that place: straight down unless the map leans the ellipse across the device's axes.
 fn elevation_offset(blur: DeviceKernel) -> [f32; 2] {
-    let [_, down] = blur.lengths();
-    [0.0, (0.5 * down) as f32]
+    let [across, down] = blur.lengths();
+    [blur.correlation() * across, down].map(|sigma| (0.5 * sigma) as f32)
 }
 
 /// The paint a tessellated stroke thinner than a pixel draws with

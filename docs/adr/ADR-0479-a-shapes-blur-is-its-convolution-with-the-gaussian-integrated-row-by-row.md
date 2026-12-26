@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-17
+- **Superseded-by:** [ADR-0545](ADR-0545-a-draws-blur-is-measured-in-its-own-space-and-the-map-carries-it-whole.md)
+  for §1 and §3: the shape and its Gaussian are evaluated in the shape's own space under every map
 - **Related:**
   [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   (the shadow keeps its own instance and pipeline),
@@ -149,7 +151,7 @@ clip.
   rectangles, whose code options 3 and 4 share, took 343 and 218 µs: the host ran other builds, so
   a difference under about 60% is within its noise, and only the distance form's lead on rounded
   rectangles is past it.
-- Bad, because a shear is approximate (§3), and a thin elliptical shape at σ below a pixel is
+- Bad, because a thin elliptical shape at σ below a pixel is
   17.5 levels off at its tip; twelve rows take that to 10.3 at 26 `erf7` and 12 `exp` a pixel.
 
 ### Confirmation
@@ -161,7 +163,7 @@ a convolution computed in the test, within the tolerances that file names:
   superellipses of a card and a chip, sharp corners, an oval, a pill, circles, a radius of 0.4 of
   the side, a superellipse a circular arc would miss, four unequal corners upright and turned, a
   turned non-uniform scale, a scale of 2 and a turned oval.
-- `a_sheared_shape_blurs_within_its_bound` holds §3's bound at a shear of 0.25.
+- `a_shapes_blur_is_carried_by_its_map` holds the bound under a stretch, a shear and a turned stretch.
 - `a_rounded_shape_blurs_as_its_box_away_from_its_corners` holds that the product is not taken where
   an arc shows: it fails when the reach of §2 is one σ or one corner's radius is left out. Rows at
   every pixel pass it, since the two agree there.

@@ -354,21 +354,21 @@ pub(crate) fn a_text_shadow_extent_covers_its_blur() {
             .finish()
             .damage_extent()
             .expect("a shadow changes pixels");
-        let DamageExtent::Bounded { rect, spread } = extent else {
+        let DamageExtent::Bounded(rect) = extent else {
             panic!("a shadow's damage is bounded: {extent:?}");
         };
         let size = glyphs.size();
         let layout = Rect::from_xywh(offset.dx, offset.dy, size.width, size.height);
-        assert!(
-            rect.contains_rect(&ink.translate_offset(offset)) && rect.contains_rect(&layout),
-            "radius {radius}: {rect:?} covers the ink {ink:?} at {offset:?}"
-        );
         let reach = if radius == 0.0 {
             0.0
         } else {
             3.0 * f64::from(sigma.get()) + 1.0
         };
-        assert_eq!(spread, reach, "radius {radius}");
+        assert_eq!(
+            rect,
+            layout.union(&ink.translate_offset(offset)).expand(reach),
+            "radius {radius}: the ink {ink:?} at {offset:?} and its blur"
+        );
     }
     let mut canvas = Canvas::new();
     canvas.draw_paragraph_shadow(

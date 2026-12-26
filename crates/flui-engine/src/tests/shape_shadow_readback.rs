@@ -294,12 +294,13 @@ impl Placement {
         canvas.skew(self.shear, 0.0);
     }
 
-    /// The device pixels a Gaussian of one local unit deviates by down the device: the length
-    /// of the second row of the map.
-    fn deviation_down(self) -> f64 {
+    /// The local direction, of length one, the map takes lowest on the device: along the second
+    /// row of the map.
+    fn lowest(self) -> (f64, f64) {
         let (sin, cos) = self.turn.sin_cos();
         let (sx, sy) = self.scale;
-        (sin * sx).hypot(sin * sx * self.shear + cos * sy)
+        let (x, y) = (sin * sx, sin * sx * self.shear + cos * sy);
+        (x / x.hypot(y), y / x.hypot(y))
     }
 
     /// The device pixel centre `(x, y)` in the frame the placement turned,
@@ -317,8 +318,8 @@ impl Placement {
         (qx / self.scale.0 - self.shear * v, v)
     }
 
-    /// The convolution of `shape` drawn here with a Gaussian of `sigma` local units, shifted down
-    /// by `dy_dev` device pixels, at the centre of device pixel `(x, y)`: the map carries the
+    /// The convolution of `shape` drawn here with a Gaussian of `sigma` local units, moved by `by`
+    /// local units, at the centre of device pixel `(x, y)`: the map carries the
     /// shape and the Gaussian alike, so it is the convolution at that pixel's place among them.
     fn blurred_coverage_shifted(
         self,
@@ -326,16 +327,16 @@ impl Placement {
         sigma: f64,
         x: usize,
         y: usize,
-        dy_dev: f64,
+        by: (f64, f64),
     ) -> f64 {
-        let (u, v) = self.local(x as f64, y as f64 - dy_dev);
-        shape.blurred_coverage(sigma, u, v)
+        let (u, v) = self.local(x as f64, y as f64);
+        shape.blurred_coverage(sigma, u - by.0, v - by.1)
     }
 
     /// The convolution of `shape` drawn here with a Gaussian of `sigma`
     /// local units, at the centre of device pixel `(x, y)`.
     fn blurred_coverage(self, shape: Shape, sigma: f64, x: usize, y: usize) -> f64 {
-        self.blurred_coverage_shifted(shape, sigma, x, y, 0.0)
+        self.blurred_coverage_shifted(shape, sigma, x, y, (0.0, 0.0))
     }
 }
 
@@ -582,7 +583,7 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
 /// A shape's blur is carried by the map that draws the shape: under a stretch, a shear, a turn of
 /// a stretch and a mirrored shear, what is drawn is the convolution in the shape's own space,
 /// within [`TOLERANCE`] of 255 levels at every pixel for a mask blur and of the shadow's own 82
-/// for an elevation. The elevation's shadow lands half its deviation down the device.
+/// for an elevation, whose shadow lands half an elevation towards what is lowest on the device.
 ///
 /// Red-check: the blur taken as wide on both device axes as the map stretches the longer one,
 /// in the shape's axes scaled to device pixels, fails at the first row, an elevation under the stretch.
@@ -633,9 +634,10 @@ fn a_shapes_blur_is_carried_by_its_map() {
             placement.apply(&mut canvas);
             canvas.draw_shadow(&shape.shadow_path(), Color::BLACK, sigma);
             let shadow = red_channel(&renderer, canvas);
-            let down = 0.5 * sigma * placement.deviation_down();
+            let (along_x, along_y) = placement.lowest();
+            let by = (0.5 * sigma * along_x, 0.5 * sigma * along_y);
             let far = departures(&shadow, 0.32 * TOLERANCE + 0.5, |x, y| {
-                let covered = placement.blurred_coverage_shifted(shape, sigma, x, y, down);
+                let covered = placement.blurred_coverage_shifted(shape, sigma, x, y, by);
                 Some(255.0 * (1.0 - 0.32 * covered))
             });
             assert!(

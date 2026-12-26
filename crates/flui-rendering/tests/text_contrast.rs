@@ -1899,14 +1899,14 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
     }
 }
 
-/// A shadow blurs by its transform's largest scale the same along both device axes, so under a
-/// scale of 4 by 0.25 one of sigma 2 reaches 24 pixels down, where 6 local units are 1.5. The
-/// shadow of a box, of a paragraph and of a path lifted by an elevation of 2 are each judged by
-/// the text a gap below their silhouette.
+/// A shadow's blur is scaled with its silhouette, so under a scale of 4 by 0.25 one of sigma 2
+/// reaches a pixel and a half down, where it is 6 local units. The shadow of a box, of a paragraph
+/// and of a path lifted by an elevation of 2 are each judged by the text a gap below their
+/// silhouette.
 ///
-/// Red-check: grow the silhouette by the reach in its own space and no shadow touches the text.
+/// Red-check: take the reach by the scale's larger axis and each shadow touches the text 10 below.
 #[test]
-fn a_shadows_reach_grows_by_the_largest_scale_on_both_axes() {
+fn a_shadows_reach_is_scaled_with_its_silhouette() {
     type Cast = fn(&mut CustomPaintContext<'_>, f64);
     // Each casts from a silhouette 400 local units wide that ends at the local height it is
     // handed.
@@ -1950,11 +1950,8 @@ fn a_shadows_reach_grows_by_the_largest_scale_on_both_axes() {
     ];
     for (what, cast) in casts {
         for (gap, expect) in [
-            (
-                10.0,
-                Expect::NotChecked(ContrastUnknown::UnresolvedBackdrop),
-            ),
-            (40.0, Expect::Meets(4.5)),
+            (1.0, Expect::NotChecked(ContrastUnknown::UnresolvedBackdrop)),
+            (10.0, Expect::Meets(4.5)),
         ] {
             let texts = judged(leaf(move |ctx| {
                 fill(ctx, Color::WHITE);

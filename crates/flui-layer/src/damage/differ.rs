@@ -452,7 +452,7 @@ impl Frame {
                 // whole rect, not just the children's ink.
                 Layer::ShaderMask(mask) => {
                     clipped = false;
-                    Some(DamageExtent::rect(mask.bounds()))
+                    Some(DamageExtent::Bounded(mask.bounds()))
                 }
                 // Such a group composites over all its clips allow, and every pixel of it can
                 // change.
@@ -472,7 +472,7 @@ impl Frame {
                 Layer::BackdropFilter(backdrop) => {
                     clipped = false;
                     self.closures.push_effect(layer, &ctx.transform, Rect::ZERO);
-                    Some(DamageExtent::rect(backdrop.bounds()))
+                    Some(DamageExtent::Bounded(backdrop.bounds()))
                 }
                 _ => None,
             };
@@ -483,7 +483,7 @@ impl Frame {
             {
                 let input = match extent {
                     DamageExtent::Unbounded => allowed(ctx.clip, full),
-                    DamageExtent::Bounded { .. } => landed(extent, &ctx.transform)
+                    DamageExtent::Bounded(_) => landed(extent, &ctx.transform)
                         .filter(Rect::is_finite)
                         .unwrap_or(full),
                 };
@@ -714,7 +714,7 @@ fn place(extent: DamageExtent, ctx: &Ctx, full: Rect<f64>, clipped: bool) -> Opt
         (Reach::Within(bound), _) if clipped => bound.unwrap_or(full),
         (Reach::Within(_), _) => full,
         (Reach::Exact, DamageExtent::Unbounded) => clip.unwrap_or(full),
-        (Reach::Exact, DamageExtent::Bounded { .. }) => {
+        (Reach::Exact, DamageExtent::Bounded(_)) => {
             // The walk marked a projective transform `Within` above, so the
             // mapped extent is bounded here.
             let mapped = landed(extent, &ctx.transform).unwrap_or(full);

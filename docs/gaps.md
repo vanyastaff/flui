@@ -1331,7 +1331,6 @@ The limits of `flui-engine`, each stated where the code holds it:
   the corners than the stated one. A row that ends in such a morphology under a shear is painted from
   where the stated one reaches the clip around it, so the wider edge drawn comes into the clip at once
   ([ADR-0539](adr/ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md)): no test pins it;
-- a shadow and a mask's blur are as wide on both axes as the map stretches the longer one;
 - a filter's foreground input is not read outside the
   viewport;
 - the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.

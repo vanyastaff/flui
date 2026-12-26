@@ -23,35 +23,20 @@ use super::payload::{StoredPayload, resolve};
     reason = "the damage planner handles bounded and unbounded content, and a `_` arm would under-report damage"
 )]
 pub enum DamageExtent {
-    /// Every pixel the content changes lies inside `rect` mapped to the
-    /// target, grown there by `spread` times the mapping's largest stretch.
-    Bounded {
-        /// The content's geometry, ink that scales with it included.
-        rect: Rect<f64>,
-        /// Ink that reaches equally far in every direction of the target,
-        /// however the mapping stretches each axis: a shadow's blur, whose
-        /// sigma the renderer takes from the transform's largest scale and
-        /// applies isotropically, and a mask filter's blur. Growing `rect`
-        /// in its own space instead falls short along an axis the transform
-        /// compresses.
-        spread: f64,
-    },
+    /// Every pixel the content changes lies in the rect: its geometry with the strokes, the blurs
+    /// and the rest of its ink that reaches past it, all of which a transform carries with it
+    /// (ADR-0545 §3).
+    Bounded(Rect<f64>),
     /// The content can change any pixel its clip allows.
     Unbounded,
 }
 
 impl DamageExtent {
-    /// An extent of exactly `rect`, with no isotropic spread.
-    #[must_use]
-    pub fn rect(rect: Rect<f64>) -> Self {
-        Self::Bounded { rect, spread: 0.0 }
-    }
-
     /// The extent of a drawing its painter says stays in `bounds`: anywhere, where the bounds are
     /// not finite.
     pub(crate) fn of_bound(bounds: Rect<f64>) -> Self {
         if bounds.is_finite() {
-            Self::rect(Rect::from_points(bounds.min, bounds.max))
+            Self::Bounded(Rect::from_points(bounds.min, bounds.max))
         } else {
             Self::Unbounded
         }
@@ -60,72 +45,56 @@ impl DamageExtent {
     /// [`Self::transformed`] by a translation.
     pub(crate) fn moved(self, by: Offset) -> Self {
         match self {
-            Self::Bounded { rect, spread } => {
-                let rect = rect.translate_offset(by);
-                if rect.is_finite() {
-                    Self::Bounded { rect, spread }
-                } else {
-                    Self::Unbounded
-                }
-            }
+            Self::Bounded(rect) => Self::Bounded(rect.translate_offset(by)).finite(),
             Self::Unbounded => Self::Unbounded,
         }
     }
 
     /// The smallest extent covering both; `Unbounded` absorbs everything.
-    ///
-    /// The larger spread applies to the joined rect, which only ever widens
-    /// the answer.
     #[must_use]
     pub fn union(self, other: Self) -> Self {
         match (self, other) {
-            (
-                Self::Bounded {
-                    rect: a,
-                    spread: sa,
-                },
-                Self::Bounded {
-                    rect: b,
-                    spread: sb,
-                },
-            ) => Self::Bounded {
-                rect: a.union(&b),
-                spread: sa.max(sb),
-            },
+            (Self::Bounded(a), Self::Bounded(b)) => Self::Bounded(a.union(&b)),
             _ => Self::Unbounded,
         }
     }
 
-    /// The extent in the space `matrix` maps into: the rect mapped as a
-    /// rect, the spread multiplied by the largest factor `matrix` stretches
-    /// a length by. `Unbounded` under a projective `matrix`, whose image of
-    /// a rect this crate does not bound, and when the mapped rect or spread
-    /// leaves the `f64` range, so no damage is published non-finite.
+    /// The extent in the space `matrix` maps into: the rect around the mapped one. `Unbounded`
+    /// under a projective `matrix`, whose image of a rect this crate does not bound, and when the
+    /// mapped rect leaves the `f64` range, so no damage is published non-finite.
     #[must_use]
     pub fn transformed(self, matrix: &Matrix4) -> Self {
         match self {
-            Self::Bounded { .. } if is_projective(matrix) => Self::Unbounded,
-            Self::Bounded { rect, spread } => {
-                let rect = matrix.transform_rect(&rect);
-                let spread = spread * stretch(matrix);
-                if rect.is_finite() && spread.is_finite() {
-                    Self::Bounded { rect, spread }
-                } else {
-                    Self::Unbounded
-                }
+            Self::Bounded(rect) if !is_projective(matrix) => {
+                Self::Bounded(matrix.transform_rect(&rect)).finite()
             }
+            _ => Self::Unbounded,
+        }
+    }
+
+    /// The rect covering every pixel of a bounded extent in its own space. `None` for
+    /// `Unbounded` and for a rect past the `f64` range.
+    #[must_use]
+    pub fn covering_rect(self) -> Option<Rect<f64>> {
+        match self {
+            Self::Bounded(rect) => Some(rect).filter(Rect::is_finite),
+            Self::Unbounded => None,
+        }
+    }
+
+    /// The extent grown by `reach` on every side, as a blur or a stroke draws past what it is of.
+    fn grown(self, reach: f64) -> Self {
+        match self {
+            Self::Bounded(rect) => Self::Bounded(rect.expand(reach)),
             Self::Unbounded => Self::Unbounded,
         }
     }
 
-    /// The rect covering every pixel of a bounded extent in its own space:
-    /// the rect grown by the spread. `None` for `Unbounded` and for a rect
-    /// grown past the `f64` range.
-    #[must_use]
-    pub fn covering_rect(self) -> Option<Rect<f64>> {
+    /// The extent itself, or `Unbounded` where its rect is past the `f64` range.
+    fn finite(self) -> Self {
         match self {
-            Self::Bounded { rect, spread } => Some(rect.expand(spread)).filter(Rect::is_finite),
-            Self::Unbounded => None,
+            Self::Bounded(rect) if rect.is_finite() => self,
+            _ => Self::Unbounded,
         }
     }
 }
@@ -138,22 +107,6 @@ impl DamageExtent {
 fn is_projective(matrix: &Matrix4) -> bool {
     let m = &matrix.m;
     m[3].abs() > f64::EPSILON || m[7].abs() > f64::EPSILON || (m[15] - 1.0).abs() > f64::EPSILON
-}
-
-/// The largest factor the plane part of `matrix` stretches any length by:
-/// the spectral norm of its 2x2 linear part.
-///
-/// Not less than the longer basis column the renderer scales a shadow's
-/// sigma by, and submultiplicative, so a spread mapped through a command's
-/// transform and then a layer's still covers the blur the renderer draws
-/// under their product.
-fn stretch(matrix: &Matrix4) -> f64 {
-    let [xx, xy, _, _, yx, yy, ..] = matrix.m;
-    // The part of the map that turns and scales, and the part that mirrors as well: a length grows
-    // the most where the two point one way. No difference of squares here cancels.
-    let turns = (xx + yy).hypot(xy - yx);
-    let mirrors = (xx - yy).hypot(xy + yx);
-    f64::midpoint(turns, mirrors)
 }
 
 impl DrawCommand<'_> {
@@ -219,23 +172,15 @@ fn cornered_stroke_reach(paint: &crate::paint::Paint, width: f64) -> f64 {
 /// range leaves an infinite edge, which [`DamageExtent::transformed`] turns
 /// into `Unbounded` before the extent leaves the command.
 fn stroked_extent(rect: Rect<f64>, reach: f64) -> DamageExtent {
-    DamageExtent::rect(rect.expand(reach))
+    DamageExtent::Bounded(rect.expand(reach))
 }
 
-/// `extent` spread by the blur of `paint`'s mask filter, for a draw an engine
-/// route blurs (ADR-0455 §2): three sigma and a pixel past the ink. The
-/// renderer scales `sigma` along each device axis by that axis's row norm of
-/// the linear part, which is at most the transform's largest stretch, so the
-/// reach is a [`DamageExtent::Bounded`] spread, which the stretch scales.
+/// `extent` grown by the blur of `paint`'s mask filter, for a draw an engine
+/// route blurs (ADR-0455 §2): three sigma and a pixel past the ink.
 fn mask_blurred(extent: Option<DamageExtent>, paint: &crate::paint::Paint) -> Option<DamageExtent> {
-    match (extent, paint.mask_filter) {
-        (Some(DamageExtent::Bounded { rect, spread }), Some(filter)) => {
-            Some(DamageExtent::Bounded {
-                rect,
-                spread: spread + 3.0 * filter.sigma() + 1.0,
-            })
-        }
-        (extent, _) => extent,
+    match paint.mask_filter {
+        Some(filter) => extent.map(|extent| extent.grown(3.0 * filter.sigma() + 1.0)),
+        None => extent,
     }
 }
 
@@ -254,7 +199,7 @@ pub(crate) fn paragraph_extent(
 ) -> DamageExtent {
     ink.map_or(DamageExtent::Unbounded, |ink| {
         let laid_out = paragraph_box(size, offset);
-        DamageExtent::rect(laid_out.union(&ink.translate_offset(offset)))
+        DamageExtent::Bounded(laid_out.union(&ink.translate_offset(offset)))
     })
 }
 
@@ -266,23 +211,13 @@ pub(crate) fn paragraph_shadow_extent(
     offset: Offset<f64>,
     sigma: BlurSigma,
 ) -> DamageExtent {
-    match paragraph_extent(size, ink, offset) {
-        DamageExtent::Bounded { rect, .. } => DamageExtent::Bounded {
-            rect,
-            spread: sigma.reach(),
-        },
-        DamageExtent::Unbounded => DamageExtent::Unbounded,
-    }
+    paragraph_extent(size, ink, offset).grown(sigma.reach())
 }
 
-/// How many elevations a shadow's ink reaches past its path. The GPU's
-/// shadow, the analytic instance (`flui-engine`'s
-/// `try_draw_analytic_elevation`) and the blurred path alike (ADR-0428),
-/// blurs with a sigma of one elevation out to three sigma, around a copy of
-/// the shape offset half an elevation down, both scaled by the transform's
-/// largest basis scale and applied the same on both axes. The reach is
-/// therefore a [`DamageExtent::Bounded`] spread, not a growth of the path's
-/// rect.
+/// How many elevations a shadow's ink reaches past its path, in the path's space. The GPU's
+/// shadow, the analytic instance (`flui-engine`'s `try_draw_analytic_elevation`) and the blurred
+/// path alike (ADR-0428), blurs with a sigma of one elevation out to three sigma, around a copy of
+/// the shape moved by half an elevation towards what lands lowest on the device (ADR-0545 §1).
 const SHADOW_REACH: f64 = 3.5;
 
 impl DrawOp {
@@ -408,22 +343,22 @@ impl DrawOp {
     ///   it covers the box joined with the layout's glyph ink bounds, and is
     ///   unbounded when a face gives no bounds to take them from;
     /// - a shadow reaches [`SHADOW_REACH`] elevations past its path in every
-    ///   direction of the target, a spread;
+    ///   direction;
     /// - a box's outer shadow reaches `BlurSigma::reach` past its silhouette at
-    ///   its offset, a spread; an inner one stays inside its box;
+    ///   its offset; an inner one stays inside its box;
     /// - a rectangle, an oval, a rounded rectangle or superellipse, a circle,
     ///   a line, a set of points or a path whose paint holds a mask filter
-    ///   reaches three sigma of its blur and a pixel past its ink, a spread
+    ///   reaches three sigma of its blur and a pixel past its ink
     ///   (`mask_blurred`);
     /// - a paragraph's shadow covers what the paragraph would at its offset,
-    ///   spread by three sigmas of its blur plus one pixel for the
+    ///   grown by three sigmas of its blur plus one pixel for the
     ///   renderer's whole-pixel kernel;
     /// - a full-canvas fill (`Color`, `Paint`), an unbounded `SaveLayer` and
     ///   a filtered image (whose filter can spread arbitrarily) are
     ///   [`DamageExtent::Unbounded`].
     pub(crate) fn damage_bounds(&self, payloads: &[StoredPayload]) -> Option<DamageExtent> {
         let stroke = |paint: &crate::paint::Paint| paint.effective_stroke_width();
-        let bounded = |rect: Rect<f64>| Some(DamageExtent::rect(rect));
+        let bounded = |rect: Rect<f64>| Some(DamageExtent::Bounded(rect));
         match self {
             DrawOp::Rect { rect, paint } | DrawOp::Oval { rect, paint } => {
                 mask_blurred(bounded(rect.expand(stroke(paint))), paint)
@@ -503,10 +438,11 @@ impl DrawOp {
             }
             DrawOp::Shadow {
                 path, elevation, ..
-            } => Some(DamageExtent::Bounded {
-                rect: resolve(payloads, *path).compute_bounds(),
-                spread: *elevation * SHADOW_REACH,
-            }),
+            } => Some(DamageExtent::Bounded(
+                resolve(payloads, *path)
+                    .compute_bounds()
+                    .expand(*elevation * SHADOW_REACH),
+            )),
             DrawOp::BoxShadow {
                 silhouette,
                 side,
@@ -516,11 +452,10 @@ impl DrawOp {
             } => {
                 let silhouette = resolve(payloads, *silhouette).bounding_rect();
                 Some(match side {
-                    BoxShadowSide::Outer => DamageExtent::Bounded {
-                        rect: silhouette.translate_offset(*offset),
-                        spread: sigma.reach(),
-                    },
-                    BoxShadowSide::Inset { .. } => DamageExtent::rect(silhouette),
+                    BoxShadowSide::Outer => DamageExtent::Bounded(
+                        silhouette.translate_offset(*offset).expand(sigma.reach()),
+                    ),
+                    BoxShadowSide::Inset { .. } => DamageExtent::Bounded(silhouette),
                 })
             }
             DrawOp::Paragraph {
@@ -555,7 +490,7 @@ impl DrawOp {
             | DrawOp::ImageNineSlice { .. }
             | DrawOp::Texture { .. }
             | DrawOp::Spatial { .. }
-            | DrawOp::Vertices { .. } => self.local_bounds(payloads).map(DamageExtent::rect),
+            | DrawOp::Vertices { .. } => self.local_bounds(payloads).map(DamageExtent::Bounded),
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
                 if atlas.transforms.iter().any(is_projective) {
@@ -576,7 +511,7 @@ impl DrawOp {
                         placed.union(&transform.transform_rect(&size))
                     })
                     .reduce(|acc, rect| acc.union(&rect))
-                    .map(DamageExtent::rect)
+                    .map(DamageExtent::Bounded)
             }
             DrawOp::ClipRect { .. }
             | DrawOp::ClipRRect { .. }

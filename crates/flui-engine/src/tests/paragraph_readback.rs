@@ -1244,7 +1244,7 @@ fn a_text_shadows_blur_is_carried_by_its_map(renderer: &crate::headless::Headles
     };
     let drawn = |blur: f64, filtered: bool| {
         let mut builder = SceneBuilder::new();
-        builder.push_transform(flui_layer::TransformLayer::new(map));
+        builder.push_transform(flui_layer::TransformLayer::at_rest(map));
         if filtered {
             builder.push_image_filter(flui_painting::paint::ImageFilter::blur_with_tile_mode(
                 flui_painting::paint::FilterLength::new(sigma),
