@@ -2390,6 +2390,7 @@ fn harness_paragraph_paints_text_frame() {
 /// A paragraph describes its text from the span, without building a string: one run is the
 /// `text` field and several are the `text_runs` sequence, which `paragraph_text` joins.
 fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
+    use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan};
     use flui_rendering::testing::inspect::paragraph_text;
 
     let single = RenderTester::mount(box_node(RenderParagraph::new(
@@ -2421,6 +2422,24 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
         "several runs are not one string"
     );
     assert_eq!(paragraph_text(node).as_deref(), Some("Hello, rich text"));
+
+    // A placeholder among them is its one character.
+    let boxed = TextSpan::new("a ")
+        .with_child(PlaceholderSpan::fixed(
+            8.0,
+            8.0,
+            PlaceholderAlignment::Baseline,
+        ))
+        .with_child(TextSpan::new(" box"));
+    let run = RenderTester::mount(box_node(RenderParagraph::new(boxed, TextDirection::Ltr)))
+        .with_size(Size::new(200.0, 100.0))
+        .run_frame();
+    let snapshot = run.render_snapshot();
+    let node = snapshot
+        .find_by_kind("RenderParagraph")
+        .unique()
+        .expect("one paragraph");
+    assert_eq!(paragraph_text(node).as_deref(), Some("a \u{FFFC} box"));
 }
 
 /// A selectable paragraph merges its descendants, declares its anchor and
@@ -2554,6 +2573,36 @@ fn harness_paragraph_tells_which_links_show_whenever_its_links_change() {
         [[false]],
         "the link on words that are cut"
     );
+}
+
+/// A link behind a box covers its own words, which start behind the box's one character: the
+/// one that is cut shows nothing, though the box before it is seen, and one that is seen shows.
+fn harness_paragraph_finds_a_link_behind_a_box() {
+    use flui_objects::ShownLinksListener;
+    use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan};
+
+    for (width, shown) in [(60.0, false), (200.0, true)] {
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = {
+            let heard = std::rc::Rc::clone(&heard);
+            ShownLinksListener::new(move |shown| heard.borrow_mut().push(shown.to_vec()))
+        };
+        // The line breaks behind the box, whose character is as long as the link.
+        let text = TextSpan::new("")
+            .with_child(PlaceholderSpan::fixed(
+                50.0,
+                8.0,
+                PlaceholderAlignment::Baseline,
+            ))
+            .with_child(TextSpan::new("cut").with_link("a"));
+        let paragraph = RenderParagraph::new(text, TextDirection::Ltr)
+            .with_max_lines(Some(1))
+            .with_shown_links_listener(listener);
+        let _run = RenderTester::mount(box_node(paragraph))
+            .with_constraints(loose(width))
+            .run_frame();
+        assert_eq!(*heard.borrow(), [[shown]], "in a box {width} wide");
+    }
 }
 
 /// A paragraph given the same words in another size says its semantics changed with its layout: the
@@ -18214,6 +18263,10 @@ fn family_text_and_image() {
             (
                 "paragraph_tells_which_links_show_whenever_its_links_change",
                 harness_paragraph_tells_which_links_show_whenever_its_links_change,
+            ),
+            (
+                "paragraph_finds_a_link_behind_a_box",
+                harness_paragraph_finds_a_link_behind_a_box,
             ),
             (
                 "paragraph_in_another_size_changes_its_semantics_too",
