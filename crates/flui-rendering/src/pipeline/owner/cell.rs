@@ -17,7 +17,7 @@ use std::{
 
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
-use flui_foundation::panic::{CaughtPanic, FirstPanic};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 use flui_foundation::{RenderId, Retired};
 
 use flui_layer::LayerLink;
@@ -455,9 +455,9 @@ impl PipelineCell {
                 break;
             };
             freed = true;
+            // `Inspect::kind` is the application's too, and only names the object here.
+            let kind = catch(|| node.kind()).unwrap_or("render object");
             let mut failure = FirstPanic::new();
-            // `Inspect::kind` is the application's too.
-            let kind = failure.contain(|| node.kind()).unwrap_or("render object");
             failure.retire(node);
             if let Some(panic) = failure.into_caught() {
                 on_panic(kind, panic);

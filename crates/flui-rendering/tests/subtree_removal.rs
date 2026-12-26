@@ -651,7 +651,7 @@ fn a_freed_render_object_finds_its_pipeline_not_borrowed() {
     assert_eq!((waiting, left.get()), (0, Some(2)));
 }
 
-/// Panics when it is asked what kind it is.
+/// Panics when it is asked what kind it is, and when it drops.
 #[derive(Debug)]
 struct Unnamed {
     log: DropLog,
@@ -660,6 +660,7 @@ struct Unnamed {
 impl Drop for Unnamed {
     fn drop(&mut self) {
         self.log.borrow_mut().push("unnamed");
+        panic!("its destructor fails");
     }
 }
 
@@ -683,7 +684,8 @@ impl flui_rendering::traits::RenderBox for Unnamed {
     }
 }
 
-/// A render object that panics as it is asked its kind, which naming a failure needs, stops none
+/// A render object that panics as it is asked its kind, which naming a failure needs, is told of by
+/// the panic of its destructor alone, and stops none
 /// of the rest from being freed.
 #[test]
 fn a_render_object_whose_kind_panics_is_freed_with_the_rest() {
@@ -710,5 +712,8 @@ fn a_render_object_whose_kind_panics_is_freed_with_the_rest() {
     });
     assert_eq!(waiting, 0);
     assert_eq!(*log.borrow(), ["unnamed", "before"]);
-    assert_eq!(told, [("render object", Some("it has no kind".to_owned()))]);
+    assert_eq!(
+        told,
+        [("render object", Some("its destructor fails".to_owned()))]
+    );
 }

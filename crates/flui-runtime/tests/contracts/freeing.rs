@@ -216,6 +216,8 @@ fn a_removed_view_is_destroyed_after_the_scene_is_handed_over() {
 /// and fails neither the frame it follows nor the next one.
 #[test]
 fn a_late_destructor_that_panics_fails_no_frame() {
+    // So the report can name the line, whichever test of the binary runs first (ADR-0537).
+    flui_foundation::panic::location::install_hook();
     let log = Log::default();
     let failing = || {
         let log = Rc::clone(&log);
@@ -251,7 +253,21 @@ fn a_late_destructor_that_panics_fails_no_frame() {
 
     shown.clear();
     let mut sink = ScriptedSink::always_presents();
-    assert!(pump(&mut runtime, &mut sink), "the frame is shown");
+    let (shown_frame, traced) =
+        flui_testing::log_capture::capture(|| pump(&mut runtime, &mut sink));
+    assert!(shown_frame, "the frame is shown");
+    let others: Vec<_> = traced
+        .records()
+        .iter()
+        .filter(|record| record.message.starts_with("another destructor"))
+        .map(|record| (record.field("destroyed"), record.field("panic_message")))
+        .collect();
+    let row = Some(std::any::type_name::<Row>());
+    assert_eq!(
+        others,
+        [(row, Some("the view's destructor fails"))],
+        "{traced}"
+    );
     assert_eq!(*log.borrow(), ["last", "failing", "failing", "first"]);
     assert_eq!(
         *reports.borrow(),
@@ -503,4 +519,52 @@ fn a_close_that_fails_still_destroys_what_left_while_its_trees_stand() {
         Some("the state's destructor fails")
     );
     assert_eq!(*found.borrow(), [KeyLookup::NotMounted; 2]);
+}
+
+/// A close whose `dispose` fails ends with that failure, the first, and not with one of a view it
+/// destroys after.
+#[test]
+fn a_close_ends_with_the_dispose_that_failed_before_its_late_destructors() {
+    #[derive(Clone, StatefulView)]
+    struct Fails;
+    struct FailsState;
+    impl StatefulView for Fails {
+        type State = FailsState;
+
+        fn create_state(&self, _: &dyn LifecycleContext) -> FailsState {
+            FailsState
+        }
+    }
+    impl ViewState<Fails> for FailsState {
+        fn build(&self, _: &Fails, _: &dyn BuildContext) -> impl IntoView {
+            SizedBox::new(10.0, 10.0)
+        }
+
+        fn dispose(&mut self) {
+            panic!("the dispose fails");
+        }
+    }
+
+    let log = Log::default();
+    let late = {
+        let log = Rc::clone(&log);
+        OnDrop(Box::new(move || {
+            log.borrow_mut().push("view");
+            panic!("the view's destructor fails");
+        }))
+    };
+    let shown = Shown::new(vec![Fails.boxed(), row(&Log::default(), late)]);
+    let mut runtime = runtime(&shown);
+    shown.rows.borrow_mut().clear();
+
+    let closing = runtime.presentation_id();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.close_presentation_entered(closing)
+    }))
+    .expect_err("the failure goes on");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*unwound),
+        Some("the dispose fails")
+    );
+    assert_eq!(*log.borrow(), ["view"]);
 }

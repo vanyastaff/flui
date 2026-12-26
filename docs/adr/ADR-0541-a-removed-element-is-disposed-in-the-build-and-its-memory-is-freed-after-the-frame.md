@@ -147,9 +147,12 @@ impl UiRuntime {
 }
 ```
 
-- **Trigger.** A runner calls it at the end of each operation that can remove an element: a pump whatever its
+- **Trigger.** Each operation that can remove an element frees a portion at its end: a pump whatever its
   outcome (painted, idle, failed or deferred), a turn without a frame, a detach. After a painted frame, that
-  is after the scene is handed to the sink.
+  is after the scene is handed to the sink. This first portion runs inside the turn, before the turn reads its
+  deadlines and answers who waits for it to settle, so a frame that a destructor asks for counts in both. Values
+  that still wait keep no runtime unsettled: a destructor of a later portion that asks for a frame wakes the
+  runtime as any other request does.
 - **More to free.** On `Waiting` the runner asks its loop for a freeing turn. This is a new position of
   `flui-native`'s loop beside `on_wake`, on every backend and headless: it runs when no input and no frame
   waits. On Win32 that is once the message queue is empty, since posted messages are taken before input; on
@@ -185,9 +188,7 @@ The close of a presentation, the drop of its owners and a memory-pressure notice
   `FrameFailureDetail` policy tells; the others are logged by that name. It does not join the build's recovered
   panics, which the next frame discards. It fails no frame and stops no reconcile. For a view this is a change:
   today its panic goes on out of the removal. A render object's is recorded against its element today.
-- The values are freed before the turn reads its deadlines and answers who waits for it to settle, so a frame
-  that a late destructor asks for counts in both.
-- Under test the report is kept, and the next pump, verb or end raises it unless the test takes it
+- Under test the report is kept, and the host's next pump, or the tester's next verb or end, raises it unless the test takes it
   (`take_destructor_panics`), as a paint panic is (ADR-0478 §5).
 - At a close the first panic, that of the detach among them, goes on once every value is destroyed.
 

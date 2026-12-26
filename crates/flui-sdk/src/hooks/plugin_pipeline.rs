@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use flui_foundation::TreeError;
 use flui_foundation::geometry::Size;
-use flui_foundation::panic::{CaughtPanic, FirstPanic};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, PanicLocation};
 use flui_layer::{BoundaryContent, SceneOp, SceneOwner, SurfaceKey};
 use flui_layer::{Scene, SceneError};
 use flui_rendering::RenderError;
@@ -88,6 +88,10 @@ pub struct DestructorPanic {
     pub destroyed: &'static str,
     /// The panic's text, when its payload is a string.
     pub payload_text: Option<String>,
+    /// Where it was raised, when that is known (ADR-0537).
+    pub panic_location: Option<PanicLocation>,
+    /// How many more destructors panicked before this one was taken.
+    pub unreported: u32,
 }
 
 /// A widget pipeline of its own inside a scene plugin.
@@ -184,10 +188,14 @@ impl PluginPipeline {
             ..
         } = self;
         let on_panic = &mut |destroyed, panic: CaughtPanic| {
-            if destructor_panic.is_none() {
+            if let Some(first) = destructor_panic {
+                first.unreported = first.unreported.saturating_add(1);
+            } else {
                 *destructor_panic = Some(DestructorPanic {
                     destroyed,
                     payload_text: panic.text().map(str::to_owned),
+                    panic_location: panic.location().cloned(),
+                    unreported: 0,
                 });
             }
         };
@@ -431,6 +439,44 @@ mod tests {
             .drive_frame(std::time::Instant::now(), || {}, || {})
             .expect("live owner frame");
         assert!(heard.get(), "and the watch is told of it");
+    }
+
+    /// A frame that ends with an error destroys what left its trees all the same.
+    #[test]
+    fn a_plugin_frame_that_fails_destroys_what_it_removed() {
+        use flui_objects::RenderCustomSingleChildLayoutBox;
+        use flui_rendering::delegates::SingleChildLayoutDelegate;
+
+        #[derive(Debug)]
+        struct Held;
+
+        impl SingleChildLayoutDelegate for Held {
+            fn should_relayout(&self, _: &dyn SingleChildLayoutDelegate) -> bool {
+                false
+            }
+        }
+
+        let root = KeyedRoot {
+            key: GlobalKey::<()>::new(),
+        };
+        let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone());
+        let held: Rc<dyn SingleChildLayoutDelegate> = Rc::new(Held);
+        let node = RenderCustomSingleChildLayoutBox::new(Rc::clone(&held));
+        let cell = pipeline.pipeline_owner.clone();
+        let shown = cell.with_mut(|owner| {
+            let shown = owner.insert(Box::new(node));
+            owner.set_root_id(Some(shown));
+            shown
+        });
+        pipeline.frame_boundary_probe = Some(Box::new(move || {
+            assert_eq!(cell.remove_render_object(shown), 1);
+            cell.with_mut(|owner| owner.set_root_id(None));
+        }));
+
+        assert_eq!(Rc::strong_count(&held), 2);
+        let failed = pipeline.draw_frame(Size::new(10.0, 10.0));
+        assert!(matches!(failed, Err(PluginFrameError::NothingPainted)));
+        assert_eq!(Rc::strong_count(&held), 1);
     }
 
     #[test]

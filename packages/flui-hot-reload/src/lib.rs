@@ -223,9 +223,10 @@ pub fn __private_draw_frame(pipeline: &mut PluginPipeline, width: f64, height: f
     }
     if let Some(panic) = pipeline.take_destructor_panic() {
         entry::report(&format!(
-            "PluginPipeline: the destructor of a removed {} panicked: {}",
+            "PluginPipeline: the destructor of a removed {} panicked: {} ({} more did)",
             panic.destroyed,
             panic.payload_text.as_deref().unwrap_or("<no text>"),
+            panic.unreported,
         ));
     }
     scene

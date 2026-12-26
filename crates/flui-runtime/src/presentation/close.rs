@@ -215,10 +215,6 @@ impl PresentationState {
             // What an earlier frame left undrained is not this close's.
             drop(self.widgets.take_recovered_panics());
             failure.run(|| self.widgets.detach_root_widget());
-            // No frame follows to free it after. These have left the trees, so they are
-            // destroyed whether or not the detach failed, while their owners stand; the first
-            // failure of the two is this close's.
-            failure.invoke(|| self.destroy_retired());
             // The tree contains each `dispose` that panics so the rest still
             // dispose; no frame follows to report it, so the first one is
             // this close's failure (ADR-0258 §2).
@@ -228,6 +224,10 @@ impl PresentationState {
                     std::panic::resume_unwind(Box::new(text));
                 }
             });
+            // No frame follows to free it after. These have left the trees, so they are
+            // destroyed whether or not the detach failed, while their owners stand; a failure
+            // of the detach came first and stays this close's.
+            failure.invoke(|| self.destroy_retired());
         }
         // Reached in preserving mode, or when the healthy disposal above
         // failed part way: what the tree still owns is not disposed; it is

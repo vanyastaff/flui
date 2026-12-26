@@ -35,10 +35,18 @@ impl UiRuntime {
                     if first.is_none() {
                         first = Some((destroyed, panic));
                     } else {
-                        tracing::error!(
-                            destroyed,
-                            "another destructor of a removed view or render object panicked"
-                        );
+                        let detail = ui_runtime.frame_failure_detail.get();
+                        let (message, _) = detail.panic_text(panic.payload());
+                        let location = detail.panic_location(panic.location());
+                        // A subscriber is the application's: its panic stops no freeing.
+                        drop(catch(|| {
+                            tracing::error!(
+                                destroyed,
+                                panic_message = %message,
+                                panic_location = ?location,
+                                "another destructor of a removed view or render object panicked"
+                            );
+                        }));
                     }
                 });
                 if let Some((destroyed, panic)) = first {
