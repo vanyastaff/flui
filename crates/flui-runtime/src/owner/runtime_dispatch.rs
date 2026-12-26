@@ -116,6 +116,9 @@ pub(super) enum RuntimeWork {
     ),
     Runtime(UiRuntimeId, RuntimeOperation),
     Preferences(UiRuntimeId, super::SystemPreferencesSnapshot),
+    /// The user pressed in a window of another UI runtime
+    /// (`UiRuntime::dismiss_popups_for_a_press`).
+    PressedElsewhere(UiRuntimeId),
     #[cfg(feature = "testing")]
     TestCallback(PresentationAddress, Box<dyn FnOnce(&UiRuntime)>),
     Input {
@@ -143,10 +146,12 @@ impl RuntimeWork {
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => *address,
-            Self::Runtime(_, _) | Self::Preferences(_, _) => PresentationAddress {
-                ui_runtime_id: runtime.id(),
-                presentation_id: runtime.presentation_id(),
-            },
+            Self::Runtime(_, _) | Self::Preferences(_, _) | Self::PressedElsewhere(_) => {
+                PresentationAddress {
+                    ui_runtime_id: runtime.id(),
+                    presentation_id: runtime.presentation_id(),
+                }
+            }
             #[cfg(feature = "testing")]
             Self::TestCallback(address, _) => *address,
         }
@@ -216,7 +221,9 @@ impl RuntimeWork {
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.authorizer(*address),
-            Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
+            Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id) => {
+                state.runtime_index(*id)
+            }
             #[cfg(feature = "testing")]
             Self::TestCallback(address, _) => state.authorizer(*address),
         }
@@ -242,7 +249,9 @@ impl RuntimeWork {
             | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.presentation_index(*address),
-            Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
+            Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id) => {
+                state.runtime_index(*id)
+            }
             #[cfg(feature = "testing")]
             Self::TestCallback(address, _) => state.presentation_index(*address),
         }
@@ -257,6 +266,7 @@ impl RuntimeWork {
         // its own has the waits that read settledness answered now, from the runtime's
         // (ADR-0400 §3), behind the work's own failure.
         first.contain(|| runtime.answer_settled_from_own_half());
+        core.queue_press_of(runtime);
         first.resume();
     }
 
@@ -281,6 +291,11 @@ impl RuntimeWork {
             }),
             Self::Preferences(_, snapshot) => {
                 runtime.enter(|runtime| runtime.apply_preferences(snapshot));
+            }
+            Self::PressedElsewhere(_) => {
+                runtime
+                    .enter(|runtime| runtime.dismiss_popups_for_a_press(None))
+                    .resume();
             }
             #[cfg(feature = "testing")]
             Self::TestCallback(_, run) => runtime.enter(run),

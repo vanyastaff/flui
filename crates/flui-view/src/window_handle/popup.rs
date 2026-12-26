@@ -468,6 +468,21 @@ impl WindowSource {
         first.resume();
     }
 
+    /// Take away every popup of the window, the last opened first, whether the
+    /// window shows it yet or not, and tell what shows each.
+    ///
+    /// # Panics
+    /// With what shows a popup, once every one was told.
+    pub fn dismiss_popups(&self, dismissal: PopupDismissal) {
+        // One opened by what hears of another is none of these.
+        let open = self.shared.popups.open.borrow().clone();
+        let mut first = FirstPanic::new();
+        for entry in open.iter().rev() {
+            first.contain(|| self.shared.dismiss_popup(entry, dismissal));
+        }
+        first.resume();
+    }
+
     /// The window reported `event` of popup `id`: tell the popup's owner. A
     /// report of a popup closed or dismissed since, and a placement that
     /// answers a request older than the last, reach nobody.

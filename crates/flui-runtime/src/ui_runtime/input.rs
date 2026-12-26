@@ -503,6 +503,7 @@ impl UiRuntime {
         if !begins_contact(&input) {
             return self.journal_and_route(target, presentation, input, recording, origin);
         }
+        self.pressed.set(true);
         // A press anywhere in the presentation, the composing field included,
         // commits the composition before the press is held or hit-tested, so
         // its handlers (a "Save" button) see the text the user sees (ADR-0142
@@ -518,6 +519,9 @@ impl UiRuntime {
             committed.contain(|| {
                 presentation.text_input().complete_composition();
             });
+            // The popups of the other windows go before the press is seen, as the window system's
+            // own do (ADR-0536 §9). What shows one is the application's too.
+            committed.absorb(self.dismiss_popups_for_a_press(Some(target_id)));
         }
         // Input routing runs contained so the press commit is released.
         let mut routing_failure = FirstPanic::new();

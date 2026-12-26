@@ -660,6 +660,32 @@ impl OwnerCore {
         }
     }
 
+    /// Where the work that ran on `pressed` brought a press to one of its windows, the popups of
+    /// every other UI runtime's windows go, behind the work already accepted (ADR-0536 §9).
+    pub(super) fn queue_press_of(&self, pressed: &UiRuntime) {
+        if !pressed.take_press() {
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        if state.closed {
+            return;
+        }
+        let super::OwnerState {
+            runtimes, queue, ..
+        } = &mut *state;
+        let others = runtimes.iter().filter(|entry| {
+            entry.id != pressed.id()
+                && match &entry.residence {
+                    Residence::Resident(runtime) => runtime.has_popups(),
+                    _ => false,
+                }
+        });
+        queue.extend(others.map(|entry| {
+            let work = RuntimeWork::PressedElsewhere(entry.id);
+            OwnerWork::Runtime(work)
+        }));
+    }
+
     pub(super) fn drive(self: &Rc<Self>, effects: &dyn OwnerEffects) {
         let mut first_failure = FirstPanic::new();
         let mut completing_stop = false;

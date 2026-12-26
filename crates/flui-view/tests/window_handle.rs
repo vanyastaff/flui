@@ -792,6 +792,40 @@ fn a_dismissed_popup_is_told_once_and_stays_closed() {
     );
 }
 
+/// Every popup of a window is taken away, the last opened first, though what shows one fails, and
+/// one opened by what hears of another is left.
+///
+/// Red-check: walk them as they opened, or stop at the first failure.
+#[test]
+fn every_popup_of_a_window_is_dismissed_from_the_top() {
+    let (source, handle) = mount(Some(StubControl::default()));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let later = Rc::new(RefCell::new(None::<WindowPopup>));
+    let open = |name: &'static str| {
+        let (log, later, opener) = (Rc::clone(&heard), Rc::clone(&later), handle.clone());
+        let popup = opener.clone().open_popup(move |event| {
+            log.borrow_mut().push((name, event));
+            let (new, _) = listened(&opener);
+            new.show(page()).expect("shown");
+            later.replace(Some(new));
+            assert_ne!(name, "top", "no luck");
+        });
+        let popup = popup.expect("the window shows popups");
+        popup.show(page()).expect("shown");
+        popup
+    };
+    let _open = (open("under"), open("top"));
+    let gone = PopupDismissal::PressOutside;
+    let dismiss = std::panic::AssertUnwindSafe(|| source.dismiss_popups(gone));
+    assert!(std::panic::catch_unwind(dismiss).is_err(), "it is raised");
+    let gone = PopupEvent::Dismissed(gone);
+    assert_eq!(*heard.borrow(), [("top", gone), ("under", gone)]);
+    let later = later.take().expect("opened inside");
+    assert_eq!(later.show(page()), Ok(()));
+    assert!(source.has_popups());
+}
+
 /// Red-check: leave the generation of the refused request as the last one.
 #[test]
 fn a_refused_request_leaves_the_popup_as_it_was_asked_for_last() {

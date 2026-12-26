@@ -138,6 +138,7 @@ mod frame_wait;
 mod input;
 mod late_fault;
 mod navigation;
+mod popups;
 mod presentations;
 mod pump;
 mod recording;
@@ -401,6 +402,9 @@ pub struct UiRuntime {
     /// that presentation from inside the commit (an `on_changed` that
     /// dispatches a press) is not a second contact, and is dropped.
     press_commit: Cell<Option<flui_foundation::PresentationId>>,
+    /// A press reached a window here and the owner of the UI runtimes has not asked yet
+    /// ([`take_press`](Self::take_press)).
+    pressed: Cell<bool>,
     /// Runtime-scoped policy for retaining unstructured frame-failure text.
     /// Set once by the runner from `AppConfig`; a shared-UI runtime secondary
     /// presentation inherits this existing UI runtime policy.

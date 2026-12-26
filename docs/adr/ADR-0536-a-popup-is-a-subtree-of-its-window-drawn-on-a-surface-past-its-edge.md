@@ -263,11 +263,13 @@ hands placement to the system.
   dismisses a popup as a system would.
 - `flui-view`: `a_laid_out_popup_is_asked_for_as_it_changes`,
   `a_laid_out_popup_the_window_refuses_is_dismissed`, `a_popup_dropped_by_what_hears_of_another_stays_closed`,
-  `a_failed_request_is_made_again_and_costs_no_other_popup` and
+  `a_failed_request_is_made_again_and_costs_no_other_popup`,
+  `every_popup_of_a_window_is_dismissed_from_the_top` and
   `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
   position measured on another display, which dismisses nothing.
 - `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`,
   `a_queued_page_takes_input_once_its_frame_settles`.
+- `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`.
 - `flui-engine` and `flui-layer`: `a_popup_layer_is_drawn_into_its_slot_and_left_out_of_the_window`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
