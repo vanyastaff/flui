@@ -180,7 +180,7 @@ link rebuilds. There is no other place the current page is recorded.
   URL, in `RouterHandle::stack` or in what restoration saves. The barrier, the focus scope, the
   back and dismiss keys and the typed result are the route's, so a dialog needs no second
   mechanism for any of them.
-- **Restoration** of the stack is ADR-0262 §6: `Router::from_stack` and `RouterHandle::stack`
+- **Restoration** of the stack is ADR-0262 §6: `Router::restore` and `RouterHandle::stack`
   carry the whole typed stack, and the application stores it as paths in its own document.
 
 ### §3. A widget reaches the Router and its page from the build context
@@ -428,7 +428,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   `a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles`,
   `popup_routes_are_admitted_and_leave_the_location_alone`, `stack_leaves_out_popups`,
   `router_never_pops_its_last_page`, and the restoration rows of ADR-0262 §6
-  (`from_stack_restores_back_order`, `stack_reads_every_committed_edit`, `empty_stack_is_refused`);
+  (`a_restored_stack_keeps_its_back_order`, `stack_reads_every_committed_edit`, `an_empty_restore_changes_nothing`);
   `show_dialog`'s suite in `packages/flui-material/tests/show_dialog.rs`.
 - §3: `router_of_resolves_the_nearest_router_from_build`, `a_mutation_from_build_is_refused`,
   `page_handle_pops_only_its_own_route`, `page_handle_can_pop_follows_the_route_below`,

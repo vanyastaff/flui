@@ -272,6 +272,7 @@ support = [
     "ReorderableGridState",
     "ReorderableItem",
     "ReorderableListState",
+    "Restore",
     "RotateEffect",
     "RotationPath",
     "RotationTransitionState",

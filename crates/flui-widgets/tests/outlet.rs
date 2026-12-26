@@ -37,7 +37,7 @@ use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnimatedBuilder, Column, Expanded, LayoutBuilder, Nested, Outlet, PageError, PageHandle,
-    PopScope, PopupRoute, SizedBox, ValueListenableBuilder,
+    PopScope, PopupRoute, Restore, SizedBox, ValueListenableBuilder,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -421,8 +421,8 @@ fn open_laid_out(stack: Vec<AppRoute>, layout: u8) -> (Tester, Rc<Seen>, Rc<Valu
         ValueListenableBuilder::new(
             Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
             move |_ctx, _, _child| {
-                Router::from_stack(stack.clone(), pages(&seen))
-                    .expect("a stack that is not empty")
+                Router::new(AppRoute::Home, pages(&seen))
+                    .restore(Restore::new(stack.clone()))
                     .boxed()
             },
         )
@@ -435,7 +435,7 @@ fn open_laid_out(stack: Vec<AppRoute>, layout: u8) -> (Tester, Rc<Seen>, Rc<Valu
 /// A host showing a Router opened on `stack`.
 fn open_on_host(stack: Vec<AppRoute>) -> (HeadlessHost, Rc<Seen>) {
     let seen = Rc::new(Seen::default());
-    let router = Router::from_stack(stack, pages(&seen)).expect("a stack that is not empty");
+    let router = Router::new(AppRoute::Home, pages(&seen)).restore(Restore::new(stack));
     let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
     host.attach(&router).expect("a fresh window");
     for _ in 0..10 {
@@ -1209,15 +1209,15 @@ fn an_outlet_moved_to_another_shell_shows_that_run_alone() {
             Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
             move |_ctx, _, _child| {
                 let pages = Rc::clone(&pages);
-                Router::from_stack(
-                    vec![
-                        org(1, SettingsRoute::Index),
-                        org(1, SettingsRoute::Privacy),
-                        org(2, SettingsRoute::Index),
-                    ],
+                Router::new(
+                    org(1, SettingsRoute::Index),
                     move |route: &AppRoute, ctx: &dyn BuildContext| pages(route, ctx),
                 )
-                .expect("a stack that is not empty")
+                .restore(Restore::new(vec![
+                    org(1, SettingsRoute::Index),
+                    org(1, SettingsRoute::Privacy),
+                    org(2, SettingsRoute::Index),
+                ]))
                 .boxed()
             },
         )
@@ -1268,11 +1268,14 @@ fn an_outlet_moved_out_of_its_shell_hands_its_run_back() {
             Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
             move |_ctx, _, _child| {
                 let pages = Rc::clone(&pages);
-                Router::from_stack(
-                    vec![AppRoute::Home, settings(SettingsRoute::Index)],
+                Router::new(
+                    AppRoute::Home,
                     move |route: &AppRoute, ctx: &dyn BuildContext| pages(route, ctx),
                 )
-                .expect("a stack that is not empty")
+                .restore(Restore::new(vec![
+                    AppRoute::Home,
+                    settings(SettingsRoute::Index),
+                ]))
                 .boxed()
             },
         )
@@ -1576,7 +1579,7 @@ fn a_page_of_a_run_builds_again_when_its_shell_is_uncovered() {
         settings(SettingsRoute::Index),
         AppRoute::Login,
     ];
-    let mut t = Tester::mount(Router::from_stack(stack, pages).expect("a stack"));
+    let mut t = Tester::mount(Router::new(AppRoute::Home, pages).restore(Restore::new(stack)));
     settle(&mut t);
     let last = || seen.borrow().last().copied();
     assert_eq!(last(), Some(false), "opened under Login");
@@ -1616,7 +1619,7 @@ fn a_second_outlet_for_one_run_shows_nothing() {
 fn an_outlet_under_no_shell_shows_nothing() {
     let seen = Rc::new(Seen::default());
     seen.stray_outlet.set(true);
-    let router = Router::from_stack(vec![AppRoute::Home], pages(&seen)).expect("a stack");
+    let router = Router::new(AppRoute::Home, pages(&seen));
     let (t, log) = log_capture::capture(|| {
         let mut t = Tester::mount(router);
         settle(&mut t);
@@ -1884,7 +1887,7 @@ fn an_uncovered_shell_that_does_not_build_again_is_still_asked_for_its_outlet() 
     };
     let stack = vec![settings(SettingsRoute::Index), AppRoute::Login];
     let (mut t, log) = log_capture::capture(|| {
-        let mut t = Tester::mount(Router::from_stack(stack, pages).expect("a stack"));
+        let mut t = Tester::mount(Router::new(AppRoute::Home, pages).restore(Restore::new(stack)));
         settle(&mut t);
         t
     });
@@ -1915,14 +1918,14 @@ fn a_shell_uncovered_with_the_page_that_holds_its_router_is_asked_for_its_outlet
                 builds.set(builds.get() + 1);
                 SizedBox::new(10.0, 10.0).boxed()
             };
-            Router::from_stack(vec![settings(SettingsRoute::Index)], shell)
-                .expect("a stack")
+            Router::new(AppRoute::Home, shell)
+                .restore(Restore::new(vec![settings(SettingsRoute::Index)]))
                 .boxed()
         }
     };
     let stack = vec![AppRoute::Home, AppRoute::Login];
     let (mut t, log) = log_capture::capture(|| {
-        let mut t = Tester::mount(Router::from_stack(stack, pages).expect("a stack"));
+        let mut t = Tester::mount(Router::new(AppRoute::Home, pages).restore(Restore::new(stack)));
         settle(&mut t);
         t
     });
