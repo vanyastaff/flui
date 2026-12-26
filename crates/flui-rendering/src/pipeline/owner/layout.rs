@@ -561,9 +561,7 @@ impl PipelineOwner {
         let laid_out = first
             .contain(|| self.layout_relayout_root(id, constraints, &mut queued))
             .map(|(laid_out, reports)| {
-                if let Some(payload) = reports.into_payload() {
-                    first.record(payload);
-                }
+                first.absorb(reports);
                 laid_out
             });
         if queued {
@@ -576,11 +574,10 @@ impl PipelineOwner {
             }
             // Dropping `first` discards a panic that came after the error.
             Some(Err(error)) => Err(error),
-            None => std::panic::resume_unwind(
-                first
-                    .into_payload()
-                    .expect("BUG: a walk that unwound holds its panic"),
-            ),
+            None => first
+                .into_caught()
+                .expect("BUG: a walk that unwound holds its panic")
+                .raise(),
         }
     }
 

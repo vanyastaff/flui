@@ -1217,3 +1217,774 @@ pub(crate) fn a_viewer_takes_a_pinch_over_two_lists() {
         assert_eq!(pinch, [false, true], "[list, viewer] of a pinch: {mode:?}");
     }
 }
+
+#[test]
+fn scale_cancel_discards_buffered_frame_moves_without_firing_start() {
+    use flui_interaction::gesture::{ScaleGestureRecognizer, ScaleStartMode};
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let arena = binding.arena().clone();
+
+    let started = Rc::new(std::cell::Cell::new(0_usize));
+    let updated = Rc::new(std::cell::Cell::new(0_usize));
+    let scale = ScaleGestureRecognizer::builder(arena)
+        .start_mode(ScaleStartMode::PanOrScale)
+        .on_start({
+            let started = Rc::clone(&started);
+            move |_| started.set(started.get() + 1)
+        })
+        .on_update({
+            let updated = Rc::clone(&updated);
+            move |_| updated.set(updated.get() + 1)
+        })
+        .build();
+
+    let mut set = RecognizerSet::default();
+    set.attach(&scale);
+    let route = lane.enter(|| {
+        let handle = lane.dispatch_handle();
+        let target = handle
+            .register_pointer(move |d| set.dispatch(d))
+            .expect("target");
+        let mut hit = HitTestResult::new();
+        hit.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+        hit
+    });
+
+    let p = id(106);
+    lane.enter(|| {
+        binding.handle_pointer_event(&down(p, at(0.0, 0.0), PointerKind::Touch), |_| {
+            route.clone()
+        });
+        // Dispatch a Move past slop and a Cancel in the same pointer frame:
+        // the Cancel must discard the buffered frame move instead of settling and firing on_start.
+        let frame = [
+            make_move_event_for_id(p, at(40.0, 0.0), PointerKind::Touch).expect("move"),
+            flui_interaction::events::make_cancel_event_for_id(p, PointerKind::Touch),
+        ];
+        binding.dispatch_pointer_frame_on(
+            flui_interaction::ids::InputSurface::Window,
+            &frame,
+            |_| route.clone(),
+        );
+    });
+
+    assert_eq!(
+        started.get(),
+        0,
+        "cancelling a scale contact must discard buffered frame moves instead of firing on_start"
+    );
+    assert_eq!(
+        updated.get(),
+        0,
+        "cancelling a scale contact must not fire on_update"
+    );
+}
+
+#[test]
+fn long_press_waits_for_arena_acceptance_under_require_failure() {
+    use flui_interaction::gesture::{CancelOutcome, GestureRecognizer, LongPressGestureRecognizer};
+
+    // (a) Winning branch: held while blocked, fires once preferred rejects.
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+        let arena = binding.arena().clone();
+        let (preferred, fallback) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+
+        let log = Log::default();
+        let pref = probe("pref", &log);
+        let fired = Rc::new(Cell::new(0_usize));
+        let long_press = LongPressGestureRecognizer::builder(fallback)
+            .on_long_press({
+                let fired = Rc::clone(&fired);
+                move || fired.set(fired.get() + 1)
+            })
+            .build();
+
+        let p = id(107);
+        let press = down(p, at(10.0, 10.0), PointerKind::Touch);
+        let pref_entry = preferred.add(p, &pref);
+        long_press.add_pointer(PointerDispatch::at_root(&press));
+        arena.close(p);
+
+        clock.advance(Duration::from_millis(600));
+        binding.tick_deadlines();
+        binding.drain_deferred_arena_resolutions();
+
+        assert_eq!(
+            fired.get(),
+            0,
+            "LongPress on RequireFailure::Second must not fire callbacks while the preferred branch is still undecided"
+        );
+
+        pref_entry.resolve(GestureDisposition::Rejected);
+        binding.drain_deferred_arena_resolutions();
+
+        assert_eq!(
+            fired.get(),
+            1,
+            "LongPress must fire once the preferred branch rejects and the arena accepts it"
+        );
+    }
+
+    // (b) Losing branch after Up in Claiming: preferred accepts -> pending_up clears and cancels.
+    // (c) Explicit cancel() after Up in Claiming: clears pending_up, cancels, and ignores later win.
+    for explicit_cancel in [false, true] {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+        let arena = binding.arena().clone();
+        let (preferred, fallback) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+
+        let log = Log::default();
+        let pref = probe("pref", &log);
+        let fired = Rc::new(Cell::new(0_usize));
+        let cancelled = Rc::new(Cell::new(0_usize));
+        let long_press = LongPressGestureRecognizer::builder(fallback)
+            .on_long_press({
+                let fired = Rc::clone(&fired);
+                move || fired.set(fired.get() + 1)
+            })
+            .on_long_press_cancel({
+                let cancelled = Rc::clone(&cancelled);
+                move |_| cancelled.set(cancelled.get() + 1)
+            })
+            .build();
+
+        let p = id(if explicit_cancel { 121 } else { 120 });
+        let press = down(p, at(10.0, 10.0), PointerKind::Touch);
+        let release = make_up_event_for_id_with_button(
+            p,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+            PointerButton::PRIMARY,
+        )
+        .expect("up");
+        let pref_entry = preferred.add(p, &pref);
+        long_press.add_pointer(PointerDispatch::at_root(&press));
+        arena.close(p);
+
+        clock.advance(Duration::from_millis(600));
+        binding.tick_deadlines();
+        long_press.handle_event(PointerDispatch::at_root(&release));
+        assert_eq!(fired.get(), 0, "still blocked in pending_up");
+
+        if explicit_cancel {
+            assert_eq!(
+                long_press.cancel(),
+                CancelOutcome::Cancelled,
+                "cancel() must clear pending_up and return Cancelled"
+            );
+            assert_eq!(cancelled.get(), 1);
+            pref_entry.resolve(GestureDisposition::Rejected);
+            binding.drain_deferred_arena_resolutions();
+            assert_eq!(
+                fired.get(),
+                0,
+                "cancelled LongPress must not fire after preferred later rejects"
+            );
+        } else {
+            pref_entry.resolve(GestureDisposition::Accepted);
+            binding.drain_deferred_arena_resolutions();
+            assert_eq!(
+                fired.get(),
+                0,
+                "LongPress must not fire when preferred wins"
+            );
+            assert_eq!(
+                cancelled.get(),
+                1,
+                "LongPress must fire on_long_press_cancel when pending_up loses the arena"
+            );
+        }
+    }
+}
+
+#[test]
+fn double_tap_and_multi_tap_wait_for_arena_acceptance_under_require_failure() {
+    use flui_interaction::gesture::{
+        CancelOutcome, DoubleTapGestureRecognizer, GestureRecognizer, MultiTapCount,
+        MultiTapGestureRecognizer,
+    };
+
+    #[derive(Clone, Copy)]
+    enum Outcome {
+        Win,
+        Lose,
+        CancelWhilePending,
+    }
+
+    // DoubleTap under RequireFailure::Second (win, lose, and cancel while pending).
+    for (offset, outcome) in [
+        (0_u64, Outcome::Win),
+        (2, Outcome::Lose),
+        (4, Outcome::CancelWhilePending),
+    ] {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+        let arena = binding.arena().clone();
+        let (preferred, fallback) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+
+        let log = Log::default();
+        let pref = probe("pref", &log);
+        let fired = Rc::new(Cell::new(0_usize));
+        let cancelled = Rc::new(Cell::new(0_usize));
+        let dt = DoubleTapGestureRecognizer::builder(fallback)
+            .on_double_tap({
+                let fired = Rc::clone(&fired);
+                move |_| fired.set(fired.get() + 1)
+            })
+            .on_double_tap_cancel({
+                let cancelled = Rc::clone(&cancelled);
+                move |_| cancelled.set(cancelled.get() + 1)
+            })
+            .build();
+
+        let p1 = id(108 + offset);
+        let d1 = down(p1, at(10.0, 10.0), PointerKind::Touch);
+        let u1 = make_up_event_for_id_with_button(
+            p1,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+            PointerButton::PRIMARY,
+        )
+        .expect("u1");
+        dt.add_pointer(PointerDispatch::at_root(&d1));
+        arena.close(p1);
+        clock.advance(Duration::from_millis(10));
+        dt.handle_event(PointerDispatch::at_root(&u1));
+        arena.sweep(p1);
+
+        clock.advance(Duration::from_millis(60));
+        let p2 = id(109 + offset);
+        let d2 = down(p2, at(10.0, 10.0), PointerKind::Touch);
+        let u2 = make_up_event_for_id_with_button(
+            p2,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+            PointerButton::PRIMARY,
+        )
+        .expect("u2");
+        let pref_entry = preferred.add(p2, &pref);
+        dt.add_pointer(PointerDispatch::at_root(&d2));
+        arena.close(p2);
+        clock.advance(Duration::from_millis(10));
+        dt.handle_event(PointerDispatch::at_root(&u2));
+
+        assert_eq!(
+            fired.get(),
+            0,
+            "DoubleTap on RequireFailure::Second must not fire while preferred is undecided"
+        );
+        match outcome {
+            Outcome::Win => {
+                pref_entry.resolve(GestureDisposition::Rejected);
+                binding.drain_deferred_arena_resolutions();
+                assert_eq!(fired.get(), 1);
+                assert_eq!(cancelled.get(), 0);
+            }
+            Outcome::Lose => {
+                pref_entry.resolve(GestureDisposition::Accepted);
+                binding.drain_deferred_arena_resolutions();
+                assert_eq!(fired.get(), 0, "DoubleTap must not fire after losing");
+                assert_eq!(cancelled.get(), 1, "DoubleTap must cancel after losing");
+            }
+            Outcome::CancelWhilePending => {
+                assert_eq!(
+                    dt.cancel(),
+                    CancelOutcome::Cancelled,
+                    "cancel() must clear pending DoubleTap completion"
+                );
+                assert_eq!(cancelled.get(), 1);
+                pref_entry.resolve(GestureDisposition::Rejected);
+                binding.drain_deferred_arena_resolutions();
+                assert_eq!(
+                    fired.get(),
+                    0,
+                    "cancelled DoubleTap must not fire after preferred later rejects"
+                );
+            }
+        }
+    }
+
+    // MultiTap under RequireFailure::Second (win, lose, and cancel while pending).
+    for (offset, outcome) in [
+        (0_u64, Outcome::Win),
+        (2, Outcome::Lose),
+        (4, Outcome::CancelWhilePending),
+    ] {
+        let arena = GestureArena::new();
+        let (preferred, fallback) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+        let log = Log::default();
+        let pref = probe("pref", &log);
+        let fired = Rc::new(Cell::new(0_usize));
+        let cancelled = Rc::new(Cell::new(0_usize));
+        let mt = MultiTapGestureRecognizer::builder(fallback, MultiTapCount::TWO)
+            .on_multi_tap({
+                let fired = Rc::clone(&fired);
+                move |_| fired.set(fired.get() + 1)
+            })
+            .on_multi_tap_cancel({
+                let cancelled = Rc::clone(&cancelled);
+                move |_| cancelled.set(cancelled.get() + 1)
+            })
+            .build();
+
+        let p1 = id(130 + offset);
+        let p2 = id(131 + offset);
+        let d1 = down(p1, at(10.0, 10.0), PointerKind::Touch);
+        let d2 = down(p2, at(50.0, 10.0), PointerKind::Touch);
+        let u1 = make_up_event_for_id_with_button(
+            p1,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+            PointerButton::PRIMARY,
+        )
+        .expect("u1");
+        let u2 = make_up_event_for_id_with_button(
+            p2,
+            at(50.0, 10.0),
+            PointerKind::Touch,
+            PointerButton::PRIMARY,
+        )
+        .expect("u2");
+
+        let pref_entry = preferred.add(p2, &pref);
+        mt.add_pointer(PointerDispatch::at_root(&d1));
+        arena.close(p1);
+        mt.add_pointer(PointerDispatch::at_root(&d2));
+        arena.close(p2);
+
+        mt.handle_event(PointerDispatch::at_root(&u1));
+        mt.handle_event(PointerDispatch::at_root(&u2));
+        assert_eq!(
+            fired.get(),
+            0,
+            "MultiTap on RequireFailure::Second must not fire while preferred is undecided"
+        );
+        match outcome {
+            Outcome::Win => {
+                pref_entry.resolve(GestureDisposition::Rejected);
+                arena.drain_deferred_resolutions();
+                assert_eq!(fired.get(), 1);
+                assert_eq!(cancelled.get(), 0);
+            }
+            Outcome::Lose => {
+                pref_entry.resolve(GestureDisposition::Accepted);
+                arena.drain_deferred_resolutions();
+                assert_eq!(fired.get(), 0, "MultiTap must not fire after losing");
+                assert_eq!(cancelled.get(), 1, "MultiTap must cancel after losing");
+            }
+            Outcome::CancelWhilePending => {
+                assert_eq!(
+                    mt.cancel(),
+                    CancelOutcome::Cancelled,
+                    "cancel() must clear pending MultiTap completion"
+                );
+                assert_eq!(cancelled.get(), 1);
+                pref_entry.resolve(GestureDisposition::Rejected);
+                arena.drain_deferred_resolutions();
+                assert_eq!(
+                    fired.get(),
+                    0,
+                    "cancelled MultiTap must not fire after preferred later rejects"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scale_reject_discards_buffered_moves_and_ignores_untracked_cancel() {
+    use flui_interaction::gesture::GestureRecognizer;
+
+    // (a) An untracked pointer cancel inside an open pointer frame must NOT wipe
+    //     a tracked contact's buffered move.
+    {
+        let binding = GestureBinding::new();
+        let arena = binding.arena().clone();
+        let started = Rc::new(Cell::new(0_usize));
+        let updated = Rc::new(Cell::new(0_usize));
+        let scale = ScaleGestureRecognizer::builder(arena.clone())
+            .start_mode(ScaleStartMode::PanOrScale)
+            .on_start({
+                let started = Rc::clone(&started);
+                move |_| started.set(started.get() + 1)
+            })
+            .on_update({
+                let updated = Rc::clone(&updated);
+                move |_| updated.set(updated.get() + 1)
+            })
+            .build();
+
+        let p1 = id(141);
+        let p_other = id(142);
+        scale.add_pointer(PointerDispatch::at_root(&down(
+            p1,
+            at(0.0, 0.0),
+            PointerKind::Touch,
+        )));
+        arena.close(p1);
+        arena.drain_deferred_resolutions();
+        assert_eq!(
+            started.get(),
+            1,
+            "precondition: lone PanOrScale accepted and started"
+        );
+        let updates_before = updated.get();
+
+        let move_p1 = make_move_event_for_id(p1, at(40.0, 0.0), PointerKind::Touch).expect("move");
+        let cancel_other =
+            flui_interaction::events::make_cancel_event_for_id(p_other, PointerKind::Touch);
+        binding.pointer_frame(|| {
+            scale.handle_event(PointerDispatch::at_root(&move_p1));
+            assert_eq!(
+                updated.get(),
+                updates_before,
+                "move must stay buffered while frame is open"
+            );
+            scale.handle_event(PointerDispatch::at_root(&cancel_other));
+        });
+        assert_eq!(
+            updated.get(),
+            updates_before + 1,
+            "an untracked pointer cancel must not discard p1's buffered frame move"
+        );
+    }
+
+    // (b) Rejecting scale while its contact has a buffered move inside an open
+    //     pointer frame must discard that move without settling or emitting on_start/on_update.
+    {
+        let binding = GestureBinding::new();
+        let arena = binding.arena().clone();
+        let started = Rc::new(Cell::new(0_usize));
+        let updated = Rc::new(Cell::new(0_usize));
+        let scale = ScaleGestureRecognizer::builder(arena.clone())
+            .start_mode(ScaleStartMode::PanOrScale)
+            .on_start({
+                let started = Rc::clone(&started);
+                move |_| started.set(started.get() + 1)
+            })
+            .on_update({
+                let updated = Rc::clone(&updated);
+                move |_| updated.set(updated.get() + 1)
+            })
+            .build();
+
+        let p = id(147);
+        let log = Log::default();
+        let rival = probe("rival", &log);
+        let rival_entry = arena.add(p, &rival);
+        scale.add_pointer(PointerDispatch::at_root(&down(
+            p,
+            at(0.0, 0.0),
+            PointerKind::Touch,
+        )));
+        arena.close(p);
+
+        let move_p = make_move_event_for_id(p, at(40.0, 0.0), PointerKind::Touch).expect("move");
+        binding.pointer_frame(|| {
+            scale.handle_event(PointerDispatch::at_root(&move_p));
+            // Rival wins while the frame is still open and move_p is buffered in frame_moves.
+            rival_entry.resolve(GestureDisposition::Accepted);
+        });
+        assert_eq!(started.get(), 0, "reject_gesture must not start scale");
+        assert_eq!(updated.get(), 0, "reject_gesture must not emit update");
+    }
+}
+
+#[test]
+fn long_press_claiming_move_and_pending_up_win_and_concurrent_cancel_isolation() {
+    use flui_interaction::gesture::{GestureRecognizer, LongPressGestureRecognizer};
+
+    // Move during Claiming reports start at timeout origin and follows with move_update;
+    // winning pending_up after Up delivers start, up, and end even after gesture #2 cancels.
+    let clock = ManualClock::new();
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+    let arena = binding.arena().clone();
+    let (preferred, fallback) = arena
+        .compose(GestureComposition::RequireFailure)
+        .expect("compose")
+        .into_branches();
+
+    let log = Log::default();
+    let pref = probe("pref", &log);
+    let starts: Rc<RefCell<Vec<Offset<f64>>>> = Rc::new(RefCell::new(Vec::new()));
+    let moves: Rc<RefCell<Vec<Offset<f64>>>> = Rc::new(RefCell::new(Vec::new()));
+    let ups = Rc::new(Cell::new(0_usize));
+    let ends = Rc::new(Cell::new(0_usize));
+    let lp = LongPressGestureRecognizer::builder(fallback)
+        .on_long_press_start({
+            let starts = Rc::clone(&starts);
+            move |d| starts.borrow_mut().push(d.local_position)
+        })
+        .on_long_press_move_update({
+            let moves = Rc::clone(&moves);
+            move |d| moves.borrow_mut().push(d.local_position)
+        })
+        .on_long_press_up({
+            let ups = Rc::clone(&ups);
+            move |_| ups.set(ups.get() + 1)
+        })
+        .on_long_press_end({
+            let ends = Rc::clone(&ends);
+            move |_| ends.set(ends.get() + 1)
+        })
+        .build();
+
+    // Subcase A: Move while Claiming -> accept delivers start at (10,10) then move_update at (50,50).
+    let p1 = id(143);
+    let pref1 = preferred.add(p1, &pref);
+    lp.add_pointer(PointerDispatch::at_root(&down(
+        p1,
+        at(10.0, 10.0),
+        PointerKind::Touch,
+    )));
+    arena.close(p1);
+    clock.advance(Duration::from_millis(600));
+    binding.tick_deadlines();
+    clock.advance(Duration::from_millis(16));
+    let mv = make_move_event_for_id(p1, at(50.0, 50.0), PointerKind::Touch).expect("mv");
+    lp.handle_event(PointerDispatch::at_root(&mv));
+    assert!(starts.borrow().is_empty(), "still blocked in Claiming");
+    pref1.resolve(GestureDisposition::Rejected);
+    binding.drain_deferred_arena_resolutions();
+    assert_eq!(
+        *starts.borrow(),
+        vec![at(10.0, 10.0)],
+        "on_long_press_start must report the timeout origin, not the later Claiming move"
+    );
+    assert_eq!(
+        *moves.borrow(),
+        vec![at(50.0, 50.0)],
+        "movement accumulated during Claiming must be delivered after on_long_press_start"
+    );
+    let u1 = make_up_event_for_id_with_button(
+        p1,
+        at(50.0, 50.0),
+        PointerKind::Touch,
+        PointerButton::PRIMARY,
+    )
+    .expect("u1");
+    lp.handle_event(PointerDispatch::at_root(&u1));
+    assert_eq!(ups.get(), 1);
+    assert_eq!(ends.get(), 1);
+
+    // Subcase B: Up while Claiming puts gesture #1 in pending_ups; gesture #2 failing
+    // slop must NOT cancel waiting gesture #1, which still wins when pref2 rejects.
+    starts.borrow_mut().clear();
+    let p2 = id(144);
+    let pref2 = preferred.add(p2, &pref);
+    lp.add_pointer(PointerDispatch::at_root(&down(
+        p2,
+        at(20.0, 20.0),
+        PointerKind::Touch,
+    )));
+    arena.close(p2);
+    clock.advance(Duration::from_millis(600));
+    binding.tick_deadlines();
+    let u2 = make_up_event_for_id_with_button(
+        p2,
+        at(20.0, 20.0),
+        PointerKind::Touch,
+        PointerButton::PRIMARY,
+    )
+    .expect("u2");
+    lp.handle_event(PointerDispatch::at_root(&u2));
+
+    // Start gesture #2 on p3 and cancel it by moving beyond slop.
+    let p3 = id(145);
+    lp.add_pointer(PointerDispatch::at_root(&down(
+        p3,
+        at(0.0, 0.0),
+        PointerKind::Touch,
+    )));
+    arena.close(p3);
+    let slop = make_move_event_for_id(p3, at(200.0, 0.0), PointerKind::Touch).expect("slop");
+    lp.handle_event(PointerDispatch::at_root(&slop));
+
+    // Waiting gesture #1 must still deliver start, up, and end when pref2 rejects.
+    pref2.resolve(GestureDisposition::Rejected);
+    binding.drain_deferred_arena_resolutions();
+    assert_eq!(
+        *starts.borrow(),
+        vec![at(20.0, 20.0)],
+        "cancelling active gesture #2 must not cancel unrelated waiting pending_up #1"
+    );
+    assert_eq!(ups.get(), 2);
+    assert_eq!(ends.get(), 2);
+}
+
+#[test]
+fn dropping_pending_recognizers_withdraws_their_arena_entries() {
+    use flui_interaction::gesture::{
+        DoubleTapGestureRecognizer, GestureRecognizer, LongPressGestureRecognizer, MultiTapCount,
+        MultiTapGestureRecognizer,
+    };
+
+    // LongPress dropped while pending_ups holds a RequireFailure-blocked contest.
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+        let arena = binding.arena().clone();
+        let (preferred, fallback) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+        let log = Log::default();
+        let pref = probe("pref", &log);
+        let lp = LongPressGestureRecognizer::builder(fallback).build();
+        let p = id(150);
+        let _pref_entry = preferred.add(p, &pref);
+        lp.add_pointer(PointerDispatch::at_root(&down(
+            p,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+        )));
+        arena.close(p);
+        clock.advance(Duration::from_millis(600));
+        binding.tick_deadlines();
+        let u = make_up_event_for_id_with_button(
+            p,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+            PointerButton::PRIMARY,
+        )
+        .expect("u");
+        lp.handle_event(PointerDispatch::at_root(&u));
+
+        drop(lp);
+        binding.drain_deferred_arena_resolutions();
+        assert_eq!(
+            *log.borrow(),
+            [("pref", Accepted)],
+            "dropping LongPress with pending_ups must withdraw its entry so pref wins"
+        );
+    }
+
+    // DoubleTap dropped while pending_completions holds a RequireFailure-blocked contest.
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+        let arena = binding.arena().clone();
+        let (preferred, fallback) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+        let log = Log::default();
+        let pref = probe("pref", &log);
+        let dt = DoubleTapGestureRecognizer::builder(fallback).build();
+        let p1 = id(151);
+        dt.add_pointer(PointerDispatch::at_root(&down(
+            p1,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+        )));
+        arena.close(p1);
+        clock.advance(Duration::from_millis(10));
+        dt.handle_event(PointerDispatch::at_root(
+            &make_up_event_for_id_with_button(
+                p1,
+                at(10.0, 10.0),
+                PointerKind::Touch,
+                PointerButton::PRIMARY,
+            )
+            .expect("u1"),
+        ));
+        arena.sweep(p1);
+
+        clock.advance(Duration::from_millis(50));
+        let p2 = id(152);
+        let _pref_entry = preferred.add(p2, &pref);
+        dt.add_pointer(PointerDispatch::at_root(&down(
+            p2,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+        )));
+        arena.close(p2);
+        clock.advance(Duration::from_millis(10));
+        dt.handle_event(PointerDispatch::at_root(
+            &make_up_event_for_id_with_button(
+                p2,
+                at(10.0, 10.0),
+                PointerKind::Touch,
+                PointerButton::PRIMARY,
+            )
+            .expect("u2"),
+        ));
+
+        drop(dt);
+        binding.drain_deferred_arena_resolutions();
+        assert_eq!(
+            *log.borrow(),
+            [("pref", Accepted)],
+            "dropping DoubleTap with pending_completions must withdraw its entry so pref wins"
+        );
+    }
+
+    // MultiTap dropped while pending_completions holds a RequireFailure-blocked contest.
+    {
+        let arena = GestureArena::new();
+        let (preferred, fallback) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+        let log = Log::default();
+        let pref = probe("pref", &log);
+        let mt = MultiTapGestureRecognizer::builder(fallback, MultiTapCount::TWO).build();
+        let p1 = id(153);
+        let p2 = id(154);
+        let _pref_entry = preferred.add(p2, &pref);
+        mt.add_pointer(PointerDispatch::at_root(&down(
+            p1,
+            at(10.0, 10.0),
+            PointerKind::Touch,
+        )));
+        arena.close(p1);
+        mt.add_pointer(PointerDispatch::at_root(&down(
+            p2,
+            at(50.0, 10.0),
+            PointerKind::Touch,
+        )));
+        arena.close(p2);
+        mt.handle_event(PointerDispatch::at_root(
+            &make_up_event_for_id_with_button(
+                p1,
+                at(10.0, 10.0),
+                PointerKind::Touch,
+                PointerButton::PRIMARY,
+            )
+            .expect("u1"),
+        ));
+        mt.handle_event(PointerDispatch::at_root(
+            &make_up_event_for_id_with_button(
+                p2,
+                at(50.0, 10.0),
+                PointerKind::Touch,
+                PointerButton::PRIMARY,
+            )
+            .expect("u2"),
+        ));
+
+        drop(mt);
+        arena.drain_deferred_resolutions();
+        assert_eq!(
+            *log.borrow(),
+            [("pref", Accepted)],
+            "dropping MultiTap with pending_completions must withdraw its entries so pref wins"
+        );
+    }
+}

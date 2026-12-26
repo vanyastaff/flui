@@ -924,6 +924,7 @@ fn build_item_or_report<K: LazyKey>(
         scope.host_view_type,
         LifecycleHook::Build,
         caught.payload(),
+        caught.location(),
         format!("building lazy child {key:?}"),
     );
     // Classified, the payload is destroyed under containment before the error-view factory,
@@ -952,6 +953,7 @@ fn find_key_or_none<K>(
             host_view_type,
             LifecycleHook::LazyKeyLookup,
             payload,
+            caught.held_location(),
             "finding a lazy child by its key",
         ));
     }
