@@ -26,7 +26,7 @@ A menu (`MenuAnchor`) and a context menu (`ContextMenuArea`) are pages of a `Pop
 their window's overlay, placed by `flui_widgets::overlay::AnchoredLayout` over `PopupPlacement` against
 the overlay less the keyboard and the safe area (`PlacementArea::of`). A menu opened near the window's
 edge is moved inside it, shrunk or laid over its anchor, where every desktop toolkit shows it past the
-edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-stay-inside-their-window)).
+edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-leave-their-window-on-wayland-alone)).
 
 Each desktop has a surface for this, and each differs in who places it, how it is dismissed and where its
 keys go:
@@ -303,8 +303,10 @@ hands placement to the system.
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
   `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
-  `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs` and
-  `a_window_closes_its_popups_before_itself` over the
+  `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs`,
+  `a_window_closes_its_popups_before_itself`, `a_press_on_the_surface_of_a_popup_is_its_input`,
+  `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
+  `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
   nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside` under Xvfb.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the

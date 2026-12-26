@@ -415,18 +415,18 @@ impl DragOwner {
     /// failed or panicked): it returns to its window, targets and drops there,
     /// and leaving the window is a move with no target from then on, as on a
     /// backend with no OS drags. An end hook the backend kept is ignored from
-    /// then on.
+    /// then on. A session whose source already let go of its handle has nobody to go on in the window
+    /// for, and ends cancelled.
     pub fn os_drag_refused(&self, session: DragSessionKey, error: DragError) {
-        let observer = {
+        let (observer, cursor, finished, unheld) = {
             let mut state = self.shared.borrow_mut();
             if session.nonce() != state.nonce || session.runtime() != state.runtime {
                 return;
             }
-            let Some(entry) = state
+            let Some((slot, entry)) = state
                 .entries
                 .iter_mut()
-                .map(|(_, entry)| entry)
-                .find(|entry| entry.id == session.session())
+                .find(|(_, entry)| entry.id == session.session())
             else {
                 return;
             };
@@ -445,17 +445,25 @@ impl DragOwner {
             } else {
                 entry.observer.clone()
             };
-            (observer, entry.cursor.clone(), finished)
+            let unheld = entry.released.then_some(slot);
+            (observer, entry.cursor.clone(), finished, unheld)
         };
-        let (observer, cursor, finished) = observer;
         drop(finished);
-        // Back in its window, the drag shows its cursor again.
-        if let Some(cursor) = cursor {
-            cursor.show(CursorIcon::Grabbing);
+        let mut failure = ClosePanic::new();
+        // Back in its window, the drag shows its cursor again, unless its source let it go: nobody
+        // is left to move it or drop it there.
+        if let Some(cursor) = cursor
+            && unheld.is_none()
+        {
+            failure.invoke(|| cursor.show(CursorIcon::Grabbing));
         }
         if let Some(observer) = observer {
-            observer.escalation_refused(error);
+            failure.invoke(|| observer.escalation_refused(error));
         }
+        if let Some(slot) = unheld {
+            failure.invoke(|| cancel_session(&self.shared, slot, session.session()));
+        }
+        failure.finish();
     }
 
     /// Escape was pressed in `presentation`: cancel every drag that runs in
@@ -464,7 +472,8 @@ impl DragOwner {
     /// nothing is dropped. Returns whether anything was cancelled, so the key
     /// goes no further; with nothing to cancel it reaches focus as usual.
     ///
-    /// A drag the OS runs is the OS's to cancel.
+    /// A drag the OS runs is the OS's to cancel, and a drop a receiver is taking is no longer a
+    /// drag; one the host has yet to hand to the OS is cancelled here.
     pub fn cancel_on_escape(&self, presentation: PresentationId) -> bool {
         let sessions: Vec<(usize, DragSessionId)> = self
             .shared
@@ -473,7 +482,13 @@ impl DragOwner {
             .iter()
             .filter(|(_, entry)| {
                 entry.source == presentation
-                    && matches!(entry.phase, DragPhase::Armed | DragPhase::InWindow { .. })
+                    && !entry.tracker.is_dropping()
+                    && matches!(
+                        entry.phase,
+                        DragPhase::Armed
+                            | DragPhase::InWindow { .. }
+                            | DragPhase::EscalationPending
+                    )
             })
             .map(|(slot, entry)| (slot, entry.id))
             .collect();
@@ -1566,7 +1581,8 @@ impl DragSession {
     }
 
     /// Cancel the drag (Escape, the contact was cancelled). Every receiver it
-    /// entered gets its leave. A drag the OS runs is not cancelled from here.
+    /// entered gets its leave. A drag the OS runs is not cancelled from here, nor a drop that a
+    /// receiver is taking.
     ///
     /// # Errors
     ///
@@ -1959,7 +1975,7 @@ fn cancel_session(shared: &Shared, slot: usize, id: DragSessionId) {
     let Ok(running) = running(shared, slot, id) else {
         return;
     };
-    if running.stage_system {
+    if running.stage_system || running.tracker.is_dropping() {
         return;
     }
     // The request the host never entered goes outside the borrow: its end

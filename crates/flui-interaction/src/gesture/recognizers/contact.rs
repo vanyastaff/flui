@@ -507,6 +507,19 @@ impl PrimaryContact {
         Some(snapshot)
     }
 
+    /// Forget the contact, leaving its member in its contest: the caller settles the contest, and
+    /// in a self-driven arena sweeps it. The contact is gone before its deadline's withdrawal wakes
+    /// the host.
+    pub(crate) fn stop_tracking(&self) {
+        let outgoing = self.current.borrow_mut().take();
+        if let Some(contact) = outgoing {
+            contact.deadline_registration.withdraw();
+            tracing::debug!(name: "recognizer.stop_tracking", target: "flui.input", pointer = ?contact.snapshot.pointer,
+                event = %crate::gesture::observability::GestureEvent::StoppedTracking,
+                "recognizer stopped tracking");
+        }
+    }
+
     /// Arm from the owner clock, refusing overflow or a reentrant contact change.
     pub fn arm_deadline(&self, after: Duration) -> Option<EventTime> {
         let id = self.current()?.id;

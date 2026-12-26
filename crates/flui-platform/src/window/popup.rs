@@ -375,7 +375,7 @@ impl PopupPlacement {
 }
 
 /// A side resolved against the reading direction.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Edge {
     Top,
     Bottom,

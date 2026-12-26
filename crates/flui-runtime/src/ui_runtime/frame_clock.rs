@@ -699,8 +699,8 @@ impl UiRuntime {
     }
 
     /// Whether work is due now, at an instant of its own: any deadline a turn
-    /// serves that has come (`visit_turn_deadlines`, the enumeration
-    /// [`next_wake`](Self::next_wake) reads, so a wake is never brought by a
+    /// serves that has come (`visit_turn_deadlines`, part of the enumeration
+    /// [`next_wake`](Self::next_wake) reads, so a wake is never brought by such a
     /// deadline this answer leaves out), a haptic delivery, a dropped frame
     /// whose backoff is over (a seen window's), or a frame-rate hold that ran
     /// out. A runner serves it on the wake its deadline brings, never behind a
@@ -708,10 +708,9 @@ impl UiRuntime {
     /// its surface is none of it: only its own window's served request makes it
     /// due ([`Self::owed_frame_served`], ADR-0389).
     pub fn has_pending_due_work(&self) -> bool {
+        let now = flui_foundation::MonotonicClock::now(&self.clock);
         let mut due = false;
-        self.visit_turn_deadlines(&mut |_, at| {
-            due = due || flui_foundation::MonotonicClock::now(&self.clock) >= at;
-        });
+        self.visit_turn_deadlines(&mut |_, at| due = due || now >= at);
         due || self.presentations.iter().any(|presentation| {
             // A sink at its in-flight limit or a given-up device asks for
             // no frame until a settlement or a new rebuild does, and an
