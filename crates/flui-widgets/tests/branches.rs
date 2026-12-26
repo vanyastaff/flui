@@ -48,7 +48,7 @@ enum TabRoute {
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum SectionRoute {
-    #[nest("/new")]
+    #[nest("/")]
     New(Nested<PageRoute>),
     #[nest("/sale")]
     Sale(Nested<PageRoute>),
@@ -158,7 +158,7 @@ impl App {
                 Guard::Refuse
             }
         });
-        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
+        let host = HeadlessHost::new(HeadlessWindow::new(200, 200));
         host.attach(&router).expect("a fresh window");
         let window = host.primary_window();
         let mut app = Self { host, window, seen };
@@ -418,8 +418,8 @@ fn parked_runs_leave_with_their_shell() {
 
 #[test]
 fn a_parked_branch_keeps_the_runs_parked_inside_it() {
-    let mut app = App::open(&["/shop/new"]);
-    app.push("/shop/new/item/1");
+    let mut app = App::open(&["/shop"]);
+    app.push("/shop/item/1");
     app.go("/shop/sale");
     app.push("/shop/sale/item/2");
     app.go("/");
@@ -428,6 +428,21 @@ fn a_parked_branch_keeps_the_runs_parked_inside_it() {
     assert_eq!(new.stack().len(), 2, "parked inside the parked shop");
     assert_eq!(app.run("sale").stack().len(), 2);
 
+    app.go("/shop");
+    assert_eq!(
+        app.stack(),
+        ["/shop/sale", "/shop/sale/item/2"],
+        "the shop comes back as it was"
+    );
+    assert_eq!(app.current(), ["sale/item/2"]);
+    app.go("/shop");
+    assert_eq!(
+        app.stack(),
+        ["/shop", "/shop/item/1"],
+        "with what was parked inside it"
+    );
+
+    app.go("/");
     app.push("/shop/sale/item/3");
     assert_eq!(
         app.stack(),
@@ -443,11 +458,11 @@ fn a_parked_branch_keeps_the_runs_parked_inside_it() {
 
 #[test]
 fn a_recheck_cuts_what_is_parked() {
-    let mut app = App::open(&["/shop/new"]);
-    app.push("/shop/new/item/1");
+    let mut app = App::open(&["/shop"]);
+    app.push("/shop/item/1");
     let waits = app
         .router()
-        .push_for_result::<u32>(at("/shop/new/item/2"))
+        .push_for_result::<u32>(at("/shop/item/2"))
         .expect("a push");
     app.go("/shop/sale");
     app.push("/shop/sale/item/3");
@@ -463,11 +478,11 @@ fn a_recheck_cuts_what_is_parked() {
         place.unwrap_or_else(|| panic!("{location} was not asked about: {asked:?}"))
     };
     assert!(
-        place("/shop/sale") < place("/shop/new"),
+        place("/shop/sale") < place("/shop"),
         "an outer branch before the one parked in it"
     );
 
-    app.seen.refuses.borrow_mut().push("/shop/new/item/1");
+    app.seen.refuses.borrow_mut().push("/shop/item/1");
     app.seen.redirects.set(true);
     assert_eq!(router.recheck(), Ok(Recheck::Cut));
     app.settle();
@@ -571,7 +586,7 @@ fn a_router_opens_on_one_branch() {
         ),
         (&["/about", "/", "/search"], &["/about", "/search"]),
         (&["/", "/about", "/search"], &["/", "/about", "/search"]),
-        (&["/shop/new", "/shop/sale"], &["/shop/sale"]),
+        (&["/shop", "/shop/sale"], &["/shop/sale"]),
     ];
     for (stack, opens) in rows {
         let mut app = App::open(stack);
@@ -597,4 +612,24 @@ fn a_switch_dismisses_the_popups_of_the_page_it_leaves() {
     assert_eq!(resolved(shown), Some(None));
     assert_eq!(app.stack(), ["/search"]);
     assert_eq!(app.outer().len(), 1);
+}
+
+/// The page of a branch that returns before its old one has run its exit.
+#[test]
+fn a_branch_that_returns_at_once_shows_its_top_page() {
+    let mut app = App::open(&[]);
+    app.push("/item/1");
+    for frames in 0..4 {
+        app.router().go("/search").expect("a switch");
+        for _ in 0..frames {
+            let _ = app.host.pump(FRAME);
+        }
+        app.router().go("/").expect("a switch back");
+        app.settle();
+        assert_eq!(app.stack(), ["/", "/item/1"], "after {frames} frames");
+        assert_eq!(app.current(), ["feed/item/1"], "after {frames} frames");
+        assert_eq!(app.run("feed").stack().len(), 2);
+    }
+    assert!(app.back());
+    assert_eq!(app.current(), ["feed/"]);
 }

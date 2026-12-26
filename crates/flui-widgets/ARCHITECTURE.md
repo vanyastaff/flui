@@ -3767,6 +3767,20 @@ erased, each `NestLevel` is the `LevelHost` of the level below it, and the
 Router answers them by `RunKey`, so no code names two levels' types beyond a
 parent and its child.
 
+A `#[nest("/prefix", branches)]` run is of one branch of its child at a time
+(ADR-0443 §4, `src/router/parked.rs`). The Router's state owns the entries of
+the others, `parked`, each under its branched run's `RunKey`, with the keys
+and the runs they had on the stack. An edit computes the stack it makes with
+the entries of both branches and takes out those that another branch hides
+before it builds a page, so a page that fails to build parks nothing; the commit then
+drops what is parked for the branch it shows and for a run that left. An
+entry's `RunRecord` and awaited result stay while it is parked. The runs
+inside a parked run may be branched and have parked runs of their own: those
+are held by the entries of the outer one, and leave with them. Nothing on a
+navigator reads `parked`, so no Back, pop or `can_pop` sees it; a handle of a
+parked run reads its entries and refuses edits as `NotCurrent`.
+**Pinned by:** `tests/branches.rs`.
+
 The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a
 crate-private inherited `RunScope`. An `Outlet<C>` registers for the run of

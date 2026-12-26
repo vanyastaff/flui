@@ -473,9 +473,8 @@ enum TabRoute {
 ```
 
 - `branches` requires every variant of the child type to be a `#[nest]`: the child's derive
-  implements `__derive::Branched` only then, with `const BRANCHES: usize` and
-  `branch(&self) -> usize`, and the parent's derive bounds the field on it, so a branch that is not
-  a nest does not compile.
+  implements `__derive::Branched` only then, with `branch(&self) -> usize`, and the parent's derive
+  bounds the field on it, so a branch that is not a nest does not compile.
 - Inside a branched run one branch is active: the branched run's entries on the flat stack are all
   of that branch, and they form the branch's run one level down. An edit that puts an entry of
   another branch on top of the run switches: the leaving branch's run, its `RunKey` and its
@@ -483,10 +482,17 @@ enum TabRoute {
   parked run comes back when the edit's target is the branch root (a tab tap: `go("/search")`), or
   is replaced by the edit's stack when it names a deeper location (a link into the branch). This
   is go_router's `StatefulShellRoute.goBranch` with `initialLocation: false`. The entries of a
-  parked run that comes back are entries the edit adds, so the guard (§5) runs on each of them.
-- **Owner and bound.** A branched run's parked runs are held by its `RunRecord` (§2), keyed by its
-  `RunKey`, which a switch keeps since the shell stays, in a slot per branch (`BRANCHES` slots): a
-  branched run holds at most `BRANCHES − 1` parked runs, each no longer than when it was parked.
+  parked run that comes back are entries the edit adds, so the guard (§5) runs on each of them. A
+  `push_for_result` of a branch root adds an entry of its own, which answers the caller, and
+  replaces what is parked. A replacement takes the entry it replaces and parks the ones below it. A
+  branch whose prefix has parameters comes back for the values its top entry has. A stack an edit
+  goes to, or the Router opens on, is of one branch: the entries under its top one that are of
+  another, a page at `/` in a back stack for one, are left out.
+- **Owner and bound.** The Router's state holds the parked runs, `parked: Vec<Parked<R>>`, each
+  under the `RunKey` of its branched run, which a switch keeps since the shell stays, and the index
+  of its branch. Of `BRANCHES` branches, the variants of the child type, one is active, and an
+  active branch has no parked run, so a branched run holds at most `BRANCHES − 1`, each no longer
+  than when it was parked.
   They leave with the shell: when the run's last entry leaves the flat stack (a pop, a `go`
   elsewhere, a `recheck` cut), its parked runs are dropped, their pages unmount and their pending
   results resolve to `None`.

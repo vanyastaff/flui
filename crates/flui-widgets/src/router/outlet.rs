@@ -34,6 +34,14 @@ use crate::navigator::{Navigator, NavigatorHandle, RouteAnimation, RouteTransiti
 /// each shows here as one shell page, whose `Outlet` shows that run's entries
 /// in turn.
 ///
+/// A `#[nest("/", branches)]` variant keeps a stack for each `#[nest]` variant
+/// of its child, a tab each, say. Its run is of one of them at a time: this
+/// shows that one's shell, whose own `Outlet` shows its pages. A navigation to
+/// another branch keeps the stack it leaves; `go` or `push` to a branch's root
+/// brings back the stack it was left with, and to a location inside it opens
+/// that location instead. The pages of a branch that comes back are built
+/// again.
+///
 /// `C` is the child route type of the `#[nest]` variant. An `Outlet<C>`
 /// mounted under a run of another child type, or under no shell, shows
 /// nothing and reports it once with `tracing::error!`, naming both types.

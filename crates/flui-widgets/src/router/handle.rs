@@ -31,7 +31,8 @@ use crate::navigator::{ResultType, RouteResult};
 /// and no other: a push stays in the run whatever the outer route type is. An
 /// edit the router's [guard](super::Router::guard) redirects is the whole
 /// stack's, and may leave the run.
-/// While another entry is above the run, every edit answers
+/// While another entry is above the run, or the run is of a branch its shell
+/// does not show, every edit answers
 /// [`RouterError::NotCurrent`] and moves nothing; once the run has left the
 /// stack, [`RouterError::Disposed`], and the reads answer the value its shell
 /// was last built from.
@@ -352,7 +353,8 @@ pub enum RouterError {
     /// callback.
     #[error("a Router was edited during build")]
     DuringBuild,
-    /// The handle is one of a run, and another entry is above the run: the
+    /// The handle is one of a run, and another entry is above the run, or its
+    /// shell shows another branch: the
     /// edit would move entries the user does not see. Nothing moved.
     #[error("the run this handle names is not on top of the Router's stack")]
     NotCurrent,
