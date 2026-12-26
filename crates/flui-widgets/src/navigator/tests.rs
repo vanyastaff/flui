@@ -3,12 +3,14 @@
 //! Every test here constructs a `RouteHistory` and nothing else. No element tree,
 //! no build owner, no render pipeline, no overlay.
 
+use std::any::Any;
 use std::rc::Rc;
 
 use std::cell::RefCell;
 
 use super::binding::RouteBinding;
 use super::history::RouteHistory;
+use super::pop_scope::PopOutcome;
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 
 // ============================================================================
@@ -27,7 +29,7 @@ enum Event {
     DidPopNext(RouteId),
     DidChangeNext(Option<RouteId>),
     DidChangePrevious(Option<RouteId>),
-    OnPopInvoked(bool),
+    OnPopInvoked(PopOutcome, Option<i32>),
     Dispose,
 }
 
@@ -43,6 +45,8 @@ struct Probe {
     consents_to_pop: bool,
     push: PushCompletion,
     finished_when_popped: bool,
+    /// The callback that panics once it is recorded.
+    panics_in: Option<fn(&Event) -> bool>,
 }
 
 impl Probe {
@@ -54,11 +58,14 @@ impl Probe {
             consents_to_pop: true,
             push: PushCompletion::Immediate,
             finished_when_popped: true,
+            panics_in: None,
         }
     }
 
     fn record(&self, event: Event) {
+        let panics = self.panics_in.is_some_and(|panics_in| panics_in(&event));
         self.log.borrow_mut().push(event);
+        assert!(!panics, "the route's own hook");
     }
 }
 
@@ -115,8 +122,11 @@ impl Route for Probe {
         self.record(Event::DidChangePrevious(previous));
     }
 
-    fn on_pop_invoked(&mut self, did_pop: bool) {
-        self.record(Event::OnPopInvoked(did_pop));
+    fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {
+        let result = result
+            .and_then(|value| value.downcast_ref::<i32>())
+            .copied();
+        self.record(Event::OnPopInvoked(outcome, result));
     }
 
     fn dispose(&mut self) {
@@ -153,6 +163,8 @@ fn double_pop_or_double_remove_does_not_double_complete() {
     let (top, result) = history.push(Probe::new(&log));
 
     history.remove_route(top, Some(boxed(1)));
+    // The navigator applies the outcome; the results complete with it.
+    drop(history.take_outcome());
     assert_eq!(result.try_take(), Some(Some(1)));
 
     // The entry is gone; a second removal finds nothing.
@@ -336,6 +348,8 @@ fn route_binding_finalize_during_flush_is_deferred_not_reentrant() {
 
     // `did_pop` raises `finalize()` mid-flush. No panic, no hang.
     assert!(history.pop(Some(boxed(5))));
+    // The navigator applies the outcome; the results complete with it.
+    drop(history.take_outcome());
 
     assert_eq!(
         history.state_of(top),
@@ -353,6 +367,71 @@ fn route_binding_finalize_during_flush_is_deferred_not_reentrant() {
 }
 
 // ============================================================================
+// 10. A HOOK THAT PANICS
+// ============================================================================
+
+/// The value a route was popped with reaches whoever awaits it although another
+/// hook of that flush panics: the unwind, which holds the history's borrow,
+/// completes nothing, and the next flush owes it still. A route whose own
+/// `did_pop` panics has no value to give, and its result ends with it.
+fn a_flush_a_hook_cut_still_owes_the_popped_value() {
+    let cuts: [fn(&Event) -> bool; 2] = [
+        |event| matches!(event, Event::DidPopNext(_)),
+        |event| matches!(event, Event::OnPopInvoked(..)),
+    ];
+    for cut in cuts {
+        let log: Log = Log::default();
+        let mut history = RouteHistory::new();
+        for _ in 0..2 {
+            let mut probe = Probe::new(&log);
+            probe.panics_in = Some(cut);
+            history.add_initial(probe);
+        }
+        let mut top = Probe::new(&log);
+        top.panics_in = Some(cut);
+        let (_, result) = history.push(top);
+        drop(history.take_outcome());
+        let popped = std::panic::AssertUnwindSafe(|| history.pop(Some(boxed(5))));
+        assert!(std::panic::catch_unwind(popped).is_err(), "the hook panics");
+        assert_eq!(result.try_take(), None, "nothing completes in the unwind");
+        history.flush(false);
+        assert_eq!(result.try_take(), None, "nor under the history's borrow");
+        drop(history.take_outcome());
+        assert_eq!(result.try_take(), Some(Some(5)));
+        assert!(
+            log.borrow()
+                .contains(&Event::OnPopInvoked(PopOutcome::Popped, Some(5))),
+            "the route's hook reads the value"
+        );
+    }
+
+    let log: Log = Log::default();
+    let mut history = RouteHistory::new();
+    history.add_initial(Probe::new(&log));
+    let mut top = Probe::new(&log);
+    top.panics_in = Some(|event| matches!(event, Event::DidPop));
+    let (_, result) = history.push(top);
+    let popped = std::panic::AssertUnwindSafe(|| history.pop(Some(boxed(5))));
+    assert!(std::panic::catch_unwind(popped).is_err(), "the hook panics");
+    drop(history);
+    assert_eq!(result.try_take(), Some(None), "it ends with its route");
+}
+
+/// A refused pop reaches the hook of the route on top, with no value.
+fn a_refused_pop_reaches_the_routes_hook() {
+    let log: Log = Log::default();
+    let mut history = RouteHistory::new();
+    history.add_initial(Probe::new(&log));
+    log.borrow_mut().clear();
+    history.notify_pop_refused();
+    assert_eq!(
+        *log.borrow(),
+        [Event::OnPopInvoked(PopOutcome::Refused, None)]
+    );
+    drop(history.take_outcome());
+}
+
+// ============================================================================
 // 11. PURITY
 // ============================================================================
 
@@ -361,7 +440,15 @@ fn route_binding_finalize_during_flush_is_deferred_not_reentrant() {
 /// is named.
 #[test]
 fn history_reentrancy_and_completion_contracts() {
-    let rows: [(&str, fn()); 5] = [
+    let rows: [(&str, fn()); 7] = [
+        (
+            "a_flush_a_hook_cut_still_owes_the_popped_value",
+            a_flush_a_hook_cut_still_owes_the_popped_value,
+        ),
+        (
+            "a_refused_pop_reaches_the_routes_hook",
+            a_refused_pop_reaches_the_routes_hook,
+        ),
         (
             "route_identity_exhaustion_preserves_history_authority",
             super::route::route_identity_exhaustion_preserves_history_authority,

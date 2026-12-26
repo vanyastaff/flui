@@ -48,7 +48,7 @@ pub(crate) fn record_frame_content(
     let recorded = record_passes(painter, scene, partial, reads, clear);
     painter.content_phases_mut().record(started.elapsed());
     let recorded = recorded?;
-    crate::layers::walk::report_left_out(&recorded);
+    crate::layers::recorder::report_left_out(&recorded);
     Ok(recorded)
 }
 
@@ -66,7 +66,7 @@ pub(crate) fn inspect_scene_overlay_marks(
     let walk_result = {
         let mut backend = crate::layers::dispatcher::LayerDispatcher::new(painter);
         backend.painter_mut().begin_frame_in_scope();
-        crate::layers::walk::record_surface(
+        crate::layers::recorder::record_surface(
             scene,
             crate::record::cache::CachePolicy::Bypass,
             &mut backend,
@@ -97,11 +97,11 @@ fn record_passes(
         // partial-damage scissors from frame N cannot leak into frame N+1.
         backend.painter_mut().begin_frame_in_scope();
         backend.painter_mut().clear_missing_textures();
-        return crate::layers::walk::record_surface(scene, reads, &mut backend);
+        return crate::layers::recorder::record_surface(scene, reads, &mut backend);
     };
     let mut recorded = RasterCounters::default();
     // A list two damage rects reach is one list left out of the frame.
-    let mut left_out = crate::layers::walk::LeftOutTally::default();
+    let mut left_out = crate::layers::recorder::LeftOutTally::default();
     for (pass, &rect) in (0_u32..).zip(region.rects()) {
         // A dispatcher per pass: its Drop calls flush_active_transform(),
         // which balances any deferred lazy-coalescing save left by
@@ -128,7 +128,7 @@ fn record_passes(
             // it, the retained target (created with it) otherwise. A
             // version's walk skips the boundaries and chunks this rect cannot
             // reach.
-            recorded += crate::layers::walk::record_pass(
+            recorded += crate::layers::recorder::record_pass(
                 scene.version(),
                 scene.popup(),
                 Some(redrawn),
@@ -522,6 +522,9 @@ impl FrameProtocol {
         at: flui_layer::TrackTime,
     ) {
         let from = std::mem::replace(&mut self.tracks_at, at);
+        if self.damage.owes_full() {
+            return;
+        }
         let moved = || scene.version().popup_moved(popup, from, at);
         if another || self.damage.region().is_some() || moved() {
             self.damage.mark_full(flui_layer::FullReason::Unbounded);

@@ -2,8 +2,8 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-23 (§1: coordinate queries, hits, semantics, the contrast audit and what a matrix hides read the same
-  flattened maps)
+- **Revised:** 2026-12-26 (§2: a pixel shows the mean of what it covers, the scale follows no clip), 2026-12-23 (§1: coordinate queries, hits,
+  semantics, the contrast audit and what a matrix hides read the same flattened maps)
 - **Superseded-by:** [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
   for §3 only (a canvas refuses an op under a perspective row when it records it, so the engine
   no longer collapses one); §3 below states the current rule
@@ -101,15 +101,34 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
   parent's affine transform `P`, the plane map `H`) and its inverse. A homography whose
   determinant is not normal (a card seen exactly edge on) draws nothing: the transform collapses.
 - **Supersampling.** The subtree draws under `S · P`, `S` a uniform scale about the layer's origin
-  by the largest magnification the projection shows over the visible region
+  by the largest magnification the projection shows over the whole viewport, whatever clips and damage
+  leave of it, so a partial frame draws the layer at the scale of the pixels beside it
   (`Homography::largest_scale`, the greatest singular value of its Jacobian at the corners of the
   output's preimage), clamped to `1.0..=MAX_SUPERSAMPLE` (2.0). The pass's map is `F · S⁻¹`.
 - **The pass.** `apply_resample` takes the map as a homogeneous `glam::DMat3`: each output texel
-  shows the input at `(X, Y) / Z`, `(X, Y, Z) = map · (p, 1)`, through the bilinear sampler. `Z`
+  shows the input at `(X, Y) / Z`, `(X, Y, Z) = map · (p, 1)`. `Z`
   is the reciprocal of the shown point's camera depth, so the shader reads transparent black where
   `Z <= 0` or `Z · W_MIN > 1`. `ResampleUniforms` gains `projective: vec4<f32>` (the map's third
   row and `W_MIN`) and grows from 64 to 80 bytes; an affine map passes `[0, 0, 1, W_MIN]`, whose
   divide by one changes no bit of a transform image filter or a backdrop resample.
+- **A pixel shows the mean of what it covers** (`ResampleFilter::Mean`). The singular values of the
+  map's Jacobian at the pixel's centre say how many texels of the input the pixel covers along the
+  direction in which the map shrinks the most, and across it. The pixel takes a grid of bilinear
+  samples a pixel wide each way and turned to those directions, about one sample a texel and at most
+  16 each way, and shows their mean; each sample is mapped and tested against the camera plane and
+  the content's edge on its own. A pixel that covers one texel or less takes the one sample at its
+  centre, and a supersampled input is averaged down by the same grid. A grid laid along the screen's
+  own axes would take the product of both for a plane that recedes along the screen's diagonal, many
+  times the texels it covers. The turned grid's corners stand out of the pixel by less than a quarter
+  of one (`ResampleFilter::spill`), by which the output support and the demand grow, so a sample
+  finds its input in a partial frame too. A pixel the horizon or the camera plane crosses with its centre
+  beyond it takes a grid of 4 by 4, so the part of it that does show content is not lost. The pass is
+  charged the samples its pixels take, counted at the centres of 8 by 8 parts of its output
+  (`ProjectivePass::samples`): the area of the input does not say them where the map shrinks one way
+  and enlarges the other. Weighed against it: a mip chain of the offscreen takes a texture a third larger and
+  a pass a level for every projected layer in every frame, and shrinks both ways alike, so a plane
+  that recedes one way blurs the other; a sampler's anisotropic read lifts that blur up to a ratio of
+  16, needs the same chain, and WebGL2 has it as an extension only.
 - **Bounds.** `Homography::output_bounds` carries the input support's corners through the map and
   cuts the quad at `w >= W_MIN` (`1 / 1024`) before the divide (Sutherland-Hodgman in homogeneous
   coordinates): the group's output support, and so its composite and damage, is the projected
@@ -136,8 +155,8 @@ layer, which §2 draws.
 
 - Good, because a `Transform3d` with a camera or a turn about X or Y draws on every GPU host, and
   a frame no longer fails for any finite transform.
-- Good, because the perspective is exact per fragment: the inverse homography is evaluated at each
-  pixel's centre, not interpolated from vertices, and the camera plane is one comparison.
+- Good, because the perspective is exact: the inverse homography is evaluated at each sample of a
+  pixel, not interpolated from vertices, and the camera plane is one comparison.
 - Good, because the subtree's content draws through the 2D pipelines as it does flat: its
   analytic antialiasing, its text route and its clip chains are unchanged, and the projection
   resamples a finished picture, as a compositor does.
@@ -146,9 +165,9 @@ layer, which §2 draws.
 - Bad, because each projected layer costs an offscreen and a full-screen-quad pass over its
   projected box: a carousel of many tilted tiles pays per tile, where native perspective would
   pay nothing extra.
-- Bad, because the projected picture is resampled bilinearly: strong minification toward the
-  horizon aliases (no mip chain), and magnification past `MAX_SUPERSAMPLE` softens. Text on a
-  tilted card is a resampled mask or field, not a projected glyph.
+- Bad, because magnification past `MAX_SUPERSAMPLE` softens, content whose input shrinks more than
+  sixteen times one way (eight, where it is supersampled twice) is sampled further than a texel
+  apart, and text on a tilted card is a resampled mask or field, not a projected glyph.
 - Bad, because nested transforms with depth terms flatten at each layer, as CSS's flat style does;
   a subtree that relies on two such layers composing as one 4x4 matrix (`preserve-3d`) draws
   flattened.
@@ -168,13 +187,22 @@ layer, which §2 draws.
 - `tests::projective_layer_readback::a_card_crossing_the_camera_plane_draws_its_front_part` (a
   card whose near part lies behind the camera records, draws up to its far edge and not past it,
   and a picture beside it draws).
+- `tests::projective_layer_readback::a_receding_plane_of_thin_lines_fades_to_an_even_grey` (lines a
+  pixel wide on a plane turned 75 degrees that recedes up the screen, across it and along its
+  diagonal: every place that covers 2 to 7 of them is grey within what a mean over so many allows)
+  and `tests::projective_layer_readback::a_far_plane_fades_evenly_across_its_lean` (the other way of
+  the grid, in every channel, with translucent lines).
+- `tests::projective_layer_readback::a_pixel_the_horizon_crosses_shows_what_its_samples_reach` (a pixel
+  the horizon crosses, and one whose centre lies nearer than the camera plane) and
+  `record::command_ir::filter::tests::a_projective_pass_is_charged_the_samples_it_takes`.
 - `tests::projective_layer_readback::a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
   (§3, through the recording refusal).
 - `painter::tests::projective::a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corners`
   (one `DrawItem::Filter` with one `ImageFilterPass::Projective`; its output support is the
   projected corners' box grown by at most 6 px; its input frame exceeds the card's 200 x 100
   device pixels; the frame graph gives it a stage) and
-  `painter::tests::projective::a_layer_seen_edge_on_records_nothing_and_fails_nothing`.
+  `painter::tests::projective::a_layer_seen_edge_on_records_nothing_and_fails_nothing`,
+  and `painter::tests::projective::a_projective_layers_scale_does_not_follow_its_clip`.
 - §1's reading by everything but the engine: `a_box_under_two_turns_is_answered_where_it_is_drawn` and
   `a_hit_under_two_turns_reads_the_point_drawn_there` (`crates/flui-rendering/tests/nested_turns.rs`),
   `a_text_under_two_turns_is_judged_on_the_fill_it_is_drawn_on` (`tests/text_contrast.rs`), and in

@@ -50,6 +50,7 @@ mod unbound_generics {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 20.0,
                 max_width: None,
@@ -333,6 +334,7 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
             spans: &spans,
+            inline_boxes: &[],
             default_style: None,
             font_size: 20.0,
             max_width: None,
@@ -610,6 +612,7 @@ fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 20.0,
                 max_width: None,
@@ -925,6 +928,7 @@ mod family_resolution {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: SIZE,
                 max_width: None,

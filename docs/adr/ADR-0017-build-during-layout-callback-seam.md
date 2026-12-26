@@ -33,8 +33,8 @@ mutation is safe only by convention: a debug flag and an assert, no aliasing gua
 
 1. **The layout walk holds `&mut RenderTree` for its whole duration** (`SubtreeArena::from_tree` in
    `pipeline/owner/layout.rs`). Structural mutation mid-walk is an aliasing violation, which is why
-   the arena exposes sinks (`take_pending_child_requests`, `take_pending_retain_bands`) drained
-   after the walk.
+   a lazy object states what it wants in a demand of its own and the walk records its id, read by
+   the element tree after the walk (`PipelineOwner::copy_pending_lazy_hosts`, ADR-0453 §2).
 2. **The `PipelineOwner` is checked out during a layout pass.** Mounting render objects
    needs the same owner through its `PipelineCell`. A build re-entered from inside
    `run_layout` would violate that checkout boundary. The cell must be free before
@@ -147,10 +147,11 @@ hit a bound.
 
 The band has its own budget, `MAX_LAZY_BAND_PASSES`: a band that keeps growing is content, not a
 bug, and must not trip the fixpoint's `BUG:` bound. When that budget trips, the frame stops
-servicing builds and `BuildOwner::service_child_requests_evict_only` applies the last pass's retain
-bands with no builds — the build requests stay queued for the post-frame service, which builds them
-for the next frame — and marks the touched slivers, so the final `run_frame`'s layout positions only
-what the band kept. Without this, residents the last band no longer covered would stay attached at
+servicing builds and `BuildOwner::service_child_requests_evict_only` applies the region each host's
+last pass committed, with no builds. The wanted keys stay in the demand for the post-frame service,
+which builds up to its cap of them for the next frame (ADR-0453 §3). The service marks the hosts it
+evicted from, so the final `run_frame`'s layout positions only what the region kept. Without this,
+residents the last band no longer covered would stay attached at
 stale offsets and be painted, hit-tested and exposed to semantics for one frame. The band walk also
 lays out any already-attached child that a measurement-driven re-query pulls into the band, so no
 in-band child is positioned from an extent the pass did not measure.

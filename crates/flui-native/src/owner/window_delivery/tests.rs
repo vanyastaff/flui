@@ -635,6 +635,12 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn back_requested(&self) {}
 
         fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+        fn popup_surface_changed(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::popup::PopupSurfaceChange,
+        ) {
+        }
     }
     let frames = FrameCount::default();
     let delivery = WindowDelivery::counting_frames(
@@ -794,6 +800,12 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         fn back_requested(&self) {}
 
         fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+        fn popup_surface_changed(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::popup::PopupSurfaceChange,
+        ) {
+        }
     }
     let runs = Rc::new(Cell::new(0_u32));
     let counting = |runs: &Rc<Cell<u32>>| {

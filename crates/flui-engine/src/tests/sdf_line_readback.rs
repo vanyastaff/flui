@@ -299,7 +299,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
     painter.begin_frame().expect("begin frame");
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             scene.version(),
             None,
             crate::record::cache::CachePolicy::Enabled,

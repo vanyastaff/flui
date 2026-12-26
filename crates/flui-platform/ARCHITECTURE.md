@@ -308,6 +308,9 @@ this one path (ADR-0151 §9).
   `close_requested` answers a `CloseDecision`;
   `surface_changed` names its `SurfaceChange` (`Release` before the surface
   goes, `Rebuild` when a valid one must exist again).
+  `popup_surface_changed` hands over the surface of a popup (`PopupSurfaceChange::Shown`, again at
+  another size or scale) and takes it back (`Release`) before the host destroys it, at once even while
+  another method of the handler runs.
 - **"Not here" has one vocabulary.** Every error and outcome that can mean
   absence carries an `Unsupported`, built with `Unsupported::new(reason)` and
   never written as a literal, whose `UnsupportedReason` says why

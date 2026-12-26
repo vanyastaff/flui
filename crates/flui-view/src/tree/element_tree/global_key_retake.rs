@@ -11,7 +11,7 @@ use super::render_children::{
     RenderRelocation, attach_render_relocation, detach_render_relocation,
     preflight_render_relocation,
 };
-use super::{ElementNode, ElementTree, InsertedChild, SubtreeRemoval};
+use super::{ChildPlace, ElementNode, ElementTree, InsertedChild, SubtreeRemoval};
 
 // ============================================================================
 // GlobalKey helpers
@@ -113,7 +113,7 @@ pub(super) enum GlobalKeyRetake {
 
 pub(super) struct RetakeDestination<'a> {
     pub(super) parent: ElementId,
-    pub(super) slot: usize,
+    pub(super) place: ChildPlace,
     pub(super) reconciled_prefix: &'a [ElementId],
     pub(super) unclaimed_old_slots: &'a [Option<ElementId>],
 }
@@ -193,7 +193,7 @@ fn retake_inactive_global_key(
     destination: RetakeDestination<'_>,
 ) -> Option<Result<ElementId, ChildHookPanic>> {
     let new_parent = destination.parent;
-    let new_slot = destination.slot;
+    let new_slot = destination.place.tree_slot();
     let mut relocation = preflight_render_relocation(tree, candidate_id, new_parent)?;
     // A candidate with render nodes can only be reattached through the token
     // its soft removal minted. Reject *before* dequeueing: `remove_inactive`
@@ -238,7 +238,7 @@ fn retake_active_global_key(
     destination: RetakeDestination<'_>,
 ) -> Option<Result<ElementId, ChildHookPanic>> {
     let new_parent = destination.parent;
-    let new_slot = destination.slot;
+    let new_slot = destination.place.tree_slot();
     let from_parent = tree.get(candidate_id)?.parent()?;
     if from_parent == new_parent {
         tracing::error!(
@@ -289,7 +289,7 @@ fn retake_active_global_key(
         .get(from_parent)
         .and_then(|node| node.element().render_id())
     {
-        owner.forget_sparse_child(losing_render_id, candidate_id);
+        owner.forget_lazy_child(losing_render_id, candidate_id);
     }
 
     // A candidate registered under a parent that no longer lists it is
@@ -359,7 +359,8 @@ fn settle_retaken(
     relocated: RelocatedElement<'_>,
 ) -> Result<ElementId, ChildHookPanic> {
     let (candidate_id, from_parent) = (relocated.id, relocated.from_parent);
-    let (new_parent, new_slot) = (relocated.destination.parent, relocated.destination.slot);
+    let destination = &relocated.destination;
+    let (new_parent, new_slot) = (destination.parent, destination.place.tree_slot());
     let inserted = InsertedChild::Retaken(candidate_id);
     let settled = contain_window(|| -> Result<(), ChildHookPanic> {
         run_retaken_hooks(tree, owner, view, relocated)?;
@@ -467,6 +468,7 @@ fn run_retaken_hooks(
     }
     tree.synchronize_destination_render_children_for_relocation(
         new_parent,
+        destination.place,
         &provisional,
         &relocation.frontier,
     );

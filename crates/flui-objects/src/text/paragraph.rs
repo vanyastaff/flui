@@ -34,7 +34,8 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, TextAffinity, TextAlign, TextOverflow, TextPosition, TextSpan,
+    InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextOverflow, TextPosition,
+    TextSpan,
 };
 use flui_painting::{
     Invalidation, TextConstraints, TextPainter, paint::Paint,
@@ -923,7 +924,7 @@ impl Inspect for RenderParagraph {
     }
 }
 
-/// The text of every run of a span tree, in reading order.
+/// The text of every run of a span tree, in reading order: a placeholder is its one character.
 struct TextRuns<'a>(&'a TextSpan);
 
 impl Seq for TextRuns<'_> {
@@ -933,7 +934,10 @@ impl Seq for TextRuns<'_> {
                 item(Value::Str(text));
             }
             for child in &span.children {
-                walk(child, item);
+                match child {
+                    InlineSpan::Text(child) => walk(child, item),
+                    InlineSpan::Placeholder(_) => item(Value::Str(PlaceholderSpan::TEXT)),
+                }
             }
         }
         walk(self.0, item);

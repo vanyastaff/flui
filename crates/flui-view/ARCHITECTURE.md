@@ -70,43 +70,43 @@ required `LazyMultiBoxRender::set_semantic_set` at creation and replacement; a m
 `SemanticSetMapping::none` declares none, and the sliver then has no node of its own.
 The mapping retains separator membership and composed offsets; an Unknown
 declaration does not become a known accessibility total after a layout probe.
-Slots carry logical and semantic positions only. The three concrete producers
+A resident's position (`SliverSlot`, in a `LazySlot`) carries its logical and semantic index only. The three concrete producers
 are list, fixed-extent list and grid. ADR-0227 records the rendering and native
 consumer contract; its widget acceptance rows consume actual delivered packets.
 
-### Sparse residents participate in the owned child graph
+### Lazy residents participate in the owned child graph
 
-Dense reconciliation slots exclude lazy sliver residents. Lifecycle retirement,
+A lazy host lists none of its residents in `child_ids`, and each holds tree slot 0: its position is
+the key the host holds it at (`ElementBase::lazy_slot_of`). Lifecycle retirement,
 activation, deactivation and ancestry repair snapshot those residents through
 their registered child manager as well as dense children. Manager guards end
 before lifecycle delivery. Terminal retirement preflights the complete owned
-graph before withdrawing sparse residency, then visits descendants before
+graph before withdrawing lazy residency, then visits descendants before
 removing their host render object. It does not enqueue still-active lazy
 children for a second teardown after their render objects have disappeared.
 
-`sparse_children_global_key_matrix`,
+`lazy_children_global_key_matrix`,
 `sparse_reconcile_containment_matrix` and `element_tree_contract_matrix` cover
 retake, recovery and identity refusal.
 
-### A lazy element keeps one set of children outside its band
+### A lazy host keeps the keys of the region and the children a lease holds
 
-A lazy sliver's element keeps built the children of the band its render object
-retained, and one set outside it: the residents a keep-alive lease holds
-([ADR-0056](../../docs/adr/ADR-0056-keep-alive-is-an-element-side-lease.md), the
-focused row of ADR-0265 among them) and the index the render object names through
-`LazyMultiBoxRender::kept_outside_band` (a list's stuck header). The manager forms
-the set once per service pass, before the reconcile, as a `KeptOutsideBand`, which
-the reconcile and the build admission read; the band eviction reads its kept index
-and resolves the holds again after the reconcile, whose updates may take or release
-one. A kept keyless resident is reconciled like one in the band, so a stuck header
-shows its data as it changes, and a view built for the kept index is mounted in
-that pass when it replaces the resident's. The kept index comes from the last
-layout, which may have run before or after the data moved: the resident at it when
-the set forms stays kept wherever a key moves it, and the resident the reconcile
-places at it is kept too. A build outside the band is admitted only for the kept
-index. Pinned in this crate by `the_kept_index_is_rebuilt_not_carried_over`,
-`the_kept_index_is_mounted_outside_the_band` and
-`the_band_eviction_spares_a_child_held_after_the_kept_set_formed`
+A lazy host's children are its `LazyChildren<K>`: a list of residents ordered by key, which is an
+index for a list. A service keeps built those whose key the region of the render object's demand
+holds, a list's stuck header among them (`IndexBand::keeping`), and those a keep-alive lease holds
+([ADR-0056](../../docs/adr/ADR-0056-keep-alive-is-an-element-side-lease.md), the focused row of
+ADR-0265 among them). It resolves the leases when it starts, which the reconcile reads, and again
+for the eviction after it, since the updates between them may take or release one. A kept keyless
+resident is reconciled like one in the band, so a stuck header shows its data as it changes, and a
+view built for the kept index is mounted in that service when it replaces the resident's. The
+region comes from the last layout, which may have run before or after the data moved, so a service
+that reconciled a list with a stuck header evicts nothing and leaves that to the one after the next
+layout. A build
+outside the region is admitted for no key. Pinned in this crate by
+`the_kept_index_is_rebuilt_not_carried_over`,
+`the_kept_index_is_mounted_outside_the_band`,
+`a_kept_child_whose_item_moved_after_the_layout_stays` and
+`the_eviction_spares_a_child_held_during_the_reconcile`
 (`sparse_reconcile_containment_matrix`), and in `flui-widgets` by
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes`,
 `a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass`,
@@ -350,7 +350,7 @@ with every child the pass placed and every old one it did not come to. A
 reconcile keeps the two in lists of its own (`Pass` in `tree/id_reconcile.rs`)
 and writes them to the parent on both ways out; a lazy host keeps its residents'
 map true at each step that runs code of the application
-(`SparseChildren::reconcile`). The next pass matches its views against them.
+(`LazyChildren::reconcile`). The next pass matches its views against them.
 
 **Reason:** a child mounted by the pass and listed nowhere is never found again:
 its `GlobalKey` makes the retry a duplicate, and a keyless one leaks. A child
@@ -361,8 +361,8 @@ listed though it is gone answers for an index nothing stands at
 
 **The work left over** is asked for again. The parent of a reconcile is still
 queued. A lazy host owes the refresh of its residents until one ran to its end,
-and each sliver the pass served is laid out again, since the pass took the
-requests of all of them
+and each sliver whose service did work, or stopped, is laid out again; those the
+pass did not reach hold their demands untaken
 (`a_refresh_that_stops_is_done_again_by_the_next_frame`). A destructor or a
 subscriber that panics before the first of them is served marks the same slivers
 before its panic goes on
@@ -564,8 +564,8 @@ the render tree.
 - *Insert*: the first build (`render_custody::create`, shared by `RenderBehavior` and
   `StatefulRenderBehavior`) runs `create_render_object` with the tree borrowed, so inherited data
   resolves in it, and asks the tree for the place (`ElementTree::render_place`): the nearest
-  element above that owns a render object, and, where that is a lazy sliver, the slot of the
-  sliver's direct child on the way. A parent is always built before its children, so the walk is as
+  element above that owns a render object, and, where that is a lazy host, the direct child of the
+  host on the way, whose position the host answers. A parent is always built before its children, so the walk is as
   long as the run of composite elements between the two. `PipelineOwner::insert_child_render_object`
   then writes both link directions, with no layout or paint queue entry of the node's
   own, since the work marked on its parent reaches it.

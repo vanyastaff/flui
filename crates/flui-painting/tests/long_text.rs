@@ -526,7 +526,7 @@ pub(crate) fn an_edited_text_is_the_text_laid_out_afresh() {
             lay_out(&mut blocks, &mut contexts.1, setting.widths);
             for (from, gone, with, laid_out, widths) in edits {
                 let after = lettered(&edited(&text, usize::from(from), gone, &with));
-                let invalidation = blocks.set_text(&after);
+                let invalidation = blocks.set_text(&after, &[]);
                 assert_eq!(invalidation == Invalidation::None, after == text);
                 assert_eq!(blocks.text(), after);
                 text = after;
@@ -603,7 +603,7 @@ pub(crate) fn an_edit_shapes_only_the_blocks_it_touches() {
             let mut blocks = in_blocks(&text, &setting);
             lay_out(&mut blocks, &mut context, setting.widths);
             text.replace_range(range, with);
-            assert_eq!(blocks.set_text(&text), Invalidation::Layout);
+            assert_eq!(blocks.set_text(&text, &[]), Invalidation::Layout);
             assert!(!blocks.has_layout(), "{name}: the text is not laid out yet");
             let count = |context: &TextContext| {
                 (
@@ -626,7 +626,7 @@ pub(crate) fn an_edit_shapes_only_the_blocks_it_touches() {
                 0
             };
             assert_eq!(after.1 - before.1, placed, "{name}: lines broken again");
-            assert_eq!(blocks.set_text(&text), Invalidation::None);
+            assert_eq!(blocks.set_text(&text, &[]), Invalidation::None);
             lay_out(&mut blocks, &mut context, setting.widths);
             assert_eq!(count(&context), after, "{name}: laid out already");
         }
@@ -646,7 +646,7 @@ pub(crate) fn typing_on_and_on_stays_in_a_block_or_two() {
         text.insert(at, key);
         at += key.len_utf8();
         let before = text_context_shapings(&context);
-        let _ = blocks.set_text(&text);
+        let _ = blocks.set_text(&text, &[]);
         lay_out(&mut blocks, &mut context, setting.widths);
         assert!(
             text_context_shapings(&context) - before <= 2,
@@ -721,7 +721,7 @@ pub(crate) fn an_edit_at_an_end_or_a_cut_is_laid_out_afresh() {
         let mut blocks = in_blocks(&texts[0], &setting);
         lay_out(&mut blocks, &mut contexts.0, setting.widths);
         for (step, text) in texts.iter().enumerate().skip(1) {
-            let _ = blocks.set_text(text);
+            let _ = blocks.set_text(text, &[]);
             lay_out(&mut blocks, &mut contexts.0, setting.widths);
             let one = as_one(text, &setting, &mut contexts.1);
             if let Err(difference) = differs(&blocks, &one) {
@@ -771,7 +771,7 @@ pub(crate) fn blocks_that_fit_in_one_become_one() {
     let line = text.len() / 36;
     for (gone, left) in [(9..16, 3), (9..25, 1)] {
         text.replace_range(gone.start * line..gone.end * line, "");
-        let _ = blocks.set_text(&text);
+        let _ = blocks.set_text(&text, &[]);
         lay_out(&mut blocks, &mut context, setting.widths);
         assert_eq!(blocks.line_layouts().count(), left, "without {gone:?}");
         let one = as_one(&text, &setting, &mut context);
@@ -802,7 +802,7 @@ pub(crate) fn a_block_that_changes_is_laid_out_into_its_own_buffers() {
     assert_eq!(painter.line_layouts().count() as u64, blocks);
     for letter in ['x', 'y', 'z'] {
         text.insert(text.len() / 2 + 5, letter);
-        let _ = painter.set_text(&text);
+        let _ = painter.set_text(&text, &[]);
         let edited = allocations(&mut painter);
         assert!(
             edited < fresh / blocks,
@@ -837,7 +837,7 @@ pub(crate) fn a_new_widest_line_breaks_the_touched_block_alone() {
         assert_eq!(blocks.line_layouts().count(), 10);
         let mut edited = text.clone();
         edited.replace_range(range, with);
-        let _ = blocks.set_text(&edited);
+        let _ = blocks.set_text(&edited, &[]);
         let before = text_context_rebreaks(&context);
         lay_out(&mut blocks, &mut context, setting.widths);
         assert_eq!(text_context_rebreaks(&context) - before, 1, "{name}");
@@ -931,7 +931,7 @@ pub(crate) fn a_setting_that_shapes_lays_every_block_out() {
 
     // Set to what it is, a setting changes nothing.
     for unchanged in [
-        blocks.set_text(&text),
+        blocks.set_text(&text, &[]),
         blocks.set_style(setting.style.clone()),
         blocks.set_text_align(setting.align),
         blocks.set_text_direction(setting.direction),
@@ -1173,7 +1173,7 @@ pub(crate) fn a_dry_measurement_is_what_a_layout_gives() {
             lay_out(&mut blocks, &mut context, setting.widths);
         }
         text.insert(text.len() / 2 + 1, 'q');
-        let _ = blocks.set_text(&lettered(&text));
+        let _ = blocks.set_text(&lettered(&text), &[]);
         blocks.text().clone_into(&mut text);
     }
 
@@ -1224,7 +1224,7 @@ pub(crate) fn a_dry_measurement_shapes_what_no_layout_holds() {
     assert!(height(widest - 0.5) > height(widest), "half a pixel wraps");
     let mut text = blocks.text().to_owned();
     text.insert(800, 'q');
-    let _ = blocks.set_text(&text);
+    let _ = blocks.set_text(&text, &[]);
     assert_eq!(shaped(&blocks, &mut context, 300.0), 1);
 }
 

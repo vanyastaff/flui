@@ -804,7 +804,12 @@ pub enum PopOutcome { Popped, Refused }
   `on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>)`; a modal route hands
   `result` to each `PopScope<T>`, downcast to `&T` by the type its mount checked.
 - **Order.** A pop's deferred effect owns the value. With no borrow of the history held, it calls
-  each scope of the leaving page with `&value`, then completes the `RouteResult` with the value.
+  each scope of the leaving page with `&value`, and once the observers heard the pop it completes
+  the `RouteResult` with the value, after everything else that pop owes, so a task it wakes finds
+  the navigator settled. A shell that leaves with its run's last entry takes that entry's page with
+  it, whose scopes hear the value before the shell's, as they hear a refusal of the shell's.
+  A route hook that panics cuts the flush, not what it owes: the next one tells the scopes and
+  completes a popup's result.
   A scope that panics is contained by `FirstPanic`: the later scopes still run, the result is
   still delivered, and the first panic resumes after (ADR-0281).
 - **System Back carries no value.** A page that must return one on Back vetoes it
@@ -958,14 +963,20 @@ pub enum PopOutcome { Popped, Refused }
   `a_redirect_out_of_a_run_leaves_the_run`, `an_intent_the_guard_refuses_is_refused`;
   `a_redirected_push_for_result_of_another_type_resolves_to_none`.
 - §6, `crates/flui-widgets/tests/router.rs`: `push_for_result_of_another_type_is_refused_before_the_push`,
-  `pop_with_a_value_of_another_type_keeps_the_page`, `a_pop_scope_hears_the_value_the_page_pops_with`,
+  `pop_with_a_value_of_another_type_keeps_the_page`;
+  `crates/flui-widgets/tests/pop_scope.rs`: `a_pop_scope_hears_the_value_the_page_pops_with`,
+  `a_pop_scope_hears_the_value_its_popup_pops_with`,
+  `a_scope_that_navigates_keeps_the_value_of_the_page_it_is_on`,
+  `a_panicking_pop_scope_does_not_lose_the_result`,
+  `a_pop_scope_of_another_result_type_is_reported_and_still_vetoes`,
+  `a_waker_of_a_popups_result_may_navigate`,
+  `a_pop_scope_that_fits_its_page_reports_nothing`,
+  `a_shells_veto_is_heard_by_the_page_inside_it`, and, once `maybe_pop_with` is built,
   `maybe_pop_with_hands_the_value_back_when_refused`,
   `a_panicking_scope_in_a_refused_maybe_pop_with_hands_back_the_value_and_the_panic`,
   `maybe_pop_with_from_its_own_refusal_is_busy`,
-  `a_scope_that_pops_during_a_refusal_answers_popped_by_scope`,
-  `a_panicking_pop_scope_does_not_lose_the_result`,
-  `a_pop_scope_of_another_result_type_is_reported_and_still_vetoes`;
-  `tests/ui/pop_scope_new_infers_unit.rs` (pass) pins that
+  `a_scope_that_pops_during_a_refusal_answers_popped_by_scope`;
+  the example of `PopScope` (a doctest) pins that
   `PopScope::new(…).on_pop_invoked(|_, pop| pop.outcome())` compiles unannotated.
 - Counted by `HeapCounts`: `perf_a_guarded_push_allocates_what_an_unguarded_one_does`
   (`crates/flui-widgets/tests/router_guard.rs`) and

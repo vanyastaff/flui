@@ -38,6 +38,7 @@
 //!
 //! [`RouteTransitionsBuilder`]: super::overlay_route::RouteTransitionsBuilder
 
+use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
@@ -55,6 +56,7 @@ use super::overlay_route::{
     NavigatorRoute, RouteAnimation, RouteContentBuilder, RoutePageBuilder, RouteTransitionsBuilder,
 };
 use super::page_transitions::{PageTransitionBuilder, chrome_of, transitions_of};
+use super::pop_scope::PopOutcome;
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 
 /// The default transition duration for both route shapes.
@@ -149,8 +151,8 @@ macro_rules! delegate_modal_route {
                 self.modal.did_change_previous(previous);
             }
 
-            fn on_pop_invoked(&mut self, did_pop: bool) {
-                self.modal.on_pop_invoked(did_pop);
+            fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {
+                self.modal.on_pop_invoked(outcome, result);
             }
 
             fn dispose(&mut self) {
