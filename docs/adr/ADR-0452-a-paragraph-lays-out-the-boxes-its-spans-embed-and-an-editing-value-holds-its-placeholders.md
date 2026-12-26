@@ -276,7 +276,7 @@ the lines of a text it has shaped (`testing.rs:103`).
 | An intrinsic width of a paragraph with children | 0 shapings where the painter holds a shaping of the text, the committed layout's or one a question left: the boxes are edited in the copy the painter keeps for questions. One shaping where it holds none | `an_intrinsic_width_asked_with_other_boxes_shapes_nothing` (the minimum and the maximum after a layout, each with its own boxes) and `an_intrinsic_width_asked_first_shapes_once`, over `text_context_shapings` |
 | A placeholder in the text | one position: one scalar, one UTF-16 unit, one grapheme, one caret stop, one deletion | `a_placeholder_takes_one_text_position`, `an_object_replacement_character_is_a_grapheme_and_a_word_of_its_own`, `harness_editable_backspace_removes_an_inline_child_whole` |
 | A mark beside a chip | a comma, a full stop and a closing bracket stay on the chip's line and an opening bracket stays with the chip after it, as beside a word (Parley's builder allows a break on both sides of a box) | `a_box_keeps_the_punctuation_beside_it_on_its_line`, one row for each of the four marks, and `a_line_breaks_beside_an_object_replacement_character_as_uax_14_says` |
-| An edit of a value that holds no placeholder | the allocations of the same edit of a `SharedText` on `main` (`shared_text.rs:19`): none where no other holder keeps the older text, one copy of the text where one does | `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`, under `CountingAllocator` |
+| An edit of a value that holds no placeholder | the allocations of the same edit of a shared string: none where no other holder keeps the older text, one copy of the text where one does | `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`, under `CountingAllocator` |
 | An edit of a value that holds placeholders | none beyond the text's where no other holder keeps the older value; one more where one does, the copy of the list, which shares each content; `insert_placeholder` allocates once, for the content it is given | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
 | A key typed in a long field | the counts of `main`: the narrowing of a write reads its range and its text, never the rest of the value | `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` (`crates/flui-widgets/tests/perf/long_field.rs:76`), with unchanged baselines |
 | A write that hands a chip's character back | the chip kept with its id, and the store's text equal to the text written, whether the write is a range replace, a whole `set_text`, a set by assistive technology or a session's | `a_write_that_hands_a_chips_character_back_keeps_the_chip` (one table: the same text, another text around the character, a `set_text` of the value less one chip, the same set through the semantics action, and each through an input session) |
@@ -1183,7 +1183,7 @@ impl fmt::Debug for PlaceholderHandle { /* the id */ }
 #[derive(Clone, Default)]
 pub struct EditingText {
     /* text: String,
-    placeholders: Vec<(usize, PlaceholderId, Rc<dyn PlaceholderContent>)>: private */
+    placeholders: Vec<Placeholder>, the offset, the id and the content of each: private */
 }
 
 impl PartialEq for EditingText { /* the text and the ids */ }
@@ -1229,7 +1229,7 @@ impl<'a> EditingPlaceholder<'a> {
 pub enum EditingSegment<'a> { Text(&'a str), Placeholder(EditingPlaceholder<'a>) }
 
 /// A value as a controller held it: shared, read-only, cheap to clone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EditingSnapshot { /* private */ }
 
 impl Deref for EditingSnapshot { type Target = EditingText; }
@@ -1255,14 +1255,15 @@ of the placeholders is decided in three steps, the same for every caller:
    of a whole value, by `set_text`, by assistive technology or by a journal replay, reaches
    only the placeholders where the text differs, as a host that diffs a new value reaches
    only them on `main` (`text/ime.rs:82`).
-2. **A stretch the text does not place.** Inside repeated text the same change can be read
-   at more than one place: taking the shared end first gives another stretch than taking the
-   shared start first. Where the two stretches hold the same placeholders, step 1's is used.
-   Where they hold different ones, the text does not say which placeholders the write
-   covered, and the stretch is widened to run from the start of the earlier to the end of the
-   later, so that it holds every placeholder either reading covers. Two adjacent chips of
-   which a new value keeps one U+FFFC are this case, and so is a value from which a chip and
-   the text up to the next chip are gone.
+2. **A stretch the text does not place.** Text that is only taken out, and out of repeated
+   text, could have been taken out at more than one place: taking the shared end first gives
+   another stretch than taking the shared start first. The text does not say which
+   placeholders the write covered, so the stretch of such a write runs from the start of the
+   first place to the end of the last, and holds every placeholder any reading covers, one
+   that stands between the two ends included. Two adjacent chips of which a new value keeps
+   one U+FFFC are this case, and so is a value from which a chip and the text up to the next
+   chip are gone. A write that also puts other text in changes one place, and one that only
+   adds text covers no placeholder wherever it is read.
 3. **The count.** The U+FFFC characters of the stretch, placeholders and plain characters
    alike, are counted against those of the text that replaces it.
    - **The numbers agree.** The n-th U+FFFC of the new text is what the n-th of the stretch
@@ -1359,11 +1360,11 @@ for placeholder in controller.value().placeholders() {
   twice. A value made from a string has no placeholder.
 - **No bound for a thread.** Every holder of the value is on the owner thread: the
   controller is an `Rc<RefCell<_>>` (`controller.rs:354`), the handle an `Rc`
-  (`shared_text.rs:14`), and the store an input session runs in holds `Rc`s and `RefCell`s
+  (`EditingSnapshot`), and the store an input session runs in holds `Rc`s and `RefCell`s
   (`text_store.rs:221` to `:228`). The content is so `Rc<dyn PlaceholderContent>` with no
   `Send` and no `Sync`, the form ADR-0323 §1 gives state its owner thread alone touches, and
   an application's content may hold an `Rc` or a signal of its own.
-- **No serialized form.** The handle has none on `main` (`shared_text.rs:13`): a platform
+- **No serialized form.** The value and its handle have none: a platform
   reads text, and the journal replays text (`journal/store.rs:474`). An application that
   stores a draft writes `segments()` in a form of its own, the text and its own content
   types, and builds the value again with `insert_placeholder`.
@@ -1392,31 +1393,26 @@ tailoring.
 
 ### §10 Every holder of a field's value is one shared handle
 
-On `main` every holder of a field's text holds a `SharedText`
-(`crates/flui-widgets/src/text/shared_text.rs:14`): a clone counts one more holder and copies
-nothing, and an edit copies the text once when another holder keeps the older version
-(ADR-0492 §6). The handle holds an `EditingText` where it holds a `String`, under the same
-rule: its `replace` (`:19`) is `EditingText::replace`, and it copies the text and the list
-when another holder shares them. The holders are the ones of `main`: `ControllerInner.text`
-(`controller.rs:144`), `SessionWrite.text` (`:199`), the history's text
-(`edit_history.rs:36`), `Doc.text` (`text_store.rs:112`) in the documents the store keeps,
-which are the `original` a lock opened with (`:596`), the record of what was last reported
-(`:226`) and the snapshot a publication freezes (`:123`), the change owed to `on_changed`
-(`:791`) and the field view's text (`field_view.rs:32`). A lock's working copy (`:599`) is
-the text alone until the lock is released (below). `EditingSnapshot` is the handle's public
-face.
+Every holder of a field's value holds an `EditingSnapshot`: a clone counts one more holder and
+copies nothing, and an edit copies the value once when another holder keeps the older version,
+the rule `main` had for a shared string (ADR-0492 §6). Its `replace`, private to the crate, is
+`EditingText::replace`, and copies the text and the list when another holder shares them. The
+holders are the ones of that string: `ControllerInner.text`, `SessionWrite.text`, the history's
+text (`EditHistory.text`), `Doc.text` in the documents the store keeps, which are the
+`original` a lock opened with, the record of what was last reported and the snapshot a
+publication freezes, the change owed to `on_changed` (`Owed.change`) and the field view's text.
+A lock's working copy is the text alone until the lock is released (below). `EditingSnapshot`
+is also the public face of the value.
 
 The controller's writes are the ones of `main`, each a `replace` of a range: the selection's
-deletion and replacement (`controller.rs:69`, `:79`), an insertion (`:640`, `:659`), and
-`set_text`, which assigns a new text today (`:689`) and becomes a `replace` of the whole
-range, so §9 narrows it. With the text the value already holds it stays the no-op it is
-(`:685`). A session's edits arrive as range replacements (`Doc::replace`, `text_store.rs:193`),
-and the store makes one `EditingText::replace` of the writes of a lock that touch (below), so
-a placeholder outside what a session wrote keeps its id through the session and through the
-write-back (`write_session`, `controller.rs:1139`, the assignment at `:1151`), and one inside
-it stays or goes by §9 for that replace. A journal replay restores a document by one replace
-of the whole range (`crates/flui-native/src/journal/store.rs:474`), which §9 narrows the same
-way.
+deletion and replacement, an insertion, and `set_text`, which assigned a new text and is a
+`replace` of the whole range, so §9 narrows it. With the text the value already holds it is a
+no-op. A session's edits arrive as range replacements (`Doc::replace`), and the store makes one
+`EditingText::replace` of the writes of a lock that touch (below), so a placeholder outside
+what a session wrote keeps its id through the session and through the write-back
+(`write_session`), and one inside it stays or goes by §9 for that replace. A journal replay
+restores a document by one replace of the whole range
+(`crates/flui-native/src/journal/store.rs:474`), which §9 narrows the same way.
 
 ```rust
 impl TextEditingController {
@@ -1467,7 +1463,9 @@ they are where the text agrees today. Of three adjacent chips with the second de
 first chip agrees from the start and the third from the end, so the step holds the second
 chip alone and its undo puts that id back between the other two. The text alone agrees over
 both characters that are left and would place the removal by the selection (`:133` to
-`:139`). A change of ids alone is a step for the same reason.
+`:139`). A change of ids alone is a step for the same reason. A step that holds a placeholder
+joins no other, where letters typed or deleted one after another are one step: three chips
+deleted by three backspaces come back one with each undo.
 
 **What the history keeps alive, and its bound.** A content lives as long as a step holds it.
 The history keeps at most 1000 steps and a megabyte of their text, the newest step aside
@@ -1485,12 +1483,14 @@ Three readers of the text as a string, and what each answers:
 - `selected_text()` (`controller.rs:542`) leaves each placeholder's character out. It is the
   one door text leaves a field through, to the clipboard on a copy or a cut
   (`editable_text/clipboard.rs:113`) and to the primary selection (`claim_primary`, `:273`), so
-  the rule is in it and neither caller holds it.
+  the rule is in it and neither caller holds it. What Ctrl+K keeps for Ctrl+Y on macOS
+  (`apple_keys.rs`) is text by the same rule (`text_without_placeholders`).
 - The editable's plain text (`editable.rs:613`) keeps the characters, as §6 says of the
   value.
 
 A change of ids alone, with the same text, is a change of the value. It comes from
-`set_value` and from a chip removed and another inserted at its offset between two reports.
+`set_value`, from a chip removed and another inserted at its offset between two reports, and
+from an undo of one chip put in another's place.
 A session does not make one: writes of one lock that leave a stretch's text as it was change
 nothing (below). Each comparison of two documents says what it compares:
 
@@ -1524,7 +1524,7 @@ once when the lock is released (`:604`, `write_back`, `:619`). The unit is so th
 the seam holds it for every host:
 
 ```rust
-// crates/flui-widgets/src/text/text_store.rs
+// crates/flui-widgets/src/text/text_store/replaced.rs
 /// The stretches of a session's original that its writes replaced, in text order and no two
 /// touching, each with the range it has in the working copy.
 struct Replaced { /* private */ }
@@ -1533,11 +1533,12 @@ struct Replaced { /* private */ }
 `Doc::replace` (`text_store.rs:193`) writes the working copy's text, as today, and records
 its range in `Replaced`: a write whose range overlaps or abuts a recorded stretch widens that
 stretch, and a write that touches none adds one. During the lock the working copy is text,
-which is all a platform reads of it. When the lock is released the store applies each
-stretch, the last first so that the offsets of the others hold, to the original value as one
-`EditingText::replace`, whose text is what the working copy holds there, and the value that
-leaves is what is compared with the original and written back. Identity is so decided once
-for each place a session wrote, when what the session made of it is known.
+which is all a platform reads of it. When the lock is released the original's list of
+placeholders follows each stretch, the last first so that the offsets of the others hold, as
+it follows one `EditingText::replace` whose text is what the working copy holds there. The
+value that leaves is that list over the working copy's text, the text all those replaces
+leave, and it is what is compared with the original and written back. Identity is so decided
+once for each place a session wrote, when what the session made of it is known.
 
 - A `done` that deletes around the cursor over a chip and commits the chip's character again
   is one replace that hands the character back, and keeps the chip. The Linux host's `apply`
@@ -1649,13 +1650,13 @@ value with placeholders shows them, in every catalog that wraps the field.
 - **A content's `Drop` runs application code.** A content is dropped where its last holder
   lets go: the controller's value at `set_text` and `set_value`, a step that leaves the
   history (§10), the copies the store keeps of a session (§10), the snapshot the field's view
-  held. Each of those holders is replaced under a borrow of the controller or of the store
-  today, as `set_text` assigns the text and the history inside `app_edit`'s borrow
-  (`controller.rs:689`, `:692`) and the store assigns what it last reported under its cell
-  (`text_store.rs:659`). A holder that replaces a handle or drops steps so hands what it
-  replaced to the `Outbox` of ADR-0287 (`Outbox::release`,
-  `crates/flui-foundation/src/panic/commit.rs:63`), which drops it once the borrow has ended and
-  the new state is in place. A `Drop` that panics is contained there, the first failure is
+  held. Each of those holders is replaced under a borrow of the controller or of the store. A
+  write keeps the contents whose last holder it let go (`Orphans`, `text/editing_text.rs`) and
+  drops them once the borrow has ended and the new state is in place: the controller's through
+  the `Outbox` of ADR-0287 (`Outbox::release`,
+  `crates/flui-foundation/src/panic/commit.rs:63`), before its listeners are notified, and a
+  session's with what it owes its owner (`OwnerCalls`), after `on_changed` and the listeners
+  heard of it. A `Drop` that panics is contained there, the first failure is
   resumed after the rest ran, and the value is the new one. A `Drop` that edits the
   controller is an application edit after the write. A panic of a destructor while the
   thread already unwinds aborts, as in std (ADR-0281).
@@ -1781,7 +1782,7 @@ content. ADR-0287 and ADR-0323 are followed as they stand (§9, §12).
 | `crates/flui-objects/ARCHITECTURE.md`, the links of a paragraph (`:177` to `:180`) | a link whose children all set their own covers no text and is no link (`TextSpan::link_covers_text`); a textless span's label is bounded by the paragraph | the painting change renames the test (§1), and the paragraph change adds the link that holds only a placeholder, whose region is its box (§8) |
 | `crates/flui-objects/src/text/editable.rs:1` | the editable is text with no children | the field change |
 | `crates/flui-widgets/src/text/controller.rs:1`, `:136` and `:539` | the controller owns a text buffer; `selected_text` is the selected text | the field change |
-| `crates/flui-widgets/src/text/shared_text.rs:10` and `crates/flui-widgets/src/text/text_store.rs:108` | the handle shares a text; the document is the controller's fields in UTF-8 bytes | the field change |
+| `crates/flui-widgets/src/text/shared_text.rs:10` and `crates/flui-widgets/src/text/text_store.rs:108` | the handle shares a text; the document is the controller's fields in UTF-8 bytes | the field change, in which `editing_text.rs` replaces the first |
 | `crates/flui-widgets/src/text/editable_text/clipboard.rs:102` and `:254` | a cut deletes what the clipboard took; a claim follows the selection | the field change: a selection of placeholders alone (§11) |
 
 ### What each change builds
@@ -2072,7 +2073,8 @@ Each change carries its `changelog.d` fragment (§8).
   one that leaves one chip's character out, one that changes nothing),
   `a_write_inside_a_run_of_chips_removes_what_the_text_cannot_place` (two and three adjacent
   chips less one U+FFFC over the whole range; a chip and the text up to the next chip
-  removed; the same deletions over the one character's range, which remove one chip),
+  removed; a placeholder between two characters, over the whole range; the same deletions
+  over the one character's range, which remove one chip),
   `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`,
   `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`,
   `a_cloned_value_shares_its_ids_and_contents` (the clone, a snapshot set into a second
@@ -2103,6 +2105,8 @@ Each change carries its `changelog.d` fragment (§8).
   through the input session), `deleting_the_first_of_two_chips_keeps_the_seconds_state`,
   `undoing_a_deleted_chip_restores_its_id` (a backspace, a cut and a typed replacement, each
   undone and redone; the child's state is the one it had),
+  `a_deleted_chip_is_a_step_of_its_own` (each undo brings back one of the chips deleted one
+  after another),
   `a_set_text_begins_a_new_history_and_its_chips_do_not_return` (`set_text` and `set_value`
   over a value with chips: nothing is left to undo, and the chips are not in the value),
   `an_edit_through_any_controller_method_keeps_text_and_placeholders_in_step` (the controller's

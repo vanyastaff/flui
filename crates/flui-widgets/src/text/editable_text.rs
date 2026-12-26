@@ -610,6 +610,9 @@ impl EditableText {
     /// composition is left out, and a session that only composes or
     /// cancels a composition does not call it. For an input-method edit it
     /// runs after the method's lock is released, so it may edit the field.
+    ///
+    /// It also runs where the text is the same and a placeholder of it is another, as after an
+    /// undo of one put in another's place: read [`TextEditingController::value`] for those.
     #[must_use]
     #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self

@@ -1,4 +1,4 @@
-//! [`TextEditingController`] — owns the editing value and the selection of an
+//! [`TextEditingController`] owns the editing value and the selection of an
 //! [`EditableText`](super::editable_text::EditableText) field. The caret is
 //! the collapsed case of that selection, not a separate value:
 //! [`TextEditingController::caret_byte_offset`] reports the extent and
@@ -263,7 +263,8 @@ pub(super) struct ComposingState {
 // TextEditingController
 // ============================================================================
 
-/// Owns the text buffer and caret position for a text input field.
+/// Owns the value, the text and its placeholders ([`EditingText`]), and the caret position of a
+/// text input field.
 ///
 /// # Sharing
 ///
@@ -539,8 +540,8 @@ impl TextEditingController {
         self.committed().as_str().to_owned()
     }
 
-    /// The value [`Self::committed_text`] is the text of, shared with the controller where nothing is being
-    /// composed.
+    /// The value [`Self::committed_text`] is the text of, shared with the controller where nothing
+    /// is being composed.
     pub(super) fn committed(&self) -> EditingSnapshot {
         let guard = self.inner.borrow();
         guard.text.committed(

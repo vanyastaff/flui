@@ -10,9 +10,12 @@
 //! # Sessions
 //!
 //! A read session answers from a snapshot of the controller taken when the
-//! lock opens. A read-write session edits a working copy of that snapshot
-//! and writes it back to the controller once, when the session ends: the
-//! field sees a platform session as one change, whatever it did inside.
+//! lock opens. A read-write session edits a working copy of that snapshot's
+//! text and writes the value back to the controller once, when the session
+//! ends: the field sees a platform session as one change, whatever it did
+//! inside. The placeholders of the value follow the places the session wrote
+//! (`Replaced`), edits that touch read as one, so a session that deletes a
+//! placeholder's character and brings it back keeps the placeholder.
 //! The write is dropped if the application changed the controller since the
 //! snapshot (its generation moved), so an application edit is never
 //! overwritten by a session that did not see it.
@@ -23,8 +26,8 @@
 //! call are owed, not made, inside the grant: they run in `settle`, which the
 //! arbiter calls once the lock is released and before the next grant, so
 //! owner code may request a lock or edit the field (ADR-0142 item 2).
-//! `on_changed` runs only when the committed text — the text without the
-//! composition — changed, and receives it.
+//! `on_changed` runs only when the committed value, the value without the
+//! composition, changed, and receives its text.
 //!
 //! # What reaches the observer
 //!
