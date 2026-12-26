@@ -884,12 +884,12 @@ pub(crate) fn chain_cost<'a>(
             | ImageFilterPass::Lut(_)
             | ImageFilterPass::Program(_) => (read, 1),
             ImageFilterPass::Resample { filter, .. } => {
-                (filter.fetches(read, written).ok_or_else(overflow)?, 1)
+                (filter.fetches(written).ok_or_else(overflow)?, 1)
             }
             ImageFilterPass::Projective(projective) => (
                 projective
                     .filter
-                    .fetches(read, written)
+                    .fetches(projective.samples(step.output))
                     .ok_or_else(overflow)?,
                 1,
             ),

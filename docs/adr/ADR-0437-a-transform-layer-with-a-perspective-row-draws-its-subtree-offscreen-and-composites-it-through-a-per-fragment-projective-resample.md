@@ -121,8 +121,11 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
   own axes would take the product of both for a plane that recedes along the screen's diagonal, many
   times the texels it covers. The turned grid's corners stand out of the pixel by less than a quarter
   of one (`ResampleFilter::spill`), by which the output support and the demand grow, so a sample
-  finds its input in a partial frame too. The pass is charged a sample for each texel it reads and each
-  pixel it draws. Weighed against it: a mip chain of the offscreen takes a texture a third larger and
+  finds its input in a partial frame too. A pixel the horizon or the camera plane crosses with its centre
+  beyond it takes a grid of 4 by 4, so the part of it that does show content is not lost. The pass is
+  charged the samples its pixels take, counted at the centres of 8 by 8 parts of its output
+  (`ProjectivePass::samples`): the area of the input does not say them where the map shrinks one way
+  and enlarges the other. Weighed against it: a mip chain of the offscreen takes a texture a third larger and
   a pass a level for every projected layer in every frame, and shrinks both ways alike, so a plane
   that recedes one way blurs the other; a sampler's anisotropic read lifts that blur up to a ratio of
   16, needs the same chain, and WebGL2 has it as an extension only.
@@ -189,6 +192,9 @@ layer, which §2 draws.
   diagonal: every place that covers 2 to 7 of them is grey within what a mean over so many allows)
   and `tests::projective_layer_readback::a_far_plane_fades_evenly_across_its_lean` (the other way of
   the grid, in every channel, with translucent lines).
+- `tests::projective_layer_readback::a_pixel_the_horizon_crosses_shows_what_its_samples_reach` (a pixel
+  the horizon crosses, and one whose centre lies nearer than the camera plane) and
+  `record::command_ir::filter::tests::a_projective_pass_is_charged_the_samples_it_takes`.
 - `tests::projective_layer_readback::a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
   (§3, through the recording refusal).
 - `painter::tests::projective::a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corners`

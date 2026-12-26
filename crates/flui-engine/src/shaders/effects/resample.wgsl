@@ -40,6 +40,8 @@ const RESAMPLE_MODE_MEAN: u32 = 2u;
 /// The most samples a pixel takes along one axis: where the source is shrunk more than this many
 /// times, they stand further than a texel apart.
 const MAX_SAMPLES: f32 = 16.0;
+/// The samples each way of a pixel whose centre shows nothing but whose edge may.
+const EDGE_SAMPLES: i32 = 4;
 
 struct ResampleUniforms {
     /// `[xx, xy, yx, yy]` mapping output texel `p` to `(xx*p.x + xy*p.y, yx*p.x + yy*p.y)`.
@@ -123,29 +125,43 @@ fn samples_over(texels: f32) -> i32 {
 /// shrink the source the grid is the one sample at the centre.
 fn mean_over_pixel(p: vec2<f32>) -> vec4<f32> {
     let centre = shown_at(p);
-    if (!centre.front) {
+    // The grid's corners lie at most `reach` from the centre along each axis, and `z` is linear, so
+    // over the grid it stays within `sway` of the centre's.
+    let reach = 0.70711;
+    let z = dot(u.projective.xy, p) + u.projective.z;
+    let sway = reach * (abs(u.projective.x) + abs(u.projective.y));
+    if (z + sway <= 0.0 || (z - sway) * u.projective.w > 1.0) {
         return vec4<f32>(0.0);
     }
-    // How far the shown point moves for one pixel along each axis.
-    let across = (u.linear.xz - centre.source * u.projective.x) / centre.z;
-    let down = (u.linear.yw - centre.source * u.projective.y) / centre.z;
-    // Nothing the pixel covers is content: its grid reaches less far than one step along both axes.
-    let past = abs(centre.source - clamp(centre.source, u.decal.xy, max(u.decal.xy, u.decal.zw)));
-    if (any(past > abs(across) + abs(down))) {
-        return vec4<f32>(0.0);
+    // A pixel the camera plane or the horizon crosses with its centre beyond it has no steps to
+    // take the grid from: it shows the mean of a square one.
+    var along_most = vec2<f32>(1.0, 0.0);
+    var columns = EDGE_SAMPLES;
+    var rows = EDGE_SAMPLES;
+    if (centre.front) {
+        // How far the shown point moves for one pixel along each axis.
+        let across = (u.linear.xz - centre.source * u.projective.x) / centre.z;
+        let down = (u.linear.yw - centre.source * u.projective.y) / centre.z;
+        // Nothing the grid reaches is content. A point `q` from the centre shows what lies
+        // `(across * q.x + down * q.y) * z / (z + projective.xy . q)` from what the centre shows.
+        let nearest = clamp(centre.source, u.decal.xy, max(u.decal.xy, u.decal.zw));
+        let past = abs(centre.source - nearest) * (z - sway);
+        if (any(past > (abs(across) + abs(down)) * reach * z)) {
+            return vec4<f32>(0.0);
+        }
+        // The singular values of the two steps, and the direction on the screen of the greater one.
+        let sum = dot(across, across) + dot(down, down);
+        let difference = dot(across, across) - dot(down, down);
+        let shear = 2.0 * dot(across, down);
+        let spread = length(vec2<f32>(difference, shear));
+        let most = sqrt((sum + spread) * 0.5);
+        let least = abs(across.x * down.y - across.y * down.x) / most;
+        let angle = select(0.0, 0.5 * atan2(shear, difference), spread > sum * 1e-4);
+        along_most = vec2<f32>(cos(angle), sin(angle));
+        columns = samples_over(most);
+        rows = samples_over(least);
     }
-    // The singular values of the two steps, and the direction on the screen of the greater one.
-    let sum = dot(across, across) + dot(down, down);
-    let difference = dot(across, across) - dot(down, down);
-    let shear = 2.0 * dot(across, down);
-    let spread = length(vec2<f32>(difference, shear));
-    let most = sqrt((sum + spread) * 0.5);
-    let least = abs(across.x * down.y - across.y * down.x) / most;
-    let angle = select(0.0, 0.5 * atan2(shear, difference), spread > sum * 1e-4);
-    let along_most = vec2<f32>(cos(angle), sin(angle));
     let along_least = vec2<f32>(-along_most.y, along_most.x);
-    let columns = samples_over(most);
-    let rows = samples_over(least);
     let spacing = 1.0 / vec2<f32>(f32(columns), f32(rows));
     var total = vec4<f32>(0.0);
     for (var row = 0; row < rows; row = row + 1) {

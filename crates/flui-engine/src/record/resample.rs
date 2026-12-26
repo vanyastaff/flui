@@ -52,8 +52,7 @@ impl ResampleFilter {
         }
     }
 
-    /// The texels one sample reads: an output pixel takes one, or one about every texel it covers
-    /// for a [`Mean`](Self::Mean).
+    /// The texels one sample reads.
     fn taps(self) -> usize {
         match self {
             Self::Nearest => 1,
@@ -62,13 +61,20 @@ impl ResampleFilter {
         }
     }
 
-    /// The texels a pass that reads `read` texels and draws `written` pixels fetches: a mean takes
-    /// about a sample for each texel it shows, and one a pixel where it enlarges them.
-    pub(crate) fn fetches(self, read: usize, written: usize) -> Option<usize> {
-        let samples = match self {
-            Self::Mean => read.checked_add(written)?,
-            Self::Nearest | Self::Linear | Self::Cubic(_) => written,
-        };
+    /// The samples a pixel takes whose neighbours show points `steps` input texels away, along the
+    /// direction the map shrinks the most and across it (`mean_over_pixel` in `resample.wgsl`).
+    pub(crate) fn samples(self, steps: [f64; 2]) -> usize {
+        match self {
+            Self::Mean => steps
+                .map(|texels| (texels - 0.25).ceil().clamp(1.0, 16.0) as usize)
+                .iter()
+                .product(),
+            Self::Nearest | Self::Linear | Self::Cubic(_) => 1,
+        }
+    }
+
+    /// The texels `samples` samples read.
+    pub(crate) fn fetches(self, samples: usize) -> Option<usize> {
         samples.checked_mul(self.taps())
     }
 

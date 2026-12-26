@@ -393,3 +393,96 @@ fn a_far_plane_fades_evenly_across_its_lean() {
         }
     }
 }
+
+/// A pixel the horizon or the camera plane crosses shows the part of the content its grid of samples
+/// reaches, though its centre shows none: neither the centre alone nor its steps say what lies there,
+/// since the shown points run off without a bound inside the one pixel.
+///
+/// Red-check: in `mean_over_pixel` return transparent where `centre.front` is false, or leave
+/// `z` and `sway` out of the test that nothing the grid reaches is content.
+#[test]
+fn a_pixel_the_horizon_crosses_shows_what_its_samples_reach() {
+    use crate::filters::{pass::FilterSamplers, resample};
+    use glam::{DMat3, DVec3};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let domain = std::sync::Arc::clone(renderer.context().domain());
+    let device = std::sync::Arc::clone(domain.device());
+    let queue = std::sync::Arc::clone(domain.queue());
+    let mut resources = crate::resources::GpuResources::new(domain);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let pipeline = resample::ResamplePipeline::new(
+        crate::device::pipeline_device::PipelineSource::default().ahead(&device),
+        format,
+        &FilterSamplers::new(&device),
+    );
+    let (width, height) = (160_u32, 32_u32);
+    let white = resources
+        .layer_texture_pool_mut()
+        .acquire(width, height, format);
+    queue.write_texture(
+        white.texture().as_image_copy(),
+        &vec![255; (width * height * 4) as usize],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    // Both maps show `(X, Y + 16 Z) / Z` for the offset `q` from the centre of the one pixel.
+    let cases = [
+        // `(16 qx, qy) / (1 - 2 qx)`: 16 texels a step at the centre, which shows x 0, and x 34.7
+        // and 120 at the last two of its 16 columns.
+        (
+            DVec3::new(16.0, 0.0, -2.0),
+            DVec3::new(0.0, 1.0, 0.0),
+            1.0,
+            Rect::from_ltrb(24.0, 0.0, 136.0, 32.0),
+            2.0 / 16.0,
+        ),
+        // `(17600 qx, 1100 qy) / (1100 - 2000 qx)`: the centre lies nearer than the camera plane,
+        // and the last of the four columns shows x 18.9.
+        (
+            DVec3::new(17600.0, 0.0, -2000.0),
+            DVec3::new(0.0, 1100.0, 0.0),
+            1100.0,
+            Rect::from_ltrb(8.0, 0.0, 136.0, 32.0),
+            1.0 / 4.0,
+        ),
+    ];
+    for (x_axis, y_axis, depth, content, share) in cases {
+        let map = DMat3::from_translation(glam::DVec2::new(0.0, 16.0))
+            * DMat3::from_cols(x_axis, y_axis, DVec3::new(0.0, 0.0, depth))
+            * DMat3::from_translation(glam::DVec2::splat(-0.5));
+        let shown = resources.layer_texture_pool_mut().acquire(1, 1, format);
+        let mut encoder =
+            crate::device::encoder::FrameEncoder::new(&device, Some("horizon pixel test"));
+        resample::apply_resample(
+            map,
+            resample::ResampleFilter::Mean,
+            white.view(),
+            (width, height),
+            content,
+            &crate::graph::PassTarget::pooled(&shown),
+            &pipeline,
+            resources.uniform_pool_mut(),
+            &device,
+            &mut encoder,
+        );
+        queue.submit(encoder.finish());
+        let texel =
+            crate::tests::support::readback_texels(&device, &queue, shown.texture(), 1, 1, 4);
+        let expected = (share * 255.0_f64).round();
+        assert!(
+            (f64::from(texel[0]) - expected).abs() <= 1.0,
+            "a content of {content:?} shows {texel:?} for {expected}"
+        );
+    }
+}
