@@ -932,20 +932,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   placeholder, its holders and the history keep strings, the writes of a lock that touch are not
   one replace, and the field is not built from the value (§9–§11). The change that gives the
   editable its inline children builds it.
-- **ADR-0453 §1, the index forms.** Not built: `LazyKey`, `KeyRegion` and the keys it shows, and
-  `IndexBand`. The change that gives the request strategy a key type builds it.
-- **ADR-0453 §2, the demand of a render object.** Not built: the demand, its bound, the set of
-  hosts and the declined keys. The change that gives the request strategy a key type builds it.
-- **ADR-0453 §3, the host's map.** Not built: `LazyChildren<K>`, `LazyRender`, a `ChildManager`
-  that names no key and the cap of a service. The change that gives the request strategy a key
-  type builds it.
-- **ADR-0453 §4, the slot of a lazy child.** Not built: `LazySlot`, `ChildPlace`, a lazy child's
-  tree slot and the host's `lazy_slot_of`. The change that gives the request strategy a key type
-  builds it.
-- **ADR-0453 §5, state that follows an item.** Not built: `FindKey<K>` and the reconcile over a
-  key. The change that gives the request strategy a key type builds it.
-- **ADR-0453 §6, leases and pins.** Not built: the watch, the release of a hold, `set_pinned` and
-  the kept key in the region. The change that gives the request strategy a key type builds it.
 - **ADR-0453 §1 and §4, the cell forms.** `CellIndex`, `CellRegion` and `LazySlot::Cell` have no
   render object. The change that adds the two-axis viewport builds it.
 - **ADR-0453 §10, the demand of a render object written as its configuration.** Not built: the
