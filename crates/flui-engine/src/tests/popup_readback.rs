@@ -174,12 +174,15 @@ fn the_surface_of_a_popup_shows_its_page_alone() {
         .expect("finite")
         .expect("on the surface");
     let elsewhere = DamageRegion::Region(Region::new(far));
-    let (plan, pixels) = draw(Scene::of_popup(second.clone(), view), elsewhere);
-    assert!(
-        !matches!(plan, Some(FramePlan::Skip | FramePlan::RetainedPartial(_))),
-        "a region of the window is no part of the page: {plan:?}"
-    );
-    holds(&pixels, page, BLUE, NOTHING);
+    // The first moves the capture onto its retained image, which the second could draw a part of.
+    for _ in 0..2 {
+        let (plan, pixels) = draw(Scene::of_popup(second.clone(), view), elsewhere);
+        assert!(
+            !matches!(plan, Some(FramePlan::Skip | FramePlan::RetainedPartial(_))),
+            "a region of the window is no part of the page: {plan:?}"
+        );
+        holds(&pixels, page, BLUE, NOTHING);
+    }
 
     let cornered = view.corner(Point::new(0.0, 0.0));
     let (_, pixels) = draw(Scene::of_popup(second.clone(), cornered), damage);
