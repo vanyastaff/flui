@@ -374,6 +374,17 @@ fn retire_rejected(failure: &mut ClosePanic, client: TextInputClient) {
     failure.retire(on_session_start);
 }
 
+/// Destroy an unadmitted client under containment behind an already-captured
+/// failure, one owner at a time so panics in both destructors cannot abort.
+fn drop_client_contained(client: TextInputClient) {
+    let TextInputClient {
+        store,
+        on_session_start,
+    } = client;
+    crate::containment::drop_contained(store);
+    crate::containment::drop_contained(on_session_start);
+}
+
 /// Release a local clone of the framework-owned platform capability before
 /// any user-owned value retires, so the clone is never destroyed by a later
 /// unwind. Its destructor runs inside `calls` (ADR-0281 §3).
@@ -398,9 +409,12 @@ fn close_host_call<T>(
     let mut calls = OwnerCalls::new();
     let value = calls.run_parking(gate, call);
     if let Some(payload) = calls.into_failure() {
-        if value.is_some() {
+        if value.is_some() && !failure.preserving() {
             // What the call parked, which `run_parking` just took: the gate
-            // is empty, so it is back where the close's end looks for it.
+            // is empty and no close failure has happened yet, so it goes back
+            // where the close's end looks for it. Once the close is already
+            // preserving an earlier failure, any later parked failure must be
+            // discarded behind it rather than put back for `keep_earlier`.
             gate.defer_failure(payload);
         } else {
             failure.keep_caught(payload);
@@ -593,7 +607,12 @@ impl TextInputOwner {
         // store that closes this owner must leave the close as the
         // capability's last owner, so a failing rejection of the client
         // cannot destroy the backend during its unwind.
-        self.ensure_supported()?;
+        if let Err(error) = self.ensure_supported() {
+            let mut calls = OwnerCalls::new();
+            retire_client_owners(client, &mut calls, None);
+            calls.resume();
+            return Err(error);
+        }
         let admitted_before = self.state.borrow().last_admitted;
 
         let token = ClientToken(
@@ -617,12 +636,15 @@ impl TextInputOwner {
                 client.store.set_commit_gate(self.gate.clone());
             })
             .is_some();
-        if let Some(payload) = installing.into_failure() {
-            if installed {
-                self.gate.defer_failure(payload);
+        if installing.failed() {
+            if installed && self.ensure_open().is_ok() {
+                if let Some(payload) = installing.into_failure() {
+                    self.gate.defer_failure(payload);
+                }
             } else {
-                crate::containment::drop_contained(client);
-                std::panic::resume_unwind(payload);
+                drop_client_contained(client);
+                installing.resume();
+                return Err(self.ensure_open().err().unwrap_or(TextInputError::Closed));
             }
         }
         // A user-defined store may close the owner while installing its gate.
@@ -630,16 +652,16 @@ impl TextInputOwner {
         // one at a time, store first, behind the close-mode failure fence.
         if let Err(error) = self.ensure_open() {
             let mut failure = ClosePanic::for_rejection(self.close_mode.mode());
-            let TextInputClient {
-                store,
-                on_session_start,
-            } = client;
-            failure.retire(store);
-            failure.retire(on_session_start);
+            retire_rejected(&mut failure, client);
             failure.finish();
             return Err(error);
         }
         let mut calls = OwnerCalls::new();
+        // If `set_commit_gate` re-entrantly admitted a newer client, stop
+        // before touching the active client's composition.
+        if self.state.borrow().last_admitted != admitted_before {
+            return self.finish_superseded(client, calls);
+        }
         // A replaced client's composition is committed before the incoming
         // client is installed, whatever order the fields hear of the focus
         // change in: the outgoing field's own completion arrives with a stale
@@ -660,9 +682,10 @@ impl TextInputOwner {
             self.complete_in_place(store, &mut calls);
             // The outgoing store's commit may have closed the owner.
             if let Err(error) = self.ensure_open() {
-                if let Some(payload) = calls.into_failure() {
-                    crate::containment::drop_contained(client);
-                    std::panic::resume_unwind(payload);
+                if calls.failed() {
+                    drop_client_contained(client);
+                    calls.resume();
+                    return Err(error);
                 }
                 let mut failure = ClosePanic::for_rejection(self.close_mode.mode());
                 retire_rejected(&mut failure, client);
@@ -671,12 +694,7 @@ impl TextInputOwner {
             }
         }
         if self.state.borrow().last_admitted != admitted_before {
-            retire_client_owners(client, &mut calls, Some(&self.gate));
-            self.apply_host_ops(&mut calls, HostTurn::Behind);
-            if let Some(payload) = calls.into_failure() {
-                self.gate.defer_failure(payload);
-            }
-            return Err(TextInputError::Superseded);
+            return self.finish_superseded(client, calls);
         }
         // Open, so close has not taken the capability.
         let platform = self.push_platform();
@@ -758,14 +776,31 @@ impl TextInputOwner {
         // this owner's to report at its next turn, so it cannot take the token
         // with it. An owner closed meanwhile has no next turn, and the token
         // no use: the failure is raised.
-        if let Some(payload) = calls.into_failure() {
-            if self.ensure_open().is_ok() {
+        if self.ensure_open().is_ok() {
+            if let Some(payload) = calls.into_failure() {
                 self.gate.defer_failure(payload);
-            } else {
-                std::panic::resume_unwind(payload);
             }
+        } else {
+            calls.resume();
         }
         Ok(token)
+    }
+
+    fn finish_superseded(
+        &self,
+        client: TextInputClient,
+        mut calls: OwnerCalls,
+    ) -> Result<ClientToken, TextInputError> {
+        retire_client_owners(client, &mut calls, Some(&self.gate));
+        self.apply_host_ops(&mut calls, HostTurn::Behind);
+        if self.ensure_open().is_ok() {
+            if let Some(payload) = calls.into_failure() {
+                self.gate.defer_failure(payload);
+            }
+        } else {
+            calls.resume();
+        }
+        Err(TextInputError::Superseded)
     }
 
     fn detach(&self, token: ClientToken) -> Result<DetachOutcome, TextInputError> {
@@ -983,6 +1018,9 @@ impl TextInputOwner {
                 .push_back(HostOp::Complete(store));
             self.apply_host_ops(&mut calls, HostTurn::Own);
         } else {
+            if !self.is_transaction_open() {
+                calls.take_parked(&self.gate);
+            }
             self.complete_in_place(store, &mut calls);
         }
         calls.resume();
@@ -1417,8 +1455,10 @@ impl TextInputOwner {
             }
             _ => {}
         }
-        // Framework-owned: released before the clients below.
-        failure.retire(backend);
+        // Framework-owned: released before the clients below, through
+        // `close_retire` so a store held by a pull host that parks a failure
+        // on drop cannot promote it ahead of an earlier close failure.
+        close_retire(&self.gate, &mut failure, backend);
         if let Some(active) = active {
             let TextInputClient {
                 store,
@@ -1458,7 +1498,7 @@ impl TextInputOwner {
         let _call = Counted::enter(&self.host_depth);
         for op in ops {
             if failure.preserving() {
-                failure.retire(op);
+                close_retire(&self.gate, failure, op);
                 continue;
             }
             match op {
@@ -1614,7 +1654,7 @@ impl Drop for TextInputOwner {
             }
             _ => {}
         }
-        failure.retire(backend);
+        close_retire(&self.gate, &mut failure, backend);
         if let Some(active) = active {
             let TextInputClient {
                 store,

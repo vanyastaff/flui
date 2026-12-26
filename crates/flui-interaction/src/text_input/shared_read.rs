@@ -51,14 +51,42 @@ impl SharedRead {
         let (host, resolver) = completions.pending();
         let fan_out = FanOut {
             in_flight: Rc::clone(&self.in_flight),
+            readers: Rc::clone(&readers),
+        };
+        let mut clear_on_unwind = ClearOnUnwind {
+            in_flight: Rc::clone(&self.in_flight),
             readers,
+            armed: true,
         };
         host.on_complete(move |outcome| fan_out.answer(outcome));
         // The backend may be an application's: no borrow is held while it
-        // runs, and a panic in it drops the resolver, which abandons the
-        // read and its readers.
+        // runs. If `start` panics, `clear_on_unwind` immediately clears our
+        // `in_flight` slot so subsequent reads in the same turn start fresh
+        // instead of joining the abandoned read.
         start(resolver);
+        clear_on_unwind.armed = false;
         completion
+    }
+}
+
+/// Removes a newly installed `in_flight` entry on unwind if `start` panics.
+struct ClearOnUnwind {
+    in_flight: Rc<RefCell<Option<Readers>>>,
+    readers: Readers,
+    armed: bool,
+}
+
+impl Drop for ClearOnUnwind {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut in_flight = self.in_flight.borrow_mut();
+            if in_flight
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(current, &self.readers))
+            {
+                *in_flight = None;
+            }
+        }
     }
 }
 
@@ -179,11 +207,38 @@ impl<K: Clone + PartialEq + 'static, T: Clone + 'static> SharedKeyedRead<K, T> {
         let (host, resolver) = completions.pending();
         let fan_out = KeyedFanOut {
             in_flight: Rc::clone(&self.in_flight),
+            readers: Rc::clone(&readers),
+        };
+        let mut clear_on_unwind = ClearKeyedOnUnwind {
+            in_flight: Rc::clone(&self.in_flight),
             readers,
+            armed: true,
         };
         host.on_complete(move |outcome| fan_out.answer(outcome));
         start(key, resolver);
+        clear_on_unwind.armed = false;
         completion
+    }
+}
+
+/// Removes a newly installed keyed `in_flight` entry on unwind if `start` panics.
+struct ClearKeyedOnUnwind<K, T> {
+    in_flight: KeyedInFlight<K, T>,
+    readers: KeyedReaders<T>,
+    armed: bool,
+}
+
+impl<K, T> Drop for ClearKeyedOnUnwind<K, T> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut in_flight = self.in_flight.borrow_mut();
+            if let Some(idx) = in_flight
+                .iter()
+                .position(|(_, current)| Rc::ptr_eq(current, &self.readers))
+            {
+                let _ = in_flight.swap_remove(idx);
+            }
+        }
     }
 }
 
@@ -412,6 +467,114 @@ mod tests {
         assert_eq!(
             *s4.borrow(),
             Some(Ok(Ok(Some(TransferPayload::Html("<b>three</b>".into())))))
+        );
+    }
+
+    #[test]
+    fn panicking_start_clears_in_flight_for_shared_read() {
+        let queue: Arc<Mutex<Vec<OwnerJob>>> = Arc::default();
+        let poster = OwnerPoster::new({
+            let queue = Arc::clone(&queue);
+            move |job| {
+                queue.lock().push(job);
+                Ok(())
+            }
+        });
+        let pending = PendingCompletions::new();
+        let completions = CompletionSource::new(poster, pending.clone());
+        let turn = || {
+            let jobs = std::mem::take(&mut *queue.lock());
+            let scope = OwnerScope::new(&pending);
+            for job in jobs {
+                job.run(&scope);
+            }
+        };
+
+        let shared = SharedRead::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = shared.read(&completions, |_resolver| {
+                panic!("backend start panicked");
+            });
+        }));
+        assert!(unwound.is_err());
+
+        // Before the abandoned job runs on the next turn, a second read must NOT join the dead
+        // in-flight slot; it must start a fresh host read.
+        let fresh_resolver = Cell::new(None);
+        let c2 = shared.read(&completions, |r| fresh_resolver.set(Some(r)));
+        let settled: Settled = Rc::new(RefCell::new(None));
+        let into = Rc::clone(&settled);
+        c2.on_complete(move |outcome| {
+            into.replace(Some(outcome));
+        });
+        let r = fresh_resolver
+            .take()
+            .expect("second read must start a fresh host request after first start panicked");
+        let fresh_text: Arc<str> = Arc::from("fresh");
+        let _ = r.resolve(Ok(Some(Arc::clone(&fresh_text))));
+        turn();
+        turn();
+        assert_eq!(
+            *settled.borrow(),
+            Some(Ok(Ok(Some(fresh_text)))),
+            "second read must receive fresh payload, not Abandoned from the panicked first read"
+        );
+    }
+
+    #[test]
+    fn panicking_start_clears_in_flight_for_shared_keyed_read() {
+        use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+        use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
+
+        let queue: Arc<Mutex<Vec<OwnerJob>>> = Arc::default();
+        let poster = OwnerPoster::new({
+            let queue = Arc::clone(&queue);
+            move |job| {
+                queue.lock().push(job);
+                Ok(())
+            }
+        });
+        let pending = PendingCompletions::new();
+        let completions = CompletionSource::new(poster, pending.clone());
+        let turn = || {
+            let jobs = std::mem::take(&mut *queue.lock());
+            let scope = OwnerScope::new(&pending);
+            for job in jobs {
+                job.run(&scope);
+            }
+        };
+
+        let shared: SharedKeyedRead<ClipboardAsk, ClipboardPayloadRead> =
+            SharedKeyedRead::default();
+        let ask = ClipboardAsk::new(
+            vec![ClipboardFormat::Html],
+            TransferLimits::default().with_max_bytes(1024),
+        );
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = shared.read(ask.clone(), &completions, |_, _resolver| {
+                panic!("keyed backend start panicked");
+            });
+        }));
+        assert!(unwound.is_err());
+
+        let fresh_resolver = Cell::new(None);
+        let c2 = shared.read(ask, &completions, |_, r| fresh_resolver.set(Some(r)));
+        let settled: Rc<RefCell<Option<Result<ClipboardPayloadRead, Abandoned>>>> =
+            Rc::new(RefCell::new(None));
+        let into = Rc::clone(&settled);
+        c2.on_complete(move |outcome| {
+            into.replace(Some(outcome));
+        });
+        let r = fresh_resolver
+            .take()
+            .expect("second keyed read must start a fresh host request after first start panicked");
+        let _ = r.resolve(Ok(Some(TransferPayload::Html("<b>fresh</b>".into()))));
+        turn();
+        turn();
+        assert_eq!(
+            *settled.borrow(),
+            Some(Ok(Ok(Some(TransferPayload::Html("<b>fresh</b>".into())))))
         );
     }
 }

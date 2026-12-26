@@ -1019,3 +1019,187 @@ fn run_rows(cases: &[(&str, fn())]) {
     }
     assert!(failed.is_empty(), "failed cases: {failed:?}");
 }
+
+/// A store that saves its installed `CommitGate` and optionally parks a failure in that gate
+/// when dropped.
+struct GateCapturingStore {
+    inner: Rc<InMemoryTextStore>,
+    gate: Rc<RefCell<Option<CommitGate>>>,
+    park_on_drop: Option<&'static str>,
+}
+
+impl Drop for GateCapturingStore {
+    fn drop(&mut self) {
+        if let Some(msg) = self.park_on_drop
+            && let Some(gate) = self.gate.borrow().as_ref()
+        {
+            gate.defer_failure(Box::new(msg));
+        }
+    }
+}
+
+impl TextStore for GateCapturingStore {
+    fn status(&self) -> TextStoreStatus {
+        self.inner.status()
+    }
+    fn press_target_at(&self, point: Point<f64>) -> Result<PressTarget, TextStoreError> {
+        self.inner.press_target_at(point)
+    }
+    fn request_lock(
+        &self,
+        grant: LockGrant,
+        timing: LockTiming,
+    ) -> Result<LockOutcome, TextStoreError> {
+        self.inner.request_lock(grant, timing)
+    }
+    fn run_deferred_grants(&self) -> usize {
+        self.inner.run_deferred_grants()
+    }
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
+    fn set_commit_gate(&self, gate: CommitGate) {
+        *self.gate.borrow_mut() = Some(gate.clone());
+        self.inner.set_commit_gate(gate);
+    }
+    fn set_observer(&self, observer: Option<Rc<dyn TextStoreObserver>>) {
+        self.inner.set_observer(observer);
+    }
+}
+
+/// On a push backend, `complete_composition` must resume a failure parked in the presentation's
+/// gate before the call, matching its documented contract.
+#[test]
+fn push_complete_composition_resumes_earlier_parked_failure() {
+    #[derive(Default)]
+    struct DummyPush;
+    impl PlatformTextInput for DummyPush {
+        fn set_ime_allowed(&self, _: bool) {}
+        fn set_ime_cursor_area(&self, _: Bounds<f64>) {}
+        fn set_field_status(&self, _: TextStoreStatus) {}
+        fn discard_composition(&self) {}
+    }
+
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(DummyPush)));
+    let captured_gate = Rc::new(RefCell::new(None));
+    let store: Rc<dyn TextStore> = Rc::new(GateCapturingStore {
+        inner: composing_store(),
+        gate: Rc::clone(&captured_gate),
+        park_on_drop: None,
+    });
+    owner
+        .handle()
+        .attach(TextInputClient::new(store))
+        .expect("attach");
+    captured_gate
+        .borrow()
+        .as_ref()
+        .expect("gate installed")
+        .defer_failure(Box::new("earlier-parked"));
+    assert!(owner.holds_failure());
+
+    expect_panic("earlier-parked", || owner.complete_composition());
+    assert!(!owner.holds_failure());
+}
+
+/// During `close_host`, retiring a queued `HostOp` while already preserving an earlier failure
+/// must use `close_retire` so a later failure parked by that store's destructor cannot overwrite
+/// the earlier failure via `failure.keep_earlier(parked)`.
+#[test]
+fn close_host_preserving_retire_keeps_earlier_failure_ahead_of_drop_parked() {
+    let (owner, host, _log) = pull_owner();
+    let handle = owner.handle();
+    let captured_gate = Rc::new(RefCell::new(None));
+    let store_a = composing_store();
+    let store_b: Rc<dyn TextStore> = Rc::new(GateCapturingStore {
+        inner: composing_store(),
+        gate: Rc::clone(&captured_gate),
+        park_on_drop: Some("later-drop-parked"),
+    });
+    let dropped_inside_close_host = Rc::new(Cell::new(false));
+
+    // Attach `store_a` outside any frame transaction so `state.retired` stays empty.
+    // Inside `host.focus_store(Some(store_a))` (`host_depth > 0`), queue `HostOp`s owning
+    // `store_b` (attach `store_b` then detach it) and close the owner immediately. `host_ops`
+    // is the sole owner of `store_b`, so `GateCapturingStore::drop` runs inside `close_host`
+    // while `failure.preserving()` is true after `Complete(store_a)` panics.
+    let owner_cb = Rc::clone(&owner);
+    let host_cb = Rc::clone(&host);
+    let handle_cb = handle.clone();
+    let dropped_flag = Rc::clone(&dropped_inside_close_host);
+    *host.inside_focus.borrow_mut() = Some(Box::new(move || {
+        let tok_b = handle_cb
+            .attach(TextInputClient::new(store_b))
+            .expect("attach b while host_depth > 0");
+        let _ = handle_cb
+            .detach(tok_b)
+            .expect("detach b while host_depth > 0");
+        host_cb.panics.borrow_mut().push("complete");
+        expect_panic("complete", || owner_cb.close());
+        dropped_flag.set(true);
+    }));
+    let _ = handle.attach(client(&store_a));
+    assert!(
+        dropped_inside_close_host.get(),
+        "nested close inside focus_store must have run"
+    );
+}
+
+/// During `close_with_mode_entered`, retiring `backend` (a pull host still holding the last
+/// `Rc<dyn TextStore>`) must also go through `close_retire` so a failure parked on backend drop
+/// cannot overwrite an earlier close failure via `keep_earlier`.
+#[test]
+fn close_backend_retire_keeps_earlier_failure_ahead_of_drop_parked() {
+    struct StickyHost {
+        held: RefCell<Option<Rc<dyn TextStore>>>,
+        fail_next_focus: Cell<bool>,
+    }
+
+    impl TextStoreHost for StickyHost {
+        fn focus_store(&self, store: Option<Rc<dyn TextStore>>) {
+            // Panic without replacing `self.held`, leaving `StickyHost` as the sole
+            // owner of the previous store until `backend` itself is retired at close.
+            assert!(!self.fail_next_focus.replace(false), "earlier-focus");
+            *self.held.borrow_mut() = store;
+        }
+        fn complete_composition(
+            &self,
+            _: &Rc<dyn TextStore>,
+        ) -> Result<CompositionEnd, TextStoreHostError> {
+            Ok(CompositionEnd::Committed)
+        }
+        fn show_keyboard(&self, _: &Rc<dyn TextStore>) {}
+    }
+
+    let host = Rc::new(StickyHost {
+        held: RefCell::new(None),
+        fail_next_focus: Cell::new(false),
+    });
+    let owner = TextInputOwner::new(TextInputBackend::Pull(host.clone()));
+    let handle = owner.handle();
+    let captured_gate = Rc::new(RefCell::new(None));
+    let store_a: Rc<dyn TextStore> = Rc::new(GateCapturingStore {
+        inner: composing_store(),
+        gate: Rc::clone(&captured_gate),
+        park_on_drop: Some("later-backend-drop-parked"),
+    });
+    let tok_a = handle
+        .attach(TextInputClient::new(store_a))
+        .expect("attach a");
+    host.fail_next_focus.set(true);
+    // Detach outside a frame transaction; `focus_store(None)` panics, leaving `host.held` as
+    // the sole owner of `store_a`.
+    expect_panic("earlier-focus", || {
+        let _ = handle.detach(tok_a);
+    });
+
+    // Queue one more focus in a transaction and make it panic on close; then `backend` drop
+    // drops `store_a` and parks `"later-backend-drop-parked"`.
+    let store_b = composing_store();
+    owner.set_transaction_open(true);
+    let _ = handle.attach(client(&store_b)).expect("attach b");
+    host.fail_next_focus.set(true);
+    // Drop our local `Rc<StickyHost>` so `owner.backend` is the last strong owner of `host`.
+    drop(host);
+    expect_panic("earlier-focus", || owner.close());
+}
