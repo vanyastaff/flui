@@ -290,8 +290,16 @@ impl SwipeGestureRecognizer {
         let Some(snapshot) = self.contact.current() else {
             return;
         };
+        if !position.is_finite() || !global.is_finite() {
+            self.state.replace(None);
+            self.contact.withdraw();
+            return;
+        }
         let axis = self.start.axis();
         let now = self.contact.arena().sample_now();
+        if !self.contact.is_current(snapshot.id) {
+            return;
+        }
         let claim = {
             let mut state = self.state.borrow_mut();
             let Some(SwipeState::Tracking(tracking)) = state.as_mut() else {
@@ -311,9 +319,31 @@ impl SwipeGestureRecognizer {
                 Axis::Horizontal => snapshot.settings.pan_slop_horizontal_for(snapshot.kind),
                 Axis::Vertical => snapshot.settings.pan_slop_vertical_for(snapshot.kind),
             };
-            if tracking.crossed || travel.abs() <= slop {
+            // Preserve direction sign even when finite coordinate subtraction
+            // overflows `f64::MAX` (where `slop_travel` yields `+INFINITY`),
+            // while avoiding underflow on subnormal local deltas and ignoring
+            // zero-displacement overflow along the perpendicular axis.
+            let signed_dir = {
+                let local_raw = component(position, axis) - component(snapshot.local, axis);
+                let local_dir = if local_raw.is_finite() {
+                    local_raw
+                } else {
+                    component(position, axis) * 0.5 - component(snapshot.local, axis) * 0.5
+                };
+                if local_dir == 0.0 {
+                    let global_raw = component(global, axis) - component(snapshot.global, axis);
+                    if global_raw.is_finite() {
+                        global_raw
+                    } else {
+                        component(global, axis) * 0.5 - component(snapshot.global, axis) * 0.5
+                    }
+                } else {
+                    local_dir
+                }
+            };
+            if tracking.crossed || travel.abs() <= slop || signed_dir == 0.0 {
                 None
-            } else if self.start.admits(PhysicalEdge::towards(axis, travel)) {
+            } else if self.start.admits(PhysicalEdge::towards(axis, signed_dir)) {
                 tracking.crossed = true;
                 Some(true)
             } else {
@@ -322,7 +352,18 @@ impl SwipeGestureRecognizer {
         };
         match claim {
             // The ownership table decides on the displacement since Down.
-            Some(true) => self.contact.claim_motion(global - snapshot.global),
+            Some(true) => {
+                let delta = global - snapshot.global;
+                let displacement = if delta.is_finite() {
+                    delta
+                } else {
+                    Offset::new(
+                        global.dx * 0.5 - snapshot.global.dx * 0.5,
+                        global.dy * 0.5 - snapshot.global.dy * 0.5,
+                    )
+                };
+                self.contact.claim_motion(displacement);
+            }
             // Heading back into its edge: not this swipe.
             Some(false) => {
                 self.state.replace(None);
@@ -337,8 +378,11 @@ impl SwipeGestureRecognizer {
             return;
         };
         let now = self.contact.arena().sample_now();
+        if !self.contact.is_current(snapshot.id) {
+            return;
+        }
         let contact_entry = self.contact.entry();
-        let (end, ready) = {
+        let (end, ready, released_entry) = {
             let mut slot = self.state.borrow_mut();
             match slot.take() {
                 Some(SwipeState::Tracking(mut tracking)) if tracking.crossed => {
@@ -358,24 +402,46 @@ impl SwipeGestureRecognizer {
                             kind: snapshot.kind,
                         });
                     if tracking.accepted {
-                        (ContactEnd::Contending, details)
+                        (ContactEnd::Contending, details, None)
                     } else if let (Some(entry), Some(details)) = (contact_entry, details) {
+                        let sweep_entry = entry.clone();
                         *slot = Some(SwipeState::Released { entry, details });
-                        (ContactEnd::Contending, None)
+                        (ContactEnd::Contending, None, Some(sweep_entry))
                     } else {
-                        (ContactEnd::Withdrawn, None)
+                        (ContactEnd::Withdrawn, None, None)
                     }
                 }
                 Some(SwipeState::Tracking(tracking)) if tracking.accepted => {
-                    (ContactEnd::Contending, None)
+                    (ContactEnd::Contending, None, None)
                 }
-                _ => (ContactEnd::Withdrawn, None),
+                _ => (ContactEnd::Withdrawn, None, None),
             }
         };
-        self.contact.finish(end);
+        let mut first = if let Some(entry) = released_entry {
+            // Release contact tracking before sweeping a self-driven arena so
+            // synchronous `on_swipe` sees `Idle` and can admit a new contact.
+            let mut first = crate::containment::caught(|| self.contact.stop_tracking());
+            if self.contact.arena().sweep_model() == crate::gesture::arena::SweepModel::SelfDriven {
+                crate::containment::keep_first(
+                    &mut first,
+                    crate::containment::caught(|| entry.sweep()),
+                    "swipe released sweep",
+                );
+            }
+            first
+        } else {
+            crate::containment::caught(|| {
+                let _ = self.contact.finish(end);
+            })
+        };
         if let Some(details) = ready {
-            self.deliver_swipe(details);
+            crate::containment::keep_first(
+                &mut first,
+                crate::containment::caught(|| self.deliver_swipe(details)),
+                "swipe delivery",
+            );
         }
+        super::callback_containment::finish_containment(first, std::thread::panicking());
     }
 
     fn deliver_swipe(&self, details: SwipeDetails) {
@@ -483,24 +549,33 @@ impl SwipeGestureRecognizer {
         let Some(position) = down.local.position() else {
             return;
         };
-        self.retire_lifted();
         let kind = admission_kind(down.local);
         let settings = self.settings.snapshot_for(kind);
         let estimator = settings.velocity_estimator();
         let now = self.contact.arena().sample_now();
-        if self.contact.begin(down, &settings).is_err() {
-            return;
-        }
-        let mut timeline = EventTimeline::default();
-        let mut velocity = VelocityTracker::for_gesture(kind, estimator);
-        velocity.add_position(timeline.instant(event_time(down.local), now), position);
-        self.state
-            .replace(Some(SwipeState::Tracking(Box::new(SwipeTracking {
-                accepted: false,
-                crossed: false,
-                timeline,
-                velocity,
-            }))));
+        let arena = self.contact.arena().clone();
+        arena.run_owned_recovery(|recovery| {
+            let Ok(id) = self.contact.begin_with_recovery(down, &settings, recovery) else {
+                return;
+            };
+            if !self.contact.is_current(id) {
+                return;
+            }
+            let mut timeline = EventTimeline::default();
+            let mut velocity = VelocityTracker::for_gesture(kind, estimator);
+            velocity.add_position(timeline.instant(event_time(down.local), now), position);
+            let previous =
+                self.state
+                    .replace(Some(SwipeState::Tracking(Box::new(SwipeTracking {
+                        accepted: false,
+                        crossed: false,
+                        timeline,
+                        velocity,
+                    }))));
+            if let Some(SwipeState::Released { entry, .. }) = previous {
+                entry.reject_without_self_with_recovery(recovery);
+            }
+        });
     }
 }
 

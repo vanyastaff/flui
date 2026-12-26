@@ -392,6 +392,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
         let mut admitted_settings = self.settings.snapshot_for(data.pointer.kind);
         let mut failure = FirstPanic::new();
         let mut second = None;
+        let mut waiting_contest = None;
         match state {
             DoubleTapState::FirstDown { .. } | DoubleTapState::SecondDown => return,
             DoubleTapState::Waiting {
@@ -447,30 +448,58 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                     }
                     return;
                 } else {
-                    // The held first generation survives retiring its contact.
+                    waiting_contest = self
+                        .first_entry
+                        .borrow()
+                        .as_ref()
+                        .map(GestureArenaEntry::contest);
+                    // The held first generation survives retiring its contact,
+                    // unless a callback during finish cancelled or replaced it.
                     failure = caught(|| {
                         self.contact.finish(ContactEnd::Contending);
                     });
-                    second = Some(details);
-                    admitted_settings = *settings;
+                    if waiting_contest.is_some_and(|contest| self.tracks_first(contest))
+                        && matches!(*self.gesture.borrow(), DoubleTapState::Waiting { .. })
+                    {
+                        second = Some(details);
+                        admitted_settings = *settings;
+                    }
                 }
             }
             DoubleTapState::Ready => {}
         }
-        let down_time = (second.is_none()
-            && admitted_settings.double_tap_uses_down_time(data.pointer.kind))
-        .then(|| self.contact.now());
+        let still_same_waiting = || {
+            waiting_contest.is_some_and(|contest| self.tracks_first(contest))
+                && matches!(*self.gesture.borrow(), DoubleTapState::Waiting { .. })
+        };
+        let mut down_time = None;
+        if second.is_none() && admitted_settings.double_tap_uses_down_time(data.pointer.kind) {
+            let candidate = caught(|| {
+                down_time = Some(self.contact.now());
+            });
+            keep_first(&mut failure, candidate, "double tap down clock");
+        }
         // Cleanup callbacks may have admitted a replacement contact.
-        let began = if self.contact.current().is_none() {
+        let mut admitted_id = None;
+        if self.contact.current().is_none() {
             if second.is_none() {
                 self.won.borrow_mut().clear();
             }
-            self.contact.begin(dispatch, &admitted_settings).is_ok()
-        } else {
-            false
-        };
-        if began {
-            *self.gesture.borrow_mut() = if second.is_some() {
+            let candidate = caught(|| {
+                self.contact.arena().run_owned_recovery(|recovery| {
+                    if let Ok(id) =
+                        self.contact
+                            .begin_with_recovery(dispatch, &admitted_settings, recovery)
+                    {
+                        admitted_id = Some(id);
+                    }
+                });
+            });
+            keep_first(&mut failure, candidate, "double tap contact begin");
+        }
+        if admitted_id.is_some_and(|id| self.contact.is_current(id)) {
+            let is_second = second.is_some() && still_same_waiting();
+            *self.gesture.borrow_mut() = if is_second {
                 DoubleTapState::SecondDown
             } else {
                 DoubleTapState::FirstDown {
@@ -478,7 +507,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                     device: data.pointer.device,
                 }
             };
-            if second.is_some() {
+            if is_second {
                 let candidate = caught(|| {
                     invoke_callback(
                         self.callbacks.on_double_tap_down.clone(),
@@ -489,7 +518,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                 keep_first(&mut failure, candidate, "double tap second down");
             }
         } else if let Some(details) = second
-            && matches!(*self.gesture.borrow(), DoubleTapState::Waiting { .. })
+            && still_same_waiting()
         {
             // Another member already owns the second contact: a hold on moving content, for
             // one. The first tap waited for a second that cannot come, so the attempt ends here,
@@ -528,7 +557,7 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                     .measured_travel(dispatch)
                     .any(|travel| contact.settings.exceeds_hit_slop(contact.kind, travel))
                 {
-                    self.retire_attempt(details, true);
+                    self.retire_attempt(details, false);
                 }
             }
             PointerEvent::Up(_) => match state {
@@ -537,11 +566,6 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                     if !self.contact.is_current(contact.id) {
                         return;
                     }
-                    let entry = self.contact.entry();
-                    if let Some(entry) = &entry {
-                        entry.hold();
-                    }
-                    *self.first_entry.borrow_mut() = entry;
                     let elapsed = down_time.map_or(Duration::ZERO, |down| {
                         first_up.saturating_duration_since(down)
                     });
@@ -550,7 +574,14 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                         .double_tap_timeout_for(contact.kind)
                         .checked_sub(elapsed)
                         .unwrap_or(Duration::ZERO);
-                    let deadline = self.contact.arm_deadline_unpublished(remaining);
+                    let deadline = self
+                        .contact
+                        .arm_deadline_at_unpublished(contact.id, first_up.checked_add(remaining));
+                    let entry = self.contact.entry();
+                    if let Some(entry) = &entry {
+                        entry.hold();
+                    }
+                    *self.first_entry.borrow_mut() = entry;
                     if self.contact.is_current(contact.id) {
                         *self.gesture.borrow_mut() = DoubleTapState::Waiting {
                             details,

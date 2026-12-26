@@ -850,10 +850,15 @@ impl DragGestureRecognizer {
                 let candidate = crate::containment::caught(|| {
                     // An unaccepted drag bows out before pointer-up can sweep
                     // the remaining competition; it must not win by order.
-                    if accepted && reason == GestureEndReason::Completed && contact.id == active.id
-                    {
-                        contact.contact.finish(ContactEnd::Contending);
-                    } else if accepted {
+                    // Secondary unaccepted contacts withdraw rather than
+                    // abandoning their own arenas.
+                    if contact.id == active.id && reason == GestureEndReason::Completed {
+                        contact.contact.finish(if accepted {
+                            ContactEnd::Contending
+                        } else {
+                            ContactEnd::Withdrawn
+                        });
+                    } else if contact.id == active.id && accepted {
                         contact.contact.cancel();
                     } else {
                         contact.contact.withdraw();

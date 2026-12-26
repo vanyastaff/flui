@@ -59,6 +59,7 @@ mod pointer_identity;
 mod pointer_source;
 #[path = "recognizer_api.rs"]
 mod recognizer_api;
+mod recognizer_invariants;
 #[path = "recognizer_lifecycle.rs"]
 mod recognizer_lifecycle;
 #[path = "velocity_and_resampling.rs"]
