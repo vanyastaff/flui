@@ -9,13 +9,12 @@ use super::{
         ElementBehavior, armed_state_hook, contained_state_hook, first_state, make_build_ctx,
         publish_provided,
     },
-    behavior_commons::{build_or_recover_begun, optional_child_views, should_build_with_trace},
+    behavior_commons::{build_or_recover_begun, finish_child_views, should_build_with_trace},
     generic::ElementCore,
     provided::Publication,
     render_custody,
 };
 use crate::{
-    Child,
     owner::LifecycleHook,
     view::{RenderViewState, StatefulRenderView},
 };
@@ -160,20 +159,20 @@ where
             ),
         }
 
-        // One handle on the shared view serves `provide` and `child`, taken before
+        // One handle on the shared view serves `provide` and `children`, taken before
         // the reactive phase is armed: between the two hooks nothing the
         // author wrote runs, so the phase `publish_provided` arms is always
-        // handed to `build_or_recover_begun`. The child mounts under what is
+        // handed to `build_or_recover_begun`. The children mount under what is
         // published here.
         let view = std::rc::Rc::clone(core.shared_view());
         publish_provided(&mut self.publication, core, owner, |values| {
             state.provide(&view, ctx, values);
         });
-        let child = build_or_recover_begun(core, owner, "StatefulRenderElement", move || {
-            let child: Child = state.child(&view, ctx).into();
-            child
+        let children = build_or_recover_begun(core, owner, "StatefulRenderElement", move || {
+            state.children(&view, ctx)
         });
-        optional_child_views(core.state(), child, "StatefulRenderBehavior")
+        finish_child_views(core.state(), "StatefulRenderBehavior");
+        children
     }
 
     /// Releases the published values, disposes an initialized state, then

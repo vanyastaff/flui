@@ -164,8 +164,8 @@ pub(crate) fn stamp_sliver_slot(
 /// skipped and a `tracing::error!` is the only signal.
 ///
 /// `T` is what the build answers: the one child of most behaviors, or a
-/// [`Child`](crate::Child) where there may be none. The `ErrorView` of a
-/// failed build is a child in either.
+/// [`ChildViews`](crate::view::ChildViews) where there may be none or several. The `ErrorView` of a
+/// failed build is the only child in either.
 pub(crate) fn build_or_recover_begun<V, A, F, T>(
     core: &mut ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
@@ -347,23 +347,8 @@ where
     child
 }
 
-/// [`single_child_views`] for a behavior whose build half may produce no
-/// child, a render object that takes none.
-#[must_use]
-pub(crate) fn optional_child_views(
-    core: &CoreState,
-    child: crate::Child,
-    behavior_name: &'static str,
-) -> crate::view::ChildViews {
-    let child = child
-        .into_inner()
-        .map_or_else(crate::view::ChildViews::none, crate::view::ChildViews::one);
-    finish_child_views(core, behavior_name);
-    child
-}
-
 /// Clears the dirty flag once a build half is complete, and traces it.
-fn finish_child_views(state: &CoreState, behavior_name: &'static str) {
+pub(crate) fn finish_child_views(state: &CoreState, behavior_name: &'static str) {
     state.clear_dirty();
     tracing::debug!("{}::build_into_views completed", behavior_name);
 }
