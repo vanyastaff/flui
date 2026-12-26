@@ -41,7 +41,7 @@ enum PictureContent<'a> {
 
 /// Records what the cards of `group` show in a box of `logical` units drawn at
 /// `px` device pixels, and counts in `clamped` the pictures a bound left with
-/// fewer texels than pixels.
+/// fewer texels than pixels. `None` where the view shows no card.
 ///
 /// Cards that hold one list share a recording over the part any of them shows,
 /// where it serves them as well as one each ([`CardWindow::serves_both`]). A list
@@ -54,7 +54,7 @@ pub(super) fn record_cards(
     px: (u32, u32),
     clamped: &mut u32,
     mut record_list: impl FnMut(&mut FramePainter, &DisplayList),
-) -> SpatialPayload {
+) -> Option<SpatialPayload> {
     let view = CardView::of(group, logical, px);
     let max_side = f64::from(max_surface_side(painter));
     let mut shared = std::mem::take(&mut painter.batcher.spatial_dedup);
@@ -121,6 +121,9 @@ pub(super) fn record_cards(
     }
     shared.clear();
     painter.batcher.spatial_dedup = shared;
+    if cards.is_empty() {
+        return None;
+    }
 
     let mut card_surfaces: SmallVec<[IsolatedSurface; 2]> = SmallVec::new();
     let mut windows: SmallVec<[[f32; 4]; 2]> = SmallVec::new();
@@ -155,9 +158,9 @@ pub(super) fn record_cards(
             draw.uv = windows[usize::from(index)];
         }
     }
-    SpatialPayload::CardScene3d {
+    Some(SpatialPayload::CardScene3d {
         group: Arc::clone(group),
         card_surfaces,
         cards,
-    }
+    })
 }

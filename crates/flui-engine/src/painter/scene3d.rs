@@ -219,14 +219,17 @@ pub(crate) fn record_spatial_draw(
             if !group.is_finite() || group.cards().is_empty() {
                 return;
             }
-            cards::record_cards(
+            let Some(payload) = cards::record_cards(
                 painter,
                 group,
                 (dst.width(), dst.height()),
                 (px_w, px_h),
                 &mut clamped,
                 record_list,
-            )
+            ) else {
+                return;
+            };
+            payload
         }
     };
 

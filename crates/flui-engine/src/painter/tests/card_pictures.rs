@@ -25,6 +25,8 @@ fn recorded(placement: &SpatialPlacement) -> Vec<f64> {
         placement,
         |painter, _| scales.push(painter.current_transform_matrix().m[0]),
     );
+    // What shows no picture emits no scene, whose passes would draw nothing.
+    assert_eq!(painter.draw_order.is_empty(), scales.is_empty());
     scales
 }
 
