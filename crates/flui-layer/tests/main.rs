@@ -548,6 +548,10 @@ fn scene_patch_damage() {
                 d::a_popups_subtree_reaches_nothing_of_its_window,
             ),
             (
+                "a_page_changes_as_a_recording_leaves_its_effect",
+                popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
+            ),
+            (
                 "a_page_follows_what_moves_it_from_the_window",
                 popup_changes::a_page_follows_what_moves_it_from_the_window,
             ),

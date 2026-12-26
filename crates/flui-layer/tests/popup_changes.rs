@@ -368,6 +368,11 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
             expected,
             "{follows} {track:?}"
         );
+        let rest = start.saturating_add(whole);
+        assert!(
+            !version.popup_moved(menu, rest, rest.saturating_add(whole)),
+            "a track at rest moves nothing"
+        );
     }
 }
 
@@ -442,4 +447,35 @@ pub(crate) fn a_follower_on_a_page_is_found_past_one_that_arrives() {
     owner.apply(SURFACE).expect("another follower arrives");
     let version = owner.current();
     assert_eq!(version.popup_changed(menu), Some(version.id()));
+}
+
+/// A recording that leaves the effect over it changes the page, though the page holds the same
+/// entries in the same order.
+///
+/// Red-check: compare the entries of a page without the depth each stands at.
+pub(crate) fn a_page_changes_as_a_recording_leaves_its_effect() {
+    let (menu, _) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let recording = recorded(&mut writer);
+    let mut changed = |inside: bool| {
+        let mut content = BoundaryContent::builder();
+        under(&mut content, popup_layer(menu, 10.0), |page| {
+            let shifted = TransformLayer::at_rest(Matrix4::translation(4.0, 0.0, 0.0));
+            under(page, shifted, |page| {
+                if inside {
+                    page.chunk(Arc::clone(&recording));
+                }
+            });
+            if !inside {
+                page.chunk(Arc::clone(&recording));
+            }
+        });
+        owner.writer().push(publish(root, content.finish()));
+        owner.apply(SURFACE).expect("the menu applies");
+        let version = owner.current();
+        version.popup_changed(menu) == Some(version.id())
+    };
+    assert_eq!([true, true, false].map(&mut changed), [true, false, true]);
 }
