@@ -1186,3 +1186,36 @@ fn a_press_keeps_the_serial_it_was_reported_by() {
     });
     assert_eq!(serials(&assembly), [None; 4]);
 }
+
+/// A seat clicked without end keeps its newest presses alone.
+#[test]
+fn the_oldest_press_is_forgotten() {
+    let mut assembly = seated();
+    let enter = PointerWire::Enter {
+        surface: WINDOW,
+        x: 10.0,
+        y: 20.0,
+    };
+    let mut input = |event| {
+        let time = at(10);
+        assembly.assemble(SeatWire { time, event })
+    };
+    let _entered = input(mouse(enter));
+    let mut presses = Vec::new();
+    for serial in 0..40 {
+        for pressed in [true, false] {
+            let code = BTN_LEFT;
+            let button = mouse(PointerWire::Button {
+                code,
+                pressed,
+                serial,
+            });
+            presses.extend(input(button).iter().filter_map(|routed| match routed {
+                Routed::To(_, PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
+                _ => None,
+            }));
+        }
+    }
+    let kept = (presses.iter()).filter_map(|press| Some(assembly.press_named(*press)?.serial));
+    assert_eq!(kept.collect::<Vec<u32>>(), (8..40).collect::<Vec<u32>>());
+}

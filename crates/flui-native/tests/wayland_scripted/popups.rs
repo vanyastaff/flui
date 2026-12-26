@@ -20,7 +20,7 @@ use flui_platform::{
     CloseDecision, PlatformInput, WindowCapability, WindowCommand, WindowExtent, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::HandlerCall;
+use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use crate::cases::{Session, apply};
 
@@ -551,6 +551,41 @@ pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
     show_opened_by(&session, 4, pressed[1]);
     assert_eq!(grab(3), Some(serials[1]), "the seat is free again");
     no_errors(&session);
+}
+
+/// Two windows of one application with a menu each, both opened by presses that came before either
+/// did: the second grabs nothing, since the compositor would end the connection of both.
+///
+/// Red-check: count the grabs of one window alone.
+pub(crate) fn one_menu_of_the_application_grabs() {
+    let session = open(Offer::default().seat(5));
+    session
+        .compositor
+        .play(Step::PointerEnter { x: 5.0, y: 6.0 });
+    for down in [true, false, true, false] {
+        session.compositor.play(Step::PointerButton { down });
+    }
+    session.turn_until("two presses", |session| presses(session).len() == 2);
+    let pressed = presses(&session);
+    show_opened_by(&session, 1, pressed[0]);
+    assert!(asked(&session, 0, |_| true).grab.is_some());
+
+    let handler = RecordingWindowHandler::new();
+    let window = session
+        .platform
+        .open_window(
+            WindowOptions::default().title("another"),
+            Rc::clone(&handler) as _,
+        )
+        .expect("a window opens");
+    let other = Session {
+        window,
+        handler,
+        ..session
+    };
+    show_opened_by(&other, 2, pressed[1]);
+    assert_eq!(asked(&other, 1, |_| true).grab, None);
+    no_errors(&other);
 }
 
 /// A menu that grabs has the keyboard of the seat: its keys are its window's, which has them as it

@@ -293,6 +293,10 @@ mod cases {
                 popups::the_keys_of_a_menu_that_grabs_are_its_windows,
             ),
             (
+                "one_menu_of_the_application_grabs",
+                popups::one_menu_of_the_application_grabs,
+            ),
+            (
                 "a_popup_that_went_has_no_place",
                 popups::a_popup_that_went_has_no_place,
             ),

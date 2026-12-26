@@ -7,8 +7,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::{IdMint, PressId, TextDirection};
 use flui_objects::RenderSizedBox;
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
@@ -1003,6 +1003,42 @@ fn a_laid_out_popup_is_asked_for_as_it_changes() {
     assert_eq!(at(10.0, 30.0), [(grown, first.next().next())]);
     source.show_laid_out(|_| None);
     assert_eq!(shows(&submitted), [], "the tree holds no page of it");
+}
+
+/// The press a popup was opened by is named for as long as that popup stands. One shown again after
+/// its page had no area is a new one to the window system, which refuses a press it answered.
+///
+/// Red-check: name the press for each request, or for the first alone.
+#[test]
+fn a_popup_shown_again_names_no_press() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let display = DisplayRegistry::new()
+        .mint(&DisplayKey::Injected(1))
+        .expect("a display");
+    let seen = on_a_screen(&control, display, Point::new(5.0, 5.0));
+    control.stands.replace(Some(seen));
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let press = IdMint::<PressId>::new().next().expect("a fresh mint");
+    let popup = handle.open_popup(|_| {}).expect("a popup").opened_by(press);
+    let named = |page: PopupPage, x: f64| {
+        popup.follow_layout(page);
+        source.show_laid_out(|_| Some(Point::new(x, 30.0)));
+        let asked = std::mem::take(&mut *submitted.borrow_mut());
+        let shows = asked.into_iter().filter_map(|command| match command {
+            WindowCommand::Popup(PopupCommand::Show(show)) => Some(show.opened_by),
+            _ => None,
+        });
+        shows.collect::<Vec<_>>()
+    };
+    let mut empty = laid_out();
+    empty.size = WindowExtent::try_new(Size::ZERO).expect("an extent");
+
+    assert_eq!(named(laid_out(), 10.0), [Some(press)]);
+    assert_eq!(named(laid_out(), 20.0), [Some(press)], "the page moved");
+    assert_eq!(named(empty, 20.0), []);
+    assert_eq!(named(laid_out(), 20.0), [None], "another popup");
 }
 
 /// A page the window refuses to show leaves no popup that is open and shown nowhere.

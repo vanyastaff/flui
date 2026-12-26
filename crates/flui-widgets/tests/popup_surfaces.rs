@@ -989,10 +989,12 @@ fn a_menu_names_the_press_that_opened_it() {
     };
     let on_the_button = (50.0, 80.0);
     let long = Duration::from_millis(700);
-    let cases: [(&str, BoxedView, _, Duration); 3] = [
+    let words = SelectionArea::new(Text::new("one two three four"));
+    let cases: [(&str, BoxedView, _, Duration); 4] = [
         ("a button", menu().0.into_view().boxed(), MOUSE, TICK),
         ("a click", in_the_corner(area()), CLICK, TICK),
         ("a long press", in_the_corner(area()), FINGER, long),
+        ("a click in a text", in_the_corner(words), CLICK, TICK),
     ];
     for (name, page, by, held) in cases {
         let mut host = open(page, Some(screen()));

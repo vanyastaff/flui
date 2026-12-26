@@ -268,8 +268,8 @@ fn tap(live: &Rc<LiveLinks>, mount: &Mount, link: TextLink) -> Rc<TapGestureReco
     let (live, writer) = (Rc::clone(live), mount.writer.clone());
     TapGestureRecognizer::builder(mount.policy.arena().clone())
         .settings(mount.policy.settings().clone())
-        .on_tap(move |_| {
-            let _ = writer.write(|ctx| live.open(ctx, &link));
+        .on_tap(move |details| {
+            let _ = writer.write_for_press(details.press, |ctx| live.open(ctx, &link));
         })
         .build()
 }

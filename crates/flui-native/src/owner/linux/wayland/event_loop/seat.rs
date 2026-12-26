@@ -58,6 +58,8 @@ pub(crate) struct SeatPopup {
     pub(crate) surface: WlSurface,
     /// Where on that its page starts, in logical pixels: what its input counts from.
     pub(crate) corner: (f64, f64),
+    /// It took the pointer and the keyboard.
+    pub(crate) grabs: bool,
 }
 
 /// A window's own frame as the seats' input reaches it: the window
@@ -190,6 +192,16 @@ pub(crate) trait SeatText {
     /// Window `id` closed.
     fn detach(&self, id: WindowId);
 
+    /// Popup `surface` of window `id` opened: a text input that enters it is in the window, whose
+    /// tree the page is in.
+    fn attach_popup(&self, id: WindowId, surface: &WlSurface);
+
+    /// Popup `surface` has its corner at `corner` of its window's content.
+    fn popup_placed(&self, surface: &WlSurface, corner: (f64, f64));
+
+    /// Popup `surface` goes.
+    fn detach_popup(&self, surface: &WlSurface);
+
     /// Apply one recorded event.
     fn deliver(&self, wire: TextWire);
 
@@ -280,6 +292,13 @@ pub(crate) trait WaylandInput: Any + TextRecorder {
     /// The seat and the serial the compositor knows `press` by, while it is one of the newest:
     /// what a popup it opens grabs with.
     fn serial_of(&self, press: PressId) -> Option<(WlSeat, u32)>;
+
+    /// Whether a popup of any window has the pointer and the keyboard: the compositor ends the
+    /// connection for a second grab beside it.
+    fn popup_grabs(&self) -> bool;
+
+    /// The surface of a popup has its corner at `corner` of its window's content, in logical pixels.
+    fn popup_placed(&self, surface: &WlSurface, corner: (f64, f64));
 
     /// The surface of a popup goes: nothing more reaches the popup.
     fn detach_popup(&self, surface: &WlSurface);

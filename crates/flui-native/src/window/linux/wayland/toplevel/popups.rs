@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::PopupId;
-use flui_foundation::geometry::{Point, Rect, Size, WindowMetrics};
+use flui_foundation::geometry::{Offset, Point, Rect, Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::popup::{
@@ -96,8 +96,6 @@ struct Shown {
     asked_in: client_frame::Rect,
     /// The token of the next.
     next_token: u32,
-    /// It took the pointer and the keyboard.
-    grabs: bool,
     /// Where it is, once the compositor said.
     placed: Option<Placed>,
     /// The size and the scale of the surface the renderer was told of.
@@ -292,6 +290,8 @@ impl WaylandWindow {
                 continue;
             };
             let rect = on_content(geometry, at);
+            let corner = rect.origin() - Offset::new(f64::from(SHADOW), f64::from(SHADOW));
+            (self.input).popup_placed(&shown.surface.0, (corner.x, corner.y));
             let event = PopupEvent::Placed {
                 generation: shown.show.generation,
                 rect,
@@ -426,37 +426,30 @@ impl WaylandWindow {
         let asked = self.popups.asked.borrow();
         for show in asked.as_slice() {
             let mut held = self.popups.shown.borrow_mut();
-            match held.iter_mut().find(|shown| shown.id() == show.id) {
-                Some(shown) => {
-                    // A title bar that came or went moved what the places count from.
-                    let moved =
-                        shown.newest().generation != show.generation || shown.asked_in != geometry;
-                    if shown.awaited.is_none() && moved {
-                        let token = shown.next_token;
-                        shown.next_token = token.wrapping_add(1);
-                        let positioner = self.positioner(show);
-                        shown.popup.reposition(&positioner, token);
-                        positioner.destroy();
-                        shown.awaited = Some((Some(token), show.clone()));
-                        shown.asked_in = geometry;
-                    }
+            if let Some(shown) = held.iter_mut().find(|shown| shown.id() == show.id) {
+                // A title bar that came or went moved what the places count from.
+                let moved =
+                    shown.newest().generation != show.generation || shown.asked_in != geometry;
+                if shown.awaited.is_none() && moved {
+                    let token = shown.next_token;
+                    shown.next_token = token.wrapping_add(1);
+                    let positioner = self.positioner(show);
+                    shown.popup.reposition(&positioner, token);
+                    positioner.destroy();
+                    shown.awaited = Some((Some(token), show.clone()));
+                    shown.asked_in = geometry;
                 }
-                None => {
-                    let grabbed = held.iter().any(|shown| shown.grabs);
-                    if let Some(opened) = self.open_popup(show, !grabbed) {
-                        held.push(opened);
-                    }
-                }
+            } else if let Some(opened) = self.open_popup(show) {
+                held.push(opened);
             }
         }
     }
 
-    /// Make the popup of `show`. Where it `may_grab`, it takes the pointer and the keyboard under
-    /// the press that opened it, and the compositor takes it away at a press on another client.
-    /// One grab serves a window: every popup here is of the window itself, and a second grab must
-    /// be of a popup of the one that has the first. A press on any surface of the application
-    /// reaches it during the grab.
-    fn open_popup(&self, show: &PopupShow, may_grab: bool) -> Option<Shown> {
+    /// Make the popup of `show`. It takes the pointer and the keyboard under the press that opened
+    /// it, and the compositor takes it away at a press on another client. One grab serves the
+    /// application: a second must be of a popup of the one that has the first, and every popup here
+    /// is of a window. A press on any surface of the application reaches it during the grab.
+    fn open_popup(&self, show: &PopupShow) -> Option<Shown> {
         let roles = self.roles.borrow();
         let parent = &roles.as_ref()?.xdg_surface;
         let record = Arc::new(PopupRecord::default());
@@ -469,7 +462,7 @@ impl WaylandWindow {
         positioner.destroy();
         let viewport = (self.maker.viewporter.as_ref())
             .map(|viewporter| viewporter.get_viewport(&surface, queue, ()));
-        let press = show.opened_by.filter(|_| may_grab);
+        let press = show.opened_by.filter(|_| !self.input.popup_grabs());
         let named = press.and_then(|press| self.input.serial_of(press));
         // Before the first commit, which maps the popup with its grab.
         if let Some((seat, serial)) = &named {
@@ -482,6 +475,7 @@ impl WaylandWindow {
             id: show.id,
             surface: surface.clone(),
             corner: (f64::from(SHADOW), f64::from(SHADOW)),
+            grabs: named.is_some(),
         });
         Some(Shown {
             record,
@@ -493,7 +487,6 @@ impl WaylandWindow {
             awaited: Some((None, show.clone())),
             asked_in: self.window_geometry(),
             next_token: 1,
-            grabs: named.is_some(),
             placed: None,
             told: None,
         })

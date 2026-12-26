@@ -4649,9 +4649,11 @@ status icon keeps its state this way, which a closed window's runtime does not.
 - **A popup grabs under the press that opened it** (ADR-0536 §8). The seat assembly keeps the serial of
   the newest 32 presses by their `PressId` (`wire::presses`), past their end; `PopupShow::opened_by` names
   one, and `xdg_popup.grab` is asked before the first commit, as the shell requires. A press the host no
-  longer keeps, or none, grabs nothing. One popup of a window grabs at a time: every popup's parent is
-  the window, and a second grab would need the first as its parent. The compositor moves the keyboard
-  to the popup that grabs, and the seats read that as the keyboard of its window.
+  longer keeps, or none, grabs nothing. One popup of the application grabs at a time
+  (`WaylandInput::popup_grabs`): every popup's parent is a window, and a second grab would need the
+  first as its parent, or the compositor ends the connection. The compositor moves the keyboard and the
+  seat's text input to the popup that grabs, and the seats read both as in its window; the caret is told
+  from the popup's corner (`SeatText::popup_placed`).
 - A shell before version 3 cannot place a popup again: there a window reports `PopupArea::Inside`, and
   menus stay in it.
 

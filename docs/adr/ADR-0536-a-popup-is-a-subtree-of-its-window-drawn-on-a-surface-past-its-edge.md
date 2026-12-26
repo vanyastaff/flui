@@ -181,7 +181,8 @@ hands placement to the system.
 7. **A popup is a menu: it takes the pointer, and the keyboard where a system grabs** (Wayland, X11),
    with the press of item 8. A Wayland text input follows the keyboard, and what it was composing is
    dropped as it goes, so the composition is committed first: by the runtime at the press
-   (ADR-0142), before the callback that opens the menu runs. A tooltip and a list of
+   (ADR-0142), before the callback that opens the menu runs. The text input that enters the popup is its
+   window's, as the keys are, and is told the caret from the popup's corner. A tooltip and a list of
    suggestions, which take no keyboard, come with the widgets that need them, in a later record.
 8. **The input that opened a menu is the press that began its gesture.** The host's contact registry
    names each press with a `PressId`, and a recognizer's details carry the press they were recognized
@@ -191,9 +192,13 @@ hands placement to the system.
    what its window system knows a press by (the serial and seat on Wayland, the server time on X11) for
    the newest presses, past their end, since a menu opens as a click ends; nothing above the host
    sees a serial. Wayland grabs with that serial, never the seat's latest, and a serial the compositor
-   refuses is answered by `popup_done`, which pops the route (item 9). A menu opened by no press (a
-   timer, a screen reader's action) does not grab. A key that opens a menu is a press too, and is to be
-   named as one.
+   refuses is answered by `popup_done`, which pops the route (item 9). One menu of the application
+   grabs at a time, whatever window it is of: the compositor ends the connection for a second grab
+   that is not of the first one's popup. A popup shown again after its page had no area names no press,
+   since the compositor answered that one. A menu opened by no press (a timer, a screen reader's
+   action) does not grab. A tap, a double tap, a long press and a pointer event name their press; a
+   key that opens a menu is a press too, and is to be named as one, as are the end of a drag and a tap
+   of several fingers.
 9. **The route owns the surface, from its push to its page's disposal.** The surface closes when the
    route's page is disposed, whichever way the route left (a pop, `remove_route`, the navigator's
    teardown), after its reverse transition. A dismissal the system made pops the route with no reverse
@@ -287,7 +292,8 @@ hands placement to the system.
   `a_popup_that_is_not_shown_is_laid_out_alone`.
 - `flui-view`: `a_placed_answer_of_an_older_generation_is_dropped`, `a_laid_out_popup_is_asked_for_as_it_changes`,
   `a_laid_out_popup_the_window_refuses_is_dismissed`, `a_popup_dropped_by_what_hears_of_another_stays_closed`,
-  `a_failed_request_is_made_again_and_costs_no_other_popup` and
+  `a_failed_request_is_made_again_and_costs_no_other_popup`,
+  `a_popup_shown_again_names_no_press` and
   `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
   position measured on another display, which dismisses nothing.
 - `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles` and
@@ -309,7 +315,8 @@ hands placement to the system.
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
   `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
-  `the_keys_of_a_menu_that_grabs_are_its_windows`, `a_press_keeps_the_serial_it_was_reported_by`,
+  `the_keys_of_a_menu_that_grabs_are_its_windows`, `one_menu_of_the_application_grabs`,
+  `a_press_keeps_the_serial_it_was_reported_by`, `a_field_on_a_popup_keeps_its_input_method`,
   `a_popup_that_went_has_no_place`, `a_hidden_window_keeps_no_popup_asked_for_meanwhile`,
   `a_reactive_configure_moves_the_page`,
   `a_window_closes_its_popups_before_itself`, `a_press_on_the_surface_of_a_popup_is_its_input`,

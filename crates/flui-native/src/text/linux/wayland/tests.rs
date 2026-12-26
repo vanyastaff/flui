@@ -2,19 +2,22 @@
 //! input reported reaches its window in order with the seat's going.
 
 use std::cell::{Cell, RefCell};
+use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::rc::{Rc, Weak};
 
 use flui_platform::WindowId;
 use flui_platform::text::store::{TextStore, TextStoreHost};
 use flui_testing::text_store_kit::InMemoryTextStore;
+use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Proxy};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 
-use super::{SeatTexts, SeatWire, WindowText};
+use super::{SeatTexts, SeatWire, WindowText, whole};
 use crate::owner::linux::wayland::{
     SeatText, SeatWindowText, TextEvent, TextRecorder, TextWire, WaylandState,
 };
@@ -46,6 +49,7 @@ fn a_seats_text_input_is_disabled_before_it_is_enabled() {
         object: ZwpTextInputV3::inert(connection.backend().downgrade()),
         commits: Cell::new(0),
         last_word: RefCell::default(),
+        corner: RefCell::default(),
     });
     let client = TextInputClient::new();
     client.focus_store(Some(InMemoryTextStore::new("") as Rc<dyn TextStore>));
@@ -124,4 +128,87 @@ fn a_seat_gone_in_a_dispatch_keeps_what_its_input_method_sent_first() {
             "manager_removed={manager_removed}: the text input is gone once delivered"
         );
     }
+}
+
+/// The globals the compositor would announce, asked for by name.
+struct Globals;
+
+wayland_client::delegate_noop!(Globals: ignore WlRegistry);
+wayland_client::delegate_noop!(Globals: ignore WlCompositor);
+wayland_client::delegate_noop!(Globals: ignore WlSeat);
+wayland_client::delegate_noop!(Globals: ignore WlSurface);
+
+/// Where the last `set_cursor_rectangle` of text input `input` put the caret, in what `compositor`
+/// was sent since it was last read.
+fn caret_told(compositor: &mut UnixStream, input: u32) -> Option<(i32, i32)> {
+    const SET_CURSOR_RECTANGLE: u32 = 6;
+    let mut sent = [0; 4096];
+    let read = compositor.read(&mut sent).expect("requests were flushed");
+    let word = |at: usize| {
+        let bytes = sent[at..at + 4].try_into().expect("four bytes");
+        u32::from_ne_bytes(bytes)
+    };
+    let (mut at, mut told) = (0, None);
+    while at < read {
+        let (object, header) = (word(at), word(at + 4));
+        if (object, header & 0xffff) == (input, SET_CURSOR_RECTANGLE) {
+            told = Some((word(at + 8).cast_signed(), word(at + 12).cast_signed()));
+        }
+        at += usize::try_from(header >> 16).expect("a message's size");
+    }
+    told
+}
+
+/// A menu that grabs takes the seat's text input to its popup, whose page is in the window's tree:
+/// what the input method writes reaches the field focused there, and the caret is told from the
+/// popup's corner, wherever the popup is moved.
+///
+/// Red-check: take the popup's surface for one of no window, or the caret for the window's.
+#[test]
+fn a_field_on_a_popup_keeps_its_input_method() {
+    let (socket, mut compositor) = UnixStream::pair().expect("a socket pair");
+    let connection = Connection::from_socket(socket).expect("a connection over the socket");
+    let globals = connection.new_event_queue::<Globals>();
+    let globals = globals.handle();
+    let queue = connection.new_event_queue::<WaylandState>();
+    let registry = connection.display().get_registry(&globals, ());
+    let maker: WlCompositor = registry.bind(1, 4, &globals, ());
+    let seat: WlSeat = registry.bind(2, 5, &globals, ());
+    let [window, popup] = [(); 2].map(|()| maker.create_surface(&globals, ()));
+
+    let queued: Rc<dyn TextRecorder> = Rc::new(Queued::default());
+    let texts = SeatTexts::new();
+    let manager = registry.bind(7, 1, &queue.handle(), ());
+    texts.objects.borrow_mut().manager = Some((7, manager));
+    texts.seat_added(&seat, &queue.handle(), &Rc::downgrade(&queued));
+    let text = Rc::new(WindowText::new());
+    let store = InMemoryTextStore::new("");
+    let client = text.client().expect("the window's client");
+    client.focus_store(Some(Rc::clone(&store) as Rc<dyn TextStore>));
+    let id = WindowId::try_from_raw(1).expect("a nonzero window id");
+    texts.attach(id, &window, &(Rc::clone(&text) as Rc<dyn SeatWindowText>));
+    texts.attach_popup(id, &popup);
+    texts.popup_placed(&popup, (100.0, -20.0));
+
+    let wire = Rc::clone(&texts.objects.borrow().inputs[0].wire);
+    let deliver = |event| {
+        let input = wire.object.id();
+        texts.deliver(TextWire { input, event });
+    };
+    let mut caret = || {
+        connection.flush().expect("the socket takes them");
+        caret_told(&mut compositor, wire.object.id().protocol_id())
+    };
+    deliver(TextEvent::Enter(window));
+    assert_eq!(caret(), Some((0, 0)));
+    deliver(TextEvent::Leave);
+    deliver(TextEvent::Enter(popup.clone()));
+    assert_eq!(caret(), Some((-100, 20)));
+
+    texts.popup_placed(&popup, (0.0, 30.0));
+    deliver(TextEvent::Commit(Some("a".into())));
+    deliver(TextEvent::Done(wire.commits.get()));
+    assert_eq!(store.text(), "a");
+    let advance = whole(InMemoryTextStore::ADVANCE);
+    assert_eq!(caret(), Some((advance, -30)));
 }

@@ -56,7 +56,8 @@ impl WindowPopup {
     }
 
     /// As the popup that `press` opened: where the window system grants it, the popup takes the
-    /// pointer and the keyboard under that press. Read as the window is first asked for the popup.
+    /// pointer and the keyboard under that press. A popup shown again after its page had no area is
+    /// opened by none.
     pub fn opened_by(self, press: PressId) -> Self {
         self.entry.opened_by.set(Some(press));
         self
@@ -474,6 +475,8 @@ impl Shared {
         if entry.stage.get() == Stage::Emptied(last) {
             if closed {
                 entry.window.replace(None);
+                // The press opened the popup that went, not the one a later page has.
+                entry.opened_by.set(None);
             } else {
                 entry.stage.set(Stage::Asked(last));
             }

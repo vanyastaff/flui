@@ -125,11 +125,17 @@ fn offset(bytes: usize) -> i32 {
     i32::try_from(bytes).unwrap_or(i32::MAX)
 }
 
+/// Where the corner of a surface is on its window's content, in logical pixels: past it for a popup,
+/// which the seats' text inputs on it follow as it moves.
+type SurfaceCorner = Rc<Cell<(f64, f64)>>;
+
 /// One seat's `zwp_text_input_v3` as a window's client reaches it.
 struct SeatWire {
     object: ZwpTextInputV3,
     commits: Cell<u32>,
     last_word: RefCell<LastWord>,
+    /// Where the corner of the surface it is in is on the window's content: past it for a popup.
+    corner: RefCell<SurfaceCorner>,
 }
 
 impl TextInputWire for SeatWire {
@@ -165,10 +171,11 @@ impl TextInputWire for SeatWire {
             .set_content_type(ContentHint::from_bits_truncate(content.hint), purpose);
     }
 
-    /// The window's logical coordinates are its surface's: the surface's
-    /// origin is the window's.
+    /// In the logical coordinates of the surface the text input is in, which on a window start where
+    /// the content does.
     fn set_cursor_rectangle(&self, rect: Bounds<f64>) {
-        let (x, y) = (rect.origin.x, rect.origin.y);
+        let (left, top) = self.corner.borrow().get();
+        let (x, y) = (rect.origin.x - left, rect.origin.y - top);
         let (width, height) = (rect.size.width, rect.size.height);
         self.object.set_cursor_rectangle(
             whole(x),
@@ -241,11 +248,20 @@ impl AttachedText {
     }
 }
 
+/// A popup's surface, as a seat's text input enters it.
+struct AttachedPopup {
+    window: WindowId,
+    surface: WlSurface,
+    /// Where its corner is on the window's content.
+    corner: SurfaceCorner,
+}
+
 #[derive(Default)]
 struct TextObjects {
     manager: Option<(u32, ZwpTextInputManagerV3)>,
     inputs: Vec<HeldInput>,
     windows: Vec<AttachedText>,
+    popups: Vec<AttachedPopup>,
     /// The missing manager was reported.
     warned: bool,
 }
@@ -263,6 +279,17 @@ impl TextObjects {
 
     fn window(&self, id: WindowId) -> Option<&AttachedText> {
         self.windows.iter().find(|window| window.id == id)
+    }
+
+    /// The window `surface` belongs to, its own or a popup's, and where the corner of `surface` is
+    /// on the window's content.
+    fn place_of(&self, surface: &WlSurface) -> Option<(WindowId, SurfaceCorner)> {
+        let mut windows = self.windows.iter();
+        if let Some(window) = windows.find(|window| window.surface == *surface) {
+            return Some((window.id, SurfaceCorner::default()));
+        }
+        let popup = self.popups.iter().find(|held| held.surface == *surface)?;
+        Some((popup.window, Rc::clone(&popup.corner)))
     }
 
     /// Whether `seat` has a text input that has not gone.
@@ -428,6 +455,7 @@ impl SeatText for SeatTexts {
     fn detach(&self, id: WindowId) {
         let removed = {
             let mut objects = self.objects.borrow_mut();
+            objects.popups.retain(|popup| popup.window != id);
             for held in &mut objects.inputs {
                 if held.window == Some(id) {
                     held.window = None;
@@ -442,6 +470,25 @@ impl SeatText for SeatTexts {
         contain_owner_callback(|| drop(removed));
     }
 
+    fn attach_popup(&self, id: WindowId, surface: &WlSurface) {
+        self.objects.borrow_mut().popups.push(AttachedPopup {
+            window: id,
+            surface: surface.clone(),
+            corner: Rc::default(),
+        });
+    }
+
+    fn popup_placed(&self, surface: &WlSurface, corner: (f64, f64)) {
+        let objects = self.objects.borrow();
+        if let Some(popup) = objects.popups.iter().find(|held| held.surface == *surface) {
+            popup.corner.set(corner);
+        }
+    }
+
+    fn detach_popup(&self, surface: &WlSurface) {
+        (self.objects.borrow_mut().popups).retain(|popup| popup.surface != *surface);
+    }
+
     /// Apply one recorded event to the client of the window its text input
     /// is in, with no cell borrowed.
     fn deliver(&self, wire: TextWire) {
@@ -450,15 +497,13 @@ impl SeatText for SeatTexts {
             let TextWire { input, event } = wire;
             let event = match event {
                 TextEvent::Enter(surface) => {
-                    let window = objects
-                        .windows
-                        .iter()
-                        .find(|window| window.surface == surface)
-                        .map(|window| window.id);
+                    let of = objects.place_of(&surface);
                     let held = objects.input_mut(&input)?;
-                    held.window = window;
+                    held.window = of.as_ref().map(|(window, _)| *window);
+                    let (window, corner) = of?;
+                    held.wire.corner.replace(corner);
                     let wire = Rc::clone(&held.wire);
-                    let client = objects.window(window?)?.client()?;
+                    let client = objects.window(window)?.client()?;
                     return Some(Routed::Enter(client, wire));
                 }
                 TextEvent::Leave => {
@@ -574,6 +619,7 @@ fn make_input(
             object,
             commits: Cell::new(0),
             last_word: RefCell::default(),
+            corner: RefCell::default(),
         }),
         window: None,
         recorder: recorder.clone(),
