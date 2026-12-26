@@ -913,10 +913,13 @@ fn a_pop_whose_route_navigates_as_it_is_asked_its_type_pops_nothing() {
     }
 }
 
+/// What the route does as it is asked its type.
+type Navigates = fn(&RouterHandle<Asked>, &PageHandle);
+
 #[test]
 fn a_page_asked_its_type_over_its_own_history_keeps_what_its_route_moved() {
     // The route takes the history's entry itself, or covers the page.
-    let detours: [(fn(&RouterHandle<Asked>, &PageHandle), usize, bool); 2] = [
+    let detours: [(Navigates, usize, bool); 2] = [
         (|_, page| assert_eq!(page.pop(), Ok(true)), 2, true),
         (
             |router, _| router.push(Asked::Second).expect("a push"),
