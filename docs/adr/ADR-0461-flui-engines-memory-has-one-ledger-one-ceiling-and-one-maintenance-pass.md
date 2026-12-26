@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
-- **Revised:** 2026-12-25: the attachments one pass of a 3D scene alone touches are the multisample attachments' holder's, and one that holds no memory is charged none
+- **Revised:** 2026-12-25: the attachments one pass of a 3D scene alone touches are the multisample attachments' holder's
   ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2); §1, §2 and §4 say so
 - **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
   for a window's candidate and spare in §1 and §4 only: a shown window holds one retained image
@@ -336,10 +336,8 @@ ADR-0454 §3's attachment cache (`resources/sample_attachments.rs`) is the holde
 alone touches, of the 2D passes and of the 3D scenes: it charges each attachment through this ledger, pinned while
 the open frame holds it and transient when idle, keeps no byte bound of its own, and downgrades a
 pass, or a scene, whose attachments the hard limit refuses
-(`sample_attachments_are_shared_aged_and_bounded`). An attachment the adapter backs with no memory
-(`AdapterInfo::transient_saves_memory`) is charged no bytes, so none is refused there and the order evicts none; it goes by
-its age and with the transient class (`an_attachment_without_memory_is_charged_none`). The targets a later pass of a 3D
-scene reads are counted and not admitted, so such a scene can pass the hard limit
+(`sample_attachments_are_shared_aged_and_bounded`). The targets a later pass of a 3D scene reads are counted and not
+admitted, so such a scene can pass the hard limit
 ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2).
 
 ### §5. Report
@@ -348,7 +346,7 @@ scene reads are counted and not admitted, so such a scene can pass the hard limi
 budget, the overrun, and bytes by `MemoryHolderKind`. `RasterCounters::memory` carries the
 snapshot a frame's report takes; a frame that drew nothing (skipped, not shown) carries the
 ledger's snapshot as well, and folding two counters keeps the later snapshot unless the later one
-carries none, so a fold never publishes zeros. The `flui.frame` trace event names each holder's, and one that holds no memory is charged none
+carries none, so a fold never publishes zeros. The `flui.frame` trace event names each holder's
 bytes (`memory_<holder>_bytes`, the holder's `MemoryHolderKind::name`) and the overrun, and the
 devtools capture and timeline read them back. `GpuContext::memory()` and
 `HeadlessRenderer::memory()` read the ledger at any time, after a reclaim included, which a

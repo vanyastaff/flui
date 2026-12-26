@@ -448,8 +448,7 @@ pub enum MemoryHolderKind {
     SceneImages,
     /// The attachments one pass alone touches, the four-sample colour of a 2D
     /// pass or a 3D scene and the depth of either: pinned while the open
-    /// frame's passes hold them, transient when idle. A GPU that backs them
-    /// with no memory counts none of their bytes.
+    /// frame's passes hold them, transient when idle.
     MultisampleAttachments,
 }
 

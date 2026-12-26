@@ -12,9 +12,8 @@
 - **Revised:** 2026-12-24: the `Four` pipelines are placed in the warm-up's lists (ADR-0513 §4), where a first
   set and a deferred list held them.
 - **Revised:** 2026-12-24: §1 no longer names a shader fill among the composites with a pass of their own (ADR-0524).
-- **Revised:** 2026-12-25: §3's attachment cache serves the 3D scenes as well, an entry has a sample count, a pass
-  takes the attachments it needs together, and an attachment that holds no memory is charged none
-  ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2).
+- **Revised:** 2026-12-25: §3's attachment cache serves the 3D scenes as well, an entry has a sample count, and a pass
+  takes the attachments it needs together ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2).
 - **Superseded-by:**
   - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
     for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
@@ -326,8 +325,7 @@ ledger
 with no byte bound of its own:
 
 - each entry is charged to the ledger when it is created, counted as width times height times
-  bytes per pixel times its samples, and as nothing where the adapter says a transient attachment saves memory
-  (`AdapterInfo::transient_saves_memory`), pinned while a pass holds it and transient when idle;
+  bytes per pixel times its samples, pinned while a pass holds it and transient when idle;
 - an entry no pass took for 120 of the ledger's draw ticks goes in the ledger's pass, and the
   ledger's one order evicts idle entries, least recently used first, when the budget needs room;
 - the transient class goes on the idle release, when no window is shown and at either pressure
@@ -348,7 +346,7 @@ one-sample draw into a retained target keeps its aliased edges after the budget 
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080
 `Rgba8Unorm` target is 8,294,400 B and its attachment 33,177,600 B; at 3840x2160, 132,710,400 B,
-and a 3840x2160 `Rgba16Float` attachment 265,420,800 B. On an adapter that backs it with memory each counts toward the ledger's budget,
+and a 3840x2160 `Rgba16Float` attachment 265,420,800 B. Each counts toward the ledger's budget,
 and the ledger refuses one only past its hard limit of four budgets with everything else it
 holds (ADR-0461 §3), 1 GiB at the least, so both draw at `Four`, and a budget
 an application sets low enough that the attachment passes the limit draws its passes at `One`.

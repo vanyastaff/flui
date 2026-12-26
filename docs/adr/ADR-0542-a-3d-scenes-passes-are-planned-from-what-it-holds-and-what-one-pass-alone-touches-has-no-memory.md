@@ -92,14 +92,16 @@ caller chooses none. The accumulation pass and the composite can be had only fro
 - **What one pass alone touches comes from `SampleAttachments`,** the cache of ADR-0454 §3: the
   four-sample colour, the four-sample accumulation and weight, and the depth of a scene with
   nothing translucent. They are created with `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT`, cleared
-  as their pass begins and dropped as it ends. The 2D passes and every scene of a size take them in turn.
+  as their pass begins and dropped as it ends. Every scene of a size takes them in turn, and the 2D passes of that size
+  the colour among them; the depth of a 2D pass has another format (ADR-0481).
   One call takes all of a scene's, and the ledger admits what is missing together, so a refusal
   creates none. A format named twice is one texture: in an HDR window the opaque colour and the accumulation
   target are the same.
-- **An attachment that holds no memory is charged none.** Where the adapter says that a transient attachment saves
-  memory (`AdapterInfo::transient_saves_memory`: Metal on an Apple GPU, a Vulkan driver with lazily allocated memory),
-  an entry counts no bytes in the ledger, so none is refused there, a 2D pass's included. An adapter that saves nothing
-  or does not say, a browser, is charged every byte.
+- **The ledger charges an attachment its bytes whether or not the GPU backs it,** as it does for the 2D passes. Charging
+  none where the adapter says a transient attachment saves memory (`AdapterInfo::transient_saves_memory`) was weighed and
+  left out. It would grant a pass its attachment where the scratch that seeds it does not fit, and a refused scratch ends
+  the frame (ADR-0454 §3), where a refused attachment costs it three samples. On Vulkan the answer says only that some
+  memory type is allocated lazily, not that this image takes none.
 - **What a later pass reads is the scenes' own** (`KeptTargets`): the depth the translucent draws test against
   and the single-sampled accumulation and weight. One list holds the twelve targets of four sizes, the least
   recently used pushed out, and they age as ADR-0461 §2 says. The ledger counts them and does not admit them: a scene
@@ -141,12 +143,13 @@ The bytes are for an image of four bytes a pixel, its shadow map aside.
 - Good, because the graph holds what the 2D stages use.
 - Bad, because the kept targets are still made without asking: a translucent scene of 3840 by 2160 takes 116 MB of them
   at one sample and 216 MB at four over whatever the limit is.
+- Bad, because a budget an application sets low can have a scene drawn at one sample on a tile-based GPU for bytes no
+  memory holds, as it can a 2D pass.
 - Bad, because a fifth kind of pass is a function to write and a rule to keep, where a graph would take one more
   declaration. A post-processing chain of an application's own would be a reason to open this again.
 - Bad, because five or more sizes of translucent scenes in one frame still create their kept targets anew.
 - Bad, because nothing but the budget and the age bounds the sizes the shared attachments keep, where a cache of four sizes did: a
-  view that changes its size in every frame leaves a set in each until the ledger evicts it, or, on a GPU that backs it
-  with no memory, for 120 draws.
+  view that changes its size in every frame leaves a set in each until the ledger evicts it or 120 draws pass.
 - Neutral, because the shared attachments of a scene no frame draws go after 120 draws, as those of the 2D
   passes do, where they went after 60.
 
@@ -159,14 +162,14 @@ The bytes are for an image of four bytes a pixel, its shadow map aside.
   texture. The shadow pass is outside it.
 - `replay::scene3d::passes::tests::a_scene_refused_four_samples_draws_at_one`: the limits at which the four samples are
   admitted to the byte, refused, and refused with the depth.
-- `resources::sample_attachments::tests::an_attachment_without_memory_is_charged_none`.
 - `tests::scene3d_composite_readback::an_image_drawn_at_fewer_samples_than_asked_is_not_kept`.
 - `resources::sample_attachments::tests::a_format_named_twice_is_one_attachment`.
 - `tests::sample_pass_readback::a_scene_and_a_path_of_one_size_draw_through_one_colour`.
 - `scene3d_instancing::a_warm_frame_of_many_viewport_sizes_creates_no_texture`
   (`crates/flui-engine/tests/scene3d_instancing.rs`).
 - The order of the recorded passes, the shadow pass first: the golden `scene3d_pbr_wboit`, a lit scene with a shadow and a
-  translucent cube at four samples; `scene3d_readback` and `card_scene_readback` at one.
+  translucent cube at four samples; `translucent_meshes_composite_through_wboit_whatever_their_order` at one and at four;
+  `card_scene_readback` for the cards.
 - The memory a tile-based GPU saves is owed to a run on a device.
 
 ## Pros and cons of the options

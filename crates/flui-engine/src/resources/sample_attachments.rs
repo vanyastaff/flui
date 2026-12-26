@@ -19,11 +19,6 @@
 //! ledger's hard limit is what refuses a new entry
 //! ([`MemoryLedger::admit`]). An entry the cache drops may still be read by
 //! submitted work, so its bytes are retired, not released.
-//!
-//! On an adapter that says a transient attachment saves memory
-//! (`AdapterInfo::transient_saves_memory`), an entry is charged no bytes: none
-//! is refused and evicting one frees nothing, so its age and the transient
-//! reclaims alone end it.
 
 use std::sync::Arc;
 
@@ -77,9 +72,6 @@ pub(crate) struct AttachmentRefused {
 /// The attachments the passes of a painter take in turn.
 pub(crate) struct SampleAttachments {
     device: Arc<wgpu::Device>,
-    /// Whether the adapter backs an attachment with no memory, so that an entry
-    /// is charged nothing.
-    is_memoryless: bool,
     entries: Vec<Entry>,
     /// The bytes of `entries`.
     held_bytes: u64,
@@ -96,15 +88,8 @@ pub(crate) struct SampleAttachments {
 
 impl SampleAttachments {
     pub(crate) fn new(device: Arc<wgpu::Device>) -> Self {
-        let adapter = device.adapter_info();
-        Self::on(device, &adapter)
-    }
-
-    /// [`Self::new`] on a device of `adapter`.
-    fn on(device: Arc<wgpu::Device>, adapter: &wgpu::AdapterInfo) -> Self {
         Self {
             device,
-            is_memoryless: adapter.transient_saves_memory == Some(true),
             entries: Vec::new(),
             held_bytes: 0,
             now: DrawTick::default(),
@@ -142,8 +127,8 @@ impl SampleAttachments {
             if keys[..index].contains(key) || self.entries.iter().any(|entry| entry.key == *key) {
                 continue;
             }
-            missing = self
-                .charge(*key)
+            missing = key
+                .bytes()
                 .and_then(|bytes| missing.checked_add(bytes))
                 .ok_or_else(|| refused(u64::MAX))?;
         }
@@ -165,17 +150,9 @@ impl SampleAttachments {
         }))
     }
 
-    /// The bytes the ledger counts for the attachment of `key`: those of its
-    /// texels, and none on an adapter that backs it with no memory. `None` as
-    /// [`AttachmentKey::bytes`] answers it.
-    fn charge(&self, key: AttachmentKey) -> Option<u64> {
-        let bytes = key.bytes()?;
-        Some(if self.is_memoryless { 0 } else { bytes })
-    }
-
     fn create_entry(&mut self, key: AttachmentKey, now: DrawTick) -> wgpu::TextureView {
-        let bytes = self
-            .charge(key)
+        let bytes = key
+            .bytes()
             .expect("BUG: the ledger admitted the bytes of every attachment created");
         let label = if key.format.is_depth_stencil_format() {
             "FLUI Pass Depth Attachment"
@@ -280,8 +257,7 @@ impl MemoryHolder for SampleAttachments {
     }
 
     fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
-        // The order asks for an entry to free bytes with.
-        if class != MemoryClass::Transient || self.is_memoryless {
+        if class != MemoryClass::Transient {
             return None;
         }
         self.entries
@@ -496,62 +472,6 @@ mod tests {
             evict_aged(ledger, &mut [&mut cache]);
         }
         assert_eq!(cache.take_creations(), 2);
-    }
-
-    /// An adapter that backs an attachment with no memory is charged none for it:
-    /// the hard limit refuses no size there, the ledger's order leaves the
-    /// attachments alone, and they go by their age and by the reclaims. An
-    /// adapter that saves nothing, or does not say, is charged every byte.
-    #[test]
-    fn an_attachment_without_memory_is_charged_none() {
-        let texels = 4 * 64 * 32 * 4;
-        for (saves, charged) in [(Some(true), 0), (Some(false), texels), (None, texels)] {
-            let mut adapter =
-                wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Metal);
-            adapter.transient_saves_memory = saves;
-            let ledger = &mut MemoryLedger::default();
-            // A limit four bytes short of the attachment.
-            ledger.set_explicit_budget(Some(texels / 4 - 1));
-            let mut cache = SampleAttachments::on(crate::tests::support::noop_device(), &adapter);
-            cache.begin_draw(ledger.tick());
-            let taken = cache.take(ledger, 64, 32, [RGBA], Samples::Four);
-            assert_eq!(taken.is_ok(), charged == 0, "{saves:?}");
-
-            ledger.set_explicit_budget(None);
-            cache
-                .take(ledger, 64, 32, [RGBA], Samples::Four)
-                .expect("fits");
-            assert_eq!(ledger.measure(&mut [&mut cache]).pinned, charged);
-            assert_eq!(cache.held_bytes(), charged, "{saves:?}");
-
-            // Over its budget the ledger evicts an idle attachment where that
-            // frees something.
-            next_draw(ledger, &mut cache);
-            let _pinned = ledger.charge(MemoryHolderKind::Glyphs, MemoryClass::Pinned, 1);
-            evict_to(ledger, &mut [&mut cache], 0);
-            assert_eq!(cache.len(), usize::from(charged == 0), "{saves:?}");
-
-            cache
-                .take(ledger, 64, 32, [RGBA], Samples::Four)
-                .expect("fits");
-            for _ in 0..=IDLE_EVICTION_DRAWS {
-                next_draw(ledger, &mut cache);
-                evict_aged(ledger, &mut [&mut cache]);
-            }
-            assert_eq!(cache.len(), 0, "{saves:?}: it goes by its age");
-            cache
-                .take(ledger, 64, 32, [RGBA], Samples::Four)
-                .expect("fits");
-            cache.end_frame();
-            evict_class(ledger, &mut [&mut cache], MemoryClass::Transient);
-            assert_eq!(cache.len(), 0, "{saves:?}: a reclaim takes it");
-
-            // A size whose bytes overflow is refused whoever backs it.
-            let overflow = cache
-                .take(ledger, u32::MAX, u32::MAX, [RGBA], Samples::Four)
-                .expect_err("no texture has this size");
-            assert_eq!(overflow.requested, u64::MAX, "{saves:?}");
-        }
     }
 
     /// The colour of a scene's opaque pass and the accumulation target of its
