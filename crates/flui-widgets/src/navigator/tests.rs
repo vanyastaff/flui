@@ -440,7 +440,7 @@ fn a_refused_pop_reaches_the_routes_hook() {
 /// is named.
 #[test]
 fn history_reentrancy_and_completion_contracts() {
-    let rows: [(&str, fn()); 6] = [
+    let rows: [(&str, fn()); 7] = [
         (
             "a_flush_a_hook_cut_still_owes_the_popped_value",
             a_flush_a_hook_cut_still_owes_the_popped_value,
