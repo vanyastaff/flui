@@ -1,8 +1,10 @@
 //! [`SliverDataTable`]: a data table whose rows are built as the page shows them.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_sdk::foundation::{CreationSite, ViewKey};
+use flui_sdk::painting::styling::BoxDecoration;
 use flui_sdk::rendering::TableCellVerticalAlignment;
 use flui_sdk::view::EventOutcome;
 use flui_sdk::view::handler::value_callback;
@@ -12,7 +14,7 @@ use flui_sdk::widgets::{DecoratedSliver, RowExtent, SliverTable, SliverTableCont
 use super::table_look::{
     DEFAULT_DATA_ROW_HEIGHT, ResolvedDataTableStyle, SelectAll, TableLook, TableOptions,
 };
-use super::{DataCell, DataColumn, DataRow, RowSelectCallback, square_up_rows};
+use super::{DataCell, DataColumn, DataRow, RowSelectCallback, square_up};
 use crate::theme::Theme;
 use crate::theme_data::DataTableThemeData;
 
@@ -43,9 +45,9 @@ type Configure = Rc<dyn Fn(SliverTable) -> SliverTable>;
 ///
 /// The columns, the cells and the look are [`DataTable`](crate::DataTable)'s, with these differences:
 ///
-/// - A row is 48 logical pixels tall, or as tall as the style says, and the text of a cell that is
-///   too narrow for it ends in an ellipsis. Where the style lets a row be taller than its least
-///   height, it is as tall as its tallest cell.
+/// - A row is 48 logical pixels tall, or as tall as the style says, and the text of a cell or of a
+///   heading that is too narrow for it ends in an ellipsis. Where the style lets a row be taller
+///   than its least height, it is as tall as its tallest cell.
 /// - The columns are as wide as the first window of rows needs
 ///   ([`SliverTable`](flui_sdk::widgets::SliverTable) says when they are measured again).
 ///   [`widest`](Self::widest) names wider values of rows that come later.
@@ -113,8 +115,12 @@ impl SliverDataTable {
     }
 
     /// Builder: heights, margins, colours and text styles, each over the one of the theme's
-    /// `data_table_theme`. A heading with no colour is on the theme's surface, as the rows pass under
-    /// it.
+    /// `data_table_theme`.
+    ///
+    /// The rows pass under the heading, so it is opaque: its colour lies over the colour of the
+    /// decoration, and that over the theme's surface. A gradient and an image of the decoration do
+    /// not show through it, and a radius rounds the decoration and not the cells. The border of the
+    /// decoration is drawn over the cells and takes no room from them.
     #[must_use]
     pub fn style(mut self, style: DataTableThemeData) -> Self {
         self.style = style;
@@ -222,23 +228,37 @@ impl StatelessView for SliverDataTable {
                 style: &self.style,
                 show_bottom_border: self.show_bottom_border,
                 has_checkboxes: self.selection.is_some(),
-                cuts_text: true,
+                is_selectable: self.selection.is_some(),
+                is_lazy: true,
             },
             ctx,
         ));
         let style = &look.style;
-        let heading = style.heading_row_color;
+        // The rows pass under the heading, so its colour lies over that of the table and the page.
+        let fill = style.decoration.as_ref().and_then(|fill| fill.color);
         let surface = Theme::of(ctx).color_scheme.surface;
-        let heading = heading.map_or(surface, |color| color.blend_over(surface));
+        let heading = [fill, style.heading_row_color]
+            .into_iter()
+            .flatten()
+            .fold(surface, |under, color| color.blend_over(under));
         let square = {
-            let columns = self.columns.len();
+            let (columns, is_told) = (self.columns.len(), Rc::new(Cell::new(false)));
             move |mut row: DataRow| {
-                square_up_rows(std::slice::from_mut(&mut row), columns);
+                if let Some(found) = square_up(&mut row, columns)
+                    && !is_told.replace(true)
+                {
+                    tracing::warn!(
+                        expected = columns,
+                        found,
+                        "SliverDataTable: a row does not have one cell per column; missing cells \
+                         are empty and extra ones are dropped. Give every row one cell per column."
+                    );
+                }
                 row
             }
         };
         let row = {
-            let (look, row) = (Rc::clone(&look), Rc::clone(&self.row));
+            let (look, row, square) = (Rc::clone(&look), Rc::clone(&self.row), square.clone());
             move |index| look.row(index, &square(row(index)))
         };
         let mut table = SliverTable::new(look.tracks(), row_extent(style), self.row_count, row)
@@ -259,23 +279,26 @@ impl StatelessView for SliverDataTable {
             .configure
             .iter()
             .fold(table, |table, configure| configure(table));
-        match style.decoration.clone() {
-            Some(decoration) => DecoratedSliver::new(decoration).child(table).boxed(),
-            None => table.boxed(),
-        }
+        // The two are there without a decoration too: one that comes or goes keeps the rows. The
+        // heading hides what is under it, so the border is over it.
+        let mut behind = style.decoration.clone().unwrap_or_default();
+        let border = BoxDecoration::new()
+            .set_border(behind.border.take())
+            .set_border_radius(behind.border_radius);
+        DecoratedSliver::new(border)
+            .foreground()
+            .child(DecoratedSliver::new(behind).child(table))
     }
 }
 
-/// One height for all the rows, or as each needs between its least height and its most. Rows of no
-/// height at all are as tall as by default.
+/// One height for all the rows, or as each needs between its least height and its most.
 fn row_extent(style: &ResolvedDataTableStyle) -> RowExtent {
     let (least, most) = (style.data_row_min_height, style.data_row_max_height);
-    if least < most {
-        let estimate = most.min(DEFAULT_DATA_ROW_HEIGHT);
-        RowExtent::content(if least > 0.0 { least } else { estimate })
-    } else if least > 0.0 {
+    if least == most {
         RowExtent::fixed(least)
+    } else if least > 0.0 {
+        RowExtent::content(least)
     } else {
-        RowExtent::fixed(DEFAULT_DATA_ROW_HEIGHT)
+        RowExtent::content(most.min(DEFAULT_DATA_ROW_HEIGHT))
     }
 }

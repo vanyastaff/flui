@@ -569,6 +569,30 @@ fn selection_control_contracts() {
             data_table::a_data_row_min_height_above_default_expands_max_height_without_panicking,
         ),
         (
+            "data_table::a later column starts half the spacing in",
+            data_table::a_later_column_starts_half_the_spacing_in,
+        ),
+        (
+            "data_table::a row that cannot be selected is disabled without checkboxes too",
+            data_table::a_row_that_cannot_be_selected_is_disabled_without_checkboxes_too,
+        ),
+        (
+            "sliver_data_table::each heading is one column header",
+            sliver_data_table::each_heading_is_one_column_header,
+        ),
+        (
+            "sliver_data_table::the decoration shows at the heading",
+            sliver_data_table::the_decoration_shows_at_the_heading,
+        ),
+        (
+            "sliver_data_table::a decoration that comes keeps the rows",
+            sliver_data_table::a_decoration_that_comes_keeps_the_rows,
+        ),
+        (
+            "sliver_data_table::a row of no height is as tall as by default",
+            sliver_data_table::a_row_of_no_height_is_as_tall_as_by_default,
+        ),
+        (
             "sliver_data_table::a lazy table stands where a data table does",
             sliver_data_table::a_lazy_table_stands_where_a_data_table_does,
         ),

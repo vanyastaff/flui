@@ -677,7 +677,7 @@ pub struct RadioThemeData {
 /// Overrides the M3 token defaults of [`DataTable`](crate::DataTable) and
 /// [`SliverDataTable`](crate::SliverDataTable), one field
 /// at a time — an unset field here still falls through to `DataTable`'s own
-/// M3 default table (see `data_table.rs`'s `DEFAULT_*` constants), it does
+/// M3 default table (see the `DEFAULT_*` constants of `data_table/table_look.rs`), it does
 /// not blank the whole slot.
 ///
 /// Narrowed to the fields FLUI's `DataTable` actually consumes. Named deferrals (no consumer in FLUI's `DataTable` yet — see

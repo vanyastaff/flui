@@ -11,15 +11,17 @@ use flui_material::{
 };
 use flui_objects::{RenderCenter, RenderParagraph};
 use flui_protocol::wire::{Checked, Role};
-use flui_sdk::foundation::ValueKey;
+use flui_sdk::foundation::{TextDirection, ValueKey};
 use flui_sdk::geometry::{Rect, Size};
 use flui_sdk::painting::DrawOp;
-use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::WidgetStateProperty;
-use flui_sdk::widgets::{CustomScrollView, RevealAlignment, SliverTableController, Text};
+use flui_sdk::widgets::{
+    CustomScrollView, Directionality, RevealAlignment, SliverTableController, Text,
+};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -139,17 +141,42 @@ pub fn a_lazy_table_stands_where_a_data_table_does() {
             .iter()
             .map(|text| (cell(t, text), label(t, text)))
             .collect();
-        (centred, texts)
+        let divider = ThemeData::light().color_scheme.outline_variant;
+        let mut dividers: Vec<f64> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Line { p1, paint, .. } if paint.color == divider => {
+                    Some(command.transform.transform_point(p1.x, p1.y).1)
+                }
+                DrawOp::Rect { rect, paint } if paint.color == divider => {
+                    Some(command.transform.transform_rect(rect).top())
+                }
+                _ => None,
+            })
+            .collect();
+        dividers.sort_by(f64::total_cmp);
+        assert_ne!(dividers, [] as [f64; 0]);
+        (centred, texts, dividers)
     };
-    for (name, theme_table) in [("the defaults", None), ("a style", Some(styled))] {
+    let cases = [
+        ("the defaults", None, TextDirection::Ltr, false),
+        ("a style", Some(styled.clone()), TextDirection::Ltr, true),
+        ("right to left", Some(styled), TextDirection::Rtl, false),
+    ];
+    for (name, theme_table, direction, bottom) in cases {
         let theme = || {
             let mut theme = ThemeData::light();
             theme.data_table_theme.clone_from(&theme_table);
             theme
         };
-        let mut eager = window(boxed_page(
-            theme(),
-            DataTable::new(columns(), rows().collect()),
+        let mut eager = window(Directionality::new(
+            direction,
+            boxed_page(
+                theme(),
+                DataTable::new(columns(), rows().collect()).show_bottom_border(bottom),
+            ),
         ));
         let expected = places(&mut eager);
         eager.finish();
@@ -158,8 +185,9 @@ pub fn a_lazy_table_stands_where_a_data_table_does() {
             row(index).on_select_changed(|_, _| {})
         })
         .selection(RowSelection::None)
+        .show_bottom_border(bottom)
         .on_select_all(|_, _| {});
-        let mut lazy = window(page(theme(), table));
+        let mut lazy = window(Directionality::new(direction, page(theme(), table)));
         assert_eq!(places(&mut lazy), expected, "{name}");
         lazy.finish();
     }
@@ -206,11 +234,14 @@ pub fn only_the_rows_near_the_window_are_built() {
 }
 
 /// A text that is longer than its cell ends in an ellipsis on one line, and assistive technology
-/// reads the whole of it. A text that names its own overflow keeps it, and so does the heading.
+/// reads the whole of it. A text that names its own overflow keeps it. A heading ends the same way.
 pub fn a_cell_wider_than_its_column_ends_in_an_ellipsis() {
     const LONG: &str = "A name that is much longer than the column it stands in";
     let table = SliverDataTable::new(
-        vec![text_column("Name").column_width(TrackSize::Fixed(200.0))],
+        vec![
+            text_column("A heading that is longer than the column it stands in, as the name is")
+                .column_width(TrackSize::Fixed(200.0)),
+        ],
         2,
         |index| match index {
             0 => DataRow::new(vec![text_cell(LONG)]),
@@ -226,6 +257,9 @@ pub fn a_cell_wider_than_its_column_ends_in_an_ellipsis() {
     assert!(cut.ends_with('…') && cut.len() < LONG.len(), "{cut}");
     assert_eq!(*lines, 1);
     assert!(texts.contains(&("Short".to_owned(), 1)), "{texts:?}");
+    let heading = texts.iter().find(|(text, _)| text.starts_with("A heading"));
+    let (cut, lines) = heading.expect("the heading is shown");
+    assert!(cut.ends_with('…') && *lines == 1, "{texts:?}");
     assert_eq!(cell(&mut t, LONG).height(), 48.0, "found by its whole name");
     t.finish();
 }
@@ -303,7 +337,16 @@ pub fn a_tap_on_a_row_selects_it() {
     t.tap(&find::text("Row 1"));
     t.tap(&find::text("Select row 3"));
     assert_eq!(*asked.borrow(), [(1, false), (2, true)]);
-    checkboxes(&mut t);
+    let states: Vec<_> = checkboxes(&mut t)
+        .into_iter()
+        .map(|(_, state)| state)
+        .collect();
+    let [off, on] = [Some(Checked::False), Some(Checked::True)];
+    assert_eq!(
+        states,
+        [off, on, off],
+        "the application has not changed its data"
+    );
     t.finish();
 }
 
@@ -330,33 +373,59 @@ pub fn the_heading_hides_the_rows_under_it() {
 /// The columns stay as the first window measured them, until the data says that it is another or
 /// the look of the cells changes.
 pub fn the_columns_are_measured_again_for_other_data_and_another_look() {
-    let table = |name: &'static str, version: u32, font_size: f64| {
-        SliverDataTable::new(
-            vec![text_column("Name"), text_column("Note")],
-            50,
-            move |_| DataRow::new(vec![text_cell(name), text_cell("-")]),
-        )
-        .measured_by(version)
-        .style(DataTableThemeData {
-            data_text_style: Some(TextStyle::new().with_font_size(font_size)),
-            ..DataTableThemeData::default()
+    let table = |name: &'static str, version: u32, look: DataTableThemeData| {
+        let columns = vec![
+            text_column("Id"),
+            text_column("A heading"),
+            text_column("Note"),
+        ];
+        SliverDataTable::new(columns, 50, move |_| {
+            DataRow::new(vec![text_cell("-"), text_cell(name), text_cell("-")])
         })
+        .measured_by(version)
+        .style(look)
     };
-    let width = |t: &mut Tester| cell(t, "Name").width();
+    // The one in the middle has no margin of the table, which takes from it.
+    let width = |t: &mut Tester| cell(t, "A heading").width();
     let show = |t: &mut Tester, table| {
         t.replace_root(page(ThemeData::light(), table));
         t.pump();
     };
-    let mut t = mount(table("A name of some length", 0, 14.0));
+    let plain = DataTableThemeData::default;
+    let (short, long) = ("A name", "A name of some more length");
+    let mut t = mount(table(short, 0, plain()));
     let first = width(&mut t);
-    show(&mut t, table("A name of some more length", 0, 14.0));
+    show(&mut t, table(long, 0, plain()));
     assert_eq!(width(&mut t), first, "the same data by its version");
-    show(&mut t, table("A name of some more length", 1, 14.0));
+    show(&mut t, table(long, 1, plain()));
     let second = width(&mut t);
     assert!(second > first, "{second} for other data");
-    show(&mut t, table("A name of some more length", 1, 20.0));
-    assert!(width(&mut t) > second, "a larger text");
     t.finish();
+
+    let large = || Some(TextStyle::new().with_font_size(30.0));
+    let data_text = DataTableThemeData {
+        data_text_style: large(),
+        ..plain()
+    };
+    let heading_text = DataTableThemeData {
+        heading_text_style: large(),
+        ..plain()
+    };
+    let margin = DataTableThemeData {
+        horizontal_margin: Some(60.0),
+        ..plain()
+    };
+    let spacing = DataTableThemeData {
+        column_spacing: Some(90.0),
+        ..plain()
+    };
+    for look in [data_text, heading_text, margin, spacing] {
+        let mut t = mount(table(short, 0, plain()));
+        show(&mut t, table(short, 0, look.clone()));
+        let other = width(&mut t);
+        assert_ne!(other, first, "{look:?}");
+        t.finish();
+    }
 }
 
 /// `widest` names a value of a row that is not built, and is not shown.
@@ -440,4 +509,97 @@ pub fn a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row()
     t.wait_settled();
     assert_eq!(cell(&mut t, "Row 99").bottom(), WINDOW);
     t.finish();
+}
+
+/// Each heading is one column header, named by its label, and not one inside another.
+pub fn each_heading_is_one_column_header() {
+    let mut t = mount(SliverDataTable::new(columns(), 3, row));
+    let headers = t.find_all(&find::role(Role::ColumnHeader).all());
+    let names: Vec<_> = headers
+        .iter()
+        .map(|found| found.node.name.as_deref())
+        .collect();
+    assert_eq!(names, [Some("Name"), Some("Age")]);
+    t.finish();
+}
+
+/// A colour of the decoration shows under the heading's, and its border is drawn over the cells.
+pub fn the_decoration_shows_at_the_heading() {
+    let surface = ThemeData::light().color_scheme.surface;
+    let (fill, tint) = (Color::rgba(0, 0, 255, 128), Color::rgba(255, 0, 0, 64));
+    let edge = Color::rgb(0, 128, 0);
+    let style = DataTableThemeData {
+        heading_row_color: Some(WidgetStateProperty::all(Some(tint))),
+        decoration: Some(BoxDecoration::with_color(fill).set_border(Some(Border::all(
+            BorderSide::new(edge, 1.0, BorderStyle::Solid),
+        )))),
+        ..DataTableThemeData::default()
+    };
+    let mut t = mount(SliverDataTable::new(columns(), 3, row).style(style));
+    let ops: Vec<DrawOp> = t
+        .frame()
+        .draw_list()
+        .iter()
+        .map(|command| command.op.clone())
+        .collect();
+    let heading = tint.blend_over(fill.blend_over(surface));
+    let heading = ops.iter().position(|op| {
+        matches!(op, DrawOp::Rect { rect, paint }
+            if paint.color == heading && rect.height() == 56.0)
+    });
+    let border = ops.iter().rposition(|op| match op {
+        DrawOp::Line { paint, .. }
+        | DrawOp::Rect { paint, .. }
+        | DrawOp::RRect { paint, .. }
+        | DrawOp::DRRect { paint, .. }
+        | DrawOp::Path { paint, .. } => paint.color == edge,
+        _ => false,
+    });
+    let (heading, border) = (heading.expect("a heading"), border.expect("a border"));
+    assert!(heading < border, "{heading} then {border}: {ops:?}");
+    t.finish();
+}
+
+/// A decoration that comes or goes keeps the state of the rows.
+pub fn a_decoration_that_comes_keeps_the_rows() {
+    let made = Rc::new(RefCell::new(Vec::new()));
+    let table = |decoration: Option<BoxDecoration>| {
+        let made = Rc::clone(&made);
+        SliverDataTable::new(vec![text_column("Name")], 3, move |name| {
+            let made = Rc::clone(&made);
+            DataRow::new(vec![DataCell::new(Name { name, made })])
+        })
+        .style(DataTableThemeData {
+            decoration,
+            ..DataTableThemeData::default()
+        })
+    };
+    let mut t = mount(table(None));
+    let first = made.borrow().clone();
+    for decoration in [Some(BoxDecoration::with_color(Color::RED)), None] {
+        t.replace_root(page(ThemeData::light(), table(decoration)));
+        t.pump();
+    }
+    assert_eq!(*made.borrow(), first);
+    t.finish();
+}
+
+/// A row of no height is as tall as by default, and so are its cells. One with no least height
+/// alone is as tall as its text.
+pub fn a_row_of_no_height_is_as_tall_as_by_default() {
+    let rows = |most: f64| {
+        let table = SliverDataTable::new(columns(), 2, row).style(DataTableThemeData {
+            data_row_min_height: Some(0.0),
+            data_row_max_height: Some(most),
+            ..DataTableThemeData::default()
+        });
+        let mut t = mount(table);
+        let (cell, glyphs) = (cell(&mut t, "Row 0"), label(&mut t, "Row 0"));
+        assert!(glyphs.height() > 10.0, "{glyphs:?}");
+        t.finish();
+        (cell.height(), glyphs.height())
+    };
+    assert_eq!(rows(0.0).0, 48.0);
+    let (tall, text) = rows(f64::INFINITY);
+    assert!((tall - text).abs() < 1.0, "{tall} for a text of {text}");
 }

@@ -1097,7 +1097,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Apps that want every label of a table or a toolbar to end in an ellipsis, or that show the whole text in a tooltip only where it is cut · **Parity:** none (text layout has no row)
 
-- `Text` and `RichText` take their `TextOverflow` themselves (ADR-0503 §1). No value above them in the tree sets it: `DefaultTextStyle` is what the components of a catalog insert for a style of their own, and one that carried an overflow would unset the one of the tree above it.
+- `DefaultTextStyle::overflow` sets what the texts below it do with what does not fit, and a component's own `DefaultTextStyle` between them unsets it: a Material `Card`, `ListTile` or button inserts one for its style. The labels of a toolbar's buttons so name their `TextOverflow` one by one.
 - `TextPainter::hidden_text` tells which text an ellipsis stands for, and no widget passes it on, so an application cannot show a tooltip for the labels that are cut and none for those that fit ([flutter 116790](https://github.com/flutter/flutter/issues/116790)).
 - The entry closes when a subtree can be given an overflow that a component inside it does not unset, and when an application can learn from the widget that its text is cut, each with a scenario.
 

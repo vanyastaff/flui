@@ -84,6 +84,9 @@ impl DefaultTextStyle {
     }
 
     /// What descendant runs that set none do with what their box cannot show.
+    ///
+    /// A `DefaultTextStyle` inside this one that names no overflow unsets it, as it does the
+    /// alignment and the line limit: a Material `ListTile` or `Card` below is such a point.
     #[must_use]
     pub fn overflow(mut self, overflow: TextOverflow) -> Self {
         self.ambient.overflow = Some(overflow);

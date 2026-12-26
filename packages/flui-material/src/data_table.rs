@@ -332,7 +332,20 @@ impl DataTable {
     /// rejecting is this library's rule for caller configuration.
     #[track_caller]
     pub fn new(columns: Vec<DataColumn>, mut rows: Vec<DataRow>) -> Self {
-        square_up_rows(&mut rows, columns.len());
+        let expected = columns.len();
+        let found: Vec<usize> = rows
+            .iter_mut()
+            .filter_map(|row| square_up(row, expected))
+            .collect();
+        if !found.is_empty() {
+            tracing::warn!(
+                expected,
+                ?found,
+                "DataTable: the rows do not all have one cell per column; short rows \
+                 are padded with empty cells and extra cells are dropped. Give every \
+                 row one cell per column."
+            );
+        }
         Self {
             columns: columns.into(),
             rows,
@@ -479,28 +492,13 @@ fn selection_summary(rows: &[DataRow]) -> (bool, bool) {
     (all_checked, some_checked)
 }
 
-/// Makes every row exactly `columns` cells long, padding with empty cells and
-/// dropping extras, and warns once per construction when it changes anything.
-fn square_up_rows(rows: &mut [DataRow], columns: usize) {
-    if rows.iter().all(|row| row.cells.len() == columns) {
-        return;
-    }
-
-    let found: Vec<usize> = rows.iter().map(|row| row.cells.len()).collect();
-    tracing::warn!(
-        expected = columns,
-        ?found,
-        "DataTable: the rows do not all have one cell per column; short rows \
-         are padded with empty cells and extra cells are dropped. Give every \
-         row one cell per column."
-    );
-
-    for row in rows {
-        row.cells.truncate(columns);
-        while row.cells.len() < columns {
-            row.cells.push(DataCell::new(SizedBox::shrink()));
-        }
-    }
+/// Makes `row` exactly `columns` cells long, padding with empty cells and dropping extras. Answers
+/// how many it had when that is another number.
+fn square_up(row: &mut DataRow, columns: usize) -> Option<usize> {
+    let found = row.cells.len();
+    row.cells
+        .resize_with(columns, || DataCell::new(SizedBox::shrink()));
+    (found != columns).then_some(found)
 }
 
 impl StatelessView for DataTable {
@@ -513,7 +511,8 @@ impl StatelessView for DataTable {
                 style: &self.style,
                 show_bottom_border: self.show_bottom_border,
                 has_checkboxes,
-                cuts_text: false,
+                is_selectable: any_row_selectable,
+                is_lazy: false,
             },
             ctx,
         );

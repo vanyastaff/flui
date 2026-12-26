@@ -48,9 +48,11 @@ pub(super) struct TableOptions<'a> {
     pub(super) show_bottom_border: bool,
     /// Whether a column of checkboxes leads the others.
     pub(super) has_checkboxes: bool,
-    /// Whether the text of a data cell that is too narrow for it ends in an ellipsis, unless the
-    /// text says otherwise.
-    pub(super) cuts_text: bool,
+    /// Whether a row can be selected: one that cannot is then disabled, with a checkbox or without.
+    pub(super) is_selectable: bool,
+    /// Whether a `SliverTable` lays the rows out. It announces the headings itself, and its columns
+    /// are not measured for every row, so a text that is too wide for its column ends in an ellipsis.
+    pub(super) is_lazy: bool,
 }
 
 /// The columns, the resolved style and the ambient values that every row of a table is built by.
@@ -59,7 +61,8 @@ pub(super) struct TableLook {
     pub(super) style: ResolvedDataTableStyle,
     has_checkboxes: bool,
     show_bottom_border: bool,
-    cuts_text: bool,
+    is_selectable: bool,
+    is_lazy: bool,
     divider: BorderSide,
     /// The cells resolve their start and end edges against it before `Container` and `Padding`,
     /// which take physical geometry.
@@ -71,12 +74,18 @@ pub(super) struct TableLook {
 impl TableLook {
     pub(super) fn read(options: &TableOptions<'_>, ctx: &dyn BuildContext) -> Self {
         let theme = Theme::of(ctx);
-        let style = resolve_style(options.style, &theme);
+        let mut style = resolve_style(options.style, &theme);
+        if options.is_lazy && style.data_row_max_height == 0.0 {
+            // An extent of a lazy row is above zero.
+            style.data_row_min_height = DEFAULT_DATA_ROW_HEIGHT;
+            style.data_row_max_height = DEFAULT_DATA_ROW_HEIGHT;
+        }
         Self {
             columns: Rc::clone(options.columns),
             has_checkboxes: options.has_checkboxes,
             show_bottom_border: options.show_bottom_border,
-            cuts_text: options.cuts_text,
+            is_selectable: options.is_selectable,
+            is_lazy: options.is_lazy,
             divider: row_border_side(&theme.color_scheme, style.divider_thickness),
             style,
             direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
@@ -116,23 +125,18 @@ impl TableLook {
             }
             None => flui_sdk::widgets::SizedBox::shrink().boxed(),
         });
-        let labels = self.columns.iter().enumerate().map(|(index, column)| {
-            header_cell(
-                column.label.clone(),
-                column.numeric,
-                self.padding(index),
-                self.direction,
-                self.style.heading_text_style.clone(),
-                self.style.heading_row_height,
-            )
-        });
+        let labels = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| self.heading_cell(column, self.padding(index)));
         let decoration = row_decoration(0, self.show_bottom_border, color, self.divider);
         TableRow::new(checkbox.into_iter().chain(labels).collect()).decoration(decoration)
     }
 
     /// The row of the data at `index`, which has a cell for each column.
     pub(super) fn row(&self, index: usize, row: &DataRow) -> TableRow {
-        let is_disabled = self.has_checkboxes && row.on_select_changed.is_none();
+        let is_disabled = self.is_selectable && row.on_select_changed.is_none();
         let color = resolve_row_color(
             self.style.data_row_color.as_ref(),
             &self.style.default_row_color,
@@ -190,6 +194,30 @@ impl TableLook {
         )
     }
 
+    /// A heading cell: the column's label, end-aligned when [`DataColumn::numeric`] and
+    /// start-aligned otherwise, at the resolved heading text style and row height (sorting arrow
+    /// omitted: see [`DataTable`]'s docs).
+    fn heading_cell(&self, column: &DataColumn, padding: EdgeInsets) -> BoxedView {
+        let style = &self.style;
+        let mut text =
+            DefaultTextStyle::new(style.heading_text_style.clone(), column.label.clone());
+        if self.is_lazy {
+            text = text.overflow(TextOverflow::Ellipsis).max_lines(1);
+        }
+        let cell = Container::new()
+            .padding(padding)
+            .height(style.heading_row_height)
+            .alignment(cell_alignment(column.numeric, self.direction))
+            .child(text);
+        if self.is_lazy {
+            return cell.boxed();
+        }
+        Semantics::new()
+            .role(SemanticsRole::ColumnHeader)
+            .child(cell)
+            .boxed()
+    }
+
     /// A data cell: the cell's child, end-aligned when [`DataColumn::numeric`] and start-aligned
     /// otherwise, at the resolved data text style and row height range, wrapped in an [`InkWell`]
     /// when the cell or its row is tappable (edit icon and placeholder omitted, see [`DataTable`]).
@@ -208,7 +236,7 @@ impl TableLook {
             style.data_row_max_height,
         );
         let mut text = DefaultTextStyle::new(style.data_text_style.clone(), cell.child.clone());
-        if self.cuts_text {
+        if self.is_lazy {
             text = text.overflow(TextOverflow::Ellipsis);
             if style.data_row_min_height == style.data_row_max_height {
                 text = text.max_lines(1);
@@ -623,30 +651,6 @@ fn row_checkbox_cell(
         None => content,
     };
     TableCell::new(TableCellVerticalAlignment::Fill, wrapped).boxed()
-}
-
-/// A heading cell: the column's label, end-aligned when [`DataColumn::numeric`]
-/// and start-aligned otherwise, at the resolved heading text style and row
-/// height (sorting arrow omitted: see [`DataTable`]'s docs).
-fn header_cell(
-    label: BoxedView,
-    numeric: bool,
-    padding: EdgeInsets,
-    direction: TextDirection,
-    text_style: TextStyle,
-    height: f64,
-) -> BoxedView {
-    let alignment = cell_alignment(numeric, direction);
-    Semantics::new()
-        .role(SemanticsRole::ColumnHeader)
-        .child(
-            Container::new()
-                .padding(padding)
-                .height(height)
-                .alignment(alignment)
-                .child(DefaultTextStyle::new(text_style, label)),
-        )
-        .boxed()
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{Tester, find};
 use flui_view::IntoView;
-use flui_widgets::{DefaultTextStyle, Text};
+use flui_widgets::{AnimatedDefaultTextStyle, DefaultTextStyle, Text};
 
 const NAME: &str = "Quarterly report for the board.pdf";
 
@@ -171,4 +171,8 @@ fn a_text_takes_the_overflow_of_the_style_around_it() {
     let own = Text::new(NAME).overflow(TextOverflow::StartEllipsis);
     let cut = text(around(own));
     assert!(cut.starts_with('…'), "{cut}");
+    let animated = AnimatedDefaultTextStyle::new(TextStyle::new(), Text::new(NAME));
+    let animated = animated.overflow(TextOverflow::Ellipsis).max_lines(1);
+    let cut = text(page(animated, 100.0, 100.0));
+    assert!(cut.ends_with('…'), "{cut}");
 }

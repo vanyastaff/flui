@@ -58,7 +58,7 @@ impl ViewState<Orders> for OrdersState {
     }
 }
 
-/// `orders` in three columns, one of them as wide as its content, with a checkbox in each row.
+/// `orders` in three columns, each as wide as its content, with a checkbox in each row.
 fn table(orders: Rc<[u32]>) -> SliverDataTable {
     let columns = vec![
         DataColumn::new(Text::new("Order")),

@@ -20,8 +20,10 @@ use flui_material::{
 use flui_objects::{RenderCenter, RenderPadding, RenderParagraph};
 use flui_protocol::wire::Role;
 use flui_sdk::geometry::{Rect, Size};
+use flui_sdk::painting::DrawOp;
+use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::objects::TrackSize;
-use flui_sdk::widgets::Text;
+use flui_sdk::widgets::{Text, WidgetState, WidgetStateProperty, WidgetStates};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -351,5 +353,59 @@ pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking(
         size.height >= 120.0,
         "56px heading + >=64px data row must lay out to >=120px without clamping min>max, got {size:?}"
     );
+    t.finish();
+}
+
+/// Among rows that can be selected, one that cannot has the colour of a disabled row, with the
+/// column of checkboxes and without it.
+pub fn a_row_that_cannot_be_selected_is_disabled_without_checkboxes_too() {
+    let disabled = Color::rgb(1, 2, 3);
+    for shows_checkboxes in [true, false] {
+        let color = WidgetStateProperty::resolve_with(move |states: &WidgetStates| {
+            states
+                .contains_state(WidgetState::Disabled)
+                .then_some(disabled)
+        });
+        let rows = vec![
+            DataRow::new(vec![text_cell("Ada")]).on_select_changed(|_, _| {}),
+            DataRow::new(vec![text_cell("Grace")]),
+        ];
+        let table = DataTable::new(vec![text_column("Name")], rows)
+            .show_checkbox_column(shows_checkboxes)
+            .data_row_color(color);
+        let mut t = mount(ThemeData::light(), table);
+        t.pump();
+        const GRACE: f64 = 56.0 + 48.0;
+        let filled: Vec<f64> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Rect { rect, paint } if paint.color == disabled => Some(rect.top()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(filled, [GRACE], "checkboxes: {shows_checkboxes}");
+        if shows_checkboxes {
+            let boxes = t.find_all(&find::role(Role::CheckBox).all());
+            assert!(boxes.iter().all(|found| found.node.name.is_some()));
+        }
+        t.finish();
+    }
+}
+
+/// A column after the first starts half the spacing in, and the last ends at the table's margin.
+pub fn a_later_column_starts_half_the_spacing_in() {
+    let columns = ["Name", "Town"].map(text_column).to_vec();
+    let rows = vec![DataRow::new(vec![text_cell("Ada"), text_cell("London")])];
+    let table = DataTable::new(columns, rows)
+        .column_spacing(20.0)
+        .horizontal_margin(30.0);
+    let mut t = mount(ThemeData::light(), table);
+    let inset = |t: &mut Tester, text| label(t, text).left() - cell(t, text).left();
+    assert_eq!(inset(&mut t, "Name"), 30.0);
+    assert_eq!(inset(&mut t, "Town"), 10.0);
+    let (town, glyphs) = (cell(&mut t, "Town"), label(&mut t, "London"));
+    assert_eq!(town.right() - glyphs.right(), 30.0);
     t.finish();
 }
