@@ -558,8 +558,8 @@ fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
 /// a GPU time, and not to tell a window the owner gave up that nothing was presented (ADR-0305 §9).
 /// The frame settles all the same.
 ///
-/// Red-check: contain the calls after the draw without asking whether the executor lives, and each
-/// row fails.
+/// Red-check: contain the calls after the draw without asking whether the executor lives, and the
+/// first of them panics into the settlement.
 #[test]
 fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
     type Answer = fn() -> ScriptedAnswer;

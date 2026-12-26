@@ -407,7 +407,10 @@ impl<B: RasterBackend> Turn<'_, B> {
             if let Some(size) = size {
                 size.commit(&mut state);
             }
-            (self.failures.held.take()).and_then(|failure| state.hold_failure(failure))
+            self.failures
+                .held
+                .take()
+                .and_then(|failure| state.hold_failure(failure))
         };
         retire(None, extra, self.first);
         self.finish();
@@ -618,7 +621,11 @@ impl<B: RasterBackend> Turn<'_, B> {
         }
         // Held before the settlement, which carries the mark of every panic held since the slot's
         // last one.
-        let extra = (self.failures.held.take()).and_then(|failure| state.hold_failure(failure));
+        let extra = self
+            .failures
+            .held
+            .take()
+            .and_then(|failure| state.hold_failure(failure));
         state.count_ticks(0, passed_over);
         state.tracks_cut &= !stands_on_screen(ending.status);
         // A moving scene is drawn again at its next tick, which asks for nobody.
@@ -675,6 +682,10 @@ impl<B: RasterBackend> Turn<'_, B> {
             reports,
             ..
         } = self;
+        debug_assert!(
+            failures.held.is_none(),
+            "BUG: a turn finished before its record took its failure"
+        );
         for spare in failures.spare {
             retire(None, Some(spare), first);
         }
