@@ -147,7 +147,7 @@ fn singular_values(map: DMat3, image: DVec3) -> [f64; 2] {
     let determinant = dx.perp_dot(dy).abs();
     let discriminant = (sum * sum - 4.0 * determinant * determinant).max(0.0);
     let greatest = f64::midpoint(sum, discriminant.sqrt()).sqrt();
-    [greatest, determinant / greatest]
+    [greatest, determinant / greatest.max(f64::MIN_POSITIVE)]
 }
 
 /// The corners of `rect`, in winding order.
