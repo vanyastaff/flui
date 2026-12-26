@@ -2,6 +2,7 @@
 //! (ADR-0538 §5 and §6).
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -46,6 +47,15 @@ fn fixed(controller: &SliverTableController) -> SliverTable {
     table(1_000, RowExtent::fixed(40.0), |_| 40.0).controller(controller.clone())
 }
 
+/// Rows whose height changes every hundred, so that no window of them says how tall the others are.
+fn by_hundreds(index: usize) -> f64 {
+    if (index / 100).is_multiple_of(2) {
+        30.0
+    } else {
+        90.0
+    }
+}
+
 /// A 400 by 400 window over `view`.
 fn mounted(view: impl IntoView) -> Tester {
     let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(view));
@@ -87,15 +97,15 @@ fn reveal_puts_an_unbuilt_row_below_the_header_and_keeps_the_focus() {
     t.finish();
 }
 
-/// The rows are three times as tall as the table was told, or a third: the frames that measure
-/// them put the row at its place.
+/// The rows of the first window say nothing of those around the revealed one, which are three times
+/// as tall, or a third: the frames that measure them put the row at its place.
 #[test]
 fn a_row_of_an_estimated_height_reaches_its_place() {
     let heights: [(f64, HeightOf); 2] = [
-        (20.0, |index| 50.0 + (index % 3) as f64 * 10.0),
-        (120.0, |index| 30.0 + (index % 3) as f64 * 10.0),
+        (20.0, by_hundreds),
+        (120.0, |index| if index < 100 { 90.0 } else { 30.0 }),
     ];
-    for (estimate, height) in heights {
+    for ((estimate, height), asked) in heights.into_iter().flat_map(|of| [(of, 1), (of, 2)]) {
         for alignment in [
             RevealAlignment::Leading,
             RevealAlignment::Center,
@@ -107,20 +117,25 @@ fn a_row_of_an_estimated_height_reaches_its_place() {
             let mut t = mounted(CustomScrollView::new(
                 (rows.controller(controller.clone()),),
             ));
-            assert_eq!(controller.reveal(500, alignment), Ok(()));
+            // Asked twice before a frame, it is still on its way.
+            for _ in 0..asked {
+                assert_eq!(controller.reveal(500, alignment), Ok(()));
+            }
             for _ in 0..10 {
                 t.pump();
             }
             let last = 400.0 - height(500);
+            let at = top(&mut t, 500);
             let expected = match alignment {
                 RevealAlignment::Leading => HEADER,
                 RevealAlignment::Center => f64::midpoint(HEADER, last),
-                _ => last,
+                RevealAlignment::Trailing => last,
+                // It shows whole.
+                _ => at.clamp(HEADER, last),
             };
-            let at = top(&mut t, 500);
             assert!(
                 (at - expected).abs() <= 0.5,
-                "estimate {estimate}, {alignment:?}: {at} and not {expected}"
+                "estimate {estimate}, {alignment:?}, asked {asked}: {at} and not {expected}"
             );
             t.finish();
         }
@@ -132,7 +147,7 @@ fn a_row_of_an_estimated_height_reaches_its_place() {
 fn a_reveal_gives_way_to_what_moves_the_page_next() {
     let controller = SliverTableController::new();
     let scroll = ScrollController::new();
-    let rows = table(1_000, RowExtent::content(20.0), |_| 60.0).controller(controller.clone());
+    let rows = table(1_000, RowExtent::content(20.0), by_hundreds).controller(controller.clone());
     let mut t = mounted(CustomScrollView::new((rows,)).controller(scroll.clone()));
     assert_eq!(controller.reveal(500, RevealAlignment::Trailing), Ok(()));
     scroll.jump_to(0.0).expect("no build is running");
@@ -148,8 +163,8 @@ fn a_reveal_gives_way_to_what_moves_the_page_next() {
     }
     assert!((top(&mut t, 200) - HEADER).abs() <= 0.5);
 
-    // An animation that has the page has not moved it in its first frame.
-    assert_eq!(controller.reveal(500, RevealAlignment::Trailing), Ok(()));
+    // An animation that has the page has not moved it in its first frame. No row there was measured.
+    assert_eq!(controller.reveal(800, RevealAlignment::Trailing), Ok(()));
 
     scroll
         .animate_to(
@@ -162,19 +177,39 @@ fn a_reveal_gives_way_to_what_moves_the_page_next() {
     assert_eq!(scroll.pixels(), 0.0);
 
     // Asked again before a frame, for the place it is on its way to.
-    assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
-    assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
+    assert_eq!(controller.reveal(650, RevealAlignment::Leading), Ok(()));
+    assert_eq!(controller.reveal(650, RevealAlignment::Leading), Ok(()));
     for _ in 0..10 {
         t.pump();
     }
-    assert!((top(&mut t, 500) - HEADER).abs() <= 0.5, "asked twice");
+    assert!((top(&mut t, 650) - HEADER).abs() <= 0.5, "asked twice");
 
     // A row that is there already is not brought back.
-    assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
+    assert_eq!(controller.reveal(650, RevealAlignment::Leading), Ok(()));
     scroll.jump_to(0.0).expect("no build is running");
     t.pump();
     assert_eq!(scroll.pixels(), 0.0);
 
+    t.finish();
+}
+
+/// A reveal of a row that is in its place ends there: the page stays when the window then changes.
+#[test]
+fn a_row_that_is_there_is_not_held_there() {
+    let controller = SliverTableController::new();
+    let scroll = ScrollController::new();
+    let page = CustomScrollView::new((fixed(&controller),)).controller(scroll.clone());
+    let mut t = Tester::mount(page);
+    t.pump();
+    for _ in 0..2 {
+        assert_eq!(controller.reveal(500, RevealAlignment::Trailing), Ok(()));
+        t.pump();
+    }
+    let at = scroll.pixels();
+    assert_eq!(controller.reveal(500, RevealAlignment::Trailing), Ok(()));
+    t.resize(400, 300, NonZeroU32::MIN);
+    t.pump();
+    assert_eq!(scroll.pixels(), at);
     t.finish();
 }
 
