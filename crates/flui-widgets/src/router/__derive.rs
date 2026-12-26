@@ -250,6 +250,12 @@ pub trait Nest<M>: Routable {
     /// The prefix with its parameters filled, when `self` is this variant:
     /// what tells two runs of one variant apart.
     fn prefix(&self) -> Option<RoutePath>;
+
+    /// The branch the child is of, for a `#[nest("/prefix", branches)]` variant
+    /// when `self` is this one.
+    fn branch(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// A child route type whose variants are all `#[nest]`: what
@@ -276,7 +282,7 @@ pub struct NestSite<R: Routable> {
     child_value: fn(&R) -> Option<&dyn NestedValue>,
     /// The branch the child is of, for a variant that keeps a stack per
     /// branch.
-    branch: Option<fn(&R) -> Option<usize>>,
+    branch: fn(&R) -> Option<usize>,
     /// Whether every value of the variant prints the same prefix.
     literal: bool,
     /// Builds the level an `Outlet` of the child type reaches a run of this
@@ -303,23 +309,10 @@ impl<R: Routable> NestSite<R> {
             child_value: |route| {
                 <R as Nest<M>>::child(route).map(|child| child as &dyn NestedValue)
             },
-            branch: None,
+            branch: <R as Nest<M>>::branch,
             literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
             level: super::run::nest_level::<R, M>,
             scope: super::run::scope_shell::<<R as Nest<M>>::Child>,
-        }
-    }
-
-    /// [`of`](Self::of) for a `#[nest("/prefix", branches)]` variant.
-    #[must_use]
-    pub fn of_branched<M: 'static>(route: &R, name: &'static str) -> Self
-    where
-        R: Nest<M>,
-        R::Child: Branched,
-    {
-        Self {
-            branch: Some(|route| <R as Nest<M>>::child(route).map(Branched::branch)),
-            ..Self::of::<M>(route, name)
         }
     }
 
@@ -369,7 +362,7 @@ impl<R: Routable> NestSite<R> {
     /// The branch the child of `route` is of, when this variant keeps a stack
     /// per branch and `route` is it.
     pub(super) fn branch(&self, route: &R) -> Option<usize> {
-        self.branch.and_then(|branch| branch(route))
+        (self.branch)(route)
     }
 
     /// The level a run of this variant, whose own level is `host`, is read,

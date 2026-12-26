@@ -47,16 +47,9 @@ pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Ge
         let variant = &route.variant.ident;
         let marker = marker(name, route);
         let label = variant.unraw().to_string();
-        // Spanned at the child type, so a child with a branch that is no
-        // nest is reported on the field.
-        let of = if route.branches {
-            quote_spanned!(child(route).ty.span()=> of_branched)
-        } else {
-            quote!(of)
-        };
         quote! {
             Self::#variant { .. } => ::core::option::Option::Some(
-                #widgets::__derive::NestSite::#of::<#marker>(self, #label),
+                #widgets::__derive::NestSite::of::<#marker>(self, #label),
             ),
         }
     });
@@ -127,6 +120,16 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
     );
     let fallback = fallback.then(|| quote!(_ => ::core::option::Option::None,));
     let literal = route.fields.is_empty();
+    // The child type is spelled here, so one with a branch that is no nest is
+    // reported on the field.
+    let branch = route.branches.then(|| {
+        quote! {
+            fn branch(&self) -> ::core::option::Option<usize> {
+                <Self as #widgets::__derive::Nest<#marker>>::child(self)
+                    .map(<#ty as #widgets::__derive::Branched>::branch)
+            }
+        }
+    });
     quote! {
         #[doc(hidden)]
         enum #marker {}
@@ -160,6 +163,8 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
                     #fallback
                 }
             }
+
+            #branch
         }
     }
 }
