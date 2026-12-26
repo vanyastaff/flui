@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
 use flui_objects::RenderParagraph;
-use flui_painting::typography::{TextOverflow, TextSpan, TextStyle};
+use flui_painting::typography::{TextAlign, TextOverflow, TextSpan, TextStyle};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{Tester, find};
@@ -175,4 +175,21 @@ fn a_text_takes_the_overflow_of_the_style_around_it() {
     let animated = animated.overflow(TextOverflow::Ellipsis).max_lines(1);
     let cut = text(page(animated, 100.0, 100.0));
     assert!(cut.ends_with('…'), "{cut}");
+}
+
+/// A text that names no alignment takes the one of the style around it.
+#[test]
+fn a_text_takes_the_alignment_of_the_style_around_it() {
+    let align = |text: Text| {
+        let style = DefaultTextStyle::new(TextStyle::new(), text).text_align(TextAlign::End);
+        let mut t = Tester::mount(style);
+        let read = t
+            .frame()
+            .read_all::<RenderParagraph, _>(|paragraph| paragraph.painter().text_align());
+        t.finish();
+        read.into_iter().map(|(_, align)| align).collect::<Vec<_>>()
+    };
+    assert_eq!(align(Text::new(NAME)), [TextAlign::End]);
+    let own = Text::new(NAME).align(TextAlign::Center);
+    assert_eq!(align(own), [TextAlign::Center]);
 }
