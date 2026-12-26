@@ -143,7 +143,7 @@ impl<R: Routable> RouterHandle<R> {
     /// top entry, else the top page.
     ///
     /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
-    /// page: a Router always has a location, so it never empties the stack.
+    /// page: a Router keeps its last page.
     ///
     /// # Errors
     ///
@@ -201,16 +201,19 @@ impl<R: Routable> RouterHandle<R> {
         self.core.go(location)
     }
 
-    /// The current location: the top route's path.
+    /// The current location: the top route's path. `None` while the stack is
+    /// empty, which it is only when the router's [guard](super::Router::guard) admitted nothing to
+    /// open.
     #[must_use]
-    pub fn location(&self) -> RoutePath {
+    pub fn location(&self) -> Option<RoutePath> {
         self.core.location()
     }
 
-    /// The top route. Its `Clone` runs after the router's stack is released,
-    /// so it may drive this router.
+    /// The top route; `None` while the stack is empty, as for
+    /// [`location`](Self::location). Its `Clone` runs after the router's stack is
+    /// released, so it may drive this router.
     #[must_use]
-    pub fn current(&self) -> R {
+    pub fn current(&self) -> Option<R> {
         self.core.current()
     }
 
@@ -276,4 +279,34 @@ pub enum RouterError {
     /// edit would move entries the user does not see. Nothing moved.
     #[error("the run this handle names is not on top of the Router's stack")]
     NotCurrent,
+    /// The router's [guard](super::Router::guard) refused an entry the edit
+    /// adds. Nothing moved.
+    #[error("the Router's guard refuses {to}")]
+    Refused {
+        /// The location of the entry.
+        to: RoutePath,
+    },
+    /// The router's guard redirected the edit more than five times, or back to
+    /// a location it was at. Nothing moved.
+    #[error("the Router's guard redirects in a loop: {}", Chain(chain))]
+    RedirectLoop {
+        /// The locations the edit was sent to, its own first.
+        chain: Vec<RoutePath>,
+    },
+    /// The edit was made by the router's guard, while it decides another one.
+    #[error("a Router was edited by its own guard")]
+    InGuard,
+}
+
+/// The locations of a [`RouterError::RedirectLoop`], in order.
+struct Chain<'a>(&'a [RoutePath]);
+
+impl fmt::Display for Chain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, path) in self.0.iter().enumerate() {
+            let arrow = if at == 0 { "" } else { " -> " };
+            write!(f, "{arrow}{path}")?;
+        }
+        Ok(())
+    }
 }

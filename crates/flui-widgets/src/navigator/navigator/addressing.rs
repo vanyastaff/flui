@@ -233,17 +233,18 @@ impl NavigatorHandle {
     }
 
     /// Push a Router page that replaces `target`: a push-replacement aimed at
-    /// one captured route. Commit its typed replacement before delivery.
+    /// one captured route. Commit its typed replacement before delivery, and
+    /// hand back the page's result.
     pub(crate) fn push_replacement_page<P: NavigatorRoute, O>(
         &self,
         target: RouteId,
         route: P,
         commit: impl FnOnce(RouteId) -> O,
-    ) -> O {
+    ) -> (O, RouteResult<P::Output>) {
         let mut route = super::super::lifecycle::Terminal::new(route);
         let mut commit = super::super::lifecycle::Terminal::new(commit);
         let id = self.prepare(&*route);
-        let (value, committed) = self.commit_pages(
+        let (result, committed) = self.commit_pages(
             "push_replacement",
             |history| {
                 history
@@ -257,8 +258,7 @@ impl NavigatorHandle {
             },
             || commit.take_value()(id),
         );
-        drop(value);
-        committed
+        (committed, result)
     }
 
     /// Replace every route above `keep` (every route, for `None`) with `below`

@@ -1,0 +1,305 @@
+//! The guard of a [`Router`](super::Router): one function that decides each
+//! entry an edit adds, before the edit moves the stack (ADR-0443 §5).
+
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
+
+use flui_view::navigation::RoutePath;
+
+use super::handle::RouterError;
+use super::routable::Routable;
+use super::router::{RouterShared, stack_of};
+use super::run::RunKey;
+use crate::navigator::lifecycle::RetiredValues;
+
+/// What asks for the entry a guard decides.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NavigationCause {
+    /// A push, through a handle or asked of the presentation.
+    Push,
+    /// A replacement of the top entry, through a handle or asked of the
+    /// presentation.
+    Replace,
+    /// [`RouterHandle::go`](super::RouterHandle::go).
+    Go,
+    /// A URL the platform opened, the one that launched the application
+    /// included.
+    Link,
+    /// The stack the Router opens with, given by
+    /// [`Router::restore`](super::Router::restore) or
+    /// [`Router::from_location`](super::Router::from_location).
+    Restore,
+    /// The Router's floor, opened with nothing else to open or in place of
+    /// what the guard did not admit.
+    Floor,
+}
+
+/// One entry a guard decides, and where it comes from.
+pub struct Navigation<'a, R> {
+    from: Option<&'a R>,
+    to: &'a R,
+    cause: NavigationCause,
+}
+
+impl<'a, R> Navigation<'a, R> {
+    /// The top entry before the edit; `None` while the Router mounts, and when
+    /// its stack is empty.
+    #[must_use]
+    pub fn from(&self) -> Option<&'a R> {
+        self.from
+    }
+
+    /// The entry to decide.
+    #[must_use]
+    pub fn to(&self) -> &'a R {
+        self.to
+    }
+
+    /// What asks for it. A redirect keeps the cause of the edit it restarts.
+    #[must_use]
+    pub fn cause(&self) -> NavigationCause {
+        self.cause
+    }
+}
+
+impl<R: Routable> fmt::Debug for Navigation<'_, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = |route: &R| route.to_path().as_str().to_owned();
+        f.debug_struct("Navigation")
+            .field("from", &self.from.map(path))
+            .field("to", &path(self.to))
+            .field("cause", &self.cause)
+            .finish()
+    }
+}
+
+/// A guard's answer for one entry.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Guard<R> {
+    /// The entry joins the stack.
+    Allow,
+    /// The edit starts again at this route, and the guard decides what that
+    /// adds: a push pushes it, a replacement puts it on top, and any other
+    /// edit opens it with the pages below it that its path derives.
+    Redirect(R),
+    /// The edit moves nothing.
+    Refuse,
+}
+
+impl<R> Guard<R> {
+    /// The answer of a child type's guard as its parent's: a redirect to `c`
+    /// becomes one to `wrap(c)`.
+    #[must_use]
+    pub fn map<S>(self, wrap: impl FnOnce(R) -> S) -> Guard<S> {
+        match self {
+            Self::Allow => Guard::Allow,
+            Self::Redirect(route) => Guard::Redirect(wrap(route)),
+            Self::Refuse => Guard::Refuse,
+        }
+    }
+}
+
+/// The function [`Router::guard`](super::Router::guard) takes.
+pub(super) type GuardFn<R> = Rc<dyn Fn(&Navigation<'_, R>) -> Guard<R>>;
+
+/// The locations an edit was sent to, its own first; empty until the first
+/// redirect.
+#[derive(Default)]
+pub(super) struct Redirects(Vec<RoutePath>);
+
+impl Redirects {
+    /// How many redirects one edit follows.
+    const MOST: usize = 5;
+
+    /// Follow a redirect of the edit at `from`, read for the first one alone,
+    /// to `to`.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::RedirectLoop`] when the edit was at `to` before, or after
+    /// [`MOST`](Self::MOST) redirects.
+    pub(super) fn follow(
+        &mut self,
+        from: impl FnOnce() -> RoutePath,
+        to: RoutePath,
+    ) -> Result<(), RouterError> {
+        if self.0.is_empty() {
+            self.0.push(from());
+        }
+        let ends = self.0.contains(&to) || self.0.len() > Self::MOST;
+        self.0.push(to);
+        if ends {
+            return Err(RouterError::RedirectLoop {
+                chain: std::mem::take(&mut self.0),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Why the entries an edit adds do not all join the stack.
+pub(super) enum Stopped<R> {
+    /// The guard refused the entry at this place among them.
+    Refused(usize),
+    /// The guard sent the edit to this route.
+    Redirected(R),
+}
+
+/// Marks a guard as running; it ends by an unwind too.
+struct Deciding<'a>(&'a Cell<bool>);
+
+impl<'a> Deciding<'a> {
+    fn begin(deciding: &'a Cell<bool>) -> Self {
+        deciding.set(true);
+        Self(deciding)
+    }
+}
+
+impl Drop for Deciding<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+impl<R: Routable> RouterShared<R> {
+    /// The guard of this moment, if there is one.
+    pub(super) fn guard(&self) -> Option<GuardFn<R>> {
+        self.guard.borrow().clone()
+    }
+
+    /// Ask `guard` about `added`, bottom to top, up to the first it does not
+    /// admit. It runs with nothing borrowed, and an edit it makes of this
+    /// Router is refused.
+    pub(super) fn decide<'a>(
+        &self,
+        guard: &GuardFn<R>,
+        from: Option<&R>,
+        added: impl IntoIterator<Item = &'a R>,
+        cause: NavigationCause,
+    ) -> Option<Stopped<R>> {
+        let _deciding = Deciding::begin(&self.deciding);
+        for (at, to) in added.into_iter().enumerate() {
+            match guard(&Navigation { from, to, cause }) {
+                Guard::Allow => {}
+                Guard::Redirect(route) => return Some(Stopped::Redirected(route)),
+                Guard::Refuse => return Some(Stopped::Refused(at)),
+            }
+        }
+        None
+    }
+
+    /// The value a push or a replacement asked `within` a run puts on the
+    /// stack, and the run the edit stays in: `route`, or what the guard
+    /// redirects it to. A redirect is the Router's, so it leaves the run.
+    pub(super) fn admit(
+        &self,
+        mut route: Rc<R>,
+        mut within: Option<RunKey>,
+        cause: NavigationCause,
+    ) -> Result<(Rc<R>, Option<RunKey>), RouterError> {
+        let Some(guard) = self.guard() else {
+            return Ok((route, within));
+        };
+        let from = self.top_entry().map(|top| top.route);
+        let mut redirects = Redirects::default();
+        loop {
+            match self.decide(&guard, from.as_deref(), [&*route], cause) {
+                None => return Ok((route, within)),
+                Some(Stopped::Refused(_)) => {
+                    return Err(RouterError::Refused {
+                        to: route.to_path(),
+                    });
+                }
+                Some(Stopped::Redirected(to)) => {
+                    redirects.follow(|| route.to_path(), to.to_path())?;
+                    route = Rc::new(to);
+                    within = None;
+                }
+            }
+        }
+    }
+
+    /// What the Router opens with: `opening`, as far as the guard admits it,
+    /// else what it admits of the floor, whose stack `floor` makes. Empty when
+    /// it does not admit the floor either, which is reported.
+    pub(super) fn admit_opening(
+        &self,
+        opening: Vec<R>,
+        cause: NavigationCause,
+        floor: impl FnOnce() -> Vec<R>,
+    ) -> Vec<R> {
+        let Some(guard) = self.guard() else {
+            return opening;
+        };
+        let mut floor = RetiredValues(if cause == NavigationCause::Floor {
+            opening
+        } else {
+            match self.open_guarded(&guard, opening, cause) {
+                Ok(admitted) => return admitted,
+                Err(RouterError::RedirectLoop { chain }) => {
+                    tracing::warn!(
+                        ?cause,
+                        ?chain,
+                        "a Router's guard redirects the location it opens at in a loop; the \
+                         Router opens on its floor"
+                    );
+                }
+                Err(_) => {}
+            }
+            floor()
+        });
+        let at = floor.0.last().map(Routable::to_path);
+        match self.open_guarded(&guard, std::mem::take(&mut floor.0), NavigationCause::Floor) {
+            Ok(admitted) => admitted,
+            Err(refused) => {
+                tracing::error!(
+                    floor = at.as_ref().map(RoutePath::as_str),
+                    %refused,
+                    "a Router's guard does not admit its floor: the Router shows a blank page \
+                     until a navigation is admitted"
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// `opening` cut below the first entry the guard refuses, or the same of
+    /// the stack it redirects to.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Refused`] when it refuses the bottom entry, and
+    /// [`RouterError::RedirectLoop`].
+    fn open_guarded(
+        &self,
+        guard: &GuardFn<R>,
+        opening: Vec<R>,
+        cause: NavigationCause,
+    ) -> Result<Vec<R>, RouterError> {
+        let mut stack = RetiredValues(opening);
+        let mut redirects = Redirects::default();
+        loop {
+            match self.decide(guard, None, &stack.0, cause) {
+                None => return Ok(std::mem::take(&mut stack.0)),
+                Some(Stopped::Refused(0)) => {
+                    return Err(RouterError::Refused {
+                        to: stack.0[0].to_path(),
+                    });
+                }
+                Some(Stopped::Refused(at)) => {
+                    let refused = RetiredValues(stack.0.split_off(at));
+                    drop(refused);
+                    return Ok(std::mem::take(&mut stack.0));
+                }
+                Some(Stopped::Redirected(to)) => {
+                    let at = || stack.0.last().map_or_else(RoutePath::root, R::to_path);
+                    redirects.follow(at, to.to_path())?;
+                    stack = RetiredValues(stack_of(&to));
+                }
+            }
+        }
+    }
+}

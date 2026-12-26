@@ -223,6 +223,7 @@ impl<R: Routable> RouterShared<R> {
         match (placement, shown) {
             (_, Shown::Shell(run)) => self.shell_page(placement, run, route),
             (None, Shown::Entry(_)) => self.page(route),
+            (_, Shown::Blank) => unreachable!("BUG: no entry is shown by the blank page"),
             (Some(placement), Shown::Entry(_)) => {
                 let page = Terminal::new(placement.page());
                 let label = placement.label(&**route);
@@ -476,6 +477,13 @@ impl<R: Routable> RouterShared<R> {
         ids.into_iter()
             .filter_map(|id| pages.get(&id).map(|shown| (id, *shown)))
             .collect()
+    }
+
+    /// The blank page the outer navigator shows while the stack is empty.
+    pub(super) fn blank_page(&self) -> Option<RouteId> {
+        let pages = self.pages.borrow();
+        let blank = pages.iter().find(|(_, shown)| **shown == Shown::Blank);
+        blank.map(|(id, _)| *id)
     }
 
     /// Build every page the navigators lack to show `entries`, before they
@@ -826,11 +834,12 @@ impl<R: Routable> RouterShared<R> {
             if current.len() == common + 1 && added.len() == 1 {
                 let target = current[common].0;
                 let shown = added[0].0;
-                navigator.push_replacement_page(target, page(shown), |id| {
+                let ((), result) = navigator.push_replacement_page(target, page(shown), |id| {
                     let mut pages = self.pages.borrow_mut();
                     pages.remove(&target);
                     pages.insert(id, shown);
                 });
+                drop(result);
                 return true;
             }
             let keep = common.checked_sub(1).map(|index| current[index].0);
@@ -961,7 +970,7 @@ impl<R: Routable> RouterShared<R> {
                 return Err(entry);
             }
             let mut entry = Some(entry);
-            pushed.push(&navigator, page, &mut |id| {
+            pushed.push(&navigator, page, None, &mut |id| {
                 self.pages.borrow_mut().insert(id, shown);
                 self.stack.borrow_mut().extend(entry.take());
                 self.runs.borrow_mut().extend(started.drain(..));

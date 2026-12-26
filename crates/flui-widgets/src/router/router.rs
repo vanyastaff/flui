@@ -21,14 +21,16 @@ use flui_view::{BoxedView, BuildContextExt};
 use crate::navigator::lifecycle::{RetiredValues, Terminal};
 use crate::navigator::page_stack::{PageStack, PagesOf};
 
+use super::guard::{Guard, GuardFn, Navigation, NavigationCause};
 use super::handle::{RouterError, RouterHandle};
 use super::placement::{Follows, RoutedPage, StartedRuns};
 use super::restore::Restore;
 use super::routable::Routable;
 use super::run::{EntryKey, Keys, LeaveResult, PushedResult, RunKey, RunPath, RunRecord, Shown};
 use super::stack_core::StackCore;
+use crate::SizedBox;
 use crate::navigator::{
-    Navigator, NavigatorHandle, NavigatorObserver, PageHandle, RouteAnimation, RouteId,
+    Navigator, NavigatorHandle, NavigatorObserver, PageHandle, PageRoute, RouteAnimation, RouteId,
     RouteTransitionsBuilder, WeakNavigatorHandle,
 };
 use rustc_hash::FxHashMap;
@@ -127,6 +129,7 @@ pub struct Router<R: Routable> {
     transitions: Option<RouteTransitionsBuilder>,
     transition_duration: Option<Duration>,
     on_unknown: Option<UnknownHook>,
+    guard: Option<GuardFn<R>>,
     site: CreationSite,
 }
 
@@ -137,7 +140,8 @@ impl<R: Routable> Drop for Router<R> {
         let page = self.page.withdraw();
         let transitions = Terminal::new(self.transitions.take());
         let on_unknown = Terminal::new(self.on_unknown.take());
-        drop((floor, restore, page, transitions, on_unknown));
+        let guard = Terminal::new(self.guard.take());
+        drop((floor, restore, page, transitions, on_unknown, guard));
     }
 }
 
@@ -151,6 +155,7 @@ impl<R: Routable> Clone for Router<R> {
             transitions: self.transitions.clone(),
             transition_duration: self.transition_duration,
             on_unknown: self.on_unknown.clone(),
+            guard: self.guard.clone(),
             site: self.site,
         }
     }
@@ -168,21 +173,21 @@ pub(super) fn clone_routes<'a, R: Clone + 'a>(
     std::mem::take(&mut cloned.0)
 }
 
-/// `floor` with the pages below it that its path derives, bottom to top:
-/// `floor` alone when the path does not parse back to it.
-fn floor_stack<R: Routable>(floor: &R) -> Vec<R> {
-    let derived = R::back_stack(&floor.to_path()).map(RetiredValues);
+/// `route` with the pages below it that its path derives, bottom to top:
+/// `route` alone when the path does not parse back to it.
+pub(super) fn stack_of<R: Routable>(route: &R) -> Vec<R> {
+    let derived = R::back_stack(&route.to_path()).map(RetiredValues);
     if let Ok(mut stack) = derived
-        && stack.0.last() == Some(floor)
+        && stack.0.last() == Some(route)
     {
         // The application's own value opens, not the one its path parses to:
         // it may hold what the path does not print.
-        stack.0.push(floor.clone());
+        stack.0.push(route.clone());
         let parsed = stack.0.len() - 2;
         drop(stack.0.swap_remove(parsed));
         return std::mem::take(&mut stack.0);
     }
-    vec![floor.clone()]
+    vec![route.clone()]
 }
 
 /// The printed path of each of `routes`, in order: how `Debug` shows a stack.
@@ -223,6 +228,7 @@ impl<R: Routable> Router<R> {
             transitions: None,
             transition_duration: None,
             on_unknown: None,
+            guard: None,
             site: CreationSite::here(),
         }
     }
@@ -252,6 +258,7 @@ impl<R: Routable> Router<R> {
             transitions: None,
             transition_duration: None,
             on_unknown: None,
+            guard: None,
             site: CreationSite::here(),
         })
     }
@@ -282,7 +289,7 @@ impl<R: Routable> Router<R> {
     fn opening(&self) -> Vec<R> {
         match &self.restore {
             Some(restore) => clone_routes(restore.stack().iter()),
-            None => floor_stack(&self.floor),
+            None => stack_of(&self.floor),
         }
     }
 
@@ -323,6 +330,58 @@ impl<R: Routable> Router<R> {
     #[must_use]
     pub fn on_unknown(mut self, hook: impl Fn(&RoutePath) + 'static) -> Self {
         self.on_unknown = Some(Rc::new(hook));
+        self
+    }
+
+    /// Ask `guard` about each entry an edit adds, before the edit moves the
+    /// stack (ADR-0443 §5): a push, a replacement, a [`go`](RouterHandle::go),
+    /// a URL the platform opened, and the stack the router opens with. A pop
+    /// adds none; a [`PopScope`](crate::PopScope) refuses that.
+    ///
+    /// Entries are asked about bottom to top, so a link to `/admin/users` asks
+    /// about each page it opens, and an entry that stays is not asked about
+    /// again. An edit the guard refuses moves nothing and answers
+    /// [`RouterError::Refused`]; one it redirects more than five times, or back
+    /// to a location it was at, answers [`RouterError::RedirectLoop`].
+    ///
+    /// As the router mounts there is no stack to keep. The stack it opens with
+    /// is cut below the first entry refused; when that is the bottom one, or
+    /// the redirects loop, the router opens on its floor, guarded the same way.
+    /// A floor that is not admitted leaves the stack empty, over a blank page,
+    /// until a navigation is admitted, and is reported.
+    ///
+    /// The guard of a router covers every `#[nest]` level under it: hand a
+    /// child value to its own function and [`map`](Guard::map) the answer. It
+    /// is synchronous and runs inside the edit, so an edit it makes itself is
+    /// refused with [`RouterError::InGuard`]. A check that waits redirects to a
+    /// page that waits. A parent rebuild with a new guard replaces it, for the
+    /// edits after it.
+    ///
+    /// ```
+    /// # use std::{cell::Cell, rc::Rc}; use flui_widgets::prelude::*;
+    /// # use flui_widgets::{Guard, Router, Text};
+    /// #[derive(Routable, Debug, Clone, PartialEq)]
+    /// enum AppRoute {
+    ///     #[route("/")]
+    ///     Home,
+    ///     #[route("/login")]
+    ///     Login,
+    ///     #[route("/admin")]
+    ///     Admin,
+    /// }
+    ///
+    /// fn app(signed_in: Rc<Cell<bool>>) -> Router<AppRoute> {
+    ///     Router::new(AppRoute::Home, |_, _| Text::new("a page").into_view().boxed()).guard(
+    ///         move |navigation| match navigation.to() {
+    ///             AppRoute::Admin if !signed_in.get() => Guard::Redirect(AppRoute::Login),
+    ///             _ => Guard::Allow,
+    ///         },
+    ///     )
+    /// }
+    /// ```
+    #[must_use]
+    pub fn guard(mut self, guard: impl Fn(&Navigation<'_, R>) -> Guard<R> + 'static) -> Self {
+        self.guard = Some(Rc::new(guard));
         self
     }
 
@@ -445,12 +504,21 @@ impl<R: Routable> StatefulView for Router<R> {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let slot = url_slot(ctx);
         let opened = slot.as_ref().and_then(UrlOwnerSlot::take_initial);
-        let (stack, unknown) = match opened.map(|path| (R::back_stack(&path), path)) {
-            Some((Ok(stack), _)) if !stack.is_empty() => (stack, None),
-            Some((_, path)) => (self.opening(), Some(path)),
-            None => (self.opening(), None),
+        let given = if self.restore.is_some() {
+            NavigationCause::Restore
+        } else {
+            NavigationCause::Floor
         };
-        let state = RouterState::new(self, stack, ctx.build_phase(), slot);
+        let (stack, cause, unknown) = match opened.map(|path| (R::back_stack(&path), path)) {
+            Some((Ok(stack), _)) if !stack.is_empty() => (stack, NavigationCause::Link, None),
+            Some((_, path)) => (self.opening(), given, Some(path)),
+            None => (self.opening(), given, None),
+        };
+        let mut state = RouterState::new(self, stack, ctx.build_phase(), slot);
+        let opening = std::mem::take(&mut state.opening);
+        state.opening = state
+            .shared
+            .admit_opening(opening, cause, || stack_of(&self.floor));
         if let Some(path) = unknown {
             state.report_unopened(path, ctx.post_frame_handle());
         }
@@ -495,6 +563,8 @@ impl<R: Routable> RouterState<R> {
             build_phase,
             announcer: StackAnnouncer::default(),
             on_unknown: RefCell::new(router.on_unknown.clone()),
+            guard: RefCell::new(router.guard.clone()),
+            deciding: Cell::new(false),
             unknown_depth: Cell::new(0),
             first_shells_popping: Cell::new(0),
             outer_follows: Cell::new(Follows::InStep),
@@ -588,7 +658,18 @@ impl<R: Routable> RouterState<R> {
     /// A value that continues the run below it gets no page here: the run's
     /// `Outlet` places it when it registers, in the frame that builds the
     /// shell.
+    ///
+    /// With no value, which is a floor the guard does not admit, a blank page
+    /// stands in for the first entry an edit adds.
     fn seed_opening_pages(&mut self) {
+        if self.opening.is_empty() {
+            let blank = Rc::new(|_: &dyn BuildContext, _: &_, _: &_| SizedBox::shrink().boxed());
+            let id = self
+                .navigator
+                .seed_page(PageRoute::<()>::from_builders(blank, None));
+            self.shared.pages.borrow_mut().insert(id, Shown::Blank);
+            return;
+        }
         for route in std::mem::take(&mut self.opening) {
             let below = self.shared.top_entry();
             let mut started = StartedRuns::new();
@@ -696,11 +777,13 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
             .transition_duration
             .set(new_view.transition_duration);
         let old_hook = self.shared.on_unknown.replace(new_view.on_unknown.clone());
+        let guard = self.shared.guard.replace(new_view.guard.clone());
         self.navigator.rebuild_pages();
         drop((
             Terminal::new(page),
             Terminal::new(transitions),
             Terminal::new(old_hook),
+            Terminal::new(guard),
         ));
     }
 
@@ -723,10 +806,13 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
             .collect();
         // Held over the drop below, whose panic then loses none of them.
         let _unplaced = RouterRetiredValues(unplaced);
-        // The hook may hold a handle to this router, which would keep its
-        // shared state alive past the unmount; it is retired here, out of
-        // its cell, rather than with the shared state.
-        drop(Terminal::new(self.shared.on_unknown.take()));
+        // The hook and the guard may hold a handle to this router, which would
+        // keep its shared state alive past the unmount; they are retired here,
+        // out of their cells, rather than with the shared state.
+        drop((
+            Terminal::new(self.shared.on_unknown.take()),
+            Terminal::new(self.shared.guard.take()),
+        ));
     }
 }
 
@@ -793,8 +879,9 @@ pub(super) struct RouterShared<R: Routable> {
     /// The outer navigator, addressed so its facade refuses pages that are
     /// not `R`.
     pub(super) navigator: WeakNavigatorHandle,
-    /// The entries, bottom to top; never empty while mounted. Popups are not
-    /// here.
+    /// The entries, bottom to top. Popups are not here. Empty while mounted
+    /// only when the guard admitted nothing to open, and then until an edit
+    /// adds the first.
     pub(super) stack: RefCell<Vec<RouterEntry<R>>>,
     /// What each page of this router shows, on the outer navigator and on
     /// every `Outlet`'s: the only record of it. A page leaves it when its
@@ -823,6 +910,10 @@ pub(super) struct RouterShared<R: Routable> {
     pub(super) announcer: StackAnnouncer,
     /// Hears an inbound path no route matches.
     on_unknown: RefCell<Option<UnknownHook>>,
+    /// Decides the entries an edit adds.
+    pub(super) guard: RefCell<Option<GuardFn<R>>>,
+    /// Whether the guard runs now: an edit is refused inside it.
+    pub(super) deciding: Cell<bool>,
     /// Active nesting depth of `on_unknown` hook invocations, bounded so a
     /// hook that redirects to an unknown path cannot recurse indefinitely.
     unknown_depth: Cell<u8>,
@@ -887,7 +978,9 @@ impl<R: Routable> RouterUrlOwner<R> {
     /// The refusal for an edit the handle refused.
     fn refused(error: RouterError) -> NavigationRefused {
         match error {
-            RouterError::DuringBuild => NavigationRefused::Busy,
+            RouterError::DuringBuild | RouterError::InGuard => NavigationRefused::Busy,
+            RouterError::Refused { to } => NavigationRefused::Refused(to),
+            RouterError::RedirectLoop { chain } => NavigationRefused::RedirectLoop(chain),
             // A handle edit parses nothing but `go`'s location, which
             // `navigate` reports as unknown before it gets here; only a run's
             // handle is refused as `NotCurrent`.
@@ -934,10 +1027,14 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
                     Ok(route) => shared.replace(Rc::new(route), None).map_err(Refusal::Edit),
                     Err(_) => Err(Refusal::Unknown(path)),
                 },
-                NavigationOp::Go(path) => shared.go_path(&path).map_err(|error| match error {
-                    RouterError::Parse(_) => Refusal::Unknown(path),
-                    other => Refusal::Edit(other),
-                }),
+                NavigationOp::Go(path) => {
+                    shared
+                        .go_path(&path, NavigationCause::Link)
+                        .map_err(|error| match error {
+                            RouterError::Parse(_) => Refusal::Unknown(path),
+                            other => Refusal::Edit(other),
+                        })
+                }
                 // The Back key's path, the descent from this Back root
                 // (ADR-0443 §3): a `PopScope` that refuses keeps its page and
                 // the pop counts as handled; the last page is
@@ -996,7 +1093,8 @@ impl<R: Routable> Drop for RouterShared<R> {
         let transitions = self.transitions.withdraw();
         let delivery = self.announcer.delivery.get_mut().take();
         let on_unknown = Terminal::new(self.on_unknown.get_mut().take());
-        drop((stack, runs, page, transitions, delivery, on_unknown));
+        let guard = Terminal::new(self.guard.get_mut().take());
+        drop((stack, runs, page, transitions, delivery, on_unknown, guard));
     }
 }
 
@@ -1049,12 +1147,12 @@ impl<R: Routable> RouterShared<R> {
         RouterRetiredValues(self.stack.borrow().clone())
     }
 
-    /// The top entry; `None` only before the first is seeded.
+    /// The top entry; `None` for an empty stack.
     pub(super) fn top_entry(&self) -> Option<RouterEntry<R>> {
         self.stack.borrow().last().cloned()
     }
 
-    /// The top route's path; `None` only before the first page is seeded.
+    /// The top route's path; `None` for an empty stack.
     pub(super) fn top_location(&self) -> Option<RoutePath> {
         let routes = self.routes();
         routes.0.last().map(|route| route.to_path())

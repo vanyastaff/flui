@@ -16,6 +16,7 @@ use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::RoutePath;
 use rustc_hash::FxHashMap;
 
+use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};
@@ -196,7 +197,12 @@ impl<R: Routable> RunRouter for RouterShared<R> {
         path: &RoutePath,
     ) -> Result<(), RouterError> {
         let target = std::mem::take(&mut target.0).into_iter().map(own).collect();
-        self.go_to(RouterRetiredValues(target), path, Some(run))
+        self.go_to(
+            RouterRetiredValues(target),
+            path,
+            Some(run),
+            NavigationCause::Go,
+        )
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
