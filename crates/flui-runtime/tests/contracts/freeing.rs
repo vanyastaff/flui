@@ -655,8 +655,9 @@ fn a_notice_that_memory_is_short_frees_everything() {
     shown.clear();
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     assert_eq!(destroyed.get(), 0);
-    let notice =
-        flui_platform::HostNotice::MemoryPressure(flui_foundation::MemoryPressureLevel::Moderate);
+    let notice = flui_platform::HostNotice::MemoryPressure(
+        flui_foundation::memory::MemoryPressureLevel::Moderate,
+    );
     runtime.enter(|runtime| runtime.deliver_host_notice(&notice));
     assert_eq!(destroyed.get(), 3);
     assert!(!runtime.has_retired());
@@ -669,15 +670,17 @@ fn a_pump_that_leaves_values_waiting_asks_for_a_turn() {
     for (budget, asked) in [(values(1), 1), (FreeBudget::EVERYTHING, 0)] {
         let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted_turns = Arc::clone(&turns);
-        let host = crate::owner_publication::host_services(
+        let empty = crate::owner_publication::runtime_with(
             Arc::new(|| {}),
             flui_scheduler::ClockSource::Platform,
-        )
-        .with_owner_turn(Arc::new(move || {
-            counted_turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }));
+            |host| {
+                host.with_owner_turn(Arc::new(move || {
+                    counted_turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }))
+            },
+        );
         let (shown, _) = counted(3);
-        let mut runtime = show(crate::owner_publication::runtime_with(host), &shown);
+        let mut runtime = show(empty, &shown);
         runtime.set_free_budget(budget);
         shown.clear();
         turns.store(0, std::sync::atomic::Ordering::Relaxed);
