@@ -7,7 +7,8 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
-use flui_foundation::{TextDirection, ValueKey};
+use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::{Leaf, TextDirection, ValueKey};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderTable, TrackSize};
@@ -18,7 +19,11 @@ use flui_painting::styling::{
 use flui_painting::typography::{TextBaseline, TextStyle};
 use flui_platform::{Locale, SystemPreferences};
 use flui_protocol::geometry::LogicalPoint;
-use flui_rendering::parent_data::TableCellVerticalAlignment;
+use flui_rendering::context::{BoxIntrinsicsContext, BoxLayoutContext};
+use flui_rendering::parent_data::{BoxParentData, TableCellVerticalAlignment};
+use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::traits::RenderBox;
+use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 use flui_testing::a11y::{A11yNode, A11yTree, Role};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::tap_at;
@@ -26,7 +31,7 @@ use flui_testing::scenario::{Tester, find};
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
-use flui_view::{RebuildHandle, RebuildReason};
+use flui_view::{RebuildHandle, RebuildReason, RenderObjectContext, RenderView, impl_render_view};
 use flui_widgets::{
     BoxedLocalizationsDelegate, ColoredBox, CustomScrollView, DefaultTextStyle,
     DefaultWidgetsLocalizationsDelegate, Directionality, Focus, GestureDetector, Localizations,
@@ -1015,4 +1020,113 @@ fn a_row_that_stays_is_announced_at_its_new_place() {
     assert_eq!(place_of_b(&laid), (Some(3), Some(2), Some(2)));
     laid.pump_widget(table(&["New", "A", "B"], true));
     assert_eq!(place_of_b(&laid), (Some(4), Some(3), Some(3)));
+}
+
+/// A box whose layout fails while it `refuses`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Refusing {
+    width: f64,
+    refuses: bool,
+}
+
+impl Refusing {
+    fn checked(&self) -> RenderResult<()> {
+        if self.refuses {
+            return Err(RenderError::contract_violation("Refusing", "it refuses"));
+        }
+        Ok(())
+    }
+}
+
+impl Inspect for Refusing {
+    fn kind(&self) -> &'static str {
+        "Refusing"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderBox for Refusing {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        self.checked()?;
+        Ok(ctx.constraints().constrain(Size::new(self.width, 20.0)))
+    }
+
+    fn compute_max_intrinsic_width(
+        &self,
+        _height: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        self.checked()?;
+        Ok(self.width)
+    }
+}
+
+impl RenderView for Refusing {
+    type Protocol = BoxProtocol;
+    type RenderObject = Self;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self {
+        *self
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        render_object: &mut Self,
+    ) -> RenderUpdateImpact {
+        if std::mem::replace(render_object, *self) == *self {
+            return RenderUpdateImpact::NONE;
+        }
+        RenderUpdateImpact::LAYOUT
+    }
+}
+impl_render_view!(Refusing);
+
+/// A frame in which the rows could not be measured leaves the columns open: what the rows were laid
+/// out to before it says nothing of the record that they are to be measured by now.
+#[test]
+fn a_frame_that_failed_to_measure_the_rows_leaves_the_columns_open() {
+    let rows = |width: f64, refuses: bool| -> Option<ChangeTable> {
+        Some(Box::new(move |_| {
+            SliverTable::new(
+                [CONTENT, TrackSize::Flex(1.0)],
+                RowExtent::fixed(40.0),
+                100,
+                move |_| {
+                    TableRow::new(vec![
+                        Refusing { width, refuses }.boxed(),
+                        Text::new("Row").boxed(),
+                    ])
+                },
+            )
+            .measured_by(width)
+        }))
+    };
+    let widths = |t: &mut Tester| -> Vec<f64> {
+        let mut frame = t.frame();
+        let cells = frame.render_all::<Refusing>();
+        cells
+            .iter()
+            .map(|cell| cell.size.expect("laid out").width)
+            .collect()
+    };
+    let page = Page::long(1);
+    page.given.replace(rows(30.0, false));
+    let (mut t, page, _) = shown(page);
+    assert!(widths(&mut t).iter().all(|&width| width == 30.0));
+    page.given.replace(rows(90.0, true));
+    page.change();
+    t.pump();
+    page.given.replace(rows(90.0, false));
+    page.change();
+    t.pump();
+    assert!(widths(&mut t).iter().all(|&width| width == 90.0));
+    t.finish();
 }

@@ -191,12 +191,20 @@ impl Shared {
         });
     }
 
-    /// Whether the rows laid out are together as tall as the viewport, or all the rows there are.
+    /// Whether the rows laid out are together as tall as the viewport, or all the rows there are,
+    /// and each cell of them and of the slivers beside them answered: one that failed counts for no
+    /// width, or for the one it had.
     fn showed_a_window(&self) -> bool {
         let laid_out = self.rows.get().and_then(|rows| {
             self.pipeline
                 .as_ref()?
-                .try_with_layout(|owner| owner.sliver_layout(rows))
+                .try_with_layout(|owner| {
+                    let table = owner.render_tree().parent(rows).unwrap_or(rows);
+                    if owner.layout_failed_within(table) {
+                        return None;
+                    }
+                    owner.sliver_layout(rows)
+                })
                 .flatten()
         });
         laid_out.is_some_and(|(constraints, geometry)| {

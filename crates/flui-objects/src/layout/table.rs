@@ -1083,7 +1083,10 @@ impl RenderBox for RenderTable {
             let table_height = self.row_tops.last().copied().unwrap_or(0.0);
             let rect = Rect::from_ltrb(0.0, 0.0, self.table_width, table_height);
             let first = usize::from(!self.line_above);
-            let end = self.row_tops.len() - usize::from(!self.line_below);
+            let end = self
+                .row_tops
+                .len()
+                .saturating_sub(usize::from(!self.line_below));
             let interior_rows = self.row_tops.get(first..end).unwrap_or_default();
             // Precomputed at layout time: which entry is the table's own edge
             // depends on the reading direction, so slicing here would be wrong

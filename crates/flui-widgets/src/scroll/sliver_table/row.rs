@@ -2,6 +2,7 @@
 //! by the record all of them share.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
@@ -82,7 +83,7 @@ impl RowOfTable {
     ) -> RenderUpdateImpact {
         let sizes = self.columns.sizes.iter().cloned().enumerate();
         table.set_column_count(self.columns.sizes.len())
-            | table.set_column_widths(sizes.collect())
+            | table.set_column_widths(sizes.collect::<HashMap<_, _>>())
             | table.set_default_vertical_alignment(self.columns.vertical_alignment)
             | table.set_text_baseline(self.columns.text_baseline)
             | table.set_border(self.border.as_ref().map(|border| border.outer))

@@ -203,7 +203,7 @@ measures nothing, and reads nothing of what the cells are laid out by.
   column. The table's state closes it from a post-frame callback, which asks for no frame (ADR-0367).
   The callback holds the record it was registered for and registers itself again while that record is
   open and the table is mounted, since rows arrive by a scroll that does not rebuild the table. A
-  frame that failed leaves the record open.
+  frame in which a cell of the table failed to be measured or laid out leaves the record open.
 - **A later row that is wider does not widen its column.** Its cell is laid out at the column's
   width, and its text takes the overflow the cell gives it; `SliverDataTable` gives its cells an
   ellipsis. An application that knows its widest values passes them to `widest`, one cell per column,

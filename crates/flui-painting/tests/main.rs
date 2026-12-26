@@ -1856,6 +1856,10 @@ fn decoration_contract() {
                 decoration_unit::hidden_table_borders_do_not_paint,
             ),
             (
+                "a_line_between_rows_stays_inside_the_outer_sides",
+                decoration_unit::a_line_between_rows_stays_inside_the_outer_sides,
+            ),
+            (
                 "hidden_edges_do_not_shorten_visible_neighboring_edges",
                 decoration_unit::hidden_edges_do_not_shorten_visible_neighboring_edges,
             ),

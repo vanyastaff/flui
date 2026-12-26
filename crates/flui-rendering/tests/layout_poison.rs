@@ -213,6 +213,11 @@ pub(crate) fn permanent_structural_failure_is_poisoned_after_bounded_retries() {
 pub(crate) fn fresh_invalidation_lifts_poison_and_layout_recovers() {
     let (mut run, root, leaf, attempts) = mount_failing(FailMode::Structural);
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    for id in [leaf, root] {
+        assert!(run.owner().layout_failed_within(id), "{id:?}");
+    }
+    let another = RenderId::new_gen(99, flui_foundation::generation::Generation::FIRST);
+    assert!(!run.owner().layout_failed_within(another));
 
     // Prove the node is poisoned: re-dirtying the parent does not
     // re-attempt it.
@@ -244,6 +249,7 @@ pub(crate) fn fresh_invalidation_lifts_poison_and_layout_recovers() {
     );
 
     // The failure record was cleared by the success: normal operation.
+    assert!(!run.owner().layout_failed_within(root));
     run.pump_idle_frames(2);
 }
 
