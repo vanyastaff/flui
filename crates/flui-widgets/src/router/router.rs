@@ -344,7 +344,8 @@ impl<R: Routable> Router<R> {
     ///
     /// Entries are asked about bottom to top, so a link to `/admin/users` asks
     /// about each page it opens. An entry that stays is not asked about again,
-    /// even once the guard would refuse it.
+    /// even once the guard would refuse it, until
+    /// [`recheck`](RouterHandle::recheck).
     ///
     /// The page at `/` is below every location. Refused or redirected under
     /// another entry it is left out, and the edit goes on with the rest: a

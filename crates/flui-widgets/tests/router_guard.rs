@@ -94,6 +94,8 @@ fn looped<const N: usize>(chain: [&str; N]) -> RouterError {
 struct Seen {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     shop: RefCell<Option<RouterHandle<ShopRoute>>>,
+    /// Each page built in the shop's `Outlet`, by its route.
+    shop_pages: RefCell<Vec<(ShopRoute, PageHandle)>>,
     /// Each entry whose page was built.
     built: RefCell<Vec<AppRoute>>,
     /// Each question the guard was asked: from, to and cause.
@@ -130,7 +132,9 @@ fn router(
             return SizedBox::new(10.0, 10.0).boxed();
         }
         let pages = Rc::clone(&pages);
-        Outlet::new(move |_route: &ShopRoute, ctx: &dyn BuildContext| {
+        Outlet::new(move |route: &ShopRoute, ctx: &dyn BuildContext| {
+            let page = PageHandle::of(ctx).map(|page| (route.clone(), page));
+            pages.shop_pages.borrow_mut().extend(page);
             *pages.shop.borrow_mut() = Router::<ShopRoute>::of(ctx).ok();
             SizedBox::new(10.0, 10.0).boxed()
         })

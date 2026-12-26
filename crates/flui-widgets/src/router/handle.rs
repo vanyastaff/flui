@@ -227,7 +227,7 @@ impl<R: Routable> RouterHandle<R> {
     /// it, whatever comes next, and their results resolve to `Ok(None)`. If the
     /// guard redirects that entry, the router then goes to the target from what
     /// is left. If it is the bottom one, the router opens on its floor, the
-    /// value [`Router::new`](super::Router::new) takes, or shows a blank page
+    /// value [`Router::new`](super::Router::new) took as it mounted, or shows a blank page
     /// when the guard does not admit that either. A stack the guard admits stays
     /// as it is, its popups included.
     ///

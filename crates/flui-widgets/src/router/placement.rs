@@ -549,6 +549,18 @@ impl<R: Routable> RouterShared<R> {
     /// `prepared` holds.
     pub(super) fn sync(&self, prepared: &mut PreparedPages) -> Result<(), super::RouterError> {
         self.navigator()?;
+        let placed = self.fall_behind();
+        self.sync_outer_with(prepared);
+        for run in placed {
+            self.sync_run_with(run, prepared);
+        }
+        Ok(())
+    }
+
+    /// Mark every level as behind the entries until it is synced, so a panic
+    /// before that leaves it for the next edit to end. The runs the stack
+    /// holds, bottom to top.
+    pub(super) fn fall_behind(&self) -> Vec<RunKey> {
         let mut placed: Vec<RunKey> = Vec::new();
         for entry in self.stack.borrow().iter() {
             for &run in &entry.runs {
@@ -557,17 +569,11 @@ impl<R: Routable> RouterShared<R> {
                 }
             }
         }
-        // All are behind until each is synced: a panic in one leaves those
-        // after it for the next edit to end.
         self.set_follows(None, Follows::Behind);
         for &run in &placed {
             self.set_follows(Some(run), Follows::Behind);
         }
-        self.sync_outer_with(prepared);
-        for run in placed {
-            self.sync_run_with(run, prepared);
-        }
-        Ok(())
+        placed
     }
 
     /// Bring the outer navigator to the entries, placing the pages `prepared`

@@ -73,7 +73,7 @@ impl<R: Routable> RouterShared<R> {
     /// Pop the popups that cover the `Outlet` of the innermost of `runs`:
     /// those above the top page of the outer navigator and of the `Outlet` of
     /// each run above it, outermost first. Whether there was one.
-    fn dismiss_above(&self, outer: &NavigatorHandle, runs: &[RunKey]) -> bool {
+    pub(super) fn dismiss_above(&self, outer: &NavigatorHandle, runs: &[RunKey]) -> bool {
         let above = runs.split_last().map_or(&[][..], |(_, above)| above);
         let mut dismissed = false;
         let mut dismiss = |navigator: &NavigatorHandle| {
@@ -90,7 +90,7 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// [`dismiss_above`](Self::dismiss_above) for the runs of the top entry.
-    pub(super) fn dismiss_above_top(&self, outer: &NavigatorHandle) {
+    fn dismiss_above_top(&self, outer: &NavigatorHandle) {
         let runs = self.top_entry().map_or_default(|top| top.runs);
         self.dismiss_above(outer, &runs);
     }
@@ -421,7 +421,7 @@ impl<R: Routable> RouterShared<R> {
     /// Make `next` the stack. Every page is built before the commit: user
     /// code that panics while one is built leaves the stack and the
     /// navigators as they were.
-    pub(super) fn apply(
+    fn apply(
         &self,
         mut next: RouterRetiredValues<RouterEntry<R>>,
         started: StartedRuns,

@@ -7,7 +7,8 @@
 //! admit leaves with those above it, whether its redirect is admitted, refused
 //! or loops. A bottom entry it does not admit opens the floor, or leaves the
 //! Router vacant, from which a later recheck opens the floor again. A run's
-//! handle asks about the whole stack.
+//! handle asks about the whole stack. Whatever fails or navigates during one,
+//! what it refused has left.
 
 use std::task::{Context, Poll, Waker};
 
@@ -161,7 +162,7 @@ fn recheck_drops_a_redirected_entry_whose_target_loops() {
         signed_out.set(true);
         let (answered, log) = log_capture::capture(|| seen.router().recheck());
         assert_eq!(answered, Ok(Recheck::Cut));
-        assert_eq!(log.count_containing("in a loop"), 1, "{chain}: {log}");
+        assert_eq!(log.count_containing(chain), 1, "{chain}: {log}");
         app.settle();
         assert_eq!(seen.stack(), [Home], "{chain}");
     }
@@ -279,6 +280,10 @@ fn a_runs_handle_rechecks_the_whole_stack() {
     assert_eq!(shop_handle.recheck(), Ok(Recheck::Cut));
     app.settle();
     assert_eq!(seen.stack(), [Home, shop(ShopRoute::Front)]);
+    let pages = seen.shop_pages.borrow().clone();
+    let front = pages.iter().find(|(route, _)| *route == ShopRoute::Front);
+    let bottom = &front.expect("the front page was built").1;
+    assert!(bottom.is_current(), "the Outlet shows it again");
     assert_eq!(router.go("/"), Ok(()));
     app.settle();
     assert_eq!(shop_handle.recheck(), Err(RouterError::Disposed));
@@ -322,4 +327,163 @@ fn a_recheck_cut_takes_the_popup_of_the_page_that_leaves() {
     assert!(popup.as_mut().poll(&mut context).is_ready());
     assert_eq!(seen.stack(), [Home]);
     assert_eq!(router.pop(), Ok(false));
+}
+
+/// An application on `[Home, Admin, Users]`, all admitted until the flag is set,
+/// and the pages it built. The page of `scoped` panics as it pops.
+struct Scoped {
+    app: App,
+    seen: Rc<Seen>,
+    signed_out: Rc<Cell<bool>>,
+    pages: Rc<RefCell<Vec<(AppRoute, PageHandle)>>>,
+}
+
+impl Scoped {
+    fn open(scoped: Option<AppRoute>, answer: Answer) -> Self {
+        let (seen, signed_out) = (Rc::new(Seen::default()), Rc::new(Cell::new(false)));
+        let pages: Rc<RefCell<Vec<(AppRoute, PageHandle)>>> = Rc::default();
+        let (sees, reads, built) = (Rc::clone(&seen), Rc::clone(&signed_out), Rc::clone(&pages));
+        let view = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            let page = PageHandle::of(ctx).map(|page| (route.clone(), page));
+            built.borrow_mut().extend(page);
+            let square = SizedBox::new(10.0, 10.0);
+            if scoped.as_ref() == Some(route) {
+                PopScope::new(square)
+                    .on_pop_invoked(|_ctx, _did_pop| fails())
+                    .boxed()
+            } else {
+                square.boxed()
+            }
+        })
+        .restore(Restore::new(vec![Home, Admin, Users]))
+        .guard(move |navigation| {
+            if reads.get() {
+                answer(navigation.to())
+            } else {
+                Guard::Allow
+            }
+        });
+        let app = App::open(None, &view);
+        Self {
+            app,
+            seen,
+            signed_out,
+            pages,
+        }
+    }
+
+    fn page(&self, of: &AppRoute) -> PageHandle {
+        let pages = self.pages.borrow();
+        let page = pages.iter().find(|(route, _)| route == of);
+        page.expect("the page was built").1.clone()
+    }
+
+    /// Sign out and recheck, which panics.
+    fn recheck_fails(&mut self) {
+        self.signed_out.set(true);
+        let router = self.seen.router();
+        let failed = catch_unwind(AssertUnwindSafe(|| router.recheck()));
+        assert!(failed.is_err(), "the panic reaches the caller");
+    }
+}
+
+fn fails() {
+    panic!("the page's code fails");
+}
+
+fn no_admin(to: &AppRoute) -> Guard<AppRoute> {
+    match to {
+        Admin | Users => Guard::Refuse,
+        _ => Guard::Allow,
+    }
+}
+
+#[test]
+fn a_page_that_fails_as_it_leaves_leaves_no_refused_page_behind() {
+    let mut scoped = Scoped::open(Some(Users), no_admin);
+    scoped.recheck_fails();
+    assert_eq!(scoped.seen.stack(), [Home]);
+    // Nothing is left to refuse, and the pages the panic left go.
+    assert_eq!(scoped.seen.router().recheck(), Ok(Recheck::Unchanged));
+    scoped.app.settle();
+    assert!(scoped.page(&Home).is_current());
+}
+
+#[test]
+fn a_popup_that_fails_as_a_recheck_dismisses_it_keeps_no_refused_entry() {
+    let mut scoped = Scoped::open(None, no_admin);
+    let popup = PopupRoute::<()>::new(|_, _, _| {
+        PopScope::new(SizedBox::new(5.0, 5.0))
+            .on_pop_invoked(|_ctx, _did_pop| fails())
+            .boxed()
+    });
+    let popup = scoped
+        .page(&Users)
+        .push_popup(popup)
+        .expect("it is current");
+    scoped.app.settle();
+    scoped.recheck_fails();
+    assert_eq!(scoped.seen.stack(), [Home]);
+    assert_eq!(scoped.seen.router().recheck(), Ok(Recheck::Unchanged));
+    scoped.app.settle();
+    assert!(scoped.page(&Home).is_current());
+    drop(popup);
+}
+
+#[test]
+fn a_guard_that_fails_after_a_recheck_cut_leaves_the_cut_stack() {
+    // It fails on where it redirects `Admin`.
+    let mut scoped = Scoped::open(None, |to| match to {
+        Admin => Guard::Redirect(Login),
+        Login => panic!("the guard fails"),
+        _ => Guard::Allow,
+    });
+    scoped.recheck_fails();
+    scoped.app.settle();
+    assert_eq!(scoped.seen.stack(), [Home]);
+    assert!(scoped.page(&Home).is_current());
+
+    // It refuses the bottom entry, then fails on the floor.
+    let asked = Rc::new(Cell::new(0));
+    let counts = Rc::clone(&asked);
+    let (mut app, seen) = running(vec![Home, Admin], move |navigation| {
+        counts.set(counts.get() + 1);
+        assert!(navigation.cause() != NavigationCause::Floor, "it fails");
+        Guard::Refuse
+    });
+    let router = seen.router();
+    assert!(catch_unwind(AssertUnwindSafe(|| router.recheck())).is_err());
+    app.settle();
+    assert_eq!(asked.get(), 2, "the bottom entry, and the floor");
+    assert_eq!(router.stack(), [], "the blank page is shown");
+}
+
+#[test]
+fn a_page_pushed_as_a_recheck_dismisses_a_popup_stays() {
+    let mut scoped = Scoped::open(None, no_admin);
+    let router = scoped.seen.router();
+    let (pushes, answers) = (router.clone(), Rc::new(Cell::new(None)));
+    let answered = Rc::clone(&answers);
+    let popup = PopupRoute::<()>::new(move |_, _, _| {
+        let (pushes, answered) = (pushes.clone(), Rc::clone(&answered));
+        PopScope::new(SizedBox::new(5.0, 5.0))
+            .on_pop_invoked(move |_ctx, _did_pop| {
+                let edits = (pushes.push(Users).is_ok(), pushes.push(Login).is_ok());
+                answered.set(Some(edits));
+            })
+            .boxed()
+    });
+    let popup = scoped
+        .page(&Users)
+        .push_popup(popup)
+        .expect("it is current");
+    scoped.app.settle();
+    scoped.signed_out.set(true);
+    assert_eq!(router.recheck(), Ok(Recheck::Cut));
+    scoped.app.settle();
+    assert_eq!(answers.get(), Some((false, true)), "`Users` is refused");
+    assert_eq!(scoped.seen.stack(), [Home, Login]);
+    assert!(scoped.page(&Login).is_current());
+    drop(popup);
 }

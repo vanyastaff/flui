@@ -50,7 +50,7 @@ pub struct Navigation<'a, R> {
 impl<'a, R> Navigation<'a, R> {
     /// The top entry before the edit; `None` when the Router opens, on its floor
     /// after a [`recheck`](super::RouterHandle::recheck) too, and when its stack
-    /// is empty.
+    /// is empty. Where a recheck redirects, the top it left.
     #[must_use]
     pub fn from(&self) -> Option<&'a R> {
         self.from
