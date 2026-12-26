@@ -24,9 +24,9 @@ impl<T: 'static> EntryResult for Pending<T> {
     fn give(&mut self, value: AnyResult) -> Option<AnyResult> {
         match value.downcast() {
             Ok(value) => {
-                debug_assert!(self.value.is_none(), "BUG: an entry is popped once");
-                self.value = Some(value);
-                None
+                let earlier = self.value.replace(value);
+                debug_assert!(earlier.is_none(), "BUG: an entry is popped once");
+                earlier.map(AnyResult::new)
             }
             Err(value) => Some(value),
         }

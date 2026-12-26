@@ -3555,8 +3555,9 @@ its `Router`'s route type, and a value the page needs travels in that value.
 reported exactly once, and dropped outside any guard. Its `Drop` is user code,
 and user code that runs under the history borrow and re-enters the navigator
 panics on a second borrow. `warn` when there was no route to deliver to; `error`
-when a route received it and the type did not match its `Output`. A page of a
-Router is popped with a value of its declared type alone, so one nobody waits
+when a route received it and the type did not match its `Output`. An application's
+handles pop a page of a
+Router with a value of its declared type alone, so one nobody waits
 for is dropped there, not reported.
 
 The undelivered paths are not the edge cases a reader expects: an empty stack,
