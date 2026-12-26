@@ -51,6 +51,8 @@ pub(super) struct CarriedSuccessor {
     pub(super) node: Weak<CompositionNode>,
     pub(super) member: Member,
     pub(super) requested: bool,
+    /// Whether it was admitted with a motion role.
+    pub(super) moves: bool,
     pub(super) feeder: Option<ContactFeeder>,
 }
 
@@ -584,6 +586,7 @@ impl ArenaEntryData {
                 self.carried.push(CarriedSuccessor {
                     node,
                     requested: contains(&self.requested, &member),
+                    moves: self.moves(&member),
                     member,
                     feeder,
                 });

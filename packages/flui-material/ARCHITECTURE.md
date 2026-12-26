@@ -462,7 +462,7 @@ Under a `Theme`, `Material` wraps its child in a `DefaultTextStyle` carrying
 surface, a `Scaffold` body or a `Card` included, reads as body copy rather than
 `MaterialApp`'s loud fallback. The surface is the seam, not the `Scaffold` body
 slot, because every Material container needs the same answer. Components that
-style their own text (`ListTile`, `Dialog`, `SnackBar`, `DataTable`, `AppBar`,
+style their own text (`ListTile`, `Dialog`, `SnackBar`, `DataTable`, `SliverDataTable`, `AppBar`,
 the buttons) publish a `DefaultTextStyle` inside their surface, and because
 `DefaultTextStyle` replaces the enclosing style, theirs wins. The lookup
 depends on the `text_theme` slot only. Without a `Theme` nothing is published,

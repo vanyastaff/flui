@@ -148,6 +148,9 @@ mod show_dialog;
 #[path = "sliver_app_bar.rs"]
 mod sliver_app_bar;
 
+#[path = "sliver_data_table.rs"]
+mod sliver_data_table;
+
 #[path = "snack_bar.rs"]
 mod snack_bar;
 
@@ -564,6 +567,102 @@ fn selection_control_contracts() {
         (
             "data_table::a data row min height above default expands max height without panicking",
             data_table::a_data_row_min_height_above_default_expands_max_height_without_panicking,
+        ),
+        (
+            "data_table::each builder of a look does what the field of the theme does",
+            data_table::each_builder_of_a_look_does_what_the_field_of_the_theme_does,
+        ),
+        (
+            "data_table::a selected row is tinted and the rows are divided",
+            data_table::a_selected_row_is_tinted_and_the_rows_are_divided,
+        ),
+        (
+            "data_table::the heading checkbox sums up the rows",
+            data_table::the_heading_checkbox_sums_up_the_rows,
+        ),
+        (
+            "data_table::a text wider than its column wraps",
+            data_table::a_text_wider_than_its_column_wraps,
+        ),
+        (
+            "data_table::only rows of another length are told of",
+            data_table::only_rows_of_another_length_are_told_of,
+        ),
+        (
+            "data_table::a later column starts half the spacing in",
+            data_table::a_later_column_starts_half_the_spacing_in,
+        ),
+        (
+            "data_table::a row that cannot be selected is disabled without checkboxes too",
+            data_table::a_row_that_cannot_be_selected_is_disabled_without_checkboxes_too,
+        ),
+        (
+            "sliver_data_table::each heading is one column header",
+            sliver_data_table::each_heading_is_one_column_header,
+        ),
+        (
+            "sliver_data_table::a decoration is drawn as around a box",
+            sliver_data_table::a_decoration_is_drawn_as_around_a_box,
+        ),
+        (
+            "sliver_data_table::the decoration shows at the heading",
+            sliver_data_table::the_decoration_shows_at_the_heading,
+        ),
+        (
+            "sliver_data_table::a decoration that comes keeps the rows",
+            sliver_data_table::a_decoration_that_comes_keeps_the_rows,
+        ),
+        (
+            "sliver_data_table::a row of no height is as tall as by default",
+            sliver_data_table::a_row_of_no_height_is_as_tall_as_by_default,
+        ),
+        (
+            "sliver_data_table::a lazy table stands where a data table does",
+            sliver_data_table::a_lazy_table_stands_where_a_data_table_does,
+        ),
+        (
+            "sliver_data_table::only the rows near the window are built",
+            sliver_data_table::only_the_rows_near_the_window_are_built,
+        ),
+        (
+            "sliver_data_table::a cell wider than its column ends in an ellipsis",
+            sliver_data_table::a_cell_wider_than_its_column_ends_in_an_ellipsis,
+        ),
+        (
+            "sliver_data_table::a row of a taller style grows with its text",
+            sliver_data_table::a_row_of_a_taller_style_grows_with_its_text,
+        ),
+        (
+            "sliver_data_table::the header checkbox shows the stated selection and only with a handler",
+            sliver_data_table::the_header_checkbox_shows_the_stated_selection_and_only_with_a_handler,
+        ),
+        (
+            "sliver_data_table::a tap on a row selects it",
+            sliver_data_table::a_tap_on_a_row_selects_it,
+        ),
+        (
+            "sliver_data_table::the heading hides the rows under it",
+            sliver_data_table::the_heading_hides_the_rows_under_it,
+        ),
+        (
+            "sliver_data_table::the columns are measured again for other data and another look",
+            sliver_data_table::the_columns_are_measured_again_for_other_data_and_another_look,
+        ),
+        (
+            "sliver_data_table::the widest values widen the columns",
+            sliver_data_table::the_widest_values_widen_the_columns,
+        ),
+        (
+            "sliver_data_table::a row with another number of cells is squared up",
+            sliver_data_table::a_row_with_another_number_of_cells_is_squared_up,
+        ),
+        (
+            "sliver_data_table::a row keeps its state through a sort and the keyboard reaches every row",
+            sliver_data_table::a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row,
+        ),
+        (
+            "sliver_data_table::a row is disabled in a table with a selection alone",
+            sliver_data_table::a_row_is_disabled_in_a_table_with_a_selection_alone,
         ),
     ]);
 }

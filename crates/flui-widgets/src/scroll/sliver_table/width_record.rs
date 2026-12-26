@@ -7,7 +7,6 @@ use std::rc::{Rc, Weak};
 use flui_foundation::TextDirection;
 use flui_objects::{ColumnContent, SubtreeAnchor, TrackSize};
 use flui_painting::TextSizing;
-use flui_painting::typography::{TextAlign, TextStyle};
 use flui_platform::Locale;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::PostFrameHandle;
@@ -15,6 +14,7 @@ use flui_view::BuildContext;
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
 
+use crate::text::AmbientText;
 use crate::{DefaultTextStyle, Directionality, Localizations};
 
 /// A value the columns were measured by, compared with the one of the next build.
@@ -43,10 +43,10 @@ struct Inputs {
 
 /// What the cells are laid out by.
 struct CellInputs {
-    given: Option<Rc<dyn MeasuredBy>>,
+    given: Rc<[Rc<dyn MeasuredBy>]>,
     /// Whether there are cells that are only measured. They are views, which nothing compares.
     has_widest: bool,
-    text: Option<(TextStyle, Option<TextAlign>, Option<u32>)>,
+    text: Option<AmbientText>,
     text_sizing: Option<TextSizing>,
     font_weight_adjustment: Option<i32>,
     locale: Option<Locale>,
@@ -56,7 +56,7 @@ struct CellInputs {
 impl Inputs {
     fn read(
         columns: &Rc<[TrackSize]>,
-        given: Option<&Rc<dyn MeasuredBy>>,
+        given: &[Rc<dyn MeasuredBy>],
         has_widest: bool,
         ctx: &dyn BuildContext,
     ) -> Self {
@@ -78,9 +78,9 @@ impl Inputs {
 }
 
 impl CellInputs {
-    fn read(given: Option<&Rc<dyn MeasuredBy>>, has_widest: bool, ctx: &dyn BuildContext) -> Self {
+    fn read(given: &[Rc<dyn MeasuredBy>], has_widest: bool, ctx: &dyn BuildContext) -> Self {
         Self {
-            given: given.cloned(),
+            given: given.into(),
             has_widest,
             text: ctx.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient),
             text_sizing: MediaQuery::text_sizing_of(ctx),
@@ -91,11 +91,9 @@ impl CellInputs {
     }
 
     fn is_same(&self, other: &Self) -> bool {
-        let same_given = match (&self.given, &other.given) {
-            (Some(one), Some(another)) => (**one).is_same(&**another),
-            (None, None) => true,
-            _ => false,
-        };
+        let same_given = self.given.len() == other.given.len()
+            && std::iter::zip(&*self.given, &*other.given)
+                .all(|(one, another)| (**one).is_same(&**another));
         same_given
             && self.has_widest == other.has_widest
             && self.text == other.text
@@ -138,7 +136,7 @@ impl WidthRecord {
     pub(super) fn content(
         &self,
         columns: &Rc<[TrackSize]>,
-        given: Option<&Rc<dyn MeasuredBy>>,
+        given: &[Rc<dyn MeasuredBy>],
         has_widest: bool,
         ctx: &dyn BuildContext,
     ) -> Rc<ColumnContent> {

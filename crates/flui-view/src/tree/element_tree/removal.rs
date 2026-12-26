@@ -203,7 +203,7 @@ impl ElementTree {
     ///
     /// Does NOT automatically remove children — caller must handle that.
     ///
-    /// Returns the `ElementNode` for an eager removal (so `BuildOwner`
+    /// Returns the `ElementNode`, without its state, for an eager removal (so `BuildOwner`
     /// gets back ownership) OR `None` for a soft removal (the node
     /// still lives in the slab). Returns `None` if `id` doesn't exist.
     ///
@@ -213,6 +213,10 @@ impl ElementTree {
     ///
     /// Eager removal refuses an exhausted slot generation before teardown.
     /// The current occupant remains live; keyed soft removal does not free a slot.
+    ///
+    /// Raises the first panic of a destructor of the application that runs here, such as the one of
+    /// the state, once the element has left the tree. A panic of `dispose` or of an unmount hook is
+    /// recorded with the build instead.
     pub fn remove(
         &mut self,
         id: ElementId,
@@ -282,9 +286,8 @@ impl ElementTree {
     ///
     /// # Panics
     ///
-    /// Raises the first panic of a destructor or an unmount hook of the
-    /// application, `failure` before any here, once the element has left the
-    /// tree.
+    /// Raises the first panic of a destructor of the application, `failure` before any here, once
+    /// the element has left the tree.
     fn unmount_and_free(
         &mut self,
         index: usize,
@@ -308,7 +311,7 @@ impl ElementTree {
             });
         }
 
-        let node = self.nodes.remove(index);
+        let mut node = self.nodes.remove(index);
         self.dirty_render_order.remove(id);
         owner.element_counts.unmounted_one();
         // The nonfallible commit follows the preflight of the caller.
@@ -316,6 +319,9 @@ impl ElementTree {
         if self.root == Some(id) {
             self.root = None;
         }
+
+        // Last of what an application can time its code by (ADR-0541 §1).
+        node.element_mut().drop_state(&mut failure);
 
         if failure.is_held() {
             failure.retire(node);
@@ -583,6 +589,7 @@ impl ElementTree {
     ///
     /// An exhausted slot generation refuses removal before teardown or key
     /// unregistration, leaving the current occupant live.
+    /// Raises the first panic of a destructor as [`remove`](Self::remove) does.
     pub fn remove_finalized(
         &mut self,
         id: ElementId,

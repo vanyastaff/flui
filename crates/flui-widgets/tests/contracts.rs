@@ -870,6 +870,10 @@ fn keyboard_focus_contracts() {
                 crate::keyboard_focus::routes::go_back_pops_and_honours_root_pop_scope,
             ),
             (
+                "keyboard_focus::routes::a_page_pushed_as_another_leaves_takes_the_focus",
+                crate::keyboard_focus::routes::a_page_pushed_as_another_leaves_takes_the_focus,
+            ),
+            (
                 "raw_button::raw_button_activates_from_the_keyboard",
                 crate::raw_button::raw_button_activates_from_the_keyboard,
             ),
