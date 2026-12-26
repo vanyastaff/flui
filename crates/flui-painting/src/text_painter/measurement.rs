@@ -6,27 +6,44 @@ use smallvec::SmallVec;
 
 use super::constraints::ShapedBox;
 use super::measure::{ResolvedText, collect_authored_spans};
+use super::placeholders::{Boxes, boxes_of};
 use super::probe::{NextShaping, Probe};
 use super::sizing::{INLINE_REQUESTS, Policy};
 use super::{
     DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
 };
 use crate::parley_text::{Dropped, Moved, ParagraphLayout, Purpose};
-use crate::typography::TextStyle;
+use crate::typography::{PlaceholderDimensions, TextStyle};
 use crate::{TextContext, TextLayoutError};
 
-/// One borrowed shaping context and an explicitly selected numeric authority.
+/// One borrowed shaping context, an explicitly selected numeric authority and the boxes of the
+/// text's measured placeholders.
 /// The context's shared font resources never carry presentation preferences.
 #[derive(Debug)]
 pub struct TextMeasurement<'a> {
     pub(super) context: &'a mut TextContext,
     pub(super) sizing: &'a TextSizing,
+    pub(super) placeholders: &'a [PlaceholderDimensions],
 }
 
 impl<'a> TextMeasurement<'a> {
     /// Bind a measurement to its caller's resources and sizing authority.
     pub fn new(context: &'a mut TextContext, sizing: &'a TextSizing) -> Self {
-        Self { context, sizing }
+        Self {
+            context,
+            sizing,
+            placeholders: &[],
+        }
+    }
+
+    /// The boxes of the text's measured placeholders, in ordinal order: one for each of
+    /// [`InlineSpan::measured_placeholders`](crate::typography::InlineSpan::measured_placeholders),
+    /// or the measurement is refused with
+    /// [`PlaceholderCount`](TextLayoutError::PlaceholderCount). Unset, none.
+    #[must_use]
+    pub fn placeholders(mut self, dimensions: &'a [PlaceholderDimensions]) -> Self {
+        self.placeholders = dimensions;
+        self
     }
 
     fn effective_sizing(&self, painter: &TextPainter) -> TextSizing {
@@ -49,22 +66,34 @@ impl<'a> TextMeasurement<'a> {
         };
         let sizing = self.effective_sizing(painter);
         let fonts = TextPainter::font_key(self.context);
-        // Every setter that changes what is shaped drops the current
-        // layout, so only the box can have changed here.
+        let boxes = match painter.text.as_ref() {
+            Some(text) => match boxes_of(text, self.placeholders) {
+                Ok(boxes) => boxes,
+                Err(error) => {
+                    painter.mark_needs_layout();
+                    return Err(error.into());
+                }
+            },
+            None => Boxes::new(),
+        };
+        // Every setter that changes what is shaped drops the current layout, so only the box it is
+        // laid out in and the sizes of the boxes in it can have changed here.
         if let Some(cache) = &mut painter.layout_cache
             && cache.fonts.matches(&fonts)
             && cache.sizing.matches(&sizing)
+            && cache.layout.has_the_boxes(&boxes)
             && (cache.constraints.is_same(&constraints) || cache.move_to_box(constraints, shaped))
         {
             sizing.retain_resolved(&cache.answers);
             // What a measurement under other fonts or another sizing left is not asked for again. The
-            // lines of a label are: a box it does not fit is asked of them.
-            if !cache.layout.is_label() {
+            // lines of a label are: a box it does not fit is asked of them. So is a text with boxes in
+            // it, whose intrinsic widths are read with boxes of other sizes than it is laid out with.
+            if !cache.layout.is_label() && boxes.is_empty() {
                 painter.next_shaping = NextShaping::default();
             }
             return Ok(());
         }
-        let resolved = match resolved(painter, &sizing, self.context) {
+        let resolved = match resolved(painter, &sizing, boxes, self.context) {
             Ok(resolved) => resolved,
             Err(error) => {
                 painter.mark_needs_layout();
@@ -75,13 +104,14 @@ impl<'a> TextMeasurement<'a> {
         Ok(())
     }
 
-    /// Answers `read` of the painter's text laid out in `shaped`; `None` where the painter has
-    /// no text.
+    /// Answers `read` of the painter's text laid out in `shaped`, around the boxes this
+    /// measurement gives it; `None` where the painter has no text.
     ///
     /// The layout the painter has answers, or else the [`Probe`] an earlier question left, in
     /// a box of its own: the lines are counted from the shaping either holds, and Parley breaks
-    /// that again where counting does not tell them. Only a text neither holds is shaped. What
-    /// answers for a text not laid out yet is its probe from then on.
+    /// that again where counting does not tell them or where the boxes in the text have other
+    /// sizes. Only a text neither holds is shaped. What answers for a text not laid out yet, or
+    /// laid out around other boxes, is its probe from then on.
     fn probe<R>(
         &mut self,
         painter: &TextPainter,
@@ -92,6 +122,7 @@ impl<'a> TextMeasurement<'a> {
         let Some(text) = painter.text.as_ref() else {
             return Ok(None);
         };
+        let boxes = boxes_of(text, self.placeholders)?;
         let sizing = self.effective_sizing(painter);
         let fonts = TextPainter::font_key(self.context);
         let laid_out = painter
@@ -101,29 +132,36 @@ impl<'a> TextMeasurement<'a> {
         // The sizes a probe was shaped at stay resolved until its text is prepared again.
         let mut held = None;
         // A label answers for the boxes it fits, and a probe that has its lines for the others.
-        let is_label = laid_out.is_some_and(|cache| cache.layout.is_label());
+        // So does one for the sizes the layout does not have of the boxes in the text.
+        let is_whole = laid_out
+            .is_some_and(|cache| !cache.layout.is_label() && cache.layout.has_the_boxes(&boxes));
         let before = if let Some(cache) = laid_out {
             sizing.retain_resolved(&cache.answers);
-            let Probed::In(shaped) = shaped else {
+            let answers = cache.layout.has_the_boxes(&boxes);
+            if let (Probed::Anywhere, true) = (shaped, answers) {
                 return Ok(Some(read(&cache.layout)));
-            };
+            }
             let mut layout = cache.layout.to_measure();
-            if moves_to(&mut layout, shaped) {
+            if let Probed::In(shaped) = shaped
+                && answers
+                && moves_to(&mut layout, shaped)
+            {
                 return Ok(Some(read(&layout)));
             }
             Some(Dropped::Shaping(layout))
         } else {
             None
         };
-        let measured = (is_label || laid_out.is_none())
+        let measured = (!is_whole)
             .then(|| painter.next_shaping.take_measured(&fonts, &sizing))
             .flatten();
         let before = if let Some(mut probe) = measured {
             sizing.retain_resolved(&probe.answers);
-            let answers = match shaped {
-                Probed::Anywhere => true,
-                Probed::In(shaped) => moves_to(&mut probe.layout, shaped),
-            };
+            let answers = probe.layout.has_the_boxes(&boxes)
+                && match shaped {
+                    Probed::Anywhere => true,
+                    Probed::In(shaped) => moves_to(&mut probe.layout, shaped),
+                };
             if answers {
                 let answer = read(&probe.layout);
                 painter.next_shaping.keep(probe);
@@ -135,7 +173,7 @@ impl<'a> TextMeasurement<'a> {
             before
         };
 
-        let resolved = prepare(text, &sizing, self.context.spare_spans())?;
+        let resolved = prepare(text, boxes, &sizing, self.context.spare_spans())?;
         drop(held);
         let before = before.or_else(|| painter.next_shaping.take(&fonts, &sizing));
         let shaped = match shaped {
@@ -146,7 +184,7 @@ impl<'a> TextMeasurement<'a> {
         let layout = self.context.relayout(&spec, before, Purpose::Measure)?;
         self.context.keep_spans(resolved.spans);
         let answer = read(&layout);
-        if is_label || laid_out.is_none() {
+        if !is_whole {
             painter.next_shaping.keep(Box::new(Probe {
                 fonts,
                 sizing: sizing.0,
@@ -157,7 +195,8 @@ impl<'a> TextMeasurement<'a> {
         Ok(Some(answer))
     }
 
-    /// The least and the greatest intrinsic width, which no box changes.
+    /// The least and the greatest intrinsic width, which the box the text is laid out in does not
+    /// change.
     fn widths(&mut self, painter: &TextPainter) -> Result<(f64, f64), TextMeasurementError> {
         let widths = self.probe(painter, Probed::Anywhere, ParagraphLayout::content_widths)?;
         Ok(widths.unwrap_or_default())
@@ -257,19 +296,21 @@ fn moves_to(layout: &mut ParagraphLayout, shaped: ShapedBox) -> bool {
 fn resolved(
     painter: &TextPainter,
     sizing: &TextSizing,
+    boxes: Boxes,
     context: &mut TextContext,
 ) -> Result<ResolvedText, TextMeasurementError> {
     let text = painter.text.as_ref().ok_or(TextLayoutError::TextNotSet)?;
     painter
         .text_direction
         .ok_or(TextLayoutError::TextDirectionNotSet)?;
-    prepare(text, sizing, context.spare_spans())
+    prepare(text, boxes, sizing, context.spare_spans())
 }
 
-/// Resolve `text`'s spans and sizes under `sizing`, copying the spans' texts
+/// Resolve `text`'s spans and sizes under `sizing`, with `boxes` in it, copying the spans' texts
 /// into `spare`, the spans an earlier measurement gave back.
 pub(super) fn prepare(
     text: &crate::typography::InlineSpan,
+    boxes: Boxes,
     sizing: &TextSizing,
     spare: super::measure::AuthoredSpans,
 ) -> Result<ResolvedText, TextMeasurementError> {
@@ -316,6 +357,7 @@ pub(super) fn prepare(
     }
     Ok(ResolvedText {
         spans,
+        inline_boxes: boxes,
         default_style,
         font_size: crate::text_layout::error::font_size(sizes[0])?,
         answers,
