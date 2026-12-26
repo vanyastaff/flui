@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::frame::damage::{DamageTracker, FramePlan, OverlayCover, OwedDamage, plan_frame};
+use crate::frame::outcome::RedrawOwed;
 use crate::frame::present_damage::PresentDamage;
 use crate::frame::region_cost::RegionShape;
 use crate::frame::retained_target::RetainedTarget;
@@ -274,9 +275,9 @@ pub(crate) struct FrameProtocol {
     /// over each pass that committed (a re-present after a suboptimal
     /// present is a second pass of the same frame); `None` while none has.
     counters: Option<RasterCounters>,
-    /// Whether the last pass that committed left out a glyph there is room for
-    /// now (ADR-0511 §2): the next frame is owed in full and draws it.
-    owes_glyphs: bool,
+    /// What the last pass that committed left out and the next frame may draw: that frame is
+    /// owed in full.
+    owes_redraw: Option<RedrawOwed>,
     /// The shape every region is redrawn in whatever it is predicted to cost.
     #[cfg(any(test, feature = "testing"))]
     pinned_shape: Option<RegionShape>,
@@ -304,7 +305,7 @@ impl FrameProtocol {
             redraw: flui_layer::RedrawScratch::default(),
             font_source: FontSource::Ordinary,
             counters: None,
-            owes_glyphs: false,
+            owes_redraw: None,
             #[cfg(any(test, feature = "testing"))]
             pinned_shape: None,
             overlays: DebugOverlays::NONE,
@@ -667,9 +668,8 @@ impl FrameProtocol {
         let cleanup = FrameCleanup(steps);
         // A partial frame weighs only what it redraws, and has to match the
         // pixels it leaves alone (ADR-0515 §2).
-        cleanup.0.painter().follow_fills(
-            matches!(plan, FramePlan::RetainedPartial(_)).then(|| self.retained.fills()),
-        );
+        let is_partial = matches!(plan, FramePlan::RetainedPartial(_));
+        (cleanup.0.painter()).follow_fills(is_partial.then(|| self.retained.fills()));
         let drawn = draw_frame(
             &mut self.retained,
             plan,
@@ -735,8 +735,13 @@ impl FrameProtocol {
         );
         *self.counters.get_or_insert_default() += recorded;
         drop(cleanup);
-        self.owes_glyphs = steps.painter().owes_glyphs();
-        if self.owes_glyphs {
+        let painter = steps.painter();
+        self.owes_redraw = if painter.owes_entries(is_partial) {
+            Some(RedrawOwed::Entries)
+        } else {
+            painter.owes_glyphs().then_some(RedrawOwed::Glyphs)
+        };
+        if self.owes_redraw.is_some() {
             owed.owe_next(RASTER_RESET);
         }
         Ok((presented, owed))
@@ -756,10 +761,9 @@ impl FrameProtocol {
         self.counters
     }
 
-    /// Whether the image drawn last lacks a glyph the next frame draws (ADR-0511
-    /// §2).
-    pub(crate) const fn owes_glyphs(&self) -> bool {
-        self.owes_glyphs
+    /// What the image drawn last lacks that the next frame may draw.
+    pub(crate) const fn owes_redraw(&self) -> Option<RedrawOwed> {
+        self.owes_redraw
     }
 
     /// The region a partial frame would redraw now: `None` when the frame
@@ -838,8 +842,8 @@ impl FrameProtocol {
 }
 
 /// The full repaint owed once the raster side no longer holds what the screen
-/// shows: a lent frame, a change of font namespace, a glyph left out of a
-/// frame that has room now.
+/// shows: a lent frame, a change of font namespace, something a frame left
+/// out that its next one may draw.
 const RASTER_RESET: flui_layer::FullReason =
     flui_layer::FullReason::Resync(flui_layer::ResyncReason::RasterReset);
 

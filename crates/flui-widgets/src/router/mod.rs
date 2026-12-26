@@ -24,10 +24,12 @@
 
 mod edit;
 mod handle;
+mod level;
 mod nested;
 mod outlet;
 mod page_stack;
 mod placement;
+mod restore;
 mod routable;
 #[expect(
     clippy::module_inception,
@@ -50,5 +52,6 @@ pub use flui_macros::Routable;
 pub use handle::{RouterError, RouterHandle};
 pub use nested::Nested;
 pub use outlet::{Outlet, OutletState};
+pub use restore::Restore;
 pub use routable::Routable;
 pub use router::{Router, RouterState};

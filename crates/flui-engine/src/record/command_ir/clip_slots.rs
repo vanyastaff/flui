@@ -70,7 +70,7 @@ impl DrawSegment {
     pub(crate) fn uncut_held_draws(&mut self, drawn: &mut Vec<PixelBox>) {
         for at in 0..self.runs.len() {
             let run = &self.runs[at];
-            if run.clip.form_through(self.attachment_to_root) != ClipForm::Slot {
+            if run.clip.form() != ClipForm::Slot {
                 continue;
             }
             let kind = run.kind.clone();

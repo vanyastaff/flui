@@ -141,7 +141,9 @@ impl BackGestureController {
     }
 
     fn finish(&self, velocity: f64, cancelled: bool) -> bool {
-        let is_current = self.navigator.current() == Some(self.route);
+        // A page a popup covers, on its navigator or on an outer one, does not
+        // pop from under it.
+        let is_current = super::back_root::is_shown_on_top(&self.navigator, self.route);
         // A release that may not pop settles the page back where it was,
         // whatever its speed.
         let stays = cancelled || !self.navigator.swipe_takes_one_entry(self.route);

@@ -21,9 +21,10 @@
 //! - [`offscreen`]: an offscreen slot and the steps of its frame
 //! - [`rebuild`]: [`DeviceRecipe`], loss diagnostics, and ADR-0305 §8 rebuild/adoption
 //! - [`warmup`]: pipeline cache persistence, orders to the warm-up, and shared [`FramePainter`] checkout
+//! - [`poisoned`]: a frame drawn again without the entry whose recording panicked
 //! - [`textures`]: per-slot external texture staging, flush containment, and painter lending
 
-use std::{cell::Cell, marker::PhantomData, sync::Arc};
+use std::{any::Any, cell::Cell, marker::PhantomData, sync::Arc};
 
 use flui_foundation::{
     FrameStamp, geometry::DeviceSize, memory::MemoryPressureLevel, panic::FirstPanic,
@@ -40,7 +41,7 @@ use crate::{
     device::recipe::{DeviceRecipe, GpuDevice},
     device::{DeviceRequestId, DeviceWaker},
     error::{Error, Result},
-    executor::PresentOutcome,
+    executor::{PresentOutcome, RedrawOwed},
     executor::{RasterBackend, SlotConfig, SlotId, SlotTarget},
     frame::painter_reports::{PainterReports, SlotFrame, SlotReport},
     frame::protocol::FrameMeasure,
@@ -68,6 +69,7 @@ thread_local! {
 mod faults;
 mod offscreen;
 mod pipeline_warmup;
+mod poisoned;
 pub(crate) mod probe;
 mod rebuild;
 mod refusal;
@@ -447,6 +449,9 @@ impl GpuContext {
             timestamps,
             unread_counters,
             scene_images,
+            poisoned: _,
+            // Taken by the executor after each draw.
+            left_out_panic: _,
             scope_answers,
             formats: _,
         } = record;
@@ -578,7 +583,32 @@ impl GpuContext {
             .unwrap_or_default()
     }
 
-    /// Draws `scene` into `slot` as `draw` asks. Every frame of a slot runs
+    /// Draws `scene` into `slot` as `draw` asks ([`Self::draw_once`]). A frame that unwinds in
+    /// a display list or an effect layer is drawn again at once without it, by a painter made
+    /// anew, and that draw's answer is the frame's (ADR-0540 §3). A capture and a lent scene
+    /// leave nothing out: their caller waits for the pixels of this scene.
+    ///
+    /// # Errors
+    /// As [`Self::draw_once`].
+    ///
+    /// # Panics
+    /// As [`Self::draw_once`].
+    fn draw_slot(&mut self, slot: SlotId, scene: &Scene, draw: SlotDraw) -> Result<PresentOutcome> {
+        if let SlotDraw::Frame { .. } = draw
+            && let Some(record) = self.slots.get_mut(slot)
+        {
+            record.poisoned.begin_frame();
+        }
+        loop {
+            if let Some(outcome) = self.draw_once(slot, scene, draw)? {
+                return Ok(outcome);
+            }
+            // Many draws may take longer than an owner waits for a thread that shows nothing.
+            crate::pulse::beat();
+        }
+    }
+
+    /// One draw of `scene` into `slot` as `draw` asks. Every frame of a slot runs
     /// this one sequence: a window's frame and tick, a scene lent to a
     /// window, an offscreen slot's frame and tick and a headless capture.
     ///
@@ -611,7 +641,12 @@ impl GpuContext {
     /// A panic of the frame is resumed once its cleanup ran (ADR-0305 §7).
     ///
     /// [`FrameProtocol::run`]: crate::frame::protocol::FrameProtocol::run
-    fn draw_slot(&mut self, slot: SlotId, scene: &Scene, draw: SlotDraw) -> Result<PresentOutcome> {
+    fn draw_once(
+        &mut self,
+        slot: SlotId,
+        scene: &Scene,
+        draw: SlotDraw,
+    ) -> Result<Option<PresentOutcome>> {
         if self.rebuilding || self.domain.is_lost() {
             return Err(Error::DeviceLost);
         }
@@ -634,7 +669,7 @@ impl GpuContext {
             }
         };
         let Some((format, size)) = target else {
-            return Ok(PresentOutcome::NotShown);
+            return Ok(Some(PresentOutcome::NotShown));
         };
         // Ordered before the frame asks: what it does not get to itself, a
         // thread builds beside it.
@@ -684,6 +719,9 @@ impl GpuContext {
                 return Err(error);
             }
         };
+        if let SlotDraw::Frame { .. } = draw {
+            self.swap_poisoned(slot, &mut painter);
+        }
         // From here the painter is out of `self`: a panic before its frame
         // returns it through `drop_torn_painter`, which keeps its ledger.
         let mut caught = FirstPanic::new();
@@ -705,6 +743,9 @@ impl GpuContext {
             self.lend_textures(slot, &mut painter)
         });
         let Some(own_textures) = lent else {
+            if let SlotDraw::Frame { .. } = draw {
+                self.swap_poisoned(slot, &mut painter);
+            }
             painter.set_active_slot(None);
             scene_images::take_back(&mut self.slots, &mut painter);
             if let Some(mut collector) = scope_collector {
@@ -716,7 +757,7 @@ impl GpuContext {
                 let _ = &mut collector;
             }
             self.blit = Some(blit);
-            self.drop_torn_painter(painter, &mut caught);
+            let _went = self.drop_torn_painter(painter, &mut caught);
             self.after_unwound_fault(slot, &mut caught);
             if wrote {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
@@ -862,12 +903,23 @@ impl GpuContext {
         #[cfg(test)]
         self.take_back_submit_faults(&mut painter);
         self.take_back_textures(slot, &mut painter, own_textures);
+        if let SlotDraw::Frame { .. } = draw {
+            self.swap_poisoned(slot, &mut painter);
+        }
         scene_images::take_back(&mut self.slots, &mut painter);
+        self.hold_cut_panic(slot, draw, &mut painter, &mut caught);
         let Some(rendered) = rendered else {
-            self.drop_torn_painter(painter, &mut caught);
+            let mut clean = self.drop_torn_painter(painter, &mut caught);
             self.after_unwound_fault(slot, &mut caught);
+            clean &= self.domain.frame_errors().unwound().is_none();
             if wrote {
-                let _flushed = caught.contain(|| self.flush_texture_writes());
+                clean &= caught.contain(|| self.flush_texture_writes()).is_some();
+            }
+            if clean
+                && matches!(draw, SlotDraw::Frame { .. })
+                && self.leave_out_poisoned(slot, scene.version(), &mut caught)
+            {
+                return Ok(None);
             }
             caught.resume();
             unreachable!("BUG: a contained call that did not return holds its panic")
@@ -879,12 +931,14 @@ impl GpuContext {
                 let _flushed = caught.contain(|| self.flush_texture_writes());
             }
             self.resume_refused(caught, fault);
-            return rendered.map(|(outcome, _)| outcome);
+            return rendered.map(|(outcome, _)| Some(outcome));
         }
         self.painter = Some(painter);
         if wrote && !matches!(rendered, Ok((PresentOutcome::Presented, _))) {
             self.flush_texture_writes();
         }
+        // Of a tessellation in a capture, or of a subscriber told of one.
+        caught.resume();
         let (outcome, counters) = rendered?;
         if let Some(mut counters) = counters
             && let Some(record) = self.slots.get_mut(slot)
@@ -894,7 +948,7 @@ impl GpuContext {
             counters.phases = clock.phases();
             record.unread_counters = Some(counters);
         }
-        Ok(outcome)
+        Ok(Some(outcome))
     }
 
     /// Arms or disarms the pass scopes of every slot's timestamp ring from
@@ -1420,8 +1474,12 @@ impl RasterBackend for GpuContext {
         }
     }
 
-    fn owes_glyphs(&self, slot: SlotId) -> bool {
-        (self.slots.get(slot)).is_some_and(|record| record.target.owes_glyphs())
+    fn owes_redraw(&self, slot: SlotId) -> Option<RedrawOwed> {
+        (self.slots.get(slot)).and_then(|record| record.target.owes_redraw())
+    }
+
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+        self.take_slot_left_out_panic(slot)
     }
 
     fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
@@ -1730,6 +1788,8 @@ mod layered_chain_tests;
 #[cfg(all(test, feature = "testing"))]
 mod memory_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+mod poisoned_tests;
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod refusal_tests;
 #[cfg(all(test, feature = "testing"))]
 mod scene_image_tests;
@@ -1741,7 +1801,7 @@ mod shared_glyph_atlas_tests;
 mod swap_mode_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, feature = "testing"))]
+#[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod unpresented_frame_tests;
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod warm_up_tests;

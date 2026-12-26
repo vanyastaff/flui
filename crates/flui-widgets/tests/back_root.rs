@@ -23,7 +23,7 @@ use flui_testing::replay::PointerScript;
 use flui_view::navigation::{NavigationIntent, NavigationOp, RoutePath};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    AnimatedBuilder, CustomScrollView, Focus, IndexedStack, Offstage, Row, SizedBox,
+    AnimatedBuilder, CustomScrollView, Focus, IndexedStack, Offstage, Restore, Row, SizedBox,
     SliverToBoxAdapter, SliverVisibility, Visibility, WidgetsApp,
 };
 
@@ -462,14 +462,14 @@ fn a_home_navigator_moved_by_the_app_builder_stays_the_back_root() {
 /// A Router built in a page that opens on `First` under `Second`.
 fn side_on_second(captured: &Captured<SideRoute>) -> BoxedView {
     let captured = Rc::clone(captured);
-    let router = Router::from_stack(
-        vec![SideRoute::First, SideRoute::Second],
+    let router = Router::new(
+        SideRoute::First,
         move |_route: &SideRoute, ctx: &dyn BuildContext| {
             *captured.borrow_mut() = Router::<SideRoute>::of(ctx).ok();
             SizedBox::new(200.0, 400.0).boxed()
         },
     )
-    .expect("a stack of two");
+    .restore(Restore::new(vec![SideRoute::First, SideRoute::Second]));
     SizedBox::new(200.0, 400.0).child(router).boxed()
 }
 

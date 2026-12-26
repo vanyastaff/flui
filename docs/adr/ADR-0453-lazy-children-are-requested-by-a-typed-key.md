@@ -81,7 +81,7 @@ this repository's at `d6253c3ed`, the head of `main` on 2026-12-25.
 | The map from position to child is `BTreeMap<usize, ElementId>`; a reconcile fills four vectors and a fresh map | `crates/flui-view/src/element/sparse_children.rs:51-53`, `:338`, `:361`, `:389`, `:411`, `:476-480` |
 | A child's index is written in four places: the map's key, the element's slot in the tree, the render child's parent data, and a table each lazy object rebuilds every pass. No element keeps a copy of it: the place of a render object is walked for when it is created (ADR-0494) | `sparse_children.rs:52`; the mount at `:675-683` and the move at `crates/flui-view/src/tree/element_tree/render_children.rs:457-466`; `crates/flui-rendering/src/parent_data/sliver_variants.rs:60-81`; `crates/flui-objects/src/sliver/logical_slot_map.rs`, rebuilt at `crates/flui-objects/src/sliver/virtualized_band.rs:796-800`; `crates/flui-view/src/tree/element_tree/render_place.rs:33-59` |
 | The walk for a place hands the tree slot of a lazy host's direct child to the host element, which answers from a field of its behaviour. The manager that owns the map cannot be asked there: it is mutably borrowed while its residents mount and update, and an update asks for the place | `render_place.rs:46-48`; `crates/flui-view/src/element/sliver_adaptor.rs:955-962`, `:1239-1241`; `crates/flui-view/src/element/unified.rs:217-219`; `crates/flui-view/src/tree/element_tree.rs:347`, `crates/flui-view/src/tree/element_tree/mounting.rs:683-693` |
-| A lazy child's tree slot is its index, and these readers take the position from it: the walk for a place, at a creation and at a retake; the retake and the move, which write it; the replacement of a failed resident; and the records a failure, an observer, a replay of the tree, the inspector and the testing harness keep | `render_place.rs:46-48`, read at `crates/flui-view/src/element/render_custody.rs:175-177` and `render_children.rs:204-211`; `crates/flui-view/src/tree/element_tree/global_key_retake.rs:116`, `:219`, `:323`; `render_children.rs:457-466`; `crates/flui-view/src/owner/build_owner/build_pass.rs:558-560`, `:263-271`, `sparse_children.rs:765-808`, `:1026-1042`; `crates/flui-view/src/owner/recovered_panic.rs:181-195`, `:442-452`; `mounting.rs:657-676`, `global_key_retake.rs:380-387`, `:408-414`; `element_tree.rs:285-290`; `crates/flui-view/src/inspect.rs:119`; `crates/flui-testing/src/widgets/harness.rs:464-473` |
+| A lazy child's tree slot is its index, and these readers take the position from it: the walk for a place, at a creation and at a retake; the retake and the move, which write it; the replacement of a failed resident; and the records a failure, an observer, a replay of the tree, the inspector and the testing harness keep | `render_place.rs:46-48`, read at `crates/flui-view/src/element/render_custody.rs:175-177` and `render_children.rs:204-211`; `crates/flui-view/src/tree/element_tree/global_key_retake.rs:116`, `:219`, `:323`; `render_children.rs:457-466`; `crates/flui-view/src/owner/build_owner/build_pass.rs:558-560`, `:263-271`, `sparse_children.rs:765-808`, `:1026-1042`; `crates/flui-view/src/owner/recovered_panic.rs:181-195`, `:442-452`; `mounting.rs:657-676`, `global_key_retake.rs:380-387`, `:408-414`; `ElementTree::replay_mounts`; `crates/flui-view/src/inspect.rs:119`; `crates/flui-testing/src/widgets/harness.rs:464-473` |
 | The order of a host's render children, and a child's place in its semantic set, are read from one parent-data type by a downcast | `render_children.rs:56-59`, `:79`, `:229-240`; `crates/flui-rendering/src/pipeline/owner/semantics.rs:1738-1742`; `pipeline/owner/semantics/kept.rs:159`, `:209`, `:229` |
 | The pinned set is built by the host as a `BTreeSet<usize>` on every service and cloned into each of six render objects | `sliver_adaptor.rs:862-893`, `:154-157`; `crates/flui-objects/src/sliver/pinned.rs:38-52` |
 | One index outside the band, a list's stuck header, is a field of the render object that the host reads back into the one set it keeps outside the band | `sliver_adaptor.rs:174-176`, `:895-905`, `:741-747`; `sparse_children.rs:169-181`, `:609-641`; `crates/flui-objects/src/sliver/sliver_list.rs:137`, `sliver_varied_extent_list.rs:160`, `band_parts.rs:58` |
@@ -932,7 +932,7 @@ this replacement:
 | `RecoveredAt::Substituted { slot }`, `crates/flui-view/src/owner/recovered_panic.rs:181-195`, `:442-452` | the tree slot | the variant gains `lazy_slot: Option<LazySlot>`; `slot` is 0 for a lazy child |
 | `RecoveredAt::LazyDelegate { index: Option<usize> }`, `recovered_panic.rs:202-209` | the index the builder was called with | `slot: Option<LazySlot>`, the position the builder was called with |
 | The reconcile event and the observer's `ElementMounted`, `mounting.rs:657-676`; `ElementMoved`, `global_key_retake.rs:380-387`, `:408-414` | the tree slot | 0 for a lazy child. flui-foundation, which defines the observer's events, is below flui-rendering and cannot name a `LazySlot`, so its documentation says what the number is: `crates/flui-foundation/src/observe.rs:34` ("Slot index under `parent`"), `:81` ("Its slot under `parent` after the move") and `:71-72` ("the element's parent/slot edge") gain "0 for a child a lazy host builds on demand, whose position is the host's" |
-| The replay of the mounted tree to a late observer, `element_tree.rs:268-294` | `node.slot()` at `:285-290`, for the children it reaches through `child_ids` at `:292` | it walks a host's owned children too, as the removal walk does (`removal.rs:117-131`), and replays each resident with slot 0, in key order, as the live event reports it. On `main` it reaches no resident: a lazy host's `child_ids` is empty, so an observer attached to a running tree lacks every lazy child that one attached at the start has |
+| The replay of the mounted tree to a late observer, `ElementTree::replay_mounts` in `element_tree.rs` | `node.slot()`, for the listed children and then the children a host owns | it replays each resident of a host with slot 0, in key order, as the live event reports it |
 | The inspector, `crates/flui-view/src/inspect.rs:119` | the tree slot | it prints the host's `lazy_slot_of` beside `slot` for a resident |
 | `Harness::children_of`, `crates/flui-testing/src/widgets/harness.rs:462-473` | sorts the children of a parent by `node.slot()` | under a lazy host every slot is 0 and that order is the order of ids. It sorts by `(lazy_slot_of(child), node.slot())` of the parent, which is the position under a host and the slot elsewhere |
 
@@ -1297,7 +1297,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
 | `crates/flui-objects/ARCHITECTURE.md` (`:17`, `:877`, `:1238`) | the row of `RenderSliverFixedExtentList` ("request-strategy retain band"), the table of malformed constraints ("empty retain band `(0, 0)`"), "Lazy slivers lay out a pinned child outside the band" | restated over the demand, `IndexBand` and `set_pinned` |
 | `crates/flui-rendering/ARCHITECTURE.md`, "Set positions belong to members and totals belong to collection containers" (`:473-478`) | "The sparse host stamps `SliverSlot { logical, semantic }` into each resident's parent data" | the lazy host stamps a `LazySlot`; for a list it holds the `SliverSlot` |
 | `crates/flui-foundation/src/observe.rs` (`:34`, `:71-72`, `:81`) | `ElementMounted::slot`, "Slot index under `parent` (0 for the root)"; `ElementMoved`, "Consumers holding a mirror update the element's parent/slot edge" and "Its slot under `parent` after the move" | each adds that the slot is 0 for a child a lazy host builds on demand, whose position is the host's and is in no event: a mirror orders such children by the order they mount in or asks the tree |
-| `ElementTree::replay_mounts`, `crates/flui-view/src/tree/element_tree.rs:268-294` | "Replay the live tree as synthetic `ElementMounted` events, in pre-order (parent before children, `child_ids` slot order)" | the replay walks a host's owned children after its listed ones, in key order, each with slot 0. On `main` the sentence is untrue already: the walk reads `child_ids` alone (`:292`), which a lazy host leaves empty, so its residents are not replayed |
+| `ElementTree::replay_mounts` and `visit_mounted`, `crates/flui-view/src/tree/element_tree.rs` | "parent before children, slot order" | the replay walks a host's owned children after its listed ones, in key order, each with slot 0 |
 | `Harness::children_of`, `crates/flui-testing/src/widgets/harness.rs:462-473` | its documentation and its sort by `node.slot()` | children of a lazy host in key order, by the host's `lazy_slot_of` (§4) |
 | The module documentation of `child_manager.rs`, `sparse_children.rs`, `keep_alive.rs`, `render_place.rs`, `context/layout.rs`, `protocol/erased_layout.rs`, `sliver_protocol.rs` (`:156-185`), `sliver_grid.rs` (`:75-109`) and `layout_builder.rs` (`:72-79`) | the index forms, the two sinks, the watch for pins, the slot a place carries, `ChildLayout` as the outcome of `request_child_build` with a `NoChild` no context answers, a window of any size that one service builds in its frame, the band passes as headroom for an estimate that shifts | rewritten with the code: a window that lacks more than 1,000 children spends a band pass for each thousand |
 
@@ -1388,8 +1388,9 @@ so the task that builds the section holds it, with the test or the search named:
 - **`Harness::children_of` reads the position from the host,** and its change comes with a test
   that fails under the sort by tree slot: three residents mounted out of key order, read back
   in key order.
-- **The replay of a mounted tree reaches a host's residents,** with the test
-  `a_late_observer_is_replayed_the_residents_of_a_lazy_host` of flui-view.
+- **The replay of a mounted tree reports a resident's slot as 0,** held by the test
+  `an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list` of flui-view, whose
+  expected slots change with it.
 - **`ElementNode::slot()` reading 0 for a lazy child is in the changelog,** under `Changed`.
 - **A release is coalesced** (§6), held by
   `many_releases_between_two_services_mark_each_host_once`.
@@ -1424,8 +1425,8 @@ and renames public items:
   `LifecycleHook::LazyIndexLookup` is `LazyKeyLookup`; `RecoveredAt::LazyDelegate` holds a
   `LazySlot`; `ElementNode::slot()`, and the `slot` an observer or a recovered panic reports,
   is 0 for a child of a lazy host, with its position in the record's `lazy_slot` and the host's
-  `lazy_slot_of`; an observer attached to a running tree is replayed the residents of a lazy
-  host; a host builds at most 1,000 children in one service, so a window that lacks more
+  `lazy_slot_of`;
+  a host builds at most 1,000 children in one service, so a window that lacks more
   fills over several passes of its frame, and one that lacks more than 6,000 over several
   frames, each of which lays out and paints every child built so far.
 - `### Fixed`: a kept-alive child whose last hold is released leaves in the next frame, where it
@@ -1570,7 +1571,7 @@ By tests of `flui-view`, which owns the map:
 | §4, the mount and the move | `a_moved_lazy_child_is_restamped_with_its_new_key` |
 | §4, the retake and the order of render children | `a_keyed_child_grafted_into_a_lazy_host_takes_the_slot_its_host_states`, which reads the host's render children in key order after the graft; `a_subtree_grafted_under_a_resident_takes_the_residents_slot` |
 | §4, the replacement | the existing `sparse_reconcile_containment_matrix`, and `a_failed_resident_that_moved_is_replaced_where_it_sits` |
-| §4, the readers of the tree slot | `the_tree_slot_of_a_lazy_child_is_zero_and_the_host_answers_its_position`; `a_late_observer_is_replayed_the_residents_of_a_lazy_host` |
+| §4, the readers of the tree slot | `the_tree_slot_of_a_lazy_child_is_zero_and_the_host_answers_its_position`; `an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list` |
 | §5 item 1 | `a_held_child_outside_the_region_is_updated_by_a_reconcile` |
 | §5 item 3 | `two_keyed_children_moved_onto_each_other_are_swapped` |
 | §5 items 4 and 5 | `a_held_child_that_moved_is_held_at_its_new_key`, and the existing `keyed_lazy_items_mount_update_and_move_without_copying_a_key` |
@@ -2073,10 +2074,6 @@ What this record states from reading and did not measure:
 
 Found on `main` while this record was grounded, and not decided by it:
 
-- `ElementTree::replay_mounts` reaches no resident of a lazy host
-  (`crates/flui-view/src/tree/element_tree.rs:292` walks `child_ids`, which such a host leaves
-  empty). The first change repairs it, since it rewrites that function's documentation ("What
-  each change builds").
 - The comment at `crates/flui-runtime/Cargo.toml:132-133` gives
   `push_pending_child_request_for_test` as a reason for the `testing` feature of
   flui-rendering. No code at that head has the name.

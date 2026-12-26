@@ -54,8 +54,7 @@ impl GpuReplay {
     /// once the walk is encoded, on every exit.
     pub(crate) fn prepare_scenes_ahead(
         &mut self,
-        items: &mut [DrawItem],
-        segment_pool: &mut crate::record::batches::SegmentPool,
+        items: &[DrawItem],
         ctx: &mut ReplayContext<'_>,
         ahead: &mut ScenesAhead,
     ) -> Result<()> {
@@ -74,12 +73,11 @@ impl GpuReplay {
             .encode_worker
             .discard_unjoined();
         let prepared = (|| {
-            for (index, item) in items.iter_mut().enumerate() {
+            for (index, item) in items.iter().enumerate() {
                 let DrawItem::Spatial(op) = item else {
                     continue;
                 };
-                let Some(prepared) = self.prepare_spatial(op, Some(&mut *segment_pool), ctx)?
-                else {
+                let Some(prepared) = self.prepare_spatial(op, ctx)? else {
                     continue;
                 };
                 ahead.prepared.push((index, prepared.resolved));

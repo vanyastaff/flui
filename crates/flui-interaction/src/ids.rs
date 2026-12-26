@@ -26,6 +26,8 @@
 
 use std::{fmt, num::NonZeroU64};
 
+use flui_foundation::PopupId;
+
 // ============================================================================
 // PointerId — the owned platform contract identity
 // ============================================================================
@@ -102,8 +104,8 @@ pub use flui_platform::input::pointer::DeviceId;
 // InputSurface - the routing root of an input stream
 // ============================================================================
 
-/// The routing root an input stream arrives on: a presentation's window, or a
-/// surface embedded in it (ADR-0207 §5).
+/// The routing root an input stream arrives on: a presentation's window, a
+/// surface embedded in it, or a popup of it (ADR-0207 §5).
 ///
 /// Contact sequences, hover, move coalescing and wheel and pan-zoom latches are
 /// keyed by the surface, never by a process-wide "current pointer". A contact
@@ -133,6 +135,18 @@ pub enum InputSurface {
     /// A surface embedded in that window, minted by
     /// [`GestureBinding::embed_surface`](crate::binding::GestureBinding::embed_surface).
     Embedded(EmbeddedSurfaceId),
+    /// The surface of a popup of that window, named by the popup's own identity
+    /// (ADR-0536 §6).
+    Popup(PopupId),
+}
+
+impl InputSurface {
+    /// Whether a pointer that leaves the window has left this surface too: what lies in the window
+    /// has, and a popup, which stands past the window's edge, reports a leave of its own.
+    #[must_use]
+    pub(crate) const fn is_left_with_window(self) -> bool {
+        !matches!(self, Self::Popup(_))
+    }
 }
 
 /// Identity of a surface embedded in a presentation's window.

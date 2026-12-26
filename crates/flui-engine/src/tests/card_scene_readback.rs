@@ -8,7 +8,7 @@ use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{FragmentProgram, Paint},
+    paint::{FragmentProgram, Image, Paint},
     scene3d::{Card3d, CardScene3d},
     styling::Color,
 };
@@ -144,37 +144,38 @@ fn card_scene3d_depth_intersection_wboit_fragment_shader_and_raycast() {
         .register_fragment_program(crate::ProgramDraws::new(holo_prog.clone()))
         .expect("precompile card shader");
 
-    let custom_card = Card3d::try_from_picture(
-        Arc::new(Canvas::new().finish()),
-        56.0,
-        56.0,
-        Matrix4::rotation_x(20.0_f64.to_radians()),
-    )
-    .expect("valid card")
-    .custom_shader(
-        holo_prog
-            .shader()
-            .try_vec4(0, [1.0, 1.0, 0.8, 1.0])
-            .expect("finite vec4 at index 0"),
-    );
+    let shader = holo_prog
+        .shader()
+        .try_vec4(0, [1.0, 1.0, 0.8, 1.0])
+        .expect("finite vec4 at index 0");
+    let turned = Matrix4::rotation_x(20.0_f64.to_radians());
+    let picture = Card3d::try_from_picture(Arc::new(Canvas::new().finish()), 56.0, 56.0, turned)
+        .expect("valid card");
+    let image = Image::from_rgba8(1, 1, vec![255; 4]);
+    let image = Card3d::from_image(image, 56.0, 56.0, turned);
 
-    let mut sb_custom = SceneBuilder::new();
-    let mut cv_custom = Canvas::new();
-    cv_custom.draw_rect(
-        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-        &Paint::fill(Color::BLACK),
-    );
-    cv_custom.draw_card_scene3d(
-        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-        CardScene3d::new().with_card(custom_card),
-    );
-    sb_custom.add_picture(cv_custom.finish());
-    let custom_bytes = renderer
-        .render_scene(&sb_custom.build(), (64, 64))
-        .expect("render custom-shaded 3D card");
-    let custom_center = pixel_at(&custom_bytes, 64, 32, 32);
-    assert!(
-        custom_center[2] > 170 && custom_center[0] > 80 && custom_center[1] > 80,
-        "FragmentShader shades projected 3D card: {custom_center:?}"
-    );
+    for (content, card) in [("a picture", picture), ("an image", image)] {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            &Paint::fill(Color::BLACK),
+        );
+        canvas.draw_card_scene3d(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            CardScene3d::new().with_card(card.custom_shader(shader.clone())),
+        );
+        let mut scene = SceneBuilder::new();
+        scene.add_picture(canvas.finish());
+        let pixels = renderer
+            .render_scene(&scene.build(), (64, 64))
+            .expect("render custom-shaded 3D card");
+        // Half of the red and of the green, and four fifths of the blue: no card without
+        // its program is that.
+        let [red, green, blue, _] = pixel_at(&pixels, 64, 32, 32);
+        assert!(
+            blue > 170 && (81..blue - 20).contains(&red) && (81..blue - 20).contains(&green),
+            "the program shades the card of {content}: {:?}",
+            [red, green, blue]
+        );
+    }
 }

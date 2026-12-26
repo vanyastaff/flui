@@ -575,9 +575,9 @@ Deviations:
   `ContextMenuArea`'s move, its close on an ancestor scroll and ADR-0330 §2's sentence, which
   the block rewrites in the change that builds the second form. The ADR holds no design for
   the region's box: §2 puts a region on the path wherever a press lands in its box, and a
-  route's page fills its overlay (`ContextMenuArea`'s page is a `CustomSingleChildLayout` the
-  size of the overlay), so a region around the page would hear every press inside and no outside
-  tap would close the menu. Recorded in the §5 bullet of `docs/gaps.md`. The section
+  route's page is placed by a layout the size of its overlay (an anchored route's, as
+  `ContextMenuArea`'s, outside its page) or fills the overlay itself, so which box takes the region
+  decides what an outside tap is. Recorded in the §5 bullet of `docs/gaps.md`. The section
   "`ContextMenuArea` shows its menu as a popup route" of `crates/flui-widgets/ARCHITECTURE.md`
   stays true and is unchanged.
 - **The field's group is not built**: the field mints no group, drops no focus on an outside

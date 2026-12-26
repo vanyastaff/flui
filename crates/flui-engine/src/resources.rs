@@ -421,31 +421,19 @@ impl GpuResources {
         &mut self.layer_texture_pool
     }
 
-    /// The attachment of `width` by `height` in `format` at `samples` for a
-    /// pass opening now (ADR-0454 §3, ADR-0481 §3): one the cache holds, or one
-    /// it creates once the memory ledger admits its bytes under the hard limit.
-    pub(crate) fn take_sample_attachment(
+    /// The attachments of `width` by `height` at `samples` for the passes
+    /// opening now, one for each of `formats`, all or none (ADR-0454 §3,
+    /// ADR-0481 §3): those the cache holds, and those it creates once the
+    /// memory ledger admits their bytes together under the hard limit.
+    pub(crate) fn take_sample_attachments<const N: usize>(
         &mut self,
         width: u32,
         height: u32,
-        format: wgpu::TextureFormat,
+        formats: [wgpu::TextureFormat; N],
         samples: crate::device::samples::Samples,
-    ) -> Result<wgpu::TextureView, sample_attachments::AttachmentRefused> {
+    ) -> Result<[wgpu::TextureView; N], sample_attachments::AttachmentRefused> {
         self.sample_attachments
-            .take(&mut self.memory, width, height, format, samples)
-    }
-
-    /// Atomically admits and returns `(colour, Depth16Unorm)` attachments of
-    /// `width` by `height` at `samples` (ADR-0481 §3).
-    pub(crate) fn take_sample_attachment_pair(
-        &mut self,
-        width: u32,
-        height: u32,
-        color_format: wgpu::TextureFormat,
-        samples: crate::device::samples::Samples,
-    ) -> Result<(wgpu::TextureView, wgpu::TextureView), sample_attachments::AttachmentRefused> {
-        self.sample_attachments
-            .take_pair(&mut self.memory, width, height, color_format, samples)
+            .take(&mut self.memory, width, height, formats, samples)
     }
 
     /// Read-only access to the sample attachment cache for tests.

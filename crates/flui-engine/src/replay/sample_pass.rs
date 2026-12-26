@@ -22,7 +22,7 @@ use crate::{
     },
     pixel_space::AttachmentOrigin,
     replay::pipeline_set::PipelineSet,
-    resources::{GpuResources, texture_pool::PooledTexture},
+    resources::{GpuResources, sample_attachments::AttachmentRefused, texture_pool::PooledTexture},
 };
 
 /// Size quantum in texels of a rect-sized four-sample attachment (ADR-0454 §3).
@@ -353,46 +353,20 @@ impl RenderTargetPass for RenderTarget<'_> {
             return Ok(None);
         };
         let att_size = partial_attachment_size(rect, (retained.width(), retained.height()));
-        let (attachment, depth_attachment) = match stroke_depth {
-            StrokeDepth::Present => match resources.take_sample_attachment_pair(
-                att_size.0,
-                att_size.1,
-                format,
-                Samples::Four,
-            ) {
-                Ok((color, depth)) => (color, Some(depth)),
-                Err(refused) => {
-                    encoder.count_sample_downgrade();
-                    tracing::debug!(
-                        reason = ?Downgrade::HardLimit,
-                        requested = refused.requested,
-                        limit = refused.limit,
-                        label,
-                        "the memory ledger's hard limit refused a partial multisample colour+depth pair"
-                    );
-                    return Ok(None);
-                }
-            },
-            StrokeDepth::Absent => {
-                match resources.take_sample_attachment(
-                    att_size.0,
-                    att_size.1,
-                    format,
-                    Samples::Four,
-                ) {
-                    Ok(attachment) => (attachment, None),
-                    Err(refused) => {
-                        encoder.count_sample_downgrade();
-                        tracing::debug!(
-                            reason = ?Downgrade::HardLimit,
-                            requested = refused.requested,
-                            limit = refused.limit,
-                            label,
-                            "the memory ledger's hard limit refused a partial multisample attachment"
-                        );
-                        return Ok(None);
-                    }
-                }
+        let taken = take_four_samples(resources, att_size.0, att_size.1, format, stroke_depth);
+        let (attachment, depth_attachment) = match taken {
+            Ok(taken) => taken,
+            Err(refused) => {
+                encoder.count_sample_downgrade();
+                tracing::debug!(
+                    reason = ?Downgrade::HardLimit,
+                    requested = refused.requested,
+                    limit = refused.limit,
+                    ?stroke_depth,
+                    label,
+                    "the memory ledger's hard limit refused a partial pass's multisample attachments"
+                );
+                return Ok(None);
             }
         };
         resources.admit_seed_scratch(att_size.0, att_size.1, retained.format())?;
@@ -482,13 +456,13 @@ impl RenderTargetPass for RenderTarget<'_> {
         if stroke_depth == StrokeDepth::Present {
             let image = self.view.texture();
             let (width, height) = (image.width(), image.height());
-            match resources.take_sample_attachment(
+            match resources.take_sample_attachments(
                 width,
                 height,
-                wgpu::TextureFormat::Depth16Unorm,
+                [wgpu::TextureFormat::Depth16Unorm],
                 Samples::One,
             ) {
-                Ok(depth_view) => {
+                Ok([depth_view]) => {
                     return encoder.begin_stroke_depth_pass(&wgpu::RenderPassDescriptor {
                         label: Some(label),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -527,6 +501,30 @@ impl RenderTargetPass for RenderTarget<'_> {
     }
 }
 
+/// The four-sample colour of a pass and, where a stroke of it asks for one, the
+/// depth of the same size: both or neither (ADR-0481 §3).
+fn take_four_samples(
+    resources: &mut GpuResources,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+    stroke_depth: StrokeDepth,
+) -> Result<(wgpu::TextureView, Option<wgpu::TextureView>), AttachmentRefused> {
+    Ok(match stroke_depth {
+        StrokeDepth::Present => {
+            let formats = [format, wgpu::TextureFormat::Depth16Unorm];
+            let [color, depth] =
+                resources.take_sample_attachments(width, height, formats, Samples::Four)?;
+            (color, Some(depth))
+        }
+        StrokeDepth::Absent => {
+            let [color] =
+                resources.take_sample_attachments(width, height, [format], Samples::Four)?;
+            (color, None)
+        }
+    })
+}
+
 fn four_sample_attachment(
     target: &RenderTarget<'_>,
     encoder: &mut FrameEncoder,
@@ -557,32 +555,17 @@ fn four_sample_attachment(
         }
         wgpu::LoadOp::Clear(_) | wgpu::LoadOp::DontCare(_) => None,
     };
-    let (attachment, depth_attachment) = match stroke_depth {
-        StrokeDepth::Present => {
-            match resources.take_sample_attachment_pair(width, height, format, Samples::Four) {
-                Ok((color, depth)) => (color, Some(depth)),
-                Err(refused) => {
-                    tracing::debug!(
-                        requested = refused.requested,
-                        limit = refused.limit,
-                        "the memory ledger's hard limit refused a multisample colour+depth pair"
-                    );
-                    return Ok(FourSample::Downgraded(Downgrade::HardLimit));
-                }
-            }
-        }
-        StrokeDepth::Absent => {
-            match resources.take_sample_attachment(width, height, format, Samples::Four) {
-                Ok(attachment) => (attachment, None),
-                Err(refused) => {
-                    tracing::debug!(
-                        requested = refused.requested,
-                        limit = refused.limit,
-                        "the memory ledger's hard limit refused a multisample attachment"
-                    );
-                    return Ok(FourSample::Downgraded(Downgrade::HardLimit));
-                }
-            }
+    let taken = take_four_samples(resources, width, height, format, stroke_depth);
+    let (attachment, depth_attachment) = match taken {
+        Ok(taken) => taken,
+        Err(refused) => {
+            tracing::debug!(
+                requested = refused.requested,
+                limit = refused.limit,
+                ?stroke_depth,
+                "the memory ledger's hard limit refused a pass's multisample attachments"
+            );
+            return Ok(FourSample::Downgraded(Downgrade::HardLimit));
         }
     };
     if let Some(source) = seed_source {
