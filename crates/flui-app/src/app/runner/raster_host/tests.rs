@@ -1042,7 +1042,7 @@ fn window_with_a_withheld_frame() -> (
 /// Either repaints the window and publishes a new version, drawn in full (ADR-0304 §7).
 ///
 /// Red-check: drop `follow_painter` from `RasterHost::before_frame`, or either count in the
-/// executor (`after_rebuild`, the panicked render in `service`), and the retry over the reset
+/// executor (`after_rebuild`, the panicked render in its `draw`), and the retry over the reset
 /// painter republishes the withheld version.
 #[test]
 fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {

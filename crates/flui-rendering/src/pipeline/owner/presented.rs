@@ -128,7 +128,7 @@ impl PipelineOwner {
         let Some(node) = self.render_tree.get(id) else {
             return;
         };
-        if !self.paint_walk_draws(id, node) {
+        if !self.shows_in_picture(id, node) {
             return;
         }
         let Some(size) = node.laid_out_size() else {

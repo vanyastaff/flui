@@ -208,13 +208,25 @@ fn popups_leave_the_screen_with_their_window() {
         show(&window, &popup(id, 100.0));
         assert_eq!(mock(&window).popups().len(), 1, "{case}");
         let gone = matches!(command, WindowCommand::Close);
+        window.handler.take_calls();
         do_it(&window, command);
         assert!(mock(&window).popups().is_empty(), "{case}");
+        let left = HandlerCall::Popup(id, PopupEvent::Dismissed(PopupDismissal::WindowChanged));
+        let told = window.handler.take_calls().contains(&left);
+        assert_eq!(
+            told, !gone,
+            "{case}: reported, unless nobody is left to hear"
+        );
         if !gone {
             show(&window, &popup(id, 100.0));
             assert!(
                 mock(&window).popups().is_empty(),
                 "{case}: shown while away"
+            );
+            assert_eq!(
+                window.handler.take_calls(),
+                [left],
+                "{case}: a request made while away is told of"
             );
         }
     }
@@ -305,4 +317,32 @@ fn a_popup_report_made_inside_another_follows_it() {
             ("out", second)
         ]
     );
+}
+
+/// Every popup a window took away is told of, though the window's handler fails to hear of its
+/// state and of each popup, and the first failure is the one raised.
+///
+/// Red-check: report the popups, or the state before them, outside the containment.
+#[test]
+fn a_handler_that_fails_still_hears_of_every_popup_taken_away() {
+    let platform = desktop();
+    let window = open(&platform);
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    show(&window, &popup(first, 100.0));
+    show(&window, &popup(second, 50.0));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    window.handler.react_to_popup(move |id, _| {
+        log.borrow_mut().push(id);
+        std::panic::panic_any("a popup");
+    });
+    window
+        .handler
+        .react_to_state_change(|| std::panic::panic_any("the state"));
+
+    let hide = std::panic::AssertUnwindSafe(|| do_it(&window, WindowCommand::Hide));
+    let raised = std::panic::catch_unwind(hide).expect_err("it is raised");
+    assert_eq!(raised.downcast_ref(), Some(&"the state"));
+    assert_eq!(*heard.borrow(), [first, second]);
 }

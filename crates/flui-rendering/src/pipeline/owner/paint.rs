@@ -418,21 +418,22 @@ impl PipelineOwner {
 
     /// Whether the paint keeps `id` out of the picture on purpose: `id` is in the tree of the root,
     /// and at it or on the way to it there is a node whose subtree is not drawn
-    /// ([`paint_walk_draws`](Self::paint_walk_draws)), or one its parent's last paint did not draw
+    /// ([`paint_enters`](Self::paint_enters)), or one its parent's last paint did not draw
     /// or its latest layout did not place.
     fn left_out_of_the_picture(&self, id: RenderId) -> bool {
         let tree = &self.render_tree;
         let mut left_out = false;
         let mut at = id;
         while let Some(node) = tree.get(at) {
-            left_out |= !self.paint_walk_draws(at, node);
+            left_out = left_out || !Self::paint_enters(node);
             let Some(parent_id) = tree.parent(at) else {
                 break;
             };
             let Some(parent) = tree.get(parent_id) else {
                 break;
             };
-            left_out |= !node.was_placed_by(parent_id, parent.layout_generation())
+            left_out = left_out
+                || !node.was_placed_by(parent_id, parent.layout_generation())
                 || tree
                     .child_index(parent_id, at)
                     .is_some_and(|slot| !self.last_paint_drew_slot(parent_id, slot));
@@ -839,12 +840,12 @@ impl PipelineOwner {
         let mut painted_slots = PaintedSlots::default();
         let mut reach = FragmentReach::new(cull, own);
         // Blocks of children the clips hide together; a parent of few has none.
-        let mut blocks =
-            composer
-                .work
-                .reach
-                .blocks
-                .take(node_id, children, render_node.layout_generation());
+        let mut blocks = composer.work.reach.blocks.take(
+            node_id,
+            children,
+            render_node.links().child_edits(),
+            render_node.layout_generation(),
+        );
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {

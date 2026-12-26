@@ -70,7 +70,7 @@ pub(crate) type Sweeps = SmallVec<[Option<Sweep>; 1]>;
 /// Reads one version's geometry.
 #[derive(Clone, Copy)]
 pub(crate) struct Geometry<'v> {
-    version: &'v VersionInner,
+    pub(super) version: &'v VersionInner,
     /// What the resolutions it makes report, when a patch is being read.
     watch: Option<&'v Watch<'v>>,
     /// Whether a follower under [`LeaderClip::Hide`](crate::LeaderClip::Hide) whose leader's anchor a

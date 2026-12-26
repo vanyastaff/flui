@@ -1382,8 +1382,7 @@ impl GpuReplay {
                 let binding = if let Some(binding) = &used.binding {
                     binding.clone()
                 } else {
-                    let binding =
-                        self.prepare_clip_binding(segment, &run.clip, used.footprint, ctx)?;
+                    let binding = self.prepare_clip_binding(&run.clip, used.footprint, ctx)?;
                     used.binding = Some(binding.clone());
                     binding
                 };

@@ -25,8 +25,8 @@ use flui_testing::scenario::{HeldPointer, Tester};
 use flui_widgets::__test_access::LocalHistoryEntry;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Nested, Offstage, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope,
-    SizedBox,
+    Nested, Offstage, Outlet, PageError, PageHandle, PageTransitions, ParallaxPageTransition,
+    PopScope, Restore, SizedBox,
 };
 
 use crate::navigator::local_history::HandleProbe;
@@ -39,15 +39,17 @@ enum AppRoute {
     Home,
     #[route("/note/:id")]
     Note { id: u32 },
+    #[route("/note/:id/more")]
+    More { id: u32 },
     #[nest("/settings")]
     Settings(Nested<PaneRoute>),
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum PaneRoute {
-    #[route("/")]
+    #[route("/", returns = u8)]
     Index,
-    #[route("/privacy")]
+    #[route("/privacy", returns = i32)]
     Privacy,
 }
 
@@ -154,56 +156,59 @@ impl App {
 
 fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
     let pages = Rc::clone(seen);
-    Router::from_stack(stack, move |route: &AppRoute, ctx: &dyn BuildContext| {
-        *pages.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-        if *route == AppRoute::Home {
-            return SizedBox::new(10.0, 10.0).boxed();
-        }
-        if let AppRoute::Note { id } = *route {
-            return Bar {
-                seen: Rc::clone(&pages),
-                page: match id {
-                    0 => |seen| &seen.index,
-                    1 => |seen| &seen.privacy,
-                    _ => |seen| &seen.note,
-                },
+    Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *pages.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            if matches!(route, AppRoute::Home | AppRoute::More { .. }) {
+                return SizedBox::new(10.0, 10.0).boxed();
             }
-            .boxed();
-        }
-        let bar = Bar {
-            seen: Rc::clone(&pages),
-            page: |seen| &seen.shell,
-        };
-        let mut children = vec![bar.boxed()];
-        if !pages.no_outlet.get() {
-            let seen = Rc::clone(&pages);
-            let outlet = Outlet::new(move |pane: &PaneRoute, _ctx: &dyn BuildContext| {
-                Bar {
-                    seen: Rc::clone(&seen),
-                    page: match pane {
-                        PaneRoute::Index => |seen| &seen.index,
-                        PaneRoute::Privacy => |seen| &seen.privacy,
+            if let AppRoute::Note { id } = *route {
+                return Bar {
+                    seen: Rc::clone(&pages),
+                    page: match id {
+                        0 => |seen| &seen.index,
+                        1 => |seen| &seen.privacy,
+                        _ => |seen| &seen.note,
                     },
                 }
-                .boxed()
-            });
-            let outlet = if pages.own_transitions.get() {
-                outlet.transitions(|_ctx, _animation, _secondary, child| child)
-            } else {
-                outlet
+                .boxed();
+            }
+            let bar = Bar {
+                seen: Rc::clone(&pages),
+                page: |seen| &seen.shell,
             };
-            let outlet = Offstage::new()
-                .offstage(pages.hidden_outlet.get())
-                .child(outlet);
-            children.push(Expanded::new(outlet).boxed());
-        }
-        let asked = Rc::clone(&pages);
-        PopScope::new(Column::new(children))
-            .can_pop(!pages.refuses.get())
-            .on_pop_invoked(move |_ctx, _did_pop| asked.asked.set(asked.asked.get() + 1))
-            .boxed()
-    })
-    .expect("a stack that is not empty")
+            let mut children = vec![bar.boxed()];
+            if !pages.no_outlet.get() {
+                let seen = Rc::clone(&pages);
+                let outlet = Outlet::new(move |pane: &PaneRoute, _ctx: &dyn BuildContext| {
+                    Bar {
+                        seen: Rc::clone(&seen),
+                        page: match pane {
+                            PaneRoute::Index => |seen| &seen.index,
+                            PaneRoute::Privacy => |seen| &seen.privacy,
+                        },
+                    }
+                    .boxed()
+                });
+                let outlet = if pages.own_transitions.get() {
+                    outlet.transitions(|_ctx, _animation, _secondary, child| child)
+                } else {
+                    outlet
+                };
+                let outlet = Offstage::new()
+                    .offstage(pages.hidden_outlet.get())
+                    .child(outlet);
+                children.push(Expanded::new(outlet).boxed());
+            }
+            let asked = Rc::clone(&pages);
+            PopScope::new(Column::new(children))
+                .can_pop(!pages.refuses.get())
+                .on_pop_invoked(move |_ctx, _did_pop| asked.asked.set(asked.asked.get() + 1))
+                .boxed()
+        },
+    )
+    .restore(Restore::new(stack))
 }
 
 fn open(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> App {
@@ -239,6 +244,7 @@ fn the_runs_bottom_page_can_pop_when_back_would_pop_the_shell() {
     settle(&mut host);
     assert!(button(&seen.shell), "the shell goes back to Index");
     assert!(button(&seen.privacy) && !page(&seen.index).can_pop());
+    assert!(!page(&seen.index).maybe_pop(), "another page is above it");
     assert_eq!(page(&seen.shell).pop(), Ok(true));
     settle(&mut host);
     assert_eq!(seen.stack(), [index()]);
@@ -254,7 +260,7 @@ fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
         ("the page pops", |_, top, _| page(top).pop() == Ok(true)),
         ("its back button", |_, top, _| page(top).maybe_pop()),
         ("the shell pops", |seen, _, _| {
-            page(&seen.shell).pop_with(7) == Ok(true)
+            page(&seen.shell).pop() == Ok(true)
         }),
         ("the shell's back button", |seen, _, _| {
             page(&seen.shell).maybe_pop()
@@ -297,16 +303,15 @@ fn a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell() {
     let seen = Rc::new(Seen::default());
     let mut host = open(vec![AppRoute::Home], &seen);
     let router = seen.router();
-    let push = |route| router.push_for_result::<i32>(route).expect("a push");
-    let first = push(index());
+    let first = router.push_for_result::<u8>(index()).expect("a push");
     settle(&mut host);
-    let second = push(privacy());
+    let second = router.push_for_result::<i32>(privacy()).expect("a push");
     settle(&mut host);
     assert_eq!(page(&seen.shell).pop_with(1), Ok(true));
-    assert_eq!(page(&seen.index).pop_with(2), Ok(true));
+    assert_eq!(page(&seen.index).pop_with(2_u8), Ok(true));
     settle(&mut host);
-    assert_eq!(second.try_take(), Some(Ok(Some(1))));
-    assert_eq!(first.try_take(), Some(Ok(Some(2))));
+    assert_eq!(second.try_take(), Some(Some(1)));
+    assert_eq!(first.try_take(), Some(Some(2)));
     assert_eq!(seen.stack(), [AppRoute::Home]);
 }
 
@@ -412,6 +417,49 @@ fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
 
 /// A pop made from a page's scope: whether it was handled.
 type SeenPop = fn(&Seen) -> bool;
+
+/// `[Home, Index, Privacy]`, both pages of the run awaited, and `below` run
+/// from the scope of `Privacy` as it pops with 1: what `Index` and `Privacy`
+/// resolve to, and what `below` answered.
+fn popped_below_a_page_that_leaves(below: fn(&Seen) -> bool) -> (Option<u8>, Option<i32>, bool) {
+    let seen = Rc::new(Seen::default());
+    let mut app = open(vec![AppRoute::Home], &seen);
+    let router = seen.router();
+    let first = router.push_for_result::<u8>(index()).expect("a push");
+    settle(&mut app);
+    let second = router.push_for_result::<i32>(privacy()).expect("a push");
+    settle(&mut app);
+    let popped = Rc::new(Cell::new(false));
+    *seen.on_leave.borrow_mut() = Some(Box::new({
+        let (seen, popped) = (Rc::clone(&seen), Rc::clone(&popped));
+        move || popped.set(below(&seen))
+    }));
+    assert_eq!(router.pop_with(1), Ok(true));
+    settle(&mut app);
+    assert_eq!(seen.stack(), [AppRoute::Home]);
+    let first = first.try_take().expect("Index has left");
+    let second = second.try_take().expect("Privacy has left");
+    (first, second, popped.get())
+}
+
+#[test]
+fn a_scope_that_pops_again_does_not_lose_the_result() {
+    let resolved = popped_below_a_page_that_leaves(|seen| seen.router().pop() == Ok(true));
+    assert_eq!(resolved, (None, Some(1), true));
+}
+
+#[test]
+fn a_shell_pops_with_a_value_of_the_entry_below_the_one_that_leaves() {
+    let ways: [SeenPop; 3] = [
+        |seen| page(&seen.shell).pop_with(5_u8) == Ok(true),
+        |seen| page(&seen.index).pop_with(5_u8) == Ok(true),
+        |seen| seen.router().pop_with(5_u8) == Ok(true),
+    ];
+    for way in ways {
+        let resolved = popped_below_a_page_that_leaves(way);
+        assert_eq!(resolved, (Some(5), Some(1), true));
+    }
+}
 
 #[test]
 fn a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it() {
@@ -561,8 +609,8 @@ fn a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first() {
     let below = Rc::new(RefCell::new(None));
     let router = {
         let (local, below) = (Rc::clone(&local), Rc::clone(&below));
-        Router::from_stack(
-            vec![AppRoute::Home, index()],
+        Router::new(
+            AppRoute::Home,
             move |route: &AppRoute, _ctx: &dyn BuildContext| {
                 if *route == AppRoute::Home {
                     return SizedBox::new(10.0, 10.0).boxed();
@@ -579,7 +627,7 @@ fn a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first() {
                 .boxed()
             },
         )
-        .expect("a stack that is not empty")
+        .restore(Restore::new(vec![AppRoute::Home, index()]))
     };
     let mut t = Tester::mount(router);
     settle_tester(&mut t);
@@ -604,8 +652,8 @@ fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
     let shell = Rc::new(RefCell::new(None));
     let router = {
         let (local, shell) = (Rc::clone(&local), Rc::clone(&shell));
-        Router::from_stack(
-            vec![AppRoute::Home, index(), privacy()],
+        Router::new(
+            AppRoute::Home,
             move |route: &AppRoute, ctx: &dyn BuildContext| {
                 if *route == AppRoute::Home {
                     return SizedBox::new(10.0, 10.0).boxed();
@@ -624,7 +672,7 @@ fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
                 .boxed()
             },
         )
-        .expect("a stack that is not empty")
+        .restore(Restore::new(vec![AppRoute::Home, index(), privacy()]))
     };
     let mut t = Tester::mount(router);
     settle_tester(&mut t);
@@ -646,4 +694,137 @@ fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
     settle_tester(&mut t);
     assert!(removed.get(), "then the shell's own");
     assert_eq!(router.stack(), [AppRoute::Home, index()]);
+}
+
+#[test]
+fn an_edit_ends_the_go_a_panic_cut_short_on_the_outer_pages() {
+    let edits: [(&str, Back); 4] = [
+        ("pop", |seen, _, _| seen.router().pop() == Ok(false)),
+        // It takes the pages the user still sees.
+        ("a system Back", |_, _, app| app.back()),
+        ("the same go", |seen, _, _| seen.router().go("/") == Ok(())),
+        ("push", |seen, _, app| {
+            assert_eq!(seen.router().push(AppRoute::Note { id: 0 }), Ok(()));
+            settle(app);
+            assert!(page(&seen.index).is_current());
+            assert_eq!(page(&seen.privacy).pop(), Err(PageError::Gone));
+            seen.router().pop() == Ok(true)
+        }),
+    ];
+    for (name, edit) in edits {
+        let seen = Rc::new(Seen::default());
+        let notes = [1, 2].map(|id| AppRoute::Note { id });
+        let mut stack = vec![AppRoute::Home];
+        stack.extend(notes);
+        let mut app = open(stack, &seen);
+        *seen.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
+        let router = seen.router();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a page's callback raises in an edit"
+        )]
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/")));
+        assert!(gone.is_err(), "{name}: the page's panic reaches the caller");
+        assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
+        assert!(edit(&seen, &seen.index, &mut app), "{name}");
+        settle(&mut app);
+        assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
+        for cell in [&seen.privacy, &seen.note] {
+            assert_eq!(
+                page(cell).pop(),
+                Err(PageError::Gone),
+                "{name}: the notes have left"
+            );
+        }
+    }
+}
+
+/// An edit a page's scope makes as the page leaves.
+type OnLeave = fn(&RouterHandle<AppRoute>);
+
+/// A name, the stack, the location gone to, the edit of the scope, and the
+/// stack after both.
+type EditedGo = (
+    &'static str,
+    Vec<AppRoute>,
+    &'static str,
+    OnLeave,
+    Vec<AppRoute>,
+);
+
+#[test]
+fn an_edit_from_the_scope_of_a_page_a_go_takes_off_is_kept() {
+    let [first, second, third] = [0, 1, 2].map(|id| AppRoute::Note { id });
+    let more = AppRoute::More { id: 0 };
+    let cases: [EditedGo; 3] = [
+        (
+            "a push",
+            vec![AppRoute::Home, second.clone(), third.clone()],
+            "/",
+            |router| assert_eq!(router.push(AppRoute::Note { id: 0 }), Ok(())),
+            vec![AppRoute::Home, first.clone()],
+        ),
+        (
+            "a push, one page leaving",
+            vec![AppRoute::Home, third.clone()],
+            "/",
+            |router| assert_eq!(router.push(AppRoute::Note { id: 0 }), Ok(())),
+            vec![AppRoute::Home, first.clone()],
+        ),
+        (
+            "a pop",
+            vec![AppRoute::Home, first.clone(), more, second, third],
+            "/note/0/more",
+            |router| assert_eq!(router.pop(), Ok(true)),
+            vec![AppRoute::Home, first],
+        ),
+    ];
+    for (name, stack, location, edit, after) in cases {
+        let seen = Rc::new(Seen::default());
+        let mut app = open(stack, &seen);
+        let router = seen.router();
+        *seen.on_leave.borrow_mut() = Some(Box::new({
+            let router = router.clone();
+            move || edit(&router)
+        }));
+        assert_eq!(router.go(location), Ok(()), "{name}");
+        assert!(seen.on_leave.borrow().is_none(), "{name}: the scope ran");
+        settle(&mut app);
+        assert_eq!(seen.stack(), after, "{name}");
+        assert!(
+            page(&seen.index).is_current(),
+            "{name}: the last edit shows"
+        );
+    }
+}
+
+#[test]
+fn a_back_on_a_page_a_panic_left_takes_that_page_alone() {
+    let ways: [(&str, Back); 2] = [
+        ("a system Back", |_, _, app| app.back()),
+        ("its back button", |_, top, _| page(top).maybe_pop()),
+    ];
+    for (name, back) in ways {
+        let seen = Rc::new(Seen::default());
+        let mut stack = vec![AppRoute::Home];
+        stack.extend([0, 1, 2].map(|id| AppRoute::Note { id }));
+        let mut app = open(stack, &seen);
+        *seen.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
+        let router = seen.router();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a page's callback raises in an edit"
+        )]
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/note/0")));
+        assert!(gone.is_err(), "{name}: the page's panic reaches the caller");
+        assert!(back(&seen, &seen.privacy, &mut app), "{name}: handled");
+        settle(&mut app);
+        assert_eq!(page(&seen.privacy).pop(), Err(PageError::Gone), "{name}");
+        assert!(page(&seen.index).is_current(), "{name}");
+        assert_eq!(
+            seen.stack(),
+            [AppRoute::Home, AppRoute::Note { id: 0 }],
+            "{name}"
+        );
+    }
 }

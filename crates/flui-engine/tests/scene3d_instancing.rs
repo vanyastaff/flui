@@ -203,3 +203,54 @@ fn a_thousand_lit_half_translucent_instances_draw_once_per_batch_per_pass() {
         "one opaque draw, one accumulation draw and the resolve: {thousand_work:?} against {empty_work:?}"
     );
 }
+
+/// Six opaque viewports of six sizes at four samples, seen from `eye_x`: a
+/// camera that moves every frame, so no frame shows a kept image (ADR-0473).
+fn viewports_of_six_sizes(eye_x: f64) -> flui_layer::Scene {
+    let mut canvas = Canvas::new();
+    for index in 0..6_u32 {
+        let camera =
+            Camera3d::perspective([eye_x, 1.0, 3.0], [0.0, 0.0, 0.0], 50.0_f64.to_radians());
+        let scene = Scene3d::new(camera)
+            .with_msaa_samples(4)
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::cube(0.5),
+                PbrMaterial::from_color(Color::rgb(200, 140, 60), 0.5),
+                Matrix4::IDENTITY,
+            ));
+        let side = f64::from(24 + 8 * index);
+        let left = f64::from(index % 3) * 80.0;
+        let top = f64::from(index / 3) * 80.0;
+        canvas.draw_scene3d(Rect::from_xywh(left, top, side, side), scene);
+    }
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.build()
+}
+
+/// A frame of 3D viewports of any number of sizes draws them into the textures
+/// the frame before it drew them into (ADR-0542 §2).
+///
+/// Red-check: bound the attachments the passes share at four entries and
+/// every frame creates the twelve of these scenes anew.
+#[test]
+fn a_warm_frame_of_many_viewport_sizes_creates_no_texture() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let mut painter = painter(&gpu);
+    let (cold, _) = frame(&gpu, &mut painter, &viewports_of_six_sizes(0.0));
+    assert!(
+        cold.texture_creations >= 12,
+        "a colour and a depth for each size: {cold:?}"
+    );
+    for step in 1..4 {
+        let (warm, _) = frame(
+            &gpu,
+            &mut painter,
+            &viewports_of_six_sizes(f64::from(step) * 0.1),
+        );
+        assert_eq!(warm.render_passes, cold.render_passes, "frame {step}");
+        assert_eq!(warm.texture_creations, 0, "frame {step}: {warm:?}");
+    }
+}

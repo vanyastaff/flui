@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-18)
 - **Date:** 2026-12-17
+- **Revised:** 2026-12-25: §2 keeps no image that memory left with fewer samples
+  ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §3)
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   (a scene is prepared on an encode worker, or in place by the walk),
   [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
@@ -98,8 +100,8 @@ scene with `PartialEq`, so a hash collision renders again.
   frame that walked the scene. A still scene renders twice, then hits; a scene whose camera moves
   every frame is never admitted.
 - **After the submission.** An image enters the cache only after its frame's submission
-  succeeds, and only when its recording skipped no mesh, material or pipeline. A frame that fails
-  or unwinds leaves nothing keyed.
+  succeeds, and only when its recording skipped no mesh, material or pipeline and drew at the
+  samples the scene asks for and the device draws. A frame that fails or unwinds leaves nothing keyed.
 - **Owned by the slot.** The kept images belong to the window's slot, not to the painter that
   windows share. They are charged to the ledger's cache class under a new `flui_foundation::MemoryHolderKind`
   variant, `SceneImages`.

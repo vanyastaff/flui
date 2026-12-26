@@ -105,20 +105,20 @@ impl ColumnContent {
         if !self.is_open() {
             return;
         }
-        let mut wider = self.widths.borrow().clone();
+        let mut widths = self.widths.borrow_mut();
         let mut grew = false;
         for (column, width) in measured.0.iter().enumerate() {
             for (kind, extent) in [
                 (IntrinsicQuery::Min, width.min),
                 (IntrinsicQuery::Max, width.max),
             ] {
-                grew |= wider.widen(column, kind, extent);
+                grew |= widths.widen(column, kind, extent);
             }
         }
+        drop(widths);
         if !grew {
             return;
         }
-        self.widths.replace(wider);
         // Marking wakes the host, whose code may detach a table.
         let others: SmallVec<[LocalRenderInvalidationHandle; 8]> = self
             .tables

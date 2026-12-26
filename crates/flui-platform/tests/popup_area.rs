@@ -5,7 +5,7 @@ use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, Size};
 use flui_foundation::{IdMint, PopupId};
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupGeneration, PopupPage, PopupPlacement, PopupShow,
-    WorkAreas,
+    ShownPopups, WorkAreas,
 };
 use flui_platform::{
     AdmissionError, InvalidGeometry, WindowCapabilities, WindowCapability, WindowCommand,
@@ -189,4 +189,31 @@ fn generations_count_up() {
     let first = PopupGeneration::FIRST;
     assert!(first.next() > first);
     assert_eq!(first.next().get(), first.get() + 1);
+}
+
+/// A window owes the report of each popup it took away or did not show, once, and none of one closed
+/// since, which its owner may ask for again.
+///
+/// Red-check: leave a closed popup among those owed, or owe one twice.
+#[test]
+fn a_window_owes_one_report_of_each_popup_it_left_behind() {
+    let ids = IdMint::<PopupId>::new();
+    let id = || ids.next().expect("a fresh mint issues");
+    let (shown, asked, closed) = (id(), id(), id());
+    let anchor = Rect::from_ltrb(10.0, 10.0, 60.0, 30.0);
+    let show = |id| {
+        let show = PopupShow::new(id, page(extent(120.0, 80.0), anchor));
+        PopupCommand::Show(Box::new(show))
+    };
+    let mut popups = ShownPopups::default();
+    popups.take(show(shown), true);
+    popups.take(show(closed), true);
+    popups.leave();
+    for again in [shown, asked, asked] {
+        popups.take(show(again), false);
+    }
+    popups.take(PopupCommand::Close(closed), false);
+    assert_eq!(popups.as_slice(), []);
+    assert_eq!(popups.take_left(), [shown, asked]);
+    assert_eq!(popups.take_left(), []);
 }

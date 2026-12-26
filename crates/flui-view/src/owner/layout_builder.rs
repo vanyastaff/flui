@@ -64,8 +64,9 @@ const MAX_CHARGED_PASSES: usize = 10;
 
 /// Every pass of one fixpoint, charged or not: the guard against a hang when
 /// build-during-layout nesting keeps growing (a builder that mounts a fresh
-/// builder below itself on every pass). Legitimate content reaches it only at
-/// about this many levels of nesting.
+/// builder below itself on every pass) or a layout keeps asking another node for
+/// one. Legitimate content reaches it only at
+/// about this many levels of nesting, or links of such a chain.
 const MAX_FIXPOINT_PASSES: usize = 256;
 
 /// How many fixpoint passes may service lazy-sliver child requests in one
@@ -81,9 +82,11 @@ pub(crate) const MAX_LAZY_BAND_PASSES: usize = 6;
 /// What one pass of the layout↔build fixpoint did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PassOutcome {
-    /// Nothing rebuilt and no lazy band was serviced: the tree is settled.
+    /// Nothing rebuilt, no lazy band was serviced and no node was asked for a
+    /// layout for the first time: the tree is settled.
     Settled,
-    /// Another pass is needed and this one made progress (see [`classify_pass`]).
+    /// Another pass is needed and this one made progress (see [`classify_pass`]),
+    /// or left a layout mark on a node not marked since something was built.
     Advanced,
     /// Another pass is needed and nothing but a scope rebuilding on its own
     /// explains it.
@@ -93,7 +96,7 @@ enum PassOutcome {
 /// How a layout↔build fixpoint ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FixpointEnd {
-    /// No builder and no lazy band needs another pass.
+    /// No builder, no lazy band and no newly marked node needs another pass.
     Settled,
     /// [`MAX_CHARGED_PASSES`] passes made no progress.
     Repeating,
@@ -117,7 +120,7 @@ impl LayoutBuilderService {
     }
 }
 
-/// Whether a pass made progress.
+/// Whether a pass made progress, before the layout marks it left are looked at.
 ///
 /// A pass with work is [`PassOutcome::Advanced`] when it serviced a lazy band
 /// ([`MAX_LAZY_BAND_PASSES`] bounds those), or when every scope it rebuilt is
@@ -542,12 +545,13 @@ impl BuildOwner {
     /// silent correctness bug, so no frame path may hand-roll this loop.
     ///
     /// The loop drives `run_layout` → `service_layout_builders` +
-    /// `service_child_requests` until no builder needs a build and no lazy
-    /// sliver requested or evicted a child, then delegates to
+    /// `service_child_requests` until no builder needs a build, no lazy
+    /// sliver requested or evicted a child and no render object asked another
+    /// node for a layout, then delegates to
     /// [`PipelineOwner::run_frame`](flui_rendering::pipeline::PipelineOwner::run_frame)
     /// for the full
     /// layout → paint → semantics sequence. `run_frame`'s own
-    /// `run_layout` is a no-op on the settled tree (it early-exits when the
+    /// `run_layout` is a no-op on a tree with no mark left (it early-exits when the
     /// scheduler has no layout work), so the frame orchestrator is not
     /// duplicated here.
     ///
@@ -571,6 +575,12 @@ impl BuildOwner {
     /// changes its own constraints is application content, not a FLUI
     /// invariant (`docs/PANIC-POLICY.md`). A lazy band has its own budget,
     /// `MAX_LAZY_BAND_PASSES`, and defers the rest to the next frame.
+    ///
+    /// A layout one render object asked of another in a pass that built nothing
+    /// gets a pass, once for each node until something is built again (ADR-0538
+    /// §3). A node asked again before that is laid
+    /// out by the final `run_frame` or the next frame, so render objects that
+    /// ask in every layout cost one pass more and no error.
     pub fn run_frame_with_layout_builders(
         &mut self,
         tree: &mut ElementTree,
@@ -605,6 +615,9 @@ impl BuildOwner {
         // Per settle call, so the focus re-settle of a frame has its own.
         let mut built_earlier: SlotSet<ElementId> = SlotSet::new();
         let mut previous: SlotSet<ElementId> = SlotSet::new();
+        // The nodes marked for layout by the passes since the last one that
+        // built something.
+        let mut asked: SlotSet<RenderId> = SlotSet::new();
         let converged: Result<
             FixpointEnd,
             flui_foundation::TreeError<flui_rendering::error::RenderError>,
@@ -658,7 +671,20 @@ impl BuildOwner {
                     built_earlier.insert(scope);
                 }
                 previous = service.rebuilt_scopes;
-                Ok(outcome)
+                match outcome {
+                    // A layout asked for in this pass would be done by the final
+                    // `run_frame`, after the last build (ADR-0538 §3).
+                    PassOutcome::Settled if pipeline.note_layout_marks(&mut asked) => {
+                        Ok(PassOutcome::Advanced)
+                    }
+                    PassOutcome::Settled => Ok(PassOutcome::Settled),
+                    // What was built may give a node marked before a reason to be
+                    // marked again. This pass has a bound of its own.
+                    PassOutcome::Advanced | PassOutcome::Charged => {
+                        asked.clear();
+                        Ok(outcome)
+                    }
+                }
             })
         };
         if lazy_budget_exhausted {
@@ -772,8 +798,8 @@ fn report_unsettled(end: FixpointEnd) {
         ),
         FixpointEnd::PassCap => tracing::error!(
             max_passes = MAX_FIXPOINT_PASSES,
-            "layout<->build fixpoint did not settle: build-during-layout nesting kept growing \
-             for every pass; painting the last laid-out tree"
+            "layout<->build fixpoint did not settle: build-during-layout nesting, or a chain of \
+             layouts asked for by layouts, kept growing; painting the last laid-out tree"
         ),
     }
 }

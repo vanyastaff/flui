@@ -33,6 +33,7 @@
     reason = "keys are column indices the application authors"
 )]
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use flui_foundation::TextDirection;
@@ -78,6 +79,10 @@ pub struct RenderTable {
     default_vertical_alignment: TableCellVerticalAlignment,
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
+    line_above: bool,
+    line_below: bool,
+    /// Which row of a longer table the one row is, counted from one.
+    row_index: Option<NonZeroUsize>,
     row_decorations: Vec<Option<BoxDecoration>>,
     /// The content widths the columns are laid out by together with other tables.
     shared_content: Option<Rc<ColumnContent>>,
@@ -134,6 +139,9 @@ impl RenderTable {
             default_vertical_alignment: TableCellVerticalAlignment::Top,
             text_baseline: None,
             border: None,
+            line_above: false,
+            line_below: false,
+            row_index: None,
             row_decorations: Vec::new(),
             shared_content: None,
             node: None,
@@ -317,6 +325,40 @@ impl RenderTable {
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
+    /// Whether the first row follows a row of another table: the border's `horizontal_inside` is
+    /// then drawn on this table's top edge, as between two rows of its own.
+    pub fn set_line_above(&mut self, line_above: bool) -> flui_rendering::RenderUpdateImpact {
+        if self.line_above == line_above {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.line_above = line_above;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// Whether a row of another table follows the last row: the border's `horizontal_inside` is
+    /// then drawn on this table's bottom edge.
+    pub fn set_line_below(&mut self, line_below: bool) -> flui_rendering::RenderUpdateImpact {
+        if self.line_below == line_below {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.line_below = line_below;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// Says that this table of one row is the row `index`, counted from one, of a longer one. It is
+    /// a `Row` in the semantics tree then, under the node that says which table; a table that is not
+    /// told so has no node of its own.
+    pub fn set_row_index(
+        &mut self,
+        index: Option<NonZeroUsize>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.row_index == index {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.row_index = index;
+        flui_rendering::RenderUpdateImpact::SEMANTICS
+    }
+
     /// Updates the per-row background decorations. A change repaints and lays nothing out.
     pub fn set_row_decorations(
         &mut self,
@@ -381,11 +423,16 @@ impl RenderTable {
         {
             return Ok(content.width(x, kind));
         }
-        let own = widest_cell(x, self.column_count, row_count, kind, cell_width)?;
         let Some(content) = shared else {
-            return Ok(own);
+            return widest_cell(x, self.column_count, row_count, kind, cell_width);
         };
-        let own = shared_extent(own);
+        let own = widest_cell(
+            x,
+            self.column_count,
+            row_count,
+            kind,
+            &mut |cell, extent, kind| cell_width(cell, extent, kind).map(shared_extent),
+        )?;
         if let Some(measured) = measured {
             measured.widen(x, kind, own);
         }
@@ -497,6 +544,8 @@ impl flui_foundation::inspect::Inspect for RenderTable {
             )),
         );
         out.field("has_border", &self.border.is_some());
+        out.field("line_above", &self.line_above);
+        out.field("line_below", &self.line_below);
         out.field("shares_columns", &self.shared_content.is_some());
     }
 }
@@ -505,6 +554,18 @@ impl RenderBox for RenderTable {
     type Arity = Variable;
     type ParentData = TableCellParentData;
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        if let Some(index) = self.row_index {
+            config.set_role(flui_semantics::SemanticsRole::Row);
+            config.set_row_index(index);
+            config.set_semantics_boundary(true);
+            config.set_explicit_child_nodes(true);
+        }
+    }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
         self.node = Some(handle);
@@ -1026,11 +1087,12 @@ impl RenderBox for RenderTable {
         if let Some(border) = &self.border {
             let table_height = self.row_tops.last().copied().unwrap_or(0.0);
             let rect = Rect::from_ltrb(0.0, 0.0, self.table_width, table_height);
-            let interior_rows: &[f64] = if self.row_tops.len() > 2 {
-                &self.row_tops[1..self.row_tops.len() - 1]
-            } else {
-                &[]
-            };
+            let first = usize::from(!self.line_above);
+            let end = self
+                .row_tops
+                .len()
+                .saturating_sub(usize::from(!self.line_below));
+            let interior_rows = self.row_tops.get(first..end).unwrap_or_default();
             // Precomputed at layout time: which entry is the table's own edge
             // depends on the reading direction, so slicing here would be wrong
             // under `Rtl` (see `interior_column_lefts`).

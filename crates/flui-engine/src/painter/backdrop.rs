@@ -129,7 +129,6 @@ impl FramePainter {
             });
         }
         let op = BackdropOp {
-            attachment_to_root: self.current_segment.attachment_to_root,
             clip,
             scissor: self.state.current_scissor(),
             output_bounds,

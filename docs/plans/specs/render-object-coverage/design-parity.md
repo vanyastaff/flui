@@ -1087,122 +1087,120 @@ Today `RenderParagraph` and `RenderEditable` are `Arity = Leaf`. `InlineSpan` is
 `Text(Arc<TextSpan>) | Placeholder(PlaceholderSpan)`, but `TextSpan.children` is
 `Vec<TextSpan>`, so a placeholder can only be the root. `PlaceholderSpan` carries an authored
 width and height. Measurement emits U+FFFC for a placeholder and shapes it as a glyph;
-`ParagraphSpec` has no inline boxes, and `parley_text/shape.rs` drops
-`PositionedLayoutItem::InlineBox`. `PlaceholderDimensions` exists as a type and nothing
-consumes it. Parley is 0.13.0 and supports inline boxes.
+`ParagraphSpec` has no inline boxes, and three readers of a placed line pass over
+`PositionedLayoutItem::InlineBox` (`parley_text/shape/kept_line.rs`,
+`parley_text/line_ends.rs`, `parley_text/shape.rs`). `PlaceholderDimensions` exists as a type
+and nothing consumes it. Parley is 0.14.0 and supports inline boxes.
 
-The seam is designed once and both text objects use it.
+[ADR-0452](../../../adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)
+decides the seam, which both text objects use; a section number below is its.
 
-- **Span tree (`flui-painting`, breaking).** `TextSpan.children` becomes `Vec<InlineSpan>`.
-  `PlaceholderSpan` keeps its alignment and baseline and states its size as one of two forms
-  *(proposed)*: a fixed width and height, as today, or `Measured`, with no payload, whose size
-  the owner of the child supplies at layout. Every constructor and walker of the tree in the
-  workspace moves in the same change (`rg 'children' crates/flui-painting/src/typography`,
-  then the callers the compiler names).
-- **What ties a child to its placeholder.** Its ordinal: the n-th `Measured` placeholder of
+- **Span tree (`flui-painting`, breaking, §1).** `TextSpan.children` becomes `Vec<InlineSpan>`.
+  `PlaceholderSpan` keeps its alignment and baseline and states its size as one of two forms: a
+  fixed width and height, as today, or `Measured`, with no payload, whose size the owner of the
+  child supplies at layout. The types keep their `serde` derive; the serialized form of
+  `PlaceholderSpan` and of a `TextSpan` with children changes. Every constructor and walker of
+  the tree in the workspace moves in the same change (`rg 'children'
+  crates/flui-painting/src/typography`, then the callers the compiler names).
+- **What ties a child to its placeholder (§2).** Its ordinal: the n-th `Measured` placeholder of
   the span tree in depth-first order belongs to the paragraph's n-th child. The ordinal is
   derived by the one walk of the tree and stored nowhere, so it has no lifetime to manage: a
   span tree rebuilt on every build names the same children, `PlaceholderSpan` keeps its
-  `PartialEq` and its `serde` form, and a child's state follows ordinary reconciliation (its
-  key, or its position among the children). `PlaceholderOrdinal` *(proposed)* is the newtype
-  the painter's two lists are indexed by.
+  `PartialEq`, and a child's state follows ordinary reconciliation (its key, or its position
+  among the children). `PlaceholderOrdinal` is the newtype the children, the render children
+  and the painter's rectangles are indexed by.
   - *Alternative: an id minted per placeholder when the span tree is built.* The tree is
     rebuilt each build, so either the id changes each build and every child loses its state,
     or something outside the tree must remember ids across builds: a second owner. An id in
     the span also has no honest equality or serialised form. Rejected.
-- **The two lists are the same length by construction.** The paragraph refuses, with a typed
-  layout error naming both numbers, a span tree whose count of `Measured` placeholders
-  differs from its number of children. The painter returns one entry per `Measured`
-  placeholder, `Some(rectangle)` or `None` for one cut by truncation, so a later child is
-  found at its own ordinal and not at the count of boxes before it (#35869). A child's
-  semantics node is attached by its child slot, so a child that publishes none shifts
-  nobody (#69787).
-- **Shaping (`flui-painting`).** A placeholder keeps one position in the text (U+FFFC stays in
-  the logical string, so offsets, selection and published text runs do not shift), is not
-  shaped as a glyph, and is passed to Parley as an inline box with its size and baseline.
-  `TextPainter` takes a slice of `PlaceholderDimensions` in ordinal order before layout and
-  returns the rectangles in the same order after it. `PlaceholderDimensions` exists today,
-  is listed in `typography/README.md` and has no consumer; this is its consumer, and the
-  README line is corrected to say what it carries. A painter laid out without dimensions for
-  a measured placeholder returns a typed error; it never asserts (#49883).
-- **`InlineBoxes`** *(proposed, `pub(crate)`, `crates/flui-objects/src/text/inline_boxes.rs`)*:
-  the one owner of the relation between child slots and placeholder ordinals. After the text
-  is laid out it commits the placed children to a `SliverParts`; paint, hit testing,
-  `apply_paint_transform`, `visits_child_for_semantics` and the dry measurements read that
-  answer. There is no nullable offset in parent data as in Flutter's `TextParentData`, and no
-  loop that stops at the first child without one.
-- **Layout.** Two passes inside one `perform_layout`: each child is laid out under a loose
-  constraint whose maximum width is the paragraph's; for `PlaceholderAlignment::Baseline` (and
-  only then) its baseline is read; the text is laid out with those dimensions; children are
-  placed at their rectangles. `Arity` becomes `Variable`, `ParentData` the box offset data. The
-  rectangles are the ones the shaper returns after bidi reordering and alignment, so a child
-  moves with a justified, centred or right-to-left line (#50009, #54400); R13's rows are the
-  check that Parley does this ([design.md](design.md), "Unverified").
-- **Intrinsics and dry layout.** Children are measured dry (`compute_dry_layout`,
-  `compute_dry_baseline`); the paragraph's intrinsic widths include their widths, and its
-  intrinsic height for a width is the height of the text laid out at that width with the
-  children's dry sizes, over every line (#27293†).
-- **Paint and hit test.** Text first, then the shown children in order.
-- **Semantics.** The paragraph's node keeps its text; shown children's nodes are its children,
-  attached by child slot, and take their place by ADR-0226's reading order. The spoken label is
+- **The count is checked once (§4).** The painter refuses, with a typed layout error naming both
+  numbers, a measurement whose number of boxes differs from the text's number of measured
+  placeholders, for both text objects. It returns one entry per `Measured` placeholder,
+  `Some(rectangle)` or `None` for one the layout hides or cuts, so a later child is found at its
+  own ordinal and not at the count of boxes before it (#35869). A child's semantics node is
+  attached by its child slot, so a child that publishes none shifts nobody (#69787).
+- **Shaping (§3, §4).** A placeholder keeps one position in the text (U+FFFC stays in the
+  logical string, so offsets, selection and published text runs do not shift), is not shaped as
+  a glyph, and is passed to Parley as an inline box with its size and baseline. The boxes are an
+  input of one measurement, in ordinal order, and the rectangles come back in the same order.
+  `PlaceholderDimensions` exists today, is listed in `typography/README.md` and has no
+  consumer; this is its consumer, and the README line is corrected to say what it carries. A
+  painter measured without dimensions for a measured placeholder returns a typed error; it
+  never asserts (#49883). A box whose size changes is edited in the shaping and the lines are
+  broken again with no shaping. A long field takes its boxes block by block.
+- **What a layout showed (§5).** No nullable offset in parent data as in Flutter's
+  `TextParentData`, and no loop that stops at the first child without one. In ADR-0521's form a
+  child whose placeholder has no rectangle is a dropped `Laid`; while the text family has the
+  form of `main`, the answer is `shown::InlineParts`, written by `perform_layout` and read by
+  paint, hit testing, `visits_child_for_semantics` and the child's paint transform.
+- **Layout (§5).** One sequence, which is one body under ADR-0521: each child is laid out once
+  under a loose constraint whose maximum width is the width the lines break at; for
+  `PlaceholderAlignment::Baseline` (and only then) its baseline is read; the text is laid out
+  with those dimensions; the children are placed at their rectangles. `Arity` becomes
+  `Variable`, `ParentData` the box offset data. The rectangles are the ones the shaper returns
+  after bidi reordering and alignment, so a child moves with a justified, centred or
+  right-to-left line (#50009, #54400); R13's rows are the check that Parley does this
+  ([design.md](design.md), "Unverified").
+- **Intrinsics and dry layout (§5).** The intrinsic widths are asked with each child's intrinsic
+  widths as its box's width. The height for a width, the dry size and the dry baseline measure
+  the children dry and lay the text out with those sizes, over every line (#27293†).
+- **Paint and hit test (§5).** The selection, the text, the shown children in ordinal order,
+  then the highlight of each selected placeholder over its child (#30688).
+- **Semantics (§6).** The paragraph's node keeps its text. Its children's nodes are read among
+  its regions, in the place the placeholders stand, through
+  `SemanticsRegions::among_children`: a parent cannot key a child. The spoken label is
   assembled in reading order with each child's content where its placeholder stands, never the
   replacement character (#111931). Selection treats a placeholder as one position, and copied
   text omits it.
-- **No implicit scaling.** Flutter wraps a `WidgetSpan`'s child in a render object that scales
-  it by a linear factor of the text scaler, which scales text inside it twice (#126962).
+- **No implicit scaling (§7).** Flutter wraps a `WidgetSpan`'s child in a render object that
+  scales it by a linear factor of the text scaler, which scales text inside it twice (#126962).
   ADR-0183 made text sizing non-linear, so there is no one factor. An inline child reads the
   ambient sizing itself, like any other widget.
-- **Widgets (`flui-widgets`).** `InlineSpan` lives in `flui-painting` and cannot hold a view.
-  A span builder *(proposed)* produces the span tree and the child list together, appending a
-  child each time it emits a `Measured` placeholder (`Text::rich` and `RichText` take its
-  result), so the two counts agree by construction and the paragraph's check is for a span
-  tree made by hand. `RichText` mounts a multi-child element; with no inline child it has no
-  children and behaves as today.
-- **`RenderEditable`.** The same `InlineBoxes`. The editing value's text holds one U+FFFC per
-  placeholder, so the model, the shaper and the platform's text input count the same positions:
-  one scalar, one grapheme, one caret stop, one deletion. `TextEditingController`
+- **Widgets (§8).** `InlineSpan` lives in `flui-painting` and cannot hold a view.
+  `InlineContentBuilder` produces the span tree and the child list together, appending a child
+  each time it emits a `Measured` placeholder (`Text::rich` and `RichText` take its result), so
+  the two counts agree by construction and the painter's check is for a span tree made by
+  hand. `RichText` mounts a multi-child element, and `Text` mounts the children too, through
+  the `children` hook of a render view with state; with no inline child there are no children
+  and both behave as today.
+- **`RenderEditable` (§5, §9).** The editing value's text holds one U+FFFC per placeholder, so
+  the model, the shaper and the platform's text input count the same positions: one scalar, one
+  grapheme, one caret stop, one deletion. `TextEditingController`
   (`crates/flui-widgets/src/text/controller.rs`) holds the text as UTF-8 and the selection as
-  byte offsets on character boundaries, so a placeholder is three bytes there and a caret
-  never stands inside them. The caret beside a placeholder takes the line's height and can
-  stand after a trailing one; the selection highlight is painted after the inline children it
-  covers (#30688).
-  - *One owner: the editing value.* In a field an ordinal is not an identity: after a
+  byte offsets on character boundaries, so a placeholder is three bytes there and a caret never
+  stands inside them. The caret beside a placeholder takes the line's height and can stand after
+  a trailing one.
+  - *One owner: the editing value (§9).* In a field an ordinal is not an identity: after a
     deletion or a restored value the n-th placeholder is another chip. The value is one type,
-    `EditingText` *(proposed, working name, beside `controller.rs`)*: the text and one
-    `PlaceholderId` per U+FFFC, in order, with ids from the controller's own `IdMint`. It is
-    changed by two methods and has no other way in: `replace(range, &str)`, which removes
-    U+FFFC from the incoming text and drops the ids of the placeholders inside the range, and
-    `insert_placeholder(at) -> PlaceholderId`. A value made from a plain string has no
-    placeholders.
-  - *Both holders of the text are that type.* The controller's stored text
-    (`ControllerInner.text`) and the input session's document (`Doc.text`,
-    `text_store.rs`) are `String`s today, and a session writes its whole text back
-    (`SessionWrite`, `write_session`). With both an `EditingText`, the session's edits, which
-    already arrive as range replacements (`TextStoreEdit::replace`), keep every placeholder
-    outside the range with its id, and the write-back carries text and ids together. No path
-    strips placeholders from a whole value, so a composition beside a chip cannot delete it,
-    and a paste or an IME cannot add one. `insert_str`, `insert_str_at`, `set_text` and
-    `backspace` become calls of `replace`.
-  - *Who builds the spans.* The field builds the span tree from the value: it splits the
-    text at each U+FFFC and asks an inline-child builder *(proposed)* for the child of that
-    `PlaceholderId`, and keys the child by it, so a chip keeps its state when another is
-    deleted before it. The application supplies no second text, so a span tree whose text
-    differs from the value cannot be made (#107432). A read-only paragraph has no edits and
-    keeps ordinals. A field with no inline-child builder draws a U+FFFC as the replacement
-    glyph, as today. The undo history keeps text alone today; it restores values then, and
-    a value carries its ids.
-  - *An obscured field.* `RenderEditable` is given masked text and "never sees the source
-    characters" (`editable.rs`); the mask maps one character to one obscuring character. A
-    placeholder is masked like any character, one position for one position, and its child
-    is not built ("Decisions for the owner", 15).
-  - A controller that turns typed text into chips, what a chip serialises to, and keeping an
-    application's own list of chips in step with deletions are catalog work on top of this.
-- **ADR.** The span tree change, the ordinal rule, the placement of measurement, the scaling
-  rule and the editing value's type (who builds the spans, the two methods that change it,
-  the obscured field) are cross-crate and hard to reverse.
-- **Alternative: ordinals in a field, with U+FFFC stripped at each write point.** A session
-  write is the whole value, so stripping it deletes the field's own placeholders, and an
-  ordinal names a different chip after any deletion. Rejected.
+    `EditingText` (`text/editing_text.rs`): the text and a list of placeholder positions, each
+    with a `PlaceholderId` from a mint of the module, one for the process, and the content the
+    application gave it. It is changed by two methods and has no other way in.
+    `replace(range, &str)` never changes the text it is given: it narrows the write to the
+    stretch of its range that the text changes, widens that stretch where repeated text leaves
+    the placeholders it covers open, and keeps the stretch's placeholders when the new text
+    holds as many U+FFFC as it did, each what it was; otherwise it removes them and every
+    U+FFFC of the new text is a character. `insert_placeholder(at, content)` writes one U+FFFC
+    and records the content it stands for beside its id. A value made from a plain string has
+    no placeholders.
+  - *Every holder of the text shares one handle (§10).* The controller's stored text, the
+    session's document, its write-back and the history hold the value through the one shared
+    handle. A session's writes are range replacements already, and the writes of one lock that
+    touch are one `replace`, so a composition beside a chip cannot delete it. The undo history
+    restores values: a step holds the placeholders of its stretches, with their ids and
+    contents, so an undo puts a chip back as it was.
+  - *Who builds the spans (§11).* The field builds the span tree from the value: it walks the
+    segments and each placeholder's content builds its child, keyed by the id, so a chip keeps
+    its state when another is deleted before it. The field takes no builder, and the
+    application supplies no second text, so a span tree whose text differs from the value
+    cannot be made (#107432). A read-only paragraph has no edits and keeps ordinals.
+  - *An obscured field (§11).* `RenderEditable` is given masked text and "never sees the source
+    characters" (`editable.rs`). A placeholder is masked like any character, one position for
+    one position, and its content is not built ("Decisions for the owner", 15).
+  - A controller that turns typed text into chips and what a chip serialises to are catalog
+    work on top of this.
+- **Alternative: ordinals in a field, with U+FFFC stripped at each write point.** A session's
+  edits are range replacements, and an ordinal names a different chip after any deletion, a
+  deletion an input method composes past included. Rejected.
 - **Alternative: a separate widgets-layer span tree** that lowers to the painting one. Two
   trees to keep in step. Rejected.
 - **Alternative: a list of boxes and a list of nodes zipped with the children,** Flutter's
@@ -1288,22 +1286,23 @@ Flutter's `RenderTwoDimensionalViewport` is abstract: it owns two offsets, asks 
 the child at a `ChildVicinity`, and leaves `layoutChildSequence` to a subclass. FLUI's request
 strategy is keyed by `usize` and retains one contiguous band.
 
-- **The contract (ADR, frozen crate).** Lazy children are requested by a typed key. The
+- **The contract (ADR-0453, frozen crate).** Lazy children are requested by a typed key. The
   request strategy and its element are made generic over the key: the lazy slivers use a
-  `usize`, the two-axis viewport a `Vicinity { column, row }` *(proposed)*. The retain set
-  becomes a set the key type describes: a band for `usize`, a small list of vicinity
-  rectangles for a grid (the visible region plus pinned rows and columns). Pinned children
-  (ADR-0265) take the key type too.
+  `usize`, the two-axis viewport a `CellIndex { row, column }`. The retain set becomes a region
+  the key type describes: a band for `usize`, a product of runs of rows and columns for a cell
+  (the visible region plus pinned rows and columns). Pinned children (ADR-0265) take the key
+  type too.
 - **One owner of the mapping.** The keyed element holds the only map from key to child, with
   kept-alive and pinned children in it. Reconciliation of one layout's requests is a single
-  pass over that map: a child whose widget key moved to another vicinity is re-slotted, and
-  when the target vicinity holds a live child the two are swapped, never overwritten (#141101).
-  A kept-alive child that leaves the retain set and whose lease is released is removed in the
-  same pass, and a query for a child that has no geometry returns `None` (#138977).
+  pass over that map: a child whose widget key moved to another cell is re-slotted, and when
+  the target cell holds a live child the two are swapped, never overwritten (#141101). A
+  kept-alive child outside the region whose lease is released leaves in the frame the release
+  schedules, and a query for a child that has no geometry returns `None` (#138977).
 - **Shape.** `RenderTwoAxisViewport<L: TwoAxisLayout>` *(proposed, `flui-objects`,
-  `sliver/viewport/two_axis.rs`)*, a `RenderBox`. `TwoAxisLayout` *(proposed)* is the policy
+  `sliver/viewport/two_axis.rs`)*, in the form the record of the two-axis viewport names (ADR-0453
+  §10). `TwoAxisLayout` *(proposed)* is the policy
   Flutter leaves to a subclass: given the viewport size, both offsets and the cache extent, it
-  requests children by vicinity, lays each out, places it, and returns the content extent on
+  requests children by cell, lays each out, places it, and returns the content extent on
   each axis and the paint order. The viewport reports the extents to its two scroll positions
   (`apply_content_dimensions`) and commits the shown answer: the children in paint order and
   one clip only when a child extends past the viewport and the clip behaviour is not
@@ -1343,7 +1342,7 @@ strategy is keyed by `usize` and retains one contiguous band.
 - **Alternative: a second request seam for boxes,** leaving the sliver one alone. Two
   implementations of the build-during-layout rule, the retain rule and the pinned rule.
   Rejected.
-- **Alternative: map a vicinity to a `usize` row-major and use today's seam.** No frozen-crate
+- **Alternative: map a cell to a `usize` row-major and use today's seam.** No frozen-crate
   change, but the column count must be known and fixed, and one contiguous band between the
   first and last visible cell retains every column of every row between them. Rejected for
   wide tables; acceptable as a stopgap only if the owner wants a table before the freeze ends.

@@ -7,6 +7,9 @@
   its text, line breaks included, in one. It also builds option 4 of
   [ADR-0485](ADR-0485-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md)
   without that option's estimates.
+- **Superseded-by:** [ADR-0452](ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md) §4,
+  for the consequence that a field does not need the placeholders a `TextPainter` keeps only:
+  `LongTextPainter` takes the boxes of its text, block by block.
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md) (a recolour shapes nothing),
   [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) (one layout measures and paints),
   [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (the runs a field publishes)

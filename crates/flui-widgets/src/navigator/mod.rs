@@ -26,6 +26,7 @@
 
 // `pub(crate)` only so `crate::__test_access` can re-export the items the
 // integration tests still reach (ADR-0083 §4); nothing here is public.
+mod anchored_page;
 pub(crate) mod back_gesture;
 pub(crate) mod back_root;
 pub(crate) mod binding;
@@ -53,7 +54,7 @@ mod page_transitions;
 mod parallax_transition;
 mod pop_scope;
 pub(crate) mod result;
-mod route;
+pub(crate) mod route;
 mod route_keys;
 pub(crate) mod subtree;
 pub(crate) mod transition_route;
@@ -72,7 +73,7 @@ pub use page_route::{PageRoute, PopupRoute};
 pub use page_transitions::{PageTransitionBuilder, PageTransitions};
 pub use parallax_transition::ParallaxPageTransition;
 pub use pop_scope::{PopInvokedCallback, PopScope};
-pub use result::{RouteResult, RouteResultError};
+pub use result::{ResultType, RouteResult};
 pub use route::{PushCompletion, Route, RouteId, RouteSettings};
 
 // The harness-driven navigator suites live in `crates/flui-widgets/tests/`

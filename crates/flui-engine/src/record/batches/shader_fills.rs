@@ -195,7 +195,7 @@ impl DrawBatcher {
             whole_pixels: false,
         };
         let chain = state.clip_chain_ref();
-        let fill = fill.under(chain.form_through(segment.attachment_to_root));
+        let fill = fill.under(chain.form());
         let index = segment.shader_fills.len();
         segment.shader_fills.push(&mut segment.budget, fill);
         segment.record_run(DrawRun::ShaderFill(index..index + 1), chain);

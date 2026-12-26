@@ -119,28 +119,34 @@ hands placement to the system.
    memory and direction included, in the same layout. After layout, the runtime turns each anchored
    popup that is new, or whose anchor, requested size or placement changed, into a
    `WindowCommand::Popup(PopupCommand::Show(PopupShow))` for its window, before paint: the `PopupId`, a
-   generation the route counts up, the page's size, its corner where the frame placed it (none under
+   generation the popup counts up, the page's size, its corner where the frame placed it (none under
    `Compositor`), the anchor, the placement, the reading direction
    and the stamp of item 8. A host answers nothing that the frame waits for; the frame paints the page
    at its place. The page is drawn at the window's scale on every monitor, so its size in device pixels
    is what the area said it may be.
 4. **On Wayland the compositor places it.** The host maps the placement to an `xdg_positioner`, the
    reading direction applied first: the first side is the anchor edge with the gravity away from it
-   (the runtime lists the side the popup is on first, so the remembered side is kept), the alignment is
+   (the frame lists the side the popup is on first, so the remembered side is kept), the alignment is
    the anchor's corner along that edge with a slide, a fallback on the opposite side of the same axis is
    a flip, and `NoFit::Shrink` is a resize. A fallback on the other axis, the margin and the slack before
    flipping back (`FLIP_BACK_SLACK`) have no positioner field: the host drops them, and the parity row
-   says so. The size requested is the page's dry layout under the output's limit, read every frame, so
-   a page shrunk by the compositor, or whose content grows, asks again. The popup is `set_reactive`:
+   says so. The size requested is the one the page takes in its layout under the output's limit, so a page
+   whose content changes asks again, and until the answer stands at its own size where it was placed. A page
+   the compositor cut keeps asking for what it asked while it takes the size it took in the first frame after
+   the answer, and for its new size once it takes another. It is no second, dry layout that says what the
+   page would take: a page that builds in its layout, or holds a shrink-wrapped list, has none, or one that
+   is too small. The popup is `set_reactive`:
    every `configure` reaches the window's handler as
    `WindowHandler::popup(PopupId, PopupEvent::Placed { generation, rect, side })`, on the next turn, the
    generation being the newest `Show` the compositor answered (`repositioned` names its token); an answer
    to an older generation is dropped. The page is not painted or hit before its first `Placed`, and is
-   laid out tight at the rectangle last placed, so the user sees, presses and hears one rectangle. The
+   laid out inside the rectangle last placed on an axis where that is less than was asked for, so the user
+   sees, presses and hears what the surface has room for. A page that empties and comes back is shown where
+   it stood until it is placed again. The
    host sets the surface's window geometry (`xdg_surface.set_window_geometry`) to the page, so the
    compositor places the page and not its shadow.
-5. **The popup is a scene node with a surface of its own.** The route puts a `RenderPopup` boundary
-   directly around its page, inside the route's transition, so the menu's fade and scale are drawn on the
+5. **The popup is a scene node with a surface of its own.** The route puts a `RenderPopup` boundary around
+   its page and the page's transition, so the menu's fade and scale are drawn on the
    popup's surface. Its paint is a `Layer::Popup(PopupLayer)` naming the `PopupId`, in the presentation's
    one retained scene: one `SceneWriter` per frame and one patch applied all or nothing, as ADR-0304 §8
    has it. This record adds two rules to that section: a popup boundary's paint anchor is the origin, its
@@ -191,8 +197,8 @@ hands placement to the system.
    - a press outside every window of the application: the grab on Wayland and X11, the parent's
      `WM_ACTIVATEAPP` on Win32, `NSApplicationDidResignActiveNotification` and a local event monitor on
      AppKit;
-   - a press in another window of the application (ADR-0446), which the runner, seeing every window's
-     input whatever runtime holds it, turns into a dismissal of every popup of the others, on every
+   - a press in another window of the application (ADR-0446), which the owner of the UI runtimes, seeing every window's
+     input whatever runtime holds it, turns into a dismissal of every popup then open in the others, on every
      host;
    - a press on the system's frame of the parent (`WM_NCLBUTTONDOWN`, the AppKit title bar through the
      local monitor), which reaches no barrier;
@@ -200,11 +206,14 @@ hands placement to the system.
    - the parent moved, resized, hidden, minimized or closed, held by the runtime on every host by
      comparing the parent's snapshot with the one the placement read: a change of the display a
      position is measured on, with the window standing where it stood, is no move. An owned Win32 popup
-     and an X11 override-redirect window do not follow their parent, so the rule is the same on all;
+     and an X11 override-redirect window do not follow their parent, so the rule is the same on all. A
+     host reports each popup it takes away as its window leaves the screen, so a window back before its
+     snapshot is read leaves no route open over a popup that is gone;
    - the monitor under the popup removed.
 
    A press inside the parent window lands on the route's barrier in the parent's overlay, as today; this
-   record does not answer ADR-0424 §5's open form, a route dismissed outside. A host closes a window's
+   record does not answer ADR-0424 §5's open form, a route dismissed outside. A page with no area closes its
+   popup and keeps its route, whose next page with one opens it again. A host closes a window's
    popups, topmost first, before the window's own surface goes.
 10. **A popup goes on a surface where the window reports `Screen` or `Compositor`, and into the overlay
     otherwise**, with the same placement against the overlay's area. `PopupRoute::inside_window` keeps
@@ -248,18 +257,40 @@ hands placement to the system.
   field a positioner drops.
 - `flui-widgets`, through scenarios over the headless host with a named screen:
   `a_menu_at_the_window_edge_opens_past_it` (the page on a surface, past the edge, in the opening
-  frame), `a_menu_falls_back_into_the_overlay_where_no_surface_is_offered` (no screen named),
-  `a_press_past_the_window_edge_hits_the_page`, `the_popup_page_reads_the_theme_and_focus_of_its_window`
+  frame, where a press hits it), `a_menu_falls_back_into_the_overlay_where_no_surface_is_offered` (no screen named),
+  `the_popup_page_reads_the_theme_and_focus_of_its_window`
   (on a surface, with a field focused in it), `two_dismissals_pop_the_route_once` (a dismissal then the
   parent hidden, one result, the page under the route kept), `a_press_in_another_window_dismisses_the_menu`,
-  `a_moved_parent_dismisses_its_menus` (and a change of display alone dismisses nothing),
+  `a_resized_window_dismisses_its_menus`, `a_popup_opened_while_minimized_is_shown_on_return`,
+  `a_popup_follows_the_monitors_around_its_window`, `a_window_minimized_and_back_dismisses_its_popups`,
+  `a_page_kept_inside_its_window_opens_no_popup`,
   `a_context_menu_grabs_with_the_stamp_of_its_press`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
-- `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`,
-  `a_queued_page_takes_input_once_its_frame_settles`.
-- `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`.
-- `flui-engine` and `flui-layer`: `a_popup_layer_is_drawn_into_its_slot_and_left_out_of_the_window`,
+- `flui-widgets`, over a headless host that places as a compositor does:
+  `a_menu_the_compositor_places_waits_for_its_place`,
+  `a_page_fills_the_rectangle_the_compositor_gives_it`,
+  `a_page_that_builds_in_layout_keeps_its_size_once_placed`,
+  `a_cut_page_that_shrinks_asks_for_its_new_size`, `a_cut_page_of_whole_rows_asks_once`,
+  `a_page_asks_for_no_more_than_its_output`,
+  `a_placed_page_of_an_inset_navigator_stands_where_it_was_put` and
+  `a_page_the_compositor_flipped_asks_to_stay_on_its_side`; `flui-objects`:
+  `a_popup_that_is_not_shown_is_laid_out_alone`.
+- `flui-view`: `a_placed_answer_of_an_older_generation_is_dropped`, `a_laid_out_popup_is_asked_for_as_it_changes`,
+  `a_laid_out_popup_the_window_refuses_is_dismissed`, `a_popup_dropped_by_what_hears_of_another_stays_closed`,
+  `a_failed_request_is_made_again_and_costs_no_other_popup` and
+  `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
+  position measured on another display, which dismisses nothing.
+- `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles`.
+- `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
+  `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`.
+- `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,
+  `a_press_elsewhere_survives_a_popup_that_fails_to_hear`.
+- `flui-layer`: `a_version_finds_the_page_of_a_popup`, `damage_under_a_popup_counts_toward_its_surface`,
+  `a_popup_shown_by_another_node_has_another_page`, `a_page_follows_what_moves_it_from_the_window`,
+  `a_popup_on_the_page_of_another_is_no_part_of_it`, `a_follower_on_a_page_is_found_past_one_that_arrives`,
+  `a_page_changes_as_a_recording_leaves_its_effect`.
+- `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
   `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs` and

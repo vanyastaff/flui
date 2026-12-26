@@ -45,6 +45,7 @@ use crate::{
     record::path_cache::PathCache,
     record::ramps::Ramps,
     record::run_order::RunOrder,
+    record::spatial::IsolatedSurface,
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
     record::vertex::Vertex,
@@ -75,11 +76,16 @@ mod shapes;
 mod text;
 mod vertices;
 
-/// Pool of pre-allocated `DrawSegment` arenas and `PathShadowOp` vertex/index
-/// buffers recycled across flushes and frames with zero heap allocations.
-/// Maximum number of parked `DrawSegment` arenas recycled across frames.
+/// How many segments, and how many pairs of path shadow buffers, a
+/// [`SegmentPool`] keeps between recordings.
 pub(crate) const MAX_RECYCLED_SEGMENTS: usize = 32;
 
+/// The recordings of frames that are done, whose buffers the next recording
+/// fills in place of new ones.
+///
+/// A painter takes a segment out as it records and gives a frame's items back
+/// once they are replayed ([`Self::recycle_draw_items`]). The replay between
+/// the two borrows them and knows no pool.
 pub(crate) struct SegmentPool {
     #[expect(
         clippy::vec_box,
@@ -198,8 +204,11 @@ impl SegmentPool {
         }
     }
 
-    /// Recycles every pooled segment and path-shadow buffer held by `items`
-    /// (including nested opacity layers and image filters) back into this pool.
+    /// Takes back the segments and path shadow buffers `items` hold, those of
+    /// nested layers, image filters and live surfaces included, up to
+    /// [`MAX_RECYCLED_SEGMENTS`] of each. Recorded items end here whether they
+    /// were replayed, refused by the replay or left out of the frame; the
+    /// replay only reads them.
     pub(crate) fn recycle_draw_items(
         &mut self,
         items: impl IntoIterator<Item = crate::record::command_ir::DrawItem>,
@@ -221,9 +230,21 @@ impl SegmentPool {
                     self.recycle_draw_items(op.items);
                     self.park_segment(op.input.into_boxed());
                 }
-                DrawItem::Backdrop(_) | DrawItem::Spatial(_) => {}
+                DrawItem::Spatial(op) => {
+                    for surface in op.payload.into_surfaces() {
+                        self.recycle_surface(surface);
+                    }
+                }
+                DrawItem::Backdrop(_) => {}
             }
         }
+    }
+
+    /// Takes back what a surface recorded apart from the frame holds, as
+    /// [`Self::recycle_draw_items`] does.
+    pub(crate) fn recycle_surface(&mut self, surface: IsolatedSurface) {
+        self.recycle_draw_items(surface.items);
+        self.park_segment(surface.final_segment.into_boxed());
     }
 
     /// The segment that takes an open segment's place: a parked one cleared
@@ -322,8 +343,7 @@ pub(crate) struct DrawBatcher {
     fill_copies: Vec<frame_fills::FillCopies>,
 
     /// Reusable deduplication map for 3D live `DisplayList` surfaces.
-    pub(crate) spatial_dedup:
-        rustc_hash::FxHashMap<(usize, u32, u32, flui_painting::styling::Color), u16>,
+    pub(crate) spatial_dedup: rustc_hash::FxHashMap<super::spatial::SharedSurfaceKey, u16>,
 
     /// Recycled isolated 2D state stacks for live 3D surface recording.
     pub(crate) isolated_state: Vec<(GpuStateStack, crate::record::compositor::LayerCompositor)>,

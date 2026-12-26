@@ -515,6 +515,77 @@ fn pending_metrics_do_not_cross_ordered_operations() {
     }
 }
 
+/// A pointer that leaves the window ends the hover under it and asks for the frame that paints it,
+/// though the region that hears of it panics. A window that has begun closing hears nothing.
+///
+/// Red-check: let the panic past the redraw request, and no wake follows; look at no close, and
+/// the closing window's region hears its leave.
+fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::{PointerKind, make_move_event};
+    use flui_runtime::owner::WindowObservation;
+    use flui_widgets::{MouseRegion, SizedBox};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn fail() {
+        panic!("the region's own failure")
+    }
+
+    for closing in [false, true] {
+        let mut clock = flui_foundation::ManualClock::new();
+        let asked = Arc::new(AtomicBool::new(false));
+        let ask = Arc::clone(&asked);
+        let mut runtime = crate::owner_publication::runtime_with_wake_on(
+            Arc::new(move || ask.store(true, Ordering::Relaxed)),
+            flui_scheduler::ClockSource::Manual(clock.clone()),
+        );
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let (entered, left) = (Rc::clone(&heard), Rc::clone(&heard));
+        let region = MouseRegion::new()
+            .on_enter(move |_, _, _| entered.borrow_mut().push("enter"))
+            .on_exit(move |_, _, _| {
+                left.borrow_mut().push("exit");
+                fail();
+            })
+            .child(SizedBox::new(20.0, 20.0));
+        runtime
+            .attach_root_widget(&region)
+            .expect("the root attaches");
+        let mut sink =
+            crate::motion_tracks::Cadences(Vec::new(), flui_runtime::sink::TracksDrawn::OnCadence);
+        let _ = runtime.pump(&mut clock.clone(), &mut sink);
+        let over = make_move_event(Offset::new(10.0, 10.0), PointerKind::Mouse);
+        let over = PlatformInput::Pointer(over.expect("a finite position"));
+        runtime.enter(|runtime| runtime.handle_input_addressed(runtime.presentation_id(), over));
+        let _ = runtime.pump(&mut clock, &mut sink);
+        assert_eq!(*heard.borrow(), ["enter"]);
+
+        if closing {
+            runtime.stop_presentations();
+        }
+        heard.borrow_mut().clear();
+        asked.store(false, Ordering::Relaxed);
+        let address = PresentationAddress {
+            ui_runtime_id: runtime.id(),
+            presentation_id: runtime.presentation_id(),
+        };
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.enter(|runtime| {
+                runtime.apply_window_observation(address, WindowObservation::Hover(false), &|_| {});
+            });
+        }));
+        assert_eq!(left.is_err(), !closing, "closing: {closing}");
+        let expected: &[&str] = if closing { &[] } else { &["exit"] };
+        assert_eq!(*heard.borrow(), expected, "closing: {closing}");
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            !closing,
+            "a frame: {closing}"
+        );
+    }
+}
+
 /// A UI runtime over a window that opens hidden starts `Hidden`, its
 /// scheduler included: the snapshot that reports the window as it opened
 /// changes nothing, and showing it climbs from `Hidden`.
@@ -1103,6 +1174,10 @@ fn owner_input_contract() {
             (
                 "window_observations_update_only_the_target_runtime_lifecycle",
                 window_observations_update_only_the_target_runtime_lifecycle as fn(),
+            ),
+            (
+                "a_leave_of_the_window_asks_for_its_frame_past_a_panic",
+                a_leave_of_the_window_asks_for_its_frame_past_a_panic as fn(),
             ),
             (
                 "a_runtime_starts_in_its_window_lifecycle",

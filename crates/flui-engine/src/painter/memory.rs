@@ -4,9 +4,9 @@
 //!
 //! The holders are the painter's resources ([`GpuResources::memory_holders`])
 //! and its own caches: the glyph atlas, the recording cache, the path cache,
-//! the early-Z attachments, the gradient stops and the clip masks. One order
-//! evicts across all of them: transient before cache, the entry the oldest
-//! draw used first, never one the current draw used ([`evict_to`]).
+//! the gradient stops and the clip masks. One order evicts across all of them:
+//! transient before cache, the entry the oldest draw used first, never one the
+//! current draw used ([`evict_to`]).
 //!
 //! [`GpuResources::memory_holders`]: crate::resources::GpuResources::memory_holders
 
@@ -31,7 +31,7 @@ impl FramePainter {
             ledger,
             [
                 layers,
-                sample_attachments,
+                pass_attachments,
                 buffers,
                 uniforms,
                 images,
@@ -39,9 +39,9 @@ impl FramePainter {
             ],
         ) = self.resources.memory_holders();
         let [luts, scenes, scene_images] = self.replay_resources.memory_holders();
-        let mut holders: [&mut dyn MemoryHolder; 15] = [
+        let mut holders: [&mut dyn MemoryHolder; 14] = [
             layers,
-            sample_attachments,
+            pass_attachments,
             buffers,
             uniforms,
             images,
@@ -52,7 +52,6 @@ impl FramePainter {
             &mut self.glyph_atlas,
             &mut self.recording_cache,
             &mut self.batcher.path_cache,
-            &mut self.replay.early_z,
             &mut self.replay.gradient_stops,
             &mut self.replay.clips.kept,
         ];
@@ -242,12 +241,10 @@ impl FramePainter {
         self.with_holders(|ledger, holders| ledger.measure(holders))
     }
 
-    /// Read-only access to the sample attachment cache for tests.
+    /// The attachments one pass alone touches.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn sample_attachments(
-        &self,
-    ) -> &crate::resources::sample_attachments::SampleAttachments {
-        self.resources.sample_attachments()
+    pub(crate) fn pass_attachments(&self) -> &crate::resources::pass_attachments::PassAttachments {
+        self.resources.pass_attachments()
     }
 
     /// The ledger that outlives this painter, torn down after a panic: the

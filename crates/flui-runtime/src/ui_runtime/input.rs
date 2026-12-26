@@ -153,7 +153,7 @@ impl Drop for PressCommit<'_> {
 /// Whether `input` begins a pointer contact: a press, alone or in a frame.
 /// A press resolves the presentation's composition before it is dispatched
 /// (ADR-0142 item 4).
-fn begins_contact(input: &PlatformInput) -> bool {
+pub(crate) fn begins_contact(input: &PlatformInput) -> bool {
     let is_press = |event: &PointerEvent| matches!(event, PointerEvent::Down(_));
     match input {
         PlatformInput::Pointer(event) => is_press(event),
@@ -500,6 +500,7 @@ impl UiRuntime {
         if !begins_contact(&input) {
             return self.journal_and_route(target, presentation, input, recording, origin);
         }
+        self.pressed.set(true);
         // A press anywhere in the presentation, the composing field included,
         // commits the composition before the press is held or hit-tested, so
         // its handlers (a "Save" button) see the text the user sees (ADR-0142
@@ -509,12 +510,15 @@ impl UiRuntime {
         // and is dropped. The commit's failure is the first, raised once the
         // press was dispatched.
         let mut committed = FirstPanic::new();
+        // Read before any of the application's code runs: a popup the press opens stays.
+        let popups = self.popups_outside(Some(target_id));
         {
             let _commit = PressCommit::begin(&self.press_commit, target_id);
             // Completing a composition runs contained before the press dispatches.
             committed.contain(|| {
                 presentation.text_input().complete_composition();
             });
+            committed.absorb(self.dismiss_popups_for_a_press(popups));
         }
         // Input routing runs contained so the press commit is released.
         let mut routing_failure = FirstPanic::new();
@@ -1095,9 +1099,17 @@ impl UiRuntime {
             );
             return;
         };
-        presentation.held_pointer_input().borrow_mut().drop_hovers();
-        presentation.gestures().handle_pointer_left_window();
-        self.request_redraw_for(presentation);
+        if presentation.has_begun_closing() {
+            return;
+        }
+        presentation
+            .held_pointer_input()
+            .borrow_mut()
+            .drop_window_hovers();
+        // The frame that paints the regions the pointer left is owed when one of them panics too.
+        let mut left = FirstPanic::new();
+        left.contain(|| presentation.gestures().handle_pointer_left_window());
+        self.finish_addressed_input_dispatch(presentation, left);
     }
 
     /// Unwrap [`HostInput::Accessibility`](crate::HostInput::Accessibility):

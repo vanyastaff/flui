@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
-use flui_painting::scene3d::{CardScene3d, Scene3d};
+use flui_painting::{
+    scene3d::{CardScene3d, Scene3d},
+    styling::Color,
+};
 
 use crate::record::command_ir::{DrawItem, GroupClip, ScissorRect, SealedSegment};
 
@@ -16,32 +19,57 @@ pub(crate) struct IsolatedSurface {
     pub(crate) height: u32,
 }
 
+/// One card of a `CardScene3d` its view shows.
+pub(crate) struct CardDraw {
+    /// The card's place in the group.
+    pub(crate) card: u32,
+    /// The surface its picture is in, or `None` when it samples an `Image`.
+    pub(crate) surface: Option<u16>,
+    /// The scale, then the offset, from the card's `uv` to its texture's.
+    pub(crate) uv: [f32; 4],
+}
+
 /// Prepared `3D-in-2D` or `2D-in-3D` operation stored in `DrawItem::Spatial`.
 pub(crate) enum SpatialPayload {
     Scene3d {
         scene: Arc<Scene3d>,
         /// Deduplicated live 2D surfaces referenced by `instance_surfaces`.
-        live_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
+        live_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]>,
         /// Per-instance index into `live_surfaces` (`None` when using an `Image` or solid color).
         instance_surfaces: smallvec::SmallVec<[Option<u16>; 16]>,
     },
     CardScene3d {
         group: Arc<CardScene3d>,
-        /// Deduplicated live 2D card surfaces referenced by `card_surface_indices`.
-        card_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
-        /// Per-card index into `card_surfaces` (`None` when sampling a plain `Image`).
-        card_surface_indices: smallvec::SmallVec<[Option<u16>; 16]>,
+        /// The pictures of the cards shown, one for the cards that share a list.
+        card_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]>,
+        /// The cards the view shows, in the order of the group.
+        cards: smallvec::SmallVec<[CardDraw; 8]>,
     },
 }
 
 impl SpatialPayload {
     /// The surfaces recorded for this operation.
-    pub(crate) fn surfaces_mut(&mut self) -> impl Iterator<Item = &mut IsolatedSurface> {
-        let surfaces = match self {
+    pub(crate) fn surfaces(&self) -> &[IsolatedSurface] {
+        match self {
             Self::Scene3d { live_surfaces, .. } => live_surfaces,
             Self::CardScene3d { card_surfaces, .. } => card_surfaces,
-        };
-        surfaces.iter_mut().flatten()
+        }
+    }
+
+    /// [`Self::surfaces`], for what settles or lowers their recordings.
+    pub(crate) fn surfaces_mut(&mut self) -> &mut [IsolatedSurface] {
+        match self {
+            Self::Scene3d { live_surfaces, .. } => live_surfaces,
+            Self::CardScene3d { card_surfaces, .. } => card_surfaces,
+        }
+    }
+
+    /// The recordings of the operation's surfaces, once it is replayed.
+    pub(crate) fn into_surfaces(self) -> smallvec::SmallVec<[IsolatedSurface; 2]> {
+        match self {
+            Self::Scene3d { live_surfaces, .. } => live_surfaces,
+            Self::CardScene3d { card_surfaces, .. } => card_surfaces,
+        }
     }
 }
 
@@ -64,7 +92,6 @@ pub(crate) struct SpatialOp {
     pub(crate) clamped: u32,
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: Option<GroupClip>,
-    pub(crate) attachment_to_root: [f64; 6],
 }
 
 impl SpatialOp {
@@ -73,4 +100,29 @@ impl SpatialOp {
         let (vp_w, vp_h) = self.viewport_px;
         vp_w != 0 && vp_h != 0
     }
+}
+
+/// The width over the height a camera projects a box onto: that of its
+/// `logical` size, or of its `px` where the box has next to no height.
+pub(crate) fn camera_aspect(logical: (f64, f64), px: (u32, u32)) -> f64 {
+    let (width, height) = logical;
+    if height > 1e-4 {
+        width / height
+    } else {
+        f64::from(px.0) / f64::from(px.1)
+    }
+}
+
+/// Key of the pictures of one `Scene3d` or `CardScene3d` that hold one list and may
+/// share a recording, so that a list nested in itself is recorded once for each
+/// depth rather than `O(N^depth)` times.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SharedSurfaceKey {
+    /// The list's address.
+    pub(crate) list: usize,
+    /// The bits of the picture's width and height in its own units.
+    pub(crate) size: [u64; 2],
+    /// The whole colour: an extended colour that clips to the same bytes as
+    /// another paints a different surface (ADR-0470 §1).
+    pub(crate) background: Color,
 }

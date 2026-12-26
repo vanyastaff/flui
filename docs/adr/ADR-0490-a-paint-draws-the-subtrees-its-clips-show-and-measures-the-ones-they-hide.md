@@ -433,9 +433,9 @@ A block is a second copy of what §3 keeps, so it is read only while its source 
 
 | What changes | What the block does |
 |---|---|
-| The parent is laid out, or has another number of children | the blocks are of one layout generation and one count; under another they are empty |
+| The parent is laid out, or its child list is edited | the blocks are of one layout generation and one count of edits, so a reorder is seen where the layout after it fails and commits no generation; under another they are empty |
 | A mark for paint at the parent or below it, or a reach forgotten below it (§3's table) | both pass through the parent, and each of its blocks then asks its children once whether their kept reaches stand: when a paint next comes to that block, which need not be the next paint of the parent |
-| The parent is painted elsewhere | the union moves with it; the sums that place it round otherwise than a child's do, so one that comes within 1/1024 of the clip, or past 2³², is looked at child by child |
+| The parent is painted elsewhere | the union moves with it; the sums that place it round otherwise than a child's do, so one that comes within 1/1024 of the clip, or past 2³², or whose parent stands past it, is looked at child by child |
 | A measure of the parent | the blocks are dropped |
 | A paint of the parent that panics | the blocks stay, and ask their children once the parent is painted again, which takes a mark of its own |
 | The pixel ratio, a pass that fails or unwinds | dropped with the reaches |
@@ -650,6 +650,7 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `PipelineProbes::children_looked_at`), `a_row_that_changes_as_a_measure_of_its_column_panics_shows`,
   `a_row_measured_with_its_column_out_of_view_shows_when_it_is_back`,
   `a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is`,
+  `a_row_that_changed_places_before_a_failed_layout_shows`,
   `a_column_that_stepped_over_its_rows_still_reaches_them` and
   `a_row_a_new_pixel_ratio_brings_into_view_shows`; the unit tests of
   `paint/child_blocks.rs`, `a_run_of_slots_is_painted_as_each_of_them_in_turn` and

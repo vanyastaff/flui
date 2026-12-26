@@ -1251,8 +1251,8 @@ fn grouped_clip_prefix_and_destructive_coverage() {
     }
 }
 
-/// Exercises the antialiased path route's cropped/scaled attachment with a
-/// captured rotated clip and a later root-coordinate nested clip.
+/// A fill under a clip recorded in a rotated space and a later one recorded in
+/// the space of the root shows only where both hold it.
 fn transformed_nested_clip_on_antialiased_path() {
     use flui_foundation::geometry::{Matrix4, RRect};
     use flui_painting::paint::{ClipOp, Path};
@@ -1288,12 +1288,12 @@ fn transformed_nested_clip_on_antialiased_path() {
     assert_eq!(
         sample(&frame, 32, 32),
         [0, 0, 255, 255],
-        "cropped path attachment maps interior to root"
+        "both clips hold the centre"
     );
     assert_eq!(
         sample(&frame, 32, 18),
         [0, 0, 255, 255],
-        "noncentral interior survives attachment rebase"
+        "both clips hold a point off the centre"
     );
     assert_eq!(sample(&frame, 5, 32), [255, 255, 255, 255]);
 }

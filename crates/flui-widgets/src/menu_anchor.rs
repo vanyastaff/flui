@@ -19,7 +19,8 @@
 //!   anchor rebuilds through `setState`, deferred to after the frame when the
 //!   change comes during one (`raw_menu_anchor.dart:574`).
 //! - The menu is the crate's popup menu: placed below the anchor, flipped
-//!   above it without room, kept inside the overlay less the keyboard and the
+//!   above it without room, kept on the monitor where the window shows popups
+//!   past its edge and else inside the overlay less the keyboard and the
 //!   safe area, with the arrow keys, Home, End, Escape and the focus restored
 //!   on close.
 

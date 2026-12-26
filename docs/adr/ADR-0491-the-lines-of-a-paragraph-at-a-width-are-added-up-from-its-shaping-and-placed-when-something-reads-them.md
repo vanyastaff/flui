@@ -9,6 +9,9 @@
   for §2's clause that a paragraph an ellipsis cuts at the new width is shaped again;
   [ADR-0533](ADR-0533-a-text-on-one-line-is-kept-as-its-glyphs-until-a-narrower-box-asks-of-it.md)
   for a text on one line, held as its glyphs: the first width that ends the line shapes it once more
+- **Superseded-by:** [ADR-0452](ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md) §3,
+  for §1's list of texts for which no table is made only: a text that holds an inline box is on
+  it.
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (what is painted is what was measured),
   [ADR-0114](ADR-0114-paragraph-allocation-line-alignment.md) (lines align in the allocated box),

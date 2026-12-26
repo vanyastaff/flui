@@ -38,10 +38,10 @@ use crate::interaction::{
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
 use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
+use crate::surface_point::surface_point_in_root;
 use crate::{
-    Align, AnchoredLayout, ColoredBox, Column, ConstrainedBox, CustomSingleChildLayout,
-    DecoratedBox, ExcludeSemantics, IntrinsicWidth, NoFit, Padding, PlacementAlignment,
-    PlacementArea, PlacementMemory, PlacementSide, PopupOrigin, PopupPlacement, SelectionMenu,
+    Align, ColoredBox, Column, ConstrainedBox, DecoratedBox, ExcludeSemantics, IntrinsicWidth,
+    NoFit, Padding, PlacementAlignment, PlacementSide, PopupOrigin, PopupPlacement, SelectionMenu,
     SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
 };
 use flui_semantics::SemanticsRole;
@@ -161,7 +161,6 @@ impl Presenter {
         });
         let panel = MenuPanel {
             items: request.items().into(),
-            anchor,
             direction: self.direction,
             style: self
                 .style
@@ -176,6 +175,7 @@ impl Presenter {
         // localizations.
         let route =
             PopupRoute::<()>::new(move |_ctx, _animation, _secondary| panel.clone().boxed())
+                .anchored(anchor, menu_placement(), self.direction)
                 .barrier_dismissible(true)
                 .barrier_name(BarrierName::DismissMenu)
                 .transition_duration(Duration::ZERO)
@@ -221,7 +221,10 @@ impl Presenter {
         let overlay = navigator.overlay().render_id();
         let owner = self.owner.as_ref();
         let in_root = match pointer {
-            Some(at) => Some(Rect::from_ltwh(at.dx, at.dy, 0.0, 0.0)),
+            Some(at) => owner
+                .and_then(|owner| surface_point_in_root(owner, &self.anchor, at))
+                .or(Some(at))
+                .map(|at| Rect::from_ltwh(at.dx, at.dy, 0.0, 0.0)),
             None => owner.and_then(|owner| {
                 let area = self.anchor.get()?;
                 owner
@@ -261,7 +264,8 @@ impl Presenter {
 // The menu
 // ============================================================================
 
-/// Where the menu goes inside the overlay less the keyboard and the safe
+/// Where the menu goes on its popup's monitor or output, or else inside the
+/// overlay less the keyboard and the safe
 /// area: hanging from its anchor towards the reading direction's trailing
 /// side and down, flipped across the anchor on an axis without room (over
 /// the anchor until under it has room to spare again), then kept inside the
@@ -396,12 +400,10 @@ fn room(insets: EdgeInsets) -> EdgeInsets {
     })
 }
 
-/// The menu's page: the panel of items, placed.
+/// The menu's page: the panel of items, which its route places.
 #[derive(Clone, StatefulView)]
 struct MenuPanel {
     items: Rc<[MenuItem]>,
-    /// Where the menu hangs from, in the overlay's space.
-    anchor: Rect,
     /// The area's reading direction, which the overlay need not share.
     direction: TextDirection,
     style: Rc<MenuStyle>,
@@ -411,8 +413,6 @@ struct MenuPanel {
 
 struct MenuPanelState {
     nodes: Rc<[Rc<FocusNode>]>,
-    /// The side the menu is on, for as long as it is open.
-    placement: PlacementMemory,
     session: Rc<MenuSession>,
     menu: Rc<OpenMenu>,
 }
@@ -427,7 +427,6 @@ impl StatefulView for MenuPanel {
                 .iter()
                 .map(|_| FocusNode::with_debug_label("menu item"))
                 .collect(),
-            placement: PlacementMemory::new(),
             session: Rc::clone(&self.session),
             menu: Rc::clone(&self.menu),
         }
@@ -497,19 +496,10 @@ impl ViewState<MenuPanel> for MenuPanelState {
         ] {
             keys = keys.shortcut(SingleActivator::named(key), step);
         }
-        let layout = AnchoredLayout::new(
-            menu_placement(),
-            view.anchor,
-            PlacementArea::of(ctx),
-            view.direction,
-            self.placement.clone(),
-        );
-        CustomSingleChildLayout::new(layout).child(
-            Semantics::new()
-                .container(true)
-                .role(SemanticsRole::Menu)
-                .child(keys),
-        )
+        Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Menu)
+            .child(keys)
     }
 }
 
@@ -691,7 +681,6 @@ impl fmt::Debug for MenuPanel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MenuPanel")
             .field("items", &self.items)
-            .field("anchor", &self.anchor)
             .field("direction", &self.direction)
             .finish_non_exhaustive()
     }

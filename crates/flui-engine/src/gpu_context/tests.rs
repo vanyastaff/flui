@@ -752,7 +752,7 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
 /// instead of republishing the withheld version (ADR-0304 §7, ADR-0305 §7), and the retry
 /// draws what a fresh renderer draws.
 ///
-/// Red-check: drop the count of the panicked render from the executor's `service` and the
+/// Red-check: drop the count of the panicked render from the executor's `draw` and the
 /// reset goes unseen.
 #[test]
 fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
@@ -5123,13 +5123,23 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
         Scene::from_version(owner.current().clone())
     };
 
-    for (material, alpha_modes, chosen, cleared, warnings) in [
+    // The page of a popup lies on nothing, whatever its window clears to.
+    let page = flui_foundation::IdMint::new().next().expect("an id");
+    let ratio = flui_foundation::geometry::DevicePixelRatio::ONE;
+    let opaque = SceneOwner::new();
+    let popup = Scene::of_popup(
+        opaque.current().clone(),
+        flui_layer::PopupView::new(page, ratio),
+    );
+
+    for (material, alpha_modes, chosen, cleared, warnings, scene) in [
         (
             true,
             vec![Opaque, PreMultiplied],
             PreMultiplied,
             [0.0; 4],
             0,
+            &transparent,
         ),
         (
             false,
@@ -5137,6 +5147,15 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
             Opaque,
             [0.0, 0.0, 0.0, 1.0],
             2,
+            &transparent,
+        ),
+        (
+            true,
+            vec![Opaque, PreMultiplied],
+            PreMultiplied,
+            [0.0; 4],
+            0,
+            &popup,
         ),
     ] {
         let (mut context, factory) = noop_context();
@@ -5186,7 +5205,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
                         &mut context,
                         slot,
                         frame,
-                        &transparent,
+                        scene,
                         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
                     );
                     assert!(answered.is_ok(), "{answered:?}");

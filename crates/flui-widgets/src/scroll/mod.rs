@@ -38,6 +38,7 @@ mod page_indicator;
 mod page_view;
 mod pinned_header_sliver;
 mod refresh_indicator;
+mod row_place;
 mod scroll_activity;
 mod scroll_behavior;
 mod scroll_controller;
@@ -67,6 +68,7 @@ mod sliver_opacity;
 mod sliver_padding;
 mod sliver_persistent_header;
 mod sliver_resizing_header;
+mod sliver_table;
 mod sliver_to_box_adapter;
 mod sliver_varied_extent_list;
 mod sliver_visibility;
@@ -152,6 +154,10 @@ pub use sliver_opacity::SliverOpacity;
 pub use sliver_padding::SliverPadding;
 pub use sliver_persistent_header::SliverPersistentHeader;
 pub use sliver_resizing_header::SliverResizingHeader;
+pub use sliver_table::{
+    RevealAlignment, RevealRowError, RowExtent, SliverTable, SliverTableController,
+    SliverTableState,
+};
 pub use sliver_to_box_adapter::SliverToBoxAdapter;
 pub use sliver_varied_extent_list::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,

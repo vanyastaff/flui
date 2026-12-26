@@ -275,6 +275,7 @@ impl UiRuntime {
             owner_checkout_active: Cell::new(false),
             anchor_owed: Cell::new(false),
             press_commit: Cell::new(None),
+            pressed: Cell::new(false),
             frame_failure_detail: Cell::new(FrameFailureDetail::default()),
             session: Cell::new(crate::occluded_frame::Session::default()),
             _owner_affine: PhantomData,

@@ -44,7 +44,8 @@ fn close(a: Rect, b: Rect) -> bool {
 /// whose clip leaves the reported visible part; a node it does not report
 /// (offstage, left out of its parent's paint) has none. The scenes cover a
 /// clip cutting an overflowing child, a follower placed against its leader,
-/// an offstage subtree and a viewport cutting a sliver scrolled partly out.
+/// a follower whose leader is not shown, an offstage subtree and a viewport cutting a sliver scrolled
+/// partly out.
 ///
 /// Fails with the placement walk not asking the parent's last paint order
 /// (the offstage child gets a placement); the gate and the parent-to-child
@@ -53,7 +54,7 @@ fn close(a: Rect, b: Rect) -> bool {
 #[test]
 fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
     let link = flui_layer::LayerLink::new();
-    let scenes: [(&str, TreeNode, &[&str]); 4] = [
+    let scenes: [(&str, TreeNode, &[&str]); 5] = [
         (
             "a clip cuts its overflowing child",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
@@ -86,6 +87,21 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
                     ),
             ),
             &["follower"],
+        ),
+        (
+            "a follower whose leader is not shown",
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                box_node(RenderFlex::row())
+                    .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
+                    .child(
+                        box_node(Mounted::new(
+                            RenderFollowerLayer::new(flui_layer::LayerLink::new())
+                                .with_show_when_unlinked(false),
+                        ))
+                        .child(box_node(RenderColoredBox::red(30.0, 30.0)).label("hidden")),
+                    ),
+            ),
+            &["shown"],
         ),
         (
             "an offstage subtree",
@@ -167,9 +183,8 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
                 );
             }
         }
-        if case == "an offstage subtree" {
-            let hidden = registry.get("hidden").expect("labelled");
-            assert_eq!(owner.presented_placement(hidden), None, "{case}: offstage");
+        if let Some(hidden) = registry.get("hidden") {
+            assert_eq!(owner.presented_placement(hidden), None, "{case}: hidden");
         }
     }
 }

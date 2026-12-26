@@ -100,6 +100,7 @@ use flui_view::prelude::*;
 use flui_view::{AnimatedView, BoxedView, ViewExt, impl_animated_view};
 use std::cell::RefCell;
 
+use super::anchored_page::{AnchoredPage, PageAnchor};
 use super::back_gesture::BackGestureDetector;
 use super::binding::{HookLookup, RouteBindingSlot, TransitionGroup};
 use super::hero::{HeroHandle, HeroRegistry, HeroScope, HeroTag};
@@ -233,6 +234,10 @@ struct ModalInner {
     /// hold this struct's size. Taken out in `Drop` with the other values the
     /// application owns.
     barrier_builder: Cell<Option<Box<RouteBarrierBuilder>>>,
+    /// Where the page hangs from; `None` for a page that places itself.
+    anchor: RefCell<Option<PageAnchor>>,
+    /// Whether an anchored page stays in the overlay ([`PopupRoute::inside_window`](super::PopupRoute::inside_window)).
+    inside_window: Cell<bool>,
 
     /// Builds the page.
     page: super::lifecycle::Terminal<RoutePageBuilder>,
@@ -518,6 +523,8 @@ impl ModalInner {
                 pop_entries: super::lifecycle::Terminal::new(self.pop_entries.clone()),
                 local_history: super::lifecycle::Terminal::new(self.local_history_handle()),
                 back_gesture_enabled: self.back_gesture_enabled.get(),
+                anchor: self.anchor.borrow().clone(),
+                inside_window: self.inside_window.get(),
                 page_generation: transition
                     .binding()
                     .map_or(0, |binding| binding.page_generation()),
@@ -668,6 +675,8 @@ struct ModalScope {
     /// detector — a per-route, construction-time flag (`ModalRoute::back_gesture`),
     /// never toggled mid-life.
     back_gesture_enabled: bool,
+    anchor: Option<PageAnchor>,
+    inside_window: bool,
     /// The navigator's page generation when this view was made: the scope
     /// builds its page again only for a view of another generation.
     page_generation: u64,
@@ -687,6 +696,8 @@ impl Clone for ModalScope {
             local_history: super::lifecycle::Terminal::new(self.local_history.clone()),
             subtree: self.subtree.clone(),
             back_gesture_enabled: self.back_gesture_enabled,
+            anchor: self.anchor.clone(),
+            inside_window: self.inside_window,
             page_generation: self.page_generation,
         }
     }
@@ -827,7 +838,17 @@ impl ViewState<ModalScope> for ModalScopeState {
         } else {
             anchored
         };
-        (view.transitions)(ctx, &primary, &secondary, anchored)
+        let page = (view.transitions)(ctx, &primary, &secondary, anchored);
+        // The transition runs inside: on the popup's surface, where the page is on one.
+        match &view.anchor {
+            Some(anchor) => AnchoredPage {
+                anchor: anchor.clone(),
+                inside_window: view.inside_window,
+                page,
+            }
+            .boxed(),
+            None => page,
+        }
     }
 }
 
@@ -961,6 +982,8 @@ impl<T: 'static> ModalRoute<T> {
             barrier_color: Cell::new(Color::TRANSPARENT),
             barrier_name: Cell::new(BarrierName::Dismiss),
             barrier_builder: Cell::new(None),
+            anchor: RefCell::new(None),
+            inside_window: Cell::new(false),
             page: super::lifecycle::Terminal::new(page),
             transitions: super::lifecycle::Terminal::new(RefCell::new(
                 default_transitions_builder(),
@@ -1217,6 +1240,20 @@ impl<T: 'static> ModalRoute<T> {
     #[must_use]
     pub(crate) fn barrier_name(self, name: BarrierName) -> Self {
         self.inner.barrier_name.set(name);
+        self
+    }
+
+    /// Hang the page from `anchor`.
+    #[must_use]
+    pub(crate) fn anchored(self, anchor: PageAnchor) -> Self {
+        self.inner.anchor.replace(Some(anchor));
+        self
+    }
+
+    /// Keep an anchored page in the overlay.
+    #[must_use]
+    pub(crate) fn inside_window(self) -> Self {
+        self.inner.inside_window.set(true);
         self
     }
 

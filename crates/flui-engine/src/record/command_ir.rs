@@ -602,8 +602,6 @@ pub(crate) struct DrawSegment {
     /// Whether a glyph takes the stripes of the display, so that all of the segment are drawn by
     /// the pipelines that know them: told once the frame is recorded (ADR-0528 §3).
     pub(crate) takes_stripes: bool,
-    /// Actual attachment samples map back to immutable root/device clip coordinates.
-    pub(crate) attachment_to_root: [f64; 6],
     /// Deduplicated per-segment SDF clip table (slot 0 = unclipped).
     pub(crate) clip_table: crate::record::clip_table::ClipTable,
     pub(crate) runs: crate::record::budget::BudgetVec<RecordedRun>,
@@ -968,11 +966,6 @@ impl DrawSegment {
     pub(crate) fn new() -> Self {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
     }
-    /// An empty segment on this one's budget, left in this one's place once
-    /// its content is taken (a filter op's input after its replay).
-    pub(crate) fn empty_successor(&self) -> Self {
-        Self::with_budget(self.budget.clone())
-    }
 
     /// Records `record` into an empty sibling segment that draws on this
     /// segment's budget, the one frame cap every segment shares, and keeps
@@ -1041,7 +1034,6 @@ impl DrawSegment {
             glyph_batch: InstanceBatch::new(0),
             glyph_scissors: crate::record::budget::BudgetVec::new(),
             takes_stripes: false,
-            attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
             record_error: None,
@@ -1052,7 +1044,6 @@ impl DrawSegment {
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
         self.takes_stripes = false;
-        self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         self.clip_table.clear();
         self.record_error = None;
         let b = &mut self.budget;
@@ -1093,7 +1084,6 @@ impl DrawSegment {
     /// charging their retained capacities against a fresh default frame budget.
     pub(crate) fn clear_for_new_frame(&mut self) {
         self.takes_stripes = false;
-        self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         self.clip_table.clear();
         self.record_error = None;
         let retained = self.current_gradient_stops.clear_for_new_frame()
@@ -1695,8 +1685,6 @@ pub(crate) struct PathShadowOp {
     pub(crate) scissor: ScissorRect,
     /// The clip the composite applies, `None` when the shadow was unclipped.
     pub(crate) clip: Option<GroupClip>,
-    /// The recording segment's attachment mapping, which the clip is read in.
-    pub(crate) attachment_to_root: [f64; 6],
     /// The frame's first recording failure once the shadow was recorded, which
     /// its replay reports.
     pub(crate) record_error: Option<RecordError>,
@@ -1744,7 +1732,6 @@ pub(crate) enum DrawItem {
 
 /// Backdrop input is independent of the output clip and damage write region.
 pub(crate) struct BackdropOp {
-    pub(crate) attachment_to_root: [f64; 6],
     pub(crate) clip: GroupClip,
     pub(crate) scissor: ScissorRect,
     pub(crate) output_bounds: Rect<f64>,

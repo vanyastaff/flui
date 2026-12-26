@@ -60,6 +60,7 @@ pub use rotated_box::RotatedBox;
 pub use sized_box::SizedBox;
 pub use sized_overflow_box::SizedOverflowBox;
 pub use table::{Table, TableCell, TableRow};
+pub(crate) use table::{identified_cells, square_up_to};
 pub use transform::Transform;
 pub use transform_3d::Transform3d;
 pub use unconstrained_box::UnconstrainedBox;

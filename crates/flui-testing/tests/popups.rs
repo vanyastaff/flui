@@ -97,6 +97,153 @@ fn a_window_with_a_screen_shows_popups_and_reports_of_them() {
     assert_eq!(on_screen(&host), [], "a minimized window keeps no request");
 }
 
+/// A window minimized and restored before the UI runtime reads its state tells of every popup it
+/// took away or did not show, though the first to hear fails.
+///
+/// Red-check: report a popup outside the containment.
+#[test]
+fn every_popup_a_window_left_behind_is_told_of() {
+    let area = PopupArea::Screen(
+        WorkAreas::try_new([Rect::from_ltrb(-100.0, -100.0, 900.0, 700.0)]).expect("an area"),
+    );
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40).with_popups(area));
+    let window = Rc::new(RefCell::new(None::<WindowHandle>));
+    host.attach(&Root(Rc::clone(&window)))
+        .expect("a fresh host has no root");
+    let _ = host.pump(TICK);
+    let handle = window.borrow().clone().expect("the root has a window");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let open = |name: &'static str| {
+        let log = Rc::clone(&heard);
+        let popup = handle.open_popup(move |event| {
+            log.borrow_mut().push((name, event));
+            assert_ne!(name, "failing", "no luck");
+        });
+        let popup = popup.expect("the window shows popups");
+        let page = PopupPage::new(
+            WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent"),
+            Rect::from_ltrb(10.0, 10.0, 30.0, 30.0),
+            PopupPlacement::new(PlacementSide::Below),
+        );
+        popup.show(page).expect("the window takes the request");
+        popup
+    };
+    let _shown = (open("failing"), open("shown"));
+    handle.set_mode(WindowMode::Minimized).expect("minimizes");
+    let _refused = open("refused");
+    handle.set_mode(WindowMode::Normal).expect("restores");
+    let pump = std::panic::AssertUnwindSafe(|| host.pump(TICK));
+    assert!(std::panic::catch_unwind(pump).is_err(), "it is raised");
+    let _ = host.pump(TICK);
+    let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+    assert_eq!(
+        *heard.borrow(),
+        [("refused", gone), ("failing", gone), ("shown", gone)]
+    );
+}
+
+/// A window whose observer of its state fails still tells of its popups, and the failure of the
+/// window before it is the one raised.
+///
+/// Red-check: deliver the state outside the containment.
+#[test]
+fn a_failed_state_observer_costs_no_popup_its_report() {
+    let area = PopupArea::Screen(
+        WorkAreas::try_new([Rect::from_ltrb(-100.0, -100.0, 900.0, 700.0)]).expect("an area"),
+    );
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40).with_popups(area.clone()));
+    let other = host.open_window(HeadlessWindow::new(40, 40).with_popups(area));
+    let windows = [host.primary_window(), other].map(|id| {
+        let window = Rc::new(RefCell::new(None::<WindowHandle>));
+        host.attach_to(id, &Root(Rc::clone(&window)))
+            .expect("a new window has no root");
+        window
+    });
+    let _ = host.pump(TICK);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let left = windows.map(|window| {
+        let handle = window.borrow().clone().expect("the root has a window");
+        handle.set_mode(WindowMode::Minimized).expect("minimizes");
+        let log = Rc::clone(&heard);
+        let popup = handle.open_popup(move |event| {
+            log.borrow_mut().push(event);
+            std::panic::panic_any("a popup");
+        });
+        let popup = popup.expect("the window shows popups");
+        let extent = WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent");
+        let anchor = Rect::from_ltrb(10.0, 10.0, 30.0, 30.0);
+        let below = PopupPlacement::new(PlacementSide::Below);
+        popup
+            .show(PopupPage::new(extent, anchor, below))
+            .expect("the window takes the request");
+        (handle, popup)
+    });
+    let (_, observer) = left[1]
+        .0
+        .subscribe(|_| std::panic::panic_any("a state"))
+        .expect("the window is open");
+    let pump = std::panic::AssertUnwindSafe(|| host.pump(TICK));
+    let raised = std::panic::catch_unwind(pump).expect_err("it is raised");
+    drop(observer);
+    assert_eq!(raised.downcast_ref(), Some(&"a popup"));
+    let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+    assert_eq!(*heard.borrow(), [gone, gone]);
+}
+
+/// A press in one window tells every popup of another, the last opened first, though one fails to
+/// hear, and still reaches what it was made on. A popup opened as another goes stays.
+///
+/// Red-check: stop at the first failure, walk the popups as they opened, or let the failure end the
+/// press.
+#[test]
+fn a_press_elsewhere_survives_a_popup_that_fails_to_hear() {
+    let area = PopupArea::Screen(
+        WorkAreas::try_new([Rect::from_ltrb(-100.0, -100.0, 900.0, 700.0)]).expect("an area"),
+    );
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+    let other = host.open_window(HeadlessWindow::new(40, 40).with_popups(area));
+    let window = Rc::new(RefCell::new(None::<WindowHandle>));
+    host.attach_to(other, &Root(Rc::clone(&window)))
+        .expect("a new window has no root");
+    let _ = host.pump(TICK);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let pressed = GestureDetector::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_tap_down(move |_, _| log.borrow_mut().push("press"))
+        .child(SizedBox::new(40.0, 40.0));
+    host.attach(&pressed).expect("a fresh host has no root");
+    let _ = host.pump(TICK);
+    let handle = window.borrow().clone().expect("the root has a window");
+    let later = Rc::new(RefCell::new(None));
+    let open = |name: &'static str| {
+        let (log, later, opener) = (Rc::clone(&heard), Rc::clone(&later), handle.clone());
+        let popup = handle.open_popup(move |_| {
+            log.borrow_mut().push(name);
+            if name == "under" {
+                later.replace(
+                    opener
+                        .open_popup(|event| panic!("the press was before it: {event:?}"))
+                        .ok(),
+                );
+            }
+            assert_ne!(name, "top", "no luck");
+        });
+        popup.expect("the window shows popups")
+    };
+    let _popups = (open("under"), open("top"));
+
+    let id = PointerId::try_from(4_u64).expect("nonzero pointer");
+    let at = Offset::new(5.0, 5.0);
+    let down = make_down_event_for_id(id, at, PointerKind::Touch).expect("finite");
+    let up = make_up_event_for_id(id, at, PointerKind::Touch).expect("finite");
+    let press = std::panic::AssertUnwindSafe(|| host.dispatch(PlatformInput::Pointer(down)));
+    assert!(std::panic::catch_unwind(press).is_err(), "it is raised");
+    host.dispatch(PlatformInput::Pointer(up));
+    assert_eq!(*heard.borrow(), ["top", "under", "press"]);
+    assert!(later.borrow().is_some(), "opened as another went");
+}
+
 /// The page of a popup, over `child`.
 #[derive(Clone)]
 struct Page {

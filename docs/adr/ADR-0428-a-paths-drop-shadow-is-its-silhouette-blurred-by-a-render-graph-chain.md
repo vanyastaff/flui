@@ -3,6 +3,7 @@
 - **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-09
 - **Revised:** 2026-12-24: the pipelines are an entry of the warm-up's list, where a worker built them (ADR-0513 §4).
+- **Revised:** 2026-12-25: §1's op carries no mapping to the root, which was the identity in every one (ADR-0102 §3).
 - **Superseded-by:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) for §2 the graph the passes join (the frame graph) and the tile (a transient of that graph)
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md) (the
   `RenderGraph` that schedules, aliases and discards the chain's passes),
@@ -72,7 +73,6 @@ pub(crate) struct PathShadowOp {
     pub(crate) color: [f32; 4],               // the colour at 32% of its alpha
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: Option<GroupClip>,
-    pub(crate) attachment_to_root: [f64; 6],
     pub(crate) record_error: Option<RecordError>,
 }
 pub(crate) enum DrawItem { /* … */ PathShadow(PathShadowOp), /* … */ }

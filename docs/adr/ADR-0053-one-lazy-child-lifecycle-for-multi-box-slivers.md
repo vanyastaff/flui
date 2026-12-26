@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-09-03)
 - **Date:** 2026-09-03
+- **Superseded-by:** [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §3, for items 1 and 2 (the
+  members of `LazyMultiBoxRender` and the delegate's shape) only.
 - **Revised:** 2026-12-23 (an unknown count is resolved in the first build, not at mount, ADR-0494)
 - **Amended by:** [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md) (a keep-alive-held child is exempt from band eviction and parks in place)
 - **Related:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (+ amendment), [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (+ amendment), [ADR-0051](ADR-0051-anchor-stationary-scroll-correction.md), [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md); issue #530

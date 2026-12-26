@@ -25,7 +25,7 @@ use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Column, Expanded, Focus, GestureDetector, Nested, Outlet, PageError, PageHandle,
-    PageTransitions, ParallaxPageTransition, PopupRoute, SizedBox,
+    PageTransitions, ParallaxPageTransition, PopupRoute, Restore, SizedBox,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -113,35 +113,38 @@ impl Seen {
 
 fn app(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
     let seen = Rc::clone(seen);
-    Router::from_stack(stack, move |route: &AppRoute, ctx: &dyn BuildContext| {
-        *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-        *seen.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
-        if !matches!(route, AppRoute::Settings(_)) {
-            return SizedBox::new(10.0, 10.0).boxed();
-        }
-        let tapped = Rc::clone(&seen);
-        let bar = GestureDetector::new()
-            .on_tap(move |_ctx| tapped.bar_taps.set(tapped.bar_taps.get() + 1))
-            .child(ColoredBox::new(Color::rgb(10, 20, 30)));
-        let seen = Rc::clone(&seen);
-        let outlet = Outlet::new(move |pane: &PaneRoute, ctx: &dyn BuildContext| {
-            *seen.run.borrow_mut() = Router::<PaneRoute>::of(ctx).ok();
-            *seen.inner.borrow_mut() = NavigatorHandle::maybe_of(ctx);
-            if *pane == PaneRoute::Index {
+    Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            *seen.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+            if !matches!(route, AppRoute::Settings(_)) {
                 return SizedBox::new(10.0, 10.0).boxed();
             }
-            *seen.privacy.borrow_mut() = PageHandle::of(ctx);
-            Focus::new(SizedBox::new(10.0, 10.0))
-                .focus_node(Rc::clone(&seen.field))
-                .boxed()
-        });
-        Column::new(vec![
-            SizedBox::new(800.0, 40.0).child(bar).boxed(),
-            Expanded::new(outlet).boxed(),
-        ])
-        .boxed()
-    })
-    .expect("a stack that is not empty")
+            let tapped = Rc::clone(&seen);
+            let bar = GestureDetector::new()
+                .on_tap(move |_ctx| tapped.bar_taps.set(tapped.bar_taps.get() + 1))
+                .child(ColoredBox::new(Color::rgb(10, 20, 30)));
+            let seen = Rc::clone(&seen);
+            let outlet = Outlet::new(move |pane: &PaneRoute, ctx: &dyn BuildContext| {
+                *seen.run.borrow_mut() = Router::<PaneRoute>::of(ctx).ok();
+                *seen.inner.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+                if *pane == PaneRoute::Index {
+                    return SizedBox::new(10.0, 10.0).boxed();
+                }
+                *seen.privacy.borrow_mut() = PageHandle::of(ctx);
+                Focus::new(SizedBox::new(10.0, 10.0))
+                    .focus_node(Rc::clone(&seen.field))
+                    .boxed()
+            });
+            Column::new(vec![
+                SizedBox::new(800.0, 40.0).child(bar).boxed(),
+                Expanded::new(outlet).boxed(),
+            ])
+            .boxed()
+        },
+    )
+    .restore(Restore::new(stack))
 }
 
 /// The app on `[Home, Index, Privacy]`.
@@ -177,7 +180,7 @@ fn a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell() {
     settle(&mut t);
     assert_eq!(seen.bar_taps.get(), 1, "the barrier takes the tap");
     assert_eq!(seen.routes(), (2, 2), "which closes the popup");
-    assert_eq!(result.try_take(), Some(Ok(None)));
+    assert_eq!(result.try_take(), Some(None));
 }
 
 #[test]
@@ -236,7 +239,7 @@ fn each_way_back_takes_the_popup_and_leaves_the_stack() {
         assert!(back(&seen, &mut host), "{name}");
         settle(&mut host);
         assert_eq!(seen.routes(), (2, 2), "{name}: the popup went");
-        assert_eq!(result.try_take(), Some(Ok(None)), "{name}");
+        assert_eq!(result.try_take(), Some(None), "{name}");
         assert_eq!(seen.router().stack(), stack, "{name}");
         assert!(page.is_current(), "{name}");
         assert_eq!(page.pop(), Ok(true), "{name}: then the page pops");
@@ -279,7 +282,7 @@ fn an_edit_that_moves_an_entry_takes_the_popup_with_it() {
         settle(&mut t);
         assert_eq!(seen.router().stack(), left, "{name}");
         assert_eq!(seen.routes().0, 2, "{name}: no popup is left");
-        assert_eq!(result.try_take(), Some(Ok(None)), "{name}");
+        assert_eq!(result.try_take(), Some(None), "{name}");
     }
 }
 
@@ -302,7 +305,7 @@ fn the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes() {
     let popup = handle.borrow().clone().expect("the popup was built");
     assert_eq!(popup.pop_with(7), Ok(true));
     settle(&mut t);
-    assert_eq!(result.try_take(), Some(Ok(Some(7))));
+    assert_eq!(result.try_take(), Some(Some(7)));
     assert!(seen.field.has_primary_focus());
 }
 

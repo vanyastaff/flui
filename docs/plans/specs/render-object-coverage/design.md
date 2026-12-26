@@ -743,7 +743,7 @@ must weigh; the first is this spec's recommendation, argued in the work item.
 |-------|----------|---------|--------|
 | A tap is classified against the regions on the path of its down, by the binding | Who decides inside or outside, in which phases and for which origins; which regions a contact reports to, and from which hit path; how every way a contact ends reaches them; how a region consumes an outside tap and what that does to a drag (ADR-0208 §2 rule 4, the section its acceptance supersedes); which of a barrier and a region dismisses a popup route; how an accessibility activation is classified at one door, and whether a region can stop it; how a region is live; how a field's own overlays join its group; whether a down that stops a fling is a tap. The eight scenarios of W12 | The binding owns a registry and records the live regions from the full hit path at the down, a consuming region joins as a hold, a popup route is a modal barrier or a region, and one door tells the regions of an activation by render ancestry and stops for none; a surface render object with the path in its handler (a frozen-crate change); a global listener testing rectangles | W12 |
 | A subtree's filter and its group blend are paint effects | Where a colour filter, an image filter, a group blend mode and a mask sit in paint, in what order with opacity, clip and transform, and what layer carries an isolated group | The shapes `crates/flui-rendering/ARCHITECTURE.md` records under "Deferred producers": a blend mode on `PaintOpacity`, so alpha and blend are one composite, and a filter field between the clip and the transform; paint scopes like the shader mask; widgets composed from `ShaderMask` and `BackdropFilter` | W13, second half of W7, W26 |
-| A paragraph lays out the boxes its spans embed | The span tree's shape; who measures an inline box and when; what ties a child to its placeholder; what intrinsics and dry layout answer; whether an inline child scales with text; what the editing value holds for a placeholder, which type keeps the text and the placeholders in step through a controller edit and an input-session write, and what an obscured field shows | `TextSpan` children are `InlineSpan`s, a measured placeholder is tied to its child by its ordinal in a paragraph and is a Parley inline box, no implicit scaling; in a field the editing value is one type that holds the text and one id per U+FFFC and is edited only by a range replace, so the controller and the session keep both together; a widgets-layer span tree lowered to the painting one; ordinals alone in a field, with the placeholders stripped from what an input session writes | W14 |
+| A paragraph lays out the boxes its spans embed | The span tree's shape; who measures an inline box and when; what ties a child to its placeholder; what intrinsics and dry layout answer; whether an inline child scales with text; what the editing value holds for a placeholder, which type keeps the text and the placeholders in step through a controller edit and an input-session write, and what an obscured field shows | `TextSpan` children are `InlineSpan`s, a measured placeholder is tied to its child by its ordinal in a paragraph and is a Parley inline box, no implicit scaling; in a field the editing value is one type that holds the text and one id and content per placeholder position and is edited by a range replace, which keeps a placeholder whose character the write hands back, and by an insert, so the controller and the session keep both together; a widgets-layer span tree lowered to the painting one; ordinals alone in a field, with the placeholders stripped from what an input session writes | W14 |
 | A sliver states a per-child paint transform, and the list wheel is a sliver | Whether a sliver may transform a child and how hit testing, semantics and regions learn of it; where the wheel's lazy children come from; how a looping wheel is formed; what a wheel notch is on each host, and that `SnapPolicy` gains `step` beside ADR-0209 §9's `target` | The three-part seam above, the wheel as a sliver, looping as two slivers around the viewport's centre, a notch as the policy's step on the scrollable's one wheel target; a box viewport on the typed-key seam with a signed key (its marginal cost is decision 2); an eager wheel | W15, W25 |
 | Lazy children are requested by a typed key | Whether the request strategy, its retain set and its pinned set are generic over the key, and who owns the key-to-child mapping | Generic key with the element owning the one mapping; a second seam for boxes; row-major mapping onto `usize` | W16 |
 | A native view is a scene node the host places | How a native view sits in the scene, composites with the GPU surface, takes hit tests and joins the semantics tree, per host; what a host does with a view that has no placement in a frame; what a host that cannot embed a view answers; the answers to R17's table | Placement node read by the host after the scene is applied, texture path first; per-OS render objects with an asynchronous resize; texture-only | W17 |
@@ -877,14 +877,15 @@ so a different answer can be given per item.
     the window. `GeometryObserver` reads the same watch for its size and origin. The rejected
     alternatives: an observer that re-reads `presented_placement` after every frame, the poll
     that section rejects, and striking the visibility observer.
-18. **Where does a chip's identity live in an editable field?** Recommended: in the editing
-    value. One type holds the text and one id per U+FFFC and is edited only through a range
-    replace, and the controller and the input session's document are both that type, so no
-    edit path can separate a chip from its character (W14). It changes the text controller's
-    stored value and the session's write-back, in `flui-widgets` alone. Alternative: ordinals,
-    with placeholders stripped from what a session writes; a session write carries the whole
-    value, so stripping deletes the field's chips on the first composition. The inline-box
-    ADR records the choice.
+18. **Where does a chip's identity live in an editable field?** In the editing value (ADR-0452
+    §9). One type holds the text and one id and content per placeholder position, and the
+    controller and the input session's document are both that type, so no edit path can
+    separate a chip from its character (W14). A range replace keeps the placeholders of the
+    stretch it changes when the new text holds as many U+FFFC, and removes them otherwise. It
+    changes the text controller's stored value and the session's write-back, in `flui-widgets`
+    alone. Alternative: ordinals, with placeholders stripped from what a session writes. A
+    session's edits are range replacements, and an ordinal names a different chip after any
+    deletion, a deletion an input method composes past included.
 19. **What is a wheel notch on a host that reports none?** Recommended: nothing special. A
     packet with unit `Detents` or precision `Notched` steps a picker by items; any other
     packet scrolls by its pixels and the picker settles on release, which is every browser
@@ -968,7 +969,7 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   order, not traced through build-during-layout. The snapshot makes the render object's side
   safe either way; `a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step`
   settles the element's side.
-- **Parley's inline boxes under bidi and justification (W14).** That Parley 0.13.0 reorders
+- **Parley's inline boxes under bidi and justification (W14).** That Parley 0.14.0 reorders
   inline boxes with the bidi run they sit in and moves them when a line is justified. The rows
   of R13 settle it; a failing row is reported upstream and listed as a gap, not worked around
   with a second placement pass.

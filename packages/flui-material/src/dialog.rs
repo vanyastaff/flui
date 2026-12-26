@@ -548,14 +548,11 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 /// `EASE_OUT` (`crate::page_transitions`). A navigator with no hook above it
 /// cuts, as any `PopupRoute` does.
 ///
-/// Return value: a [`RouteResult<T>`], a future of
-/// `Result<Option<T>, RouteResultError>`: `Ok(Some(value))` for the value the
-/// dialog was popped with, `Ok(None)` when it closed without one, and
-/// `RouteResultError::TypeMismatch` for a value of another type. `T` stays on
-/// the owner thread and needs no `Send`. A call made while the UI runtime
-/// builds, or from a page that has left its navigator or whose run has left its
-/// Router, pushes nothing and
-/// answers [`PageError`].
+/// Return value: a [`RouteResult<T>`], a future of `Option<T>`: `Some(value)`
+/// for the value the dialog was popped with, `None` when it closed without one.
+/// `T` stays on the owner thread and needs no `Send`. A call made while the UI
+/// runtime builds, or from a page that has left its navigator or whose run has
+/// left its Router, pushes nothing and answers [`PageError`].
 ///
 /// **Not ported**, and named:
 ///

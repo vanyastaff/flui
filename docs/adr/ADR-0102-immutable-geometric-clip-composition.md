@@ -19,6 +19,9 @@
 - **Related:** [ADR-0057](ADR-0057-coverage-correct-blending-is-capability-gated.md),
   [ADR-0098](ADR-0098-owned-f64-geometry-values.md),
   [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)
+- **Revised:** 2026-12-25: §3 states the lattice of an attachment by its origin, where it asked each
+  draw for a mapping from the attachment to the root. The mapping every draw carried was the
+  identity.
 
 ## Replaced capability decision
 
@@ -69,9 +72,14 @@ removes source pixels the effect could have brought into the visible region.
    common 8 by 8 sample lattice per attachment pixel. Hard leaves evaluate the
    pixel centre. Repeating the same geometric AA clip is idempotent. R8 is the
    final coverage result, never an intermediate operand in geometric clipping.
-   Hardware scissors are conservative culling bounds. Scaled effect attachments
-   reevaluate geometry on their own lattice through an explicit attachment-to-root
-   mapping; sampling a previously resolved mask is not equivalent.
+   Hardware scissors are conservative culling bounds. An attachment is a cut, in
+   whole pixels, of the target its draws are recorded for, so its mask reads the
+   geometry on the lattice of that target, from the attachment's origin on. A
+   group recorded at another scale, such as the supersampled input of a projected
+   layer
+   ([ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2),
+   is a target of its own and holds the scale in the transforms of its draws and
+   clips: sampling a mask resolved for another target is not equivalent.
 4. **Effect boundary.** A group owns its inherited clip prefix at its composite.
    Its isolated input starts without that prefix, including its coarse scissor,
    and newly installed child clips form the input's suffix. Restore reinstates

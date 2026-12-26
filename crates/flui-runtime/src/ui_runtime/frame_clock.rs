@@ -698,37 +698,36 @@ impl UiRuntime {
         })
     }
 
-    /// Whether work is due now, at an instant of its own: a due task deadline,
-    /// a dropped frame whose backoff is over (a seen window's), a gesture
-    /// deadline that came due, a haptic delivery, or a frame-rate hold that ran
+    /// Whether work is due now, at an instant of its own: any deadline a turn
+    /// serves that has come (`visit_turn_deadlines`, the enumeration
+    /// [`next_wake`](Self::next_wake) reads, so a wake is never brought by a
+    /// deadline this answer leaves out), a haptic delivery, a dropped frame
+    /// whose backoff is over (a seen window's), or a frame-rate hold that ran
     /// out. A runner serves it on the wake its deadline brings, never behind a
     /// pacing deferral (ADR-0353 decision 4). The frame a covered window owes
     /// its surface is none of it: only its own window's served request makes it
     /// due ([`Self::owed_frame_served`], ADR-0389).
     pub fn has_pending_due_work(&self) -> bool {
-        // A deadline a task sleeps until is owner work once it is due.
-        let deadline_due = self
-            .owner_frame
-            .next_deadline()
-            .is_some_and(|due| flui_foundation::MonotonicClock::now(&self.clock) >= due);
-        deadline_due
-            || self.presentations.iter().any(|presentation| {
-                // A sink at its in-flight limit or a given-up device asks for
-                // no frame until a settlement or a new rebuild does, and an
-                // unseen window retries its dropped frame once it is seen.
-                let retry_due = !presentation.frames_in_flight().is_saturated()
-                    && !presentation.device_abandoned()
-                    && !presentation.clock().is_hidden()
-                    && presentation
-                        .failure_retry_at()
-                        .is_some_and(|at| presentation.clock().now() >= at);
-                retry_due
-                    || Self::gesture_deadline_due(presentation)
-                    || presentation.haptics().has_pending_delivery()
-                    || presentation
-                        .frame_rate_hold()
-                        .is_some_and(|due| presentation.clock().now() >= due)
-            })
+        let mut due = false;
+        self.visit_turn_deadlines(&mut |_, at| {
+            due = due || flui_foundation::MonotonicClock::now(&self.clock) >= at;
+        });
+        due || self.presentations.iter().any(|presentation| {
+            // A sink at its in-flight limit or a given-up device asks for
+            // no frame until a settlement or a new rebuild does, and an
+            // unseen window retries its dropped frame once it is seen.
+            let retry_due = !presentation.frames_in_flight().is_saturated()
+                && !presentation.device_abandoned()
+                && !presentation.clock().is_hidden()
+                && presentation
+                    .failure_retry_at()
+                    .is_some_and(|at| presentation.clock().now() >= at);
+            retry_due
+                || presentation.haptics().has_pending_delivery()
+                || presentation
+                    .frame_rate_hold()
+                    .is_some_and(|due| presentation.clock().now() >= due)
+        })
     }
 
     /// Whether a wake of this runtime runs a frame rather than a background

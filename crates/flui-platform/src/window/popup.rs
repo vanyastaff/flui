@@ -146,6 +146,20 @@ impl PopupPlacement {
         self
     }
 
+    /// With `side`, if it is listed, tried before the others, which keep
+    /// their order: a child already on a side stays there where whoever places
+    /// it is told of its sides alone.
+    #[must_use]
+    pub fn starting_on(mut self, side: PlacementSide) -> Self {
+        let at = self.sides().position(|listed| listed == side);
+        if let Some(at) = at {
+            self.sides[..=at].rotate_right(1);
+            // Two placements that list the same are equal: `new` fills what is not listed so.
+            self.sides[self.count..].fill(side);
+        }
+        self
+    }
+
     /// With the child at `alignment` along its side.
     #[must_use]
     pub const fn alignment(mut self, alignment: PlacementAlignment) -> Self {

@@ -10,13 +10,11 @@ pub(crate) struct TextureHandle(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct PassId(pub(crate) u32);
 
-/// High-level category of a render graph pass, shared across 2D and 3D stages.
+/// High-level category of a render graph pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PassKind {
     /// 2D vector, instanced quad, glyph, cached-image or coverage-mask pass.
     Render2d,
-    /// 3D perspective mesh or 2D-in-3D depth-tested pass.
-    Render3d,
     /// Fullscreen or region image/color filter pass (blur, morphology, matrix).
     Filter,
     /// A texture-to-texture copy: a backdrop read's group snapshot or the
@@ -27,7 +25,8 @@ pub(crate) enum PassKind {
     Composite,
 }
 
-/// Descriptor for a transient virtual attachment allocated by the graph.
+/// Descriptor for a transient virtual attachment allocated by the graph, of one
+/// sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TransientTextureDesc {
     /// Width in physical pixels.
@@ -36,8 +35,6 @@ pub(crate) struct TransientTextureDesc {
     pub(crate) height: u32,
     /// GPU format of the attachment.
     pub(crate) format: wgpu::TextureFormat,
-    /// MSAA sample count (`1` or `4`).
-    pub(crate) sample_count: u32,
 }
 
 /// Origin and lifetime backing of a virtual texture node.
@@ -75,17 +72,6 @@ pub(crate) struct ColorWriteDecl {
     pub(crate) target: TextureHandle,
     /// Optional explicit clear color requested by the pass author.
     pub(crate) clear_color: Option<wgpu::Color>,
-    /// Optional MSAA resolve destination.
-    pub(crate) resolve_target: Option<TextureHandle>,
-}
-
-/// Depth attachment write declaration on a graph pass.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct DepthWriteDecl {
-    /// Virtual depth texture (`Depth32Float`).
-    pub(crate) target: TextureHandle,
-    /// Initial depth clear value (`1.0` for standard Z, `0.0` for reverse-Z).
-    pub(crate) clear_depth: Option<f32>,
 }
 
 /// Declarative pass node recorded before graph compilation.
@@ -95,5 +81,4 @@ pub(crate) struct PassNode {
     pub(crate) kind: PassKind,
     pub(crate) reads: SmallVec<[TextureHandle; 4]>,
     pub(crate) color_writes: SmallVec<[ColorWriteDecl; 2]>,
-    pub(crate) depth_write: Option<DepthWriteDecl>,
 }

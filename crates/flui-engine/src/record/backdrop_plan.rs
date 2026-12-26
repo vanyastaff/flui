@@ -279,7 +279,7 @@ impl Geometry {
                 },
             });
             let bounds = output_frame.bounds();
-            support = if fills_its_demand(step) {
+            support = if step.fills_its_output() {
                 bounds
             } else {
                 reached.intersect(&bounds).unwrap_or(Rect::ZERO)
@@ -319,8 +319,9 @@ fn demands(chain: &[ImageFilterPass], output: Rect<f64>) -> Result<SmallVec<[Rec
     Ok(demands)
 }
 
-/// The largest root coordinate a backdrop frame's edge may take.
-const MAX_FRAME_EDGE: f64 = 16_777_216.0;
+/// The largest root coordinate the edge of a filter's frame may take: the last at which `f32` holds
+/// every whole pixel.
+pub(crate) const MAX_FRAME_EDGE: f64 = 16_777_216.0;
 
 /// Where `step` carries content that lies in `support`, inside its output
 /// `demand`.
@@ -330,7 +331,7 @@ const MAX_FRAME_EDGE: f64 = 16_777_216.0;
 /// A step that fills its demand (a non-`Decal` blur, a colour step that
 /// colours transparency) carries content to all of it.
 fn carried(step: &ImageFilterPass, support: Rect<f64>, demand: Rect<f64>) -> Result<Rect<f64>> {
-    if fills_its_demand(step) {
+    if step.fills_its_output() {
         return Ok(demand);
     }
     if support.is_empty() {
@@ -414,7 +415,7 @@ fn is_filled(later: &[ImageFilterPass]) -> bool {
     later
         .iter()
         .take_while(|step| !writes_its_own_frame(step))
-        .any(fills_its_demand)
+        .any(ImageFilterPass::fills_its_output)
 }
 
 /// `held`, a frame's rect that `later` reads by `demand`, cut to `limit`
@@ -466,22 +467,6 @@ fn moved_reach(step: &ImageFilterPass) -> Option<f64> {
         | ImageFilterPass::Lut(_)
         | ImageFilterPass::ColorMatrix(_)
         | ImageFilterPass::Program(_) => None,
-    }
-}
-
-/// Whether `step` writes content over its whole demand, wherever its input
-/// holds any.
-fn fills_its_demand(step: &ImageFilterPass) -> bool {
-    match step {
-        ImageFilterPass::ColorMatrix(matrix) => matrix.modifies_transparent_black(),
-        ImageFilterPass::Lut(lut) => lut.modifies_transparent_black(),
-        ImageFilterPass::Blur { tile_mode, .. } => {
-            *tile_mode != flui_painting::paint::TileMode::Decal
-        }
-        ImageFilterPass::Morph { .. }
-        | ImageFilterPass::Resample { .. }
-        | ImageFilterPass::Projective(_)
-        | ImageFilterPass::Program(_) => false,
     }
 }
 
@@ -567,7 +552,6 @@ mod tests {
     /// whose textures hold `max_extent` pixels a side.
     fn plan(chain: &[ImageFilterPass], size: (u32, u32), max_extent: u32) -> Result<Plan> {
         let op = BackdropOp {
-            attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             clip: GroupClip {
                 chain: ClipChain::default(),
             },

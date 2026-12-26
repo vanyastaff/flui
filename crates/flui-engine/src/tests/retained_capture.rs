@@ -728,7 +728,7 @@ impl FrameSteps for CaptureFrame<'_> {
         }
         // The capture's texture keeps alpha, so a transparent background
         // reads as alpha 0 (ADR-0469 §2).
-        let clear = ClearColor::offscreen(self.scene.version().background());
+        let clear = ClearColor::offscreen(self.scene.background());
         let recorded = record_frame_content(self.painter, self.scene, partial, reads, clear)?;
         if let Some(ir) = self.ir.as_deref_mut() {
             *ir = Some(self.painter.recorded_ir());
@@ -819,7 +819,7 @@ impl FrameSteps for CaptureFrame<'_> {
             view,
             (
                 OutputEncoding::Identity,
-                ClearColor::offscreen(self.scene.version().background()),
+                ClearColor::offscreen(self.scene.background()),
             ),
             encoder,
         )

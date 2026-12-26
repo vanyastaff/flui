@@ -54,9 +54,9 @@ fn page() -> TreeNode {
         )
 }
 
-/// The window's content under [`page`], whose popup stands under a clip to the window, at half
+/// The window's content under [`page`], `shown` or not, whose popup stands under a clip to the window, at half
 /// opacity, in a node of its own at half its size.
-fn window(corner: Point) -> TreeNode {
+fn window(corner: Point, shown: bool) -> TreeNode {
     box_node(RenderStack::new())
         .child(
             box_node(RenderColoredBox::green(WINDOW.width, WINDOW.height))
@@ -92,9 +92,11 @@ fn window(corner: Point) -> TreeNode {
                                         )
                                         .label("holder")
                                         .child(
-                                            box_node(Mounted::new(RenderPopup::new(popup_id())))
-                                                .label("popup")
-                                                .child(page()),
+                                            box_node(Mounted::new(
+                                                RenderPopup::new(popup_id()).shown(shown),
+                                            ))
+                                            .label("popup")
+                                            .child(page()),
                                         ),
                                     ),
                             )),
@@ -110,7 +112,11 @@ fn run() -> FrameRun {
 
 /// A frame of the window with the page at `corner`.
 fn run_at(corner: Point) -> FrameRun {
-    RenderTester::mount(window(corner))
+    mounted(window(corner, true))
+}
+
+fn mounted(window: TreeNode) -> FrameRun {
+    RenderTester::mount(window)
         .with_size(WINDOW)
         .with_semantics_enabled()
         .run_frame()
@@ -356,4 +362,55 @@ fn a_page_out_of_the_tree_is_no_popup_root() {
     assert_eq!(shown(&run), [(submenu, second)]);
     run.owner_mut().set_render_children(stack, &[first, second]);
     assert_eq!(shown(&run), [(menu, first), (submenu, second)]);
+}
+
+/// A surface starts where the page it shows does, in the page's scale: the window's at the root,
+/// and a popup's at its page. A node out of the tree is on neither.
+///
+/// Red-check: answer the identity for a node whatever it stands under, and the detached content
+/// and the window without a root are placed.
+#[test]
+fn a_surface_is_placed_by_the_page_it_shows() {
+    let mut run = run();
+    let ids = ["content", "popup", "ink"].map(|label| run.id(label));
+    let placed = |run: &FrameRun| {
+        ids.map(|node| {
+            let to_root = run.owner().surface_to_root(node)?;
+            Some(to_root.transform_point(10.0, 20.0))
+        })
+    };
+    let on_page = Some((PAGE.left() + 5.0, PAGE.top() + 10.0));
+    assert_eq!(placed(&run), [Some((10.0, 20.0)), on_page, on_page]);
+
+    let root = run.owner().root_id();
+    run.owner_mut().set_root_id(None);
+    assert_eq!(placed(&run), [None; 3], "without a root");
+    run.owner_mut().set_root_id(root);
+
+    run.owner_mut()
+        .set_render_children(root.expect("the window has a root"), &[]);
+    assert_eq!(placed(&run), [None; 3], "out of the tree");
+}
+
+/// A page with no place yet is laid out, and is on no surface, under no pointer and before no
+/// screen reader.
+#[test]
+fn a_popup_that_is_not_shown_is_laid_out_alone() {
+    let run = mounted(window(PAGE.origin(), false));
+    assert_eq!(run.box_geometry(run.id("page")), PAGE.size());
+    let tree = run.layer_tree().expect("a painted frame");
+    let popups = tree
+        .iter()
+        .filter(|(_, node)| matches!(node.layer(), Layer::Popup(_)));
+    assert_eq!(popups.count(), 0);
+    let mut result = HitTestResult::new();
+    let at = Offset::new(110.0, 110.0);
+    run.owner()
+        .hit_test_from(run.id("popup"), at, PointerKind::Mouse, &mut result);
+    assert!(result.path().is_empty(), "{:?}", result.path());
+    let semantics = run.owner().semantics_owner().expect("semantics is enabled");
+    let page = semantics
+        .tree()
+        .find_by_accessibility_id(run.id("page").into());
+    assert_eq!(page, None);
 }

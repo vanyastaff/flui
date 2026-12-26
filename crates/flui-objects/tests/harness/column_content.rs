@@ -218,6 +218,19 @@ fn a_width_no_column_can_have_widens_none() {
     }
 }
 
+/// The answer of one cell takes no width from the other rows of its table.
+#[test]
+fn a_width_no_column_can_have_leaves_the_other_rows_theirs() {
+    let content = Rc::new(ColumnContent::new());
+    let cells = [30.0, 20.0, f64::INFINITY, 40.0].map(Knobs::wide);
+    let mut table = row(Some(&content), &cells[0], &cells[1]);
+    for cell in &cells[2..] {
+        table = table.child(box_node(Measured(cell.clone())));
+    }
+    let run = shown([table]);
+    assert_eq!(columns(&run, "a"), (30.0, 70.0));
+}
+
 /// A failure the layout walk contains counts the cell as zero; one that ends the layout of the
 /// table, which waits for its text, tells nobody of any cell.
 #[test]

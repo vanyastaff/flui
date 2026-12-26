@@ -181,7 +181,13 @@ fn a_translucent_stroke_that_crosses_itself_covers_once() {
             let paint = paint.clone().with_blend_mode(mode);
             let (work, pixels) = bench.frame(|painter| painter.draw_path(path, &paint));
             assert_eq!(work.multisample_passes, 0, "{name}, {mode:?}");
-            assert_eq!(bench.painter.sample_attachments().depth_entries(), 0);
+            assert_eq!(
+                bench
+                    .painter
+                    .pass_attachments()
+                    .entries_of(wgpu::TextureFormat::Depth16Unorm),
+                0
+            );
             let most = pixels.iter().map(|pixel| pixel[0]).max();
             assert_eq!(most, Some(128), "{name}, {mode:?}");
             assert_eq!(red_at(&pixels, 64, 64), 128, "{name}, {mode:?}");
@@ -419,7 +425,13 @@ fn the_triangles_of_a_stroke_are_those_of_its_outline() {
     let (work, pixels) = bench.frame(|painter| painter.draw_path(&path, &half));
     assert_eq!(bench.painter.fills_drawn(), FillRoute::Triangles);
     assert_eq!(work.multisample_passes, 1);
-    assert_eq!(bench.painter.sample_attachments().depth_entries(), 0);
+    assert_eq!(
+        bench
+            .painter
+            .pass_attachments()
+            .entries_of(wgpu::TextureFormat::Depth16Unorm),
+        0
+    );
     assert_eq!(pixels.iter().map(|pixel| pixel[0]).max(), Some(128));
     bench.painter.follow_fills(Some(FillRoute::Triangles));
     let (_, pixels) = bench.frame(|painter| painter.draw_path(&path, &round(9.0)));

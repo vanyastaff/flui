@@ -294,7 +294,9 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
-use flui_semantics::{SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, Toggled};
+use flui_semantics::{
+    SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, SetSize, Toggled,
+};
 use live_paint::{
     ELEVATION, FILL, OneValue, SHADOW, SurfacePaint, SurfaceSource, Written, live, one_value, set,
 };
@@ -1774,11 +1776,13 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
     );
 }
 
-/// A control that takes presses is cut out of a window's move area.
+/// A control that takes presses is cut out of a window's move area while it is shown: not under a
+/// follower whose leader is not.
 fn harness_interactive_claims_presses_for_the_input_regions() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-    let regions = |claims: bool| {
+    let regions = |claims: bool, shown: bool| {
         let listener = RenderListener::new(HitTestBehavior::Opaque).with_claims_presses(claims);
+        let follower = RenderFollowerLayer::new(LayerLink::new()).with_show_when_unlinked(shown);
         let run = RenderTester::mount(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
@@ -1787,8 +1791,11 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                 box_node(RenderStack::new())
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(
-                        box_node(RenderInteractive::new(listener))
-                            .child(box_node(RenderColoredBox::green(20.0, 20.0)))
+                        box_node(Mounted::new(follower))
+                            .child(
+                                box_node(RenderInteractive::new(listener))
+                                    .child(box_node(RenderColoredBox::green(20.0, 20.0))),
+                            )
                             .with_stack_parent_data(
                                 StackParentData::new().with_top(6.0).with_left(10.0),
                             ),
@@ -1803,9 +1810,10 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
         InputRegionKind::WindowMove,
         Rect::from_ltrb(0.0, 0.0, 200.0, 32.0),
     );
-    assert_eq!(regions(false), vec![move_area]);
+    assert_eq!(regions(false, true), vec![move_area]);
+    assert_eq!(regions(true, false), vec![move_area]);
     assert_eq!(
-        regions(true),
+        regions(true, true),
         vec![
             move_area,
             InputRegion::new(
@@ -2564,7 +2572,10 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
 
     let text = |size| TextSpan::styled("words", TextStyle::default().with_font_size(size));
     let mut paragraph = RenderParagraph::new(text(14.0), TextDirection::Ltr);
-    assert_eq!(paragraph.set_text(text(14.0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_text(text(14.0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
     assert_eq!(
         paragraph.set_text(text(20.0)),
         RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
@@ -12462,6 +12473,38 @@ fn harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_part
     }
 }
 
+/// The slivers before one are those between it and the center, whichever way it grows.
+fn harness_viewport_names_the_slivers_laid_out_before_one() {
+    let sliver = || {
+        sliver_node(RenderSliverToBoxAdapter::new())
+            .child(box_node(RenderSizedBox::fixed(10.0, 10.0)))
+    };
+    let mut viewport = RenderViewport::new(AxisDirection::TopToBottom);
+    let _ = viewport.set_center(Some(2));
+    let mut node = box_node(viewport).label("viewport");
+    for _ in 0..5 {
+        node = node.child(sliver());
+    }
+    let mut run = RenderTester::mount(node)
+        .with_size(Size::new(100.0, 100.0))
+        .run_layout();
+    let viewport = run.id("viewport");
+    run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+        let before: Vec<_> = (0..6).map(|at| viewport.laid_out_before(at)).collect();
+        assert_eq!(
+            before,
+            [
+                Some(1..2),
+                Some(2..2),
+                Some(2..2),
+                Some(2..3),
+                Some(2..4),
+                None
+            ]
+        );
+    });
+}
+
 fn harness_viewport_stacks_two_slivers() {
     let run = RenderTester::mount(viewport_multi([
         fixed_extent_list(20.0, vec![box_node(RenderColoredBox::red(300.0, 1000.0))])
@@ -14606,19 +14649,161 @@ fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
     let decorations = vec![Some(BoxDecoration::with_color(Color::RED))];
 
-    assert_eq!(table.set_border(Some(border)), RenderUpdateImpact::PAINT);
+    assert_eq!(
+        table.set_border(Some(border)),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
     assert_eq!(
         table.set_row_decorations(decorations),
         RenderUpdateImpact::PAINT
     );
 }
 
+/// A row of a larger table is a node of its own under any parent, and so is each of its cells.
+fn harness_table_with_a_row_index_is_a_row_of_nodes() {
+    let mut config = SemanticsConfiguration::new();
+    RenderBox::describe_semantics_configuration(&RenderTable::new(1), &mut config);
+    assert!(!config.is_semantics_boundary());
+
+    let mut row = RenderTable::new(1);
+    let third = std::num::NonZeroUsize::new(3);
+    assert_eq!(
+        row.set_row_index(third),
+        flui_rendering::RenderUpdateImpact::SEMANTICS
+    );
+    assert_eq!(
+        row.set_row_index(third),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    RenderBox::describe_semantics_configuration(&row, &mut config);
+    assert_eq!(config.role(), SemanticsRole::Row);
+    assert_eq!(config.row_index(), third);
+    assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
+
+    assert_eq!(row.set_row_index(None), RenderUpdateImpact::SEMANTICS);
+    let mut config = SemanticsConfiguration::new();
+    RenderBox::describe_semantics_configuration(&row, &mut config);
+    assert_eq!(config.row_index(), None);
+    assert!(!config.is_semantics_boundary());
+}
+
+/// Until something else is declared, the set that a lazy sliver announces is all its items, under
+/// the label it was given.
+fn harness_sliver_lists_announce_all_their_items() {
+    macro_rules! announces {
+        ($sliver:expr) => {{
+            let mut sliver = $sliver;
+            let label = std::sync::Arc::from("Orders");
+            for impact in [RenderUpdateImpact::SEMANTICS, RenderUpdateImpact::NONE] {
+                assert_eq!(sliver.set_collection_label(Some(&label)), impact);
+            }
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            let collection = config.collection().expect("a set");
+            assert_eq!(
+                (config.label(), collection.count()),
+                (Some("Orders"), Some(7))
+            );
+
+            for impact in [RenderUpdateImpact::SEMANTICS, RenderUpdateImpact::NONE] {
+                assert_eq!(sliver.set_semantic_set(None), impact);
+            }
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            assert_eq!((config.label(), config.collection()), (None, None));
+            // Nobody is told the name of what is no set, until it is one again.
+            let label = std::sync::Arc::from("Invoices");
+            assert_eq!(
+                sliver.set_collection_label(Some(&label)),
+                RenderUpdateImpact::NONE
+            );
+            assert_eq!(
+                sliver.set_semantic_set(Some(SetSize::Known(9))),
+                RenderUpdateImpact::SEMANTICS
+            );
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            assert_eq!(config.label(), Some("Invoices"));
+        }};
+    }
+    use flui_rendering::traits::RenderSliver as _;
+
+    announces!(RenderSliverList::new(7, 50.0));
+    announces!(RenderSliverFixedExtentList::new(50.0, 7));
+    announces!(RenderSliverVariedExtentList::new(
+        Rc::new(varied_extent::Extents::fixed(50.0)),
+        7,
+    ));
+    announces!(RenderSliverGrid::new(
+        SliverGridDelegateWithFixedCrossAxisCount::new(6),
+        7,
+    ));
+    announces!(RenderSliverCarousel::new(
+        CarouselConfig::new(
+            CarouselLayout::uncontained(50.0).expect("a positive extent"),
+            0.0,
+        ),
+        7,
+        CarouselItemFrames::new(),
+    ));
+    announces!(RenderTreeSliver::new(
+        tree_sliver::Tree::flat(7, 50.0).revision(),
+        TreeIndentation::STANDARD,
+    ));
+}
+
+/// A table whose rows go on in another one draws the line between two rows on that edge.
+fn harness_table_draws_the_line_it_shares_with_another() {
+    let side = |color| BorderSide::new(color, 2.0, BorderStyle::Solid);
+    let border = TableBorder::symmetric(side(Color::BLUE), side(Color::RED));
+    for (above, below, expected) in [
+        (false, false, &[10.0][..]),
+        (true, false, &[0.0, 10.0]),
+        (false, true, &[10.0, 20.0]),
+        (true, true, &[0.0, 10.0, 20.0]),
+    ] {
+        let mut table = RenderTable::new(1).with_border(Some(border));
+        let changes = [
+            (table.set_line_above(above), above),
+            (table.set_line_below(below), below),
+        ];
+        for (impact, changed) in changes {
+            assert_eq!(impact.needs_paint(), changed);
+            assert!(!impact.needs_layout());
+        }
+        let run = RenderTester::mount(
+            box_node(table)
+                .child(box_node(RenderColoredBox::green(20.0, 10.0)))
+                .child(box_node(RenderColoredBox::green(20.0, 10.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let mut lines = Vec::new();
+        for command in &run.draw_list() {
+            if let DrawOp::Line { p1, p2, .. } = &command.op {
+                assert_eq!(p1.y, p2.y);
+                lines.push(p1.y);
+            }
+        }
+        assert_eq!(lines, expected, "above {above}, below {below}");
+    }
+}
+
 /// `max_lines` of zero is no limit, so setting it again changes nothing.
 fn harness_paragraph_max_lines_of_zero_changes_nothing() {
     let mut paragraph = RenderParagraph::new(TextSpan::new("text"), TextDirection::Ltr);
-    assert_eq!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
-    assert_ne!(paragraph.set_max_lines(Some(2)), RenderUpdateImpact::NONE);
-    assert_ne!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_max_lines(Some(0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_ne!(
+        paragraph.set_max_lines(Some(2)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_ne!(
+        paragraph.set_max_lines(Some(0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
 }
 
 /// A quarter turn keeps rectangles upright to the last bit, which the engine asks for before it
@@ -15665,21 +15850,13 @@ fn harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_
         "the defining pinned behavior: the child stays at 0.0",
     );
 
-    // Trap #5 regression: the pinned header's `max_scroll_obstruction_extent`
-    // (min_extent) must be visible to the viewport's own accounting for the
-    // FOLLOWING sliver via `max_scroll_obstruction_extent_before` — this is
-    // the mechanism `max_scroll_obstruction_extent` actually feeds (see the
-    // module-level note above the correction to the source plan's citation).
-    let mut obstruction_before_filler = None;
+    // What follows the header asks the viewport which slivers precede it, and reads the obstruction
+    // asserted above from each.
+    let mut before_filler = None;
     run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
-        obstruction_before_filler = vp.max_scroll_obstruction_extent_before(1);
+        before_filler = vp.laid_out_before(1);
     });
-    assert_eq!(
-        obstruction_before_filler,
-        Some(40.0),
-        "the pinned header's max_scroll_obstruction_extent must accumulate into \
-         the viewport's max_scroll_obstruction_extent_before for slivers after it",
-    );
+    assert_eq!(before_filler, Some(0..1));
 }
 
 fn harness_swapping_the_snap_controller_moves_the_layout_listener() {
@@ -20146,6 +20323,18 @@ fn family_wrap_flow_table() {
                 harness_table_paints_a_new_border_and_decoration_without_a_layout,
             ),
             (
+                "table_draws_the_line_it_shares_with_another",
+                harness_table_draws_the_line_it_shares_with_another,
+            ),
+            (
+                "table_with_a_row_index_is_a_row_of_nodes",
+                harness_table_with_a_row_index_is_a_row_of_nodes,
+            ),
+            (
+                "sliver_lists_announce_all_their_items",
+                harness_sliver_lists_announce_all_their_items,
+            ),
+            (
                 "paragraph_max_lines_of_zero_changes_nothing",
                 harness_paragraph_max_lines_of_zero_changes_nothing,
             ),
@@ -20308,6 +20497,10 @@ fn family_viewport() {
             (
                 "viewport_stacks_two_slivers",
                 harness_viewport_stacks_two_slivers,
+            ),
+            (
+                "viewport_names_the_slivers_laid_out_before_one",
+                harness_viewport_names_the_slivers_laid_out_before_one,
             ),
             (
                 "viewport_predicts_the_size_it_takes",

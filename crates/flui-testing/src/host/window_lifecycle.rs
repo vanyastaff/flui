@@ -334,6 +334,25 @@ impl HeadlessHost {
         self.ui_runtime().handle_system_back(window.0)
     }
 
+    /// Move `window` among its monitors, or change what of them is free: the
+    /// window reports `area` around it from the next state on, as a runner
+    /// delivers the platform's report. For a window that shows popups
+    /// ([`HeadlessWindow::with_popups`]).
+    ///
+    /// # Panics
+    ///
+    /// If `window` was not opened by this host.
+    pub fn set_popup_area(
+        &mut self,
+        window: HeadlessWindowId,
+        area: flui_platform::popup::PopupArea,
+    ) {
+        let native = self.window_of(window);
+        native.popup_area.replace(area);
+        native.advance_revision();
+        self.observe(window.0, flui_runtime::owner::WindowObservation::State);
+    }
+
     /// Report what the simulated window system made of popup `id` of `window`,
     /// as a host does: it placed the popup, or took it away, off the screen
     /// ([`HeadlessWindow::popups`]). A popup the window does not show has

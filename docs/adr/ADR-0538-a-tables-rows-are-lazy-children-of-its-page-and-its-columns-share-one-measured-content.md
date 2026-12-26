@@ -134,6 +134,7 @@ impl SliverTable {
     /// What the cells are styled by, or the version of the data: a new value measures again (§2).
     pub fn measured_by(self, inputs: impl PartialEq + 'static) -> Self;
     pub fn vertical_alignment(self, alignment: TableCellVerticalAlignment) -> Self;
+    pub fn text_baseline(self, baseline: TextBaseline) -> Self;
     pub fn border(self, border: TableBorder) -> Self;
     pub fn find_index_by_key(self, find: impl Fn(&dyn ViewKey) -> Option<usize> + 'static) -> Self;
     pub fn focusable(self, focusable: bool) -> Self;
@@ -171,11 +172,16 @@ Two rules of a table of many rows are restated for tables of one:
   as the row's. Any other table is laid out as today: a `DataTable` of a heading alone in an
   `Expanded` does not stretch it.
 - **A border is the whole table's.** `SliverTable` splits its `TableBorder`. Every row draws the outer
-  and the inner vertical edges. The header draws the top, and `horizontal_inside` as its bottom edge,
+  and the inner vertical edges. The header draws the top, and `horizontal_inside` on its bottom edge,
   so the line stays under it while it is stuck; without a header the first row draws the top. Every
-  later data row draws `horizontal_inside` as its top edge, the last one the bottom, and a header over
-  no rows the bottom in place of the inner line. The wrapper around the row builder knows the index
-  and the count, and a change of either rebuilds it.
+  later data row draws `horizontal_inside` on its top edge, the last one the bottom, and a header over
+  no rows the bottom in place of the inner line. A line between rows is drawn as an inner line
+  (`RenderTable::set_line_above`, `set_line_below`) and not as an outer side, so one of another colour
+  neither cuts the outer edges nor squares their corners. The wrapper around the row builder knows
+  the index and the count, and a change of either rebuilds it.
+
+The header takes every pointer within it, so a tap beside its cells does not reach the row that has
+scrolled under it.
 
 `flui-material` gets `SliverDataTable`, which has `DataTable`'s columns, theme and selection over
 `SliverTable`, with `DataTable`'s 48 px rows. `DataTable` stays for a table that is content: a
@@ -186,7 +192,7 @@ the two to take.
 
 `TrackSize::Intrinsic` in a `SliverTable` is as wide as the widest of the header's cell, the cells of
 `widest` and the cells of the first window of rows. A table whose columns all have another size
-measures nothing.
+measures nothing, and reads nothing of what the cells are laid out by.
 
 - **The record of widths is open** from its creation to the end of the first painted frame in which
   the rows laid out by it are together at least as tall as the viewport, or are all the rows there
@@ -197,15 +203,18 @@ measures nothing.
   column. The table's state closes it from a post-frame callback, which asks for no frame (ADR-0367).
   The callback holds the record it was registered for and registers itself again while that record is
   open and the table is mounted, since rows arrive by a scroll that does not rebuild the table. A
-  frame that failed leaves the record open.
+  frame in which something in a cell of the table failed to be measured or laid out leaves the record
+  open, and so does each frame after it until that is laid out or its row is dropped.
 - **A later row that is wider does not widen its column.** Its cell is laid out at the column's
   width, and its text takes the overflow the cell gives it; `SliverDataTable` gives its cells an
   ellipsis. An application that knows its widest values passes them to `widest`, one cell per column,
   each from the row where it is widest. Those are views made to be measured, in a sliver of no extent
   at the head of the group, under `Offstage` and `ExcludeFocus`: laid out, not painted, hit, focused
-  or announced.
-- **The record belongs to what was measured.** The table's state reads the columns, the `widest`
-  cells, the text scaler, the font weight adjustment, the default text style, the locale and the text
+  or announced. They are views, which nothing compares, so their coming and going starts a new record
+  and other cells do not: `measured_by` names the version of the data they come from. A table that
+  measures nothing builds none.
+- **The record belongs to what was measured.** With a content column, the state reads the columns,
+  the text scaler, the font weight adjustment, the default text style, the locale and the text
   direction, and a change of any starts a new open record, which the rows of the band measure. What
   the cells carry themselves the table cannot see, so it takes it as a value:
   `measured_by(impl PartialEq + 'static)`. `SliverDataTable` passes its resolved text styles and
@@ -248,16 +257,16 @@ While the record is open:
 2. In the same step the commit marks every other table of the record for layout, the header included,
    if a column grew. The marks go through the `LocalRenderInvalidationHandle` each table took when it
    was attached, cloned out of the record first, with no borrow of it held.
-3. **The frame's layout fixpoint runs another pass while a layout mark is pending.** Today
-   `settle_layout_with_builders` ends when no builder and no lazy list did work, and a mark made in
-   its last pass is laid out by `PipelineCell::run_frame`, after the last build: a `LayoutBuilder` in
-   a cell would paint what it built for the old width, and content rows that grew shorter would leave
-   a gap. A pending mark turns only a pass that would have settled into a charged one; a pass that
-   advanced stays free, so every frame that converges today still converges (ADR-0308 §2). ADR-0308
-   §1 states when a fixpoint settles, and is rewritten with this change, as is the report of a frame
-   that did not settle, which names a layout builder as the one cause.
-4. It settles: a width is the largest of a finite set of cells, and a pass in which none grew marks
-   nobody.
+3. **The frame's layout fixpoint runs another pass while a node is marked for layout.** A mark left
+   for `PipelineCell::run_frame` would be laid out after the last build: a `LayoutBuilder` in a cell
+   would paint what it built for the old width, and content rows that grew shorter would leave a gap.
+   Each node gets such a pass, uncharged, once until something is built again (a new row may widen a
+   column that grew before), and a node marked again before that waits for the frame's own layout. A
+   charge would spend ten passes and log an error in every frame of a render object that marks itself
+   while it is laid out, as an `AnimatedSize` measured twice in one pass does. ADR-0308 §1 states when
+   a fixpoint settles.
+4. It settles: a width is the largest of a finite set of cells, a pass that builds nothing measures
+   each of them once, and a pass in which none grew marks nobody.
 
 `set_shared_content` with another record withdraws the table from the old one, joins the new one and
 answers `LAYOUT`. `attach` joins the record the table has, so one moved by a `GlobalKey` hears it
@@ -275,24 +284,36 @@ extent that is not finite and positive fails the table's layout with a typed err
 
 ### §5 The table goes to a row by its index, and focus stays where it is
 
-`SliverTableController::reveal(row, alignment)` scrolls the enclosing scroll view so that the row
-sits in the part of the viewport the header leaves free. It answers `Ok`, or a typed refusal: no
-table holds the controller, the index is past the count, the table has not been laid out, the page
-is being built.
+```rust
+impl SliverTableController {
+    pub fn reveal(&self, row: usize, alignment: RevealAlignment) -> Result<(), RevealRowError>;
+}
 
-`list_focus` goes to an unbuilt row for the arrow keys today, with an offset it computes itself, and
-then focuses the row (`crates/flui-widgets/src/scroll/list_focus.rs`, `reach_row`, `row_mounted`).
-A search that reveals a match must not lose the focus of its field. So the offset becomes a function
-of its own, without focus, that both call:
+pub enum RevealAlignment { Nearest, Leading, Center, Trailing }
+```
+
+`reveal` scrolls the enclosing scroll view so that the row sits in the part of the viewport that the
+header and what is pinned before the table leave free. `RevealRowError` says why it did not: no table
+holds the controller, the index is past the count, the table has not been laid out in a scroll view,
+the page is being built. A controller drives one table at a time, as a `TreeSliverController` does:
+the first live one given it, and the next when that one lets go.
+
+The offset of a row is a function without focus (`scroll/row_place.rs`), which `list_focus` calls for
+the arrow keys and the controller for a reveal, so that a search that reveals a match keeps the focus
+of its field:
 
 - it starts from the list's own place in the scroll view, whether or not a row of it is built;
-- it reads the row's offset from the list, `RenderSliverFixedExtentList` included, which has no such
-  answer today;
-- it leaves out what stays over the rows: the header before the list in the group, and the pinned
-  slivers before the table, such as an app bar, which the group reads as its overlap.
+- it reads the row's offset from the list, fixed, varied or measured;
+- the controller leaves out what stays over the rows, by the walk a focus reveal takes
+  (`place_in_viewport`): the header before the list in the group, and the pinned slivers before the
+  table, such as an app bar. A group or a sticky list before the table takes its headers with it, so
+  they are not counted (`obstruction_past_its_end`).
 
-With fixed rows one jump lands on the row. With content rows the jump goes to the estimated place
-and the pass that measures the row corrects it.
+With fixed rows one jump lands on the row. With content rows the jump goes to an estimated place, and
+after each of the next frames, eight at most, the page goes to where the rows measured by then put the
+row. A page that something else scrolls in between is left to it. A scroll view around the enclosing one
+is not scrolled, unlike by a focus reveal: the application that shows a table inside such a page has a
+controller for each.
 
 Search over the data is the application's: it finds the index in its own data and reveals it. FLUI
 has no find-in-page, and a later one that reads the mounted tree would miss the unbuilt rows of every
@@ -302,7 +323,7 @@ lazy list.
 
 | What | Where it lives | Outside the band |
 |---|---|---|
-| Focus | the row, under `focusable(true)`: one Tab stop, arrows between rows (`FocusableSliver`) | kept: the focused row is pinned and announced (ADR-0265) |
+| Focus | the row, under `focusable(true)`: one Tab stop, arrows between rows (the list node of `FocusableSliver`), none for a table with no rows | kept: the focused row is pinned and announced (ADR-0265) |
 | Selection of rows | the application's data, by row key, read by the row builder | kept |
 | A half-written editor, an expanded cell | the row's state, under a `KeepAliveHandle` the cell takes | kept while the cell holds it |
 | Any other state of a row | the row | lost: hover, a ripple, an animation |
@@ -320,13 +341,16 @@ The tree is a `Table`, its rows, their cells, and nothing between them:
   there is one, by a checked addition whose overflow is `SetSize::Unknown`.
 - The header is a `Row` of `ColumnHeader`s. Each lazy child is a `Row` with its `row_index`, and each
   cell carries its `CellPosition`: the first data row is row 2 under a header and row 1 without one.
-- The list declares no collection of its own. Today both lists always declare one, role `List`
-  (`RenderSliverFixedExtentList::describe_semantics_configuration`), which would stand between the
-  table and its rows; they gain a way to declare none, and only this table uses it.
+  The row's builder gives each cell its node, inside the cell's `TableCell` where it has one, since
+  the table's layout reads that one's alignment: a `TableCell` that another view of the cell builds
+  is not seen.
+- The list declares no collection of its own. A lazy sliver declares one, role `List`, by default
+  (`crates/flui-objects/src/sliver/announced_set.rs`), which would stand between the table and its
+  rows; `SemanticSetMapping::none()` declares none, and only this table uses it.
 
 `TableShape` and `CellPosition` are documented for a table that is not all built
-(`crates/flui-semantics/src/collection.rs:62-140`), and no widget sets them today. A row outside the
-band is not in the tree: a reader reaches it by scrolling the page's node or by the arrow keys of §6.
+(`crates/flui-semantics/src/collection.rs`). A row outside the band is not in the tree: a reader
+reaches it by scrolling the page's node or by the arrow keys of §6.
 
 ### Consequences
 
@@ -357,25 +381,37 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   place a height is stated.
 - `flui-objects`, over `RenderTable`s in the harness:
   `tables_of_one_record_line_up_whichever_of_them_grew_it`,
-  `a_width_no_column_can_have_widens_none`, `a_cell_that_fails_to_measure_widens_no_column`,
+  `a_width_no_column_can_have_widens_none`,
+  `a_width_no_column_can_have_leaves_the_other_rows_theirs`, `a_cell_that_fails_to_measure_widens_no_column`,
   `a_wake_that_panics_fails_no_table`, `a_table_moved_in_the_tree_joins_its_record_again`,
   `a_closed_record_asks_no_cell_for_an_intrinsic_width`, `a_dry_layout_writes_no_record`,
   `a_detached_table_leaves_the_record`, `another_record_moves_the_table_to_it` and
   `a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record`.
 - `flui-view`: `a_mark_made_in_the_last_pass_is_laid_out_before_the_last_build`, with a
-  `LayoutBuilder` below the marked node, and `a_mark_in_an_advancing_pass_is_not_charged`.
+  `LayoutBuilder` below the marked node, `a_chain_of_marks_is_laid_out_in_one_frame`,
+  `a_node_asked_again_after_a_build_gets_another_pass` and
+  `a_node_asked_again_gets_no_second_pass`.
 - `flui-widgets`: `columns_agree_in_the_first_frame_and_after_a_scroll`,
   `while_open_a_header_cell_that_grows_moves_every_row_in_the_same_frame`,
   `a_later_wider_row_does_not_widen_its_column`, `a_sort_or_a_filter_moves_no_column`,
   `rows_that_arrive_later_are_measured`,
   `a_table_that_opens_below_the_window_closes_after_its_first_window`,
-  `one_row_in_the_cache_does_not_close_the_columns`, `bold_text_widens_the_columns`, `a_smaller_text_scale_narrows_the_columns`,
-  `a_row_is_created_once`, `widest_cells_are_not_painted_hit_focused_or_announced`,
-  `a_resize_builds_no_row`, `a_border_is_drawn_once_between_two_rows_and_under_the_header`,
+  `another_text_size_measures_the_columns_again`, `what_the_cells_are_laid_out_by_measures_them_again`,
+  `a_row_is_built_once_by_a_frame_that_shows_it`, `a_tap_on_the_header_reaches_no_row_under_it`, `widest_cells_are_not_painted_hit_focused_or_announced`,
+  `a_resize_builds_no_row`, `a_border_is_drawn_once_around_and_between_the_rows`,
   `reveal_puts_an_unbuilt_row_below_the_header_and_keeps_the_focus`,
+  `a_row_of_an_estimated_height_reaches_its_place`, `a_reveal_gives_way_to_what_moves_the_page_next`,
+  `reveal_reaches_a_table_that_grows_in_reverse`, `a_controller_drives_the_table_that_holds_it`,
+  `reveal_follows_the_direction_of_the_page`, `a_row_too_tall_to_show_is_put_at_its_leading_edge`,
+  `a_page_that_shows_all_its_rows_stays`,
   `reveal_reaches_a_table_below_the_window`, `reveal_clears_a_pinned_app_bar`, `each_refusal_of_reveal_is_answered`,
-  `a_focused_row_outlives_the_band`, `a_row_that_holds_its_editor_outlives_the_band`, and
-  `the_semantics_tree_is_a_table_of_rows_of_cells`, with and without a header.
+  `a_focused_row_outlives_the_band`, `a_row_that_holds_its_editor_outlives_the_band`,
+  `the_semantics_tree_is_a_table_of_rows_of_cells`, with and without a header and
+  focusable rows,
+  `widest_cells_are_measured_when_they_first_appear`,
+  `a_frame_that_failed_to_measure_a_cell_leaves_the_columns_open`,
+  `a_keyed_row_keeps_its_state_where_the_data_moves_it` and
+  `a_row_that_stays_is_announced_at_its_new_place`.
 - `flui-material`: `a_cell_wider_than_its_column_ends_in_an_ellipsis` and
   `the_header_checkbox_shows_the_stated_selection_and_only_with_a_handler`.
 - The perf scenarios `lazy_table_filter`, `lazy_table_returns` and `lazy_table_scroll` at 300 and
@@ -470,8 +506,7 @@ SwiftUI's `LazyVStack` has this shape: a stack inside a `ScrollView`.
 The prototype is the branch `claude/project-thread-elz35p-lazy-table-wip`: the lazy page
 (`WIP_ROWS=1`), the page with content columns (`WIP_ROWS=content`), and `wip_columns_line_up`, which
 read every amount of the band at one left edge once the page settled and after two scrolls. It closes
-no record and does not change the fixpoint, so item 3 of §3 rests on the code read, and its test
-comes with it.
+no record and does not change the fixpoint, which item 3 of §3 does with a test of its own.
 
 Revisit when a two-axis viewport is on `main` and a table widget is wanted over it, or when an
 application needs exact widths for data it cannot name the widest values of.

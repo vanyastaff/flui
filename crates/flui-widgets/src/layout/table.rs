@@ -82,6 +82,13 @@ impl TableRow {
         self.decoration = Some(decoration);
         self
     }
+
+    /// What the row carries besides its cells.
+    pub(crate) fn into_key_and_decoration(
+        self,
+    ) -> (Option<Box<dyn ViewKey>>, Option<BoxDecoration>) {
+        (self.key, self.decoration)
+    }
 }
 
 /// One cell, carrying the identity of the row it belongs to.
@@ -206,6 +213,9 @@ impl StatelessView for KeyedCell {
     }
 }
 
+/// A grid of rows that are all built and that size the columns together. For a table longer than the
+/// window take [`SliverTable`](crate::SliverTable), which builds the rows near it.
+///
 /// Lays out `rows` in a grid: `RenderTable` resolves each column's width
 /// (fixed/flex/fraction/intrinsic) and sizes each row to its tallest cell.
 ///
@@ -253,7 +263,7 @@ impl Table {
     pub fn new(rows: Vec<TableRow>) -> Self {
         let rows = square_up(rows);
         Self {
-            cells: identified_cells(&rows),
+            cells: identified_cells(&rows, |_, cell| cell.clone()),
             rows,
             column_widths: HashMap::new(),
             default_column_width: TrackSize::Flex(1.0),
@@ -332,10 +342,15 @@ impl Table {
 /// configuration — the same rule `RenderViewport::set_anchor` follows for an
 /// out-of-range anchor and `RenderTable` follows for a baseline alignment with
 /// no text baseline. The warning is what keeps the repair from being silent.
-fn square_up(mut rows: Vec<TableRow>) -> Vec<TableRow> {
-    let Some(columns) = rows.first().map(|row| row.cells.len()) else {
-        return rows;
-    };
+fn square_up(rows: Vec<TableRow>) -> Vec<TableRow> {
+    match rows.first().map(|row| row.cells.len()) {
+        Some(columns) => square_up_to(columns, rows),
+        None => rows,
+    }
+}
+
+/// [`square_up`] against a cell count the caller states.
+pub(crate) fn square_up_to(columns: usize, mut rows: Vec<TableRow>) -> Vec<TableRow> {
     let ragged = rows.iter().any(|row| row.cells.len() != columns);
     if !ragged {
         return rows;
@@ -345,7 +360,7 @@ fn square_up(mut rows: Vec<TableRow>) -> Vec<TableRow> {
     tracing::warn!(
         expected = columns,
         ?found,
-        "Table: the rows do not all have the first row's cell count; short \
+        "a table's rows do not all have as many cells as it has columns; short \
          rows are padded with empty cells and extra cells are dropped. Give \
          every row the same number of cells."
     );
@@ -359,7 +374,12 @@ fn square_up(mut rows: Vec<TableRow>) -> Vec<TableRow> {
     rows
 }
 
-fn identified_cells(rows: &[TableRow]) -> Vec<BoxedView> {
+/// The cells of `rows`, each under the identity it has in its table. `shown` answers the view of the
+/// cell in a column.
+pub(crate) fn identified_cells(
+    rows: &[TableRow],
+    shown: impl Fn(usize, &BoxedView) -> BoxedView,
+) -> Vec<BoxedView> {
     let mut unkeyed_ordinal = 0usize;
     let mut cells = Vec::new();
     for row in rows {
@@ -384,7 +404,7 @@ fn identified_cells(rows: &[TableRow]) -> Vec<BoxedView> {
                         row: row_part.clone(),
                         cell: cell_part,
                     },
-                    cell.clone(),
+                    shown(column, cell),
                 )
                 .boxed(),
             );
@@ -472,6 +492,14 @@ impl TableCell {
             child: child.into_view().boxed(),
             site: CreationSite::here(),
         }
+    }
+}
+
+impl TableCell {
+    /// The same cell around what `wrap` makes of its child.
+    pub(crate) fn map_child(mut self, wrap: impl FnOnce(BoxedView) -> BoxedView) -> Self {
+        self.child = wrap(self.child);
+        self
     }
 }
 

@@ -442,6 +442,7 @@ impl FramePainter {
                         &offscreen_items,
                     );
                     if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+                        self.segment_pool.recycle_draw_items(offscreen_items);
                         self.segment_pool.park_segment(offscreen_final_segment);
                         tracing::trace!(
                             bounds = ?bounds,
@@ -522,12 +523,14 @@ impl FramePainter {
                 self.splice_layer_content(offscreen_final_segment, offscreen_items);
             }
             RestoreOutcome::Empty {
+                offscreen_final_segment,
                 saved_segment,
                 saved_draw_order,
             } => {
                 let replaced = std::mem::replace(&mut self.current_segment, saved_segment);
                 self.segment_pool.park_segment(replaced);
                 self.draw_order = saved_draw_order;
+                self.segment_pool.park_segment(offscreen_final_segment);
             }
             RestoreOutcome::Underflow {
                 current_segment,
