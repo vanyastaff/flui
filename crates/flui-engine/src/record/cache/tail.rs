@@ -172,8 +172,9 @@ mod tests {
     /// counted from where it began, and taking it back leaves the arena as it was.
     #[test]
     fn a_chunk_adds_the_length_it_gave_the_element_before_it() {
-        type Rows<'a> = &'a [(u32, u32)];
-        let rows: [(Rows<'_>, Rows<'_>, &[(usize, usize)]); 5] = [
+        type Regions = &'static [(u32, u32)];
+        type Row = (Regions, Regions, &'static [(usize, usize)]);
+        let rows: [Row; 5] = [
             (&[], &[], &[]),
             (&[], &[(0, 3)], &[(0, 3)]),
             (&[(0, 3), (3, 2)], &[(0, 3), (3, 2)], &[]),
