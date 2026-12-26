@@ -543,7 +543,10 @@ fn a_levels_handle_reads_and_edits_its_run_alone() {
         ]
     );
     assert_eq!(shop_level.stack().len(), 4);
-    assert_eq!(shop_level.location().to_string(), "/item/7/photos/3");
+    assert_eq!(
+        shop_level.location().expect("an entry").to_string(),
+        "/item/7/photos/3"
+    );
 
     // A replacement at the item's level ends the photos' top page alone.
     assert_eq!(item_level.replace(ItemRoute::Reviews), Ok(()));
@@ -810,7 +813,7 @@ fn go_cut_short(app: &mut App, on: &str, location: &str) {
     )]
     let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go(location)));
     assert!(gone.is_err(), "the popup's panic reaches the caller");
-    assert_eq!(router.location().to_string(), location);
+    assert_eq!(router.location().expect("an entry").to_string(), location);
 }
 
 #[test]
@@ -1168,7 +1171,11 @@ fn a_back_that_places_the_page_a_panic_kept_off_the_screen_takes_no_entry() {
         assert!(app.back(), "{carts}: handled");
         app.settle();
         let router = handle(&app.seen.app);
-        assert_eq!(router.location().to_string(), "/shop/1/item/7", "{carts}");
+        assert_eq!(
+            router.location().expect("an entry").to_string(),
+            "/shop/1/item/7",
+            "{carts}"
+        );
         assert_eq!(app.current(), ["item 7", "overview", "shop 1"], "{carts}");
     }
 }

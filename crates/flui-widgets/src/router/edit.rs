@@ -24,6 +24,9 @@ impl<R: Routable> RouterShared<R> {
     /// the `flui.signals` target. The edit counts as running while the
     /// returned guard lives.
     pub(super) fn editable(&self) -> Result<Editing<'_>, RouterError> {
+        if self.deciding.get() {
+            return Err(RouterError::InGuard);
+        }
         self.require_mounted()?;
         let building = self.build_phase.is_building();
         MutatedDuringBuild::check(building, "Router").map_err(|_| RouterError::DuringBuild)?;
