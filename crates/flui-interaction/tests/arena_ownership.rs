@@ -1007,7 +1007,8 @@ fn taker_of_a_drag(
         });
     };
     let pointers = [id(1), id(2)];
-    let from = [at(100.0, 0.0), at(200.0, 0.0)];
+    // Away from the origin, and as far from it on both axes, so that rounding keeps 45° exact.
+    let from = [at(100.0, -100.0), at(200.0, -100.0)];
     for finger in 0..fingers {
         let event = down(pointers[finger], from[finger], PointerKind::Touch);
         send(finger, &event);
