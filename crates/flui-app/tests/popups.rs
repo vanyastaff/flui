@@ -112,13 +112,16 @@ impl ViewState<Pressable> for PressableState {
     }
 }
 
+/// What the next press runs, once.
+type OnceAtAPress = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
 /// Two windows of an application, each a UI runtime of its own, with what became of their popups
 /// and presses, in order.
 struct TwoWindows {
     run: HeadlessRunHandle,
     handles: [Rc<RefCell<Option<WindowHandle>>>; 2],
     log: Rc<RefCell<Vec<String>>>,
-    at_a_press: Rc<RefCell<Option<Box<dyn FnOnce()>>>>,
+    at_a_press: OnceAtAPress,
     _second: Rc<RefCell<Option<OpenWindow>>>,
 }
 
@@ -128,7 +131,7 @@ impl TwoWindows {
     fn open() -> Self {
         let handles: [Rc<RefCell<Option<WindowHandle>>>; 2] = Default::default();
         let log = Rc::new(RefCell::new(Vec::new()));
-        let at_a_press: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::default();
+        let at_a_press: OnceAtAPress = Rc::default();
         let root = |index: usize| {
             let (log, once) = (Rc::clone(&log), Rc::clone(&at_a_press));
             Pressable {
