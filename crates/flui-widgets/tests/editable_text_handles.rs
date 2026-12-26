@@ -1047,7 +1047,17 @@ pub(crate) fn shown_handles_follow_a_new_line_height() {
 /// moved by the layers up to the follower that places it, and by where
 /// that follower resolves.
 pub(crate) fn magnifiers(laid: &LaidOut) -> Vec<flui_foundation::geometry::Rect<f64>> {
+    magnified(laid)
+        .into_iter()
+        .map(|(loupe, _)| loupe)
+        .collect()
+}
+
+/// The magnifiers in the frame `laid` last painted, as [`magnifiers`] reads
+/// them, each with the point in the app's coordinates that its centre shows.
+fn magnified(laid: &LaidOut) -> Vec<(flui_foundation::geometry::Rect<f64>, (f64, f64))> {
     use flui_layer::{Layer, resolve_follower_transform};
+    use flui_painting::paint::ImageFilter;
 
     let tree = laid.layer_tree().expect("a painted frame");
     let mut found = Vec::new();
@@ -1069,11 +1079,22 @@ pub(crate) fn magnifiers(laid: &LaidOut) -> Vec<flui_foundation::geometry::Rect<
         let placed = resolve_follower_transform(tree, follower).expect("a resolved follower");
         let bounds = filter.bounds();
         let (left, top) = placed.transform_point(bounds.left() + moved.dx, bounds.top() + moved.dy);
-        found.push(flui_foundation::geometry::Rect::from_xywh(
-            left,
-            top,
-            bounds.width(),
-            bounds.height(),
+        let ImageFilter::Transform { transform, .. } = filter.filter() else {
+            panic!(
+                "a magnifier enlarges with a transform: {:?}",
+                filter.filter()
+            );
+        };
+        // The inverse takes a point of the loupe to the one it shows.
+        let [xx, yx, xy, yy, x0, y0] = transform.inverse_coefficients();
+        let centre = bounds.center();
+        let shown = placed.transform_point(
+            xx * centre.x + xy * centre.y + x0 + moved.dx,
+            yx * centre.x + yy * centre.y + y0 + moved.dy,
+        );
+        found.push((
+            flui_foundation::geometry::Rect::from_xywh(left, top, bounds.width(), bounds.height()),
+            shown,
         ));
     }
     found
@@ -1084,12 +1105,20 @@ pub(crate) fn magnifiers(laid: &LaidOut) -> Vec<flui_foundation::geometry::Rect<
 /// takes it away with the drag; a desktop platform shows none by default,
 /// and the field's own choice wins over the scope's.
 ///
+/// A plain magnifier that its parent lays out lower than it asks still
+/// shows the middle of the line under the finger at its centre.
+///
 /// Red-check: leave the magnifier out of the handles (none during the
-/// drag), keep it after the drag (one after the release), or ignore the
-/// field's own choice (the scope's look).
+/// drag), keep it after the drag (one after the release), ignore the
+/// field's own choice (the scope's look), or focus a plain magnifier for
+/// the height it asks for (a squeezed one shows the line 9 below its centre).
 pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
-    use flui_widgets::{MagnifierInfo, PlainMagnifier};
+    use flui_foundation::geometry::Size;
+    use flui_rendering::constraints::BoxConstraints;
+    use flui_widgets::{ConstrainedBox, MagnifierInfo, PlainMagnifier, SelectionMagnifier};
 
+    // What each magnifier showed at its centre in the last drag's last frame.
+    let views = RefCell::new(Vec::new());
     let drag_caret = |scene: &mut HarnessScene| {
         let caret = start_of("alpha ");
         scene.tap(scene.along(caret));
@@ -1120,6 +1149,7 @@ pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
             // The last frame before the release.
             if index + 1 == last {
                 during = Some((magnifiers(laid), controller.caret_byte_offset()));
+                *views.borrow_mut() = magnified(laid);
             }
         });
         scene.settle();
@@ -1175,6 +1205,31 @@ pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
         });
     let ((shown, _), _) = drag_caret(&mut scene);
     assert!(shown.is_empty(), "the field turned it off: {shown:?}");
+
+    // A parent that lays a plain magnifier out lower than it asks.
+    struct Squeezed;
+    impl SelectionMagnifier for Squeezed {
+        fn build(&self, info: &MagnifierInfo, ctx: &dyn BuildContext) -> BoxedView {
+            ConstrainedBox::new(BoxConstraints::tight(Size::new(78.0, 20.0)))
+                .child(PlainMagnifier::rounded().build(info, ctx))
+                .boxed()
+        }
+    }
+    let mut scene = HarnessScene::build(Some(|c| c.magnifier(Squeezed)), |field| {
+        field.caret_handle(CaretHandle::on_tap())
+    });
+    drag_caret(&mut scene);
+    let views = views.borrow().clone();
+    let [(loupe, (_, shows))] = views[..] else {
+        panic!("one magnifier during the drag: {views:?}");
+    };
+    let field = scene.laid.absolute_offset(scene.editable());
+    let middle = field.dy + scene.marked.line_height() / 2.0;
+    assert_eq!(loupe.height(), 20.0, "laid out at the height it is given");
+    assert!(
+        (shows - middle).abs() < 0.5,
+        "its centre shows the middle of the line at {middle}, not {shows}: {loupe:?}"
+    );
 }
 
 /// While a drag of the caret's handle steps the caret over characters, each
