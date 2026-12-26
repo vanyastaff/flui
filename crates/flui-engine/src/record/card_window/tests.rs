@@ -171,6 +171,9 @@ fn a_card_outside_the_view_or_behind_the_camera_has_no_window() {
     assert!(none(Matrix4::translation(0.0, -300.0, 0.0)));
     assert!(none(Matrix4::translation(0.0, 0.0, 601.0)));
     assert!(none(Matrix4::translation(0.0, 0.0, 1e5)));
+    assert!(none(Matrix4::translation(0.0, 0.0, -1e9)));
+    // Products past every finite number.
+    assert!(none(Matrix4::scaling(1e308, 1e308, 1.0)));
 }
 
 /// A floor from under the camera to far off crosses its plane: the part in
@@ -195,6 +198,7 @@ fn a_side_at_the_limit_keeps_what_fits() {
     let size = (3600.0, 100.0);
     let window = window(size, &Matrix4::translation(0.0, 0.0, 28.6), &view).expect("shown");
     // Shown at 1.05 times: 3 780 pixels of 4 096, where a step up asks for 4 281.
+    assert_eq!(window.card.x, 4096.0);
     assert_eq!(window.texels().0, 4096);
     assert!(!window.clamped);
 }
@@ -227,6 +231,22 @@ fn the_most_an_edge_covers_may_lie_between_its_ends() {
     assert_eq!(edge([(1.0, 0.0), (3.0, 0.0)], [1.0, 1.0]), 3.0);
     let turning = edge([(3.0, 1.0), (4.0, 12.0)], [1.0, 1.8]);
     assert!(turning > 3.91, "{turning}");
+}
+
+/// Of a card in view all is shown, and its density is the greatest over all of
+/// it: on one turned about two axes that is on an edge, a quarter past what any
+/// corner shows.
+#[test]
+fn a_whole_cards_part_has_its_edges_and_their_greatest_density() {
+    let view = view(800, 600, 1);
+    let size = (400.0, 600.0);
+    let transform = Matrix4::translation(0.0, 0.0, 150.0)
+        * Matrix4::rotation_x(60.0_f64.to_radians())
+        * Matrix4::rotation_y(-80.0_f64.to_radians());
+    let part = ShownPart::of(DVec2::new(size.0, size.1), &transform, &view).expect("shown");
+    assert_eq!((part.min, part.max), (DVec2::ZERO, DVec2::from(size)));
+    let over = part.density / measured(size, &transform, &view);
+    assert!((over - 1.0).abs().max_element() < 0.01, "{over}");
 }
 
 /// What the bound on texels allows is all given, down to no step: four for each
@@ -295,6 +315,89 @@ fn a_card_at_rest_keeps_its_own_window() {
     assert!(serves(rolled, near) && serves(near, rolled));
     for other in [rolled, near] {
         assert!(!serves(resting, other) && !serves(other, resting));
+    }
+}
+
+/// Whatever part of a card is shown, its window holds each texel of it and one
+/// for filtering on each side, up to the card's own edge, within the side's limit
+/// and on multiples of 64; and all of it is held where the whole card fits.
+#[test]
+fn a_window_holds_the_part_and_a_texel_around_it() {
+    const LIMIT: f64 = 512.0;
+    let view = view(4000, 4000, 1);
+    let size = DVec2::splat(1000.0);
+    let mut cut = 0;
+    for from in (0..1000).step_by(32) {
+        for length in [1.0, 64.0, 130.0, 382.0, 512.0, 600.0] {
+            for density in [0.3, 1.0, 1.6] {
+                let min = f64::from(from);
+                let max = (min + length).min(1000.0);
+                let shown = ShownPart {
+                    min: DVec2::new(min, 0.0),
+                    max: DVec2::new(max, 100.0),
+                    density: DVec2::splat(density),
+                    upright: true,
+                };
+                let window = CardWindow::over(shown, size, &view, LIMIT);
+                let real = window.card.x / 1000.0;
+                let (start, end) = (window.origin.x, window.origin.x + window.size.x);
+                let row = format!("{min} to {max} at {density}: {start} to {end}");
+                assert!(window.size.x <= LIMIT, "{row}");
+                assert!(start <= (min * real - 1.0).max(0.0), "{row}");
+                assert!(end >= (max * real + 1.0).min(window.card.x), "{row}");
+                assert_eq!(start % 64.0, 0.0, "{row}");
+                if window.card.x > LIMIT {
+                    let texels = (max - min) * real;
+                    assert!(end - start <= texels + 130.0, "{row}");
+                    assert!(window.clamped || real >= density * 0.99, "{row}");
+                    // A bound takes no more than the room its edges need.
+                    assert!(!window.clamped || texels > LIMIT - 134.0, "{row}");
+                    cut += 1;
+                }
+            }
+        }
+    }
+    assert!(cut > 100, "{cut} windows hold a part of their card");
+}
+
+/// Two parts of one card share a window where that costs no more texels than one
+/// each and loses neither any density: not across what lies between them, and not
+/// past the bound on texels.
+#[test]
+fn parts_far_apart_or_past_the_bound_have_windows_of_their_own() {
+    let view = view(400, 300, 1);
+    let size = DVec2::new(800.0, 300.0);
+    let part = |from: f64, to: f64, density: f64| ShownPart {
+        min: DVec2::new(from, 0.0),
+        max: DVec2::new(to, 300.0),
+        density: DVec2::splat(density),
+        upright: false,
+    };
+    for (name, one, two, shared) in [
+        (
+            "side by side",
+            part(0.0, 400.0, 1.2),
+            part(400.0, 800.0, 1.2),
+            true,
+        ),
+        (
+            "far apart",
+            part(0.0, 100.0, 1.2),
+            part(700.0, 800.0, 1.2),
+            false,
+        ),
+        // 2.6 texels a pixel each, 5.1 together.
+        (
+            "past the bound",
+            part(0.0, 400.0, 1.6),
+            part(400.0, 800.0, 1.6),
+            false,
+        ),
+    ] {
+        for (one, two) in [(one, two), (two, one)] {
+            let serves = CardWindow::serves_both(one, two, size, &view, SIDE);
+            assert_eq!(serves, shared, "{name}");
+        }
     }
 }
 

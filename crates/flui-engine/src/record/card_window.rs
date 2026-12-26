@@ -238,8 +238,6 @@ impl CardWindow {
             .max(DVec2::ZERO)
             * EDGE_STEP;
         let end = (((shown.max * real + 1.0) / EDGE_STEP).ceil() * EDGE_STEP).min(card);
-        // A part thinner than the texel its rounding left it has that texel.
-        let origin = origin.min(card - 1.0);
         Self {
             card,
             origin,

@@ -317,6 +317,13 @@ fn a_card_shows_its_picture_where_a_hit_finds_it() {
     let near = Matrix4::translation(130.0, -90.0, 420.0);
     let poses = [
         ("whole", vec![Matrix4::scaling(0.25, 0.25, 1.0)]),
+        (
+            "two in one window",
+            vec![
+                Matrix4::translation(-18.0, 19.0, 0.0) * Matrix4::scaling(0.2, 0.2, 1.0),
+                Matrix4::translation(18.0, -19.0, 1.0) * Matrix4::scaling(0.2, 0.2, 1.0),
+            ],
+        ),
         ("near", vec![near]),
         ("about y", vec![near * turned(0.0, -50.0)]),
         ("about x", vec![near * turned(-50.0, 0.0)]),
@@ -350,6 +357,66 @@ fn a_card_shows_its_picture_where_a_hit_finds_it() {
             }
         });
     }
+}
+
+/// A fragment program of a card that holds an image is drawn over the image.
+#[test]
+fn a_cards_program_lies_over_its_image() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let program = FragmentProgram::try_new(
+        "card_half",
+        "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.0, 0.0, 1.0, 1.0) * step(0.5, uv.x);
+        }",
+        0,
+    )
+    .expect("a valid program");
+    renderer
+        .register_fragment_program(crate::ProgramDraws::new(program.clone()))
+        .expect("the program compiles");
+    let image = flui_painting::paint::Image::from_rgba8(4, 4, [255, 0, 0, 255].repeat(16));
+    let card =
+        Card3d::from_image(image, 100.0, 80.0, Matrix4::IDENTITY).custom_shader(program.shader());
+    let pixels = boxed(&renderer, &CardScene3d::new().with_card(card));
+    // The card lies over 60 to 260 by 40 to 200.
+    assert_eq!(pixel_at(&pixels, 2 * BOX.0, 80, 100), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 2 * BOX.0, 240, 100), [0, 0, 255, 255]);
+}
+
+/// The background of a card's picture lies under what the picture draws, over
+/// the whole card.
+#[test]
+fn a_cards_background_lies_under_its_picture() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 170.0, 400.0),
+        &Paint::fill(Color::RED),
+    );
+    let transform = Matrix4::translation(130.0, -90.0, 420.0);
+    let card = Card3d::try_from_picture(Arc::new(canvas.finish()), 600.0, 400.0, transform)
+        .expect("a shallow picture")
+        .background(Color::BLUE);
+    let cards = CardScene3d::new().with_card(card);
+    let pixels = boxed(&renderer, &cards);
+    let mut halves = [0, 0];
+    each_hit(&cards, &pixels, |_, point, shown, at| {
+        if (point.x - 170.0).abs() > 2.0 {
+            let drawn = point.x < 170.0;
+            let expected = if drawn {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            assert_eq!(shown, expected, "the pixel {at:?} shows {point:?}");
+            halves[usize::from(drawn)] += 1;
+        }
+    });
+    assert!(halves.iter().all(|&count| count > 100), "{halves:?}");
 }
 
 /// A card's fragment program is told the place on the whole card, also where
