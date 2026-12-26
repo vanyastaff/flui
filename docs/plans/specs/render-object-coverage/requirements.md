@@ -947,8 +947,9 @@ span at any depth.
 Acceptance: `harness_paragraph_places_an_inline_child_on_its_line`,
 `harness_paragraph_aligns_an_inline_child_to_the_baseline`,
 `harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics`,
-`harness_paragraph_places_a_child_after_a_truncated_one` (a paragraph whose first placeholder
-has no box and whose second has one),
+`harness_paragraph_places_a_child_after_a_truncated_one` (a paragraph a start ellipsis cuts,
+whose first placeholder is hidden and whose second has a box),
+`harness_paragraph_places_a_child_after_a_fixed_placeholder`,
 `harness_paragraph_orders_inline_children_right_to_left_in_rtl`,
 `harness_paragraph_places_inline_children_in_mixed_direction_text`,
 `harness_paragraph_moves_an_inline_child_with_justified_text`,
@@ -982,16 +983,17 @@ without an offset, and queries a baseline only for `PlaceholderAlignment.baselin
 
 - The editing value's text holds one object-replacement character where each placeholder
   stands, so the text model and the paragraph have one offset space. The field builds its
-  spans from the value and asks for the child of each placeholder, so no span tree with
+  spans from the value and each placeholder's content builds its child, so no span tree with
   another text exists to disagree with it.
-- A placeholder has an identity the value holds beside its character. Every edit of the
-  value, the controller's and an input session's alike, is a replacement of a range: a
-  placeholder outside the range keeps its identity and its child's state, and one inside it
-  is gone. A composition beside a placeholder leaves it in place.
-- A placeholder enters the value only through the method that inserts one. An
-  object-replacement character in pasted text, in composed text or in a programmatic
-  replacement of the text is removed from the incoming text, and no write removes one that
-  is already in the value.
+- A placeholder has an identity and a content the value holds beside its character. Every
+  edit of the value, the controller's and an input session's alike, is a replacement of a
+  range: a placeholder outside the range keeps its identity and its child's state, and one
+  inside it stays where the write hands its character back and is gone otherwise (ADR-0452
+  §9). A composition beside a placeholder leaves it in place.
+- A placeholder enters the value only through the method that inserts one, which takes the
+  content it stands for. An object-replacement character in pasted text, in composed text or
+  in a programmatic replacement of the text stays in the text: it is a character, unless the
+  stretch a write changes holds as many of them as before, where each stays what it was.
 - An obscured field masks a placeholder as one obscuring character and builds no inline
   child; offsets count the same positions as in the unobscured field.
 - A placeholder is one caret stop and one deletion: the caret stands before or after it, never
@@ -1010,7 +1012,11 @@ Acceptance: `harness_editable_steps_the_caret_over_an_inline_child`,
 character outside the basic plane); widget tests
 `a_field_builds_one_inline_child_per_placeholder_in_its_value`,
 `pasting_an_object_replacement_character_adds_no_placeholder` (paste, `set_text` and an IME
-commit, one table), `composing_beside_a_chip_keeps_the_chip` (a composition started, updated
+commit, one table that expects the character in the text),
+`a_write_that_hands_a_chips_character_back_keeps_the_chip`,
+`a_whole_value_write_removes_only_the_chips_it_leaves_out`,
+`an_id_only_change_reaches_on_changed_and_not_the_platform`,
+`undoing_a_deleted_chip_restores_its_id`, `composing_beside_a_chip_keeps_the_chip` (a composition started, updated
 and committed through the input session),
 `deleting_the_first_of_two_chips_keeps_the_seconds_state`,
 `an_edit_through_any_controller_method_keeps_text_and_placeholders_in_step` (one table over
@@ -1095,17 +1101,17 @@ parent data during paint, written only by the cylindrical paint path):
 
 Render object `RenderTwoAxisViewport`, widget `TwoAxisScrollView`.
 
-- Children are identified by a vicinity (column, row) and built on demand for the visible and
+- Children are identified by a `CellIndex { row, column }` and built on demand for the visible and
   cached region; a layout policy places them. Building and caching are symmetric in the four
   scroll directions.
-- One owner maps a vicinity to its child, kept-alive and pinned children included. Moving a
-  keyed child onto an occupied vicinity swaps the two and loses neither. A kept-alive child that
-  leaves the region is removed once nothing holds it, and no query reads geometry of a child
-  that has none.
+- One owner maps a cell to its child, kept-alive and pinned children included. Moving a
+  keyed child onto an occupied cell swaps the two and loses neither. A kept-alive child that
+  leaves the region is removed in the frame the release of its hold schedules, and no query
+  reads geometry of a child that has none.
 - Children are hit in reverse paint order, so a pinned cell is hit before the cell it covers, on
   the leading and the trailing side, with either axis reversed.
 - The viewport clips only when a child extends past it, and never with `Clip::None`.
-- Pinned vicinities stay built outside the region (ADR-0265).
+- Pinned cells stay built outside the region (ADR-0265).
 - A drag scrolls every axis that can scroll: with one axis that cannot, a diagonal drag still
   scrolls the other. The view says whether a drag off the axes moves both or is locked to
   the axis that led.
@@ -1122,11 +1128,13 @@ Acceptance: `harness_two_axis_viewport_builds_only_the_visible_region`,
 row and column, each axis forward and reversed),
 `harness_two_axis_viewport_pushes_no_clip_when_nothing_overflows`,
 `harness_two_axis_viewport_never_clips_with_clip_none`,
-`harness_two_axis_viewport_keeps_a_pinned_vicinity`,
-`harness_two_axis_viewport_swaps_children_moved_onto_each_other`,
-`harness_two_axis_viewport_removes_a_released_keep_alive_child`,
+`harness_two_axis_viewport_keeps_a_pinned_cell`,
 `harness_two_axis_viewport_cost_does_not_grow_with_its_extent` (a 20,000 by 200 grid with a
-pinned row and column, scrolled to the end; children built and laid out are counted); widget
+pinned row and column, scrolled to the end; keys wanted and children laid out are counted, and
+the builds are held by the perf scenarios `two_axis_scroll_to_end_small` and
+`two_axis_scroll_to_end_large` of `flui-widgets`); tests of the two-axis host in `flui-view`
+`harness_two_axis_viewport_swaps_children_moved_onto_each_other` and
+`harness_two_axis_viewport_removes_a_released_keep_alive_child`; widget
 tests `a_diagonal_drag_scrolls_both_axes`,
 `a_diagonal_drag_with_one_unscrollable_axis_scrolls_the_other`,
 `a_locked_diagonal_drag_scrolls_the_axis_that_led`,

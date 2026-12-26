@@ -25,7 +25,7 @@
   element's manager and, as full blocks, the `LazyMultiBoxRender` implementation and the
   configuration of each of the four lazy slivers. A new lazy sliver (RC8, RC9, RC27) puts its
   block in a file of its own beside it and does not edit it. The tasks that do edit it are
-  RC38, RC39 and RC24, one at a time, in that order where they meet. RC43 moves the four
+  RC38, RC39 and RC24, one at a time, RC38 and RC24 before RC39. RC43 moves the four
   lazy slivers' readers in `flui-objects` and does not touch it.
 - **A record a task makes untrue is that task's to rewrite.** A task that changes what a
   sentence of an `ARCHITECTURE.md`, a module's documentation or an ADR states owns that
@@ -92,13 +92,13 @@
 | RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | none | with RC17 | done |
 | RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | done |
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | done |
-| RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | none | with RC20 | ADR-0452 proposed |
+| RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | none | with RC20 | done; ADR-0452 accepted |
 | RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | not started |
 | RC21 | `RenderParagraph` inline children, the span builder, `Text::rich` and `RichText` | R13 | `flui-objects`, `flui-view`, `flui-widgets` | RC20, RC43 | | not started |
-| RC22 | `RenderEditable` inline children; the editing value holds its placeholders' ids and is edited by range in the controller and the input session; the field builds its spans from it; the obscured field | R14 | `flui-objects`, `flui-widgets` | RC21 | | not started |
-| RC23 | ADR: lazy children are requested by a typed key | R16 | `docs/adr`, `docs/gaps.md` | none | with RC24 | ADR-0453 proposed |
+| RC22 | `RenderEditable` inline children; the editing value holds its placeholders with their ids and contents and is edited by range in the controller and the input session; the field builds its spans and children from it; the obscured field | R14 | `flui-objects`, `flui-widgets` | RC21 | | not started |
+| RC23 | ADR: lazy children are requested by a typed key | R16 | `docs/adr`, `docs/gaps.md` | none | with RC24 | done; ADR-0453 accepted |
 | RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view` | RC23 | yes | not started |
-| RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43 | | not started |
+| RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
 | RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | not started |
 | RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's transform, opacity and two-part rule | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | not started |
 | RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-native` (the parity rows) | RC27 | | not started |
@@ -117,6 +117,7 @@
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | done; the runs on hardware GPUs are a row of `platform-parity.toml` |
 | RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | done |
 | RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
+| RC45 | ADR: the two-axis viewport | R16 | `docs/adr`, `docs/gaps.md` | RC23 | with RC25 | not started |
 
 "Defect fix" in the Gated column: the task edits a pipeline crate as a
 defect fix (AGENTS.md, "Build what is accepted before designing further"); the owner confirms
@@ -128,19 +129,21 @@ ADR for a pipeline crate, accepted before that code task starts ("Execution rule
 
 1. **Gated:** each ADR first and its code
    after it is accepted: RC16, then RC17, then RC18 and RC40; RC19, then RC20, then RC21 and
-   RC22; RC23, then RC24, then RC25; RC26 after RC23, then RC31, then RC27 and RC28, and RC39
+   RC22; RC23, then RC24 and RC45, then RC25; RC26 after RC23, then RC31, then RC27 and RC28, and RC39
    after RC31 and RC38; RC44 after RC37; RC15 after RC14 (its exception, decision 21, is written),
    then RC32, which is not gated. RC15, RC17, RC24, RC31, RC40 and RC44 each edit
    `flui-rendering`, and no two of them run at once unless their files in it differ (RC17 and
    RC40 share `traits/paint_effects.rs` and the same paragraphs of its `ARCHITECTURE.md`;
-   RC24 is `context/layout.rs`; RC31 is `traits/render_sliver.rs`, the sliver hit-test
+   RC24 is the files its section lists; RC31 is `traits/render_sliver.rs`, the sliver hit-test
    context and two walks; RC44 is `pipeline/owner/leader_watch.rs` and one paragraph of the
    `ARCHITECTURE.md`; RC15 is `pipeline/owner/hit_test.rs` and `placement.rs`). RC42 is
    `virtualization/` alone and meets none of them. RC20 and RC18
    are `flui-painting` with different files; RC40 and RC44 are `flui-layer` with different
    files.
-2. **`sliver_adaptor.rs` has one writer at a time:** RC38, then RC39; RC24 before or after
-   the pair, never between a branch and its merge.
+2. **RC24 before RC39:** nothing but ADR-0453 holds RC24 back, and RC39 waits for RC31. The
+   two meet in `sliver_adaptor.rs`, `band_parts.rs`, `sliver_list.rs`,
+   `sliver_varied_extent_list.rs`, `sliver_fixed_extent_list.rs` and `sliver_grid.rs`, and
+   each of these has one writer at a time.
 3. **RC29 waits for the owner.**
 
 Files edited by tasks that do not depend on each other are rebased, not owned twice:
@@ -264,10 +267,12 @@ joining the field's group in RC15). Whoever lands second rebases.
 - **What:** the ADR of W14: the span tree, the ordinal that ties a measured placeholder to
   its child in a paragraph, the placeholder's two size forms, where measurement sits,
   intrinsics and dry layout, no implicit scaling, the semantics order and label, and the
-  editing value: one type that holds the text and an id per U+FFFC, changed only by a range
-  replace and `insert_placeholder`, held by the controller and by the input session's
-  document; the field building its spans from it; the obscured field. Written when RC20 may
-  start.
+  editing value: one type that holds the text and a list of placeholder positions, each with
+  an id from the module's process mint and the content the application gave it, changed only
+  by a range replace (narrowed to what it changes, widened where that is open, then counted)
+  and `insert_placeholder(at, content)`, held by the controller and by the input session's
+  document; the field building its spans and children from it; the obscured field. It is
+  [ADR-0452](../../../adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md).
 - **Owns:** one new file in `docs/adr/`; on acceptance its bullets in `docs/gaps.md`, which
   RC20, RC21 and RC22 remove. **Depends:** — **Size:** M
 
@@ -279,7 +284,8 @@ joining the field's group in RC15). Whoever lands second rebases.
   slice of `PlaceholderDimensions` in ordinal order and returns one `Option` of a rectangle
   per measured placeholder in the same order, and answers a missing dimension with a typed
   error. `PlaceholderDimensions` gets its consumer and its line in `typography/README.md`
-  is corrected. `PlaceholderSpan` keeps `PartialEq` and its `serde` form. Every user of the
+  is corrected. `PlaceholderSpan` keeps `PartialEq` and its `serde` derive; its serialized form
+  and that of a `TextSpan` with children change. Every user of the
   old child type and of `PlaceholderSpan`'s fields in the workspace moves in this change.
 - **Frozen-crate files:** `crates/flui-painting/src/typography/text_spans.rs`,
   `typography/README.md`, `text_painter/measure.rs` and the painter's layout entry,
@@ -288,7 +294,8 @@ joining the field's group in RC15). Whoever lands second rebases.
   and `flui-widgets/src/text/`).
 - **Tests:** in `crates/flui-painting/tests/`: `a_placeholder_takes_one_text_position`,
   `a_nested_placeholder_reserves_its_box_on_the_line`,
-  `a_truncated_placeholder_has_no_box_and_a_later_one_keeps_its_own`,
+  `a_hidden_placeholder_has_no_rect_and_the_others_keep_theirs`,
+  `a_measured_placeholder_after_a_fixed_one_is_found_at_its_own_ordinal`,
   `a_baseline_placeholder_sits_on_the_baseline`,
   `placeholders_in_right_to_left_text_are_ordered_with_their_runs`,
   `a_justified_line_moves_its_placeholders`,
@@ -302,33 +309,36 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 ### RC21. Paragraph inline children
 
-- **What:** W14 in `flui-objects` and `flui-widgets`: `InlineBoxes` over `SliverParts`,
-  `RenderParagraph` with `Arity = Variable` and its check of the children against the
-  measured placeholders, the span builder, the multi-child element for `RichText`,
-  `Text::rich`.
-- **Owns:** `crates/flui-objects/src/text/inline_boxes.rs` (new), `paragraph.rs`,
-  `crates/flui-objects/tests/harness/inline_children.rs` (new),
-  `crates/flui-widgets/src/text/` (the span builder, `rich_text.rs`, `text.rs`), an element in
-  `flui-view` if the multi-child render view needs one.
-- **Tests:** R13's ten harness rows and six widget tests, as named there.
+- **What:** ADR-0452 §5 to §8 in `flui-objects` and `flui-widgets`: `RenderParagraph` with
+  `Arity = Variable` in the form the text family then has (a dropped `Laid` of ADR-0521, or
+  `shown::InlineParts`), `SemanticsRegions::among_children` and its walk, the span builder,
+  the multi-child element for `RichText`, the `children` hook for `Text`, `Text::rich`, a
+  text nested in a paragraph under a `SelectionArea`.
+- **Owns:** `crates/flui-objects/src/shown.rs` (the new record, in the form of `main`),
+  `text/paragraph.rs`, `crates/flui-objects/tests/harness/inline_children.rs` (new),
+  `crates/flui-semantics/src/regions.rs`, `crates/flui-rendering/src/pipeline/owner/semantics.rs`,
+  `crates/flui-widgets/src/text/` (the span builder, `rich_text.rs`, `text.rs`,
+  `selection_area/`), the hook in `flui-view`.
+- **Tests:** R13's eleven harness rows and six widget tests, as named there.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-widgets`, `flui-view`.
 - **Depends:** RC20, RC43 **Size:** L
 
 ### RC22. Editable inline children
 
-- **What:** W14 for `RenderEditable`, on `InlineBoxes`: the caret, selection and deletion
-  rules of R14. The editing value becomes the type RC19 decides (working name
-  `EditingText`): the text with one `PlaceholderId` per U+FFFC, changed by `replace(range,
-  &str)` and `insert_placeholder`. `ControllerInner.text` and the session document's
-  `Doc.text` are both that type, `SessionWrite` carries it, and the controller's write
-  methods become calls of `replace`. The field builds its span tree from the value, asks an
-  inline-child builder for each `PlaceholderId` and keys the child by it. An obscured field
-  masks a placeholder and builds no child.
+- **What:** ADR-0452 §5 for `RenderEditable`, the field's part of §6, and §9 to §11: the
+  caret, selection and deletion rules of R14. The editing value becomes `EditingText`: the
+  text with its placeholder positions, ids and contents, changed by `replace(range, &str)`
+  and `insert_placeholder(at, content)`. Every holder of the value holds it through the one
+  shared handle, the writes of a lock that touch are one `replace`, and the history's steps
+  hold the placeholders of their stretches. The field builds its spans from the value, each
+  placeholder's content builds its child, keyed by the id, and the field takes no builder. An
+  obscured field masks a placeholder and builds no content.
 - **Owns:** `crates/flui-objects/src/text/editable.rs` and `text/editable/`, its harness rows;
-  `crates/flui-widgets/src/text/editing_text.rs` (new), `controller.rs` (the stored value and
-  its write methods), `text_store.rs` (the document's text and the write-back),
-  `crates/flui-widgets/src/text/editable_text/field_view.rs` and `obscuring.rs`, the
-  inline-child builder beside them.
+  `crates/flui-widgets/src/text/editing_text.rs` (new), `shared_text.rs`, `controller.rs`
+  (the stored value and its write methods), `edit_history.rs`, `text_store.rs` (the
+  document's text and the write-back),
+  `crates/flui-widgets/src/text/editable_text/field_view.rs`, `clipboard.rs` and
+  `obscuring.rs`.
 - **Tests:** R14's harness rows and widget tests, as named there; the existing
   text-store and controller suites unchanged.
 - **Checks:** clippy and nextest for `flui-objects` and `flui-widgets` (the editable-text
@@ -347,34 +357,62 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 ### RC24. The request strategy takes a key type — gated
 
-- **What:** W16's contract. The lazy slivers keep `usize` and their behaviour; the change is
-  proven by their existing rows staying green.
-- **Frozen-crate files:** `crates/flui-rendering/src/context/layout.rs` (the request and
-  retain entries) and the erased context behind them.
-- **Owns:** those, `crates/flui-view/src/element/sliver_adaptor.rs`, `sparse_children.rs` and
-  the lazy slivers' files beside them. The set kept outside the band (RC38, if it has
-  landed) becomes a set of keys the retain set names.
-- **Tests:** the rows of `family_sliver_lists` and the lazy-list widget suites unchanged;
-  in `flui-rendering`'s tests, `a_keyed_request_builds_the_child_for_its_key`,
+- **What:** W16's contract, as
+  [ADR-0453](../../../adr/ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §1 to §6
+  decides it: the typed key, the demand, the host's map, `LazySlot`, the reconcile and the
+  leases. The lazy slivers keep `usize` and their behaviour; the change is proven by every
+  row of their harness and every lazy-list widget suite passing, with the expectations the
+  record's "Confirmation" lists as moved and no other.
+- **Frozen-crate files** (`flui-rendering`): `lazy.rs` (new), `context/layout.rs`,
+  `protocol/erased_layout.rs`, `protocol/sliver_protocol.rs`, `protocol/box_protocol.rs`,
+  `storage/entry.rs`, `pipeline/owner.rs`, `pipeline/owner/layout.rs`, `subtree_arena.rs`,
+  `construction.rs` and the removal of a node, `semantics.rs` and `semantics/kept.rs`,
+  `parent_data/lazy_slot.rs` (new), `parent_data/sliver_variants.rs`, the parent data of a
+  cell, and two paragraphs of `ARCHITECTURE.md`.
+- **Owns:** those, and the file set "What each change builds" of the record lists for the
+  first change: in `flui-view`, `element/lazy_children.rs` (new, in place of
+  `sparse_children.rs`), `element/lazy_render.rs` (new), `sliver_adaptor.rs`, the lazy
+  slivers' files beside them and the rest it names; the lazy files of `flui-objects`; the
+  documentation lines of `flui-foundation`'s `observe.rs`; `flui-testing`'s
+  `widgets/harness.rs`; `flui-widgets`' `scroll/sliver_list.rs`. The one index a list keeps
+  outside its band is part of its region, and the held children stay resolved from their
+  leases.
+- **Tests:** the rows of `family_sliver_lists` and the lazy-list widget suites; in
+  `flui-view`, which owns the map, `a_keyed_request_builds_the_child_for_its_key`,
   `a_retain_set_drops_only_the_children_outside_it`,
-  `two_keyed_children_moved_onto_each_other_are_swapped`.
+  `two_keyed_children_moved_onto_each_other_are_swapped` and the rest of the record's table
+  for that crate; in `flui-rendering`, the record's table of the demand.
 - **Checks:** clippy and nextest for `flui-rendering`, `flui-view`, `flui-objects`,
-  `flui-widgets`.
-- **Depends:** RC23; not at the same time as RC38 or RC39 (`sliver_adaptor.rs`) **Size:** L
+  `flui-widgets`, `flui-testing`, `flui-foundation`.
+- **Depends:** RC23; before RC39 (`sliver_adaptor.rs`) **Size:** L
+
+### RC45. ADR: the two-axis viewport
+
+- **What:** the record ADR-0453 leaves to its second change: what a table lays out for a cell
+  with no child, what it publishes from a cell's key, the form of the viewport, and the kind of
+  a box that builds children on demand, which the record adds to ADR-0521 (ADR-0453 §3, §4,
+  §10). Written when RC25 may start.
+- **Owns:** one new file in `docs/adr/`; on acceptance its bullets in `docs/gaps.md`, which
+  RC25 removes. **Depends:** RC23 **Size:** M
 
 ### RC25. Two-axis viewport
 
-- **What:** W16: `Vicinity`, `TwoAxisLayout`, `RenderTwoAxisViewport<L>`, the uniform-cell
-  layout with pinned rows and columns, `TwoAxisScrollView` with `DiagonalDrag`. The first
-  step of the widget is the entry in `scroll_owner.rs` that begins, updates and ends one
-  contact on two owners under one `FirstPanic`, with its two tests.
+- **What:** W16: `TwoAxisLayout`, `RenderTwoAxisViewport<L>` keyed by `CellIndex`, in the
+  form RC45 decides, the uniform-cell layout with pinned rows and columns,
+  `TwoAxisScrollView` with `DiagonalDrag`. The first step of the widget is the entry in
+  `scroll_owner.rs` that begins, updates and ends one contact on two owners under one
+  `FirstPanic`, with its two tests. The change measures the scan of `resident_slot`
+  (ADR-0453, "What each change builds").
 - **Owns:** `crates/flui-objects/src/sliver/viewport/two_axis.rs` (new),
   `crates/flui-objects/tests/harness/two_axis_viewport.rs` (new), a keyed element in
-  `flui-view`, `crates/flui-widgets/src/scroll/two_axis_scroll_view.rs` (new) and its test
-  module; the two-owner entry in `crates/flui-widgets/src/scroll/scroll_owner.rs`.
-- **Tests:** R16's harness rows and widget tests, as named there.
+  `flui-view`, `crates/flui-view/tests/two_axis_host.rs` (new),
+  `crates/flui-widgets/src/scroll/two_axis_scroll_view.rs` (new) and its test module; the
+  two-owner entry in `crates/flui-widgets/src/scroll/scroll_owner.rs`; in
+  `crates/flui-widgets/tests/perf.rs`, the scenarios `two_axis_scroll_to_end_small`,
+  `two_axis_scroll_to_end_large` and `two_axis_window_fill` with their baseline files.
+- **Tests:** R16's harness rows, host tests and widget tests, as named there.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-view`, `flui-widgets`.
-- **Depends:** RC24, RC43 **Size:** L
+- **Depends:** RC24, RC43, RC45 **Size:** L
 
 ### RC26. ADR: a sliver's per-child transform, and the wheel
 

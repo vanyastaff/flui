@@ -215,8 +215,12 @@ fn a_nested_handle_edits_its_own_run() {
     assert_eq!(run.push(PaneRoute::Privacy), Ok(()));
     settle(&mut t);
     assert_eq!(run.stack(), [PaneRoute::Index, PaneRoute::Privacy]);
-    assert_eq!(run.current(), PaneRoute::Privacy);
-    assert_eq!(run.location().as_str(), "/privacy", "the child's own path");
+    assert_eq!(run.current(), Some(PaneRoute::Privacy));
+    assert_eq!(
+        run.location().expect("an entry").as_str(),
+        "/privacy",
+        "the child's own path"
+    );
     assert_eq!(
         seen.stack(),
         [
@@ -394,7 +398,7 @@ fn popping_a_runs_last_entry_takes_its_shell() {
     assert_eq!(run.pop(), Err(RouterError::Disposed));
     assert!(!run.can_pop());
     assert_eq!(run.stack(), [PaneRoute::Index]);
-    assert_eq!(run.location().as_str(), "/");
+    assert_eq!(run.location().expect("an entry").as_str(), "/");
     assert_eq!(seen.stack(), [AppRoute::Home]);
 
     // At the Router's last page there is nothing to pop.
