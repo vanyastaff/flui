@@ -128,7 +128,7 @@ impl<R: Routable> RouterShared<R> {
                 if floor.0.is_empty() {
                     return Ok(Recheck::Vacant);
                 }
-                self.apply_over(RouterRetiredValues(Vec::new()), floor, &[], None)?;
+                self.apply_over(RouterRetiredValues(Vec::new()), floor, &[], None, &[], None)?;
                 Ok(Recheck::Floor)
             })
         };

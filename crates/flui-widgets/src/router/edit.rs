@@ -9,8 +9,9 @@ use flui_foundation::MutatedDuringBuild;
 use flui_view::navigation::{RouteParseError, RoutePath};
 use smallvec::SmallVec;
 
-use super::guard::{NavigationCause, Redirects, Stopped, leaves_out_root};
+use super::guard::{Admitted, NavigationCause, Redirects, Stopped, leaves_out_root};
 use super::handle::RouterError;
+use super::parked::of_one_branch;
 use super::placement::{PopTarget, StartedRuns};
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, stack_of};
@@ -59,7 +60,7 @@ impl<R: Routable> RouterShared<R> {
             .borrow()
             .iter()
             .any(|entry| entry.runs.contains(&run));
-        Err(if on_stack {
+        Err(if on_stack || self.is_parked(run) {
             RouterError::NotCurrent
         } else {
             RouterError::Disposed
@@ -123,11 +124,19 @@ impl<R: Routable> RouterShared<R> {
         let _told = self.announce_on_exit();
         self.forget_left();
         self.require_current(within)?;
-        let (route, within) = self.admit(route, within, NavigationCause::Push)?;
+        let awaited = result.is_some();
+        let Admitted {
+            route,
+            returning,
+            within,
+        } = self.admit(route, within, NavigationCause::Push, awaited)?;
         self.require_current(within)?;
         // It builds pages, whose code may navigate.
         self.end_cut_syncs();
         self.require_current(within)?;
+        if !returning.0.is_empty() {
+            return self.push_branch(returning, within, result);
+        }
         let mut started = StartedRuns::new();
         let mut entry = RouterEntry {
             key: self.keys.entry(),
@@ -148,6 +157,10 @@ impl<R: Routable> RouterShared<R> {
             let below = top.as_ref().filter(|_| given_back < 2);
             entry.runs = self.runs_for(&entry.route, below, &held, &mut started);
             let shared = below.map_or(held.len(), |below| entry.shared_depth(below));
+            if below.is_some_and(|below| Self::switches(&entry.route, below, shared)) {
+                let route = RouterRetiredValues(vec![entry.route]);
+                return self.push_branch(route, within, result);
+            }
             // The page's code may have moved the stack, so that the value
             // continues other runs than it did.
             let holds = || given_back > 0 || self.top_key() == top.as_ref().map(|top| top.key);
@@ -203,32 +216,59 @@ impl<R: Routable> RouterShared<R> {
         Ok(())
     }
 
+    /// Push `routes`, admitted, of another branch than the top entry's: the
+    /// entries of that one leave the stack for the parked ones. The last owns
+    /// `result`.
+    fn push_branch(
+        &self,
+        routes: RouterRetiredValues<Rc<R>>,
+        within: Option<RunKey>,
+        result: Option<Box<dyn AwaitedResult>>,
+    ) -> Result<(), RouterError> {
+        let navigator = self.navigator()?;
+        self.dismiss_above_top(&navigator);
+        self.require_current(within)?;
+        let entries = self.entries();
+        let held = held_within(entries.0.last(), within);
+        self.apply_over(entries, routes, &held, within, &[], result)
+    }
+
     /// Replace the top entry with one for `route`. The value continues the
     /// run of the entry below it, or stays in the run the edit is made
-    /// `within`.
+    /// `within`, and in a branched run the replaced entry was in.
     pub(super) fn replace(&self, route: Rc<R>, within: Option<RunKey>) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
         let _told = self.announce_on_exit();
         self.require_current(within)?;
-        let (route, within) = self.admit(route, within, NavigationCause::Replace)?;
+        let Admitted {
+            route,
+            mut returning,
+            within,
+        } = self.admit(route, within, NavigationCause::Replace, false)?;
         self.require_current(within)?;
         self.dismiss_above_top(&navigator);
         self.require_current(within)?;
         let entries = self.entries();
-        let mut started = StartedRuns::new();
         let held = held_within(entries.0.last(), within);
-        let below = entries.0.iter().rev().nth(1);
-        let runs = self.runs_for(&route, below, &held, &mut started);
-        let entry = RouterEntry {
-            key: self.keys.entry(),
-            route,
-            runs,
-        };
+        let held = self.held_beside(&route, entries.0.last(), held);
         let mut next = RouterRetiredValues(entries.0.clone());
         next.0.pop();
-        next.0.push(entry);
-        self.apply(next, started, within)
+        if returning.0.is_empty() {
+            returning.0.push(route);
+        }
+        self.apply_over(next, returning, &held, within, &[], None)
+    }
+
+    /// `held`, or the branched runs of `near` that an entry for `route` in its
+    /// place keeps, when those are more.
+    fn held_beside(&self, route: &R, near: Option<&RouterEntry<R>>, held: RunPath) -> RunPath {
+        let branched = near.map_or_default(|near| self.branched_runs(route, near));
+        if branched.len() > held.len() {
+            branched
+        } else {
+            held
+        }
     }
 
     /// Pop the navigator that shows the top, with the value taken out of
@@ -405,12 +445,28 @@ impl<R: Routable> RouterShared<R> {
         self.require_current(within)?;
         let guard = self.guard();
         let from = self.top_entry().map(|top| top.route);
+        target.0 = of_one_branch::<R, _>(std::mem::take(&mut target.0));
+        // Whether what is parked for the branch it goes to was looked for.
+        let mut returned = false;
         // The values of `target` from here up are admitted.
         let mut admitted = target.0.len();
         let mut dismissed = false;
         let (kept, matched, current) = loop {
             let prefix = self.kept_by(&target.0, within);
             let (kept, matched, current) = prefix;
+            if !returned {
+                returned = true;
+                if matched + 1 == target.0.len() {
+                    let near = self.stack.borrow().get(kept).cloned();
+                    let mut back = self.returning(&target.0[matched], near.as_ref());
+                    if !back.0.is_empty() {
+                        drop(target.0.pop());
+                        target.0.append(&mut back.0);
+                        admitted = target.0.len();
+                        continue;
+                    }
+                }
+            }
             if let Some(guard) = guard.as_ref().filter(|_| matched < admitted) {
                 let added = target.0[matched..admitted].iter().map(|to| &**to);
                 match self.decide(guard, from.as_deref(), added, cause) {
@@ -441,10 +497,12 @@ impl<R: Routable> RouterShared<R> {
                                 .map_or_else(RoutePath::root, |to| to.to_path())
                         };
                         redirects.follow(at, to.to_path())?;
-                        let stack = stack_of(&to).into_iter().map(Rc::new).collect();
+                        let stack = of_one_branch::<R, _>(stack_of(&to));
+                        let stack = stack.into_iter().map(Rc::new).collect();
                         target = RouterRetiredValues(stack);
                         admitted = target.0.len();
                         within = None;
+                        returned = false;
                         continue;
                     }
                 }
@@ -468,20 +526,35 @@ impl<R: Routable> RouterShared<R> {
             self.end_cut_syncs();
             return Ok(());
         }
+        let near = self.stack.borrow().get(kept).cloned();
         let held = held_within(self.top_entry().as_ref(), within);
-        let next = RouterRetiredValues(self.stack.borrow()[..kept].to_vec());
+        let held = match target.0.get(matched) {
+            Some(first) => self.held_beside(first, near.as_ref(), held),
+            None => held,
+        };
+        let (next, leaving) = {
+            let stack = self.stack.borrow();
+            let (kept, leaving) = stack.split_at(kept.min(stack.len()));
+            (kept.to_vec(), leaving.to_vec())
+        };
+        let (next, leaving) = (RouterRetiredValues(next), RouterRetiredValues(leaving));
         let added = RouterRetiredValues(target.0.split_off(matched));
-        self.apply_over(next, added, &held, within)
+        self.apply_over(next, added, &held, within, &leaving.0, None)
     }
 
-    /// Make `next` with an entry for each of `added` on it the stack; the
-    /// first continues the runs `held` when `next` is empty.
+    /// Make `next` with an entry for each of `added` on it the stack, the last
+    /// owning `result`; the first continues the runs `held` when `next` is
+    /// empty. A route that is parked in a run they continue comes back as the
+    /// entry it was. The entries `leaving` go, those of a branch whose run
+    /// stays on another one to the parked ones.
     pub(super) fn apply_over(
         &self,
         mut next: RouterRetiredValues<RouterEntry<R>>,
         mut added: RouterRetiredValues<Rc<R>>,
         held: &[RunKey],
         within: Option<RunKey>,
+        leaving: &[RouterEntry<R>],
+        result: Option<Box<dyn AwaitedResult>>,
     ) -> Result<(), RouterError> {
         // The admitted values move into entries one at a time, the rest
         // staying in a guard, so an unwind retires them instead of dropping
@@ -489,14 +562,19 @@ impl<R: Routable> RouterShared<R> {
         added.0.reverse();
         let mut started = StartedRuns::new();
         while let Some(route) = added.0.pop() {
-            let runs = self.runs_for(&route, next.0.last(), held, &mut started);
-            next.0.push(RouterEntry {
+            let below = next.0.last();
+            let entry = self.parked_entry(&route, held).or_else(|| {
+                let below = below?;
+                self.parked_entry(&route, &below.runs)
+            });
+            let entry = entry.unwrap_or_else(|| RouterEntry {
+                runs: self.runs_for(&route, below, held, &mut started),
                 key: self.keys.entry(),
                 route,
-                runs,
             });
+            next.0.push(entry);
         }
-        self.apply(next, started, within)
+        self.apply(next, started, within, leaving, result)
     }
 
     /// Make `next` the stack. Every page is built before the commit: user
@@ -507,12 +585,16 @@ impl<R: Routable> RouterShared<R> {
         mut next: RouterRetiredValues<RouterEntry<R>>,
         started: StartedRuns,
         within: Option<RunKey>,
+        leaving: &[RouterEntry<R>],
+        result: Option<Box<dyn AwaitedResult>>,
     ) -> Result<(), RouterError> {
+        let parked = Self::park(&mut next, leaving);
         let mut prepared = self.prepare(&next.0);
         // The routes' code ran: a run it covered or dropped takes no edit.
         self.require_current(within)?;
         let reshelled = self.reshelled(&next.0);
-        let retired = self.commit(std::mem::take(&mut next.0), started);
+        let result = next.0.last().map(|top| top.key).zip(result);
+        let retired = self.commit_switch(std::mem::take(&mut next.0), started, parked, result);
         for level in reshelled {
             let shows = level.map_or_else(|| self.navigator().ok(), |run| self.outlet_of(run));
             if let Some(navigator) = shows {

@@ -23,6 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::level::{LevelHost, NestedValue, RootLevel, RouteValue};
+use super::parked::Parked;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared, blank_route};
 use super::run::{
@@ -100,10 +101,12 @@ pub(super) type StartedRuns = Vec<(RunKey, RunRecord)>;
 /// built leaves the stack and every navigator as they were.
 pub(super) type PreparedPages = FxHashMap<Shown, EntryPage>;
 
-/// What an edit drops of the runs: the records of those that left, then the
-/// results of the entries that left, which complete as they drop.
-pub(super) type Retired = (
+/// What an edit drops beside the entries it took off the stack: the records of
+/// the runs that left, the parked entries that left, then the results of the
+/// entries that left, which complete as they drop.
+pub(super) type Retired<R> = (
     RouterRetiredValues<RunRecord>,
+    RouterRetiredValues<RouterEntry<R>>,
     RouterRetiredValues<Box<dyn AwaitedResult>>,
 );
 
@@ -866,8 +869,22 @@ impl<R: Routable> RouterShared<R> {
         &self,
         entries: Vec<RouterEntry<R>>,
         started: StartedRuns,
-    ) -> (Retired, RouterRetiredValues<RouterEntry<R>>) {
+    ) -> (Retired<R>, RouterRetiredValues<RouterEntry<R>>) {
+        self.commit_switch(entries, started, Vec::new(), None)
+    }
+
+    /// [`commit`](Self::commit) of an edit that parks `parked` and may add an
+    /// entry that owns `result`.
+    pub(super) fn commit_switch(
+        &self,
+        entries: Vec<RouterEntry<R>>,
+        started: StartedRuns,
+        parked: Vec<Parked<R>>,
+        result: Option<(EntryKey, Box<dyn AwaitedResult>)>,
+    ) -> (Retired<R>, RouterRetiredValues<RouterEntry<R>>) {
         let old = std::mem::replace(&mut *self.stack.borrow_mut(), entries);
+        self.parked.borrow_mut().extend(parked);
+        self.results.borrow_mut().extend(result);
         {
             let stack = self.stack.borrow();
             let mut runs = self.runs.borrow_mut();
@@ -884,13 +901,16 @@ impl<R: Routable> RouterShared<R> {
         (runs, RouterRetiredValues(old))
     }
 
-    /// Take out the record of each run no entry holds, releasing its `Outlet`,
+    /// Take out the parked entries whose branched run has left or shows their
+    /// branch, the record of each run no entry holds, releasing its `Outlet`,
     /// and the result of each entry that has left, which completes as it drops.
-    pub(super) fn prune(&self) -> Retired {
+    pub(super) fn prune(&self) -> Retired<R> {
+        let unparked = self.take_unparked();
         let (released, left) = {
             let stack = self.stack.borrow();
-            let held: FxHashSet<RunKey> = stack
-                .iter()
+            let parked = self.parked.borrow();
+            let entries = || stack.iter().chain(parked.iter().flat_map(|it| &it.entries));
+            let held: FxHashSet<RunKey> = entries()
                 .flat_map(|entry| entry.runs.iter().copied())
                 .collect();
             let released: Vec<RunRecord> = self
@@ -902,7 +922,7 @@ impl<R: Routable> RouterShared<R> {
             let left: Vec<Box<dyn AwaitedResult>> = self
                 .results
                 .borrow_mut()
-                .extract_if(.., |(key, _)| !stack.iter().any(|entry| entry.key == *key))
+                .extract_if(.., |(key, _)| !entries().any(|entry| entry.key == *key))
                 .map(|(_, result)| result)
                 .collect();
             (released, left)
@@ -912,7 +932,11 @@ impl<R: Routable> RouterShared<R> {
                 self.release_placement(&**placement);
             }
         }
-        (RouterRetiredValues(released), RouterRetiredValues(left))
+        (
+            RouterRetiredValues(released),
+            RouterRetiredValues(unparked),
+            RouterRetiredValues(left),
+        )
     }
 
     /// Give `value` to the result of the entry `key`, which no page shows, as
@@ -1130,7 +1154,7 @@ impl<R: Routable> RouterShared<R> {
     /// Take the top entry off the stack when no page shows it.
     pub(super) fn take_unplaced_top(
         &self,
-    ) -> Option<(Retired, RouterRetiredValues<RouterEntry<R>>)> {
+    ) -> Option<(Retired<R>, RouterRetiredValues<RouterEntry<R>>)> {
         if !self.top_is_unplaced() {
             return None;
         }
