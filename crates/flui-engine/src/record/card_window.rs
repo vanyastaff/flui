@@ -5,7 +5,7 @@
 use flui_foundation::geometry::Matrix4;
 use flui_layer::Motion;
 use flui_painting::scene3d::CardScene3d;
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec2Swizzles as _};
 
 use super::{
     homography::{Polygon, clip},
@@ -205,25 +205,26 @@ impl CardWindow {
     /// The window over `shown` of a card of `size` logical units, no side past
     /// `max_side` texels.
     pub(crate) fn over(shown: ShownPart, size: DVec2, view: &CardView, max_side: f64) -> Self {
-        let step = |density: f64| {
-            let zoom = density / view.scale;
-            if (zoom - 1.0).abs() <= SAME_SCALE {
+        let zoom = shown.density / view.scale;
+        let same = (zoom - 1.0).abs().cmple(DVec2::splat(SAME_SCALE));
+        let step = |zoom: f64, same: bool| {
+            if same {
                 view.scale
             } else {
                 view.scale * ((zoom.log2() * STEPS_AN_OCTAVE).ceil() / STEPS_AN_OCTAVE).exp2()
             }
         };
-        let wanted = DVec2::new(step(shown.density.x), step(shown.density.y));
+        let wanted = DVec2::new(step(zoom.x, same.x), step(zoom.y, same.y));
         let extent = shown.max - shown.min;
         // Both axes together down to the texels allowed, from what is needed
-        // and not from its step, and neither past the scene's own scale on the
-        // way.
-        let texels = shown.texels();
+        // and not from its step. An axis goes no lower than the scene's own
+        // scale, and the other pays for what that leaves over.
         let allowed = TEXELS_A_PIXEL * view.px.element_product();
-        let share = (allowed / texels).sqrt().min(2.0);
-        let shared = (shown.density * share)
-            .min(wanted)
-            .max(wanted.min(DVec2::splat(view.scale)));
+        let share = (allowed / shown.texels()).sqrt().min(2.0);
+        let least = wanted.min(DVec2::splat(view.scale));
+        let even = shown.density * share;
+        let rest = allowed / (extent.element_product() * even.max(least));
+        let shared = even.min(rest.yx()).min(wanted).max(least);
         let side = (DVec2::splat(max_side) / size)
             .max(DVec2::splat((max_side - EDGE_ROOM).max(1.0)) / extent)
             .min(DVec2::splat(MAX_CARD_TEXELS) / size);
@@ -243,14 +244,15 @@ impl CardWindow {
             card,
             origin,
             size: (end - origin).clamp(DVec2::ONE, DVec2::splat(max_side)),
-            flat: shown.upright && wanted == DVec2::splat(view.scale) && density == wanted,
+            flat: shown.upright && same.all() && density == wanted,
             clamped: (density * (1.0 + SAME_SCALE)).cmplt(shown.density).any(),
         }
     }
 
     /// Whether one window over the union of `one` and `two`, parts of cards of
-    /// `size`, serves both as well as a window each: it holds no more texels
-    /// than the two, and no bound leaves it a density one of them has alone.
+    /// `size`, serves both as well as a window each: at its density the union has
+    /// no more texels than the two parts, no bound leaves it a density one of
+    /// them has alone, and a card that rests on the device's grid still does.
     pub(crate) fn serves_both(
         one: ShownPart,
         two: ShownPart,
@@ -259,9 +261,19 @@ impl CardWindow {
         max_side: f64,
     ) -> bool {
         let both = one.union(two);
-        let card = |part| Self::over(part, size, view, max_side).card;
-        both.texels() <= one.texels() + two.texels()
-            && card(both).cmpge(card(one).max(card(two))).all()
+        let [wide, one_alone, two_alone] = [both, one, two].map(|part| {
+            let window = Self::over(part, size, view, max_side);
+            let texels = ((part.max - part.min) * window.card / size).element_product();
+            (window, texels)
+        });
+        let rests = one_alone.0.flat || two_alone.0.flat;
+        wide.1 <= one_alone.1 + two_alone.1
+            && wide
+                .0
+                .card
+                .cmpge(one_alone.0.card.max(two_alone.0.card))
+                .all()
+            && (wide.0.flat || !rests)
     }
 
     /// The offscreen's size in texels.

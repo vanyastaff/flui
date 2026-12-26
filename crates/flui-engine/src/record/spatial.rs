@@ -113,9 +113,9 @@ pub(crate) fn camera_aspect(logical: (f64, f64), px: (u32, u32)) -> f64 {
     }
 }
 
-/// Key of the pictures of one `Scene3d` or `CardScene3d` that hold one list, so a
-/// shared `Arc<DisplayList>` is recorded and rasterized once for each depth rather
-/// than `O(N^depth)` times.
+/// Key of the pictures of one `Scene3d` or `CardScene3d` that hold one list and may
+/// share a recording, so that a list nested in itself is recorded once for each
+/// depth rather than `O(N^depth)` times.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct SharedSurfaceKey {
     /// The list's address.

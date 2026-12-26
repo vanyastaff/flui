@@ -199,6 +199,36 @@ fn a_side_at_the_limit_keeps_what_fits() {
     assert!(!window.clamped);
 }
 
+/// The length `|a + b·t| / (c + d·t)²` is the greatest wherever it lies on the
+/// edge: at an end, or between the two at a value read by hand or by steps.
+#[test]
+fn the_most_an_edge_covers_may_lie_between_its_ends() {
+    let edge = |unit: [(f64, f64); 2], depth: (f64, f64)| {
+        let unit = unit.map(DVec2::from);
+        let read = (0..=10_000)
+            .map(|step| f64::from(step) / 10_000.0)
+            .map(|t| {
+                let depth = depth.0 + (depth.1 - depth.0) * t;
+                unit[0].lerp(unit[1], t).length() / (depth * depth)
+            })
+            .fold(0.0, f64::max);
+        let longest = super::longest((unit[0], unit[1]), depth);
+        assert!((longest - read).abs() < 1e-6 * read, "{longest} and {read}");
+        longest
+    };
+    // (1 + 4t) / (1 + t)², whose peak is 3 / 1.5² at a half; its ends have 1
+    // and 1.25.
+    let peak = 4.0 / 3.0;
+    assert!((edge([(1.0, 0.0), (5.0, 0.0)], (1.0, 2.0)) - peak).abs() < 1e-12);
+    assert!((edge([(0.0, 5.0), (0.0, 1.0)], (2.0, 1.0)) - peak).abs() < 1e-12);
+    // At an end, at one depth, and turning on the way, past both ends' 3.17 and
+    // 3.905.
+    assert_eq!(edge([(2.0, 0.0), (2.0, 0.0)], (1.0, 2.0)), 2.0);
+    assert_eq!(edge([(1.0, 0.0), (3.0, 0.0)], (1.0, 1.0)), 3.0);
+    let turning = edge([(3.0, 1.0), (4.0, 12.0)], (1.0, 1.8));
+    assert!(turning > 3.91, "{turning}");
+}
+
 /// What the bound on texels allows is all given, down to no step: four for each
 /// pixel of the box, or the scene's own scale where that is more.
 #[test]
@@ -228,8 +258,49 @@ fn a_part_has_the_texels_its_bound_allows() {
     assert!((density - 1.0).abs().max_element() < 1e-9, "{density}");
 }
 
+/// A plane whose axes ask for unlike densities stays within its bound too: what
+/// one axis keeps at the scene's own scale the other pays for.
+#[test]
+fn an_axis_at_the_scenes_scale_is_paid_for_by_the_other() {
+    let view = view(400, 300, 1);
+    let transform = Matrix4::translation(0.0, -20.0, 0.0) * Matrix4::rotation_x(-1.5);
+    let mut uneven = 0;
+    for length in (200..=2000).step_by(100) {
+        let size = (600.0, f64::from(length));
+        let part = ShownPart::of(DVec2::new(size.0, size.1), &transform, &view).expect("shown");
+        let density = density(&window(size, &transform, &view).expect("shown"), size);
+        let extent = (part.max - part.min).element_product() / view.px.element_product();
+        let texels = extent * density.element_product();
+        assert!(
+            texels < extent.max(4.0) + 0.02,
+            "{length}: {texels} of {extent}"
+        );
+        uneven += usize::from(texels > 3.9 && density.max_element() > 1.1 * density.min_element());
+    }
+    assert!(uneven > 0, "no plane is at its bound with one axis denser");
+}
+
+/// A card at rest shares no window with one that turns it into a moving one, and
+/// one at the scene's scale none with a nearer one that shows the same part.
+#[test]
+fn a_card_at_rest_keeps_its_own_window() {
+    let view = view(400, 300, 1);
+    let size = DVec2::splat(100.0);
+    let part = |transform: Matrix4| ShownPart::of(size, &transform, &view).expect("shown");
+    let serves = |one, two| CardWindow::serves_both(one, two, size, &view, SIDE);
+    let resting = part(Matrix4::translation(20.0, 0.0, 0.0));
+    let rolled = part(Matrix4::rotation_z(90.0_f64.to_radians()));
+    let near = part(Matrix4::translation(0.0, 0.0, 100.0));
+    assert!(serves(resting, part(Matrix4::IDENTITY)));
+    assert!(serves(rolled, near) && serves(near, rolled));
+    for other in [rolled, near] {
+        assert!(!serves(resting, other) && !serves(other, resting));
+    }
+}
+
 /// At the scene's own scale a card rests on the device's grid only as it lies in
-/// the layer: rolled in its plane, turned upside down or mirrored it does not.
+/// the layer: rolled in its plane, upside down, mirrored or a little farther it
+/// does not.
 #[test]
 fn a_card_rolled_in_its_plane_does_not_rest() {
     let view = view(400, 300, 1);
@@ -247,6 +318,8 @@ fn a_card_rolled_in_its_plane_does_not_rest() {
         ("a quarter", Matrix4::rotation_z(90.0_f64.to_radians())),
         ("upside down", Matrix4::rotation_z(180.0_f64.to_radians())),
         ("mirrored", Matrix4::scaling(-1.0, 1.0, 1.0)),
+        // Shown at 0.95, whose step is the scale itself.
+        ("a little far", Matrix4::translation(0.0, 0.0, -30.0)),
     ] {
         assert_eq!(motion(transform), Motion::Moving, "{name}");
     }

@@ -29,8 +29,9 @@ fn recorded(placement: &SpatialPlacement) -> Vec<f64> {
 }
 
 /// Five cards of one list, one of them outside the view: the list is recorded
-/// once, at the density of the nearest card. A card of its own size, and a card
-/// outside alone, tell a shared recording from a lost one.
+/// once, at the density of the nearest card. One that rests on the device's grid,
+/// one of its own size and one outside alone tell a shared recording from a lost
+/// one.
 #[test]
 fn cards_of_one_list_record_it_once() {
     let list = Arc::new(Canvas::new().finish());
@@ -46,13 +47,16 @@ fn cards_of_one_list_record_it_once() {
     };
     let at = |x: f64, z: f64| Matrix4::translation(x, 0.0, z);
     let shared = vec![
-        card(32.0, at(0.0, 0.0)),
+        card(32.0, at(0.0, -30.0)),
         card(32.0, at(0.0, 300.0)),
         card(32.0, at(-8.0, 0.0) * Matrix4::rotation_y(0.5)),
         card(32.0, at(0.0, -90.0)),
         card(32.0, at(400.0, 0.0)),
     ];
     assert_eq!(record(shared.clone()), [2.0]);
+    let mut resting = shared.clone();
+    resting.push(card(32.0, at(0.0, 0.0)));
+    assert_eq!(record(resting), [2.0, 1.0]);
     let mut two_sizes = shared;
     two_sizes.push(card(16.0, at(0.0, 0.0)));
     assert_eq!(record(two_sizes), [2.0, 1.0]);
@@ -76,8 +80,8 @@ fn a_far_card_takes_nothing_from_a_near_one() {
         );
         Arc::new(canvas.finish())
     };
-    let record = |list: &Arc<flui_painting::DisplayList>, distances: [f64; 2]| {
-        let group = distances.into_iter().fold(CardScene3d::new(), |group, z| {
+    let record = |list: &Arc<flui_painting::DisplayList>, distances: &[f64]| {
+        let group = distances.iter().fold(CardScene3d::new(), |group, &z| {
             let at = Matrix4::translation(0.0, 0.0, z);
             group.with_card(
                 Card3d::try_from_picture(Arc::clone(list), 160.0, 128.0, at)
@@ -88,13 +92,16 @@ fn a_far_card_takes_nothing_from_a_near_one() {
     };
     // 600 / (600 - z): shown at 6 times and at a third.
     for (distances, near) in [([500.0, -1200.0], 0), ([-1200.0, 500.0], 1)] {
-        let scales = record(&leaf, distances);
+        let scales = record(&leaf, &distances);
         assert_eq!(scales.len(), 2, "{scales:?}");
         let (near, far) = (scales[near], scales[1 - near]);
         assert!((6.0..7.2).contains(&near), "{near}");
         assert!((0.33..0.4).contains(&far), "{far}");
     }
-    assert_eq!(record(&scene, [500.0, -1200.0]), [1.0]);
+    // However they alternate, two windows serve them all.
+    let alternating = [500.0, -1200.0, 500.0, -1200.0, 500.0];
+    assert_eq!(record(&leaf, &alternating).len(), 2);
+    assert_eq!(record(&scene, &[500.0, -1200.0]), [1.0]);
 }
 
 /// A material's live picture wider than a texture may be is recorded under the

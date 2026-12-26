@@ -108,7 +108,8 @@ gives it where those are more, as they are for a plane that runs off to the hori
 past the device's limit or 4 096 texels, and a whole card has at most 65 536 texels on a side, where the
 quad's `f32` coordinates still tell a hundredth of a texel. A density over a bound is the one that
 fits it, not the step below, and the bound on texels leaves an axis at least the box's own scale where
-it asked for that much. A card left with fewer texels than pixels counts among the frame's
+it asked for that much, which the other axis pays for down to the same scale. A card left with fewer
+texels than pixels counts among the frame's
 clamped surfaces (`scene3d_viewports_clamped`, ADR-0473 §4).
 
 ### §4 What draws it
@@ -126,9 +127,11 @@ atlas for a glyph however the camera moves.
 
 Cards of one group that hold one list, one size and one background share one offscreen, over the union of their
 parts at the greatest density of each axis, where it serves them as well as one each: it has no more texels than
-theirs together, and no bound of §3 leaves it a density one of them has alone. A card far off that shows the whole
+theirs together, no bound of §3 leaves it a density one of them has alone, and a card at rest among them stays at rest.
+A card is held against each offscreen its list has so far. A card far off that shows the whole
 list beside one at the camera that shows a corner of it has an offscreen of its own, or the bound would blur the
-near one. A list that itself holds a scene is always shared: apart, cards nested in cards to the depth limit would
+near one. A list that itself holds a live picture in a scene is always shared: apart, cards nested in cards to
+the depth limit would
 be recorded once for each path to them, and shared they are recorded once a depth.
 
 A material's live picture (`PbrMaterial::try_live_2d_surface`) keeps the size its author names in
@@ -147,7 +150,7 @@ texels. Past the limit on a side it is recorded under the scale that fits it, wh
   a box of 800 by 600 has about seven texels for eight pixels on each axis.
 - Bad, because a scene nested in a card's picture is drawn whole, at the density the window asks for, up
   to 4 096 texels a side: only the outer picture is cut to what is shown.
-- Bad, because cards of one list that holds a scene share an offscreen of all between their parts, under one bound:
+- Bad, because cards of one list that holds a live picture in a scene share an offscreen of all between their parts, under one bound:
   one of them far off softens one near the camera.
 - Bad, because a fragment program that draws by `frag_coord` moves when the window does; one that
   draws by `uv` does not.

@@ -29,6 +29,8 @@ struct Picture<'a> {
     shader: Option<&'a FragmentShader>,
     size: DVec2,
     shown: ShownPart,
+    /// The picture recorded before it of the same list, in another window.
+    before: Option<u16>,
 }
 
 enum PictureContent<'a> {
@@ -43,8 +45,8 @@ enum PictureContent<'a> {
 ///
 /// Cards that hold one list share a recording over the part any of them shows,
 /// where it serves them as well as one each ([`CardWindow::serves_both`]). A list
-/// that holds a scene is always shared: nested in itself through several cards, it
-/// is then recorded once at each depth.
+/// that holds a live picture in a scene is always shared: nested in itself
+/// through several cards, it is then recorded once at each depth.
 pub(super) fn record_cards(
     painter: &mut FramePainter,
     group: &Arc<CardScene3d>,
@@ -82,13 +84,14 @@ pub(super) fn record_cards(
             }),
             _ => None,
         };
-        let held = key.as_ref().and_then(|key| shared.get(key)).copied();
-        let joined = held.filter(|&index| {
-            let nested = matches!(&value.content, SurfaceContent::Picture { list, .. }
-                if list.surface_depth() > 0);
-            let held = pictures[usize::from(index)].shown;
-            nested || CardWindow::serves_both(held, shown, size, &view, max_side)
-        });
+        let last = key.as_ref().and_then(|key| shared.get(key)).copied();
+        let nested = matches!(&value.content, SurfaceContent::Picture { list, .. }
+            if list.surface_depth() > 0);
+        let joined = std::iter::successors(last, |&index| pictures[usize::from(index)].before)
+            .find(|&index| {
+                let held = pictures[usize::from(index)].shown;
+                nested || CardWindow::serves_both(held, shown, size, &view, max_side)
+            });
         let surface = if let Some(index) = joined {
             let picture = &mut pictures[usize::from(index)];
             picture.shown = picture.shown.union(shown);
@@ -102,6 +105,7 @@ pub(super) fn record_cards(
                     shader,
                     size,
                     shown,
+                    before: last,
                 });
                 if let Some(key) = key {
                     shared.insert(key, index);
