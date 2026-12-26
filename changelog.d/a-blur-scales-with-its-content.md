@@ -5,8 +5,7 @@
   filter that no length bounds
   ([ADR-0447](/docs/adr/ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md)).
 - **`flui-engine`**: a `filter_kernel_bounded` event, at the debug level, says once for its layer that a
-  blur or a morphology is turned or sheared off the device axes and is drawn by the kernel on them that
-  bounds it.
+  morphology is turned or sheared off the device axes and is drawn by the box around its kernel.
 
 ### Changed
 
