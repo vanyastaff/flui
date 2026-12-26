@@ -494,21 +494,24 @@ impl NavigatorShared {
             failure.retire(modals);
         }
 
+        let on_top = |route| self.history.borrow().current() == Some(route);
         // 0b. The new top route takes the keyboard: its scope becomes active and
         //     the focus it remembers is restored.
         //     Also outside the borrow — moving the focus fires user focus-change
         //     listeners, and one that calls back into this navigator would
         //     panic on a second borrow if this ran inside the flush.
-        if let Some((top, replaces_a_route)) =
-            outcome
-                .notifications
-                .iter()
-                .find_map(|notification| match notification {
-                    Notification::TopChanged { top, previous_top } => {
-                        Some((*top, previous_top.is_some()))
-                    }
-                    Notification::Observed(_) => None,
-                })
+        if let Some((top, replaces_a_route)) = outcome
+            .notifications
+            .iter()
+            .find_map(|notification| match notification {
+                Notification::TopChanged { top, previous_top } => {
+                    Some((*top, previous_top.is_some()))
+                }
+                Notification::Observed(_) => None,
+            })
+            // A callback of step 0 may have pushed another page, whose own
+            // `apply` gave it the keyboard.
+            .filter(|(top, _)| on_top(*top))
         {
             // The new top becomes focusable and takes the focus first, then
             // every other route stops being focusable: there is never a frame
@@ -524,7 +527,7 @@ impl NavigatorShared {
                 failure.contain(|| modal.activate_focus_scope(replaces_a_route));
             }
             for (route, modal) in &modals {
-                if *route != top {
+                if *route != top && on_top(top) {
                     failure.contain(|| modal.set_focusable(false));
                 }
             }
