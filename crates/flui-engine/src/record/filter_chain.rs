@@ -9,11 +9,11 @@
 //! filter's space composed with every `Transform` leaf before it, so a blur
 //! after a magnifier blurs the magnified content by the magnified amount.
 //!
-//! A pass filters along the device axes. A kernel the map turns or shears off
-//! them is drawn by the one whose box bounds it
-//! ([`ImageFilter::device_sigma`], [`ImageFilter::device_radius`]), so no
-//! length and no transform refuses a kernel. The answer says when one is
-//! ([`DrawnKernels`]).
+//! A pass filters along the device axes, a blur's also along an oblique line,
+//! so a blur is drawn as the map takes it. A morphology whose square the map
+//! turns or shears off the axes is drawn by the box around it
+//! ([`ImageFilter::device_radius`]), so no length and no transform refuses a
+//! kernel. The answer says when one is ([`DrawnKernels`]).
 
 use flui_foundation::geometry::Matrix4;
 use flui_painting::paint::{
@@ -63,17 +63,18 @@ impl Refusal {
     }
 }
 
-/// How the kernels of a lowered filter are drawn.
+/// How the morphologies of a lowered filter are drawn; a blur is always drawn as
+/// it is stated.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum DrawnKernels {
     /// Each as it is stated, or the filter holds none.
     Stated,
-    /// One of them, the first the device axes do not hold, by the kernel whose
+    /// One of them, the first the device axes do not hold, by the one whose
     /// box bounds it (ADR-0447 §5).
     Bounding {
-        /// Its sigmas or its radius, in the filter's own space.
-        stated: [f64; 2],
-        /// The sigmas or the radii drawn, in device pixels.
+        /// Its radius, in the filter's own space.
+        stated: f64,
+        /// The radii drawn, in device pixels.
         drawn: [f64; 2],
     },
 }
@@ -138,22 +139,16 @@ impl Lowering<'_> {
         Ok(())
     }
 
-    /// The kernel stated as `stated` in the space of the filter, as a pass
-    /// holds it.
-    fn drawn(&mut self, stated: [f64; 2], kernel: DeviceKernel, greatest: f64) -> [f32; 2] {
-        if !kernel.is_exact() && self.kernels == DrawnKernels::Stated {
-            self.kernels = DrawnKernels::Bounding {
-                stated,
-                drawn: kernel.lengths(),
-            };
-        }
-        pass_lengths(kernel, greatest)
-    }
-
     /// The half sides of the box a morphology of `radius` draws.
     fn device_radii(&mut self, radius: FilterLength) -> [f32; 2] {
         let kernel = ImageFilter::device_radius(radius, &length_map(self.lengths));
-        self.drawn([radius.get(); 2], kernel, MAX_MORPHOLOGY_RADIUS)
+        if !kernel.is_exact() && self.kernels == DrawnKernels::Stated {
+            self.kernels = DrawnKernels::Bounding {
+                stated: radius.get(),
+                drawn: kernel.lengths(),
+            };
+        }
+        pass_lengths(kernel, MAX_MORPHOLOGY_RADIUS)
     }
 
     fn leaf(&mut self, filter: &ImageFilter) -> Result<ImageFilterPass, Refusal> {
@@ -165,11 +160,16 @@ impl Lowering<'_> {
             } => {
                 let kernel =
                     ImageFilter::device_sigma([*sigma_x, *sigma_y], &length_map(self.lengths));
-                let stated = [sigma_x, sigma_y].map(|sigma| sigma.get());
-                let [sigma_x, sigma_y] = self.drawn(stated, kernel, BlurAxis::MAX_SIGMA);
+                let [sigma_x, sigma_y] = pass_lengths(kernel, BlurAxis::MAX_SIGMA);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a share of one, which an f32 holds to a ten millionth"
+                )]
+                let correlation = kernel.correlation() as f32;
                 ImageFilterPass::Blur {
                     sigma_x,
                     sigma_y,
+                    correlation,
                     tile_mode: *tile_mode,
                 }
             }
@@ -561,9 +561,10 @@ mod tests {
         }
     }
 
-    /// Each device length takes in the shear beside its axis.
+    /// Each device length takes in the shear beside its axis, and a blur keeps
+    /// how the axes go together.
     #[test]
-    fn a_kernel_under_a_shear_is_drawn_by_the_kernel_that_bounds_it() {
+    fn a_kernel_under_a_shear_takes_the_shear_in() {
         let skew = DMat2::from_cols(glam::DVec2::new(2.0, 0.0), glam::DVec2::new(1.5, 1.0));
         let passes = lower(
             &ImageFilter::Compose(vec![blur(2.0), ImageFilter::dilate(length(2.0))]),
@@ -571,8 +572,8 @@ mod tests {
         )
         .expect("a sheared kernel is drawn");
         assert!(
-            matches!(passes[0], ImageFilterPass::Blur { sigma_x, sigma_y, .. }
-                if sigma_x == 5.0 && sigma_y == 2.0),
+            matches!(passes[0], ImageFilterPass::Blur { sigma_x, sigma_y, correlation, .. }
+                if sigma_x == 5.0 && sigma_y == 2.0 && (correlation - 0.6).abs() < 1e-6),
             "{passes:?}"
         );
         assert_eq!(
@@ -604,6 +605,8 @@ mod tests {
             (&streak, quarter),
             (&square, quarter),
             (&blur(4.0), turned),
+            (&blur(4.0), skew),
+            (&streak, turned),
             (&ImageFilter::Compose(Vec::new()), skew),
         ] {
             assert_eq!(
@@ -612,34 +615,28 @@ mod tests {
                 "{filter:?} under {lengths:?}"
             );
         }
-        let skewed = |length: f64| [3.5 * length, length];
-        for (filter, stated, drawn) in [
-            (blur(2.0), [2.0; 2], [5.0, 2.0]),
-            (square.clone(), [3.0; 2], skewed(3.0)),
-            (
-                ImageFilter::Compose(vec![square.clone(), blur(2.0)]),
-                [3.0; 2],
-                skewed(3.0),
-            ),
-            (
-                ImageFilter::Compose(vec![blur(2.0), square]),
-                [2.0; 2],
-                [5.0, 2.0],
-            ),
+        let skewed = [3.5 * 3.0, 3.0];
+        for filter in [
+            square.clone(),
+            ImageFilter::Compose(vec![square.clone(), blur(2.0)]),
+            ImageFilter::Compose(vec![blur(2.0), square.clone()]),
+            ImageFilter::Compose(vec![square.clone(), ImageFilter::dilate(length(4.0))]),
         ] {
             assert_eq!(
                 kernels(&filter, skew),
-                DrawnKernels::Bounding { stated, drawn },
+                DrawnKernels::Bounding {
+                    stated: 3.0,
+                    drawn: skewed
+                },
                 "{filter:?}"
             );
         }
-        let after = ImageFilter::Compose(vec![blur(2.0), turn(0.3), streak]);
+        let after = ImageFilter::Compose(vec![ImageFilter::dilate(length(2.0)), turn(0.3), square]);
         let DrawnKernels::Bounding { stated, .. } = kernels(&after, DMat2::IDENTITY) else {
-            panic!("a streak after a turn is not drawn as stated");
+            panic!("a square after a turn is not drawn as stated");
         };
-        assert_eq!(
-            stated,
-            [4.0, 1.0],
+        assert!(
+            (stated - 3.0).abs() < f64::EPSILON,
             "the exact kernel before it is not named"
         );
     }

@@ -637,14 +637,17 @@ fn a_kernel_that_is_not_exact_is_reported_once_for_its_layer() {
     };
     let sheared = Matrix4::skew_2d(0.3, 0.0);
     let backdrop = Effect::from(BackdropFilterLayer::new(
-        ImageFilter::blur(FilterLength::new(3.0)),
+        ImageFilter::dilate(FilterLength::new(3.0)),
         BlendMode::SrcOver,
         CLIP,
     ));
     type Change<'a> = &'a dyn Fn(&Parts, &mut SceneWriter<'_>);
     for (case, filter) in [
-        ("a subtree's blur", blur(3.0, TileMode::Decal)),
-        ("a backdrop's blur", backdrop),
+        (
+            "a subtree's dilation",
+            image(ImageFilter::dilate(FilterLength::new(3.0))),
+        ),
+        ("a backdrop's dilation", backdrop),
     ] {
         let changes: [(&str, usize, Change<'_>); 5] = [
             ("sheared", 1, &|_, _| {}),
@@ -699,6 +702,35 @@ fn a_blurred_subtree_at_a_fractional_scroll_offset_repaints_without_an_edge() {
     );
     let stale = differing(&partial, &whole, 0);
     assert!(stale.is_empty(), "stale pixels at {stale:?}");
+}
+
+/// A box moved under a streak that a turn takes off the device axes is redrawn with no edge at the
+/// damage, in every tile mode: a partial frame's passes along the line read what a full one's do.
+#[test]
+fn a_box_moved_under_a_turned_streak_leaves_no_edge() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let turned = Matrix4::translation(30.0, 4.0, 0.0) * Matrix4::rotation_z(0.6);
+    for (across, down) in [(9.0, 0.5), (2.0, 7.0)] {
+        for edges in [TileMode::Decal, TileMode::Clamp, TileMode::Mirror] {
+            let streak = image(ImageFilter::Blur {
+                sigma_x: FilterLength::new(across),
+                sigma_y: FilterLength::new(down),
+                tile_mode: edges,
+            });
+            let [partial, whole] = Page::new(&streak, turned).partial_and_full(
+                &renderer,
+                "a turned streak",
+                |parts, writer| parts.place_icon(writer, Offset::new(24.0, 18.0)),
+            );
+            let stale = differing(&partial, &whole, 0);
+            assert!(
+                stale.is_empty(),
+                "{across} by {down}, {edges:?}: stale pixels at {stale:?}"
+            );
+        }
+    }
 }
 
 /// An isolated group at full alpha is composited like any other: the damage cuts what it draws, and

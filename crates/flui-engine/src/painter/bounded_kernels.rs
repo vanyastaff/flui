@@ -1,8 +1,8 @@
 //! The filter layers drawn by a kernel that bounds the stated one, each said
 //! once (ADR-0447 §5).
 //!
-//! A blur or a morphology that a map turns or shears off the device axes is
-//! drawn by the kernel whose box bounds it, which between the axes looks
+//! A morphology whose square a map turns or shears off the device axes is
+//! drawn by the box around it, which between the axes looks
 //! narrower or wider than the one stated. A developer is told of the layer
 //! when it is first drawn so, and again only after it was drawn as stated or
 //! left the scene.

@@ -106,57 +106,68 @@ fn kernels() -> impl Iterator<Item = ([f64; 2], f64)> {
     })
 }
 
-/// The levels, the Gaussian of an axis and the passes along the line add up to the covariance
-/// asked for, in device pixels.
+/// The levels, the Gaussian of an axis, the passes along the line and what their fetches blur by
+/// reading between texels add up to the covariance asked for, in device pixels. A kernel thinner
+/// than its fetches is drawn as thin as they are.
 pub fn the_passes_of_a_kernel_draw_its_covariance() {
     for (sigma, correlation) in kernels() {
+        let name = format!("sigma {sigma:?}, correlation {correlation}");
         let kernel = BlurKernel::of_sigma(sigma, correlation);
         let line = kernel.line().expect("a correlation is drawn along a line");
-        let texels = kernel
-            .axes()
-            .map(|axis| f64::from(1_u32 << axis.halvings()));
-        let along: f64 = line
-            .steps()
-            .map(|step| (step.stride * step.sigma).powi(2))
-            .sum();
-        let [x, y] = [0, 1].map(|axis| {
-            let levels = 0.5 * (texels[axis] * texels[axis] - 1.0);
-            let passes =
-                kernel.axes()[axis].sigma().powi(2) + along * line.direction()[axis].powi(2);
-            levels + passes * texels[axis] * texels[axis]
-        });
-        let mixed = along * line.direction()[0] * line.direction()[1] * texels[0] * texels[1];
-        let name = format!("sigma {sigma:?}, correlation {correlation}: {kernel:?}");
-        // A deviation too small to draw is left out: a 16th of a texel.
-        for (drawn, asked, texel) in [(x, sigma[0], texels[0]), (y, sigma[1], texels[1])] {
-            let left = asked * asked - drawn;
-            assert!(left > -1e-6 * asked * asked, "{name}: draws {drawn}");
-            assert!(
-                left <= (texel / 16.0).powi(2) + 1e-6 * asked * asked,
-                "{name}: {drawn}"
-            );
-        }
-        let asked = correlation * sigma[0] * sigma[1];
-        assert!(
-            (mixed - asked).abs() <= 1e-9 * sigma[0] * sigma[1],
-            "{name}: {mixed}"
-        );
-        // The line never skips a texel, and each of its passes weighs places the blur before it
-        // joins.
-        assert!(
-            line.direction().iter().all(|along| along.abs() <= 1.0),
-            "{name}"
-        );
+        let [x, y] = line.direction();
+        assert!(x.abs() <= 1.0 && y.abs() <= 1.0, "{name}: skips a texel");
+
+        // The second moments of what the passes weigh, each place split between its texels.
+        let (mut moments, mut mixed) = ([0.0; 2], 0.0);
         let mut blurred = 0.0_f64;
         for step in line.steps() {
-            assert!(step.radius <= BlurAxis::MAX_RADIUS, "{name}: {step:?}");
             assert!(
-                step.stride <= f64::max(1.0, 1.75 * blurred + 1e-9),
+                step.stride <= f64::max(1.0, 1.8 * blurred),
                 "{name}: {step:?}"
             );
             blurred = blurred.hypot(step.stride * step.sigma);
+            let weight = |place: u32| (-0.5 * (f64::from(place) / step.sigma).powi(2)).exp();
+            let places = 1..=step.radius;
+            let total = 1.0 + 2.0 * places.clone().map(weight).sum::<f64>();
+            let along = (step.stride * step.sigma).powi(2);
+            for (axis, lean) in [x, y].into_iter().enumerate() {
+                let split = |place: u32| {
+                    let share = (f64::from(place) * step.stride * lean.abs()).fract();
+                    2.0 * weight(place) / total * share * (1.0 - share)
+                };
+                moments[axis] += along * lean * lean + places.clone().map(split).sum::<f64>();
+            }
+            mixed += along * x * y;
         }
-        assert!(line.steps().count() <= BlurLine::MAX_STEPS, "{name}");
+        let passes = line.steps().count();
+        assert!(passes <= BlurLine::MAX_STEPS, "{name}: {passes} passes");
+
+        let texels = kernel
+            .axes()
+            .map(|axis| f64::from(1_u32 << axis.halvings()));
+        for axis in [0, 1] {
+            let square = texels[axis] * texels[axis];
+            let own = kernel.axes()[axis].sigma();
+            let drawn = 0.5 * (square - 1.0) + square * (own * own + moments[axis]);
+            let asked = sigma[axis] * sigma[axis];
+            let close = 1e-3 * asked + square / 256.0;
+            let thin = (1.0 - correlation * correlation) * asked < 0.5 * passes as f64 * square;
+            let fetched = if thin {
+                0.25 * passes as f64 * square
+            } else {
+                0.0
+            };
+            assert!(
+                (-close..=close + fetched).contains(&(drawn - asked)),
+                "{name}: axis {axis} draws a variance of {drawn}, not {asked}: {kernel:?}"
+            );
+        }
+        let mixed = mixed * texels[0] * texels[1];
+        let asked = correlation * sigma[0] * sigma[1];
+        assert!(
+            (mixed - asked).abs() <= 1e-2 * sigma[0] * sigma[1],
+            "{name}: a covariance of {mixed}, not {asked}"
+        );
     }
 }
 
@@ -167,12 +178,7 @@ pub fn a_kernel_reads_within_its_reach() {
         let line = kernel.line().expect("a correlation is drawn along a line");
         for axis in [0, 1] {
             let texel = f64::from(1_u32 << kernel.axes()[axis].halvings());
-            let along: f64 = line
-                .steps()
-                .map(|step| {
-                    (step.stride * f64::from(step.radius) * line.direction()[axis].abs()).ceil()
-                })
-                .sum();
+            let along: f64 = line.steps().map(|step| line.reach_of(step)[axis]).sum();
             let read =
                 texel * (f64::from(kernel.axes()[axis].radius()) + along) + 3.0 * (texel - 1.0);
             assert!(

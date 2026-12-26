@@ -2,7 +2,7 @@
 
 use crate::pixel_space::AttachmentOrigin;
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{BlurAxis, ColorMatrix};
+use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
 use super::{DrawItem, GroupClip, SealedSegment, StageId};
@@ -187,7 +187,7 @@ pub(crate) enum ImageFilterSpec {
     ///
     /// ## Kernel extent
     ///
-    /// The support is `BlurAxis::reach` along each axis, what the passes of a
+    /// The support is `BlurKernel::reach` along each axis, what the passes of a
     /// `record::blur_plan::BlurPlan` read of their input.
     /// The sampling support expands independently along each physical axis.
     Blur {
@@ -195,6 +195,9 @@ pub(crate) enum ImageFilterSpec {
         sigma_x: f32,
         /// Gaussian sigma for the vertical sub-pass.
         sigma_y: f32,
+        /// The covariance of the two device axes over the product of their sigmas:
+        /// zero where the axes hold the kernel.
+        correlation: f32,
         /// Boundary addressing mode for samples past the source support.
         tile_mode: flui_painting::paint::TileMode,
     },
@@ -264,7 +267,7 @@ pub(crate) enum ImageFilterPass {
     ///
     /// ## Kernel extent
     ///
-    /// The support is `BlurAxis::reach` along each axis, what the passes of a
+    /// The support is `BlurKernel::reach` along each axis, what the passes of a
     /// `record::blur_plan::BlurPlan` read of their input.
     /// Grows output independently by the horizontal and vertical sampling radii.
     Blur {
@@ -272,6 +275,9 @@ pub(crate) enum ImageFilterPass {
         sigma_x: f32,
         /// Gaussian sigma for the vertical sub-pass.
         sigma_y: f32,
+        /// The covariance of the two device axes over the product of their sigmas:
+        /// zero where the axes hold the kernel.
+        correlation: f32,
         /// Boundary addressing mode for samples past the source support.
         tile_mode: flui_painting::paint::TileMode,
     },
@@ -590,6 +596,12 @@ impl FilterOp {
     }
 }
 
+/// How a blur pass of `sigma` device pixels along each axis is drawn, its two axes of this
+/// `correlation`.
+pub(crate) fn blur_kernel(sigma: [f32; 2], correlation: f32) -> BlurKernel {
+    BlurKernel::of_sigma(sigma.map(f64::from), f64::from(correlation))
+}
+
 impl ImageFilterPass {
     /// Actual per-axis integer kernel support, after validating shader
     /// arithmetic. A resample has none: it moves its support, which
@@ -619,18 +631,21 @@ impl ImageFilterPass {
         };
         match self {
             Self::Blur {
-                sigma_x, sigma_y, ..
+                sigma_x,
+                sigma_y,
+                correlation,
+                ..
             } => {
-                let reach = |sigma: f32| {
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "a whole number of pixels, at most five of BlurAxis::MAX_SIGMA"
-                    )]
-                    let pixels = BlurAxis::of(f64::from(length(sigma)?)).reach() as u32;
-                    Ok(pixels)
-                };
-                Ok((reach(*sigma_x)?, reach(*sigma_y)?))
+                let sigma = [length(*sigma_x)?, length(*sigma_y)?];
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a whole number of pixels, at most eight of BlurAxis::MAX_SIGMA"
+                )]
+                let [across, down] = blur_kernel(sigma, *correlation)
+                    .reach()
+                    .map(|reach| reach as u32);
+                Ok((across, down))
             }
             Self::Morph { radius, .. } => {
                 // The renderer draws a larger radius as the limit.
@@ -718,10 +733,12 @@ impl ImageFilterSpec {
             Self::Blur {
                 sigma_x,
                 sigma_y,
+                correlation,
                 tile_mode,
             } => f(&[ImageFilterPass::Blur {
                 sigma_x: *sigma_x,
                 sigma_y: *sigma_y,
+                correlation: *correlation,
                 tile_mode: *tile_mode,
             }]),
             #[cfg(all(test, feature = "testing"))]
@@ -770,11 +787,13 @@ impl ImageFilterSpec {
             Self::Blur {
                 sigma_x,
                 sigma_y,
+                correlation,
                 tile_mode,
             } => {
                 smallvec::smallvec![ImageFilterPass::Blur {
                     sigma_x,
                     sigma_y,
+                    correlation,
                     tile_mode,
                 }]
             }

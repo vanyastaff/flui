@@ -54,11 +54,13 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
     let blur = |sigma, tile_mode| ImageFilterPass::Blur {
         sigma_x: sigma,
         sigma_y: sigma,
+        correlation: 0.0,
         tile_mode,
     };
     let along = |sigma_x, sigma_y| ImageFilterPass::Blur {
         sigma_x,
         sigma_y,
+        correlation: 0.0,
         tile_mode: TileMode::Clamp,
     };
     let dimmed = ImageFilterPass::ColorMatrix(ColorMatrix::grayscale());
@@ -131,6 +133,7 @@ fn a_frame_past_the_texture_side_is_refused_under_a_clamped_blur() {
     let blur = ImageFilterPass::Blur {
         sigma_x: 4.0,
         sigma_y: 4.0,
+        correlation: 0.0,
         tile_mode: TileMode::Clamp,
     };
     let refusal = |scale: f64, passes: &dyn Fn(ImageFilterPass) -> Vec<ImageFilterPass>| {
@@ -172,6 +175,7 @@ fn a_clamped_blur_of_content_past_every_pixel_index_draws_nothing() {
     let blur = ImageFilterPass::Blur {
         sigma_x: 4.0,
         sigma_y: 4.0,
+        correlation: 0.0,
         tile_mode: TileMode::Clamp,
     };
     let away = f64::from(1 << 25);

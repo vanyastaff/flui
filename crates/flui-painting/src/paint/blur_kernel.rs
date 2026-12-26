@@ -69,18 +69,27 @@ impl BlurKernel {
 
         let along = usize::from(left[1] >= left[0]);
         let beside = 1 - along;
-        let lean = covariance / left[along];
-        let mut direction = [1.0; 2];
-        direction[beside] = lean;
+        // Where a pass reads between texels its fetch blurs them a little, which the line and the
+        // axis beside it are narrowed by, as far as that leaves the kernel its slant. How much
+        // depends on the line, and settles in a few rounds.
+        let mut line = BlurLine {
+            direction: [1.0; 2],
+            sigma: 0.0,
+        };
+        let mut fetched = [0.0; 2];
+        for _ in 0..4 {
+            let variance = (left[along] - fetched[along]).max(covariance.abs());
+            line.sigma = variance.sqrt();
+            line.direction[beside] = covariance / variance;
+            fetched = line.fetched_variance();
+        }
+        let drawn = (line.sigma * line.direction[beside]).powi(2) + fetched[beside];
         let mut axes = halved.map(|axis| axis.leaving(0.0));
-        axes[beside] = halved[beside].leaving((left[beside] - covariance * lean).max(0.0).sqrt());
+        axes[beside] = halved[beside].leaving((left[beside] - drawn).max(0.0).sqrt());
         let [per_sigma, more] = Self::LINE_REACH;
         Self {
             axes,
-            line: Some(BlurLine {
-                direction,
-                sigma: left[along].sqrt(),
-            }),
+            line: Some(line),
             reach: sigma.map(|sigma| (per_sigma * sigma + more).ceil()),
         }
     }
@@ -127,17 +136,18 @@ pub struct LineStep {
 
 impl BlurLine {
     /// The most passes a line takes.
-    pub const MAX_STEPS: usize = 6;
+    pub const MAX_STEPS: usize = 7;
 
-    /// The places a pass past the first weighs on each side.
-    const STRIDES: u32 = 5;
+    /// The places a pass weighs on each side of a texel, at most.
+    const PLACES: u32 = 5;
 
-    /// How much wider each pass past the first makes the blur before it.
+    /// The sigma of the widest pass, in its strides: a third of the places on a side.
+    const WIDEST: f64 = Self::PLACES as f64 / 3.0;
+
+    /// How much wider each pass past the first makes the blur before it, at most. Its places then
+    /// lie no more than 1.75 sigma of that blur apart, and what it blurred summed over places that
+    /// far apart is a Gaussian within a third of a percent.
     const GROWTH: f64 = 3.05;
-
-    /// The stride of a pass past the first, in the sigma of the blur before it: places that far apart
-    /// on what it blurred sum to a Gaussian within a third of a percent.
-    const STRIDE_PER_SIGMA: f64 = 1.75;
 
     /// A step of the line in texels, one along an axis and at most one along the other.
     #[must_use]
@@ -145,35 +155,65 @@ impl BlurLine {
         self.direction
     }
 
+    /// The texels past its own that `step` reads along each axis.
+    #[must_use]
+    pub fn reach_of(self, step: LineStep) -> [f64; 2] {
+        self.direction
+            .map(|along| (step.stride * f64::from(step.radius) * along.abs()).ceil())
+    }
+
     /// The passes that draw it, in order. A pass weighs a few places, so a line longer than one
-    /// holds takes a wider pass over the blur of the one before it.
+    /// holds takes wider passes over the blur of the first, each as much wider as the others.
     pub fn steps(self) -> impl Iterator<Item = LineStep> {
-        let first = f64::from(BlurAxis::MAX_RADIUS) / 3.0;
+        let longer = self.sigma / Self::WIDEST;
         let wider = (0..Self::MAX_STEPS as i32 - 1)
-            .find(|&wider| self.sigma <= first * Self::GROWTH.powi(wider))
+            .find(|&wider| longer <= Self::GROWTH.powi(wider))
             .unwrap_or(Self::MAX_STEPS as i32 - 1);
+        let growth = if wider == 0 {
+            1.0
+        } else {
+            longer.powf(f64::from(wider).recip())
+        };
         (0..=wider).map(move |step| {
-            let sigma = self.sigma / Self::GROWTH.powi(wider - step);
             if step == 0 {
+                let sigma = self.sigma.min(Self::WIDEST);
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = "a whole number of texels, cut to MAX_RADIUS"
+                    reason = "a whole number of texels, at most PLACES"
                 )]
-                let radius = ((3.0 * sigma).ceil() as u32).min(BlurAxis::MAX_RADIUS);
+                let radius = (3.0 * sigma).ceil() as u32;
                 return LineStep {
                     stride: 1.0,
                     sigma,
-                    radius,
+                    radius: radius.min(Self::PLACES),
                 };
             }
-            let before = sigma / Self::GROWTH;
-            let stride = Self::STRIDE_PER_SIGMA * before;
+            let before = Self::WIDEST * growth.powi(step - 1);
+            let added = before * ((growth - 1.0) * (growth + 1.0)).sqrt();
             LineStep {
-                stride,
-                sigma: (sigma * sigma - before * before).sqrt() / stride,
-                radius: Self::STRIDES,
+                stride: added / Self::WIDEST,
+                sigma: Self::WIDEST,
+                radius: Self::PLACES,
             }
+        })
+    }
+
+    /// The variance along each axis that reading between texels adds to the passes: a bilinear
+    /// fetch a share `f` past a texel adds `f (1 - f)`.
+    fn fetched_variance(self) -> [f64; 2] {
+        self.steps().fold([0.0; 2], |variance, step| {
+            let weight = |place: u32| (-0.5 * (f64::from(place) / step.sigma).powi(2)).exp();
+            let (mut total, mut added) = (1.0, [0.0; 2]);
+            for place in 1..=step.radius {
+                let both = 2.0 * weight(place);
+                total += both;
+                for axis in [0, 1] {
+                    let at = (f64::from(place) * step.stride * self.direction[axis]).abs();
+                    added[axis] += both * at.fract() * (1.0 - at.fract());
+                }
+            }
+            [0, 1].map(|axis| variance[axis] + added[axis] / total)
         })
     }
 }

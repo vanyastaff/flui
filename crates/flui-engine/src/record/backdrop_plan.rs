@@ -544,6 +544,7 @@ mod tests {
         ImageFilterPass::Blur {
             sigma_x: sigma,
             sigma_y: sigma,
+            correlation: 0.0,
             tile_mode,
         }
     }
