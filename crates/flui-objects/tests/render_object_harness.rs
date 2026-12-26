@@ -14613,6 +14613,43 @@ fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
     );
 }
 
+/// A table whose rows go on in another one draws the line between two rows on that edge.
+fn harness_table_draws_the_line_it_shares_with_another() {
+    let side = |color| BorderSide::new(color, 2.0, BorderStyle::Solid);
+    let border = TableBorder::symmetric(side(Color::BLUE), side(Color::RED));
+    for (above, below, expected) in [
+        (false, false, &[10.0][..]),
+        (true, false, &[0.0, 10.0]),
+        (false, true, &[10.0, 20.0]),
+        (true, true, &[0.0, 10.0, 20.0]),
+    ] {
+        let mut table = RenderTable::new(1).with_border(Some(border));
+        let changes = [
+            (table.set_line_above(above), above),
+            (table.set_line_below(below), below),
+        ];
+        for (impact, changed) in changes {
+            assert_eq!(impact.needs_paint(), changed);
+            assert!(!impact.needs_layout());
+        }
+        let run = RenderTester::mount(
+            box_node(table)
+                .child(box_node(RenderColoredBox::green(20.0, 10.0)))
+                .child(box_node(RenderColoredBox::green(20.0, 10.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let mut lines = Vec::new();
+        for command in &run.draw_list() {
+            if let DrawOp::Line { p1, p2, .. } = &command.op {
+                assert_eq!(p1.y, p2.y);
+                lines.push(p1.y);
+            }
+        }
+        assert_eq!(lines, expected, "above {above}, below {below}");
+    }
+}
+
 /// `max_lines` of zero is no limit, so setting it again changes nothing.
 fn harness_paragraph_max_lines_of_zero_changes_nothing() {
     let mut paragraph = RenderParagraph::new(TextSpan::new("text"), TextDirection::Ltr);
@@ -20144,6 +20181,10 @@ fn family_wrap_flow_table() {
             (
                 "table_paints_a_new_border_and_decoration_without_a_layout",
                 harness_table_paints_a_new_border_and_decoration_without_a_layout,
+            ),
+            (
+                "table_draws_the_line_it_shares_with_another",
+                harness_table_draws_the_line_it_shares_with_another,
             ),
             (
                 "paragraph_max_lines_of_zero_changes_nothing",

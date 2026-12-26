@@ -63,7 +63,7 @@ use crate::owner::{InputOutcome, WindowObservation};
 #[cfg(feature = "testing")]
 use crate::{DeadlineRow, DecisionRow, InputRow, RecordedMember, RecordedSequence};
 use crate::{HostInput, InputRecord, PreferencesRow, RecordedSurface, RecordingStart};
-use flui_foundation::{FrameEpoch, PopupId, SurfaceGeneration};
+use flui_foundation::{FrameEpoch, SurfaceGeneration};
 
 /// A value the recording's wire form cannot convert in either direction.
 #[derive(Debug, thiserror::Error)]
@@ -265,9 +265,9 @@ impl TryConvert<rec::Row> for InputRecord {
                     (Some(surface), None) => {
                         RecordedSurface::Embedded(nonzero(surface, "surface")?)
                     }
-                    (None, Some(popup)) => {
-                        RecordedSurface::Popup(PopupId::from_wire(nonzero(popup, "popup")?))
-                    }
+                    (None, Some(popup)) => RecordedSurface::Popup(
+                        flui_foundation::PopupId::from_wire(nonzero(popup, "popup")?),
+                    ),
                     (Some(_), Some(_)) => {
                         return Err(invalid("a row on two surfaces".to_owned()));
                     }

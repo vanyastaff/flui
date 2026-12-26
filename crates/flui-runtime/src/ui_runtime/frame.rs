@@ -660,6 +660,7 @@ impl UiRuntime {
         // After every build of the frame: a `LayoutBuilder` or the focus
         // settle above can mount or remove a Router or a `PopScope`.
         presentation.sync_system_navigation();
+        presentation.show_popups();
         // Paint buffers its patch in the presentation's scene, and the root
         // around the pipeline's frame node and the debug overlays joins it in
         // the same patch. A semantics error drops the patch: the pipeline,

@@ -231,6 +231,15 @@ impl PageHandle {
         }
     }
 
+    /// Take the route away at once, with no value and no exit transition, from
+    /// wherever it is in the stack: what showed its page is gone. Nothing for
+    /// a route that left already.
+    pub(super) fn remove(&self) {
+        if let Some(navigator) = self.mounted() {
+            navigator.remove_route(self.route);
+        }
+    }
+
     /// The navigator while it is mounted.
     fn mounted(&self) -> Option<NavigatorHandle> {
         self.navigator.upgrade().filter(NavigatorHandle::is_mounted)

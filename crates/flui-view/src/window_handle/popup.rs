@@ -3,10 +3,16 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, PopupId};
-use flui_platform::popup::{PopupCommand, PopupEvent, PopupGeneration, PopupPage, PopupShow};
-use flui_platform::{AdmissionError, SubmitError, Unsupported, WindowCapability, WindowCommand};
+use flui_platform::popup::{
+    PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage, PopupShow,
+};
+use flui_platform::{
+    AdmissionError, SubmitError, Unsupported, WindowCapability, WindowCommand, WindowExtent,
+    WindowMode, WindowPosition, WindowState,
+};
 
 use super::{Shared, WindowHandle, WindowSource};
 
@@ -14,8 +20,8 @@ use super::{Shared, WindowHandle, WindowSource};
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ShowPopupError {
-    /// The window system took the popup away: it is shown no more, and a new
-    /// one is opened in its place.
+    /// The popup was taken away: it is shown no more, and a new one is opened
+    /// in its place.
     #[error("the popup was dismissed")]
     Dismissed,
     /// The window refused the request.
@@ -53,44 +59,43 @@ impl WindowPopup {
     /// one is not heard.
     ///
     /// # Errors
-    /// [`ShowPopupError::Dismissed`] once the window system took the popup
-    /// away; [`ShowPopupError::Submit`] with what the window refuses, the
-    /// popup then standing as it was asked for last.
+    /// [`ShowPopupError::Dismissed`] once the popup was taken away;
+    /// [`ShowPopupError::Submit`] with what the window refuses, the popup then
+    /// standing as it was asked for last.
     pub fn show(&self, page: PopupPage) -> Result<(), ShowPopupError> {
-        let before = self.entry.stage.get();
-        let generation = match before {
-            Stage::Opened => PopupGeneration::FIRST,
-            Stage::Asked(last) => last.next(),
-            Stage::Dismissed => return Err(ShowPopupError::Dismissed),
-        };
         let shared = self.shared.upgrade().filter(|shared| !shared.closed.get());
-        let shared = shared.ok_or(SubmitError::Closed)?;
-        let show = PopupShow::new(self.entry.id, page).generation(generation);
-        // Before the window is asked: it may answer inside the call.
-        self.entry.stage.set(Stage::Asked(generation));
-        shared
-            .control
-            .submit(WindowCommand::Popup(PopupCommand::Show(Box::new(show))))
-            .inspect_err(|_| {
-                // Unless the window took the popup away inside the call.
-                if self.entry.stage.get() == Stage::Asked(generation) {
-                    self.entry.stage.set(before);
-                }
-            })?;
-        Ok(())
+        match shared {
+            Some(shared) => {
+                let state = shared.control.state();
+                shared.show_popup(&self.entry, page, &state)
+            }
+            None if self.entry.stage.get() == Stage::Dismissed => Err(ShowPopupError::Dismissed),
+            None => Err(SubmitError::Closed.into()),
+        }
+    }
+
+    /// Layout placed the popup's page: `page` in the coordinates of whatever
+    /// lays it out, with its corner. The window is asked to show it once the
+    /// frame's layout is done, where the tree then puts the page, and again
+    /// only as one of the two changes. A page with no area is shown nowhere: the
+    /// popup leaves the screen until one that has some. For a layout to call: it runs no code
+    /// it does not own.
+    pub fn follow_layout(&self, page: PopupPage) {
+        self.entry.laid_out.replace(Some(page));
     }
 }
 
 impl Drop for WindowPopup {
     fn drop(&mut self) {
+        // Whatever still walks the popups neither shows nor tells this one.
+        let before = self.entry.stage.replace(Stage::Dismissed);
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
         shared.popups.forget(self.entry.id);
-        if shared.closed.get() || !matches!(self.entry.stage.get(), Stage::Asked(_)) {
-            return;
+        if !shared.closed.get() && matches!(before, Stage::Asked(_)) {
+            shared.close_popup(self.entry.id);
         }
-        shared.close_popup(self.entry.id);
     }
 }
 
@@ -101,7 +106,9 @@ enum Stage {
     Opened,
     /// The window was asked last by this request.
     Asked(PopupGeneration),
-    /// The window system took it away.
+    /// Its page has no area, so it was closed after this request.
+    Emptied(PopupGeneration),
+    /// It was taken away, or dropped.
     Dismissed,
 }
 
@@ -110,10 +117,88 @@ type Listener = Rc<dyn Fn(PopupEvent)>;
 struct Entry {
     id: PopupId,
     stage: Cell<Stage>,
+    /// The page as layout placed it last, in the coordinates of what lays it
+    /// out.
+    laid_out: RefCell<Option<PopupPage>>,
+    /// The laid-out page the window was asked for last, and the window point
+    /// its corner was at.
+    followed: RefCell<Option<(PopupPage, Point<f64>)>>,
+    /// How the window stood as it was asked last.
+    window: RefCell<Option<Standing>>,
     /// The owner's code, run and dropped with no borrow held. It goes with the
     /// last report it can hear, a dismissal or the window's close, so that an
     /// owner it holds, which holds the popup, is let go of.
     heard: RefCell<Option<Listener>>,
+}
+
+/// What of a window its popups stand by: one that changes takes them away,
+/// since not every window system moves them along (ADR-0536 §9).
+#[derive(Debug, Clone, PartialEq)]
+struct Standing {
+    position: Option<WindowPosition>,
+    size: WindowExtent,
+    on_screen: bool,
+    area: PopupArea,
+    /// The page's rectangle in the window, where the frame placed it.
+    page: Option<Rect>,
+}
+
+impl Standing {
+    fn of(state: &WindowState, page: &PopupPage) -> Self {
+        Self {
+            position: state.outer.position(),
+            size: state.content_size,
+            on_screen: on_screen(state),
+            area: state.popup_area.clone(),
+            page: page.at.map(|at| {
+                let size = page.size.get();
+                Rect::from_ltwh(at.x, at.y, size.width, size.height)
+            }),
+        }
+    }
+
+    /// Whether a popup asked for as the window stood this way stays in `state`.
+    fn holds_in(&self, state: &WindowState) -> bool {
+        self.size == state.content_size
+            && on_screen(state) == self.on_screen
+            && !self.moved_to(state)
+            && self.has_its_monitor_in(&state.popup_area)
+    }
+
+    fn moved_to(&self, state: &WindowState) -> bool {
+        let (before, now) = (self.position, state.outer.position());
+        match before.zip(now) {
+            Some((before, now)) if before.display() == now.display() => before != now,
+            // A position is measured on its display, and a window may learn it
+            // late: where the monitors stay as they were around the window, it
+            // did not move.
+            _ => before != now && self.area != state.popup_area,
+        }
+    }
+
+    /// The window went on to `state`, in which the popup stays: what it stands
+    /// by next is where the window is now, last known where `state` does not
+    /// say.
+    fn went_on_to(&mut self, state: &WindowState) {
+        self.position = state.outer.position().or(self.position);
+        self.area.clone_from(&state.popup_area);
+    }
+
+    fn has_its_monitor_in(&self, area: &PopupArea) -> bool {
+        match (self.page, area) {
+            (Some(page), PopupArea::Screen(monitors)) => {
+                monitors.areas().iter().any(|area| area.overlaps(&page))
+            }
+            (_, PopupArea::Inside) => self.area == PopupArea::Inside,
+            _ => true,
+        }
+    }
+}
+
+/// Whether the window can have a popup on the screen: one that is hidden or
+/// minimized shows none.
+fn on_screen(state: &WindowState) -> bool {
+    state.visible && state.mode != WindowMode::Minimized
 }
 
 /// The popups of a window that are open.
@@ -121,6 +206,8 @@ struct Entry {
 pub(super) struct Popups {
     ids: IdMint<PopupId>,
     open: RefCell<Vec<Rc<Entry>>>,
+    /// The popups a published state took away, until what shows them hears.
+    displaced: RefCell<Vec<Rc<Entry>>>,
 }
 
 impl Popups {
@@ -137,10 +224,29 @@ impl Popups {
         drop(forgotten);
     }
 
+    /// `state` was published: the next [`Shared::take_displaced_popups`] takes
+    /// away the popups that stood by another.
+    pub(super) fn published(&self, state: &WindowState) {
+        let open = self.open.borrow();
+        let mut displaced = self.displaced.borrow_mut();
+        for entry in open.iter() {
+            let mut window = entry.window.borrow_mut();
+            let Some(window) = window.as_mut() else {
+                continue;
+            };
+            if window.holds_in(state) {
+                window.went_on_to(state);
+            } else {
+                displaced.push(Rc::clone(entry));
+            }
+        }
+    }
+
     /// The window closed: let go of what would hear of its popups, every one
     /// though dropping one fails.
     pub(super) fn release(&self, first: &mut FirstPanic) {
-        for entry in self.open.take() {
+        let displaced = self.displaced.take();
+        for entry in self.open.take().into_iter().chain(displaced) {
             let heard = entry.heard.take();
             first.contain(|| drop(heard));
             first.contain(|| drop(entry));
@@ -149,10 +255,134 @@ impl Popups {
 }
 
 impl Shared {
-    fn close_popup(&self, id: PopupId) {
+    fn show_popup(
+        &self,
+        entry: &Entry,
+        page: PopupPage,
+        state: &WindowState,
+    ) -> Result<(), ShowPopupError> {
+        let before = entry.stage.get();
+        let generation = match before {
+            Stage::Opened => PopupGeneration::FIRST,
+            Stage::Asked(last) | Stage::Emptied(last) => last.next(),
+            Stage::Dismissed => return Err(ShowPopupError::Dismissed),
+        };
+        let standing = Standing::of(state, &page);
+        let show = PopupShow::new(entry.id, page).generation(generation);
+        // Before the window is asked: it may answer inside the call.
+        entry.stage.set(Stage::Asked(generation));
+        self.control
+            .submit(WindowCommand::Popup(PopupCommand::Show(Box::new(show))))
+            .inspect_err(|_| {
+                // Unless the popup was taken away inside the call.
+                if entry.stage.get() == Stage::Asked(generation) {
+                    entry.stage.set(before);
+                }
+            })?;
+        entry.window.replace(Some(standing));
+        Ok(())
+    }
+
+    /// Ask the window to close popup `id`, and whether it took the request.
+    fn close_popup(&self, id: PopupId) -> bool {
         let close = WindowCommand::Popup(PopupCommand::Close(id));
-        if let Err(error) = self.control.submit(close) {
+        let asked = self.control.submit(close);
+        if let Err(error) = &asked {
             tracing::debug!(%error, "the window was not asked to close its popup");
+        }
+        asked.is_ok()
+    }
+
+    /// Take the popup away, once, and tell what shows it, though asking the
+    /// window to close it fails.
+    fn dismiss_popup(&self, entry: &Entry, dismissal: PopupDismissal) {
+        let before = entry.stage.replace(Stage::Dismissed);
+        if before == Stage::Dismissed {
+            return;
+        }
+        let heard = entry.heard.take();
+        let mut first = FirstPanic::new();
+        if matches!(before, Stage::Asked(_)) {
+            // A request the window has not carried out yet would open the
+            // popup again.
+            first.contain(|| self.close_popup(entry.id));
+        }
+        first.contain(|| {
+            if let Some(heard) = heard {
+                heard(PopupEvent::Dismissed(dismissal));
+            }
+        });
+        first.resume();
+    }
+
+    /// Ask the window for `entry`'s page as the last layout placed it, its
+    /// corner at `corner` of the window, unless it was asked for that already.
+    fn follow_popup(&self, entry: &Entry, corner: Point<f64>, state: &WindowState) {
+        let laid_out = entry.laid_out.borrow().clone();
+        let Some(laid_out) = laid_out else {
+            return;
+        };
+        let asked = Some((laid_out, corner));
+        if *entry.followed.borrow() == asked {
+            return;
+        }
+        let Some((laid_out, _)) = &asked else {
+            return;
+        };
+        let mut page = laid_out.clone();
+        let size = page.size.get();
+        if size.width <= 0.0 || size.height <= 0.0 {
+            if !self.empty_popup(entry) {
+                return;
+            }
+            entry.followed.replace(asked);
+            return;
+        }
+        if let Some(at) = page.at {
+            page.anchor = page.anchor.translate(corner - at);
+        }
+        page.at = matches!(state.popup_area, PopupArea::Screen(_)).then_some(corner);
+        match self.show_popup(entry, page, state) {
+            Ok(()) => {
+                entry.followed.replace(asked);
+            }
+            Err(ShowPopupError::Dismissed) => {}
+            Err(ShowPopupError::Submit(error)) => {
+                let mut first = FirstPanic::new();
+                first.contain(|| {
+                    tracing::debug!(%error, "the window refused to show its popup");
+                });
+                first.contain(|| self.dismiss_popup(entry, PopupDismissal::System));
+                first.resume();
+            }
+        }
+    }
+
+    /// The popup's page has no area: close it, and keep it to be shown again.
+    /// `false`, and a popup that is still to be closed, where the window did not
+    /// take the request.
+    fn empty_popup(&self, entry: &Entry) -> bool {
+        let Stage::Asked(last) = entry.stage.get() else {
+            return true;
+        };
+        // Before the window is asked: it may answer inside the call.
+        entry.stage.set(Stage::Emptied(last));
+        let mut first = FirstPanic::new();
+        let closed = first.contain(|| self.close_popup(entry.id)) == Some(true);
+        if closed {
+            entry.window.replace(None);
+        } else if entry.stage.get() == Stage::Emptied(last) {
+            entry.stage.set(Stage::Asked(last));
+        }
+        first.resume();
+        closed
+    }
+
+    /// Take away the popups the last published states displaced, every one
+    /// though what shows one fails to hear.
+    pub(super) fn take_displaced_popups(&self, first: &mut FirstPanic) {
+        for entry in self.popups.displaced.take() {
+            first.contain(|| self.dismiss_popup(&entry, PopupDismissal::WindowChanged));
         }
     }
 }
@@ -160,9 +390,11 @@ impl Shared {
 impl WindowHandle {
     /// Open a popup of the window, shown from its first
     /// [`show`](WindowPopup::show) until the returned value is dropped.
-    /// `heard` runs on the owner thread with what the window system makes of
-    /// it: where it placed the newest request, and, once and last, that it
-    /// took the popup away.
+    /// `heard` runs on the owner thread with what becomes of it: where the
+    /// window system placed the newest request, and, once and last, that it
+    /// was taken away: by the window system, or because the window moved, was
+    /// resized or left the screen
+    /// ([`PopupDismissal::WindowChanged`]).
     ///
     /// # Errors
     /// [`SubmitError::Admission`] with
@@ -188,6 +420,9 @@ impl WindowHandle {
                 .next()
                 .expect("BUG: a window opens fewer than u64::MAX popups"),
             stage: Cell::new(Stage::Opened),
+            laid_out: RefCell::default(),
+            followed: RefCell::default(),
+            window: RefCell::default(),
             heard: RefCell::new(Some(Rc::new(heard))),
         });
         shared.popups.open.borrow_mut().push(Rc::clone(&entry));
@@ -199,6 +434,40 @@ impl WindowHandle {
 }
 
 impl WindowSource {
+    /// Whether a popup of the window is open.
+    #[must_use]
+    pub fn has_popups(&self) -> bool {
+        !self.shared.popups.open.borrow().is_empty()
+    }
+
+    /// A frame laid its tree out: ask the window to show each popup whose page
+    /// was laid out ([`WindowPopup::follow_layout`]) or stands elsewhere since it was
+    /// asked last. `corner` answers the window point the tree puts the page's
+    /// corner at, and `None` for a page the tree does not hold. Nothing is
+    /// asked while the window is hidden or minimized, which keeps no request:
+    /// the frame that finds it on the screen again asks. A popup the window
+    /// refuses is taken away, and what shows it hears that it was.
+    ///
+    /// # Panics
+    /// With what shows a popup, once every popup was asked for.
+    pub fn show_laid_out(&self, corner: impl Fn(PopupId) -> Option<Point<f64>>) {
+        let open = self.shared.popups.open.borrow().clone();
+        if open.is_empty() || self.shared.closed.get() {
+            return;
+        }
+        let state = self.shared.control.state();
+        if !on_screen(&state) {
+            return;
+        }
+        let mut first = FirstPanic::new();
+        for entry in open {
+            if let Some(corner) = corner(entry.id) {
+                first.contain(|| self.shared.follow_popup(&entry, corner, &state));
+            }
+        }
+        first.resume();
+    }
+
     /// The window reported `event` of popup `id`: tell the popup's owner. A
     /// report of a popup closed or dismissed since, and a placement that
     /// answers a request older than the last, reach nobody.
@@ -215,19 +484,15 @@ impl WindowSource {
         let Stage::Asked(last) = entry.stage.get() else {
             return;
         };
-        let heard = match event {
-            PopupEvent::Placed { generation, .. } if generation != last => return,
-            PopupEvent::Dismissed(_) => {
-                entry.stage.set(Stage::Dismissed);
-                // A request the window has not carried out yet would open the
-                // popup again.
-                self.shared.close_popup(id);
-                entry.heard.take()
+        match event {
+            PopupEvent::Placed { generation, .. } if generation != last => {}
+            PopupEvent::Dismissed(dismissal) => self.shared.dismiss_popup(&entry, dismissal),
+            _ => {
+                let heard = entry.heard.borrow().clone();
+                if let Some(heard) = heard {
+                    heard(event);
+                }
             }
-            _ => entry.heard.borrow().clone(),
-        };
-        if let Some(heard) = heard {
-            heard(event);
         }
     }
 }

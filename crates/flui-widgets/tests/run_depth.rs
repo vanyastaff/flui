@@ -167,9 +167,9 @@ struct Seen {
     refuses: Cell<Option<&'static str>>,
     /// Whether each `Outlet` has transitions of its own, which take no swipe.
     own_transitions: Cell<bool>,
-    /// Whether the shop's shell places the same `Outlet` view at each build.
+    /// Whether the shop's shell places its `Outlet` in a view it updates with
+    /// an equal one, so building the shell again does not reach the `Outlet`.
     keeps_outlet: Cell<bool>,
-    kept: RefCell<Option<BoxedView>>,
     /// Whether the shell of an item mounts no `Outlet`.
     no_item_outlet: Cell<bool>,
 }
@@ -242,9 +242,6 @@ fn square() -> BoxedView {
 }
 
 fn shop_page(seen: &Rc<Seen>) -> BoxedView {
-    if let Some(kept) = seen.kept.borrow().clone() {
-        return kept;
-    }
     let pages = Rc::clone(seen);
     let outlet = Outlet::new(move |route: &ShopRoute, ctx: &dyn BuildContext| {
         *pages.shop.borrow_mut() = Router::<ShopRoute>::of(ctx).ok();
@@ -267,9 +264,27 @@ fn shop_page(seen: &Rc<Seen>) -> BoxedView {
     });
     let view = placed(seen, outlet);
     if seen.keeps_outlet.get() {
-        *seen.kept.borrow_mut() = Some(view.clone());
+        Panel(view).boxed()
+    } else {
+        view
     }
-    view
+}
+
+/// A view that is equal to every other, so the build of the view around it
+/// goes no further.
+#[derive(Clone, StatelessView)]
+struct Panel(BoxedView);
+
+impl PartialEq for Panel {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl StatelessView for Panel {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.clone()
+    }
 }
 
 fn item_page(seen: &Rc<Seen>) -> BoxedView {
@@ -838,6 +853,14 @@ fn an_edit_ends_the_sync_a_panic_cut_short_at_every_level() {
         }
         assert_eq!(app.seen.siblings("item 7"), 2, "the front and the item");
     }
+
+    // The item's run is in step and only the level above it was cut.
+    let mut app = App::open(stack);
+    go_cut_short(&mut app, "cart", "/shop/1/item/7/reviews");
+    let again = shop(1, item(7, ItemRoute::Overview));
+    assert_eq!(handle(&app.seen.app).push(again), Ok(()));
+    app.settle();
+    assert_eq!(app.current(), ["item 7", "overview", "shop 1"]);
 }
 
 #[test]
@@ -937,12 +960,20 @@ fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
     type Detour = fn(&RouterHandle<AppRoute>) -> Result<(), RouterError>;
     let pushes: Detour = |router| router.push(sale(ShopRoute::Front));
     let replaces: Detour = |router| router.replace(sale(ShopRoute::Front));
+    let covers: Detour = |router| router.push(AppRoute::Home);
     let front = vec![AppRoute::Home, sale(ShopRoute::Front)];
     // The detour, how many printings take it, the stack it starts on and how
     // many entries that ends with.
     for (name, detour, times, stack, entries) in [
         ("opens the run", pushes, 1, vec![AppRoute::Home], Some(3)),
         ("adds to the run at each printing", pushes, 100, front, None),
+        (
+            "covers the run at each printing",
+            covers,
+            100,
+            vec![AppRoute::Home],
+            None,
+        ),
         (
             "starts the run again",
             replaces,
@@ -974,7 +1005,10 @@ fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
             entries.is_none_or(|entries| stack.len() == entries),
             "{name}"
         );
-        let below = usize::from(stack[0] == AppRoute::Home);
+        let below = stack
+            .iter()
+            .filter(|route| **route == AppRoute::Home)
+            .count();
         assert_eq!(app.seen.siblings("sale"), below + 1, "{name}: one shell");
         assert_eq!(app.seen.siblings("cart"), stack.len() - below, "{name}");
     }
@@ -998,5 +1032,140 @@ fn a_popup_over_a_shell_with_no_outlet_goes_before_its_entries() {
         app.settle();
         assert!(menu.try_take().is_some(), "{name}: the popup goes");
         assert_eq!(handle(&app.seen.app).stack(), deep(), "{name}");
+    }
+}
+
+#[test]
+fn pushes_of_each_level_in_one_frame_are_all_placed() {
+    let mut app = App::open(vec![AppRoute::Home]);
+    let router = handle(&app.seen.app);
+    for route in &deep()[1..] {
+        assert_eq!(router.push(route.clone()), Ok(()));
+    }
+    app.settle();
+    assert_eq!(router.stack(), deep());
+    assert_eq!(app.current(), ["item 7", "photo 3", "photos", "shop 1"]);
+    for name in ["shop 1", "item 7", "photos", "photo 3"] {
+        assert_eq!(app.seen.siblings(name), 2, "{name}");
+    }
+}
+
+#[test]
+fn an_edit_ends_the_cut_sync_of_a_run_below_the_top_one() {
+    let stack = vec![
+        AppRoute::Home,
+        shop(1, ShopRoute::Front),
+        shop(1, ShopRoute::Cart),
+    ];
+    let mut app = App::open(stack);
+    go_cut_short(&mut app, "cart", "/shop/1/item/7");
+    let router = handle(&app.seen.app);
+    assert_eq!(router.push(AppRoute::Home), Ok(()));
+    assert_eq!(router.pop(), Ok(true));
+    app.settle();
+    assert_eq!(app.current(), ["item 7", "overview", "shop 1"]);
+}
+
+/// Push a page from a hook that stays set, so that a page built inside the push
+/// runs it again.
+fn push_again(router: &RouterHandle<AppRoute>, pushes: &Rc<Cell<u32>>) {
+    pushes.set(pushes.get() + 1);
+    assert!(pushes.get() < 100, "the page is built for ever");
+    let (inner, count) = (router.clone(), Rc::clone(pushes));
+    HOOK.set(Some(Rc::new(move || push_again(&inner, &count))));
+    assert_eq!(router.push(shop(1, ShopRoute::Cart)), Ok(()));
+}
+#[test]
+fn a_page_that_navigates_at_each_printing_is_built_once_by_the_edit_that_ends_a_cut_sync() {
+    let stack = vec![
+        AppRoute::Home,
+        shop(1, ShopRoute::Front),
+        shop(1, ShopRoute::Cart),
+    ];
+    let mut app = App::open(stack);
+    go_cut_short(&mut app, "cart", "/shop/1/deal/5");
+    let router = handle(&app.seen.app);
+    let pushes = Rc::new(Cell::new(0));
+    let pushed = {
+        let (inner, pushes) = (router.clone(), Rc::clone(&pushes));
+        hooked(
+            move || push_again(&inner, &pushes),
+            || router.push(AppRoute::Home),
+        )
+    };
+    assert_eq!(pushed, Ok(()));
+    app.settle();
+    assert!(pushes.get() > 0, "the deal was printed");
+    assert_eq!(router.stack().last(), Some(&AppRoute::Home));
+}
+
+#[test]
+fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
+    let stack = vec![
+        AppRoute::Home,
+        shop(1, ShopRoute::Front),
+        shop(1, ShopRoute::Cart),
+    ];
+    // A push from the code of the page: its result waits for its own page.
+    let mut app = App::open(stack.clone());
+    go_cut_short(&mut app, "cart", "/shop/1/deal/5");
+    let router = handle(&app.seen.app);
+    let pushed = Rc::new(RefCell::new(None));
+    let again = hooked(
+        {
+            let (inner, pushed) = (router.clone(), Rc::clone(&pushed));
+            move || {
+                if pushed.borrow().is_none() {
+                    let result = inner.push_for_result::<u32>(shop(1, ShopRoute::Cart));
+                    *pushed.borrow_mut() = Some(result.expect("the Router takes the push"));
+                }
+            }
+        },
+        || router.go("/shop/1/deal/5"),
+    );
+    app.settle();
+    let pushed = pushed.take().expect("the page was built");
+    assert_eq!(router.stack().last(), Some(&shop(1, ShopRoute::Cart)));
+    assert_eq!(again, Ok(()));
+    assert!(pushed.try_take().is_none(), "its page is on the stack");
+    assert_eq!(router.pop_with(7_u32), Ok(true));
+    app.settle();
+    assert_eq!(pushed.try_take(), Some(Ok(Some(7))));
+
+    // A pop from there takes the entry of that page.
+    let mut app = App::open(stack.clone());
+    go_cut_short(&mut app, "cart", "/shop/1/deal/5");
+    let router = handle(&app.seen.app);
+    let popped = Rc::new(Cell::new(None));
+    let again = hooked(
+        {
+            let (inner, popped) = (router.clone(), Rc::clone(&popped));
+            move || {
+                if popped.get().is_none() {
+                    popped.set(Some(false));
+                    popped.set(Some(inner.pop() == Ok(true)));
+                }
+            }
+        },
+        || router.push(AppRoute::Home),
+    );
+    assert_eq!((again, popped.get()), (Ok(()), Some(true)));
+    app.settle();
+    assert_eq!(router.stack(), [&stack[..2], &[AppRoute::Home]].concat());
+}
+
+#[test]
+fn a_back_that_places_the_page_a_panic_kept_off_the_screen_takes_no_entry() {
+    let below = [AppRoute::Home, shop(1, ShopRoute::Front)];
+    for carts in [1, 2] {
+        let mut stack = below.to_vec();
+        stack.extend((0..carts).map(|_| shop(1, ShopRoute::Cart)));
+        let mut app = App::open(stack);
+        go_cut_short(&mut app, "cart", "/shop/1/item/7");
+        assert!(app.back(), "{carts}: handled");
+        app.settle();
+        let router = handle(&app.seen.app);
+        assert_eq!(router.location().to_string(), "/shop/1/item/7", "{carts}");
+        assert_eq!(app.current(), ["item 7", "overview", "shop 1"], "{carts}");
     }
 }

@@ -41,7 +41,11 @@ impl<R: Routable> RouterShared<R> {
     /// own scopes hear it. An entry no page shows yet has none to ask.
     fn ask_top(&self) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
-        self.catch_up_top();
+        // The Back was for the page a panic left on the screen, and that page
+        // has left now.
+        if self.catch_up_top() {
+            return Ok(true);
+        }
         if let Some(covered) = self.covering_popup() {
             return Ok(covered.maybe_pop());
         }
@@ -72,7 +76,7 @@ impl<R: Routable> PageStack for RouterShared<R> {
         let Some(places) = self.places_of(route) else {
             return false;
         };
-        if places.start() != places.end() {
+        if places.start() != places.end() || Some(*places.end()) != self.top_place() {
             return false;
         }
         let shown = self.pages.borrow().get(&route).copied();
@@ -131,7 +135,8 @@ impl<R: Routable> PageStack for RouterShared<R> {
         let Ok(_editing) = self.editable() else {
             return false;
         };
-        self.stands_for_top(route) && self.maybe_pop_top()
+        // As a system Back: see `ask_top`.
+        self.catch_up_top() || (self.stands_for_top(route) && self.maybe_pop_top())
     }
 
     fn maybe_pop_top(&self) -> bool {

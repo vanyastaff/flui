@@ -22,9 +22,13 @@ impl TableBorder {
     /// (vertical offsets between rows, relative to `rect.min.y`) and `columns`
     /// (horizontal offsets between columns, relative to `rect.min.x`).
     ///
-    /// `rows`/`columns` hold only the INTERIOR boundaries — a 2-row table passes
+    /// `rows`/`columns` hold only the INTERIOR boundaries: a 2-row table passes
     /// one entry in `rows` (the line between row 0 and row 1), not the table's
     /// top/bottom edges (those are `border.top`/`border.bottom`).
+    /// An edge past which another table goes on with the grid is an interior boundary too.
+    ///
+    /// A line between rows runs from the inner edge of the left side to that of the right one, so
+    /// the half of it that lies in a neighbouring table crosses no outer side of that table.
     ///
     /// Every width is resolved at `ratio` (ADR-0425 §5): an interior line is a line parallel
     /// to an axis with butt caps, so the engine fits its ink to a whole number of device
@@ -38,6 +42,7 @@ impl TableBorder {
         ratio: DevicePixelRatio,
     ) {
         let border = self;
+        let outer = border.outer_border().resolve(ratio);
         if border.vertical_inside.style.is_solid() {
             let width = resolve_stroke_width(border.vertical_inside.width, ratio);
             let paint = Paint::stroke(border.vertical_inside.color, width.get());
@@ -55,8 +60,8 @@ impl TableBorder {
             let paint = Paint::stroke(border.horizontal_inside.color, width.get());
             for &y in rows {
                 canvas.draw_line(
-                    Point::new(rect.min.x, rect.min.y + y),
-                    Point::new(rect.max.x, rect.min.y + y),
+                    Point::new(rect.min.x + outer.left.logical(), rect.min.y + y),
+                    Point::new(rect.max.x - outer.right.logical(), rect.min.y + y),
                     &paint,
                 );
             }
@@ -65,11 +70,6 @@ impl TableBorder {
         // Outer border painted last (on top of the interior grid). Its corners
         // come from `border.border_radius` (square when zero).
         let outer_rrect = fitted_rrect(rect, border.border_radius);
-        paint_border(
-            canvas,
-            rect,
-            Some(outer_rrect),
-            &border.outer_border().resolve(ratio),
-        );
+        paint_border(canvas, rect, Some(outer_rrect), &outer);
     }
 }
