@@ -310,7 +310,9 @@ of its field:
 
 With fixed rows one jump lands on the row. With content rows the jump goes to an estimated place, and
 after each of the next frames, eight at most, the page goes to where the rows measured by then put the
-row. A page that something else moved in between is left where it is.
+row. A page that something else scrolls in between is left to it. A scroll view around the enclosing one
+is not scrolled, unlike by a focus reveal: the application that shows a table inside such a page has a
+controller for each.
 
 Search over the data is the application's: it finds the index in its own data and reveals it. FLUI
 has no find-in-page, and a later one that reads the mounted tree would miss the unbuilt rows of every
@@ -399,6 +401,8 @@ reaches it by scrolling the page's node or by the arrow keys of §6.
   `reveal_puts_an_unbuilt_row_below_the_header_and_keeps_the_focus`,
   `a_row_of_an_estimated_height_reaches_its_place`, `a_reveal_gives_way_to_what_moves_the_page_next`,
   `reveal_reaches_a_table_that_grows_in_reverse`, `a_controller_drives_the_table_that_holds_it`,
+  `reveal_follows_the_direction_of_the_page`, `a_row_too_tall_to_show_is_put_at_its_leading_edge`,
+  `a_page_that_shows_all_its_rows_stays`,
   `reveal_reaches_a_table_below_the_window`, `reveal_clears_a_pinned_app_bar`, `each_refusal_of_reveal_is_answered`,
   `a_focused_row_outlives_the_band`, `a_row_that_holds_its_editor_outlives_the_band`,
   `the_semantics_tree_is_a_table_of_rows_of_cells`, with and without a header and

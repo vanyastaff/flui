@@ -3,8 +3,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
-use flui_foundation::geometry::Size;
+use flui_animation::{SharedCurve, curves};
+use flui_foundation::geometry::{Axis, Size};
 use flui_interaction::focus::FocusNode;
 use flui_objects::TrackSize;
 use flui_rendering::view::ScrollPosition;
@@ -14,8 +16,8 @@ use flui_view::KeepAliveLease;
 use flui_view::prelude::*;
 use flui_widgets::{
     Column, CustomScrollView, Expanded, Focus, PinnedHeaderSliver, RevealAlignment, RevealRowError,
-    RowExtent, ScrollController, ScrollView, SizedBox, SliverTable, SliverTableController,
-    SliverToBoxAdapter, TableRow, Text, Viewport,
+    RowExtent, ScrollController, ScrollView, SizedBox, SliverPadding, SliverTable,
+    SliverTableController, SliverToBoxAdapter, TableRow, Text, Viewport,
 };
 
 const HEADER: f64 = 40.0;
@@ -145,6 +147,34 @@ fn a_reveal_gives_way_to_what_moves_the_page_next() {
         t.pump();
     }
     assert!((top(&mut t, 200) - HEADER).abs() <= 0.5);
+
+    // An animation that has the page has not moved it in its first frame.
+    assert_eq!(controller.reveal(500, RevealAlignment::Trailing), Ok(()));
+
+    scroll
+        .animate_to(
+            0.0,
+            Duration::from_millis(300),
+            SharedCurve::new(curves::EASE_IN),
+        )
+        .expect("no build is running");
+    t.wait_settled();
+    assert_eq!(scroll.pixels(), 0.0);
+
+    // Asked again before a frame, for the place it is on its way to.
+    assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
+    assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
+    for _ in 0..10 {
+        t.pump();
+    }
+    assert!((top(&mut t, 500) - HEADER).abs() <= 0.5, "asked twice");
+
+    // A row that is there already is not brought back.
+    assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
+    scroll.jump_to(0.0).expect("no build is running");
+    t.pump();
+    assert_eq!(scroll.pixels(), 0.0);
+
     t.finish();
 }
 
@@ -178,8 +208,8 @@ fn reveal_clears_a_pinned_app_bar() {
     }
 }
 
-/// In a page that grows both ways from its center, the header of a table before the center is
-/// pinned at the bottom edge, and the rows go up from it.
+/// In a page that grows both ways from its center, the rows of a table before the center go up from
+/// it. Its header is above the last of them and covers none.
 #[test]
 fn reveal_reaches_a_table_that_grows_in_reverse() {
     let (before, after) = (SliverTableController::new(), SliverTableController::new());
@@ -187,25 +217,103 @@ fn reveal_reaches_a_table_that_grows_in_reverse() {
         [TrackSize::Flex(1.0)],
         RowExtent::fixed(40.0),
         1_000,
-        |index| TableRow::new(vec![cell(40.0, &format!("After {index}"))]),
+        |at| TableRow::new(vec![cell(40.0, &format!("After {at}"))]),
     );
     let mut t = mounted(
         CustomScrollView::new((fixed(&before), after_center.controller(after.clone())))
             .center(Some(1))
             .anchor(0.25),
     );
-    for (alignment, expected) in [
-        (RevealAlignment::Leading, 320.0),
-        (RevealAlignment::Trailing, 0.0),
-        (RevealAlignment::Nearest, 0.0),
+    for (row, alignment, expected) in [
+        (500, RevealAlignment::Leading, 360.0),
+        (500, RevealAlignment::Center, 180.0),
+        (500, RevealAlignment::Nearest, 180.0),
+        (500, RevealAlignment::Trailing, 0.0),
+        (490, RevealAlignment::Nearest, 360.0),
+        (500, RevealAlignment::Nearest, 0.0),
     ] {
-        assert_eq!(before.reveal(500, alignment), Ok(()));
+        assert_eq!(before.reveal(row, alignment), Ok(()));
         t.pump();
-        assert_eq!(top(&mut t, 500), expected, "{alignment:?}");
+        assert_eq!(top(&mut t, row), expected, "{row}, {alignment:?}");
     }
     assert_eq!(after.reveal(500, RevealAlignment::Leading), Ok(()));
     t.pump();
     assert_eq!(t.rect(&find::text("After 500")).y, 0.0);
+    t.finish();
+}
+
+/// From the edge that the page starts at, whatever way it goes, with room around the table.
+#[test]
+fn reveal_follows_the_direction_of_the_page() {
+    // The place of a row along the page, and whether that is counted from the end.
+    type Way = (Axis, bool);
+    let ways: [Way; 3] = [
+        (Axis::Vertical, true),
+        (Axis::Horizontal, false),
+        (Axis::Horizontal, true),
+    ];
+    for (axis, reverse) in ways {
+        let controller = SliverTableController::new();
+        let rows = SliverTable::new(
+            [TrackSize::Flex(1.0)],
+            RowExtent::fixed(40.0),
+            1_000,
+            |at| TableRow::new(vec![Text::new(format!("Row {at}")).boxed()]),
+        )
+        .controller(controller.clone());
+        let page = CustomScrollView::new((SliverPadding::all(24.0).child(rows),));
+        let mut t = mounted(page.scroll_direction(axis).reverse(reverse));
+        let mut goes = |alignment, expected: f64| {
+            assert_eq!(controller.reveal(500, alignment), Ok(()));
+            t.pump();
+            let cell = t.rect(&find::text("Row 500"));
+            // The text stands at the top left of its row.
+            let at = match axis {
+                Axis::Vertical => cell.y,
+                Axis::Horizontal => cell.x,
+            };
+            assert_eq!(at, expected, "{axis:?}, {reverse}, {alignment:?}");
+        };
+        let (first, last) = if reverse { (360.0, 0.0) } else { (0.0, 360.0) };
+        goes(RevealAlignment::Leading, first);
+        goes(RevealAlignment::Trailing, last);
+        t.finish();
+    }
+}
+
+/// A row taller than what the header leaves free starts below the header.
+#[test]
+fn a_row_too_tall_to_show_is_put_at_its_leading_edge() {
+    let controller = SliverTableController::new();
+    let rows = table(100, RowExtent::fixed(500.0), |_| 500.0).controller(controller.clone());
+    let mut t = mounted(CustomScrollView::new((rows,)));
+    for alignment in [
+        RevealAlignment::Trailing,
+        RevealAlignment::Center,
+        RevealAlignment::Nearest,
+    ] {
+        for row in [80, 50] {
+            assert_eq!(controller.reveal(row, alignment), Ok(()));
+            t.pump();
+            assert_eq!(top(&mut t, row), HEADER, "{row}, {alignment:?}");
+        }
+    }
+    t.finish();
+}
+
+/// A page as long as its content shows every row, and has nowhere to go.
+#[test]
+fn a_page_that_shows_all_its_rows_stays() {
+    let controller = SliverTableController::new();
+    let rows = table(5, RowExtent::fixed(40.0), |_| 40.0).controller(controller.clone());
+    let mut t = mounted(Column::new((
+        CustomScrollView::new((rows,)).shrink_wrap(true),
+    )));
+    for alignment in [RevealAlignment::Leading, RevealAlignment::Trailing] {
+        assert_eq!(controller.reveal(4, alignment), Ok(()));
+        t.pump();
+        assert_eq!(top(&mut t, 4), HEADER + 160.0);
+    }
     t.finish();
 }
 
@@ -266,6 +374,18 @@ fn each_refusal_of_reveal_is_answered() {
         controller.reveal(0, leading),
         Err(RevealRowError::NotLaidOut)
     );
+    t.finish();
+
+    // Nor does the one around the viewport.
+    let inner = Viewport::new(ScrollPosition::fixed(0.0), (fixed(&controller),));
+    let page = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 1_000.0).child(inner));
+    let scroll = ScrollController::new();
+    let t = mounted(CustomScrollView::new((page,)).controller(scroll.clone()));
+    assert_eq!(
+        controller.reveal(500, leading),
+        Err(RevealRowError::NotLaidOut)
+    );
+    assert_eq!(scroll.pixels(), 0.0);
     t.finish();
 }
 

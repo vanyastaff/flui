@@ -109,6 +109,7 @@ impl SliverTableController {
 
     /// Scrolls the enclosing scroll view so that `row` sits where `alignment` says, clear of the
     /// table's header and of what is pinned before the table. The focus stays where it is.
+    /// A scroll view around that one is not scrolled.
     ///
     /// Rows are counted as the table was last built: after a change of the data, call it once a
     /// frame has shown the change. Under [`RowExtent::content`](super::RowExtent::content) the
@@ -134,6 +135,7 @@ impl SliverTableController {
     }
 
     pub(super) fn detach(&self, table: &Rc<RevealedTable>) {
+        table.underway.set(None);
         let this = Rc::as_ptr(table);
         self.tables
             .borrow_mut()
@@ -150,14 +152,20 @@ pub(super) struct RevealedTable {
     post_frame: Option<PostFrameHandle>,
     /// The controller of the scroll view around the table.
     page: RefCell<Option<ScrollController>>,
-    /// The last reveal, while its row may still move: an earlier one is corrected no more.
-    underway: RefCell<Option<Rc<Reveal>>>,
+    /// The last reveal, until a frame has shown its row in its place.
+    underway: Cell<Option<Reveal>>,
+    /// Held by the callback that corrects [`underway`](Self::underway) after the next frame.
+    awaits_frame: RefCell<Weak<()>>,
 }
 
 /// A row on its way to its place.
+#[derive(Clone, Copy)]
 struct Reveal {
     row: usize,
     alignment: RevealAlignment,
+    /// Where the page was sent, less what layout had corrected its offset by then.
+    sent_to: f64,
+    corrections_left: u32,
 }
 
 impl RevealedTable {
@@ -172,7 +180,8 @@ impl RevealedTable {
             pipeline,
             post_frame,
             page: RefCell::new(None),
-            underway: RefCell::new(None),
+            underway: Cell::new(None),
+            awaits_frame: RefCell::new(Weak::new()),
         }
     }
 
@@ -200,53 +209,70 @@ impl RevealedTable {
         let target = self
             .offset_that_shows(row, alignment, &page)
             .ok_or(RevealRowError::NotLaidOut)?;
-        let reveal = Rc::new(Reveal { row, alignment });
-        self.underway.replace(Some(Rc::clone(&reveal)));
-        self.go(reveal, target, CORRECTIONS, &page)?;
+        self.go(row, alignment, target, CORRECTIONS, &page)?;
         Ok(())
     }
 
     /// Sends the page to `target`, and looks again after the frame that shows it.
     fn go(
         self: &Rc<Self>,
-        reveal: Rc<Reveal>,
+        row: usize,
+        alignment: RevealAlignment,
         target: f64,
         corrections_left: u32,
         page: &ScrollController,
     ) -> Result<(), MutatedDuringBuild> {
-        let is_there = target == page.pixels();
-        let sent_to = target - page.position().corrected_by_layout();
-        page.jump_to(target)?;
-        // Nowhere to go means no frame on its way, and the next one may be a scroll of the user's.
-        if !is_there && let Some(post_frame) = &self.post_frame {
-            let table = Rc::downgrade(self);
-            // A refusal is the end of the runtime, and of the table with it.
-            let _ = post_frame.schedule(move |_| {
-                if let Some(table) = table.upgrade() {
-                    table.correct(reveal, sent_to, corrections_left);
-                }
-            });
+        let awaits_frame = self.awaits_frame.borrow().strong_count() > 0;
+        // Nowhere to go and no frame awaited means that none is on its way, and the next one may
+        // be a scroll of the user's.
+        let is_underway = awaits_frame || target != page.pixels();
+        self.underway.set(is_underway.then(|| Reveal {
+            row,
+            alignment,
+            sent_to: target - page.position().corrected_by_layout(),
+            corrections_left,
+        }));
+        if is_underway && !awaits_frame {
+            self.correct_after_frame();
         }
-        Ok(())
+        page.jump_to(target)
+            .inspect_err(|_| self.underway.set(None))
     }
 
-    /// Sends the page on if the frame measured rows that moved the revealed one. `sent_to` is where
-    /// the page was sent, less what layout had corrected its offset by then.
-    fn correct(self: &Rc<Self>, reveal: Rc<Reveal>, sent_to: f64, corrections_left: u32) {
-        let is_last = matches!(&*self.underway.borrow(), Some(last) if Rc::ptr_eq(last, &reveal));
-        let Some(corrections_left) = corrections_left.checked_sub(1) else {
+    fn correct_after_frame(self: &Rc<Self>) {
+        let Some(post_frame) = &self.post_frame else {
             return;
         };
-        if !is_last || reveal.row >= self.row_count.get() {
+        let held = Rc::new(());
+        self.awaits_frame.replace(Rc::downgrade(&held));
+        let table = Rc::downgrade(self);
+        // A refusal is the end of the runtime, and of the table with it.
+        let _ = post_frame.schedule(move |_| {
+            drop(held);
+            if let Some(table) = table.upgrade() {
+                table.correct();
+            }
+        });
+    }
+
+    /// Sends the page on if the frame measured rows that moved the revealed one.
+    fn correct(self: &Rc<Self>) {
+        let Some(reveal) = self.underway.take() else {
+            return;
+        };
+        let Some(corrections_left) = reveal.corrections_left.checked_sub(1) else {
+            return;
+        };
+        if reveal.row >= self.row_count.get() {
             return;
         }
         let Some(page) = self.page.borrow().clone() else {
             return;
         };
         let position = page.position();
-        let expected = clamped(&position, sent_to + position.corrected_by_layout());
-        if (position.pixels() - expected).abs() > AT_PLACE {
-            // The page was scrolled since.
+        let expected = clamped(&position, reveal.sent_to + position.corrected_by_layout());
+        // An animation or a finger has the page before it moved it.
+        if position.is_scrolling() || (position.pixels() - expected).abs() > AT_PLACE {
             return;
         }
         let Some(target) = self.offset_that_shows(reveal.row, reveal.alignment, &page) else {
@@ -254,7 +280,13 @@ impl RevealedTable {
         };
         if (target - position.pixels()).abs() > AT_PLACE {
             // Refused while the page is built: the row stays where the last jump took it.
-            let _ = self.go(reveal, target, corrections_left, &page);
+            let _ = self.go(
+                reveal.row,
+                reveal.alignment,
+                target,
+                corrections_left,
+                &page,
+            );
         }
     }
 
@@ -294,6 +326,13 @@ fn offset_that_shows(
     let offset = row_offset(owner, rows, row)?;
     let end = row_offset(owner, rows, row + 1).unwrap_or(geometry.scroll_extent);
     let viewport = constraints.viewport_main_axis_extent;
+    if place.is_in_inner_viewport {
+        return None;
+    }
+    if viewport.is_infinite() {
+        // All of the page shows.
+        return Some(position.pixels());
+    }
     // Distances from the edge the slivers grow away from, which is where the pinned ones are.
     let first = place.obstruction;
     let last = (viewport - (end - offset)).max(first);

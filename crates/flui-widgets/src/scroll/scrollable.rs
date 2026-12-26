@@ -1662,6 +1662,8 @@ pub(super) struct PlaceInViewport {
     pub(super) is_reverse_half: bool,
     /// Where in the viewport the offset zero is, as a share of its length.
     pub(super) anchor: f64,
+    /// Whether another viewport of slivers is between the object and this one.
+    pub(super) is_in_inner_viewport: bool,
 }
 
 /// The place of `target` in the viewport scrolled by `position`, `None` when it is in none.
@@ -1672,7 +1674,8 @@ pub(super) struct PlaceInViewport {
 /// - Counts a lazy list's own sticky header obstruction in front of the
 ///   revealed row (`obstruction_before_item`, which is `0.0` for the header
 ///   itself or rows above the first header).
-/// - Counts preceding siblings inside a `RenderSliverMainAxisGroup`.
+/// - Counts the siblings laid out before it inside a `RenderSliverMainAxisGroup`, which are the later
+///   ones where the group grows in reverse.
 /// - Counts preceding slivers in the matching viewport.
 ///
 /// The viewport of a `SingleChildScrollView` holds one box, which nothing in it covers, so the walk
@@ -1686,11 +1689,13 @@ pub(super) fn place_in_viewport(
         RenderShrinkWrappingViewport, RenderSliverList, RenderSliverMainAxisGroup,
         RenderSliverVariedExtentList, RenderViewport,
     };
+    use flui_rendering::constraints::GrowthDirection;
     use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
     let tree = owner.render_tree();
     let mut child = target;
     let mut obstruction = 0.0_f64;
+    let mut is_in_inner_viewport = false;
     while let Some(parent) = tree.parent(child) {
         let index_in_list = || {
             tree.get(child)
@@ -1699,9 +1704,18 @@ pub(super) fn place_in_viewport(
                 .map(|data| data.index)
         };
         let before_child = || -> f64 {
-            tree.children(parent)
+            let siblings = tree.children(parent);
+            let at = siblings.iter().position(|&id| id == child);
+            let is_reversed = owner.sliver_layout(child).is_some_and(|(constraints, _)| {
+                constraints.growth_direction == GrowthDirection::Reverse
+            });
+            let before = match at {
+                Some(at) if is_reversed => &siblings[at + 1..],
+                Some(at) => &siblings[..at],
+                None => &[],
+            };
+            before
                 .iter()
-                .take_while(|&&sibling| sibling != child)
                 .filter_map(|&sibling| owner.sliver_layout(sibling))
                 .map(|(_, geometry)| geometry.max_scroll_obstruction_extent)
                 .sum()
@@ -1716,12 +1730,14 @@ pub(super) fn place_in_viewport(
                     obstruction: obstruction + before,
                     is_reverse_half: viewport.center().is_some_and(|c| child_index < c),
                     anchor: viewport.anchor(),
+                    is_in_inner_viewport,
                 });
             }
             // Crossed an inner viewport that belongs to a nested
             // scrollable: discard its obstructions before continuing
             // up to this scrollable's viewport.
             obstruction = 0.0;
+            is_in_inner_viewport = true;
         } else if let Some(viewport) =
             owner.render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
         {
@@ -1731,9 +1747,11 @@ pub(super) fn place_in_viewport(
                     obstruction: obstruction + before_child(),
                     is_reverse_half: false,
                     anchor: 0.0,
+                    is_in_inner_viewport,
                 });
             }
             obstruction = 0.0;
+            is_in_inner_viewport = true;
         } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
             obstruction += index_in_list().map_or(0.0, |index| list.obstruction_before_item(index));
         } else if let Some(list) = owner.render_object::<RenderSliverVariedExtentList>(parent) {
