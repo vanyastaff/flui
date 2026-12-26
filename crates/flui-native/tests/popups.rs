@@ -1,20 +1,21 @@
 //! A headless window's popups: where its snapshot says they may go, and what
 //! its screen shows of them (ADR-0536 §2, §3).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::{IdMint, PopupId};
 use flui_native::Platform as _;
 use flui_native::testing::{DisplaySpec, HeadlessHostWindow, HeadlessPlatform};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurfaceChange,
 };
 use flui_platform::{
-    WindowCapabilities, WindowCapability, WindowCommand, WindowExtent, WindowMode, WindowOptions,
-    WindowPosition,
+    DispatchEventResult, EventTime, ImeEvent, PlatformInput, WindowCapabilities, WindowCapability,
+    WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::HandlerCall;
@@ -457,4 +458,57 @@ fn a_popup_closed_as_another_gets_its_surface_is_given_none() {
         last.next_back(),
         Some(PopupSurfaceChange::Release)
     ));
+}
+
+/// Input of a popup is heard as the popup's, behind the window's own that runs, until the popup is
+/// taken away. A key is answered as a key of the window is: not taken while it waits, and its
+/// follow-up is not heard again.
+///
+/// Red-check: hand it to the handler's `input`, call the handler past the window's FIFO, or ask
+/// nothing of the popup in `inject_popup_event`.
+#[test]
+fn a_popup_reports_its_input_while_it_is_shown() {
+    let window = open(&desktop());
+    let id = IdMint::<PopupId>::new().next().expect("an id");
+    let key = || {
+        let down = KeyState::Down(KeyPress::First);
+        let enter = Key::Named(NamedKey::Enter);
+        PlatformInput::Keyboard(KeyEvent::new(
+            down,
+            enter,
+            Code::Enter,
+            EventTime::from_nanos(1),
+        ))
+    };
+    let inputs = || -> Vec<HandlerCall> {
+        (window.handler.take_calls().into_iter())
+            .filter(|call| matches!(call, HandlerCall::Input(_) | HandlerCall::PopupInput(..)))
+            .collect()
+    };
+    let window_input = || PlatformInput::Ime(ImeEvent::Enabled);
+    let on_popup = || HandlerCall::PopupInput(id, key());
+    show(&window, &popup(id, 120.0));
+    mock(&window).inject_event(window_input());
+    inputs();
+
+    let (opened, answer) = (Rc::clone(&window.window), Rc::new(Cell::new(None)));
+    let answered = Rc::clone(&answer);
+    window.handler.react_to_input(move |_| {
+        let native = (&*opened as &dyn std::any::Any).downcast_ref::<HeadlessHostWindow>();
+        let native = native.expect("headless");
+        answered.set(Some(native.inject_popup_event(id, key())));
+        DispatchEventResult::default()
+    });
+    mock(&window).inject_event(window_input());
+    assert_eq!(answer.get(), Some(DispatchEventResult::DEFERRED_UNHANDLED));
+    assert_eq!(inputs(), [HandlerCall::Input(window_input()), on_popup()]);
+    mock(&window).inject_popup_event(id, key());
+    assert_eq!(inputs(), [], "the follow-up of the key that waited");
+    mock(&window).inject_popup_event(id, key());
+    assert_eq!(inputs(), [on_popup()], "another key");
+
+    do_it(&window, WindowCommand::Popup(PopupCommand::Close(id)));
+    inputs();
+    mock(&window).inject_popup_event(id, key());
+    assert_eq!(inputs(), [], "the popup is gone");
 }

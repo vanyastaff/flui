@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use flui_foundation::panic::FirstPanic;
+use flui_interaction::ids::InputSurface;
 use flui_runtime::HostInput;
 use flui_runtime::owner::RuntimeOperation;
 use flui_runtime::owner_turn::NoticeDelivery;
@@ -591,17 +592,17 @@ pub(super) fn close_this_window(dispatcher: PresentationDispatcher) {
     super::window_host::window_closed(dispatcher.address);
 }
 
-/// Route every input event of `window` to its UI runtime: the one input wiring
+/// Route every input event of `window` and of its popups to its UI runtime: the one input wiring
 /// each runner installs.
 pub(super) fn install_input_wiring(
     dispatcher: PresentationDispatcher,
     window: &(impl flui_platform::PlatformWindow + ?Sized),
 ) {
     super::window_routes::WindowRoutes::of(window)
-        .route_input(move |input| dispatch_platform_input(dispatcher, input));
+        .route_input(move |popup, input| dispatch_platform_input(dispatcher, popup, input));
 }
 
-/// Deliver a window's platform input to its UI runtime and answer the platform
+/// Deliver platform input of a window, or of its `popup`, to its UI runtime and answer the platform
 /// with the UI runtime's decision. A key no handler took keeps the platform's own
 /// default (Alt+F4 closes, Alt+Space opens the system menu); a consumed one
 /// prevents it. So does a key whose outcome is not known when the callback
@@ -612,8 +613,10 @@ pub(super) fn install_input_wiring(
 /// doing so.
 fn dispatch_platform_input(
     dispatcher: PresentationDispatcher,
+    popup: Option<flui_foundation::PopupId>,
     input: flui_platform::PlatformInput,
 ) -> flui_platform::DispatchEventResult {
+    let surface = popup.map_or(InputSurface::Window, InputSurface::Popup);
     let outcome = current_host(dispatcher.owner_thread).and_then(|host| {
         let _callback = host
             .logical()
@@ -622,7 +625,7 @@ fn dispatch_platform_input(
         let result = host
             .logical()
             .presentation_dispatcher(dispatcher.address)
-            .and_then(|target| target.dispatch(HostInput::Platform(input), host.effects()))
+            .and_then(|target| target.dispatch_on(surface, input, host.effects()))
             .map_err(DispatchError::from);
         super::fonts::announce_font_change();
         result

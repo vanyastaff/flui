@@ -205,7 +205,8 @@ enum Delivery {
     /// are when this is reached: the snapshot it receives as its first input,
     /// unless an input already carried it, or a change since.
     Capabilities,
-    Input(PlatformInput),
+    /// Input of the window itself, or of a popup of it.
+    Input(Option<flui_foundation::PopupId>, PlatformInput),
     Frame(FrameRequest),
     StateChanged,
     Closed,
@@ -825,7 +826,7 @@ impl WindowDelivery {
                     first.resume();
                 }
             }
-            Delivery::Input(event) => {
+            Delivery::Input(popup, event) => {
                 // The journal holds what the handler is handed, in that
                 // order: a follow-up recognized at dispatch, and an input
                 // queued behind a close, never reach here (ADR-0445).
@@ -852,7 +853,10 @@ impl WindowDelivery {
                 if self.input.get().told.is_none() {
                     self.tell_capabilities(&mut first);
                 }
-                let called = call(&self.handler(), |handler| handler.input(event));
+                let called = call(&self.handler(), |handler| match popup {
+                    None => handler.input(event),
+                    Some(popup) => handler.popup_input(popup, event),
+                });
                 let answer = answer_or_keep(called, &mut first);
                 if of_a_device {
                     self.tell_capabilities(&mut first);
@@ -990,6 +994,24 @@ impl WindowDelivery {
     /// [`PlatformInput::Capabilities`] is a capability change
     /// ([`Self::set_input_capabilities`]).
     pub(crate) fn dispatch_input(&self, event: PlatformInput) -> DispatchEventResult {
+        self.dispatch_input_of(None, event)
+    }
+
+    /// [`Self::dispatch_input`] for input popup `id` of the window reported, in the same FIFO
+    /// (ADR-0536 §6).
+    pub(crate) fn dispatch_popup_input(
+        &self,
+        id: flui_foundation::PopupId,
+        event: PlatformInput,
+    ) -> DispatchEventResult {
+        self.dispatch_input_of(Some(id), event)
+    }
+
+    fn dispatch_input_of(
+        &self,
+        popup: Option<flui_foundation::PopupId>,
+        event: PlatformInput,
+    ) -> DispatchEventResult {
         if let PlatformInput::Capabilities(capabilities) = event {
             self.set_input_capabilities(capabilities);
             return DispatchEventResult::DEFERRED;
@@ -1005,7 +1027,7 @@ impl WindowDelivery {
                 return DispatchEventResult::default();
             }
         }
-        let Some(drain) = Drain::begin(&self.dispatch, Delivery::Input(event)) else {
+        let Some(drain) = Drain::begin(&self.dispatch, Delivery::Input(popup, event)) else {
             // Queued behind the running method. A key cannot wait for its
             // answer: it is answered "not handled" so the platform default
             // runs now, and its follow-up is recognized above.

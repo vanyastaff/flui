@@ -371,7 +371,9 @@ impl UiRuntime {
     /// input on a surface that shows no subtree (a popup without a page, released, or minted without a
     /// root) is refused and logged at debug level. Keyboard,
     /// IME, drag-and-drop and capability input belong to the window whatever
-    /// surface reported them, and are recorded on it.
+    /// surface reported them, and are recorded on it. A drag reported on a popup is
+    /// refused: its point counts from the popup's page, where the window's
+    /// receivers are not, and a drop there ends failed.
     pub fn handle_input_on(
         &self,
         presentation_id: PresentationId,
@@ -389,6 +391,17 @@ impl UiRuntime {
         input: PlatformInput,
         origin: InputOrigin,
     ) -> bool {
+        if matches!(
+            (surface, &input),
+            (InputSurface::Popup(_), PlatformInput::DragDrop(_))
+        ) {
+            tracing::warn!(
+                { flui_foundation::diagnostics::PRESENTATION_ID } = presentation_id.as_u64(),
+                "refusing a drag reported on a popup: its point is not one of the window"
+            );
+            self.refuse_drag(presentation_id, &input);
+            return false;
+        }
         let recording = self.begin_recorded_input();
         // Resolved once, before dispatch: the row names where the input went
         // even when a handler it reaches moves keyboard focus.

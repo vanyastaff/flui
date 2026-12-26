@@ -160,9 +160,9 @@ pub mod window;
 /// where a window says one may go, and what a window is asked of one.
 pub mod popup {
     pub use crate::window::popup::{
-        NoFit, Placed, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal,
-        PopupEvent, PopupGeneration, PopupPage, PopupPlacement, PopupShow, PopupSurface,
-        PopupSurfaceChange, ShownPopups, WorkAreas,
+        Corner, NoFit, Placed, PlacementAlignment, PlacementSide, PopupArea, PopupCommand,
+        PopupDismissal, PopupEvent, PopupGeneration, PopupPage, PopupPlacement, PopupShow,
+        PopupSurface, PopupSurfaceChange, Positioner, ShownPopups, WorkAreas,
     };
 }
 
