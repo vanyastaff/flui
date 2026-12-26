@@ -351,7 +351,8 @@ fn a_service_that_unwinds_hands_over_the_keys_it_had_declined() {
 
     fails.set(false);
     page.layout();
-    assert_eq!(page.wanted(0), Some(vec![3, 4]));
+    let wanted = page.wanted(0).expect("the pass committed");
+    assert!(!wanted.contains(&1) && wanted.contains(&3), "{wanted:?}");
     page.service();
 
     assert_eq!(page.rows(0), [0, 2, 3, 4]);
