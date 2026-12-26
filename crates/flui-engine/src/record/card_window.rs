@@ -78,9 +78,9 @@ fn along(clip: DVec3, w: DVec3, axis: usize) -> DVec3 {
 /// Both are linear along the edge, `a + b·t` and `c + d·t`, so the length
 /// `|a + b·t| / (c + d·t)²` peaks at an end or where its derivative is zero:
 /// `-d·b²·t² + (c·b² - 3d·ab)·t + (c·ab - 2d·a²) = 0`.
-fn longest(unit: (DVec2, DVec2), depth: (f64, f64)) -> f64 {
-    let (a, b) = (unit.0, unit.1 - unit.0);
-    let (c, d) = (depth.0, depth.1 - depth.0);
+fn longest(unit: [DVec2; 2], depth: [f64; 2]) -> f64 {
+    let (a, b) = (unit[0], unit[1] - unit[0]);
+    let (c, d) = (depth[0], depth[1] - depth[0]);
     let square = -d * b.length_squared();
     let linear = c * b.length_squared() - 3.0 * d * a.dot(b);
     let constant = c * a.dot(b) - 2.0 * d * a.length_squared();
@@ -147,19 +147,19 @@ impl ShownPart {
             part.min = part.min.min(corner.truncate());
             part.max = part.max.max(corner.truncate());
             let next = shown[(index + 1) % shown.len()];
-            let depth = (w.dot(corner), w.dot(next));
+            let depth = [w.dot(corner), w.dot(next)];
             for axis in 0..2 {
                 let (along_x, along_y) = (along(x, w, axis), along(y, w, axis));
                 let at = |point: DVec3| {
                     DVec2::new(along_x.dot(point), along_y.dot(point)) * view.px / 2.0
                 };
-                let unit = (at(corner), at(next));
+                let unit = [at(corner), at(next)];
                 part.density[axis] = part.density[axis].max(longest(unit, depth));
                 // The device's y runs down as the card's does, clip space's up.
                 let (own, across) = if axis == 0 {
-                    (unit.0.x, unit.0.y)
+                    (unit[0].x, unit[0].y)
                 } else {
-                    (-unit.0.y, unit.0.x)
+                    (-unit[0].y, unit[0].x)
                 };
                 part.upright &= across.abs() <= own * UPRIGHT_SLOPE;
             }

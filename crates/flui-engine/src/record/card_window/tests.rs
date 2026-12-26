@@ -203,29 +203,29 @@ fn a_side_at_the_limit_keeps_what_fits() {
 /// edge: at an end, or between the two at a value read by hand or by steps.
 #[test]
 fn the_most_an_edge_covers_may_lie_between_its_ends() {
-    let edge = |unit: [(f64, f64); 2], depth: (f64, f64)| {
+    let edge = |unit: [(f64, f64); 2], depth: [f64; 2]| {
         let unit = unit.map(DVec2::from);
         let read = (0..=10_000)
             .map(|step| f64::from(step) / 10_000.0)
             .map(|t| {
-                let depth = depth.0 + (depth.1 - depth.0) * t;
+                let depth = depth[0] + (depth[1] - depth[0]) * t;
                 unit[0].lerp(unit[1], t).length() / (depth * depth)
             })
             .fold(0.0, f64::max);
-        let longest = super::longest((unit[0], unit[1]), depth);
+        let longest = super::longest(unit, depth);
         assert!((longest - read).abs() < 1e-6 * read, "{longest} and {read}");
         longest
     };
     // (1 + 4t) / (1 + t)², whose peak is 3 / 1.5² at a half; its ends have 1
     // and 1.25.
     let peak = 4.0 / 3.0;
-    assert!((edge([(1.0, 0.0), (5.0, 0.0)], (1.0, 2.0)) - peak).abs() < 1e-12);
-    assert!((edge([(0.0, 5.0), (0.0, 1.0)], (2.0, 1.0)) - peak).abs() < 1e-12);
+    assert!((edge([(1.0, 0.0), (5.0, 0.0)], [1.0, 2.0]) - peak).abs() < 1e-12);
+    assert!((edge([(0.0, 5.0), (0.0, 1.0)], [2.0, 1.0]) - peak).abs() < 1e-12);
     // At an end, at one depth, and turning on the way, past both ends' 3.17 and
     // 3.905.
-    assert_eq!(edge([(2.0, 0.0), (2.0, 0.0)], (1.0, 2.0)), 2.0);
-    assert_eq!(edge([(1.0, 0.0), (3.0, 0.0)], (1.0, 1.0)), 3.0);
-    let turning = edge([(3.0, 1.0), (4.0, 12.0)], (1.0, 1.8));
+    assert_eq!(edge([(2.0, 0.0), (2.0, 0.0)], [1.0, 2.0]), 2.0);
+    assert_eq!(edge([(1.0, 0.0), (3.0, 0.0)], [1.0, 1.0]), 3.0);
+    let turning = edge([(3.0, 1.0), (4.0, 12.0)], [1.0, 1.8]);
     assert!(turning > 3.91, "{turning}");
 }
 
