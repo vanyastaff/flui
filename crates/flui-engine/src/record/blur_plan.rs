@@ -335,7 +335,7 @@ fn gaussians(kernel: BlurKernel) -> SmallVec<[(BlurStep, [u32; 2]); MAX_GAUSSIAN
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "a whole number of texels, at most eight of BlurAxis::MAX_SIGMA"
+                reason = "a whole number of texels, at most BlurKernel::reach of BlurAxis::MAX_SIGMA"
             )]
             let reach = line.reach_of(step).map(|texels| texels as u32);
             (BlurStep::Along(step), reach)
@@ -891,6 +891,34 @@ mod tests {
             plan.fetches(),
             whole.fetches()
         );
+    }
+
+    /// A streak along any line, however wide, costs a window of 3840 by 2160 at
+    /// most half of what a frame samples
+    /// (`GpuResources::admit_effect_work`).
+    #[test]
+    fn a_streak_costs_at_most_half_a_frames_sampling() {
+        let window = frame(0, 0, (3840, 2160));
+        for turn in 1..18 {
+            let (down, across) = (5.0 * f64::from(turn)).to_radians().sin_cos();
+            let mut sigma = 1.0_f64;
+            while sigma < 1.5 * BlurAxis::MAX_SIGMA {
+                let along = [across, down].map(|part| (sigma * part) as f32);
+                let plan = BlurPlan::new(
+                    blur_kernel(along, 1.0),
+                    TileMode::Decal,
+                    &step(window, window, BlurTerminal::FullRes),
+                    LIMIT,
+                );
+                let fetches = plan.fetches().expect("the count fits");
+                assert!(
+                    fetches < 500_000_000,
+                    "a streak of {sigma} at {} degrees: {fetches} fetches",
+                    5 * turn
+                );
+                sigma *= 1.04;
+            }
+        }
     }
 
     /// A composite reads a result that ends reduced where a doubling would:

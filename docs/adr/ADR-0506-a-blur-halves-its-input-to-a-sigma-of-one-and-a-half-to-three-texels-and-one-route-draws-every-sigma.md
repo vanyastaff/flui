@@ -73,7 +73,7 @@ sigma, a kernel whose variance is exact, and passes that write only what the nex
   of 3.24 device pixels, and the sigma left is under 3.24 at every level, so the Gaussian reads at most
   `BlurAxis::MAX_RADIUS` = 10 texels on each side.
 - A sigma past `BlurAxis::MAX_SIGMA` = 540 is drawn as that one, as `MAX_MORPHOLOGY_RADIUS` bounds a morphology:
-  `MAX_HALVINGS` = 8 levels hold the kernel inside 10 texels up to it. It reads 2301 pixels to each side, so what one
+  `MAX_HALVINGS` = 8 levels hold the kernel inside 10 texels up to it. Along the axes it reads 2301 pixels to each side, so what one
   blur reads over a window of 3500 pixels fits a texture of 8192. Skia stops at 532 and Impeller at 500
   (`kMaxSigma` of both). A sigma under a sixteenth of a pixel shows nothing and is no blur.
 
@@ -126,7 +126,7 @@ ended there.
 `BlurAxis::reach()` is `2^h · r + 3 · (2^h - 1)` device pixels for `h` halvings and a Gaussian of `r` texels: the
 kernel's, and 1.5 texels of each level on the way down and up. The engine's planners, `flui-layer`'s damage closure
 and the paint walk's bound (ADR-0447 §6) take it. It is at most `5 · sigma + 1`, where the pyramid's was up to 9.8
-times its sigma. A kernel with an oblique line reaches `BlurKernel::reach()`, a bound of `7.25 · sigma + 8`.
+times its sigma. A kernel with an oblique line reaches `BlurKernel::reach()`, a bound of `8.25 · sigma + 8`.
 
 ### Failure paths
 
@@ -159,6 +159,7 @@ times its sigma. A kernel with an oblique line reaches `BlurKernel::reach()`, a 
   animates or a panel changes its size the textures change with it, and those of the frame before are held until the
   memory budget or 120 draws end them (ADR-0461).
 - Neutral, because a sigma up to 3.24 draws at full size as before, with fewer instructions.
+- Bad, because a wide kernel turned off the axes costs up to 55 fetches a pixel where one on them costs 8 (ADR-0447 §5).
 - Neutral, because a path's shadow keeps its own rule for the size of its texel (`ShadowTile::plan`): its mask is
   drawn at the reduced size and never halved.
 

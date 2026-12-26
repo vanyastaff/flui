@@ -545,18 +545,23 @@ impl ImageFilter {
   Smeulders and van de Weijer, "Fast anisotropic Gauss filtering", IEEE Transactions on Image
   Processing 12(8), 2003). `BlurKernel::of` splits it so, with the line along the axis of the greater
   variance, where it moves at most a texel aside for each it takes:
-  - *Halvings.* What lies along the kernel stays sharp across it, so an axis is halved as often as a
-    blur of `σ · √(1 - ρ²)` is, `ρ` the correlation: the deviation at one place of the other axis. A
-    streak is halved along neither.
+  - *Halvings.* An axis is halved as often as a blur of `σ · √(1 - ρ²)` is, `ρ` the correlation: the
+    deviation at one place of the other axis, since what lies along the kernel stays sharp across it. A
+    long kernel is halved further, while the halvings of each axis soften it across by at most 1/48 of its
+    length, which is a pixel for a streak of sigma 48. Without that every pass of a wide streak ran
+    at full size, and one over a window of 3840 by 2160 took the whole sampling budget of a frame.
   - *Passes of the line.* A pass weighs five places on each side, each by one bilinear fetch. The first
     draws a sigma of up to 5/3 texels over neighbouring texels, and each later one makes the blur before
     it at most 3.05 times wider, over places up to 1.75 of that blur's sigma apart, whose sum is a
-    Gaussian within a third of a percent. Seven passes hold the greatest sigma (`BlurLine::MAX_STEPS`).
+    Gaussian within a third of a percent. Four passes hold the greatest sigma (`BlurLine::MAX_STEPS`).
   - *What a fetch between texels adds.* It blurs by `f · (1 - f)` texels² for a share `f` past a texel.
     The line and the Gaussian beside it are narrowed by the sum of that, so the drawn covariance is the
     stated one (`the_passes_of_a_kernel_draw_its_covariance`). A streak thinner than its fetches is drawn
     as thin as they are, about a pixel.
-  - *Its reach* is `BlurKernel::reach`, a bound the plan of no kernel passes: `7.25 · σ + 8` pixels
+  - *Its cost* is at most 55 fetches a pixel, for a streak of sigma 16 to 48, against 8 for a blur the axes
+    hold. Two such layers over the whole of a 3840 by 2160 window fit the sampling budget of a frame
+    (`a_streak_costs_at_most_half_a_frames_sampling`), and a frame of three is refused.
+  - *Its reach* is `BlurKernel::reach`, a bound on what the passes read: `8.25 · σ + 8` pixels
     along each axis, rounded up (`a_kernel_reads_within_its_reach`). What the passes read past five sigma
     weighs under a level of 255, so §6's stored bound stays at five.
   - A correlation under 1/512 is drawn along the axes alone.
@@ -695,8 +700,9 @@ nothing where the whole chain is known, while the program draws over more of the
 The renderer's reach is not linear in the sigma: it is `2^h · r + 3 · (2^h - 1)` device pixels for
 the `h` halvings and the `r` texels of kernel `BlurAxis` gives it (ADR-0506 §4). For a `Decal`
 blur it is at most `BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis, the pixel for a sigma under
-one, whose kernel is rounded up to whole pixels. A morphology reaches its radius, rounded up,
-at most `MAX_MORPHOLOGY_RADIUS`.
+one, whose kernel is rounded up to whole pixels. A blur with an oblique line reads further, up to
+`BlurKernel::reach`, and what it reads past the linear bound weighs under a level of 255 (§5). A
+morphology reaches its radius, rounded up, at most `MAX_MORPHOLOGY_RADIUS`.
 
 **The tile mode decides whether a length bounds a blur.** For a blur of any other tile mode
 the engine takes the whole region asked of the filter as its output (`queue_image_filter`,
@@ -1264,7 +1270,7 @@ Three rules follow:
   after them past the finite range (ADR-0468 §1).
 - **A filter whose passes go past the engine's sampling budget** is the engine's to refuse
   (`GpuResources::admit_effect_work`), as for a backdrop filter.
-- **A kernel the device axes cannot hold** is drawn by the kernel whose box bounds it, and
+- **A morphology the device axes cannot hold** is drawn by the box around its kernel, and
   reported once for its layer (§5). No frame is refused for it.
 - **A transform filter that cannot follow its node** (the move leaves a coefficient that is not
   finite) keeps the filter as stated, with a warning, as the backdrop filter's lowering does
@@ -1564,11 +1570,14 @@ Pixel decisions are readbacks in `flui-engine`, on lavapipe.
   backdrop's, a filter under a map draws the pixels of one under no map, over the same mapped content,
   whose lengths are worked out by hand. Its rows are a blur and an erosion at a pixel ratio of 2 and a
   blur under an uneven scale (three that differ on `main` for a subtree's filter; the backdrop's pass
-  there, ADR-0468, and pin that the shared function keeps them), an even blur, a morphology and a blur
-  of two sigmas under a turn, a blur under a shear, and a blur of two sigmas and a dilation under a
-  quarter turn.
+  there, ADR-0468, and pin that the shared function keeps them), an even blur and a morphology under a
+  turn, and a blur of two sigmas and a dilation under a quarter turn.
+  `a_blur_off_the_device_axes_is_the_stated_gaussian` compares a blur of two sigmas under six turns and
+  an even one under a shear with the Gaussian, for both filters; in `flui-painting`
+  `the_passes_of_a_kernel_draw_its_covariance`, `a_kernel_reads_within_its_reach` and
+  `a_long_streak_takes_few_fetches` hold how it is split.
   `a_kernel_that_is_not_exact_is_reported_once_for_its_layer` counts the events over frames of a
-  blur under a shear, then under none, then under the shear again, then taken out of the scene and
+  dilation under a shear, then under none, then under the shear again, then taken out of the scene and
   put back: one, none, one, none and one, for both filters. In `flui-objects`' harness:
   `harness_image_filtered_keeps_its_pivot_in_the_box`.
 - **§6**, in `flui-painting`: `the_linear_bound_covers_the_renderer_reach_at_every_sigma` (the linear

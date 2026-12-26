@@ -33,9 +33,13 @@ impl BlurKernel {
     /// deviations along the axes and is turned by less than a pass can show.
     const MIN_CORRELATION: f64 = 1.0 / 512.0;
 
+    /// The part of its length that the halvings of an axis may soften a kernel by across it: a pixel for a
+    /// streak of sigma 48.
+    const SHARPNESS: f64 = 48.0;
+
     /// The pixels a blur along a line reaches for each of its sigma, and those past them that its
     /// passes round up to. `a_kernel_reads_within_its_reach` holds both.
-    const LINE_REACH: [f64; 2] = [7.25, 8.0];
+    const LINE_REACH: [f64; 2] = [8.25, 8.0];
 
     /// How the renderer draws `kernel`, the sigmas of a blur on the device.
     #[must_use]
@@ -60,9 +64,16 @@ impl BlurKernel {
         }
         let sigma = sigma.map(|sigma| sigma.min(BlurAxis::MAX_SIGMA));
         // What lies along the kernel stays sharp across it, so an axis is halved as often as its
-        // deviation at one place of the other axis allows.
+        // deviation at one place of the other axis allows. A halving past that softens the kernel
+        // across by a small share of its length, and a quarter of the pixels draw it.
         let across = ((1.0 - correlation) * (1.0 + correlation)).sqrt();
-        let halved = sigma.map(|sigma| BlurAxis::of(sigma * across));
+        let length = sigma[0].hypot(sigma[1]);
+        let halved = [0, 1].map(|axis: usize| {
+            let alone = BlurAxis::of(sigma[axis]);
+            let softened = length / Self::SHARPNESS * (length / sigma[1 - axis]);
+            let sharp = BlurAxis::of(sigma[axis] * across).halvings();
+            alone.halved(sharp.max(alone.halvings_within(softened)))
+        });
         let left = [0, 1].map(|axis: usize| halved[axis].variance_left(sigma[axis]));
         let texels = halved.map(BlurAxis::texel);
         let covariance = correlation * (sigma[0] / texels[0]) * (sigma[1] / texels[1]);
@@ -136,7 +147,7 @@ pub struct LineStep {
 
 impl BlurLine {
     /// The most passes a line takes.
-    pub const MAX_STEPS: usize = 7;
+    pub const MAX_STEPS: usize = 4;
 
     /// The places a pass weighs on each side of a texel, at most.
     const PLACES: u32 = 5;

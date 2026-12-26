@@ -108,7 +108,8 @@ fn kernels() -> impl Iterator<Item = ([f64; 2], f64)> {
 
 /// The levels, the Gaussian of an axis, the passes along the line and what their fetches blur by
 /// reading between texels add up to the covariance asked for, in device pixels. A kernel thinner
-/// than its fetches is drawn as thin as they are.
+/// than its fetches is drawn as thin as they are, and a long one as thin as its halvings leave it, which
+/// `a_long_streak_takes_few_fetches` bounds.
 pub fn the_passes_of_a_kernel_draw_its_covariance() {
     for (sigma, correlation) in kernels() {
         let name = format!("sigma {sigma:?}, correlation {correlation}");
@@ -151,6 +152,18 @@ pub fn the_passes_of_a_kernel_draw_its_covariance() {
             let drawn = 0.5 * (square - 1.0) + square * (own * own + moments[axis]);
             let asked = sigma[axis] * sigma[axis];
             let close = 1e-3 * asked + square / 256.0;
+            // A halving past the ones that keep the kernel sharp across it softens it by its own
+            // variance, and leaves its axis less to carry the covariance with.
+            let past = |axis: usize| {
+                let sharp = sigma[axis] * ((1.0 - correlation) * (1.0 + correlation)).sqrt();
+                if kernel.axes()[axis].halvings() > BlurAxis::of(sharp).halvings() {
+                    0.5 * (texels[axis] * texels[axis] - 1.0)
+                } else {
+                    0.0
+                }
+            };
+            let other = sigma[1 - axis] * sigma[1 - axis];
+            let softened = past(axis) + asked * past(1 - axis) / (other - past(1 - axis));
             let thin = (1.0 - correlation * correlation) * asked < 0.5 * passes as f64 * square;
             let fetched = if thin {
                 0.25 * passes as f64 * square
@@ -158,7 +171,7 @@ pub fn the_passes_of_a_kernel_draw_its_covariance() {
                 0.0
             };
             assert!(
-                (-close..=close + fetched).contains(&(drawn - asked)),
+                (-close..=close + fetched + softened).contains(&(drawn - asked)),
                 "{name}: axis {axis} draws a variance of {drawn}, not {asked}: {kernel:?}"
             );
         }
@@ -171,9 +184,23 @@ pub fn the_passes_of_a_kernel_draw_its_covariance() {
     }
 }
 
+/// Kernels whose sigmas and correlation lie close together, where the texels an axis is halved to
+/// round what its passes read up the most.
+fn dense_kernels() -> impl Iterator<Item = ([f64; 2], f64)> {
+    let sigmas = || (0..160).map(|step| 1.5 * 1.0376_f64.powi(step));
+    let correlations = || (0..60).map(|step| 1.0 - f64::from(step).powi(2) / 3600.0);
+    sigmas().flat_map(move |across| {
+        sigmas()
+            .step_by(2)
+            .flat_map(move |down| correlations().map(move |leans| ([across, down], leans)))
+    })
+}
+
 /// What the passes read, each to the whole texel past its last place, lies within the reach.
 pub fn a_kernel_reads_within_its_reach() {
-    for (sigma, correlation) in kernels() {
+    // Two whose passes round up to more than 7.25 sigma.
+    let rounded_far = [([172.788, 338.301], 0.785), ([41.285, 42.26], 0.7675)];
+    for (sigma, correlation) in kernels().chain(dense_kernels()).chain(rounded_far) {
         let kernel = BlurKernel::of_sigma(sigma, correlation);
         let line = kernel.line().expect("a correlation is drawn along a line");
         for axis in [0, 1] {
@@ -185,6 +212,43 @@ pub fn a_kernel_reads_within_its_reach() {
                 read <= kernel.reach()[axis],
                 "sigma {sigma:?}, correlation {correlation}: reads {read} of {:?}",
                 kernel.reach()
+            );
+        }
+    }
+}
+
+/// A long kernel is halved, so that however thin it is its Gaussians take at most 55 fetches for each
+/// pixel they draw, and the halvings of an axis soften it across by at most 1/48 of its length.
+pub fn a_long_streak_takes_few_fetches() {
+    for (sigma, correlation) in kernels().chain(dense_kernels()) {
+        let name = format!("sigma {sigma:?}, correlation {correlation}");
+        let kernel = BlurKernel::of_sigma(sigma, correlation);
+        let line = kernel.line().expect("a correlation is drawn along a line");
+        let fetches = |taps: u32| f64::from(2 * taps + 1);
+        let axes: f64 = kernel
+            .axes()
+            .map(|axis| axis.radius())
+            .into_iter()
+            .filter(|&radius| radius > 0)
+            .map(|radius| fetches(radius.div_ceil(2)))
+            .sum();
+        let along: f64 = line.steps().map(|step| fetches(step.radius)).sum();
+        let texels = kernel
+            .axes()
+            .map(|axis| f64::from(1_u32 << axis.halvings()));
+        let weighed = (axes + along) / (texels[0] * texels[1]);
+        assert!(weighed <= 55.0, "{name}: {weighed} fetches a pixel");
+
+        let sigma = sigma.map(|sigma| sigma.min(BlurAxis::MAX_SIGMA));
+        let length = sigma[0].hypot(sigma[1]);
+        for axis in [0, 1] {
+            let across = sigma[1 - axis] / length;
+            let softened = (0.5 * (texels[axis] * texels[axis] - 1.0)).sqrt() * across;
+            let sharp = sigma[axis] * ((1.0 - correlation) * (1.0 + correlation)).sqrt();
+            assert!(
+                texels[axis] <= f64::from(1_u32 << BlurAxis::of(sharp).halvings())
+                    || softened <= length / 48.0 + 1e-9,
+                "{name}: axis {axis} is softened by {softened} across"
             );
         }
     }

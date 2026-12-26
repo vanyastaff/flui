@@ -1640,6 +1640,10 @@ fn blur_kernel_contract() {
                 blur_kernel::a_kernel_reads_within_its_reach,
             ),
             (
+                "a_long_streak_takes_few_fetches",
+                blur_kernel::a_long_streak_takes_few_fetches,
+            ),
+            (
                 "a_kernel_the_axes_hold_takes_no_line",
                 blur_kernel::a_kernel_the_axes_hold_takes_no_line,
             ),

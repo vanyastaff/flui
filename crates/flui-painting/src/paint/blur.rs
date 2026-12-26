@@ -32,8 +32,8 @@ impl BlurAxis {
     pub const MAX_HALVINGS: u32 = 8;
 
     /// The largest sigma the renderer draws, in device pixels: a larger one,
-    /// as content zoomed under its filter asks for, is drawn as this one. It
-    /// reads 2301 pixels to each side, so the input of one blur over a window
+    /// as content zoomed under its filter asks for, is drawn as this one. Along
+    /// the axes it reads 2301 pixels to each side, so the input of a blur over a window
     /// of 3500 fits a texture of 8192. [`MAX_HALVINGS`](Self::MAX_HALVINGS)
     /// halvings leave it a kernel within [`MAX_RADIUS`](Self::MAX_RADIUS).
     pub const MAX_SIGMA: f64 = 540.0;
@@ -89,6 +89,22 @@ impl BlurAxis {
     /// The device pixels a texel covers once the axis is halved.
     pub(super) fn texel(self) -> f64 {
         f64::from(1_u32 << self.halvings)
+    }
+
+    /// The halvings of this axis that give each pixel of the result a deviation of at most `most`
+    /// device pixels of their own.
+    pub(super) fn halvings_within(self, most: f64) -> u32 {
+        let added =
+            |halvings: u32| (Self::LEVEL_VARIANCE / 3.0) * (4.0_f64.powi(halvings as i32) - 1.0);
+        (1..=self.halvings)
+            .take_while(|&halvings| added(halvings) <= most * most)
+            .last()
+            .unwrap_or(0)
+    }
+
+    /// The axis halved `halvings` times.
+    pub(super) fn halved(self, halvings: u32) -> Self {
+        Self { halvings, ..self }
     }
 
     /// The variance the levels leave to be drawn of a blur of `sigma` device pixels, in the
