@@ -23,7 +23,6 @@ use flui_foundation::{
     FrameEpoch, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration, SystemClock,
     UiRuntimeId,
     geometry::{DeviceSize, Point, Rect},
-    panic::payload_text,
 };
 use flui_layer::{
     DamageRect, DamageRegion, FullReason, Region, Scene, SceneBuilder, SceneSnapshot,
@@ -135,7 +134,7 @@ impl Shown {
         let Some(SlotFailure::Panicked(payload)) = failure else {
             panic!("a frame that unwinds is {settled:?} with the panic, not {failure:?}");
         };
-        assert_eq!(payload_text(payload.as_ref()), Some(UNWOUND));
+        assert_eq!(payload.text(), Some(UNWOUND));
         settled
     }
 

@@ -870,6 +870,14 @@ fn keyboard_focus_contracts() {
                 crate::keyboard_focus::routes::go_back_pops_and_honours_root_pop_scope,
             ),
             (
+                "keyboard_focus::routes::a_page_pushed_as_another_leaves_takes_the_focus",
+                crate::keyboard_focus::routes::a_page_pushed_as_another_leaves_takes_the_focus,
+            ),
+            (
+                "keyboard_focus::routes::a_back_during_a_refusal_goes_no_further",
+                crate::keyboard_focus::routes::a_back_during_a_refusal_goes_no_further,
+            ),
+            (
                 "raw_button::raw_button_activates_from_the_keyboard",
                 crate::raw_button::raw_button_activates_from_the_keyboard,
             ),
@@ -1461,6 +1469,7 @@ fn navigator_and_overlay() {
             ("navigator::local_history::local_history_removal_writes_after_the_flush", crate::navigator::local_history::local_history_removal_writes_after_the_flush),
             ("navigator::local_history::a_panicking_removal_does_not_lose_the_next", crate::navigator::local_history::a_panicking_removal_does_not_lose_the_next),
             ("navigator::local_history::an_unmounted_navigators_owed_removal_is_severed", crate::navigator::local_history::an_unmounted_navigators_owed_removal_is_severed),
+            ("navigator::local_history::an_unmounting_navigator_completes_what_is_awaited", crate::navigator::local_history::an_unmounting_navigator_completes_what_is_awaited),
             ("navigator::navigator_pop_removes_top_route_and_completes_result", crate::navigator::navigator_pop_removes_top_route_and_completes_result),
             ("navigator::navigator_push_builds_new_route_and_rearranges_overlay", crate::navigator::navigator_push_builds_new_route_and_rearranges_overlay),
             ("navigator::pop_scope_vetoes_maybe_pop_but_not_programmatic_pop", crate::navigator::pop_scope_vetoes_maybe_pop_but_not_programmatic_pop),

@@ -237,6 +237,19 @@ impl Drop for InFlight<'_> {
     }
 }
 
+/// Restores the arena's dispatched input sequence when a dispatch scope ends
+/// or unwinds.
+struct DispatchedGuard<'a> {
+    arena: &'a GestureArena,
+    outer: Option<DispatchedInput>,
+}
+
+impl Drop for DispatchedGuard<'_> {
+    fn drop(&mut self) {
+        self.arena.set_dispatched(self.outer);
+    }
+}
+
 struct DetachedPointerSequence {
     cached: Option<CachedPointerRoute>,
     /// The terminal the regions that heard the contact's down are owed.
@@ -924,22 +937,8 @@ impl GestureBinding {
         F: FnOnce(Offset<f64>) -> H,
         H: Into<DownHit>,
     {
-        // A nested dispatch from a callback reports its own sequence, then
-        // hands this one back, also when it unwinds.
-        struct Restore<'a> {
-            arena: &'a GestureArena,
-            outer: Option<DispatchedInput>,
-        }
-        impl Drop for Restore<'_> {
-            fn drop(&mut self) {
-                self.arena.set_dispatched(self.outer);
-            }
-        }
         let arena = self.arena.arena();
-        let restore = Restore {
-            outer: arena.set_dispatched(None),
-            arena,
-        };
+        let restore = self.scoped_dispatched();
         self.dispatch_pointer_kernel(surface, event, |at| Into::<DownHit>::into(hit_test_fn(at)));
         let outcome = DispatchOutcome {
             sequence: crate::events::PointerEventExt::pointer_id(event)
@@ -947,6 +946,16 @@ impl GestureBinding {
         };
         drop(restore);
         outcome
+    }
+
+    /// Save the currently dispatched input sequence and restore it on drop,
+    /// including on unwind.
+    fn scoped_dispatched(&self) -> DispatchedGuard<'_> {
+        let arena = self.arena.arena();
+        DispatchedGuard {
+            outer: arena.set_dispatched(None),
+            arena,
+        }
     }
 
     fn dispatch_pointer_kernel<F>(
@@ -1127,6 +1136,12 @@ impl GestureBinding {
                         .contacts
                         .is_current(snapshot.pointer_id, snapshot.sequence)
                     {
+                        let _dispatched = self.scoped_dispatched();
+                        self.publish_contact_sequence(
+                            snapshot.pointer_id,
+                            snapshot.sequence.0,
+                            snapshot.surface,
+                        );
                         let _in_flight = self.deliver_packet_of(snapshot.pointer_id);
                         let delivered = self.dispatch_event_with_capture(
                             &event,
@@ -1150,6 +1165,7 @@ impl GestureBinding {
                 let ResamplerSnapshot {
                     pointer_id,
                     sequence,
+                    surface,
                     token,
                     resampler,
                     capture,
@@ -1157,6 +1173,8 @@ impl GestureBinding {
                 let delivery = capture.begin_delivery();
                 resampler.sample(sample_time, next_sample_time, |resampled| {
                     if self.contacts.is_current(pointer_id, sequence) {
+                        let _dispatched = self.scoped_dispatched();
+                        self.publish_contact_sequence(pointer_id, sequence.0, surface);
                         let _in_flight = self.deliver_packet_of(pointer_id);
                         let delivered = self.dispatch_event(&resampled, token.as_ref());
                         keep_first(&mut first_panic, delivered, "resampled pointer move");
@@ -1188,6 +1206,8 @@ impl GestureBinding {
             match pending {
                 PendingMove::Contact { event, sequence } => {
                     if self.contacts.is_current(pointer_id, sequence) {
+                        let _dispatched = self.scoped_dispatched();
+                        self.publish_contact_sequence(pointer_id, sequence.0, key.0);
                         let _in_flight = self.deliver_packet_of(pointer_id);
                         let delivered = self.dispatch_on_cached_route(pointer_id, &event);
                         keep_first(&mut first_panic, delivered, "coalesced contact move");
@@ -1293,8 +1313,12 @@ impl GestureBinding {
     fn retire_closed(&self, mode: CloseMode) {
         let _draining = self.close.draining();
         let mut failure = ClosePanic::for_close(mode, self.close.tombstone().clone());
-        self.scrolls.drain();
+        let drained_scrolls = self.scrolls.drain();
         let native_sequences = self.pan_zooms.drain();
+        for contact in drained_scrolls {
+            failure.invoke(|| scroll_contact::retire_contact(&contact));
+            failure.retire(contact);
+        }
         if !failure.preserving() {
             failure.invoke(|| {
                 self.drain_capture_losses(None).resume();
@@ -1395,13 +1419,14 @@ impl GestureBinding {
     /// mouse tracker) is untouched: a pointer can keep hovering an unfocused window.
     pub fn cancel_active_pointers(&self) {
         self.dispatch(|| {
-            self.scrolls.drain();
+            let drained_scrolls = self.scrolls.drain();
             let native_sequences = self.pan_zooms.drain();
             // Forget the refusals of earlier contacts first: the capture
             // losses drained next, and the contacts cancelled below, record
             // refusals of their own that must survive this call.
             self.contacts.reset_refusals();
             let mut first_panic = self.drain_capture_losses(None);
+            scroll_contact::retire_contacts(drained_scrolls, &mut first_panic);
             let contacts = self.contacts.contacts(None);
             pan_zoom_sequences::retire_sequences(native_sequences, &mut first_panic);
             // A swipe the platform will not end for an unfocused window ends
@@ -1431,6 +1456,7 @@ impl GestureBinding {
                 // panic resumes (the same all-work-first posture the kernel
                 // itself has within one sequence).
                 let delivered = caught(|| {
+                    let _dispatched = self.scoped_dispatched();
                     self.handle_pointer_event_after_signal_withdrawal(
                         contact.surface,
                         &cancel,
@@ -1798,16 +1824,27 @@ impl GestureBinding {
                     } else {
                         (fresh_hit_test, PointerMotionKind::Hover)
                     };
-                    self.queue_pending_move(
-                        (surface, pointer_id),
-                        PendingMove::Hover {
-                            event: event.clone(),
-                            hit_test,
-                        },
-                    );
+                    let queued = caught(|| {
+                        self.queue_pending_move(
+                            (surface, pointer_id),
+                            PendingMove::Hover {
+                                event: event.clone(),
+                                hit_test,
+                            },
+                        );
+                    });
+                    keep_first(&mut retired, queued, "queued hover move");
                     if self.is_hover_frozen() {
-                        drop(hover);
-                        self.mouse_tracker.follow_frozen_on(surface, event);
+                        keep_first(
+                            &mut retired,
+                            caught(|| drop(hover)),
+                            "frozen hover annotation drop",
+                        );
+                        keep_first(
+                            &mut retired,
+                            caught(|| self.mouse_tracker.follow_frozen_on(surface, event)),
+                            "frozen hover tracking",
+                        );
                     } else if let Some(hover) = hover {
                         let delivered = caught(|| {
                             self.mouse_tracker
@@ -2284,6 +2321,7 @@ impl GestureBinding {
         pointer_id: PointerId,
         end: TapEnd,
     ) -> DetachedPointerSequence {
+        self.arena.arena().release_motion_latch(pointer_id);
         let (cached, tap) = match self.contacts.detach(pointer_id) {
             Some(removed) => {
                 let (route, owed) = removed.end(end);
@@ -2339,8 +2377,11 @@ impl GestureBinding {
                 contact.time,
                 CancelReason::CaptureLost,
             ));
+            let dispatched = self.scoped_dispatched();
+            self.publish_contact_sequence(pointer.id, contact.sequence.0, contact.surface);
             let delivered = self.finish_terminal_sequence(&cancel, detached);
             keep_first(&mut first, delivered, "released pointer capture");
+            drop(dispatched);
             drop(guard);
         }
         first
@@ -2471,7 +2512,7 @@ impl GestureBinding {
                     self.dispatch_on_cached_route(pointer_id, event)
                 }
                 Some(PendingMove::Hover { event, hit_test }) => {
-                    self.dispatch_ephemeral(event, hit_test)
+                    self.dispatch_ephemeral_with_hover_interleaved(event, hit_test)
                 }
                 _ => FirstPanic::new(),
             }) {
@@ -2519,7 +2560,9 @@ impl GestureBinding {
                     cached.time,
                     CancelReason::Superseded,
                 ));
-                // The cancellation belongs to the old contact's sequence.
+                // The cancellation belongs to the old contact's sequence; guard
+                // so an early refusal in `arm_down` never leaks the old sequence.
+                let _dispatched = self.scoped_dispatched();
                 self.publish_contact_sequence(pointer_id, cached.sequence.0, cached.surface);
                 let delivered = self.finish_terminal_sequence(&cancel, detached);
                 self.arena.arena().release_motion_latch(pointer_id);
@@ -2708,9 +2751,10 @@ impl GestureBinding {
 
     /// Detach and clean every interrupted pointer transaction.
     fn clear_all_pointer_state_capturing_panic(&self) -> FirstPanic {
-        self.scrolls.drain();
+        let drained_scrolls = self.scrolls.drain();
         let native_sequences = self.pan_zooms.drain();
         let mut first_panic = self.drain_capture_losses(None);
+        scroll_contact::retire_contacts(drained_scrolls, &mut first_panic);
         let mut owed_taps: SmallVec<[OwedTap; 2]> = SmallVec::new();
         let cached_routes: Vec<_> = self
             .contacts
@@ -2853,10 +2897,11 @@ impl GestureBinding {
     /// [`dispatch_ephemeral`](Self::dispatch_ephemeral)'s ordinary-targets-only
     /// walk followed by a separate full pass over mouse regions.
     ///
-    /// Used only for the coalesced hover-move arm of
-    /// [`flush_pending_moves_kernel`](Self::flush_pending_moves_kernel): a
-    /// hover move never has a cached Down route, so this — like
-    /// [`dispatch_ephemeral`](Self::dispatch_ephemeral) — resolves and
+    /// Used for the coalesced hover-move arm of
+    /// [`flush_pending_moves_kernel`](Self::flush_pending_moves_kernel) and for
+    /// flushing a mismatched prior hover move in [`queue_pending_move`](Self::queue_pending_move):
+    /// a hover move never has a cached Down route, so this, like
+    /// [`dispatch_ephemeral`](Self::dispatch_ephemeral), resolves and
     /// releases everything within this one call, then still runs the root
     /// pointer router after the walk (the binding is the path's
     /// least-specific entry and routes the event last).

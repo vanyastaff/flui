@@ -10,7 +10,7 @@
 
 use flui_foundation::PopupId;
 
-use crate::popup::PopupEvent;
+use crate::popup::{PopupEvent, PopupSurfaceChange};
 use crate::{DispatchEventResult, FrameRequest, PlatformInput};
 
 /// What a [`WindowHandler`] answers when its window is asked to close.
@@ -94,6 +94,15 @@ pub trait WindowHandler {
     /// platform needs the answer.
     fn input(&self, event: PlatformInput) -> DispatchEventResult;
 
+    /// [`input`](Self::input) that popup `id` of this window reported (ADR-0536 §6): the user
+    /// pointed at its surface, or typed while the keyboard was in it.
+    ///
+    /// Positions count from the corner of the popup's page, in logical pixels. It is delivered in
+    /// the window's causal FIFO, in order with the window's own input, and answered as that is.
+    /// A drag over the popup is the window's: it is reported through [`input`](Self::input), at a
+    /// point of the window's content.
+    fn popup_input(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult;
+
     /// The window published a new [`WindowState`](crate::WindowState): one
     /// call per revision, whichever facts changed, and no payload: the handler
     /// reads the snapshot and compares it with the one it saw last. A host
@@ -157,6 +166,16 @@ pub trait WindowHandler {
     /// it answers. A popup that left because its window was hidden, minimized
     /// or closed, or lost the capability, is not reported: the snapshot is.
     fn popup(&self, id: PopupId, event: PopupEvent);
+
+    /// Popup `id` of this window has a surface to be drawn on, or is about to lose it
+    /// (ADR-0536 §5).
+    ///
+    /// The host calls it on the thread that opened the window, not from the window's FIFO: a
+    /// renderer has let go of a surface when a
+    /// [`Release`](PopupSurfaceChange::Release) returns. It names every surface it showed in a
+    /// release before it destroys the native one, whoever closed the popup, the window's own close
+    /// among them.
+    fn popup_surface_changed(&self, id: PopupId, change: PopupSurfaceChange);
 }
 
 #[cfg(test)]

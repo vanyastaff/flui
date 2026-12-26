@@ -295,7 +295,7 @@ impl<B: RasterBackend> Turn<'_, B> {
         let answer = self
             .shared
             .ask_backend(&mut caught, || call(self.backend, self.slot.id));
-        if let Some(payload) = caught.into_payload() {
+        if let Some(payload) = caught.into_caught() {
             self.failures.join(SlotFailure::Panicked(payload));
         }
         answer

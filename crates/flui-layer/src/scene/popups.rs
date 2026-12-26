@@ -64,6 +64,11 @@ impl Popups {
         pages.find(|(id, _)| *id == popup).map(|(_, at)| *at)
     }
 
+    /// Whether the scene shows any.
+    pub(crate) fn is_shown(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
     /// Notes which pages `changes` of `base` changed in `next`, which has its id and its indexes.
     ///
     /// It costs the entries that stand directly in the content of each popup's layer where that
@@ -266,10 +271,11 @@ fn run(
         (top.get(), content.scope_end(top.get()))
     });
     std::iter::from_fn(move || {
-        while content
-            .popups()
-            .iter()
-            .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
+        while at < end
+            && content
+                .popups()
+                .iter()
+                .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
         {
             at = content.scope_end(at);
         }

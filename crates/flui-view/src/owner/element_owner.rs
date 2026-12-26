@@ -34,7 +34,7 @@ use std::{
     sync::Arc,
 };
 
-use std::any::{Any, TypeId};
+use std::any::TypeId;
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, ElementId, RenderId, ViewKey};
@@ -693,16 +693,19 @@ impl ElementOwner<'_> {
     /// [`Self::push_recovered_panic`] (which logs at error level itself, so
     /// this never double-logs). `site` is where the element's view was
     /// created, kept on the record because the element may be gone by the
-    /// time it is drained.
+    /// time it is drained. Records nothing when `caught` holds no panic.
     pub(crate) fn record_hook_panic(
         &mut self,
         element: Option<ElementId>,
         site: CreationSite,
         view_type_id: TypeId,
         hook: LifecycleHook,
-        payload: &(dyn Any + Send),
+        caught: &FirstPanic,
         context: impl Into<String>,
     ) {
+        let Some(payload) = caught.held() else {
+            return;
+        };
         let Some(element) = element else {
             let error = FrameworkError::from_panic(payload, context);
             tracing::error!(
@@ -721,6 +724,7 @@ impl ElementOwner<'_> {
                 view_type_id,
                 hook,
                 payload,
+                caught.held_location(),
                 context,
             )
             .with_site(site),
@@ -738,16 +742,20 @@ impl ElementOwner<'_> {
     /// allowing the outer seam to emit its coarser recovery record. The
     /// staged record's single trace is transaction-neutral because the
     /// containing seam has not yet committed its substitute. `site` is where
-    /// the element's view was created.
+    /// the element's view was created. Stages nothing when `caught` holds no
+    /// panic, and leaves the handoff as it was.
     pub(crate) fn record_armed_lifecycle_panic(
         &mut self,
         element: Option<ElementId>,
         site: CreationSite,
         view_type_id: TypeId,
         hook: LifecycleHook,
-        payload: &(dyn Any + Send),
+        caught: &FirstPanic,
         context: impl Into<String>,
     ) {
+        let Some(payload) = caught.held() else {
+            return;
+        };
         let handoff = self.lifecycle_panic_handoff.take();
         if !matches!(handoff, LifecyclePanicHandoff::Armed) {
             self.lifecycle_panic_handoff.set(handoff);
@@ -765,6 +773,7 @@ impl ElementOwner<'_> {
                 view_type_id,
                 hook,
                 payload,
+                caught.held_location(),
                 context,
             )
             .with_site(site),
@@ -915,7 +924,8 @@ mod tests {
     fn lifecycle_panic_handoff_stages_then_commits() {
         let mut owner = BuildOwner::new();
         let mut handle = owner.element_owner_mut();
-        let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
+        let mut caught = FirstPanic::new();
+        caught.record(Box::new("boom"));
         let element = ElementId::new(1);
 
         assert!(handle.take_staged_lifecycle_panic().is_none());
@@ -925,7 +935,7 @@ mod tests {
             CreationSite::unknown(),
             TypeId::of::<()>(),
             LifecycleHook::Activate,
-            payload.as_ref(),
+            &caught,
             "direct activation",
         );
         assert!(handle.take_staged_lifecycle_panic().is_none());
@@ -940,7 +950,7 @@ mod tests {
             CreationSite::unknown(),
             TypeId::of::<()>(),
             LifecycleHook::Activate,
-            payload.as_ref(),
+            &caught,
             "bounded activation without an element id",
         );
         assert!(handle.take_staged_lifecycle_panic().is_none());
@@ -955,7 +965,7 @@ mod tests {
             CreationSite::unknown(),
             TypeId::of::<()>(),
             LifecycleHook::Activate,
-            payload.as_ref(),
+            &caught,
             "bounded activation",
         );
         handle.record_armed_lifecycle_panic(
@@ -963,7 +973,7 @@ mod tests {
             CreationSite::unknown(),
             TypeId::of::<String>(),
             LifecycleHook::Activate,
-            payload.as_ref(),
+            &caught,
             "outer behavior catch",
         );
         assert!(

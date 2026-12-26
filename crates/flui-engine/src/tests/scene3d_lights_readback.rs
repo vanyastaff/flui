@@ -447,7 +447,7 @@ fn partial_metallic_direct_brdf_avoids_double_attenuation_and_srgb_target_linear
         srgb_painter.begin_frame().expect("begin sRGB frame");
         {
             let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut srgb_painter);
-            crate::layers::walk::record_scene(
+            crate::layers::recorder::record_scene(
                 scene.version(),
                 None,
                 crate::record::cache::CachePolicy::Enabled,

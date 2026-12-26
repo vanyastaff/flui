@@ -2,6 +2,7 @@
 
 mod dispatch;
 mod export;
+mod popups;
 mod record;
 mod role;
 #[cfg(any(test, feature = "testing"))]
@@ -15,8 +16,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use flui_foundation::geometry::{DevicePixelRatio, Size};
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::popup::PopupArea;
 use flui_platform::{
     AdmittedCommand, ApplyError, CloseDecision, Cursor, CursorError, CursorGrab, NormalGeometry,
     PlatformFailure, PlatformTextInput, PlatformWindow, SizeConstraints, Unsupported,
@@ -37,6 +40,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use web_time::Instant;
 
 use export::{Exports, PendingExport};
+use popups::Popups;
 use record::{Stage, Told, ToplevelRecord};
 use role::{RoleMaker, Roles, ShownToplevels};
 use surface::{PresentedTo, SurfaceHandle, WaylandDisplay, WaylandRedraw, WaylandSurface};
@@ -46,7 +50,7 @@ use super::client_frame::surfaces::{ClientFrame, FrameGlobals, FrameRecord, Titl
 use super::client_frame::{self, Action, Frame, FramelessChrome, Look, Offers};
 use super::configure::{
     Activation, Sizing, ToplevelStates, capabilities, clamp, icon_reported, pointer_reported,
-    protocol_extent, screen_reported,
+    popups_reported, protocol_extent, screen_reported,
 };
 use super::decoration::{Decoration, Drawn};
 use super::frame::{Overdue, Sight, first_live};
@@ -217,6 +221,8 @@ pub struct WaylandWindow {
     maker: RoleMaker,
     /// The window it belongs to, whose toplevel is its parent.
     owner: Option<WindowId>,
+    /// Its popups on surfaces of their own.
+    popups: Popups,
     /// Whether the window is asked to be shown; its role follows at the
     /// owner's turn ([`Self::settle_role`]).
     visible: Cell<bool>,
@@ -324,6 +330,8 @@ struct Sample<'a> {
     /// The compositor's xdg-shell is version 6 or newer: it tells the window
     /// when it suspends it.
     tells_suspension: bool,
+    /// Its popups go on surfaces of their own.
+    shows_popups: bool,
     /// The compositor takes an icon of the window's own.
     takes_icon: bool,
     /// The compositor keeps a surface's outputs from idling.
@@ -355,6 +363,14 @@ impl Sample<'_> {
             applied.sizing.content(),
         );
         (outputs.first, scale)
+    }
+
+    /// Where the window's popups may go: anywhere the compositor has room on the output it is on.
+    fn popup_area(&self, output: Option<OutputFacts>) -> PopupArea {
+        output
+            .and_then(|output| output.extent)
+            .filter(|_| self.shows_popups)
+            .map_or(PopupArea::Inside, |output| PopupArea::Compositor { output })
     }
 
     /// The read these facts make; a size that is no extent costs it its
@@ -398,7 +414,8 @@ impl Sample<'_> {
                 .with_constraints(applied.constraints)
                 .with_resizable(applied.resizable)
                 .with_frame(applied.reported_frame(decoration))
-                .with_display(output.map(|output| output.display));
+                .with_display(output.map(|output| output.display))
+                .with_popup_area(self.popup_area(output));
             ReportedFacts {
                 metrics: scale::metrics(content, scale),
                 brightness: self.portal.appearance(),
@@ -431,25 +448,28 @@ impl Sample<'_> {
                 } else {
                     WindowInteraction::Unknown
                 },
-                capabilities: screen_reported(
-                    icon_reported(
-                        pointer_reported(
-                            presented::reported(
-                                capabilities(
-                                    applied.told.wm,
-                                    decoration.absence(),
-                                    decoration.app_title_bar_absence(),
-                                    states,
-                                    self.activation,
-                                    self.tells_suspension,
+                capabilities: popups_reported(
+                    screen_reported(
+                        icon_reported(
+                            pointer_reported(
+                                presented::reported(
+                                    capabilities(
+                                        applied.told.wm,
+                                        decoration.absence(),
+                                        decoration.app_title_bar_absence(),
+                                        states,
+                                        self.activation,
+                                        self.tells_suspension,
+                                    ),
+                                    self.reports_presentation,
                                 ),
-                                self.reports_presentation,
+                                self.pointer,
                             ),
-                            self.pointer,
+                            self.takes_icon,
                         ),
-                        self.takes_icon,
+                        self.inhibits_idling,
                     ),
-                    self.inhibits_idling,
+                    self.shows_popups,
                 ),
                 cursor_grab: self.cursor_grab,
                 // xdg-shell keeps no window above or below the others.
@@ -562,6 +582,7 @@ impl WaylandWindow {
             roles: RefCell::new(None),
             maker: RoleMaker::of(&protocol),
             owner: options.owner,
+            popups: Popups::default(),
             visible: Cell::new(options.visible),
             surface_released: Cell::new(false),
             opens_on: Cell::new(
@@ -677,6 +698,7 @@ impl WaylandWindow {
             pointer: self.input.pointer_offer(),
             cursor_grab: self.input.pointer_grab(self.id),
             tells_suspension: self.maker.tells_suspension(),
+            shows_popups: self.maker.shows_popups(),
             takes_icon: self.icons.is_some(),
             inhibits_idling: self.idle_inhibit.is_some(),
             visible: self.visible.get() && !self.closed.get(),
@@ -706,6 +728,7 @@ impl WaylandWindow {
             pointer: PointerOffer::default(),
             cursor_grab: CursorGrab::None,
             tells_suspension: false,
+            shows_popups: false,
             takes_icon: false,
             inhibits_idling: false,
             visible: false,
@@ -1039,17 +1062,20 @@ impl WaylandWindow {
         true
     }
 
+    /// Whether the compositor has shown the window since it has its role.
+    fn is_mapped(&self) -> bool {
+        let applied = self.applied.borrow();
+        applied.configured
+            && (applied.told.stage == Stage::Entered
+                || self.record.frame_shown.load(Ordering::Acquire))
+    }
+
     /// Hand the compositor back the tokens the window was given, each
     /// once, once it has shown the window: a surface it never mapped is
     /// not activated. A window whose compositor takes no activation drops
     /// the launcher's token.
     fn hand_back_tokens(&self) {
-        let mapped = {
-            let applied = self.applied.borrow();
-            applied.configured
-                && (applied.told.stage == Stage::Entered
-                    || self.record.frame_shown.load(Ordering::Acquire))
-        };
+        let mapped = self.is_mapped();
         if mapped {
             self.adopt_owned();
         }
@@ -1347,7 +1373,8 @@ impl WaylandWindow {
         // run user code. Every step runs whichever one before it panics:
         // `closed` is already set, so nothing later releases what this
         // close skips. The first panic resumes at the end.
-        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let mut failure = FirstPanic::new();
+        self.take_popups(&mut failure);
         self.toplevels.remove(self.id);
         failure.contain(|| self.facets.accessibility.detach());
         failure.contain(|| self.facets.text.detach());
@@ -1363,7 +1390,9 @@ impl WaylandWindow {
         // the drag's detach can resume a panic of user code), so the frame
         // and the role objects always go and the handler is always let go
         // of. The first panic resumes at the end.
-        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let mut failure = FirstPanic::new();
+        // Before the window they belong to.
+        self.take_popups(&mut failure);
         self.toplevels.remove(self.id);
         // No later request names a serial the closed window took.
         failure.contain(|| self.last_input.surface_gone(&self.surface.0));
@@ -1418,6 +1447,7 @@ impl Drop for WaylandWindow {
         // still destroys what the window made (a panic out of a drop
         // while unwinding aborts).
         crate::owner::panic_boundary::contain_owner_callback(|| self.delivery.clear());
+        self.drop_popups();
         if let Some(client_frame) = self.client_frame.get_mut().take() {
             client_frame.destroy();
         }
@@ -1502,6 +1532,10 @@ impl PlatformWindow for WaylandWindow {
         match command {
             WindowCommand::Close => {
                 self.close();
+                return Ok(());
+            }
+            WindowCommand::Popup(command) => {
+                self.ask_popup(command);
                 return Ok(());
             }
             WindowCommand::SetTitle(title) => {
@@ -1783,12 +1817,17 @@ impl LoopWindow for WaylandWindow {
         let close_requested = self.carry_out_protocol();
         self.refresh_state();
         self.tell_input_scale();
-        if close_requested {
-            self.ask_close();
+        // A popup's owner that panics leaves the request to close the window to be asked.
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.settle_popups());
+        if close_requested && !self.closed.get() {
+            failure.contain(|| self.ask_close());
         }
-        if !self.closed.get() {
-            self.carry_out_frame();
+        failure.resume();
+        if self.closed.get() {
+            return;
         }
+        self.carry_out_frame();
         if self.record.close_granted.swap(false, Ordering::AcqRel) {
             self.close();
         }
@@ -1926,29 +1965,32 @@ impl host::Window<WaylandLoop> for WaylandWindow {
             told: None,
             answered: false,
         };
-        screen_reported(
-            icon_reported(
-                pointer_reported(
-                    presented::reported(
-                        capabilities(
-                            None,
-                            decoration.absence(),
-                            decoration.app_title_bar_absence(),
-                            ToplevelStates::default(),
-                            if owner.offers_activation() {
-                                Activation::Offered
-                            } else {
-                                Activation::Missing
-                            },
-                            owner.tells_suspension(),
+        popups_reported(
+            screen_reported(
+                icon_reported(
+                    pointer_reported(
+                        presented::reported(
+                            capabilities(
+                                None,
+                                decoration.absence(),
+                                decoration.app_title_bar_absence(),
+                                ToplevelStates::default(),
+                                if owner.offers_activation() {
+                                    Activation::Offered
+                                } else {
+                                    Activation::Missing
+                                },
+                                owner.tells_suspension(),
+                            ),
+                            owner.offers_presentation(),
                         ),
-                        owner.offers_presentation(),
+                        owner.pointer_offer(),
                     ),
-                    owner.pointer_offer(),
+                    owner.shows_icons(),
                 ),
-                owner.shows_icons(),
+                owner.inhibits_idling(),
             ),
-            owner.inhibits_idling(),
+            owner.shows_popups(),
         )
     }
 

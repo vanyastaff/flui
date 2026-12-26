@@ -94,7 +94,7 @@ pub struct SliverTable {
     row: Rc<dyn Fn(usize) -> TableRow>,
     header: Option<TableRow>,
     widest: Option<TableRow>,
-    measured_by: Option<Rc<dyn MeasuredBy>>,
+    measured_by: Vec<Rc<dyn MeasuredBy>>,
     vertical_alignment: TableCellVerticalAlignment,
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
@@ -149,7 +149,7 @@ impl SliverTable {
             row: Rc::new(row),
             header: None,
             widest: None,
-            measured_by: None,
+            measured_by: Vec::new(),
             vertical_alignment: TableCellVerticalAlignment::Top,
             text_baseline: None,
             border: None,
@@ -184,10 +184,10 @@ impl SliverTable {
     }
 
     /// Builder: what the cells are styled by, or the version of the data. The columns are measured
-    /// again when the value is not equal to the one before.
+    /// again when the value is not equal to the one before. Each call adds a value.
     #[must_use]
     pub fn measured_by(mut self, inputs: impl PartialEq + 'static) -> Self {
-        self.measured_by = Some(Rc::new(inputs));
+        self.measured_by.push(Rc::new(inputs));
         self
     }
 
@@ -415,12 +415,9 @@ impl ViewState<SliverTable> for SliverTableState {
         let widest = view.widest.clone().filter(|_| is_by_content(&view.columns));
         let columns = Columns {
             sizes: Rc::clone(&view.columns),
-            content: self.widths.content(
-                &view.columns,
-                view.measured_by.as_ref(),
-                widest.is_some(),
-                ctx,
-            ),
+            content: self
+                .widths
+                .content(&view.columns, &view.measured_by, widest.is_some(), ctx),
             vertical_alignment: view.vertical_alignment,
             text_baseline: view.text_baseline,
             border: view.border,

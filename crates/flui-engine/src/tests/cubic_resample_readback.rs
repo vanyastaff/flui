@@ -450,7 +450,7 @@ fn periodic_blur_without_transform_keeps_viewport_bounded_offscreen() {
     painter.begin_frame().expect("begin frame");
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             scene.version(),
             None,
             crate::record::cache::CachePolicy::Enabled,

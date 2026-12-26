@@ -19,7 +19,8 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
 use flui_platform::popup::{
-    PopupArea, PopupDismissal, PopupEvent, PopupShow, ShownPopups, WorkAreas,
+    PopupArea, PopupDismissal, PopupEvent, PopupShow, PopupSurface, PopupSurfaceChange,
+    ShownPopups, WorkAreas,
 };
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::{
@@ -693,11 +694,19 @@ impl flui_platform::RedrawRequester for HeadlessRedraw {
     }
 }
 
+/// A popup, the size of its surface and the scale it is drawn at.
+type PopupSurfaceKey = (
+    PopupId,
+    flui_foundation::geometry::DeviceSize,
+    flui_foundation::geometry::DevicePixelRatio,
+);
+
 /// A headless window's surface target: there is no native window, so it
 /// answers `Unavailable` always; it counts the frames presented into it and
 /// keeps each one's frame for the simulated window system.
 struct HeadlessSurface {
-    presents: Arc<HeadlessPresents>,
+    /// `None` for the surface of a popup: a present there shows no frame of the window.
+    presents: Option<Arc<HeadlessPresents>>,
     /// Where a keep past the close is recorded
     /// ([`HeadlessHostWindow::kept_past_close`]).
     retirement: crate::owner::window_delivery::Retirement,
@@ -725,7 +734,9 @@ impl flui_platform::SurfaceTarget for HeadlessSurface {
         frame: Option<flui_foundation::FrameStamp>,
         _: flui_platform::SwapChainStatistics,
     ) {
-        self.presents.presenting(frame);
+        if let Some(presents) = &self.presents {
+            presents.presenting(frame);
+        }
     }
 
     /// Records the keep, which may come while the window is still open, and
@@ -863,6 +874,8 @@ struct HeadlessHostWindowState {
     bridge_bounds: Option<ScreenBounds>,
     /// The popups on the screen, in the order they opened.
     popups: ShownPopups,
+    /// Those whose surface the handler was told of, as it was last told.
+    popup_surfaces: Vec<PopupSurfaceKey>,
     /// The open window that owned this window at open, if any.
     owner: Option<WindowId>,
 }
@@ -1234,6 +1247,7 @@ impl HeadlessHostWindow {
             interaction: WindowInteraction::None,
             bridge_bounds: None,
             popups: ShownPopups::default(),
+            popup_surfaces: Vec::new(),
             owner,
         };
         model.size = model.clamp_size(opening.content.get(), &limits);
@@ -1352,9 +1366,47 @@ impl HeadlessHostWindow {
         first.resume();
     }
 
+    /// Tell the handler of the surfaces its popups gained, and before of those they lost: a
+    /// surface goes before the popup is reported gone.
+    fn follow_popup_surfaces(&self, first: &mut FirstPanic) {
+        let (lost, shown) = {
+            let state = &mut *self.state.borrow_mut();
+            let scale = state.scale_factor;
+            let popups = state.popups.as_slice().iter();
+            let now: Vec<PopupSurfaceKey> = popups
+                .map(|show| (show.id, device_size(show.page.size.get(), scale), scale))
+                .collect();
+            let before = std::mem::replace(&mut state.popup_surfaces, now.clone());
+            let held = |id: PopupId| now.iter().any(|(of, ..)| *of == id);
+            let lost: Vec<PopupId> = (before.iter().map(|(id, ..)| *id))
+                .filter(|id| !held(*id))
+                .collect();
+            let shown = now.into_iter().filter(|key| !before.contains(key));
+            (lost, shown.collect::<Vec<_>>())
+        };
+        for popup in lost.into_iter().rev() {
+            let release = PopupSurfaceChange::Release;
+            first.contain(|| self.delivery.dispatch_popup_surface(popup, release));
+        }
+        for (popup, size, scale) in shown {
+            // A handler that heard of another may have closed this one, or changed it again.
+            let key = (popup, size, scale);
+            if !self.state.borrow().popup_surfaces.contains(&key) {
+                continue;
+            }
+            let target = Arc::new(HeadlessSurface {
+                presents: None,
+                retirement: self.delivery.retirement(),
+            });
+            let surface = PopupSurfaceChange::Shown(PopupSurface::new(target, size, scale));
+            first.contain(|| self.delivery.dispatch_popup_surface(popup, surface));
+        }
+    }
+
     /// Report the popups the window took away, or did not show, while it was off
     /// the screen.
     fn report_left_popups(&self, first: &mut FirstPanic) {
+        self.follow_popup_surfaces(first);
         let left = self.state.borrow_mut().popups.take_left();
         for popup in left {
             let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
@@ -1771,6 +1823,18 @@ impl HeadlessHostWindow {
         self.publish_state();
     }
 
+    /// Inject `event` as popup `id` reports it, at a point that counts from the corner of its
+    /// page: the handler's `popup_input` hears it. A popup the window does not show reports
+    /// nothing, and the answer is that of an input nobody took.
+    pub fn inject_popup_event(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult {
+        let shown = (self.state.borrow().popups.as_slice().iter()).any(|shown| shown.id == id);
+        if shown {
+            self.delivery.dispatch_popup_input(id, event)
+        } else {
+            DispatchEventResult::default()
+        }
+    }
+
     /// Simulate the window system placing popup `id` or taking it away: the
     /// handler hears `event`, and a popup dismissed is on the screen no more.
     /// A popup the window does not show has nothing to report.
@@ -1778,7 +1842,10 @@ impl HeadlessHostWindow {
         if !self.state.borrow_mut().popups.report(id, &event) {
             return;
         }
-        self.delivery.dispatch_popup(id, event);
+        let mut first = FirstPanic::new();
+        self.follow_popup_surfaces(&mut first);
+        first.contain(|| self.delivery.dispatch_popup(id, event));
+        first.resume();
     }
 
     /// Move this window to display `id`, as the user dragging it onto another
@@ -1873,7 +1940,7 @@ impl PlatformWindow for HeadlessHostWindow {
     /// counts the frames presented into it ([`Self::pre_present_notifies`]).
     fn surface_target(&self) -> Arc<dyn flui_platform::SurfaceTarget> {
         Arc::new(HeadlessSurface {
-            presents: Arc::clone(&self.presents),
+            presents: Some(Arc::clone(&self.presents)),
             retirement: self.delivery.retirement(),
         })
     }
@@ -2243,7 +2310,20 @@ mod owner_tests {
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
 
+        fn popup_input(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::PlatformInput,
+        ) -> flui_platform::DispatchEventResult {
+            flui_platform::DispatchEventResult::default()
+        }
         fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+        fn popup_surface_changed(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::popup::PopupSurfaceChange,
+        ) {
+        }
     }
 
     #[test]

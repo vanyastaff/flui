@@ -86,7 +86,7 @@ impl Tail {
             Some(last) => {
                 let last = arena.get(last)?;
                 let covered = last.covered();
-                let from = covered.start + self.covered;
+                let from = covered.start.checked_add(self.covered)?;
                 if from > covered.end {
                     return None;
                 }
@@ -104,6 +104,11 @@ impl Tail {
         budget: &mut RecordingBudget,
     ) {
         arena.truncate(budget, self.len);
+        debug_assert_eq!(
+            arena.len(),
+            self.len,
+            "BUG: an arena outlives what a chunk adds to it"
+        );
         if let Some(last) = arena.last_mut() {
             let start = last.covered().start;
             last.cover(start..start + self.covered);
