@@ -24,7 +24,8 @@ use flui_interaction::pointer::PointerDispatch;
 use flui_interaction::{
     binding::GestureBinding,
     gesture::{
-        DragAxis, DragGestureRecognizer, RecognizerSet, ScaleGestureRecognizer, ScaleStartMode,
+        DragAxis, DragGestureRecognizer, LongPressGestureRecognizer, RecognizerSet,
+        ScaleGestureRecognizer, ScaleStartMode,
     },
     ids::PointerId,
     pointer::{HitTestEntry, HitTestResult, InteractionLane, RenderId},
@@ -200,6 +201,161 @@ pub(crate) fn a_swept_earlier_generation_keeps_the_next_contacts_successors() {
     );
     assert!(branch.hand_off(pointer), "the next contact still hands off");
     assert_eq!(log.borrow().last(), Some(&("successor", Accepted)));
+}
+
+/// A fallback that asked for a contact its preferred member still blocked takes it at the next
+/// frame once that member is gone, dropped with nobody to report it, and not only at the Up.
+///
+/// Red-check: let a drain queue the lone default winner alone, and it settles nothing here.
+pub(crate) fn a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
+    let arena = GestureArena::new();
+    let (preferred, fallback) = arena
+        .compose(GestureComposition::RequireFailure)
+        .expect("composition")
+        .into_branches();
+    let log = Log::default();
+    let pointer = id(1);
+    let (first, second, peer) = (
+        probe("preferred", &log),
+        probe("fallback", &log),
+        probe("peer", &log),
+    );
+    let _preferred_entry = preferred.add(pointer, &first);
+    let fallback_entry = fallback.add(pointer, &second);
+    let _peer_entry = arena.add(pointer, &peer);
+    arena.close(pointer);
+    fallback_entry.resolve(Accepted);
+    arena.drain_deferred_resolutions();
+    assert_eq!(*log.borrow(), [], "the preferred member still competes");
+    drop(first);
+    arena.drain_deferred_resolutions();
+    assert_eq!(*log.borrow(), [("peer", Rejected), ("fallback", Accepted)]);
+}
+
+/// What a successor says after its hold won counts at the hand-off, as what it said before does: a
+/// refusal ends its membership at once, and a request puts it before those that did not ask.
+/// Through its entry and through the arena alike.
+///
+/// Red-check: leave the votes of a resolved contest unread, and `one` gets the contact each time.
+pub(crate) fn a_successor_votes_until_its_contact_is_handed_off() {
+    for through in ["entry", "arena", "arena.resolve"] {
+        for vote in [Rejected, Accepted] {
+            let arena = GestureArena::new();
+            let branch = arena.sequenced().expect("sequenced composition");
+            let log = Log::default();
+            let pointer = id(1);
+            let (hold, one, two) = (probe("hold", &log), probe("one", &log), probe("two", &log));
+            let hold_entry = branch.hold().add(pointer, &hold);
+            let one_entry = branch.successor().add(pointer, &one);
+            let two_entry = branch.successor().add(pointer, &two);
+            arena.close(pointer);
+            hold_entry.resolve(Accepted);
+            let (voter, entry) = match vote {
+                Rejected => (&one, &one_entry),
+                Accepted => (&two, &two_entry),
+            };
+            let voter: Rc<dyn GestureArenaMember> = Rc::clone(voter) as _;
+            match (through, vote) {
+                ("entry", _) => entry.resolve(vote),
+                ("arena.resolve", Accepted) => arena.resolve(pointer, Some(&voter)),
+                (_, Accepted) => arena.accept(pointer, &voter),
+                (_, Rejected) => arena.reject(pointer, &voter),
+            }
+            let refused = vote == Rejected;
+            assert_eq!(log.borrow().last() == Some(&("one", Rejected)), refused);
+            assert!(branch.hand_off(pointer));
+            assert_eq!(
+                *log.borrow(),
+                [("hold", Accepted), ("one", Rejected), ("two", Accepted)],
+                "{vote:?} through the {through}"
+            );
+        }
+    }
+}
+
+/// A binding that closes while a contact waits for its hand-off ends that contact: the successor
+/// hears it lost, once, or nothing where the close owes a failure, and a later vote reaches nobody.
+///
+/// Red-check: detach the pointers with a contest alone at the close, and the successor never hears
+/// of it, then is rejected by a vote it casts on a closed arena.
+pub(crate) fn a_close_ends_the_contact_a_successor_waits_for() {
+    use flui_interaction::__runtime::CloseMode;
+    for (mode, told) in [
+        (CloseMode::Ordinary, true),
+        (CloseMode::PreservingFailure, false),
+    ] {
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+        let branch = binding.arena().sequenced().expect("sequenced");
+        let log = Log::default();
+        let pointer = id(1);
+        let (hold, successor) = (probe("hold", &log), probe("successor", &log));
+        let hold_entry = branch.hold().add(pointer, &hold);
+        let successor_entry = branch.successor().add(pointer, &successor);
+        binding.arena().close(pointer);
+        hold_entry.resolve(Accepted);
+        lane.enter(|| flui_interaction::__runtime::close_gestures(&binding, mode));
+        let lost = || {
+            let heard = log.borrow();
+            heard
+                .iter()
+                .filter(|heard| **heard == ("successor", Rejected))
+                .count()
+        };
+        assert_eq!(lost(), usize::from(told), "{mode:?}: at the close");
+        successor_entry.resolve(Rejected);
+        assert!(!branch.hand_off(pointer), "the arena is closed");
+        assert_eq!(lost(), usize::from(told), "{mode:?}: after a late vote");
+    }
+}
+
+/// A drag that got its contact from a long press owns its motion as one that won the arena itself
+/// does: hover freezes under it until the contact ends.
+///
+/// Red-check: hand the contact over without latching it, and hover goes on under the drag.
+pub(crate) fn hover_freezes_under_a_drag_a_long_press_handed_over() {
+    let clock = ManualClock::new();
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
+    let branch = Rc::new(binding.arena().sequenced().expect("sequenced"));
+    let pointer = id(9);
+    let handing = Rc::clone(&branch);
+    let hold = LongPressGestureRecognizer::builder(branch.hold())
+        .on_long_press(move || assert!(handing.hand_off(pointer)))
+        .build();
+    let drag = DragGestureRecognizer::builder(branch.successor(), DragAxis::Free).build();
+    let mut set = RecognizerSet::default();
+    set.attach(&hold);
+    set.attach(&drag);
+    let mut route = HitTestResult::new();
+    let target = lane.enter(|| {
+        lane.dispatch_handle()
+            .register_pointer(move |dispatch| set.dispatch(dispatch))
+            .expect("register target")
+    });
+    route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+    let send = |event: PointerEvent| {
+        lane.enter(|| {
+            binding.handle_pointer_event(&event, |_| route.clone());
+            binding.flush_pending_moves();
+            binding.drain_deferred_arena_resolutions();
+        });
+    };
+    send(down(pointer, at(0.0, 0.0), PointerKind::Mouse));
+    assert!(!binding.is_hover_frozen(), "nothing moves yet");
+    clock.advance(Duration::from_millis(700));
+    lane.enter(|| binding.tick_deadlines());
+    assert!(binding.is_hover_frozen(), "the drag has the contact");
+    send(
+        make_up_event_for_id_with_button(
+            pointer,
+            at(0.0, 0.0),
+            PointerKind::Mouse,
+            PointerButton::PRIMARY,
+        )
+        .expect("finite up"),
+    );
+    assert!(!binding.is_hover_frozen(), "the contact ended");
 }
 
 pub(crate) fn sequenced_successor_fails_with_its_hold() {
