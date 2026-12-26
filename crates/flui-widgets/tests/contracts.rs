@@ -992,6 +992,7 @@ fn selection_area_menu() {
             ("selection_area_menu::an_area_s_long_press_shows_its_toolbar", crate::selection_area_menu::an_area_s_long_press_shows_its_toolbar as fn()),
             ("selection_area_menu::an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection", crate::selection_area_menu::an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection),
             ("selection_area_menu::an_area_s_secondary_click_opens_its_popup", crate::selection_area_menu::an_area_s_secondary_click_opens_its_popup),
+            ("selection_area_menu::a_menu_stays_as_the_page_under_it_is_built_again", crate::selection_area_menu::a_menu_stays_as_the_page_under_it_is_built_again),
             ("selection_area_menu::the_menu_key_and_assistive_technology_open_an_area_s_popup", crate::selection_area_menu::the_menu_key_and_assistive_technology_open_an_area_s_popup),
             ("selection_area_menu::an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go", crate::selection_area_menu::an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go),
             ("selection_area_menu::an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end", crate::selection_area_menu::an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end),
