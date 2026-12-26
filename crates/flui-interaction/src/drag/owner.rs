@@ -1076,6 +1076,10 @@ impl DragOwner {
             let Some(incoming) = state.incoming_mut(presentation, id) else {
                 return;
             };
+            // The hit test may have run the drop.
+            if incoming.dropped {
+                return;
+            }
             if path.is_none() {
                 incoming.held_position = Some(position);
                 return;

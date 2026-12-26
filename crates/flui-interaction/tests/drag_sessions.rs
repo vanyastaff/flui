@@ -4534,39 +4534,52 @@ fn a_recheck_of_a_background_window_leaves_the_answer_standing() {
     });
 }
 
-/// Once an offer dropped, no hover of it answers the OS any more.
+/// Once an offer dropped, no hover of it answers the OS any more: not the window the OS last said
+/// the drag is over, when the drop came through another one.
 ///
-/// Red-check: answer from the window the drag was over whatever its drop is doing, and the OS hears
-/// one more answer while the drop is awaited.
+/// Red-check: ask only whose window the drag is over, in `OfferState::answers` or in
+/// `accepting_gone`, and the OS hears one more answer while the drop is awaited.
 #[test]
 fn no_feedback_follows_a_drop() {
-    in_lane(|f| {
-        let mut a = f.unregistered("A", Some(COPY), None);
-        Rc::get_mut(&mut a).expect("sole").fetch_text = true;
-        f.register(&a, 0.0, 50.0);
-        let _b = f.spot("B", 50.0, 100.0, Some(COPY));
-        let (second, offer) = two_windows(f);
-        f.deliver(
-            f.presentation,
-            DragDropEvent::Dropped {
-                id: offer.id(),
-                action: COPY,
-                position: None,
-            },
-        );
-        assert!(
-            f.source.concluded.borrow().is_empty(),
-            "the fetch is in flight"
-        );
-        let before = f.source.feedback.borrow().len();
-        let _ = f
-            .owner
-            .recheck_resting_offers(second, &mut |_, _| Some(Vec::new()));
-        assert_eq!(
-            f.source.feedback.borrow().len(),
-            before,
-            "{:?}",
-            f.source.feedback.borrow()
-        );
-    });
+    for unmounted in [false, true] {
+        in_lane(|f| {
+            let mut a = f.unregistered("A", Some(COPY), None);
+            Rc::get_mut(&mut a).expect("sole").fetch_text = true;
+            f.register(&a, 0.0, 50.0);
+            let b = f.unregistered("B", Some(COPY), None);
+            let ticket = f.register(&b, 50.0, 100.0);
+            let (second, offer) = two_windows(f);
+            entered(f, second, &offer, 80.0);
+            f.deliver(
+                f.presentation,
+                DragDropEvent::Dropped {
+                    id: offer.id(),
+                    action: COPY,
+                    position: None,
+                },
+            );
+            assert!(
+                f.source.concluded.borrow().is_empty(),
+                "the fetch is in flight"
+            );
+            let before = f.source.feedback.borrow().len();
+            if unmounted {
+                f.dispatch
+                    .unregister_local_payload(ticket)
+                    .expect("registered");
+                f.owner.withdraw_unregistered_answers();
+            } else {
+                let _ = f
+                    .owner
+                    .recheck_resting_offers(second, &mut |_, _| Some(Vec::new()));
+                assert_eq!(count(&f.log, "B:left"), 1, "the recheck reached the hover");
+            }
+            assert_eq!(
+                f.source.feedback.borrow().len(),
+                before,
+                "unmounted: {unmounted}, {:?}",
+                f.source.feedback.borrow()
+            );
+        });
+    }
 }
