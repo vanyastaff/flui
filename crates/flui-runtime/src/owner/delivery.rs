@@ -680,6 +680,9 @@ impl OwnerCore {
     /// Take `popups` away before any work already accepted, which came after the press that closes
     /// them (ADR-0536 §9): each runtime's in a work item of its own, once this one's is back.
     pub(super) fn dismiss_next(&self, popups: Vec<(UiRuntimeId, OpenPopups)>) {
+        if popups.is_empty() {
+            return;
+        }
         let mut state = self.state.borrow_mut();
         if state.closed {
             return;

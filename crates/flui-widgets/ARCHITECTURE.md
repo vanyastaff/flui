@@ -1422,7 +1422,8 @@ panic reaches the caller. Unmounting the area removes its route.
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
 and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
-window, on the monitor the anchor is on, where the window reports its screen, the route then going
+window, on the monitor the anchor is on, where the window reports its screen, or where the compositor
+puts it, where one does and the window reports its output, the route then going
 as the window moves, is resized or leaves the screen, as that monitor goes, or as the user presses in
 another window (ADR-0536 §9);
 elsewhere inside the overlay
@@ -4087,7 +4088,19 @@ so every read of the stack answers nothing, no pop moves it, and the first
 admitted edit replaces it. `RouterHandle::location` and `current` answer an
 `Option` for that state alone.
 
-**Pinned by:** `tests/router_guard.rs`.
+`RouterHandle::recheck` asks about the entries that are on the stack
+(`recheck.rs`). Once the guard has answered it commits the cut before any other
+user code runs: a popup's dismissal, the pages that leave, the go to where the
+guard redirects the entry, or the floor. Each popup above the pages that leave
+is dismissed by itself, so one that panics or pushes a page does not keep the
+next. An entry the guard does not admit has thus left the stack whatever
+panics or navigates after that, the outer navigator shows the blank page over
+an empty stack at each sync, and the next edit or recheck takes a page such a
+panic left off the screen. The state keeps the floor the
+Router mounted with, which a refused bottom entry opens. It is not an edit of a
+run, so a covered run's handle may ask.
+
+**Pinned by:** `tests/router_guard.rs` and `tests/router_guard/recheck.rs`.
 
 ### Every Router page scopes a semantics route, and a labelled route names it
 

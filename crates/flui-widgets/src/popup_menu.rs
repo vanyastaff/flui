@@ -260,7 +260,7 @@ impl Presenter {
 // The menu
 // ============================================================================
 
-/// Where the menu goes on the monitor its popup is on, or else inside the
+/// Where the menu goes on its popup's monitor or output, or else inside the
 /// overlay less the keyboard and the safe
 /// area: hanging from its anchor towards the reading direction's trailing
 /// side and down, flipped across the anchor on an axis without room (over

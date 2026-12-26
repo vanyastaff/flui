@@ -23,7 +23,7 @@ mod popup;
 mod screen_hold;
 
 use popup::Popups;
-pub use popup::{ShowPopupError, WindowPopup};
+pub use popup::{PopupPlace, ShowPopupError, WindowPopup};
 pub use screen_hold::ScreenHold;
 use screen_hold::ScreenHolds;
 
