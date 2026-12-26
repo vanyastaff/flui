@@ -26,7 +26,7 @@ use flui_testing::scenario::Tester;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Nested, Outlet, PageHandle, PopScope, PopupRoute, Restore, RouterError, SizedBox,
+    Nested, Outlet, PageHandle, PopScope, PopupRoute, Restore, ResultType, RouterError, SizedBox,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -45,9 +45,9 @@ enum AppRoute {
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum PaneRoute {
-    #[route("/")]
+    #[route("/", returns = bool)]
     Index,
-    #[route("/privacy")]
+    #[route("/privacy", returns = u32)]
     Privacy,
     #[route("/privacy/log")]
     Log,
@@ -264,7 +264,34 @@ fn a_nested_push_delivers_its_pages_result() {
         .expect("the run takes the push");
     settle(&mut t);
     assert_eq!(run.pop_with(7_u32), Ok(true));
-    assert_eq!(result.try_take(), Some(Ok(Some(7))));
+    assert_eq!(result.try_take(), Some(Some(7)));
+}
+
+#[test]
+fn a_replaced_bottom_entry_takes_its_result_with_it() {
+    let (mut t, seen) = open(vec![AppRoute::Home]);
+    let first = seen
+        .router()
+        .push_for_result::<bool>(settings(PaneRoute::Index))
+        .expect("the Router takes the push");
+    settle(&mut t);
+    let shell = seen.outer_ids();
+    let run = seen.settings();
+    assert_eq!(run.replace(PaneRoute::Privacy), Ok(()));
+    assert_eq!(first.try_take(), Some(None), "its entry has left");
+    settle(&mut t);
+    assert_eq!(seen.outer_ids(), shell, "the shell stays");
+    // The shell now shows an entry that returns another type.
+    assert_eq!(
+        run.pop_with(true),
+        Err(RouterError::ResultType {
+            declared: ResultType::of::<u32>(),
+            asked: ResultType::of::<bool>(),
+        })
+    );
+    assert_eq!(run.pop_with(7_u32), Ok(true));
+    settle(&mut t);
+    assert_eq!(seen.stack(), [AppRoute::Home]);
 }
 
 #[test]

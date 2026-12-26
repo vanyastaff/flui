@@ -8,7 +8,7 @@ use std::any::TypeId;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_view::navigation::{RouteParseError, RoutePath};
 use flui_widgets::__derive::Nest;
-use flui_widgets::{Nested, Routable};
+use flui_widgets::{Nested, ResultType, Routable};
 use proptest::prelude::*;
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -1016,4 +1016,48 @@ fn two_nests_of_one_child_type_round_trip() {
     assert_eq!(admin_site.prefix(&admin), Some(location("/admin")));
     assert_eq!(me_site.prefix(&admin), None);
     assert!(AccountRoute::Home.__nest_site().is_none());
+}
+
+#[test]
+fn a_variant_returns_what_it_declares_and_a_nest_what_its_child_does() {
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Outer {
+        #[route("/")]
+        Home,
+        #[route("/pick/:id", returns = Vec<String>)]
+        Pick { id: u32 },
+        #[nest("/pane")]
+        Pane(Nested<Pane>),
+        #[nest("/org/:org")]
+        Org { org: u32, pane: Nested<Pane> },
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Pane {
+        #[route("/", returns = u8,)]
+        Index,
+        #[route("/plain")]
+        Plain,
+    }
+    let unit = ResultType::of::<()>();
+    for (route, returns) in [
+        (Outer::Home, unit),
+        (Outer::Pick { id: 1 }, ResultType::of::<Vec<String>>()),
+        (
+            Outer::Pane(Nested::new(Pane::Index)),
+            ResultType::of::<u8>(),
+        ),
+        (Outer::Pane(Nested::new(Pane::Plain)), unit),
+        (
+            Outer::Org {
+                org: 1,
+                pane: Nested::new(Pane::Index),
+            },
+            ResultType::of::<u8>(),
+        ),
+    ] {
+        assert_eq!(route.result_type(), returns, "{route:?}");
+        assert_eq!(Outer::from_path(&route.to_path()), Ok(route));
+    }
+    assert_eq!(TestRoute::Home.result_type(), unit, "none declared");
+    assert_ne!(ResultType::of::<u8>(), unit);
 }

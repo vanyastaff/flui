@@ -51,7 +51,7 @@ enum AppRoute {
 enum ShopRoute {
     #[route("/")]
     Front,
-    #[route("/cart")]
+    #[route("/cart", returns = u32)]
     Cart,
     #[nest("/item/:item")]
     Item { item: u32, route: Nested<ItemRoute> },
@@ -76,7 +76,7 @@ enum ItemRoute {
 enum PhotoRoute {
     #[route("/")]
     Grid,
-    #[route("/:id")]
+    #[route("/:id", returns = i32)]
     Photo { id: u32 },
 }
 
@@ -926,7 +926,7 @@ fn a_result_pushed_at_an_inner_level_is_delivered_by_its_pop() {
     app.settle();
     assert_eq!(app.seen.page("photo 4").pop_with(9), Ok(true));
     app.settle();
-    assert_eq!(photo.try_take(), Some(Ok(Some(9))));
+    assert_eq!(photo.try_take(), Some(Some(9)));
     assert_eq!(handle(&app.seen.app).stack(), deep());
 }
 
@@ -1136,7 +1136,7 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     assert!(pushed.try_take().is_none(), "its page is on the stack");
     assert_eq!(router.pop_with(7_u32), Ok(true));
     app.settle();
-    assert_eq!(pushed.try_take(), Some(Ok(Some(7))));
+    assert_eq!(pushed.try_take(), Some(Some(7)));
 
     // A pop from there takes the entry of that page.
     let mut app = App::open(stack.clone());

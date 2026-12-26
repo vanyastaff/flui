@@ -850,7 +850,7 @@ fn a_go_whose_page_fails_to_build_changes_nothing() {
 }
 
 #[test]
-fn a_push_into_a_run_no_outlet_placed_yet_resolves_without_its_value() {
+fn a_push_into_a_run_no_outlet_placed_yet_resolves_to_its_value() {
     let (mut t, seen, _) = open(vec![AppRoute::Home]);
     let router = seen.router();
     router
@@ -867,8 +867,8 @@ fn a_push_into_a_run_no_outlet_placed_yet_resolves_without_its_value() {
     );
     assert_eq!(
         privacy.try_take(),
-        Some(Ok(None)),
-        "an entry no page showed leaves without the value"
+        Some(Some(42)),
+        "the entry owns the result, whether a page showed it or not"
     );
     settle(&mut t);
     assert_eq!(seen.outer_pages(), 2, "the shell stays");
@@ -1468,13 +1468,13 @@ fn a_result_of_an_entry_no_outlet_placed_waits_for_that_entry_to_leave() {
     let privacy = push(SettingsRoute::Privacy);
     let security = push(SettingsRoute::Security);
     assert_eq!(router.pop(), Ok(true));
-    assert_eq!(security.try_take(), Some(Ok(None)));
+    assert_eq!(security.try_take(), Some(None));
     assert_eq!(privacy.try_take(), None, "Privacy is still on the stack");
     settle(&mut t);
     assert_eq!(privacy.try_take(), None);
     assert_eq!(router.pop(), Ok(true));
     settle(&mut t);
-    assert_eq!(privacy.try_take(), Some(Ok(None)));
+    assert_eq!(privacy.try_take(), Some(None));
 
     // A shell popped by its navigator takes the entries it never placed.
     drop(push(SettingsRoute::Index));
@@ -1485,7 +1485,7 @@ fn a_result_of_an_entry_no_outlet_placed_waits_for_that_entry_to_leave() {
         .push_for_result::<i32>(org(1, SettingsRoute::Privacy))
         .expect("the Router takes the push");
     assert!(seen.outer().pop());
-    assert_eq!(unplaced.try_take(), Some(Ok(None)), "its run has left");
+    assert_eq!(unplaced.try_take(), Some(None), "its run has left");
     drop(other);
 }
 
@@ -1501,7 +1501,7 @@ fn a_result_of_an_entry_no_outlet_placed_ends_when_the_router_unmounts() {
     drop(t);
     // The handle is still held, and keeps the entries to read.
     assert_eq!(router.stack().len(), 3);
-    assert_eq!(privacy.try_take(), Some(Ok(None)));
+    assert_eq!(privacy.try_take(), Some(None));
 }
 #[test]
 fn a_go_to_the_stack_shown_tells_nobody() {

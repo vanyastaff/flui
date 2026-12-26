@@ -47,13 +47,13 @@ const VACANT: &str = "does not admit its floor";
 enum AppRoute {
     #[route("/")]
     Home,
-    #[route("/login")]
+    #[route("/login", returns = u32)]
     Login,
-    #[route("/admin")]
+    #[route("/admin", returns = u32)]
     Admin,
-    #[route("/admin/users")]
+    #[route("/admin/users", returns = u32)]
     Users,
-    #[route("/page/:n")]
+    #[route("/page/:n", returns = u32)]
     Page { n: u32 },
     #[nest("/shop")]
     Shop(Nested<ShopRoute>),
@@ -61,7 +61,7 @@ enum AppRoute {
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum ShopRoute {
-    #[route("/")]
+    #[route("/", returns = bool)]
     Front,
     #[route("/vip")]
     Vip,
@@ -277,7 +277,7 @@ fn a_refused_push_leaves_the_stack_and_answers_refused() {
     };
     assert_eq!(router.push(Admin), Err(refused("/admin")));
     assert_eq!(
-        router.push_for_result::<u8>(Admin).map(drop),
+        router.push_for_result::<u32>(Admin).map(drop),
         Err(refused("/admin"))
     );
     assert_eq!(router.replace(Admin), Err(refused("/admin")));
@@ -479,8 +479,31 @@ fn a_redirected_push_for_result_resolves_with_the_targets_value() {
     let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
     assert_eq!(
         result.as_mut().poll(&mut poll),
-        std::task::Poll::Ready(Ok(Some(7)))
+        std::task::Poll::Ready(Some(7))
     );
+}
+
+#[test]
+fn a_redirected_push_for_result_of_another_type_resolves_to_none() {
+    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+        Admin => Guard::Redirect(shop(ShopRoute::Front)),
+        _ => Guard::Allow,
+    });
+    let router = seen.router();
+    let result = router
+        .push_for_result::<u32>(Admin)
+        .expect("the redirect is admitted");
+    app.settle();
+    assert_eq!(seen.stack(), [Home, shop(ShopRoute::Front)]);
+    assert!(
+        matches!(router.pop_with(7_u32), Err(RouterError::ResultType { .. })),
+        "the page there returns a bool"
+    );
+    assert_eq!(result.try_take(), None);
+    assert_eq!(router.pop_with(true), Ok(true));
+    app.settle();
+    assert_eq!(seen.stack(), [Home]);
+    assert_eq!(result.try_take(), Some(None));
 }
 
 #[test]
@@ -1079,7 +1102,7 @@ fn a_vacant_router_answers_no_location_and_takes_a_handles_push() {
     let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
     assert_eq!(
         result.as_mut().poll(&mut poll),
-        std::task::Poll::Ready(Ok(None)),
+        std::task::Poll::Ready(None),
         "the push has a result of its own"
     );
 }

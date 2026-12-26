@@ -21,12 +21,13 @@ use flui_view::{BoxedView, BuildContextExt};
 use crate::navigator::lifecycle::{RetiredValues, Terminal};
 use crate::navigator::page_stack::{PageStack, PagesOf};
 
+use super::entry_result::EntryResult;
 use super::guard::{Guard, GuardFn, Navigation, NavigationCause};
 use super::handle::{RouterError, RouterHandle};
-use super::placement::{Follows, RoutedPage, StartedRuns};
+use super::placement::{EntryPage, Follows, StartedRuns, entry_page};
 use super::restore::Restore;
 use super::routable::Routable;
-use super::run::{EntryKey, Keys, LeaveResult, PushedResult, RunKey, RunPath, RunRecord, Shown};
+use super::run::{EntryKey, Keys, RunKey, RunPath, RunRecord, Shown};
 use super::stack_core::StackCore;
 use crate::SizedBox;
 use crate::navigator::{
@@ -569,6 +570,7 @@ impl<R: Routable> RouterState<R> {
             stack: RefCell::new(Vec::new()),
             pages: RefCell::new(FxHashMap::default()),
             runs: RefCell::new(FxHashMap::default()),
+            results: RefCell::new(Vec::new()),
             keys: Keys::default(),
             page: Terminal::new(Rc::new(RefCell::new(Rc::clone(&router.page)))),
             transitions: Terminal::new(Rc::new(RefCell::new(router.transitions.clone()))),
@@ -700,7 +702,7 @@ impl<R: Routable> RouterState<R> {
             let page = (!continues).then(|| {
                 let shown = entry.page_at(0);
                 let page = self.shared.level_page(None, shown, &entry.route);
-                (shown, page.into_route::<()>())
+                (shown, page)
             });
             if let Some((shown, page)) = page {
                 let id = self.navigator.seed_page(page);
@@ -714,7 +716,7 @@ impl<R: Routable> RouterState<R> {
 
 /// The page the outer navigator shows while the stack is empty. It takes no
 /// time to cover what was there.
-pub(super) fn blank_route() -> PageRoute<()> {
+pub(super) fn blank_route() -> EntryPage {
     let blank = Rc::new(|_: &dyn BuildContext, _: &_, _: &_| SizedBox::shrink().boxed());
     PageRoute::from_builders(blank, None).transition_duration(Duration::ZERO)
 }
@@ -814,18 +816,11 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         drop(self.url.take());
         self.navigator.remove_observer(&self.observer);
         self.navigator.set_pages_of(PagesOf::Released);
-        // The entries stay for a handle to read, but the results of those no
-        // `Outlet` placed end with the tree, as the navigators end theirs.
-        let unplaced: Vec<LeaveResult> = self
-            .shared
-            .runs
-            .borrow_mut()
-            .values_mut()
-            .flat_map(|record| std::mem::take(&mut record.unplaced))
-            .map(|(_, result)| result)
-            .collect();
-        // Held over the drop below, whose panic then loses none of them.
-        let _unplaced = RouterRetiredValues(unplaced);
+        // The entries stay for a handle to read, but their results end with the
+        // tree: no page is left to pop. Held over the drop below, whose panic
+        // then loses none of them.
+        let results = std::mem::take(&mut *self.shared.results.borrow_mut());
+        let _results = RouterRetiredValues(results.into_iter().map(|(_, result)| result).collect());
         // The hook and the guard may hold a handle to this router, which would
         // keep its shared state alive past the unmount; they are retired here,
         // out of their cells, rather than with the shared state.
@@ -910,6 +905,9 @@ pub(super) struct RouterShared<R: Routable> {
     pub(super) pages: RefCell<FxHashMap<RouteId, Shown>>,
     /// The runs the stack holds, each with the `Outlet` registered for it.
     pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord>>,
+    /// The result each entry pushed for one owns, completed once the entry
+    /// has left the stack.
+    pub(super) results: RefCell<Vec<(EntryKey, Box<dyn EntryResult>)>>,
     pub(super) keys: Keys,
     /// Shared with every page's builder, so a new builder reaches pages
     /// already on the stack.
@@ -1006,11 +1004,13 @@ impl<R: Routable> RouterUrlOwner<R> {
             RouterError::RedirectLoop { chain } => NavigationRefused::RedirectLoop(chain),
             // A handle edit parses nothing but `go`'s location, which
             // `navigate` reports as unknown before it gets here; only a run's
-            // handle is refused as `NotCurrent`.
+            // handle is refused as `NotCurrent`, and only a call that names a
+            // type as `ResultType`.
             RouterError::Parse(_)
             | RouterError::Disposed
             | RouterError::NoRouter { .. }
-            | RouterError::NotCurrent => NavigationRefused::NoUrlOwner,
+            | RouterError::NotCurrent
+            | RouterError::ResultType { .. } => NavigationRefused::NoUrlOwner,
         }
     }
 }
@@ -1042,7 +1042,7 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
             match op {
                 NavigationOp::Push(path) => match R::from_path(&path) {
                     Ok(route) => shared
-                        .push(Rc::new(route), None, &mut PushedResult::<()>::new())
+                        .push(Rc::new(route), None, None)
                         .map_err(Refusal::Edit),
                     Err(_) => Err(Refusal::Unknown(path)),
                 },
@@ -1112,6 +1112,7 @@ impl<R: Routable> Drop for RouterShared<R> {
                 .into_values()
                 .collect::<Vec<RunRecord>>(),
         );
+        let results = RetiredValues(std::mem::take(self.results.get_mut()));
         let page = self.page.withdraw();
         let transitions = self.transitions.withdraw();
         let delivery = self.announcer.delivery.get_mut().take();
@@ -1121,6 +1122,7 @@ impl<R: Routable> Drop for RouterShared<R> {
         drop((
             stack,
             runs,
+            results,
             page,
             transitions,
             delivery,
@@ -1145,11 +1147,11 @@ impl<R: Routable> RouterShared<R> {
     /// The page for `route` on the outer navigator, built by the router's
     /// page function: a page named with its path that scopes a semantics
     /// route, and names it when `route` has a label.
-    pub(super) fn page(&self, route: &R) -> RoutedPage {
+    pub(super) fn page(&self, route: &R) -> EntryPage {
         let builder = Terminal::new(Rc::clone(&self.page));
         let value = Terminal::new(route.clone());
         let label = route.semantics_label();
-        RoutedPage::new(
+        entry_page(
             move |ctx| {
                 let page = builder.borrow().clone();
                 page(&value, ctx)
@@ -1208,7 +1210,7 @@ impl<R: Routable> RouterShared<R> {
             *stack = kept;
             RouterRetiredValues(left)
         };
-        let runs = self.prune_runs();
+        let runs = self.prune();
         drop((runs, retired));
     }
 

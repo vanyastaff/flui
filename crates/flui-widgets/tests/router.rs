@@ -22,8 +22,8 @@ use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver, SimpleRoute};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, GestureDetector, PageError, PageHandle, PopupRoute, Restore, RouteAnimation,
-    RouteId, RouteResultError, RouterError, Text,
+    ColoredBox, GestureDetector, PageError, PageHandle, PopupRoute, Restore, ResultType,
+    RouteAnimation, RouteId, RouterError, Text,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -69,6 +69,14 @@ impl Routable for AppRoute {
                 name: name.to_string(),
             }),
             _ => Err(RouteParseError::NoMatch { path: path.clone() }),
+        }
+    }
+
+    fn result_type(&self) -> ResultType {
+        match self {
+            Self::Note { .. } => ResultType::of::<u32>(),
+            Self::NoteEdit { .. } => ResultType::of::<Rc<str>>(),
+            Self::Home | Self::Tag { .. } => ResultType::of::<()>(),
         }
     }
 
@@ -2115,7 +2123,7 @@ pub(crate) fn a_popup_pushed_from_a_page_resolves_to_its_value() {
     let popup = popup_page.borrow().clone().expect("the popup built");
     assert_eq!(popup.pop_with(Rc::<str>::from("yes")), Ok(true));
     settle(&mut laid);
-    assert_eq!(result.try_take(), Some(Ok(Some(Rc::<str>::from("yes")))));
+    assert_eq!(result.try_take(), Some(Some(Rc::<str>::from("yes"))));
     assert!(laid.find_text("Question").is_none());
     assert_eq!(router.stack(), vec![AppRoute::Home]);
 }
@@ -2427,45 +2435,118 @@ pub(crate) fn push_for_result_resolves_to_the_value_the_page_is_popped_with() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
     let result = router
-        .push_for_result::<Rc<str>>(AppRoute::Note { id: 1 })
+        .push_for_result::<Rc<str>>(AppRoute::NoteEdit { id: 1 })
         .expect("mounted router");
     settle(&mut laid);
-    assert!(laid_out_text(&laid, "Note 1"));
+    assert!(laid_out_text(&laid, "Edit 1"));
     assert!(!result.is_completed(), "the page is still on the stack");
 
     assert_eq!(router.pop_with(Rc::<str>::from("saved")), Ok(true));
     settle(&mut laid);
     assert_eq!(router.current(), Some(AppRoute::Home));
-    assert_eq!(result.try_take(), Some(Ok(Some(Rc::<str>::from("saved")))));
+    assert_eq!(result.try_take(), Some(Some(Rc::<str>::from("saved"))));
     assert_eq!(result.try_take(), None, "a value is delivered once");
 
-    assert_eq!(router.pop_with(Rc::<str>::from("refused")), Ok(false));
+    assert_eq!(router.pop_with(()), Ok(false));
     settle(&mut laid);
     assert_eq!(router.stack(), vec![AppRoute::Home]);
 }
 
-/// A page popped with a value of another type still leaves, and its result is
-/// the typed mismatch rather than a silent `None`.
-pub(crate) fn a_router_result_of_another_type_is_a_type_mismatch() {
+/// A push that asks for another type than its route declares is refused, and
+/// nothing is pushed.
+pub(crate) fn push_for_result_of_another_type_is_refused_before_the_push() {
+    let (mut laid, home) = two_screen_app();
+    let router = home.handle();
+    let refused = |declared, asked| RouterError::ResultType { declared, asked };
+    let number = ResultType::of::<u32>();
+    let unit = ResultType::of::<()>();
+
+    let asked = router.push_for_result::<bool>(AppRoute::Note { id: 1 });
+    assert_eq!(
+        asked.map(drop),
+        Err(refused(number, ResultType::of::<bool>()))
+    );
+    let asked = router.push_for_result::<u32>(AppRoute::Tag { name: "a".into() });
+    assert_eq!(asked.map(drop), Err(refused(unit, number)));
+    settle(&mut laid);
+    assert_eq!(router.stack(), vec![AppRoute::Home]);
+    assert_eq!(
+        refused(number, unit).to_string(),
+        "the page returns `u32`, not `()`"
+    );
+}
+
+/// A pop with a value of another type than the top page or popup returns is
+/// refused through either handle: the page stays, its result still waits, and
+/// a value of the type then reaches it.
+pub(crate) fn pop_with_a_value_of_another_type_keeps_the_page() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
     let result = router
         .push_for_result::<u32>(AppRoute::Note { id: 1 })
         .expect("mounted router");
     settle(&mut laid);
+    let top = vec![AppRoute::Home, AppRoute::Note { id: 1 }];
+    let (declared, asked) = (ResultType::of::<u32>(), ResultType::of::<&str>());
 
-    assert_eq!(router.pop_with("not a number"), Ok(true));
-    settle(&mut laid);
-    assert_eq!(router.current(), Some(AppRoute::Home));
     assert_eq!(
-        result.try_take(),
-        Some(Err(RouteResultError::TypeMismatch {
-            expected: std::any::type_name::<u32>(),
-        }))
+        router.pop_with("not a number"),
+        Err(RouterError::ResultType { declared, asked })
     );
+    assert_eq!(router.stack(), top);
+    assert!(!result.is_completed());
+
+    let popup_page = Rc::new(RefCell::new(None));
+    let answer = home
+        .page()
+        .push_popup(recording_popup::<bool>("Sure?", &popup_page));
+    assert_eq!(answer.map(drop), Ok(()));
+    settle(&mut laid);
+    let popup = popup_page.borrow().clone().expect("the popup built");
+    let declared = ResultType::of::<bool>();
+    let number = ResultType::of::<u32>();
+    assert_eq!(
+        popup.pop_with(7_u32),
+        Err(PageError::ResultType {
+            declared,
+            asked: number
+        })
+    );
+    assert_eq!(
+        router.pop_with(7_u32),
+        Err(RouterError::ResultType {
+            declared,
+            asked: number
+        }),
+        "the popup is on top"
+    );
+    assert!(popup.is_current());
+    assert_eq!(router.pop_with(true), Ok(true));
+    settle(&mut laid);
+    assert_eq!(router.stack(), top);
+
+    assert_eq!(router.pop_with(7_u32), Ok(true));
+    settle(&mut laid);
+    assert_eq!(result.try_take(), Some(Some(7)));
 }
 
-/// A page that leaves without a value resolves to `Ok(None)`, whichever way
+/// A page nobody pushed for a result pops with a value of its type, and with
+/// no other.
+pub(crate) fn a_page_nobody_awaits_pops_with_its_own_type() {
+    let (mut laid, home) = two_screen_app();
+    let router = home.handle();
+    assert_eq!(router.push(AppRoute::Note { id: 1 }), Ok(()));
+    settle(&mut laid);
+    assert!(matches!(
+        router.pop_with("not a number"),
+        Err(RouterError::ResultType { .. })
+    ));
+    assert_eq!(router.pop_with(7_u32), Ok(true));
+    settle(&mut laid);
+    assert_eq!(router.stack(), vec![AppRoute::Home]);
+}
+
+/// A page that leaves without a value resolves to `None`, whichever way
 /// it leaves: a plain pop, a replace, a `go` that drops it.
 pub(crate) fn a_page_left_without_a_value_resolves_to_none() {
     type Leave = fn(&RouterHandle<AppRoute>);
@@ -2489,13 +2570,13 @@ pub(crate) fn a_page_left_without_a_value_resolves_to_none() {
         settle(&mut laid);
         leave(&router);
         settle(&mut laid);
-        assert_eq!(result.try_take(), Some(Ok(None)), "left by {leave_by}");
+        assert_eq!(result.try_take(), Some(None), "left by {leave_by}");
     }
 }
 
 /// A page holding a local history entry still leaves when a `go` drops it:
 /// the sweep pops the entry, then the page, and the page's result arrives as
-/// `Ok(None)`. Flutter 3.50.1's `popUntilWithResult` handles the same case by
+/// `None`. Flutter 3.50.1's `popUntilWithResult` handles the same case by
 /// keeping its result from a route that handles a pop internally.
 pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() {
     use crate::navigator::local_history::HandleProbe;
@@ -2532,10 +2613,10 @@ pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() 
     settle(&mut laid);
     assert_eq!(removed.get(), 1, "the entry is popped once");
     assert_eq!(router.stack(), vec![AppRoute::Home], "the page left too");
-    assert_eq!(result.try_take(), Some(Ok(None)));
+    assert_eq!(result.try_take(), Some(None));
 }
 
-/// A result still awaited when its router unmounts resolves to `Ok(None)` and
+/// A result still awaited when its router unmounts resolves to `None` and
 /// wakes its task, so no caller waits for a page that can no longer leave.
 pub(crate) fn an_unmounted_router_resolves_its_pending_results_to_none() {
     use flui_foundation::testing::CountingWaker;
@@ -2556,10 +2637,7 @@ pub(crate) fn an_unmounted_router_resolves_its_pending_results_to_none() {
 
     drop((router, home, laid));
     assert_eq!(wakes.count(), 1, "the awaiting task is woken");
-    assert_eq!(
-        Pin::new(&mut result).poll(&mut context),
-        Poll::Ready(Ok(None))
-    );
+    assert_eq!(Pin::new(&mut result).poll(&mut context), Poll::Ready(None));
 }
 
 /// A waker that panics while its router unmounts leaves the other pending
@@ -2601,8 +2679,8 @@ fn a_panicking_waker_leaves_the_other_unmount_results_delivered() {
     );
     assert_eq!(failing.count(), 1);
     assert_eq!(healthy.count(), 1, "the other task is woken");
-    assert_eq!(first.try_take(), Some(Ok(None)));
-    assert_eq!(second.try_take(), Some(Ok(None)));
+    assert_eq!(first.try_take(), Some(None));
+    assert_eq!(second.try_take(), Some(None));
 }
 
 /// The handles a page hands out: its own and its router's.

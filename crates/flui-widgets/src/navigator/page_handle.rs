@@ -18,8 +18,8 @@ use super::lifecycle::Terminal;
 use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
 use super::page_route::PopupRoute;
 use super::page_stack::stack_of;
-use super::result::RouteResult;
-use super::route::{Route, RouteId};
+use super::result::{ResultType, RouteResult};
+use super::route::{AnyResult, Route, RouteId};
 
 /// The route a widget is on: a page of its `Router`, or a popup over one.
 ///
@@ -141,9 +141,9 @@ impl PageHandle {
         }
     }
 
-    /// Pop this route with no value: its [`RouteResult`] resolves to
-    /// `Ok(None)`. On a page of a run and on the run's shell it takes the
-    /// run's top page and, with the last one, the shell.
+    /// Pop this route with no value: its [`RouteResult`] resolves to `None`.
+    /// On a page of a run and on the run's shell it takes the run's top page
+    /// and, with the last one, the shell.
     ///
     /// # Errors
     ///
@@ -155,43 +155,47 @@ impl PageHandle {
     pub fn pop(&self) -> Result<bool, PageError> {
         Ok(self
             .current()?
-            .is_some_and(|navigator| self.pop_on(&navigator, &mut NavigatorHandle::pop)))
+            .is_some_and(|navigator| self.pop_on(&navigator, &mut None)))
     }
 
     /// Pop this route, delivering `value` to whoever awaits its
     /// [`RouteResult`].
     ///
-    /// A value of another type than the route's result completes it with
-    /// [`RouteResultError::TypeMismatch`](crate::RouteResultError::TypeMismatch).
+    /// `T` is the type the route returns: a popup's own, or the one a page's
+    /// variant declares ([`Routable::result_type`](crate::Routable::result_type)).
     ///
     /// # Errors
     ///
-    /// As [`pop`](Self::pop). A refused or unpopped `value` is dropped after
-    /// every navigator borrow is released.
+    /// As [`pop`](Self::pop), and [`PageError::ResultType`] when the route is
+    /// current and returns another type than `T`. A refused or unpopped `value`
+    /// is dropped after every navigator borrow is released.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
-        let mut value = Some(value);
-        Ok(self.current()?.is_some_and(|navigator| {
-            self.pop_on(&navigator, &mut |navigator| {
-                value.take().is_some_and(|value| navigator.pop_with(value))
-            })
-        }))
+        let Some(navigator) = self.current()? else {
+            return Ok(false);
+        };
+        let asked = ResultType::of::<T>();
+        let declared = stack_of(&navigator, self.route)
+            .and_then(|stack| stack.result_type(self.route))
+            .or_else(|| navigator.result_type(self.route));
+        if let Some(declared) = declared
+            && declared != asked
+        {
+            return Err(PageError::ResultType { declared, asked });
+        }
+        Ok(self.pop_on(&navigator, &mut Some(AnyResult::new(value))))
     }
 
-    /// Pop this route, current on `navigator`, with `pop`: through the stack
-    /// it is a page of, else on `navigator` alone.
-    fn pop_on(
-        &self,
-        navigator: &NavigatorHandle,
-        pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
-    ) -> bool {
+    /// Pop this route, current on `navigator`, with the value taken out of
+    /// `result`: through the stack it is a page of, else on `navigator` alone.
+    fn pop_on(&self, navigator: &NavigatorHandle, result: &mut Option<AnyResult>) -> bool {
         match stack_of(navigator, self.route) {
             // An entry of the page's own history goes before the page.
             Some(stack)
                 if !(stack.is_top_page(self.route) && navigator.pops_internally(self.route)) =>
             {
-                stack.pop(self.route, pop)
+                stack.pop(self.route, result)
             }
-            _ => pop(navigator),
+            _ => navigator.pop_erased(result.take()),
         }
     }
 
@@ -299,6 +303,14 @@ pub enum PageError {
     /// from an event callback, a lifecycle hook or a post-frame callback.
     #[error("a page was navigated during build")]
     DuringBuild,
+    /// The route returns another type than the call's, so nothing moved.
+    #[error("the page returns `{declared}`, not `{asked}`")]
+    ResultType {
+        /// The type the route returns.
+        declared: ResultType,
+        /// The type of the call.
+        asked: ResultType,
+    },
 }
 
 /// Provides a modal route's [`PageHandle`] to [`PageHandle::of`] lookups in

@@ -310,7 +310,7 @@ fn two_dismissals_pop_the_route_once() {
     settle(&mut host);
     assert_eq!(shown(&host).id, over, "the route over it stays");
     assert!(!opener.is_on_top());
-    assert_eq!(result.try_take(), Some(Ok(None)), "popped with no value");
+    assert_eq!(result.try_take(), Some(None), "popped with no value");
 
     host.report_popup(window, over, gone);
     opener.set_mode(WindowMode::Minimized);

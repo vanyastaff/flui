@@ -2,12 +2,15 @@
 //! `Outlet`'s (ADR-0443 §2): what a page's back button, its `pop` and a swipe
 //! back act on.
 
+use std::rc::Rc;
+
 use super::handle::RouterError;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use super::run::{RunPath, Shown};
 use crate::navigator::page_stack::PageStack;
-use crate::navigator::{NavigatorHandle, RouteId};
+use crate::navigator::route::AnyResult;
+use crate::navigator::{NavigatorHandle, ResultType, RouteId};
 
 impl<R: Routable> RouterShared<R> {
     /// The places in the stack of the entries `route` stands for: its own,
@@ -122,13 +125,32 @@ impl<R: Routable> PageStack for RouterShared<R> {
             || self.navigator().is_ok_and(|outer| outer.handles_back())
     }
 
-    fn pop(&self, route: RouteId, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> bool {
+    fn pop(&self, route: RouteId, result: &mut Option<AnyResult>) -> bool {
         // An edit refused because the Router unmounted, builds or decides, moves
         // nothing.
         let Ok(_editing) = self.editable() else {
             return false;
         };
-        self.stands_for_top(route) && self.pop_top(None, pop).unwrap_or(false)
+        self.stands_for_top(route) && self.pop_top(None, result).unwrap_or(false)
+    }
+
+    fn result_type(&self, route: RouteId) -> Option<ResultType> {
+        let places = self.places_of(route)?;
+        let top = Rc::clone(&self.stack.borrow().get(*places.end())?.route);
+        Some(top.result_type())
+    }
+
+    fn give_result(&self, route: RouteId, value: AnyResult) -> Option<AnyResult> {
+        let left = self
+            .places_of(route)
+            .and_then(|places| Some(self.stack.borrow().get(*places.end())?.key));
+        match left {
+            Some(entry) => {
+                self.give(entry, value);
+                None
+            }
+            None => Some(value),
+        }
     }
 
     fn maybe_pop(&self, route: RouteId) -> bool {

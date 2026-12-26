@@ -38,8 +38,7 @@ fn rechecked(stack: &[AppRoute], answer: Answer) -> (App, Rc<Seen>, Rc<Cell<bool
 fn resolved(result: RouteResult<u32>) -> Poll<Option<u32>> {
     let mut result = std::pin::pin!(result);
     let mut context = Context::from_waker(Waker::noop());
-    let polled = result.as_mut().poll(&mut context);
-    polled.map(|value| value.expect("a value of the type"))
+    result.as_mut().poll(&mut context)
 }
 
 /// Asks everyone but `Login` to sign in.

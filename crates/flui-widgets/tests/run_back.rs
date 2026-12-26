@@ -311,8 +311,8 @@ fn a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell() {
     assert_eq!(page(&seen.shell).pop_with(1), Ok(true));
     assert_eq!(page(&seen.index).pop_with(2), Ok(true));
     settle(&mut host);
-    assert_eq!(second.try_take(), Some(Ok(Some(1))));
-    assert_eq!(first.try_take(), Some(Ok(Some(2))));
+    assert_eq!(second.try_take(), Some(Some(1)));
+    assert_eq!(first.try_take(), Some(Some(2)));
     assert_eq!(seen.stack(), [AppRoute::Home]);
 }
 

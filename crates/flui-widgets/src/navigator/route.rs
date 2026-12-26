@@ -28,8 +28,8 @@
 //! `flui-widgets`, so **nothing would have caught this** — which is a reason
 //! to keep it private, not a licence to export.
 //!
-//! On a type mismatch the framework logs and completes with
-//! [`RouteResultError::TypeMismatch`] rather than raising a cast error. A wrong `pop` type is caller error, and
+//! A value of another type completes the route with no value and is logged, not
+//! raised: the public handles refuse it before the pop (ADR-0443 §6). A wrong `pop` type is caller error, and
 //! [`PANIC-POLICY`](../../../../../docs/PANIC-POLICY.md) reserves panics for
 //! framework invariants. Pinned by
 //! `a_mismatched_pop_result_is_reported_and_dropped_outside_the_history_lock`.
@@ -41,7 +41,7 @@ use std::num::NonZeroU64;
 use flui_animation::AnimationRunFuture;
 use flui_foundation::{AtomicIdMint, IdExhausted};
 
-use super::result::{Completer, RouteResult, RouteResultError};
+use super::result::{Completer, ResultType, RouteResult};
 
 /// A pop result, erased — and carrying the name of what was erased.
 ///
@@ -52,7 +52,7 @@ use super::result::{Completer, RouteResult, RouteResultError};
 /// sites, where the caller's `T` is still known.
 pub(crate) struct AnyResult {
     value: Box<dyn Any>,
-    supplied: &'static str,
+    result_type: ResultType,
 }
 
 impl AnyResult {
@@ -60,13 +60,18 @@ impl AnyResult {
     pub(crate) fn new<T: 'static>(value: T) -> Self {
         Self {
             value: Box::new(value),
-            supplied: std::any::type_name::<T>(),
+            result_type: ResultType::of::<T>(),
         }
     }
 
-    /// `type_name` of the value the caller supplied.
+    /// The type of the value the caller supplied.
+    pub(crate) fn result_type(&self) -> ResultType {
+        self.result_type
+    }
+
+    /// Its `type_name`.
     pub(crate) fn supplied(&self) -> &'static str {
-        self.supplied
+        self.result_type.name()
     }
 
     /// Recover the concrete value, or hand this back unchanged — so a failed
@@ -77,7 +82,7 @@ impl AnyResult {
             Ok(value) => Ok(*value),
             Err(value) => Err(Self {
                 value,
-                supplied: self.supplied,
+                result_type: self.result_type,
             }),
         }
     }
@@ -86,7 +91,7 @@ impl AnyResult {
 impl fmt::Debug for AnyResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AnyResult")
-            .field("supplied", &self.supplied)
+            .field("supplied", &self.result_type)
             .finish_non_exhaustive()
     }
 }
@@ -116,12 +121,14 @@ pub(crate) enum UndeliveredResult {
         supplied: &'static str,
     },
     /// A route received it, and its type did not match that route's `Output`.
-    /// The route is logged and completes with a typed error; nothing panics.
+    /// The route completes with no value. A page of a stack takes none: the
+    /// stack gives the value to the entry that leaves with it. Any other route
+    /// is logged; nothing panics.
     TypeMismatch {
         /// The route that could not take it.
         route: RouteId,
-        /// `type_name` of the `Output` that route delivers.
-        expected: &'static str,
+        /// The `Output` that route delivers.
+        expected: ResultType,
         /// The value itself, so it drops outside the borrow.
         value: AnyResult,
     },
@@ -390,10 +397,13 @@ pub(crate) trait ErasedRoute {
     /// Whether the pop completer has fired.
     fn is_completed(&self) -> bool;
 
-    /// The `Ok(None)` completion a still-pending result is owed when its
+    /// The completion with no value that a still-pending result is owed when its
     /// navigator unmounts, prepared under the history borrow and run after it is
     /// released. `None` once the result has completed.
     fn terminal_result_completion(&mut self) -> Option<TerminalResultCompletion>;
+
+    /// The type of the value this route delivers: its `Output`.
+    fn result_type(&self) -> ResultType;
 
     fn finished_when_popped(&self) -> bool;
     fn will_handle_pop_internally(&self) -> bool;
@@ -492,8 +502,12 @@ impl<R: Route> ErasedRoute for RouteRecord<R> {
         }
         let completer = Completer::clone(&self.completer);
         Some(Box::new(move || {
-            completer.complete(Ok(None));
+            completer.complete(None);
         }))
+    }
+
+    fn result_type(&self) -> ResultType {
+        ResultType::of::<R::Output>()
     }
 
     fn finished_when_popped(&self) -> bool {
@@ -543,39 +557,35 @@ impl<R: Route> ErasedRoute for RouteRecord<R> {
             return result.map(UndeliveredResult::no_target);
         }
 
-        // `result ?? current_result`. The fallback applies
-        // only when no result was supplied — a *mismatched* result is an error,
-        // not an absent one, so it must not silently fall back.
+        // `result ?? current_result`. The fallback applies only when no
+        // result was supplied, never in place of one of another type.
         let mut undelivered = None;
         let value = match result {
-            None => Ok(self.route.current_result()),
+            None => self.route.current_result(),
             Some(erased) => {
                 // The pop-result type-erasure boundary. A heterogeneous route stack
                 // cannot carry each route's `Output`, so `pop` erases and the owning
-                // record downcasts back. Signed off as the only downcast in
-                // `flui-widgets`.
-                let typed = erased.downcast::<R::Output>(); // the pop-result erasure boundary itself — a heterogeneous route stack cannot carry each route's `Output`, so `pop` erases and the owning `RouteRecord` recovers its own type here; signed off in ADR-0019's *Public API and sign-off* section
+                // record downcasts back (ADR-0019).
+                let typed = erased.downcast::<R::Output>();
                 match typed {
-                    Ok(value) => Ok(Some(value)),
-                    Err(mismatched) => {
+                    Ok(value) => Some(value),
+                    Err(value) => {
                         // Neither reported nor dropped here: this runs inside the
                         // flush, under the history borrow, and both a `tracing`
                         // subscriber and the value's own `Drop` are user code that
                         // may re-enter the navigator.
-                        let expected = std::any::type_name::<R::Output>();
                         undelivered = Some(UndeliveredResult::TypeMismatch {
                             route: self.id,
-                            expected,
-                            value: mismatched,
+                            expected: self.result_type(),
+                            value,
                         });
-                        Err(RouteResultError::TypeMismatch { expected })
+                        None
                     }
                 }
             }
         };
 
-        self.route
-            .did_complete(value.as_ref().ok().and_then(Option::as_ref));
+        self.route.did_complete(value.as_ref());
         self.completer.complete(value);
         undelivered
     }
@@ -630,7 +640,7 @@ pub(super) fn route_identity_exhaustion_preserves_history_authority() {
         assert_eq!(history.ids(), vec![older, last]);
     }
     assert!(history.remove_route(older, None));
-    assert_eq!(older_result.try_take(), Some(Ok(None)));
+    assert_eq!(older_result.try_take(), Some(None));
     assert_eq!(history.current(), Some(last));
     assert_eq!(
         last_result.try_take(),

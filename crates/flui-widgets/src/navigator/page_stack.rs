@@ -8,7 +8,8 @@
 use std::rc::{Rc, Weak};
 
 use super::navigator::NavigatorHandle;
-use super::route::RouteId;
+use super::result::ResultType;
+use super::route::{AnyResult, RouteId};
 
 /// The pages of one stack, wherever each is placed. A route that is not one
 /// of them (a popup) is its navigator's alone.
@@ -24,9 +25,19 @@ pub(crate) trait PageStack {
     /// and the page an `Outlet` shows for that entry lets it leave.
     fn swipes(&self, route: RouteId) -> bool;
 
-    /// Take the top entry off with `pop`, on the navigator that shows it,
-    /// while `route` stands for that entry. Answers whether it went.
-    fn pop(&self, route: RouteId, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> bool;
+    /// Take the top entry off, on the navigator that shows it, while `route`
+    /// stands for that entry, with the value taken out of `result` for the
+    /// entry's result. Answers whether it went.
+    fn pop(&self, route: RouteId, result: &mut Option<AnyResult>) -> bool;
+
+    /// What the top entry `route` stands for returns; `None` for a route that
+    /// is no page of this stack.
+    fn result_type(&self, route: RouteId) -> Option<ResultType>;
+
+    /// Give `value` to the result of the entry that leaves with the page
+    /// `route`, which was popped with it. Gives it back for a route that is no
+    /// page of this stack.
+    fn give_result(&self, route: RouteId, value: AnyResult) -> Option<AnyResult>;
 
     /// Ask the top entry to leave, honouring the scopes of its pages, while
     /// `route` stands for it. Answers whether the request was handled.
@@ -67,3 +78,8 @@ pub(crate) enum PagesOf {
 pub(super) fn stack_of(navigator: &NavigatorHandle, route: RouteId) -> Option<Rc<dyn PageStack>> {
     navigator.page_stack().filter(|stack| stack.owns(route))
 }
+
+/// The `Output` of a page of a stack: it has no value, so whatever the page is
+/// popped with goes to the entry it shows, which owns the result
+/// ([`PageStack::give_result`]).
+pub(crate) enum OfEntry {}

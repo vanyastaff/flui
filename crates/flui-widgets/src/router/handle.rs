@@ -6,11 +6,12 @@ use std::rc::Rc;
 use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::{RouteParseError, RoutePath};
 
+use super::entry_result::pending;
 use super::recheck::Recheck;
 use super::routable::Routable;
-use super::run::PushedResult;
 use super::stack_core::StackCore;
-use crate::navigator::{NavigatorHandle, RouteResult};
+use crate::navigator::route::AnyResult;
+use crate::navigator::{ResultType, RouteResult};
 
 /// An owned, cloneable capability to drive the nearest
 /// [`Router<R>`](super::Router), acquired with
@@ -92,32 +93,48 @@ impl<R: Routable> RouterHandle<R> {
     /// [`RouterError::InGuard`] come from the router's
     /// [guard](super::Router::guard).
     pub fn push(&self, route: R) -> Result<(), RouterError> {
-        self.push_for_result::<()>(route).map(drop)
+        self.core.push(route, None)
     }
 
     /// Push `route` as a new page, as [`push`](Self::push) does, and return
     /// the result the page leaves with.
     ///
-    /// The result resolves once the page leaves the stack: to `Ok(Some(value))`
-    /// for a [`pop_with`](Self::pop_with) of a `T`, to `Ok(None)` when it
-    /// leaves without a value (a plain pop, a [`replace`](Self::replace), a
-    /// [`go`](Self::go) that drops it, or the router unmounting), and to
-    /// [`RouteResultError::TypeMismatch`](crate::RouteResultError::TypeMismatch)
-    /// when it is popped with a value of another type. It stays on the owner
-    /// thread: `T` needs no `Send`, and neither the result nor the value
-    /// crosses a thread.
+    /// `T` is the type `route`'s variant declares with
+    /// `#[route("/path", returns = T)]`
+    /// ([`Routable::result_type`]); a variant that declares none returns `()`.
     ///
-    /// A value that continues the top run is placed by the run's `Outlet`. Pushed
-    /// before that `Outlet` has registered (in the frame that pushed the
-    /// run's shell), the entry joins the stack with no page, and its result
-    /// resolves to `Ok(None)` when it leaves: a [`pop_with`](Self::pop_with)
-    /// that takes it delivers no value. A page whose `Outlet` another replaces
-    /// resolves to `Ok(None)` at that replacement, though its entry stays.
+    /// The result resolves once the page leaves the stack: to `Some(value)` for
+    /// a [`pop_with`](Self::pop_with), and to `None` when it leaves without a
+    /// value (a plain pop, a [`replace`](Self::replace), a [`go`](Self::go)
+    /// that drops it, or the router unmounting). It is the entry's, whichever
+    /// page shows it: an `Outlet` that places it later, or a second one that
+    /// takes the run over, changes nothing. It stays on the owner thread: `T`
+    /// needs no `Send`, and neither the result nor the value crosses a thread.
+    ///
     /// A push the guard redirects resolves with what the page it is sent to
-    /// leaves with.
+    /// leaves with, and to `None` when that page returns another type.
+    ///
+    /// ```
+    /// use flui_widgets::{Routable, RouteResult, RouterError, RouterHandle};
+    ///
+    /// #[derive(Routable, Debug, Clone, PartialEq)]
+    /// enum AppRoute {
+    ///     #[route("/")]
+    ///     Home,
+    ///     #[route("/note/:id/colour", returns = u32)]
+    ///     Colour { id: u32 },
+    /// }
+    ///
+    /// fn pick(router: &RouterHandle<AppRoute>) -> Result<RouteResult<u32>, RouterError> {
+    ///     router.push_for_result::<u32>(AppRoute::Colour { id: 7 })
+    /// }
+    /// # let _ = pick;
+    /// ```
     ///
     /// # Errors
     ///
+    /// [`RouterError::ResultType`] when `route` returns another type than `T`;
+    /// the guard is then not asked.
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds.
@@ -125,9 +142,13 @@ impl<R: Routable> RouterHandle<R> {
     /// [`RouterError::InGuard`] come from the router's
     /// [guard](super::Router::guard).
     pub fn push_for_result<T: 'static>(&self, route: R) -> Result<RouteResult<T>, RouterError> {
-        let mut pushed = PushedResult::new();
-        self.core.push(route, &mut pushed)?;
-        Ok(pushed.into_result())
+        let (declared, asked) = (route.result_type(), ResultType::of::<T>());
+        if declared != asked {
+            return Err(RouterError::ResultType { declared, asked });
+        }
+        let (entry, result) = pending();
+        self.core.push(route, Some(entry))?;
+        Ok(result)
     }
 
     /// Replace the top page with `route`, running the entrance transition. Popups
@@ -166,29 +187,29 @@ impl<R: Routable> RouterHandle<R> {
     /// and [`RouterError::DuringBuild`] while its UI runtime builds,
     /// or [`RouterError::InGuard`] while its guard decides an edit.
     pub fn pop(&self) -> Result<bool, RouterError> {
-        self.core.pop(&mut NavigatorHandle::pop)
+        self.core.pop(&mut None)
     }
 
     /// Pop the top navigator route, as [`pop`](Self::pop) does, delivering
     /// `value` as its result.
     ///
-    /// A page pushed with [`push_for_result::<T>`](Self::push_for_result)
-    /// resolves to `Ok(Some(value))`; a page whose result is of another type
-    /// still pops, and its result resolves to
-    /// [`RouteResultError::TypeMismatch`](crate::RouteResultError::TypeMismatch).
+    /// `T` is the type what is popped returns: the one the top page's variant
+    /// declares ([`Routable::result_type`]), or a popup's own. The value goes
+    /// to whoever holds the page's [`RouteResult`], and is dropped when nobody
+    /// does.
     /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
     /// page; `value` is then dropped.
     ///
     /// # Errors
     ///
+    /// [`RouterError::ResultType`] when what is on top returns another type
+    /// than `T`; it stays, and `value` is dropped.
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds,
     /// or [`RouterError::InGuard`] while its guard decides an edit.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, RouterError> {
-        let mut value = Some(value);
-        self.core
-            .pop(&mut |navigator| value.take().is_some_and(|value| navigator.pop_with(value)))
+        self.core.pop(&mut Some(AnyResult::new(value)))
     }
 
     /// Navigate to `location`: derive its stack with
@@ -224,7 +245,7 @@ impl<R: Routable> RouterHandle<R> {
     /// it after a sign-out.
     ///
     /// The first entry the guard does not admit leaves with every entry above
-    /// it, whatever comes next, and their results resolve to `Ok(None)`. If the
+    /// it, whatever comes next, and their results resolve to `None`. If the
     /// guard redirects that entry, the router then goes to the target from what
     /// is left. If it is the bottom one, the router opens on its floor, the
     /// value [`Router::new`](super::Router::new) took as it mounted, or shows a blank page
@@ -351,6 +372,15 @@ pub enum RouterError {
     /// The edit was made by the router's guard, while it decides another one.
     #[error("a Router was edited by its own guard")]
     InGuard,
+    /// The page or popup returns another type than the call's: a push did not
+    /// happen, and a pop took nothing off.
+    #[error("the page returns `{declared}`, not `{asked}`")]
+    ResultType {
+        /// The type its route declares.
+        declared: ResultType,
+        /// The type of the call.
+        asked: ResultType,
+    },
 }
 
 /// The locations of a [`RouterError::RedirectLoop`], in order.

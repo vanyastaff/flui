@@ -23,8 +23,8 @@ use flui_sdk::widgets::__private::{AnchoredBox, FlightSeat, SeatClaim, SeatHold}
 use flui_sdk::widgets::prelude::BoxFit;
 use flui_sdk::widgets::{
     ActionOutcome, ExcludeSemantics, FittedBox, IgnorePointer, LayoutBuilder, Offstage, Opacity,
-    PageHandle, PageTransitionBuilder, PopupRoute, Positioned, RouteAnimation, RouteResultError,
-    Semantics, SizedBox, Stack,
+    PageHandle, PageTransitionBuilder, PopupRoute, Positioned, RouteAnimation, Semantics, SizedBox,
+    Stack,
 };
 
 use crate::ink_well::InkWell;
@@ -149,7 +149,7 @@ impl<T: 'static> CloseAction<T> {
     }
 
     /// Close the page without a value: [`OpenContainer::on_closed`] receives
-    /// `Ok(None)`. Returns whether the page was popped.
+    /// `None`. Returns whether the page was popped.
     pub fn close(&self) -> bool {
         self.page
             .as_ref()
@@ -166,7 +166,7 @@ impl<T: 'static> CloseAction<T> {
 
 type ClosedBuilder = Rc<dyn Fn(&dyn BuildContext, &OpenAction) -> BoxedView>;
 type OpenBuilder<T> = Rc<dyn Fn(&dyn BuildContext, &CloseAction<T>) -> BoxedView>;
-type ClosedCallback<T> = Rc<dyn Fn(Result<Option<T>, RouteResultError>)>;
+type ClosedCallback<T> = Rc<dyn Fn(Option<T>)>;
 
 /// A surface that opens into a page and closes back into the surface.
 ///
@@ -220,7 +220,7 @@ type ClosedCallback<T> = Rc<dyn Fn(Result<Option<T>, RouteResultError>)>;
 ///
 /// The open page closes with [`CloseAction::close_with`], which pops the route
 /// with a typed value. [`OpenContainer::on_closed`] receives the route's
-/// result: `Ok(Some(value))` for that value, `Ok(None)` when the page was
+/// result: `Some(value)` for that value, `None` when the page was
 /// dismissed without one, and [`RouteResultError::TypeMismatch`] when something
 /// else popped it with a value of another type. The callback runs once the exit morph has left the tree and the source is back
 /// in its seat, never under the closing transform, so it may change or remove
@@ -427,14 +427,11 @@ impl<T: 'static> OpenContainer<T> {
         self
     }
 
-    /// Called with the page's result once the route completes: `Ok(Some(_))`
-    /// with the value a [`CloseAction::close_with`] passed, `Ok(None)` without
-    /// one, or [`RouteResultError::TypeMismatch`].
+    /// Called with the page's result once the route completes: `Some(_)`
+    /// with the value a [`CloseAction::close_with`] passed, `None` without
+    /// one.
     #[must_use]
-    pub fn on_closed(
-        mut self,
-        callback: impl Fn(Result<Option<T>, RouteResultError>) + 'static,
-    ) -> Self {
+    pub fn on_closed(mut self, callback: impl Fn(Option<T>) + 'static) -> Self {
         self.on_closed = Some(Rc::new(callback));
         self
     }
