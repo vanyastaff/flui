@@ -1631,6 +1631,18 @@ fn blur_kernel_contract() {
                 "a_reach_grows_with_sigma_within_five_of_it",
                 blur_kernel::a_reach_grows_with_sigma_within_five_of_it,
             ),
+            (
+                "the_passes_of_a_kernel_draw_its_covariance",
+                blur_kernel::the_passes_of_a_kernel_draw_its_covariance,
+            ),
+            (
+                "a_kernel_reads_within_its_reach",
+                blur_kernel::a_kernel_reads_within_its_reach,
+            ),
+            (
+                "a_kernel_the_axes_hold_takes_no_line",
+                blur_kernel::a_kernel_the_axes_hold_takes_no_line,
+            ),
         ],
     );
 }

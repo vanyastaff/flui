@@ -86,6 +86,27 @@ impl BlurAxis {
         }
     }
 
+    /// The device pixels a texel covers once the axis is halved.
+    pub(super) fn texel(self) -> f64 {
+        f64::from(1_u32 << self.halvings)
+    }
+
+    /// The variance the levels leave to be drawn of a blur of `sigma` device pixels, in the
+    /// texels the axis is halved to.
+    pub(super) fn variance_left(self, sigma: f64) -> f64 {
+        (0..self.halvings).fold(sigma * sigma, |variance, _| {
+            (variance - Self::LEVEL_VARIANCE) / 4.0
+        })
+    }
+
+    /// The axis halved as this one, with a Gaussian of `sigma` of its texels after.
+    pub(super) fn leaving(self, sigma: f64) -> Self {
+        Self {
+            sigma: if sigma < Self::MIN_SIGMA { 0.0 } else { sigma },
+            ..self
+        }
+    }
+
     /// How many times the axis is halved.
     #[must_use]
     pub fn halvings(self) -> u32 {

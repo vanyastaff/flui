@@ -1,6 +1,6 @@
 //! How the renderer splits a blur's sigma between halvings and a Gaussian.
 
-use flui_painting::paint::BlurAxis;
+use flui_painting::paint::{BlurAxis, BlurKernel, BlurLine};
 
 /// Sigmas from a tenth of a pixel to past the largest drawn, a thousandth
 /// apart in ratio.
@@ -88,6 +88,117 @@ pub fn a_reach_grows_with_sigma_within_five_of_it() {
         assert!(
             reach >= 3.0 * sigma.min(BlurAxis::MAX_SIGMA) && reach <= 5.0 * sigma + 1.0,
             "sigma {sigma}: reach {reach}"
+        );
+    }
+}
+
+/// Kernels of every shape: each axis's sigma from under a pixel to the largest drawn, and every
+/// correlation, down to that of a streak.
+fn kernels() -> impl Iterator<Item = ([f64; 2], f64)> {
+    let sigmas = || (0..18).map(|step| 0.1 * 1.65_f64.powi(step));
+    let correlations = [0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.97, 0.999, 0.999_999, 1.0];
+    sigmas().flat_map(move |across| {
+        sigmas().flat_map(move |down| {
+            correlations
+                .into_iter()
+                .flat_map(move |leans| [([across, down], leans), ([across, down], -leans)])
+        })
+    })
+}
+
+/// The levels, the Gaussian of an axis and the passes along the line add up to the covariance
+/// asked for, in device pixels.
+pub fn the_passes_of_a_kernel_draw_its_covariance() {
+    for (sigma, correlation) in kernels() {
+        let kernel = BlurKernel::of_sigma(sigma, correlation);
+        let line = kernel.line().expect("a correlation is drawn along a line");
+        let texels = kernel
+            .axes()
+            .map(|axis| f64::from(1_u32 << axis.halvings()));
+        let along: f64 = line
+            .steps()
+            .map(|step| (step.stride * step.sigma).powi(2))
+            .sum();
+        let [x, y] = [0, 1].map(|axis| {
+            let levels = 0.5 * (texels[axis] * texels[axis] - 1.0);
+            let passes =
+                kernel.axes()[axis].sigma().powi(2) + along * line.direction()[axis].powi(2);
+            levels + passes * texels[axis] * texels[axis]
+        });
+        let mixed = along * line.direction()[0] * line.direction()[1] * texels[0] * texels[1];
+        let name = format!("sigma {sigma:?}, correlation {correlation}: {kernel:?}");
+        // A deviation too small to draw is left out: a 16th of a texel.
+        for (drawn, asked, texel) in [(x, sigma[0], texels[0]), (y, sigma[1], texels[1])] {
+            let left = asked * asked - drawn;
+            assert!(left > -1e-6 * asked * asked, "{name}: draws {drawn}");
+            assert!(
+                left <= (texel / 16.0).powi(2) + 1e-6 * asked * asked,
+                "{name}: {drawn}"
+            );
+        }
+        let asked = correlation * sigma[0] * sigma[1];
+        assert!(
+            (mixed - asked).abs() <= 1e-9 * sigma[0] * sigma[1],
+            "{name}: {mixed}"
+        );
+        // The line never skips a texel, and each of its passes weighs places the blur before it
+        // joins.
+        assert!(
+            line.direction().iter().all(|along| along.abs() <= 1.0),
+            "{name}"
+        );
+        let mut blurred = 0.0_f64;
+        for step in line.steps() {
+            assert!(step.radius <= BlurAxis::MAX_RADIUS, "{name}: {step:?}");
+            assert!(
+                step.stride <= f64::max(1.0, 1.75 * blurred + 1e-9),
+                "{name}: {step:?}"
+            );
+            blurred = blurred.hypot(step.stride * step.sigma);
+        }
+        assert!(line.steps().count() <= BlurLine::MAX_STEPS, "{name}");
+    }
+}
+
+/// What the passes read, each to the whole texel past its last place, lies within the reach.
+pub fn a_kernel_reads_within_its_reach() {
+    for (sigma, correlation) in kernels() {
+        let kernel = BlurKernel::of_sigma(sigma, correlation);
+        let line = kernel.line().expect("a correlation is drawn along a line");
+        for axis in [0, 1] {
+            let texel = f64::from(1_u32 << kernel.axes()[axis].halvings());
+            let along: f64 = line
+                .steps()
+                .map(|step| {
+                    (step.stride * f64::from(step.radius) * line.direction()[axis].abs()).ceil()
+                })
+                .sum();
+            let read =
+                texel * (f64::from(kernel.axes()[axis].radius()) + along) + 3.0 * (texel - 1.0);
+            assert!(
+                read <= kernel.reach()[axis],
+                "sigma {sigma:?}, correlation {correlation}: reads {read} of {:?}",
+                kernel.reach()
+            );
+        }
+    }
+}
+
+/// A correlation of none, or one with an axis that is not blurred, is drawn along the axes alone.
+pub fn a_kernel_the_axes_hold_takes_no_line() {
+    for (sigma, correlation) in [
+        ([20.0, 3.0], 0.0),
+        ([20.0, 3.0], 1e-4),
+        ([20.0, 3.0], f64::NAN),
+        ([20.0, 0.0], 1.0),
+        ([0.0, 0.0], 1.0),
+    ] {
+        let kernel = BlurKernel::of_sigma(sigma, correlation);
+        assert_eq!(kernel.line(), None, "{sigma:?} {correlation}");
+        assert_eq!(kernel.axes(), sigma.map(BlurAxis::of));
+        assert_eq!(
+            kernel.reach(),
+            sigma.map(|sigma| BlurAxis::of(sigma).reach())
         );
     }
 }
