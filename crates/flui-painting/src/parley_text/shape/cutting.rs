@@ -39,7 +39,7 @@ pub(in crate::parley_text) struct Cutting {
     units: Option<Arc<[Unit]>>,
     /// What makes its lines high, where they are not all as high as the root; `None` where they
     /// are.
-    boxes: Option<LineBoxes>,
+    pub(super) boxes: Option<LineBoxes>,
     /// The kept lines that run to their hard breaks: the last ones.
     pub(super) lines: SmallVec<[CutLine; 1]>,
     /// How far back the clusters of a line move the pen at most, all of them together, where letters

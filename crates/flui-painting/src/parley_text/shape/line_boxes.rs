@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use parley::layout::PositionedLayoutItem;
-use parley::{Layout, SpanMetrics, VerticalAlign};
+use parley::{Layout, Line, SpanMetrics, VerticalAlign};
 use smallvec::SmallVec;
 
 use super::{ParagraphSpec, ShapedSpan, SpanEnds, Unpainted, set_one_line_box};
@@ -160,10 +160,38 @@ impl LineBoxes {
         })
     }
 
+    /// How far under the baseline of `line` its text reaches but for `hidden`: as low as the line
+    /// would without the boxes in it.
+    pub(super) fn under_text(
+        &self,
+        line: &Line<'_, Unpainted>,
+        hidden: Option<&Range<usize>>,
+    ) -> f32 {
+        let of_text = line
+            .runs()
+            .flat_map(|run| run.clusters())
+            .filter(|cluster| {
+                hidden.is_none_or(|hidden| !hidden.contains(&cluster.text_range().start))
+            })
+            .filter_map(|cluster| self.of_styles.get(usize::from(cluster.style_index())));
+        of_text.fold(self.root().under, |under, style| under.max(style.under))
+    }
+
     /// The bytes held for them beside this.
     pub(super) fn held_bytes(&self) -> usize {
         size_of_val(&*self.of_styles) + self.in_text.as_deref().map_or(0, size_of_val)
     }
+}
+
+/// Whether a box on `line` reaches `under` its baseline or lower.
+pub(super) fn has_box_as_low_as(line: &Line<'_, Unpainted>, under: f32) -> bool {
+    // `under` was read off sums of coordinates.
+    const ROUNDING: f32 = 1e-2;
+    let foot = line.metrics().baseline + under - ROUNDING;
+    line.items().any(|item| match item {
+        PositionedLayoutItem::InlineBox(placed) => placed.y + placed.height >= foot,
+        PositionedLayoutItem::GlyphRun(_) => false,
+    })
 }
 
 /// The boxes in the text of `layout`, each with the byte it stands at, in text order; `None` where

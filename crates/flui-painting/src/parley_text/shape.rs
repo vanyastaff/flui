@@ -51,6 +51,7 @@ use cutting::{CutLine, Cutting};
 pub(super) use display::InkBox;
 pub(super) use kept_line::KeptLine;
 pub(super) use label::Label;
+use line_boxes::LineBoxes;
 pub(super) use shown::Shows;
 use shown::{Piece, standing};
 use widths::Counted;
@@ -268,6 +269,31 @@ impl KeptLines {
         kept
     }
 
+    /// These with the first line's ideographic baseline at the foot of its text, where a box that
+    /// `layout` has on the line hangs as low as the line or lower. `boxes` are the ones that make
+    /// its lines high, asked for there alone.
+    fn at_the_foot_of_the_text(
+        self,
+        layout: &Layout<Unpainted>,
+        cuts: &[CutLine],
+        boxes: impl FnOnce() -> Option<LineBoxes>,
+    ) -> Self {
+        let under = self.ideographic_baseline - self.alphabetic_baseline;
+        let line = layout
+            .get(0)
+            .filter(|line| line_boxes::has_box_as_low_as(line, under));
+        let Some((line, boxes)) = line.and_then(|line| Some((line, boxes()?))) else {
+            return self;
+        };
+        let cut = cuts.first().filter(|_| cuts.len() == self.count);
+        let hidden = cut.and_then(|cut| cut.hidden.as_ref());
+        let under = boxes.under_text(&line, hidden.map(|hidden| &hidden.bytes));
+        Self {
+            ideographic_baseline: self.alphabetic_baseline + under,
+            ..self
+        }
+    }
+
     /// `lines` of the same text, every line of which has the first one's box;
     /// `None` when that many are as tall as no paragraph is.
     fn recounted(self, lines: &Lines) -> Option<Self> {
@@ -380,6 +406,8 @@ impl ParagraphLayout {
         } else {
             KeptLines {
                 widest: self.lines.widest,
+                // The first line stays, and with it the foot of its text.
+                ideographic_baseline: self.lines.ideographic_baseline,
                 ..KeptLines::of(layout, count, &[], self.lines.reach, self.lines.line_height)
             }
         };
@@ -1548,6 +1576,11 @@ impl TextContext {
         if justified {
             lines = lines.justified(shaped.laid_out(), cuts);
         }
+        let layout = shaped.laid_out();
+        lines = lines.at_the_foot_of_the_text(layout, cuts, || match &cutting {
+            Some(cutting) => cutting.boxes.clone(),
+            None => LineBoxes::of(paragraph, layout, &shaped.spans),
+        });
         // Its lines may be others than the ones the box was found of.
         shaped.ink = OnceLock::new();
         shaped.has_broken |= shaped.laid_out().len() > 1;
