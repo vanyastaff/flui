@@ -795,7 +795,8 @@ impl HeadlessHost {
                 .window_of(HeadlessWindowId(presentation))
                 .take_unobserved()
             {
-                self.observe(presentation, flui_runtime::owner::WindowObservation::State);
+                let state = flui_runtime::owner::WindowObservation::State;
+                unheard.contain(|| self.observe(presentation, state));
             }
             // The popups the window took away as it left the screen, after the
             // state that says why: each is reported, though one fails to hear.
