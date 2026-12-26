@@ -66,6 +66,8 @@ mod dashboard_flat;
 mod dashboard_linear;
 #[path = "perf/dashboard_startup.rs"]
 mod dashboard_startup;
+#[path = "perf/lazy_table.rs"]
+mod lazy_table;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -137,6 +139,12 @@ const SCENARIOS: &[&str] = &[
     "dashboard_startup_1000",
     "dashboard_startup_300",
     "dashboard_startup_3000",
+    "lazy_table_filter_300",
+    "lazy_table_filter_3000",
+    "lazy_table_returns_300",
+    "lazy_table_returns_3000",
+    "lazy_table_scroll_300",
+    "lazy_table_scroll_3000",
 ];
 
 /// The window the application's own rows run it in (the fixture's `testing.rs`,
