@@ -428,7 +428,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   `a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles`,
   `popup_routes_are_admitted_and_leave_the_location_alone`, `stack_leaves_out_popups`,
   `router_never_pops_its_last_page`, and the restoration rows of ADR-0262 §6
-  (`a_restored_stack_keeps_its_back_order`, `stack_reads_every_committed_edit`, `an_empty_restore_opens_the_floor`);
+  (`a_restored_stack_keeps_its_back_order`, `stack_reads_every_committed_edit`, `an_empty_restore_changes_nothing`);
   `show_dialog`'s suite in `packages/flui-material/tests/show_dialog.rs`.
 - §3: `router_of_resolves_the_nearest_router_from_build`, `a_mutation_from_build_is_refused`,
   `page_handle_pops_only_its_own_route`, `page_handle_can_pop_follows_the_route_below`,

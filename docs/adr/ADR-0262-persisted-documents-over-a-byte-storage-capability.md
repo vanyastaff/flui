@@ -244,7 +244,7 @@ the last confirmed write is lost if the process is killed before the application
 
 `Router::new(floor, page).restore(Restore::new(stack))` opens on the whole stack, bottom to top,
 over the Router's floor (ADR-0443 §5), and `RouterHandle::stack(&self) -> Vec<R>` reads it as every
-committed edit left it; an empty stack restores nothing, and the Router opens on its floor. The
+committed edit left it; an empty stack restores nothing. The
 application stores the stack as paths (`Routable::to_path`) in its own document and parses them
 back with `from_path`, falling back to its home route when a path no longer parses or names an item
 that is gone. This is the whole of the router's stack restoration; web history, query and fragment
@@ -318,7 +318,7 @@ The rest is held where its code lives:
   `file_store_interruption_matrix` (the atomic replacement), `two_threads_interleave_and_exactly_one_conflicts`
   (the lock and `Conflict`), `os_error_classification_table`.
 - §6: `a_restored_stack_keeps_its_back_order`, `stack_reads_every_committed_edit` and
-  `an_empty_restore_opens_the_floor` in `crates/flui-widgets/tests/router.rs`, rows of the
+  `an_empty_restore_changes_nothing` in `crates/flui-widgets/tests/router.rs`, rows of the
   `router_and_widgets_app` table in `crates/flui-widgets/tests/contracts.rs`.
 - The whole decision through the facade: the acceptance app's restart, storage-failure and close
   rows (`tests/fixtures/acceptance_app/persistence.rs`, among them `close_during_a_save_waits_for_it`

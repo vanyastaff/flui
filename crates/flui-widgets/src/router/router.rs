@@ -144,8 +144,9 @@ impl<R: Routable> Drop for Router<R> {
 impl<R: Routable> Clone for Router<R> {
     fn clone(&self) -> Self {
         Self {
-            floor: Terminal::new(R::clone(&self.floor)),
+            // First, so a floor that fails to copy finds it already contained.
             restore: self.restore.clone(),
+            floor: Terminal::new(R::clone(&self.floor)),
             page: Terminal::new(Rc::clone(&self.page)),
             transitions: self.transitions.clone(),
             transition_duration: self.transition_duration,
@@ -210,6 +211,8 @@ impl<R: Routable> Router<R> {
     /// The pages below are built and Back reaches them. A page that must open
     /// alone, such as a sign-in page over a home it protects, is restored
     /// alone: `Router::new(login, page).restore(Restore::new(vec![login]))`.
+    /// That orders the pages and protects nothing: a URL that launches the
+    /// application still opens the page it names.
     #[must_use]
     #[track_caller]
     pub fn new(floor: R, page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static) -> Self {

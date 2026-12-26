@@ -1481,7 +1481,7 @@ pub(crate) fn stack_reads_every_committed_edit() {
 
 /// An empty saved stack restores nothing: the router opens on its floor, with
 /// the pages below it that its path derives.
-pub(crate) fn an_empty_restore_opens_the_floor() {
+pub(crate) fn an_empty_restore_changes_nothing() {
     let probe = Probe::default();
     let router = Router::new(AppRoute::Note { id: 5 }, recording_pages(&probe))
         .restore(Restore::new(Vec::new()));

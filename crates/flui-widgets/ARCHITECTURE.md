@@ -4056,12 +4056,14 @@ else on the floor with the pages below it that `Routable::back_stack` derives
 from its path. The top is the application's own floor value, since it may hold
 what its path does not print; a floor whose path does not parse back to it
 opens alone. No guard cuts these stacks yet, so the pages below a sign-in
-floor are built and Back reaches them: such a page is restored alone.
+floor are built and Back reaches them: such a page is restored alone,
+and a launch link still replaces it.
 
 **Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
-`an_empty_restore_opens_the_floor` of `router_and_widgets_app`
-(`tests/router.rs`).
+`an_empty_restore_changes_nothing` (`tests/router.rs`), and
+`a_cold_url_replaces_a_restored_stack` (`tests/url_owner.rs`), of
+`router_and_widgets_app`.
 
 ### Every Router page scopes a semantics route, and a labelled route names it
 

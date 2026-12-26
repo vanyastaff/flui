@@ -87,7 +87,7 @@ fn every_widget_names_where_it_was_made(t: &mut Tester, page: &Page) -> Result<(
                 }
             })
             .peekable();
-        // The home, below every page, is not the page under test.
+        // `app.rs` makes the home below every page and the frame around it.
         let on_a_page = |at: String| {
             at.starts_with("examples/gallery/src/")
                 && !at.starts_with("examples/gallery/src/app.rs")

@@ -10,8 +10,8 @@ use crate::support::retirement::RetiredValues;
 /// An application saves what [`RouterHandle::stack`](super::RouterHandle::stack)
 /// reads, in a form of its own, and reads it back as untrusted input: a path
 /// may no longer parse, or name what is gone. What it does then is its choice;
-/// a stack with one page missing reads oddly, so the floor alone is the safe
-/// one.
+/// a stack with one page missing reads oddly, so an empty one, which opens the
+/// floor, is the safe one.
 ///
 /// ```
 /// # use flui_widgets::prelude::*; use flui_widgets::{Restore, Routable, Router};
