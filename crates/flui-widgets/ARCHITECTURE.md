@@ -3764,9 +3764,9 @@ and `go` pop first are gone. A page's scope or a popup's that panics as it
 leaves cuts the sync of its navigator and of those after it short: each stays
 marked `Follows::Behind`. The next edit, a `go` to the same location
 included, ends them all, and a system Back that takes such a page off does no
-more. What an edit retires
-(entries, runs, the results no page completes) drops after the navigators
-follow, since it runs user code too. A scope may also navigate as its page
+more. What an edit retires (entries, runs, the results no page completes)
+runs user code too: it drops after the navigators follow, or in the unwind of
+a sync that was cut short. A scope may also navigate as its page
 leaves: the sync reads the entries again after each page. The pages shared
 from the bottom stay, one added on top is pushed, a replaced top page is
 replaced, pages above the shared part pop, and any other change replaces the
