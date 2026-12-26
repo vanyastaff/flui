@@ -504,6 +504,10 @@ impl ElementBase for ElementKind {
         self.element_mut().unmount(owner);
     }
 
+    fn drop_state(&mut self) {
+        self.element_mut().drop_state();
+    }
+
     fn activate(&mut self, owner: &mut crate::ElementOwner<'_>) {
         self.element_mut().activate(owner);
     }

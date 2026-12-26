@@ -410,6 +410,13 @@ where
     )]
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {}
 
+    /// Drops what the element owns apart from its view: the state and the values it published for
+    /// its descendants. The last thing of a removal, once `on_unmount` and the unmount hooks have
+    /// run and no ID resolves to the element.
+    ///
+    /// Default is a no-op. A behavior that owns such a value overrides it.
+    fn drop_state(&mut self) {}
+
     /// Called after view update to perform behavior-specific reactions.
     #[expect(
         unused_variables,
@@ -773,6 +780,10 @@ where
 
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
         self.publication.release(core.self_id(), owner);
+    }
+
+    fn drop_state(&mut self) {
+        self.publication = Publication::default();
     }
 
     fn build_into_views(
@@ -1163,6 +1174,11 @@ where
         );
     }
 
+    fn drop_state(&mut self) {
+        self.state = None;
+        self.publication = Publication::default();
+    }
+
     /// Run `ViewState::activate` under the same containment shape as
     /// [`Self::on_unmount`]/[`Self::on_deactivate`].
     ///
@@ -1511,8 +1527,6 @@ pub(super) fn finish_render_build(core: &CoreState, render_id: Option<RenderId>,
 /// `InheritedDependencies`, which an update that changed a field asks.
 #[derive(Debug)]
 pub struct InheritedBehavior<V: InheritedView> {
-    /// Cached data for dependents.
-    pub data: V::Data,
     /// The inherited view itself, in the core's shared allocation.
     ///
     /// `BuildContext::depend_on_inherited` must hand a `&V` to the
@@ -1528,11 +1542,10 @@ pub struct InheritedBehavior<V: InheritedView> {
 }
 
 impl<V: InheritedView> InheritedBehavior<V> {
-    /// Create a new InheritedBehavior by extracting data and sharing the
+    /// Create a new InheritedBehavior by sharing the
     /// source view's allocation.
     pub fn new(view: &std::rc::Rc<V>) -> Self {
         Self {
-            data: view.data().clone(),
             view_cache: std::rc::Rc::clone(view),
             _phantom: PhantomData,
         }
@@ -1540,7 +1553,7 @@ impl<V: InheritedView> InheritedBehavior<V> {
 
     /// Get the provided data.
     pub fn data(&self) -> &V::Data {
-        &self.data
+        self.view_cache.data()
     }
 }
 
@@ -1590,8 +1603,7 @@ where
         old_view: &V,
         owner: &mut crate::ElementOwner<'_>,
     ) {
-        // Refresh cached data and the shared view each update.
-        self.data = core.view().data().clone();
+        // Refresh the shared view each update.
         self.view_cache = std::rc::Rc::clone(core.shared_view());
 
         // Field-granular: the provider reports WHICH fields changed
@@ -1773,6 +1785,10 @@ where
 
         // Then let StatefulBehavior do its cleanup (dispose state)
         self.stateful.on_unmount(core, owner);
+    }
+
+    fn drop_state(&mut self) {
+        <StatefulBehavior<V> as ElementBehavior<V, A>>::drop_state(&mut self.stateful);
     }
 
     fn on_update(&mut self, core: &ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {

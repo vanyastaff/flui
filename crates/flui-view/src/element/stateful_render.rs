@@ -193,6 +193,11 @@ where
         unmount_render_object(&mut self.render_id, core, owner);
     }
 
+    fn drop_state(&mut self) {
+        self.state = None;
+        self.publication = Publication::default();
+    }
+
     fn on_activate(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
         let Some(state) = self.state.as_mut() else {
             return;

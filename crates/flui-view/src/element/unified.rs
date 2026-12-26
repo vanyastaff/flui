@@ -392,6 +392,10 @@ where
         self.core.unmount(owner);
     }
 
+    fn drop_state(&mut self) {
+        self.behavior.drop_state();
+    }
+
     fn activate(&mut self, owner: &mut crate::ElementOwner<'_>) {
         self.core.activate();
         self.behavior.on_activate(&mut self.core, owner);

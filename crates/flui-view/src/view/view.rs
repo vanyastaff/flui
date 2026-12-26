@@ -532,6 +532,17 @@ pub trait ElementBase: Any + 'static {
     /// recurse into child unmounts.
     fn unmount(&mut self, owner: &mut crate::ElementOwner<'_>);
 
+    /// Drops the state of this element and the values it published for its descendants, and
+    /// keeps its view.
+    ///
+    /// Called once, after [`unmount`](Self::unmount), the unmount hooks and the observation of
+    /// the removal, when the element has left the tree and no ID resolves to it. The state goes
+    /// here and not with the element because authors release through `Drop` as well as through
+    /// `dispose`. It outlives the hooks because it holds the tokens that keep them registered.
+    ///
+    /// The default does nothing: such an element owns no state.
+    fn drop_state(&mut self) {}
+
     /// Activate this Element (re-inserted into tree).
     ///
     /// Called when a previously deactivated Element is reinserted. The

@@ -308,7 +308,7 @@ impl ElementTree {
             });
         }
 
-        let node = self.nodes.remove(index);
+        let mut node = self.nodes.remove(index);
         self.dirty_render_order.remove(id);
         owner.element_counts.unmounted_one();
         // The nonfallible commit follows the preflight of the caller.
@@ -316,6 +316,9 @@ impl ElementTree {
         if self.root == Some(id) {
             self.root = None;
         }
+
+        // Last of what an application can time its code by (ADR-0541 §1).
+        failure.contain(|| node.element_mut().drop_state());
 
         if failure.is_held() {
             failure.retire(node);
