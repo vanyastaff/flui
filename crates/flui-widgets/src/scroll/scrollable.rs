@@ -102,7 +102,7 @@ use flui_interaction::focus::{FocusNode, FocusNodeRegistration, KeyEventResult};
 use flui_interaction::pointer::EventPropagation;
 use flui_interaction::{
     events::PointerEvent,
-    gesture::{HoldEnd, HoldGestureRecognizer},
+    gesture::{GestureArena, GestureRecognizer, HoldEnd, HoldGestureRecognizer},
     pointer::{PointerDispatch, WheelPreferencesProvider},
 };
 use flui_platform::input::capabilities::PointerKindSet;
@@ -397,9 +397,11 @@ pub struct ScrollableState {
     /// What every owner reads from the lifecycle: the arena and presets.
     env: Rc<OwnerEnv>,
     /// The hold a press on a moving scrollable joins its arena with
-    /// (ADR-0208 rule 4), created with the arena in
+    /// (ADR-0208 rule 4), with the arena handle it was built for. A changed
+    /// dependency keeps it unless the scope hands out another arena: a contact
+    /// it holds outlives a rebuild. Created in
     /// `init_state`/`did_change_dependencies`.
-    hold: Option<Rc<HoldGestureRecognizer>>,
+    hold: Option<(GestureArena, Rc<HoldGestureRecognizer>)>,
     /// Value-listener ID on `fling_controller` that pushes pixels into
     /// `scroll_controller` each tick. Installed by
     /// [`install_fling_listener`](ScrollableState::install_fling_listener)
@@ -616,16 +618,28 @@ impl ScrollableState {
         }
     }
 
+    /// The hold for presses in `arena`: the one built for it, or another when
+    /// the scope hands out an arena that admits members elsewhere. The hold it
+    /// replaces is cancelled, which settles the content its contact stopped.
+    fn bind_hold(&mut self, arena: GestureArena) {
+        if let Some((current, _)) = &self.hold
+            && current.admits_like(&arena)
+        {
+            return;
+        }
+        let hold = self.hold_recognizer(arena.clone());
+        if let Some((_, outgoing)) = self.hold.replace((arena, hold)) {
+            let _ = outgoing.cancel();
+        }
+    }
+
     /// The hold a press on this scrollable joins with while it moves
     /// (ADR-0208 rule 4): the press stops the motion, starts its contact
     /// sequence, and never becomes a tap of the content under it. When the
     /// hold ends without this scrollable's own drag taking over, the
     /// position settles through its physics from rest, so a pager stopped
     /// between pages still lands on one.
-    fn hold_recognizer(
-        &self,
-        arena: flui_interaction::gesture::GestureArena,
-    ) -> Rc<HoldGestureRecognizer> {
+    fn hold_recognizer(&self, arena: GestureArena) -> Rc<HoldGestureRecognizer> {
         let fling = self.fling_controller.controller().clone();
         let wheel_motion = Rc::clone(&self.wheel_motion);
         let held = Rc::clone(&self.owner);
@@ -825,7 +839,7 @@ impl ViewState<Scrollable> for ScrollableState {
         let arena = GestureArenaScope::of(ctx);
         self.env.sequences.bind(arena.clone());
         *self.env.settings.borrow_mut() = GestureArenaScope::settings_or_default_of(ctx);
-        self.hold = Some(self.hold_recognizer(arena));
+        self.bind_hold(arena);
     }
 
     fn apply_view(&mut self, view: &Scrollable, ctx: &dyn BuildContext) {
@@ -997,7 +1011,7 @@ impl ViewState<Scrollable> for ScrollableState {
         // scrollable: a wheel's easing goes on under a click, which
         // reaches the content.
         let listener = match &self.hold {
-            Some(hold) => {
+            Some((_, hold)) => {
                 let (moving, catching) = (fling_controller, Rc::clone(&applied.owner));
                 listener.recognizer_when(hold, move |dispatch| {
                     moving.is_animating()

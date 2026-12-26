@@ -11,7 +11,7 @@
 //! `a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too` read and send
 //! a node's custom actions.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
@@ -20,6 +20,7 @@ use flui_animation::{Curve, SharedCurve, Vsync, curves};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, Offset, Size, Vec2};
 use flui_interaction::events::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
+use flui_interaction::gesture::{GestureSettings, PanClaim};
 use flui_painting::styling::Color;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_protocol::geometry::LogicalPoint;
@@ -31,12 +32,14 @@ use flui_testing::scenario::matcher::{exists, gone};
 use flui_testing::scenario::{Tester, find};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, ViewExt};
+use flui_view::{BoxedView, RebuildHandle, RebuildReason, StatefulView, ViewExt};
 use flui_widgets::{
-    Center, ColoredBox, Directionality, PageController, PageView, SizedBox, ViewportFraction,
+    Center, ColoredBox, Directionality, PageController, PageView, PanClaimRegion, SizedBox,
+    ViewportFraction,
 };
 
 use crate::common::{LaidOut, lay_out_animated, pager_alternatives, tight};
+use crate::gesture_settings::SettingsScope;
 use flui_testing::scenario::HeldPointer;
 
 const PAGE: f64 = 300.0;
@@ -1655,4 +1658,106 @@ fn a_page_view_given_another_controller_lends_it_its_page_count() {
         "the first controller, attached to no pager: {first_page}"
     );
     t.finish();
+}
+
+/// What changes above a pager while a press holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Above {
+    /// Nothing.
+    Same,
+    /// The gesture settings: the pager's dependencies change, its arena stays.
+    Settings,
+    /// The enclosing pan claim: the pager gets another arena handle.
+    Arena,
+}
+
+/// A pager under gesture settings and a pan claim that differ once `above` says so.
+#[derive(Clone, flui_view::StatefulView)]
+struct Reconfigured {
+    controller: PageController,
+    above: Rc<Cell<Above>>,
+    rebuild: Rc<RefCell<Option<RebuildHandle>>>,
+}
+
+struct ReconfiguredState;
+
+impl StatefulView for Reconfigured {
+    type State = ReconfiguredState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        self.rebuild.replace(Some(ctx.rebuild_handle()));
+        ReconfiguredState
+    }
+}
+
+impl ViewState<Reconfigured> for ReconfiguredState {
+    fn build(&self, view: &Reconfigured, _ctx: &dyn BuildContext) -> impl IntoView {
+        let slop = match view.above.get() {
+            Above::Settings => 30.0,
+            _ => 18.0,
+        };
+        let claim = match view.above.get() {
+            Above::Arena => PanClaim::PanX,
+            _ => PanClaim::Auto,
+        };
+        SettingsScope::new(
+            GestureSettings::default()
+                .try_with_touch_slop(slop)
+                .expect("a finite slop"),
+            PanClaimRegion::new(
+                claim,
+                PageView::new(pager_alternatives(), pages(3))
+                    .allowed_devices(PointerKindSet::all())
+                    .controller(view.controller.clone()),
+            ),
+        )
+    }
+}
+
+/// A press that stopped a moving pager settles it on a page once it ends, whatever changed above
+/// the pager while the press was down.
+///
+/// Red-check: build the hold anew on every dependency change, and the release after
+/// `Above::Settings` leaves the pager between two pages.
+#[test]
+fn a_held_pager_settles_whatever_changes_above_it() {
+    for above in [Above::Same, Above::Settings, Above::Arena] {
+        let view = Reconfigured {
+            controller: PageController::new(),
+            above: Rc::new(Cell::new(Above::Same)),
+            rebuild: Rc::default(),
+        };
+        let mut t = show(view.clone());
+        view.controller
+            .animate_to_page(
+                1,
+                Duration::from_millis(1000),
+                SharedCurve::new(curves::LINEAR),
+            )
+            .expect("no build runs");
+        t.pump_for(Duration::from_millis(1));
+        t.pump_for(Duration::from_millis(100));
+        let mouse = HeldPointer::mouse();
+        mouse.press(&mut t, LogicalPoint::new(150.0, 150.0));
+        t.pump_for(Duration::from_millis(50));
+        let held = view.controller.page().expect("laid out");
+        assert!(held > 0.0 && held < 1.0, "premise: held at {held}");
+
+        view.above.set(above);
+        view.rebuild
+            .borrow()
+            .as_ref()
+            .expect("mounted")
+            .schedule(RebuildReason::StateChange);
+        t.pump_for(Duration::from_millis(16));
+        if above != Above::Arena {
+            let page = view.controller.page();
+            assert_eq!(page, Some(held), "{above:?}: the press still holds it");
+        }
+
+        mouse.release(&mut t);
+        t.settle();
+        t.finish();
+        assert_eq!(view.controller.page(), Some(0.0), "{above:?}");
+    }
 }
