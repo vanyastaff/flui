@@ -210,7 +210,6 @@ impl<R: Routable> RouterShared<R> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
         let _told = self.announce_on_exit();
-        self.forget_left();
         self.require_current(within)?;
         let (route, within) = self.admit(route, within, NavigationCause::Replace)?;
         self.require_current(within)?;

@@ -1179,6 +1179,9 @@ impl RouteHistory {
             self.last_flush_passes = passes;
         }
 
+        // Out of the history once no hook of this flush can panic any more.
+        outcome.deferred = std::mem::take(&mut self.owed);
+
         // Absorb rather than overwrite: an outcome that was never taken owns dying
         // routes, and dropping it would skip their `dispose()`.
         match &mut self.last_outcome {
@@ -1438,7 +1441,7 @@ impl RouteHistory {
             notifications,
             disposed,
             dying: to_be_disposed,
-            deferred: std::mem::take(&mut self.owed),
+            deferred: Vec::new(),
         }
     }
 

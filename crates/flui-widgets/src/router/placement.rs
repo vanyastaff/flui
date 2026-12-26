@@ -1018,15 +1018,22 @@ impl<R: Routable> RouterShared<R> {
         self.end_cut_syncs()
     }
 
-    /// Forget the pages that have left their navigator, as every edit does
-    /// before it reads the stack. A navigator runs the scopes of a page it pops
-    /// before the Router hears of the pop, and a scope may navigate: an entry
-    /// still on the stack would then be kept, or extended, by that edit and go
-    /// once the pop is told.
+    /// Forget the pages that have left their navigator, before an edit that
+    /// builds on the top entry reads which it is. A navigator runs the scopes
+    /// of a page it pops before the Router hears of the pop, and a scope may
+    /// navigate: a push would extend the run that leaves, and a `go` keep the
+    /// entry that leaves, both of which go once the pop is told. A `replace`
+    /// swaps the entry that leaves, which the scope was shown.
+    ///
+    /// Nothing while a navigator's history is busy: a route's own hook
+    /// navigates from inside a flush, whose pops are told as it ends.
     pub(super) fn forget_left(&self) {
         let mut present = Vec::new();
         if let Ok(outer) = self.navigator() {
-            present = outer.present_route_ids();
+            let Some(ids) = outer.try_present_route_ids() else {
+                return;
+            };
+            present = ids;
         }
         let outlets: SmallVec<[NavigatorHandle; 2]> = self
             .runs
@@ -1035,7 +1042,10 @@ impl<R: Routable> RouterShared<R> {
             .filter_map(|record| record.outlet.as_ref()?.navigator())
             .collect();
         for outlet in &outlets {
-            present.extend(outlet.present_route_ids());
+            let Some(ids) = outlet.try_present_route_ids() else {
+                return;
+            };
+            present.extend(ids);
         }
         let left: SmallVec<[RouteId; 2]> = self
             .pages

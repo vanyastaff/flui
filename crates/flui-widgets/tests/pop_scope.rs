@@ -251,8 +251,9 @@ type Goes = fn(&RouterHandle<Site>, Site) -> Result<(), RouterError>;
 
 #[test]
 fn a_scope_that_navigates_keeps_the_value_of_the_page_it_is_on() {
-    let ways: [Goes; 2] = [
+    let ways: [Goes; 3] = [
         |router, route| router.push(route),
+        |router, route| router.replace(route),
         |router, route| router.go(route.to_path().as_str()),
     ];
     for route in [Picker, shop(), shelf()] {

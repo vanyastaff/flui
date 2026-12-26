@@ -1799,6 +1799,13 @@ impl NavigatorHandle {
         self.shared.history.borrow().present_ids().collect()
     }
 
+    /// [`present_route_ids`](Self::present_route_ids); `None` inside a flush of
+    /// this navigator, which holds its history.
+    pub(crate) fn try_present_route_ids(&self) -> Option<Vec<RouteId>> {
+        let history = self.shared.history.try_borrow().ok()?;
+        Some(history.present_ids().collect())
+    }
+
     /// The route stack, bottom → top.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
