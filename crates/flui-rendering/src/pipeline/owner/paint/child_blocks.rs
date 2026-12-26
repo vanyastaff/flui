@@ -351,8 +351,8 @@ mod tests {
         assert_ne!(blocks.look(16, Offset::ZERO, touching), BlockLook::Each);
     }
 
-    /// A block whose parent stands where neighbouring numbers are farther apart than the rounding
-    /// allowed for is not stepped over once it moved, though its children come out near the clip.
+    /// A block whose parent stands past the largest coordinate the rounding is good for is not
+    /// stepped over once it moved, though its children come out near the clip.
     #[test]
     fn a_block_of_a_parent_too_far_to_measure_is_not_stepped_over() {
         let far = Offset::new(0.0, 2.0 * FARTHEST);

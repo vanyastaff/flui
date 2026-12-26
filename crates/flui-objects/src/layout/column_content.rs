@@ -16,11 +16,7 @@ const WIDEST_CELL: f64 = 9_007_199_254_740_992.0;
 /// What a cell that answers `extent` adds to a shared column: nothing for an extent no column can
 /// have.
 pub(super) fn shared_extent(extent: f64) -> f64 {
-    if (0.0..=WIDEST_CELL).contains(&extent) {
-        extent
-    } else {
-        0.0
-    }
+    if extent <= WIDEST_CELL { extent } else { 0.0 }
 }
 
 /// The widest intrinsic widths of one column's cells.

@@ -2,9 +2,9 @@
 //! window and the part of the window its ancestors' clips leave it, as the paint walk composes
 //! them.
 //!
-//! The gate ([`PipelineOwner::paint_walk_draws`]) and the step from a parent to a child
-//! ([`PipelineOwner::child_placement`]) are the ones the paint walk applies: a node the paint walk
-//! skips is not drawn, a transform step is
+//! The gate ([`PipelineOwner::shows_in_picture`]) and the step from a parent to a child
+//! ([`PipelineOwner::child_placement`]) follow the paint walk and the composite after it: a node the
+//! paint walk skips and a follower the composite hides are not drawn, a transform step is
 //! [`RenderObject::apply_paint_transform`](crate::traits::RenderObject::apply_paint_transform)
 //! with the follower placement the last composite resolved, and a clip is the parent's
 //! [`describe_approximate_paint_clip`](crate::traits::RenderObject::describe_approximate_paint_clip),
@@ -69,7 +69,7 @@ impl PipelineOwner {
         node: &RenderNode,
     ) -> Option<PresentedPlacement> {
         ensure_stack(|| {
-            if !self.paint_walk_draws(id, node) {
+            if !self.shows_in_picture(id, node) {
                 return None;
             }
             if id == root {
@@ -101,7 +101,7 @@ impl PipelineOwner {
     /// Whether `node` (`id`) and its subtree are in the picture: the paint walk draws it
     /// ([`paint_enters`](Self::paint_enters)), and it is no follower the last composite resolved
     /// to hidden.
-    pub(super) fn paint_walk_draws(&self, id: RenderId, node: &RenderNode) -> bool {
+    pub(super) fn shows_in_picture(&self, id: RenderId, node: &RenderNode) -> bool {
         !self.last_hidden_follower_ids.contains(&id) && Self::paint_enters(node)
     }
 
