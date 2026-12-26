@@ -223,6 +223,11 @@ fn popups_leave_the_screen_with_their_window() {
                 mock(&window).popups().is_empty(),
                 "{case}: shown while away"
             );
+            assert_eq!(
+                window.handler.take_calls(),
+                [left],
+                "{case}: a request made while away is told of"
+            );
         }
     }
 }

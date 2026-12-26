@@ -1344,6 +1344,12 @@ impl HeadlessHostWindow {
             .publish_report(&self.delivery, sample_of(&self.source, &self.delivery));
         self.frames.deliver_owed();
         // After the state that says why.
+        self.report_left_popups();
+    }
+
+    /// Report the popups the window took away, or did not show, while it was off
+    /// the screen.
+    fn report_left_popups(&self) {
         let left = self.state.borrow_mut().popups.take_left();
         for popup in left {
             let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
@@ -1986,6 +1992,8 @@ impl PlatformWindow for HeadlessHostWindow {
                     // No fact of the snapshot.
                     let on_screen = state.visible && state.mode != WindowMode::Minimized;
                     state.popups.take(command, on_screen);
+                    drop(state);
+                    self.report_left_popups();
                     return Ok(());
                 }
                 // `Close` returned above; a command the contract gained

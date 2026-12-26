@@ -176,6 +176,14 @@ impl Standing {
         }
     }
 
+    /// The window went on to `state`, in which the popup stays: what it stands
+    /// by next is where the window is now, last known where `state` does not
+    /// say.
+    fn went_on_to(&mut self, state: &WindowState) {
+        self.position = state.outer.position().or(self.position);
+        self.area.clone_from(&state.popup_area);
+    }
+
     fn has_its_monitor_in(&self, area: &PopupArea) -> bool {
         match (self.page, area) {
             (Some(page), PopupArea::Screen(monitors)) => {
@@ -222,11 +230,13 @@ impl Popups {
         let open = self.open.borrow();
         let mut displaced = self.displaced.borrow_mut();
         for entry in open.iter() {
-            let window = entry.window.borrow();
-            if window
-                .as_ref()
-                .is_some_and(|window| !window.holds_in(state))
-            {
+            let mut window = entry.window.borrow_mut();
+            let Some(window) = window.as_mut() else {
+                continue;
+            };
+            if window.holds_in(state) {
+                window.went_on_to(state);
+            } else {
                 displaced.push(Rc::clone(entry));
             }
         }
@@ -273,11 +283,14 @@ impl Shared {
         Ok(())
     }
 
-    fn close_popup(&self, id: PopupId) {
+    /// Ask the window to close popup `id`, and whether it took the request.
+    fn close_popup(&self, id: PopupId) -> bool {
         let close = WindowCommand::Popup(PopupCommand::Close(id));
-        if let Err(error) = self.control.submit(close) {
+        let asked = self.control.submit(close);
+        if let Err(error) = &asked {
             tracing::debug!(%error, "the window was not asked to close its popup");
         }
+        asked.is_ok()
     }
 
     /// Take the popup away, once, and tell what shows it, though asking the
@@ -319,10 +332,8 @@ impl Shared {
         let mut page = laid_out.clone();
         let size = page.size.get();
         if size.width <= 0.0 || size.height <= 0.0 {
-            if let Stage::Asked(last) = entry.stage.get() {
-                entry.stage.set(Stage::Emptied(last));
-                entry.window.replace(None);
-                self.close_popup(entry.id);
+            if !self.empty_popup(entry) {
+                return;
             }
             entry.followed.replace(asked);
             return;
@@ -345,6 +356,26 @@ impl Shared {
                 first.resume();
             }
         }
+    }
+
+    /// The popup's page has no area: close it, and keep it to be shown again.
+    /// `false`, and a popup that is still to be closed, where the window did not
+    /// take the request.
+    fn empty_popup(&self, entry: &Entry) -> bool {
+        let Stage::Asked(last) = entry.stage.get() else {
+            return true;
+        };
+        // Before the window is asked: it may answer inside the call.
+        entry.stage.set(Stage::Emptied(last));
+        let mut first = FirstPanic::new();
+        let closed = first.contain(|| self.close_popup(entry.id)) == Some(true);
+        if closed {
+            entry.window.replace(None);
+        } else if entry.stage.get() == Stage::Emptied(last) {
+            entry.stage.set(Stage::Asked(last));
+        }
+        first.resume();
+        closed
     }
 
     /// Take away the popups the last published states displaced, every one

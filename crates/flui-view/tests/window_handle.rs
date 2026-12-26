@@ -1100,6 +1100,78 @@ fn a_window_that_changed_under_its_popup_takes_it_away() {
     }
 }
 
+/// A position learnt late or measured on another display, and a dock that takes room, are no move,
+/// one after another as each alone; a move after them is one.
+///
+/// Red-check: compare each state with the one the popup was asked for in, or call a late position a
+/// move.
+#[test]
+fn a_window_measured_again_and_again_keeps_its_popup() {
+    let displays = DisplayRegistry::new();
+    let display = |key| {
+        displays
+            .mint(&DisplayKey::Injected(key))
+            .expect("a display")
+    };
+    let (one, two) = (display(1), display(2));
+    let control = StubControl::default();
+    let stands = Rc::clone(&control.stands);
+    let on = |display, x| on_a_screen(&control, display, Point::new(x, 5.0));
+    let docked = |mut state: WindowState| {
+        state.popup_area = screen(Rect::from_ltrb(-100.0, -100.0, 900.0, 650.0));
+        state
+    };
+    let mut unplaced = on(one, 5.0);
+    unplaced.outer = unplaced.outer.at(None);
+    let states = [
+        ("placed late", on(one, 5.0)),
+        ("measured on the other display", on(two, 6.0)),
+        ("a dock", docked(on(two, 6.0))),
+        ("measured on the first again", docked(on(one, 5.0))),
+    ];
+    let moved = docked(on(one, 6.0));
+    let (source, handle) = mount(Some(control.clone()));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    stands.replace(Some(unplaced));
+    let (popup, heard) = listened(&handle);
+    popup.show(laid_out()).expect("shown");
+    for (change, state) in states {
+        source.publish(state);
+        source.drain();
+        assert_eq!(*heard.borrow(), [], "{change}");
+    }
+    source.publish(moved);
+    source.drain();
+    let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+    assert_eq!(*heard.borrow(), [gone], "a move");
+}
+
+/// A popup whose page has no area, and that the window failed to close, is closed as it is
+/// dropped.
+///
+/// Red-check: note the popup as closed before the window took the request.
+#[test]
+fn an_emptied_popup_the_window_failed_to_close_is_closed_later() {
+    let control = StubControl::default();
+    let (submitted, answers) = (Rc::clone(&control.submitted), Rc::clone(&control.answers));
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let (popup, _) = listened(&handle);
+    popup.follow_layout(laid_out());
+    source.show_laid_out(|_| Some(Point::ZERO));
+    answers.replace(Some(Box::new(|_| panic!("no luck"))));
+    let mut empty = laid_out();
+    empty.size = flui_platform::WindowExtent::try_new(Size::ZERO).expect("an extent");
+    popup.follow_layout(empty);
+    let frame = std::panic::AssertUnwindSafe(|| source.show_laid_out(|_| Some(Point::ZERO)));
+    assert!(std::panic::catch_unwind(frame).is_err());
+    answers.replace(None);
+    submitted.borrow_mut().clear();
+    let id = popup.id();
+    drop(popup);
+    assert_eq!(popup_commands(&submitted), [(id, None)]);
+}
+
 /// Red-check: leave a dropped popup's stage as it was.
 #[test]
 fn a_popup_dropped_by_what_hears_of_another_stays_closed() {
@@ -1123,14 +1195,15 @@ fn a_popup_dropped_by_what_hears_of_another_stays_closed() {
     assert_eq!(popup_commands(&submitted), [], "neither is shown");
 
     // Dropped as another popup hears that the window changed.
-    let (third, _) = listened(&handle);
-    third.show(page()).expect("shown");
-    let last = Rc::new(RefCell::new(Some(third)));
+    let last = Rc::new(RefCell::new(None::<WindowPopup>));
     let held = Rc::clone(&last);
     let first = handle
         .open_popup(move |_| drop(held.take()))
         .expect("the window shows popups");
     first.show(page()).expect("shown");
+    let (third, _) = listened(&handle);
+    third.show(page()).expect("shown");
+    last.replace(Some(third));
     assert_ne!(first.id(), id);
     source.publish(source_state(&handle).with_visible(false));
     source.drain();

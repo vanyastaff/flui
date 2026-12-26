@@ -788,6 +788,7 @@ impl HeadlessHost {
         // window system's state notice does. Walked by position rather than
         // over a collected list, so an idle pump asks nothing of the heap.
         let mut position = 0;
+        let mut unheard = FirstPanic::new();
         while let Some(presentation) = self.presentation_at(position) {
             position += 1;
             if self
@@ -795,17 +796,19 @@ impl HeadlessHost {
                 .take_unobserved()
             {
                 self.observe(presentation, flui_runtime::owner::WindowObservation::State);
-                // The window took its popups away as it left the screen.
-                let native = self.window_of(HeadlessWindowId(presentation));
-                let left = native.popups.borrow_mut().take_left();
-                for popup in left {
-                    let gone = flui_platform::popup::PopupEvent::Dismissed(
-                        flui_platform::popup::PopupDismissal::WindowChanged,
-                    );
-                    self.ui_runtime().handle_popup(presentation, popup, gone);
-                }
+            }
+            // The popups the window took away as it left the screen, after the
+            // state that says why: each is reported, though one fails to hear.
+            let native = self.window_of(HeadlessWindowId(presentation));
+            let left = native.popups.borrow_mut().take_left();
+            for popup in left {
+                let gone = flui_platform::popup::PopupEvent::Dismissed(
+                    flui_platform::popup::PopupDismissal::WindowChanged,
+                );
+                unheard.contain(|| self.ui_runtime().handle_popup(presentation, popup, gone));
             }
         }
+        unheard.resume();
         // Each open presentation's texture frames ride the frames its scene
         // publishes, as each window's ride its raster host. Refreshed in place
         // by position, so an idle pump asks nothing of the heap.
