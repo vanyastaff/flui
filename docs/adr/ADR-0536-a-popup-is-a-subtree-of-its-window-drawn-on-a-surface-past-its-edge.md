@@ -286,7 +286,8 @@ hands placement to the system.
   `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,
   `a_press_elsewhere_survives_a_popup_that_fails_to_hear`.
-- `flui-layer`: `a_version_finds_the_page_of_a_popup`.
+- `flui-layer`: `a_version_finds_the_page_of_a_popup`, `damage_under_a_popup_counts_toward_its_surface`,
+  `a_popup_shown_by_another_node_has_another_page`, `a_page_follows_what_moves_it_from_the_window`.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,

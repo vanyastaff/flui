@@ -1,0 +1,351 @@
+//! When the page of a popup changed last, and whether a track moves it (ADR-0536 §5).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::{IdMint, PopupId, RenderId};
+use flui_layer::{
+    BoundaryContent, Chunk, ContentBuilder, CubicBezier, CubicBezierTrack, DamageRegion, Effect,
+    FollowerLayer, LayerLink, LeaderLayer, MotionTrack, PopupLayer, SceneBackground, SceneNodeId,
+    SceneOp, SceneOwner, SceneWriter, TrackTime, TransformLayer, TransformTrack,
+};
+use flui_painting::styling::OpaqueColor;
+
+use crate::scene_damage::{SURFACE, chunk, place, publish};
+
+const AREA: Rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+
+fn recorded(writer: &mut SceneWriter<'_>) -> Arc<Chunk> {
+    chunk(1, writer.next_content_version().expect("a version"), AREA)
+}
+
+fn popup_layer(popup: PopupId, width: f64) -> Effect {
+    PopupLayer::new(popup, Rect::from_xywh(0.0, 0.0, width, 10.0)).into()
+}
+
+fn two_popups() -> (PopupId, PopupId) {
+    let ids = IdMint::new();
+    let next = || ids.next().expect("a fresh mint issues");
+    (next(), next())
+}
+
+fn under(
+    content: &mut ContentBuilder,
+    effect: impl Into<Effect>,
+    fill: impl FnOnce(&mut ContentBuilder),
+) {
+    content.push_effect(effect, RenderId::new(2), 0);
+    fill(content);
+    content.pop_effect();
+}
+
+/// A window with a menu, whose page is a recording in the root's content and a child, and a
+/// submenu whose layer stands on the child of the menu.
+struct Window {
+    owner: SceneOwner,
+    menu: PopupId,
+    submenu: PopupId,
+    /// A child of the window, the child on the menu's page and the one on the submenu's.
+    nodes: [SceneNodeId; 3],
+    /// What the window and the menu's page record in the root's content.
+    drawn: [Arc<Chunk>; 2],
+    width: f64,
+}
+
+impl Window {
+    fn new() -> Self {
+        let (menu, submenu) = two_popups();
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let nodes = [(); 3].map(|()| writer.mint_node());
+        let drawn = [(); 2].map(|()| recorded(&mut writer));
+        for node in nodes {
+            writer.push(publish(node, BoundaryContent::builder().finish()));
+        }
+        owner.apply(SURFACE).expect("empty nodes apply");
+        let mut window = Self {
+            owner,
+            menu,
+            submenu,
+            nodes,
+            drawn,
+            width: 100.0,
+        };
+        let [side, _, inner] = window.nodes;
+        window.apply(|window, writer| {
+            for node in [side, inner] {
+                let op = leaf(writer, node);
+                writer.push(op);
+            }
+            let op = window.page(writer);
+            writer.push(op);
+            writer.push(window.root(writer));
+        });
+        window
+    }
+
+    fn root(&self, writer: &SceneWriter<'_>) -> SceneOp {
+        let mut content = BoundaryContent::builder();
+        content.chunk(Arc::clone(&self.drawn[0]));
+        content.slot(self.nodes[0]);
+        under(&mut content, popup_layer(self.menu, self.width), |page| {
+            page.chunk(Arc::clone(&self.drawn[1]));
+            page.slot(self.nodes[1]);
+        });
+        publish(writer.current().root(), content.finish())
+    }
+
+    fn page(&self, writer: &mut SceneWriter<'_>) -> SceneOp {
+        let mut content = BoundaryContent::builder();
+        content.chunk(recorded(writer));
+        under(&mut content, popup_layer(self.submenu, 50.0), |page| {
+            page.slot(self.nodes[2]);
+        });
+        publish(self.nodes[1], content.finish())
+    }
+
+    /// Applies what `edit` pushes, and answers whether it changed the pages of the menu and of the
+    /// submenu, and whether the window owes anything for it.
+    fn apply(&mut self, edit: impl FnOnce(&mut Self, &mut SceneWriter<'_>)) -> [bool; 3] {
+        let mut owner = std::mem::take(&mut self.owner);
+        let before = owner.current().clone();
+        edit(self, &mut owner.writer());
+        owner.apply(SURFACE).expect("the patch applies");
+        let [menu, submenu] = [self.menu, self.submenu].map(|popup| {
+            let now = owner.current().popup_changed(popup);
+            assert!(now.is_some(), "the scene shows it");
+            let changed = now != before.popup_changed(popup);
+            assert_eq!(
+                now == Some(owner.current().id()),
+                changed,
+                "by this version"
+            );
+            changed
+        });
+        let window = owner.patch_damage() != DamageRegion::Unchanged;
+        self.owner = owner;
+        [menu, submenu, window]
+    }
+}
+
+fn leaf(writer: &mut SceneWriter<'_>, node: SceneNodeId) -> SceneOp {
+    let mut content = BoundaryContent::builder();
+    content.chunk(recorded(writer));
+    publish(node, content.finish())
+}
+
+/// A patch changes the surfaces of the popups whose pages it draws otherwise, the window's, or
+/// both, and a popup on the page of another has a page of its own.
+///
+/// Red-check: note a page for any republished content that holds its layer, for a node of the
+/// window, or for one on the page of a popup above it.
+pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
+    let mut window = Window::new();
+    let [side, page, inner] = window.nodes;
+    type Edit = Box<dyn FnOnce(&mut Window, &mut SceneWriter<'_>)>;
+    let rows: [(&str, Edit, [bool; 3]); 11] = [
+        (
+            "the window's own recording",
+            Box::new(|window, writer| {
+                window.drawn[0] = recorded(writer);
+                writer.push(window.root(writer));
+            }),
+            [false, false, true],
+        ),
+        (
+            "a child of the window",
+            Box::new(move |_, writer| {
+                let op = leaf(writer, side);
+                writer.push(op);
+            }),
+            [false, false, true],
+        ),
+        (
+            "a child of the window moved",
+            Box::new(move |_, writer| writer.push(place(side, 50.0, 0.0))),
+            [false, false, true],
+        ),
+        (
+            "the same content again",
+            Box::new(|window, writer| writer.push(window.root(writer))),
+            [false; 3],
+        ),
+        (
+            "a recording on the page",
+            Box::new(|window, writer| {
+                window.drawn[1] = recorded(writer);
+                writer.push(window.root(writer));
+            }),
+            [true, false, false],
+        ),
+        (
+            "the size of the page",
+            Box::new(|window, writer| {
+                window.width = 120.0;
+                writer.push(window.root(writer));
+            }),
+            [true, false, false],
+        ),
+        (
+            "a child of the page",
+            Box::new(|window, writer| {
+                let op = window.page(writer);
+                writer.push(op);
+            }),
+            [true, false, false],
+        ),
+        (
+            "a child of the page moved",
+            Box::new(move |_, writer| writer.push(place(page, 5.0, 0.0))),
+            [true, false, false],
+        ),
+        (
+            "a child of the page put where it is",
+            Box::new(move |_, writer| writer.push(place(page, 5.0, 0.0))),
+            [false; 3],
+        ),
+        (
+            "a child of the submenu",
+            Box::new(move |_, writer| {
+                let op = leaf(writer, inner);
+                writer.push(op);
+            }),
+            [false, true, false],
+        ),
+        (
+            "the background",
+            Box::new(|_, writer| {
+                writer.set_background(SceneBackground::for_window(OpaqueColor::BLACK, true));
+            }),
+            [true, true, true],
+        ),
+    ];
+    for (what, edit, expected) in rows {
+        assert_eq!(window.apply(edit), expected, "{what}");
+    }
+}
+
+/// The page of a popup is another once another node shows it, though the node was there before,
+/// and none once nothing does.
+///
+/// Red-check: note a page by the contents a patch published alone.
+pub(crate) fn a_popup_shown_by_another_node_has_another_page() {
+    let (menu, _) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let nodes = [writer.mint_node(), writer.mint_node()];
+    for node in nodes {
+        let mut content = BoundaryContent::builder();
+        under(&mut content, popup_layer(menu, 10.0), |_| {});
+        writer.push(publish(node, content.finish()));
+    }
+    owner
+        .apply(SURFACE)
+        .expect("nodes the root does not reach apply");
+    let mut show = |nodes: &[SceneNodeId]| {
+        let mut content = BoundaryContent::builder();
+        for &node in nodes {
+            content.slot(node);
+        }
+        owner.writer().push(publish(root, content.finish()));
+        owner.apply(SURFACE).expect("the patch applies");
+        let version = owner.current();
+        (version.popup_changed(menu), version.id())
+    };
+    let (both, first) = show(&nodes);
+    assert_eq!(both, Some(first));
+    let (one, second) = show(&nodes[..1]);
+    assert_eq!(one, Some(second), "the first shows it now");
+    let (none, _) = show(&[]);
+    assert_eq!(none, None);
+    let (again, last) = show(&nodes[..1]);
+    assert_eq!(again, Some(last));
+}
+
+/// A follower on a page changes it as its leader in the window moves, and a track moves the page
+/// it is on alone, or the page of what follows a leader anywhere.
+///
+/// Red-check: leave the moved followers out of `Changes`, or answer for every track of the scene.
+pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
+    let (menu, submenu) = two_popups();
+    let link = LayerLink::new();
+    let whole = Duration::from_millis(100);
+    let start = TrackTime::from_nanos(5_000_000);
+    let slide = || -> MotionTrack {
+        CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, start, whole, 0.0, 9.0)
+            .expect("a curve track")
+            .into()
+    };
+    let tracked = || {
+        TransformLayer::tracked(
+            Matrix4::IDENTITY,
+            TransformTrack::translation(slide(), slide()),
+        )
+    };
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let leader = writer.mint_node();
+    let mut leading = BoundaryContent::builder();
+    let anchor = LeaderLayer::new(link, Size::new(10.0, 10.0));
+    under(&mut leading, anchor, |_| {});
+    writer.push(publish(leader, leading.finish()));
+    let recording = recorded(&mut writer);
+    // Where the track is: in the window, on the menu's page, on the submenu's, or nowhere.
+    let content = |follows: bool, track: [bool; 3]| {
+        let mut content = BoundaryContent::builder();
+        content.slot(leader);
+        let [window, on_menu, on_submenu] = track;
+        let draw = |content: &mut ContentBuilder, moved: bool| {
+            if moved {
+                under(content, tracked(), |content| {
+                    content.chunk(Arc::clone(&recording));
+                });
+            }
+        };
+        draw(&mut content, window);
+        under(&mut content, popup_layer(menu, 10.0), |page| {
+            draw(page, on_menu);
+            if follows {
+                under(page, FollowerLayer::new(link), |page| {
+                    page.chunk(Arc::clone(&recording));
+                });
+            }
+            under(page, popup_layer(submenu, 10.0), |page| {
+                draw(page, on_submenu)
+            });
+        });
+        publish(root, content.finish())
+    };
+    writer.push(content(true, [false; 3]));
+    owner.apply(SURFACE).expect("the window applies");
+    let before = owner.current().popup_changed(submenu);
+    owner.writer().push(place(leader, 30.0, 0.0));
+    owner.apply(SURFACE).expect("the leader moves");
+    let moved = owner.current();
+    assert_eq!(moved.popup_changed(menu), Some(moved.id()));
+    assert_eq!(moved.popup_changed(submenu), before);
+
+    for (follows, track, expected) in [
+        (true, [false; 3], [false, false]),
+        (true, [true, false, false], [true, false]),
+        (false, [true, false, false], [false, false]),
+        (false, [false, true, false], [true, false]),
+        (false, [false, false, true], [false, true]),
+    ] {
+        owner.writer().push(content(follows, track));
+        owner.apply(SURFACE).expect("the window applies");
+        let version = owner.current();
+        assert_eq!(
+            [menu, submenu].map(|popup| version.popup_moved(
+                popup,
+                start,
+                start.saturating_add(whole)
+            )),
+            expected,
+            "{follows} {track:?}"
+        );
+    }
+}

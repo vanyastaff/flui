@@ -31,6 +31,8 @@ mod inspect;
 mod leader_placement;
 #[path = "pending_log.rs"]
 mod pending_log;
+
+mod popup_changes;
 #[path = "region.rs"]
 mod region;
 #[path = "scene.rs"]
@@ -544,6 +546,18 @@ fn scene_patch_damage() {
             (
                 "a_popups_subtree_reaches_nothing_of_its_window",
                 d::a_popups_subtree_reaches_nothing_of_its_window,
+            ),
+            (
+                "a_page_follows_what_moves_it_from_the_window",
+                popup_changes::a_page_follows_what_moves_it_from_the_window,
+            ),
+            (
+                "a_popup_shown_by_another_node_has_another_page",
+                popup_changes::a_popup_shown_by_another_node_has_another_page,
+            ),
+            (
+                "damage_under_a_popup_counts_toward_its_surface",
+                popup_changes::damage_under_a_popup_counts_toward_its_surface,
             ),
             (
                 "a_repaint_inside_a_mesh_surface_damages_its_viewport",
