@@ -536,8 +536,8 @@ pub(crate) fn a_popup_that_went_has_no_place() {
     assert_eq!(of, [popup(1), popup(3)]);
 }
 
-/// A window that leaves the screen takes every popup before its own role, one asked for again as
-/// another let go of its surface included.
+/// A window that leaves the screen takes every popup before its own role, one it is asked for
+/// again, with the window itself, as another lets go of its surface included.
 ///
 /// Red-check: stop at the first popup the window is asked for.
 pub(crate) fn a_hidden_window_keeps_no_popup_asked_for_meanwhile() {
@@ -553,10 +553,17 @@ pub(crate) fn a_hidden_window_keeps_no_popup_asked_for_meanwhile() {
     session.handler.react_to_popup_surface(move |id, change| {
         if id == popup(2) && matches!(change, PopupSurfaceChange::Release) {
             let window = window.upgrade().expect("the window is open");
-            let again = PopupShow::new(popup(1), menu(90.0, 50.0)).generation(generation(2));
-            window
-                .admit_and_apply(WindowCommand::Popup(PopupCommand::Show(Box::new(again))))
-                .expect("taken by the window");
+            let commands = [
+                WindowCommand::Show,
+                WindowCommand::Popup(PopupCommand::Show(Box::new(
+                    PopupShow::new(popup(1), menu(90.0, 50.0)).generation(generation(2)),
+                ))),
+            ];
+            for command in commands {
+                window
+                    .admit_and_apply(command)
+                    .expect("taken by the window");
+            }
         }
     });
     apply(&session, WindowCommand::Hide);
