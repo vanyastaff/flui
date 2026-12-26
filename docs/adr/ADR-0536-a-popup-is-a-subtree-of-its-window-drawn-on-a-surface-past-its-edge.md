@@ -128,7 +128,8 @@ hands placement to the system.
    reading direction applied first: the first side is the anchor edge with the gravity away from it
    (the frame lists the side the popup is on first, so the remembered side is kept), the alignment is
    the anchor's corner along that edge with a slide, a fallback on the opposite side of the same axis is
-   a flip, `NoFit::Shrink` is a resize, and `NoFit::Overlap` a slide on both axes. A fallback on the other
+   a flip, the gap is held by the anchor rectangle on both sides (a flip leaves the offset as it was, so
+   the offset holds only what the edge of the window cuts off it), `NoFit::Shrink` is a resize, and `NoFit::Overlap` a slide on both axes. A fallback on the other
    axis, the choice of the roomiest side for a page that fits on none, the margin and the slack before
    flipping back (`FLIP_BACK_SLACK`) have no positioner field: the host drops them, and the parity row
    says so. The size requested is the one the page takes in its layout under the output's limit, so a page
@@ -254,7 +255,8 @@ hands placement to the system.
 - `flui-platform`: `a_placement_takes_its_preferred_side_when_it_fits`, `a_placement_falls_back_in_order`,
   `a_placement_that_shrinks_fits_on_its_roomiest_side`,
   `a_placement_that_overlaps_reports_that_it_covers_its_anchor` and
-  `a_placement_maps_to_the_positioner_it_means` over every side, alignment and direction, and
+  `a_placement_maps_to_the_positioner_it_means` over every side, alignment and direction,
+  `a_flipped_popup_keeps_its_gap`, and
   `a_positioner_says_what_may_change_and_drops_the_rest`, naming each
   field a positioner drops.
 - `flui-widgets`, through scenarios over the headless host with a named screen:
