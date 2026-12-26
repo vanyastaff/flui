@@ -31,7 +31,7 @@ use crate::{
     record::command_ir::PathShadowOp,
 };
 
-pub(crate) use crate::record::stage_geometry::{BlurPass, ShadowTile};
+use crate::record::stage_geometry::BlurPass;
 
 /// `MaskUniforms` of `path_shadow.wgsl`.
 #[repr(C)]
@@ -377,8 +377,8 @@ impl GpuReplay {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlurPass, ShadowTile};
-    use crate::record::stage_geometry::{MAX_LINE_SIGMA_TEXELS, MAX_SIGMA_TEXELS};
+    use super::BlurPass;
+    use crate::record::stage_geometry::{MAX_LINE_SIGMA_TEXELS, MAX_SIGMA_TEXELS, ShadowTile};
     use flui_foundation::geometry::{Matrix4, Rect};
     use flui_painting::paint::{DeviceKernel, FilterLength, ImageFilter};
 

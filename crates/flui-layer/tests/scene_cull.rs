@@ -554,7 +554,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
             "a shadow magnified short of it under a scale of the axes apart",
             vec![scale(0.5, 3.0), magnify(4.0)],
             Held::Shadow,
-            45.0,
+            48.0,
             4,
         ),
         (

@@ -68,7 +68,7 @@ pub fn measure_warm_render_graph<R>(
     use crate::graph::FrameGraph;
     use crate::pixel_space::AttachmentOrigin;
     use crate::record::command_ir::{ChainStep, ImageFilterPass, MorphOp};
-    use crate::replay::path_shadow::ShadowTile;
+    use crate::record::stage_geometry::ShadowTile;
     use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
@@ -153,7 +153,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
     use crate::record::command_ir::{
         ChainStep, GammaDirection, ImageFilterPass, LayerFilter, MorphOp,
     };
-    use crate::replay::path_shadow::ShadowTile;
+    use crate::record::stage_geometry::ShadowTile;
     use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
