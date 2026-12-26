@@ -932,3 +932,75 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
         "GoBack at an unguarded root route reaches the host"
     );
 }
+
+/// A page a callback opens while another leaves keeps the keyboard: a scope of
+/// the leaving page, or a control of the page below as the focus returns to it.
+/// The route the pop uncovered takes no focus from it.
+pub(crate) fn a_page_pushed_as_another_leaves_takes_the_focus() {
+    use flui_widgets::PopScope;
+
+    for from_scope in [true, false] {
+        let counts = Rc::new(Cell::new(0));
+        let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+        let opens = Rc::new(Cell::new(false));
+        let open = {
+            let (navigator, counts, opens) = (navigator.clone(), Rc::clone(&counts), opens.clone());
+            Rc::new(move || {
+                if opens.take() {
+                    drop(navigator.push(page("opened", &counts)));
+                }
+            })
+        };
+        let returned = Rc::clone(&open);
+        navigator.seed_initial(PageRoute::<i32>::new(move |_, _, _| {
+            let returned = Rc::clone(&returned);
+            Focus::new(SizedBox::new(40.0, 40.0))
+                .debug_label("home")
+                .on_focus_change(move |_ctx, focused| {
+                    if focused && !from_scope {
+                        returned();
+                    }
+                })
+                .into_view()
+                .boxed()
+        }));
+        let mut harness = mount(Navigator::new(navigator.clone()));
+        settle(&mut harness);
+        assert!(tab(&harness.focus_manager()));
+        assert_eq!(focused(&harness).as_deref(), Some("home"));
+
+        let left = Rc::clone(&open);
+        let detail = Rc::clone(&counts);
+        drop(navigator.push(PageRoute::<i32>::new(move |_, _, _| {
+            let left = Rc::clone(&left);
+            PopScope::new(control("detail", &detail))
+                .on_pop_invoked(move |_ctx, _| {
+                    if from_scope {
+                        left();
+                    }
+                })
+                .into_view()
+                .boxed()
+        })));
+        settle(&mut harness);
+        assert_eq!(focused(&harness).as_deref(), Some("detail"));
+
+        opens.set(true);
+        assert!(navigator.pop());
+        settle(&mut harness);
+        assert_eq!(navigator.route_ids().len(), 2, "the callback opened a page");
+        assert_eq!(
+            focused(&harness).as_deref(),
+            Some("opened"),
+            "from a scope: {from_scope}"
+        );
+        let manager = harness.focus_manager();
+        manager.unfocus();
+        assert!(tab(&manager));
+        assert_eq!(
+            focused(&harness).as_deref(),
+            Some("opened"),
+            "the opened page is a Tab stop, from a scope: {from_scope}"
+        );
+    }
+}

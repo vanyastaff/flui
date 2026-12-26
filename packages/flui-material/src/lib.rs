@@ -107,7 +107,7 @@ pub use carousel_view::CarouselView;
 pub use checkbox::{Checkbox, CheckboxState};
 pub use chip::{Chip, FilterChip};
 pub use color_scheme::ColorScheme;
-pub use data_table::{DataCell, DataColumn, DataRow, DataTable};
+pub use data_table::{DataCell, DataColumn, DataRow, DataTable, RowSelection, SliverDataTable};
 pub use dialog::{AlertDialog, Dialog, show_dialog};
 pub use divider::{Divider, VerticalDivider};
 pub use drawer::{Drawer, DrawerAlignment, DrawerController, DrawerControllerState, DrawerHandle};

@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_foundation::observe::{ElementUnmounted, TreeObserver};
 use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::widgets::{lay_out, tight};
@@ -133,6 +134,12 @@ impl ViewState<Hooked> for HookedState {
     }
 }
 
+impl Drop for HookedState {
+    fn drop(&mut self) {
+        self.log.borrow_mut().push("state");
+    }
+}
+
 impl View for Hooked {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::stateful(self)
@@ -159,7 +166,7 @@ fn hooks_run_once_after_dispose_in_registration_order() {
     let (mut tree, mut owner, root, log) = mounted(Hooks::Two);
     assert!(log.borrow().is_empty(), "nothing runs while mounted");
     let _removed = tree.remove(root, &mut owner.element_owner_mut());
-    assert_eq!(*log.borrow(), ["dispose", "first", "second"]);
+    assert_eq!(*log.borrow(), ["dispose", "first", "second", "state"]);
     assert!(owner.take_recovered_panics().is_empty());
 }
 
@@ -169,7 +176,7 @@ fn a_panicking_hook_leaves_the_next_one_running_and_is_the_dispose_failure() {
     let _removed = tree.remove(root, &mut owner.element_owner_mut());
     assert_eq!(
         *log.borrow(),
-        ["dispose", "first", "second"],
+        ["dispose", "first", "second", "state"],
         "the second hook runs although the first panicked"
     );
     let recovered = owner.take_recovered_panics();
@@ -186,7 +193,7 @@ fn a_panicking_hook_leaves_the_next_one_running_and_is_the_dispose_failure() {
 fn a_dropped_token_unregisters_and_a_forgotten_one_runs() {
     let (mut tree, mut owner, root, log) = mounted(Hooks::DroppedAndForgotten);
     let _removed = tree.remove(root, &mut owner.element_owner_mut());
-    assert_eq!(*log.borrow(), ["dispose", "forgotten"]);
+    assert_eq!(*log.borrow(), ["dispose", "forgotten", "state"]);
 }
 
 #[test]
@@ -195,7 +202,7 @@ fn a_token_dropped_by_an_earlier_hook_keeps_its_hook_from_running() {
     let _removed = tree.remove(root, &mut owner.element_owner_mut());
     assert_eq!(
         *log.borrow(),
-        ["dispose", "first"],
+        ["dispose", "first", "state"],
         "the second hook was unregistered before its turn"
     );
 }
@@ -210,7 +217,7 @@ fn a_move_is_not_an_unmount() {
         "deactivating and reactivating runs no hook"
     );
     let _removed = tree.remove(root, &mut owner.element_owner_mut());
-    assert_eq!(*log.borrow(), ["dispose", "first", "second"]);
+    assert_eq!(*log.borrow(), ["dispose", "first", "second", "state"]);
 }
 
 #[test]
@@ -225,5 +232,26 @@ fn a_tree_torn_down_runs_its_hooks() {
     );
     assert!(log.borrow().is_empty());
     drop(laid);
-    assert_eq!(*log.borrow(), ["dispose", "first", "second"]);
+    assert_eq!(*log.borrow(), ["dispose", "first", "second", "state"]);
+}
+
+/// Tells the log of each removal.
+struct Told(Log);
+
+impl TreeObserver for Told {
+    fn element_unmounted(&self, _event: &ElementUnmounted) {
+        self.0.borrow_mut().push("unmounted");
+    }
+}
+
+/// What a state releases through its `Drop` goes with the removal, once the element has left the
+/// tree and its hooks have run.
+#[test]
+fn a_state_drops_once_its_element_has_left_the_tree() {
+    let (mut tree, mut owner, root, log) = mounted(Hooks::Two);
+    owner.set_tree_observer(Rc::new(Told(Rc::clone(&log))));
+    let removed = tree.remove(root, &mut owner.element_owner_mut());
+    assert!(removed.is_some());
+    let entries = ["dispose", "first", "second", "unmounted", "state"];
+    assert_eq!(*log.borrow(), entries);
 }
