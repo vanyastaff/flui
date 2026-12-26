@@ -1150,4 +1150,85 @@ mod tests {
             "closing presentations must not report frame work for the next frame"
         );
     }
+
+    #[test]
+    fn has_pending_input_work_and_unsettled_motion_ignore_closing_presentations() {
+        use flui_foundation::geometry::Point;
+        use flui_interaction::events::{
+            PointerButton, PointerButtons, PointerEvent, PointerKind, PointerMove, PointerPosition,
+            PointerPress, PointerSample, PointerSource,
+        };
+        use flui_interaction::ids::InputSurface;
+        use flui_interaction::pointer::HitTestResult;
+
+        let ui_runtime = UiRuntime::for_test();
+        let presentation = ui_runtime.presentations.primary();
+        let info = PointerSource::new(
+            flui_interaction::ids::PointerId::try_from(1).expect("pointer"),
+            PointerKind::Touch,
+        );
+        let buttons = PointerButtons::NONE.with(PointerButton::PRIMARY);
+        let down = PointerEvent::Down(PointerPress::new(
+            info,
+            PointerButton::PRIMARY,
+            buttons,
+            PointerSample::new(
+                flui_platform::EventTime::from_nanos(1_000_000),
+                PointerPosition::try_new(Point::new(10.0, 10.0)).expect("position"),
+            ),
+        ));
+        let moved = PointerEvent::Move(PointerMove::new(
+            info,
+            buttons,
+            PointerSample::new(
+                flui_platform::EventTime::from_nanos(2_000_000),
+                PointerPosition::try_new(Point::new(20.0, 20.0)).expect("position"),
+            ),
+        ));
+        let _ = presentation
+            .gestures()
+            .dispatch_pointer_on(InputSurface::Window, &down, |_| HitTestResult::new());
+        let _ = presentation
+            .gestures()
+            .dispatch_pointer_on(InputSurface::Window, &moved, |_| HitTestResult::new());
+
+        assert!(
+            presentation.gestures().has_pending_motion(),
+            "setup: queued Move arms pending pointer motion"
+        );
+        assert!(
+            !ui_runtime.has_pending_due_work(),
+            "setup: no due work, isolating the input/motion predicates"
+        );
+        assert!(
+            !ui_runtime.has_pending_tree_work(),
+            "setup: no tree work, isolating the input/motion predicates"
+        );
+        assert!(
+            ui_runtime.has_pending_input_work(),
+            "while open, queued motion must report pending input work"
+        );
+
+        let now = flui_foundation::MonotonicClock::now(&ui_runtime.clock);
+        let mut before = crate::settledness::Unsettled::new(now);
+        ui_runtime.unsettled(&mut before);
+        assert!(
+            before
+                .causes()
+                .any(|c| c.reason == flui_protocol::wait::UnsettledReason::PendingWork),
+            "while open, queued motion must list PendingWork in unsettled"
+        );
+
+        presentation.closing_requested.set(true);
+        assert!(
+            !ui_runtime.has_pending_input_work(),
+            "closing presentations must not report pending input work"
+        );
+        let mut after = crate::settledness::Unsettled::new(now);
+        ui_runtime.unsettled(&mut after);
+        assert!(
+            after.is_empty(),
+            "closing presentations must not list motion in unsettled: {after:?}"
+        );
+    }
 }

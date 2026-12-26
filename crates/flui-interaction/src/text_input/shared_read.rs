@@ -231,13 +231,14 @@ struct ClearKeyedOnUnwind<K, T> {
 impl<K, T> Drop for ClearKeyedOnUnwind<K, T> {
     fn drop(&mut self) {
         if self.armed {
-            let mut in_flight = self.in_flight.borrow_mut();
-            if let Some(idx) = in_flight
-                .iter()
-                .position(|(_, current)| Rc::ptr_eq(current, &self.readers))
-            {
-                let _ = in_flight.swap_remove(idx);
-            }
+            let removed = {
+                let mut in_flight = self.in_flight.borrow_mut();
+                in_flight
+                    .iter()
+                    .position(|(_, current)| Rc::ptr_eq(current, &self.readers))
+                    .map(|idx| in_flight.swap_remove(idx))
+            };
+            drop(removed);
         }
     }
 }
@@ -249,15 +250,14 @@ struct KeyedFanOut<K, T> {
 
 impl<K, T: Clone + 'static> KeyedFanOut<K, T> {
     fn take_readers(&self) -> Vec<Resolver<T>> {
-        {
+        let removed = {
             let mut in_flight = self.in_flight.borrow_mut();
-            if let Some(idx) = in_flight
+            in_flight
                 .iter()
                 .position(|(_, current)| Rc::ptr_eq(current, &self.readers))
-            {
-                let _ = in_flight.swap_remove(idx);
-            }
-        }
+                .map(|idx| in_flight.swap_remove(idx))
+        };
+        drop(removed);
         std::mem::take(&mut *self.readers.borrow_mut())
     }
 
@@ -279,17 +279,15 @@ impl<K, T: Clone + 'static> KeyedFanOut<K, T> {
 impl<K, T> Drop for KeyedFanOut<K, T> {
     fn drop(&mut self) {
         let incoming_failure = std::thread::panicking();
-        let readers = {
+        let removed = {
             let mut in_flight = self.in_flight.borrow_mut();
-            if let Some(idx) = in_flight
+            in_flight
                 .iter()
                 .position(|(_, current)| Rc::ptr_eq(current, &self.readers))
-            {
-                let _ = in_flight.swap_remove(idx);
-            }
-            drop(in_flight);
-            std::mem::take(&mut *self.readers.borrow_mut())
+                .map(|idx| in_flight.swap_remove(idx))
         };
+        drop(removed);
+        let readers = std::mem::take(&mut *self.readers.borrow_mut());
         let mut failure = FirstPanic::new();
         for reader in readers {
             failure.contain(|| drop(reader));
