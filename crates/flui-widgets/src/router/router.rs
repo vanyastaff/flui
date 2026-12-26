@@ -44,7 +44,7 @@ type UnknownHook = Rc<dyn Fn(&RoutePath)>;
 /// Navigation state as a value: a stack of `R`, whose top, printed through
 /// [`Routable::to_path`], is the current location.
 ///
-/// A `Router` builds a [`Navigator`] and places one [`PageRoute`](crate::PageRoute) on it per
+/// A `Router` builds a [`Navigator`] and places one [`PageRoute`] on it per
 /// value in no run of its stack, and one per run of a `#[nest]` variant, whose
 /// [`Outlet`](super::Outlet) shows the run's values (ADR-0443 §2), so page
 /// transitions, heroes, `PopScope` and local

@@ -303,6 +303,40 @@ fn a_deep_link_is_guarded_entry_by_entry() {
 }
 
 #[test]
+fn a_refused_go_names_the_entry_and_one_that_stands_keeps_the_popup() {
+    let page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let (seen, pages) = (Rc::new(Seen::default()), Rc::clone(&page));
+    let sees = Rc::clone(&seen);
+    let printed: Rc<RefCell<String>> = Rc::default();
+    let prints = Rc::clone(&printed);
+    let guarded = Router::new(Home, move |_: &AppRoute, ctx: &dyn BuildContext| {
+        *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        *pages.borrow_mut() = PageHandle::of(ctx);
+        SizedBox::new(10.0, 10.0).boxed()
+    })
+    .guard(move |navigation| {
+        *prints.borrow_mut() = format!("{navigation:?}");
+        refusing(&[Users])(navigation)
+    });
+    let mut app = App::open(None, &guarded);
+    let router = seen.router();
+    let home = page.borrow().clone().expect("the page was built");
+    let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
+    let popup = home.push_popup(popup).expect("the page is current");
+    app.settle();
+
+    assert_eq!(router.go("/"), Ok(()));
+    // `Home` stays, `Admin` is admitted, and `Users` is the one refused.
+    assert_eq!(router.go("/admin/users"), Err(refused("/admin/users")));
+    let expected = r#"Navigation { from: Some("/"), to: "/admin/users", cause: Go }"#;
+    assert_eq!(*printed.borrow(), expected);
+    app.settle();
+    let mut popup = std::pin::pin!(popup);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(popup.as_mut().poll(&mut context).is_pending(), "it stays");
+}
+
+#[test]
 fn a_go_redirect_guards_each_entry_its_target_adds() {
     let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
         Page { .. } => Guard::Redirect(Users),
