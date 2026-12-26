@@ -4627,6 +4627,28 @@ status icon keeps its state this way, which a closed window's runtime does not.
 - A window hidden as it covered an output covers that one again, and one opened hidden for a display
   covers that display as it is first shown.
 
+### A popup of a Wayland window is an `xdg_popup` the owner's turn brings to the compositor
+
+`window::linux::wayland::toplevel::popups` holds what ADR-0536 §4, §5 and §9 ask of this host.
+
+- **A command changes only what the window is to show** (`ShownPopups`) and wakes the owner, whose turn
+  makes, moves and destroys the native objects (`settle_popups`). A popup is made once its window is
+  mapped, as the shell requires of a parent, and one that is not on the screen refuses it
+  (`PopupDismissal::WindowChanged`).
+- **One request for another place at a time.** A page that changes with every frame asks for its newest
+  place once the compositor answered the one before, and a place answers the generation its token names.
+- **Places are relative to the window geometry**, which a title bar the window draws starts above the
+  content, and which the anchor rectangle may not leave. The host turns both into the content's points,
+  and asks for a popup's place again when the geometry changes under it.
+- **The surface is larger than the page** by the room of its shadow. Its window geometry and its input
+  region are the page, and the seats count a point from the page's corner. A press there is kept as the
+  window's last input, which outlives the popup. It is drawn at the window's
+  scale and paced by the window's frames: it waits for no callback of its own.
+- **Popups go topmost first and before the window's role**, each after its renderer let go of the
+  surface (`PopupSurfaceChange::Release`). A closed window reports none of it to their owners.
+- A shell before version 3 cannot place a popup again: there a window reports `PopupArea::Inside`, and
+  menus stay in it.
+
 ### Per-window execution eligibility
 
 `WindowExecutionState` separates native execution permission from focus, visibility

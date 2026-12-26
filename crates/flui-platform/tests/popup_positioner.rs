@@ -1,7 +1,7 @@
 //! What a placement says to a compositor that places popups itself (ADR-0536 §4).
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_platform::WindowExtent;
 use flui_platform::popup::{
     NoFit, PlacementAlignment, PlacementSide, PopupPage, PopupPlacement, Positioner,
@@ -122,4 +122,40 @@ fn a_positioner_says_what_may_change_and_drops_the_rest() {
             assert_eq!(whole.slide, [true; 2], "{side:?}");
         }
     }
+}
+
+/// Where the compositor put a popup says which side it is on: the opposite one if it is listed and
+/// the popup lies past that edge of the anchor, a pixel of rounding aside. A popup moved over its
+/// anchor counts as on the first side.
+///
+/// Red-check: read the first side for a flipped popup, or leave the reading direction out.
+#[test]
+fn a_place_says_which_side_the_popup_is_on() {
+    use PlacementSide::{Above, Below, End, Start};
+    let page = |placement, direction| {
+        let size = WindowExtent::try_new(CHILD).expect("an extent");
+        PopupPage::new(size, ANCHOR, placement).direction(direction)
+    };
+    let at = |offset| Rect::from_origin_size(Point::ZERO + offset, CHILD);
+    let window = Rect::from_ltrb(0.0, 0.0, 1000.0, 800.0);
+    for (side, other) in [(Above, Below), (Below, Above), (Start, End), (End, Start)] {
+        for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+            let alone = PopupPlacement::new(side);
+            let both = page(alone.fallback(other), direction);
+            let asked = both.positioner();
+            let case = format!("{side:?} {direction:?}");
+            assert_eq!(both.side_at(at(put(&asked, window, false))), side, "{case}");
+            let flipped = at(put(&asked, window, true));
+            assert_eq!(both.side_at(flipped), other, "{case}");
+            assert_eq!(page(alone, direction).side_at(flipped), side, "{case}");
+            assert_eq!(both.side_at(at(Offset::new(400.0, 290.0))), side, "{case}");
+        }
+    }
+    let below = page(
+        PopupPlacement::new(Below).fallback(Above),
+        TextDirection::Ltr,
+    );
+    let over = |by: f64| at(Offset::new(400.0, 250.0 + by));
+    assert_eq!(below.side_at(over(0.5)), Above, "rounded onto the anchor");
+    assert_eq!(below.side_at(over(2.0)), Below, "moved over the anchor");
 }
