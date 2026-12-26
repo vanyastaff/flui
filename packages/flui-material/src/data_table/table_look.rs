@@ -15,8 +15,8 @@ use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     BoxedWidgetsLocalizations, Center, Container, DefaultTextStyle, DefaultWidgetsLocalizations,
-    Directionality, Padding, Semantics, TableCell, TableRow, WidgetState, WidgetStateProperty,
-    WidgetStates, WidgetsLocalizations,
+    Directionality, MergeSemantics, Padding, Semantics, TableCell, TableRow, WidgetState,
+    WidgetStateProperty, WidgetStates, WidgetsLocalizations,
 };
 
 use super::{CellTapCallback, DataCell, DataColumn, DataRow, RowColorProperty, RowSelectCallback};
@@ -609,7 +609,14 @@ fn row_checkbox_cell(
         .boxed();
 
     let wrapped = match on_select_changed {
-        Some(handler) => wrap_selectable(content, move |ctx| handler(ctx, !selected), overlay),
+        // One control for assistive technology: the padding toggles what the checkbox does.
+        Some(handler) => MergeSemantics::new()
+            .child(wrap_selectable(
+                content,
+                move |ctx| handler(ctx, !selected),
+                overlay,
+            ))
+            .boxed(),
         None => content,
     };
     TableCell::new(TableCellVerticalAlignment::Fill, wrapped).boxed()

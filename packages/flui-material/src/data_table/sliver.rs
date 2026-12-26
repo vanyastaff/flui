@@ -228,7 +228,8 @@ impl StatelessView for SliverDataTable {
         ));
         let style = &look.style;
         let heading = style.heading_row_color;
-        let heading = heading.unwrap_or_else(|| Theme::of(ctx).color_scheme.surface);
+        let surface = Theme::of(ctx).color_scheme.surface;
+        let heading = heading.map_or(surface, |color| color.blend_over(surface));
         let square = {
             let columns = self.columns.len();
             move |mut row: DataRow| {

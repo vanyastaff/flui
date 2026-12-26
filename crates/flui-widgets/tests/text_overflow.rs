@@ -8,12 +8,12 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
 use flui_objects::RenderParagraph;
-use flui_painting::typography::{TextOverflow, TextSpan};
+use flui_painting::typography::{TextOverflow, TextSpan, TextStyle};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{Tester, find};
 use flui_view::IntoView;
-use flui_widgets::Text;
+use flui_widgets::{DefaultTextStyle, Text};
 
 const NAME: &str = "Quarterly report for the board.pdf";
 
@@ -151,4 +151,24 @@ fn the_keyboard_stops_at_the_links_a_cut_text_shows() {
         assert!(opened.take().iter().eq(&both), "{overflow:?} with room");
         t.finish();
     }
+}
+
+/// A text that names no overflow takes the one of the style around it, as it takes the most lines;
+/// one that names its own keeps it.
+#[test]
+fn a_text_takes_the_overflow_of_the_style_around_it() {
+    let around = |text: Text| {
+        let style = DefaultTextStyle::new(TextStyle::new(), text);
+        page(
+            style.overflow(TextOverflow::Ellipsis).max_lines(1),
+            100.0,
+            100.0,
+        )
+    };
+    let text = |view| shown(&mut Tester::mount(view)).1;
+    let cut = text(around(Text::new(NAME)));
+    assert!(cut.ends_with('…'), "{cut}");
+    let own = Text::new(NAME).overflow(TextOverflow::StartEllipsis);
+    let cut = text(around(own));
+    assert!(cut.starts_with('…'), "{cut}");
 }

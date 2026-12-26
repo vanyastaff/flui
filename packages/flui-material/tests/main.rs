@@ -148,6 +148,9 @@ mod show_dialog;
 #[path = "sliver_app_bar.rs"]
 mod sliver_app_bar;
 
+#[path = "sliver_data_table.rs"]
+mod sliver_data_table;
+
 #[path = "snack_bar.rs"]
 mod snack_bar;
 
@@ -564,6 +567,50 @@ fn selection_control_contracts() {
         (
             "data_table::a data row min height above default expands max height without panicking",
             data_table::a_data_row_min_height_above_default_expands_max_height_without_panicking,
+        ),
+        (
+            "sliver_data_table::a lazy table stands where a data table does",
+            sliver_data_table::a_lazy_table_stands_where_a_data_table_does,
+        ),
+        (
+            "sliver_data_table::only the rows near the window are built",
+            sliver_data_table::only_the_rows_near_the_window_are_built,
+        ),
+        (
+            "sliver_data_table::a cell wider than its column ends in an ellipsis",
+            sliver_data_table::a_cell_wider_than_its_column_ends_in_an_ellipsis,
+        ),
+        (
+            "sliver_data_table::a row of a taller style grows with its text",
+            sliver_data_table::a_row_of_a_taller_style_grows_with_its_text,
+        ),
+        (
+            "sliver_data_table::the header checkbox shows the stated selection and only with a handler",
+            sliver_data_table::the_header_checkbox_shows_the_stated_selection_and_only_with_a_handler,
+        ),
+        (
+            "sliver_data_table::a tap on a row selects it",
+            sliver_data_table::a_tap_on_a_row_selects_it,
+        ),
+        (
+            "sliver_data_table::the heading hides the rows under it",
+            sliver_data_table::the_heading_hides_the_rows_under_it,
+        ),
+        (
+            "sliver_data_table::the columns are measured again for other data and another look",
+            sliver_data_table::the_columns_are_measured_again_for_other_data_and_another_look,
+        ),
+        (
+            "sliver_data_table::the widest values widen the columns",
+            sliver_data_table::the_widest_values_widen_the_columns,
+        ),
+        (
+            "sliver_data_table::a row with another number of cells is squared up",
+            sliver_data_table::a_row_with_another_number_of_cells_is_squared_up,
+        ),
+        (
+            "sliver_data_table::a row keeps its state through a sort and the keyboard reaches every row",
+            sliver_data_table::a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row,
         ),
     ]);
 }
