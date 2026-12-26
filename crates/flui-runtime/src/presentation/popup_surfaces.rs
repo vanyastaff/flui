@@ -2,6 +2,7 @@
 //! its popup's page, from the frame that commits the page to the one that commits a tree without it.
 
 use flui_foundation::PopupId;
+use flui_foundation::geometry::Point;
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::ids::InputSurface;
 use flui_rendering::pipeline::PopupRoot;
@@ -52,5 +53,29 @@ impl PresentationState {
         }
         drop(shown);
         first
+    }
+
+    /// Asks the window to show each popup whose page this frame's layout placed, before the frame
+    /// is painted ([`WindowSource::show_laid_out`](flui_view::__runtime::WindowSource::show_laid_out)).
+    /// A frame of a window with no popup open reads nothing.
+    pub(crate) fn show_popups(&self) {
+        let window = self.window_control.borrow().clone();
+        let Some(window) = window.filter(|window| window.has_popups()) else {
+            return;
+        };
+        let corners: Vec<(PopupId, Point<f64>)> =
+            self.renderer().root_pipeline_owner().with(|owner| {
+                owner
+                    .popup_roots()
+                    .filter_map(|root| {
+                        let corner = owner.local_to_global(root.node, Point::ZERO, None)?;
+                        Some((root.popup, corner))
+                    })
+                    .collect()
+            });
+        window.show_laid_out(|popup| {
+            let mut pages = corners.iter().rev();
+            pages.find_map(|(id, corner)| (*id == popup).then_some(*corner))
+        });
     }
 }

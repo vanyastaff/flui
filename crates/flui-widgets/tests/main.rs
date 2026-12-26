@@ -256,6 +256,8 @@ mod parent_data_ancestry;
 #[path = "particles.rs"]
 mod particles;
 mod performs;
+#[path = "popup_surfaces.rs"]
+mod popup_surfaces;
 #[path = "raw_button.rs"]
 mod raw_button;
 #[path = "routable_derive.rs"]
@@ -333,6 +335,7 @@ mod sliver_fractional_padding;
 mod sliver_layout_builder;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
+mod sliver_table;
 #[path = "sliver_visibility.rs"]
 mod sliver_visibility;
 #[path = "stack_positioned.rs"]

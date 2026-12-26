@@ -1,0 +1,198 @@
+//! The content widths of a table's columns: what they were measured by, and when they close.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+use flui_foundation::TextDirection;
+use flui_objects::{ColumnContent, SubtreeAnchor, TrackSize};
+use flui_painting::TextSizing;
+use flui_painting::typography::{TextAlign, TextStyle};
+use flui_platform::Locale;
+use flui_rendering::pipeline::PipelineCell;
+use flui_scheduler::PostFrameHandle;
+use flui_view::BuildContext;
+use flui_view::environment::MediaQuery;
+use flui_view::prelude::*;
+
+use crate::{DefaultTextStyle, Directionality, Localizations};
+
+/// A value the columns were measured by, compared with the one of the next build.
+pub(super) trait MeasuredBy: Any {
+    fn is_same(&self, other: &dyn MeasuredBy) -> bool;
+}
+
+impl<T: PartialEq + 'static> MeasuredBy for T {
+    fn is_same(&self, other: &dyn MeasuredBy) -> bool {
+        let other = (other as &dyn Any).downcast_ref::<T>(); // the caller's type is erased by `SliverTable::measured_by`
+        other.is_some_and(|other| self == other)
+    }
+}
+
+/// Everything the widths of one record depend on, the content of the cells apart.
+struct Inputs {
+    columns: Rc<[TrackSize]>,
+    /// None where no column is as wide as its content.
+    cells: Option<CellInputs>,
+}
+
+/// What the cells are laid out by.
+struct CellInputs {
+    given: Option<Rc<dyn MeasuredBy>>,
+    text: Option<(TextStyle, Option<TextAlign>, Option<u32>)>,
+    text_sizing: Option<TextSizing>,
+    font_weight_adjustment: Option<i32>,
+    locale: Option<Locale>,
+    text_direction: Option<TextDirection>,
+}
+
+impl Inputs {
+    fn read(
+        columns: &Rc<[TrackSize]>,
+        given: Option<&Rc<dyn MeasuredBy>>,
+        ctx: &dyn BuildContext,
+    ) -> Self {
+        let is_by_content = columns.iter().any(TrackSize::reads_content);
+        Self {
+            columns: Rc::clone(columns),
+            cells: is_by_content.then(|| CellInputs::read(given, ctx)),
+        }
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        self.columns == other.columns
+            && match (&self.cells, &other.cells) {
+                (Some(one), Some(another)) => one.is_same(another),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl CellInputs {
+    fn read(given: Option<&Rc<dyn MeasuredBy>>, ctx: &dyn BuildContext) -> Self {
+        Self {
+            given: given.cloned(),
+            text: ctx.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient),
+            text_sizing: MediaQuery::text_sizing_of(ctx),
+            font_weight_adjustment: MediaQuery::font_weight_adjustment_of(ctx),
+            locale: Localizations::maybe_locale_of(ctx),
+            text_direction: Directionality::maybe_of(ctx),
+        }
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        let same_given = match (&self.given, &other.given) {
+            (Some(one), Some(another)) => (**one).is_same(&**another),
+            (None, None) => true,
+            _ => false,
+        };
+        same_given
+            && self.text == other.text
+            && self.text_sizing == other.text_sizing
+            && self.font_weight_adjustment == other.font_weight_adjustment
+            && self.locale == other.locale
+            && self.text_direction == other.text_direction
+    }
+}
+
+/// The record of the present [`Inputs`], open until the rows that measured it filled a window, and
+/// closed from the start where no column is as wide as its content.
+pub(super) struct WidthRecord(Rc<Shared>);
+
+struct Shared {
+    present: RefCell<Option<(Rc<Inputs>, Rc<ColumnContent>)>>,
+    /// The sliver of the data rows.
+    rows: SubtreeAnchor,
+    pipeline: Option<PipelineCell>,
+    post_frame: Option<PostFrameHandle>,
+}
+
+impl WidthRecord {
+    pub(super) fn new(pipeline: Option<PipelineCell>, post_frame: Option<PostFrameHandle>) -> Self {
+        Self(Rc::new(Shared {
+            present: RefCell::new(None),
+            rows: SubtreeAnchor::new(),
+            pipeline,
+            post_frame,
+        }))
+    }
+
+    /// Where the sliver of the data rows publishes itself.
+    pub(super) fn rows(&self) -> SubtreeAnchor {
+        self.0.rows.clone()
+    }
+
+    /// The record the rows of this build lay their columns out by: the one there is, or a new one
+    /// when something it was measured by changed.
+    pub(super) fn content(
+        &self,
+        columns: &Rc<[TrackSize]>,
+        given: Option<&Rc<dyn MeasuredBy>>,
+        ctx: &dyn BuildContext,
+    ) -> Rc<ColumnContent> {
+        let inputs = Inputs::read(columns, given, ctx);
+        // Cloned out, as the comparison runs code of the application.
+        let present = self.0.present.borrow().clone();
+        if let Some((measured_by, content)) = present
+            && measured_by.is_same(&inputs)
+        {
+            return content;
+        }
+        let content = Rc::new(ColumnContent::new());
+        if inputs.cells.is_some() {
+            self.0.close_once_measured(&content);
+        } else {
+            content.close();
+        }
+        let present = (Rc::new(inputs), Rc::clone(&content));
+        // The value replaced is dropped last: its drop is code of the application.
+        drop(self.0.present.replace(Some(present)));
+        content
+    }
+}
+
+impl Shared {
+    /// Closes `content` after the frame that measured a window of rows by it. The rows may arrive
+    /// by a scroll that rebuilds no table, so each frame is asked until then.
+    fn close_once_measured(self: &Rc<Self>, content: &Rc<ColumnContent>) {
+        let Some(post_frame) = &self.post_frame else {
+            return;
+        };
+        let (table, content): (Weak<Self>, _) = (Rc::downgrade(self), Rc::clone(content));
+        // A refusal is the end of the runtime, and of the table with it.
+        let _ = post_frame.schedule(move |_| {
+            let Some(table) = table.upgrade() else {
+                return;
+            };
+            let is_present = matches!(
+                &*table.present.borrow(),
+                Some((_, present)) if Rc::ptr_eq(present, &content)
+            );
+            if !is_present {
+                return;
+            }
+            if table.showed_a_window() {
+                content.close();
+            } else {
+                table.close_once_measured(&content);
+            }
+        });
+    }
+
+    /// Whether the rows laid out are together as tall as the viewport, or all the rows there are.
+    fn showed_a_window(&self) -> bool {
+        let laid_out = self.rows.get().and_then(|rows| {
+            self.pipeline
+                .as_ref()?
+                .try_with_layout(|owner| owner.sliver_layout(rows))
+                .flatten()
+        });
+        laid_out.is_some_and(|(constraints, geometry)| {
+            let extent = geometry.cache_extent;
+            extent > 0.0
+                && (extent >= constraints.viewport_main_axis_extent
+                    || extent >= geometry.scroll_extent)
+        })
+    }
+}

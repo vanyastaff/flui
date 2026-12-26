@@ -1421,7 +1421,10 @@ panic reaches the caller. Unmounting the area removes its route.
 
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
-and down. `PopupPlacement` places it: inside the overlay
+and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
+window, on the monitor the anchor is on, where the window reports its screen, the route then going
+as the window moves, is resized or leaves the screen, or as that monitor goes (ADR-0536 §9);
+elsewhere inside the overlay
 less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
 trailing edge where it would run past the area, over the anchor where there
 is no room under it, and, with room on neither side, at its full size on the
@@ -3760,9 +3763,14 @@ An edit builds every page it adds first, then commits the entries, then
 brings each navigator to what they say it shows (`src/router/placement.rs`):
 user code that panics while a page is built (a route's `Clone`, `to_path` or
 label) leaves the stack and the pages as they were, though the popups `replace`
-and `go` pop first are gone. A sync of an
-`Outlet`'s navigator that such a panic cuts short is ended by the next push or
-pop. The pages shared
+and `go` pop first are gone. A page's scope or a popup's that panics as it
+leaves cuts the sync of its navigator and of those after it short: each stays
+marked `Follows::Behind`. The next edit, a `go` to the same location
+included, ends them all, and a system Back that takes such a page off does no
+more. What an edit retires (entries, runs, the results no page completes)
+runs user code too: it drops after the navigators follow, or in the unwind of
+a sync that was cut short. A scope may also navigate as its page
+leaves: the sync reads the entries again after each page. The pages shared
 from the bottom stay, one added on top is pushed, a replaced top page is
 replaced, pages above the shared part pop, and any other change replaces the
 tail. A push that continues runs of the top entry is a page of the innermost
