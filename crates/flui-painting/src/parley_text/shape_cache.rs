@@ -114,11 +114,8 @@ const GAP_BYTES: usize = 8;
 
 /// What Parley 0.14 keeps per run: its `ShapedRun` (176 bytes) and its
 /// `RunData` (68), rounded up for the font instance and the per-run settings
-/// beside them.
+/// beside them, or for the `LayoutInlineBox` (64) of a box in the text, which is a run of its own.
 const RUN_BYTES: usize = 320;
-
-/// What Parley 0.14 keeps per box in the text: its `LayoutInlineBox`.
-const INLINE_BOX_BYTES: usize = 64;
 
 /// What Parley 0.14 keeps per line: its `LineData`.
 const LINE_BYTES: usize = 112;
@@ -762,7 +759,6 @@ impl SetLines {
             + layout.len() * LINE_BYTES
             + doubled * reshaped
             + (shaping.spans.len() + 1) * STYLE_BYTES
-            + layout.inline_boxes().len() * INLINE_BOX_BYTES
             + LineEnds::bytes_for(&shaping.text, paragraph.cutting.is_some());
         Self {
             glyphs,
@@ -1115,10 +1111,16 @@ impl ShapeCache {
 mod tests {
     use flui_foundation::TextDirection;
 
-    use super::{ParagraphSpec, TextKey, key_bytes, painted_gradient_bytes};
+    use super::{
+        InlineBoxSpec, KeptParagraph, KeptTotals, ParagraphSpec, TextKey, held_bytes, key_bytes,
+        painted_gradient_bytes,
+    };
     use crate::display_list::PlacedGradient;
     use crate::styling::{Color, ColorStop, Gradient, LinearGradient};
-    use crate::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
+    use crate::text_layout::{FontCollection, TextContext};
+    use crate::typography::{
+        FontWeight, PlaceholderAlignment, PlaceholderDimensions, TextAlign, TextOverflow, TextStyle,
+    };
 
     fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
         ParagraphSpec {
@@ -1243,5 +1245,34 @@ mod tests {
         for (what, other) in others {
             assert!(!key.matches(&spec(&other), "Some words"), "{what}");
         }
+    }
+
+    /// Texts of one hash are told apart by all they are shaped from: also by where their boxes
+    /// stand, which the kept shaping says.
+    #[test]
+    fn a_kept_paragraph_is_of_the_places_its_boxes_stand_at() {
+        let spans = spans(&["a\u{FFFC}\u{FFFC}"]);
+        let boxed = |offset: usize| {
+            let dimensions = PlaceholderDimensions {
+                width: 10.0,
+                height: 10.0,
+                baseline_offset: None,
+            };
+            InlineBoxSpec::try_new(offset, dimensions, PlaceholderAlignment::Baseline)
+                .expect("a box")
+        };
+        let (first, second) = ([boxed(1)], [boxed(4)]);
+        let spec = |inline_boxes| ParagraphSpec {
+            inline_boxes,
+            ..self::spec(&spans)
+        };
+        let paragraph = TextContext::new(&FontCollection::new())
+            .shape(&spec(&first))
+            .expect("the fixture shapes");
+        let bytes = held_bytes(&paragraph, &spec(&first));
+        let kept = KeptParagraph::new(&spec(&first), &paragraph, &bytes, &KeptTotals::default());
+        assert!(kept.is_of(&spec(&first)));
+        assert!(!kept.is_of(&spec(&second)), "a box at the other character");
+        assert!(!kept.is_of(&spec(&[])), "a text without a box");
     }
 }
