@@ -238,12 +238,6 @@ fn adjustment_of(asked: &Positioner) -> ConstraintAdjustment {
     .fold(ConstraintAdjustment::empty(), |all, how| all | how)
 }
 
-/// What the owner's turn found of one popup.
-enum Found {
-    Done,
-    Placed(PopupEvent),
-}
-
 impl WaylandWindow {
     /// Take a command about a popup; the compositor hears of it at the owner's turn, since the
     /// window's handler, which may be what runs this, could not let go of a surface meanwhile.
@@ -273,42 +267,45 @@ impl WaylandWindow {
         failure.resume();
     }
 
-    /// Carry out what the compositor said of each popup.
+    /// Carry out what the compositor said of each popup: those it took away, the one on top first,
+    /// then the surfaces of the rest, then their places.
     fn hear_of_popups(&self, failure: &mut FirstPanic) {
         let geometry = self.window_geometry();
-        let mut found = Vec::new();
+        let mut done = Vec::new();
+        let mut placed = Vec::new();
         for shown in self.popups.shown.borrow_mut().iter_mut() {
-            let (done, configure) = {
+            let (gone, configure) = {
                 let mut told = shown.record.told.lock();
                 (told.done, told.configure.take())
             };
-            if done {
-                found.push((shown.id(), Found::Done));
+            if gone {
+                done.push(shown.id());
                 continue;
             }
             let Some(configure) = configure else {
                 continue;
             };
             shown.take(configure, &self.queue, &self.maker);
-            let Some(placed) = shown.placed else {
+            let Some(at) = shown.placed else {
                 continue;
             };
-            let rect = on_content(geometry, placed);
-            let placed = PopupEvent::Placed {
+            let rect = on_content(geometry, at);
+            let event = PopupEvent::Placed {
                 generation: shown.show.generation,
                 rect,
                 side: shown.show.page.side_at(rect),
             };
-            found.push((shown.id(), Found::Placed(placed)));
+            placed.push((shown.id(), event));
+        }
+        for popup in done.into_iter().rev() {
+            self.dismiss_popup(popup, failure);
         }
         self.tell_popup_surfaces(failure);
-        // The one on top first.
-        for (popup, found) in found.into_iter().rev() {
-            match found {
-                Found::Placed(event) => {
-                    failure.contain(|| self.delivery.dispatch_popup(popup, event));
-                }
-                Found::Done => self.dismiss_popup(popup, failure),
+        for (popup, event) in placed.into_iter().rev() {
+            // One that went since, with no surface or closed by what heard of another, has no place.
+            let stands = self.popups.asked.borrow_mut().report(popup, &event);
+            if stands {
+                failure.contain(|| self.delivery.dispatch_popup(popup, event));
             }
         }
     }
@@ -356,7 +353,7 @@ impl WaylandWindow {
             let change = PopupSurfaceChange::Shown(surface);
             failure.contain(|| self.delivery.dispatch_popup_surface(popup, change));
         }
-        for popup in undrawable {
+        for popup in undrawable.into_iter().rev() {
             self.dismiss_popup(popup, failure);
         }
     }
@@ -378,14 +375,20 @@ impl WaylandWindow {
     }
 
     /// The window leaves the screen, or closes: its popups go before it, the one on top first.
-    /// Nobody hears of those a closed one had.
+    /// Nobody hears of those a closed one had. One asked for again as another lets go of its surface
+    /// goes too: the window's role outlives none of them.
     pub(super) fn take_popups(&self, failure: &mut FirstPanic) {
         if self.closed.get() {
             self.popups.asked.borrow_mut().clear();
         } else {
             self.popups.asked.borrow_mut().leave();
         }
-        self.take_unasked_popups(failure);
+        loop {
+            let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
+                return;
+            };
+            self.take_popup(popup, failure);
+        }
     }
 
     /// The renderer lets go of the surface of popup `id`, and the compositor of the popup.

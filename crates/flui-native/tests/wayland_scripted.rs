@@ -284,6 +284,14 @@ mod cases {
                 "an_old_shell_keeps_popups_in_the_window",
                 popups::an_old_shell_keeps_popups_in_the_window,
             ),
+            (
+                "a_popup_that_went_has_no_place",
+                popups::a_popup_that_went_has_no_place,
+            ),
+            (
+                "a_hidden_window_keeps_no_popup_asked_for_meanwhile",
+                popups::a_hidden_window_keeps_no_popup_asked_for_meanwhile,
+            ),
         ]
         .into_iter()
         .map(|(name, case)| {
