@@ -8,6 +8,7 @@ use flui_painting::scene3d::{CardScene3d, SurfaceContent};
 use crate::{
     device::{domain::PreparedCost, encoder::CountedPass, samples::Samples},
     error::Result,
+    record::{card_window::CardView, spatial::CardDraw},
     replay::{GpuReplay, ReplayContext},
     resources::texture_pool::PooledTexture,
 };
@@ -25,17 +26,16 @@ impl GpuReplay {
         &mut self,
         group: &CardScene3d,
         card_surfaces: &[IsolatedSurface],
-        card_surface_indices: &[Option<u16>],
+        cards: &[CardDraw],
         viewport: SpatialViewport,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         // Its uniform and its group of five.
         ctx.resources
-            .reserve_prepared(PreparedCost::objects(2 * group.cards().len()))?;
+            .reserve_prepared(PreparedCost::objects(2 * cards.len()))?;
 
         let (vp_w, vp_h) = viewport.px;
-        let camera = group.effective_camera(viewport.logical.1.max(1.0));
-        let vp_mat = camera.view_projection_matrix(viewport.aspect());
+        let vp_mat = CardView::of(group, viewport.logical, viewport.px).clip_from_world;
 
         // Step 1: Rasterize deduplicated 2D `Picture` / `custom_shader` cards into transient textures.
         let mut rendered_cards =
@@ -85,11 +85,11 @@ impl GpuReplay {
 
         let mut loaded_any_image = false;
         let sdr_range = resources.texture_cache().sdr_range().clone();
-        for (idx, card) in group.cards().iter().enumerate() {
-            let rendered_slot = card_surface_indices
-                .get(idx)
-                .and_then(|&s| s)
-                .and_then(|s_idx| rendered_cards.get(usize::from(s_idx)));
+        for draw in cards {
+            let card = &group.cards()[draw.card as usize];
+            let rendered_slot = draw
+                .surface
+                .and_then(|index| rendered_cards.get(usize::from(index)));
             let (tex_view, tex_range, is_premul) = if let Some(pooled) = rendered_slot {
                 (pooled.view().clone(), None, 1.0_f32)
             } else if let SurfaceContent::Image(ref img) = card.content {
@@ -115,6 +115,7 @@ impl GpuReplay {
                     is_premul,
                 ],
                 headroom: [self.output_headroom, 0.0, 0.0, 0.0],
+                texture_uv: draw.uv,
             };
             let slice = resources.uniform_pool_mut().alloc(bytes_of(&card_u));
             let [range_map, range_params] = tex_range.as_ref().unwrap_or(&sdr_range).entries();

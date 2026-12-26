@@ -101,6 +101,8 @@ pub(super) struct ProjectiveCardUniforms {
     /// `x` the window's headroom over SDR white (`1.0` with no presentation blit),
     /// read by `image_sample` (ADR-0477 §2).
     pub(super) headroom: [f32; 4],
+    /// The scale, then the offset, from the card's `uv` to its texture's (ADR-0543 §4).
+    pub(super) texture_uv: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<ProjectiveCardUniforms>() == 96);
+const _: () = assert!(std::mem::size_of::<ProjectiveCardUniforms>() == 112);

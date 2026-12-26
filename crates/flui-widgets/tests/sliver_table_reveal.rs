@@ -10,6 +10,7 @@ use flui_animation::{SharedCurve, curves};
 use flui_foundation::geometry::{Axis, Size};
 use flui_interaction::focus::FocusNode;
 use flui_objects::TrackSize;
+use flui_protocol::wire::Role;
 use flui_rendering::view::ScrollPosition;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
@@ -17,9 +18,9 @@ use flui_view::KeepAliveLease;
 use flui_view::prelude::*;
 use flui_widgets::{
     Column, CustomScrollView, Expanded, Focus, PinnedHeaderSliver, RevealAlignment, RevealRowError,
-    RowExtent, ScrollController, ScrollView, SizedBox, SliverCrossAxisGroup, SliverMainAxisGroup,
-    SliverPadding, SliverTable, SliverTableController, SliverToBoxAdapter, SliverVariedExtentList,
-    StickyRows, TableRow, Text, Viewport,
+    RowExtent, ScrollController, ScrollView, ShrinkWrappingViewport, SizedBox,
+    SliverCrossAxisGroup, SliverMainAxisGroup, SliverPadding, SliverTable, SliverTableController,
+    SliverToBoxAdapter, SliverVariedExtentList, StickyRows, TableRow, Text, Viewport,
 };
 
 use super::sticky_rows::Uniform;
@@ -337,6 +338,74 @@ fn a_row_before_the_center_is_clear_of_the_bar_at_the_trailing_edge() {
     t.finish();
 }
 
+/// A bar in the other column of a group covers none of a table's rows, whichever way they grow.
+#[test]
+fn a_bar_beside_a_table_covers_none_of_its_rows() {
+    for (center, shown_at) in [(None, HEADER), (Some(1), 360.0)] {
+        let controller = SliverTableController::new();
+        let bar = PinnedHeaderSliver::new(SizedBox::new(200.0, 56.0));
+        let beside = SliverCrossAxisGroup::new((fixed(&controller), bar));
+        let group = SliverMainAxisGroup::new((beside,));
+        let end = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 4_000.0));
+        let mut t = mounted(CustomScrollView::new((group, end)).center(center));
+        assert_eq!(controller.reveal(500, RevealAlignment::Leading), Ok(()));
+        t.pump();
+        assert_eq!(top(&mut t, 500), shown_at, "center {center:?}");
+        t.finish();
+    }
+}
+
+/// A build of the page between the reveal and the frame that measures the rows leaves the row on
+/// its way.
+#[test]
+fn a_rebuilt_table_still_reaches_its_row() {
+    let controller = SliverTableController::new();
+    let page = || {
+        let rows = table(1_000, RowExtent::content(20.0), by_hundreds);
+        let view = CustomScrollView::new((rows.controller(controller.clone()),));
+        Constrain::tight(Size::new(400.0, 400.0)).child(view)
+    };
+    let mut t = Tester::mount(page());
+    t.pump();
+    // The layout has moved the page by the time of the later ones.
+    for row in [500, 300, 700, 100] {
+        assert_eq!(controller.reveal(row, RevealAlignment::Trailing), Ok(()));
+        for _ in 0..10 {
+            t.replace_root(page());
+            t.pump();
+        }
+        let at = top(&mut t, row);
+        let expected = 400.0 - by_hundreds(row);
+        assert!((at - expected).abs() <= 0.5, "row {row} at {at}");
+    }
+    t.finish();
+}
+
+/// The keyboard stops at the rows of a table that asks for it and has some, and none of these
+/// tables is announced as a list.
+#[test]
+fn only_a_focusable_table_with_rows_is_a_tab_stop() {
+    let read = [(true, 10), (true, 0), (false, 10)].map(|(focusable, count)| {
+        let after = FocusNode::new();
+        let next = Focus::new(SizedBox::new(10.0, 100.0)).focus_node(Rc::clone(&after));
+        let rows = table(count, RowExtent::fixed(40.0), |_| 40.0);
+        let rows = if focusable {
+            rows.focusable(true)
+        } else {
+            rows
+        };
+        let page = Column::new((Expanded::new(CustomScrollView::new((rows,))), next));
+        let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 500.0)).child(page));
+        t.pump();
+        t.press_keys(&["Tab"]);
+        let lists = t.find_all(&find::role(Role::List).all()).len();
+        let read = (after.has_focus(), lists);
+        t.finish();
+        read
+    });
+    assert_eq!(read, [(false, 0), (true, 0), (true, 0)]);
+}
+
 /// The rows of a focusable table before the center run up the screen, and so do its keys.
 #[test]
 fn keys_follow_the_rows_of_a_table_that_grows_in_reverse() {
@@ -510,16 +579,21 @@ fn each_refusal_of_reveal_is_answered() {
     t.finish();
 
     // Nor does the one around the viewport.
-    let inner = Viewport::new(ScrollPosition::fixed(0.0), (fixed(&controller),));
-    let page = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 1_000.0).child(inner));
-    let scroll = ScrollController::new();
-    let t = mounted(CustomScrollView::new((page,)).controller(scroll.clone()));
-    assert_eq!(
-        controller.reveal(500, leading),
-        Err(RevealRowError::NotLaidOut)
-    );
-    assert_eq!(scroll.pixels(), 0.0);
-    t.finish();
+    let (still, rows) = (|| ScrollPosition::fixed(0.0), || (fixed(&controller),));
+    for inner in [
+        Viewport::new(still(), rows()).boxed(),
+        ShrinkWrappingViewport::new(still(), rows()).boxed(),
+    ] {
+        let page = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 1_000.0).child(inner));
+        let scroll = ScrollController::new();
+        let t = mounted(CustomScrollView::new((page,)).controller(scroll.clone()));
+        assert_eq!(
+            controller.reveal(500, leading),
+            Err(RevealRowError::NotLaidOut)
+        );
+        assert_eq!(scroll.pixels(), 0.0);
+        t.finish();
+    }
 }
 
 /// Two tables that take turns with one controller, by the number shown.

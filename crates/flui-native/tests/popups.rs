@@ -318,3 +318,31 @@ fn a_popup_report_made_inside_another_follows_it() {
         ]
     );
 }
+
+/// Every popup a window took away is told of, though the window's handler fails to hear of its
+/// state and of each popup, and the first failure is the one raised.
+///
+/// Red-check: report the popups, or the state before them, outside the containment.
+#[test]
+fn a_handler_that_fails_still_hears_of_every_popup_taken_away() {
+    let platform = desktop();
+    let window = open(&platform);
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    show(&window, &popup(first, 100.0));
+    show(&window, &popup(second, 50.0));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    window.handler.react_to_popup(move |id, _| {
+        log.borrow_mut().push(id);
+        std::panic::panic_any("a popup");
+    });
+    window
+        .handler
+        .react_to_state_change(|| std::panic::panic_any("the state"));
+
+    let hide = std::panic::AssertUnwindSafe(|| do_it(&window, WindowCommand::Hide));
+    let raised = std::panic::catch_unwind(hide).expect_err("it is raised");
+    assert_eq!(raised.downcast_ref(), Some(&"the state"));
+    assert_eq!(*heard.borrow(), [first, second]);
+}

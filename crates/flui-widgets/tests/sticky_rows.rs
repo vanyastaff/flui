@@ -977,19 +977,29 @@ fn focusable_measured_list_reveals_unbuilt_row_below_sticky_header() {
     t.finish();
 }
 
-/// A list with sticky rows that takes its content's size, in a scroll view that is the row of
+/// A list with sticky rows that shows all of them, in a scroll view that is the row of
 /// another list, does not add its header to what the outer list keeps clear: focus on a nested
 /// row that already stands in full at the outer list's edge scrolls nothing.
 #[test]
 fn a_nested_lists_sticky_header_does_not_hold_back_the_outer_list() {
-    for kind in LISTS {
+    for (kind, shrink_wrap) in LISTS
+        .into_iter()
+        .flat_map(|kind| [(kind, true), (kind, false)])
+    {
         let pressed = Pressed::default();
         let controller = ScrollController::new();
         let outer = ListView::builder(2, 400.0, move |index| {
             Some(match index {
-                0 => SingleChildScrollView::new()
-                    .child(sections_of(kind, 20, headers([0]), &pressed).shrink_wrap(true))
-                    .boxed(),
+                0 => {
+                    let list =
+                        sections_of(kind, 20, headers([0]), &pressed).shrink_wrap(shrink_wrap);
+                    let list = if shrink_wrap {
+                        list.boxed()
+                    } else {
+                        SizedBox::height(20.0 * ROW).child(list).boxed()
+                    };
+                    SingleChildScrollView::new().child(list).boxed()
+                }
                 _ => SizedBox::new(200.0, 400.0).boxed(),
             })
         })
