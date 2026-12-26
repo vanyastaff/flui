@@ -180,3 +180,32 @@ impl NodeLinks {
         self.layout_walk = epoch;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_edit_of_the_child_list_changes_the_count_of_edits() {
+        let mut links = NodeLinks::new();
+        let child = RenderId::new_gen(0, flui_foundation::generation::Generation::FIRST);
+        let mut seen = vec![links.child_edits()];
+        let mut edited = |links: &NodeLinks| {
+            assert!(!seen.contains(&links.child_edits()), "{seen:?}");
+            seen.push(links.child_edits());
+        };
+        links.add_child(child);
+        edited(&links);
+        assert!(links.remove_child(child));
+        edited(&links);
+        let taken = links.take_children();
+        links.restore_children(taken);
+        edited(&links);
+        links.clear_children();
+        edited(&links);
+
+        let before = links.child_edits();
+        assert!(!links.remove_child(child));
+        assert_eq!(links.child_edits(), before, "nothing was removed");
+    }
+}
