@@ -705,7 +705,7 @@ fn a_blurred_subtree_at_a_fractional_scroll_offset_repaints_without_an_edge() {
 }
 
 /// A box moved under a streak that a turn takes off the device axes is redrawn with no edge at the
-/// damage, in every tile mode: a partial frame's passes along the line read what a full one's do.
+/// damage, in three tile modes: a partial frame's passes along the line read what a full one's do.
 #[test]
 fn a_box_moved_under_a_turned_streak_leaves_no_edge() {
     let Some(renderer) = renderer_or_skip() else {

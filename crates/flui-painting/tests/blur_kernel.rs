@@ -95,7 +95,11 @@ pub fn a_reach_grows_with_sigma_within_five_of_it() {
 /// Kernels of every shape: each axis's sigma from under a pixel to the largest drawn, and every
 /// correlation, down to that of a streak.
 fn kernels() -> impl Iterator<Item = ([f64; 2], f64)> {
-    let sigmas = || (0..18).map(|step| 0.1 * 1.65_f64.powi(step));
+    let sigmas = || {
+        (0..18)
+            .map(|step| 0.1 * 1.65_f64.powi(step))
+            .chain([BlurAxis::MAX_SIGMA])
+    };
     let correlations = [0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.97, 0.999, 0.999_999, 1.0];
     sigmas().flat_map(move |across| {
         sigmas().flat_map(move |down| {

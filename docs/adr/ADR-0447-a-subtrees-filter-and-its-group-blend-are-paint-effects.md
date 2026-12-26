@@ -550,6 +550,8 @@ impl ImageFilter {
     long kernel is halved further, while the halvings of each axis soften it across by at most 1/48 of its
     length, which is a pixel for a streak of sigma 48. Without that every pass of a wide streak ran
     at full size, and one over a window of 3840 by 2160 took the whole sampling budget of a frame.
+    A streak of sigma 60 by 1 turned by an eighth is drawn with 1.6 across it, up to 14 levels of 255 from
+    the stated edge; one of 60 by 6 is within three.
   - *Passes of the line.* A pass weighs five places on each side, each by one bilinear fetch. The first
     draws a sigma of up to 5/3 texels over neighbouring texels, and each later one makes the blur before
     it at most 3.05 times wider, over places up to 1.75 of that blur's sigma apart, whose sum is a

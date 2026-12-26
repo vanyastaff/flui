@@ -191,9 +191,9 @@ pub(crate) enum ImageFilterSpec {
     /// `record::blur_plan::BlurPlan` read of their input.
     /// The sampling support expands independently along each physical axis.
     Blur {
-        /// Gaussian sigma for the horizontal sub-pass.
+        /// The deviation of the kernel along the device's x axis, in pixels.
         sigma_x: f32,
-        /// Gaussian sigma for the vertical sub-pass.
+        /// The deviation of the kernel along the device's y axis, in pixels.
         sigma_y: f32,
         /// The covariance of the two device axes over the product of their sigmas:
         /// zero where the axes hold the kernel.
@@ -271,9 +271,9 @@ pub(crate) enum ImageFilterPass {
     /// `record::blur_plan::BlurPlan` read of their input.
     /// Grows output independently by the horizontal and vertical sampling radii.
     Blur {
-        /// Gaussian sigma for the horizontal sub-pass.
+        /// The deviation of the kernel along the device's x axis, in pixels.
         sigma_x: f32,
-        /// Gaussian sigma for the vertical sub-pass.
+        /// The deviation of the kernel along the device's y axis, in pixels.
         sigma_y: f32,
         /// The covariance of the two device axes over the product of their sigmas:
         /// zero where the axes hold the kernel.
