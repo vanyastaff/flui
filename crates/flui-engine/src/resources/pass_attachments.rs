@@ -577,6 +577,13 @@ mod tests {
         let memory = ledger.measure(&mut [&mut cache]);
         assert_eq!((memory.pinned, memory.transient), (bytes, 0));
         assert!(!ledger.has_room(1), "the next request weighs it");
+
+        // What the cache holds is lent again, past the limit too.
+        ledger.set_explicit_budget(Some(bytes / 8));
+        assert!(!ledger.has_room(0));
+        assert!(cache.take_spare(ledger, 64, 32, RGBA, Samples::One).is_ok());
+        assert!(cache.take(ledger, 64, 32, [RGBA], Samples::One).is_ok());
+        assert_eq!(cache.take_creations(), 0);
     }
 
     /// A colour a pass resolves and a depth it tests against ask for no memory
