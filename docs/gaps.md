@@ -1323,13 +1323,11 @@ The limits of `flui-engine`, each stated where the code holds it:
   viewport;
 - the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
 
-### A clamped blur after another step ends a viewport away
+### A clamped blur over content 2^24 pixels away draws nothing
 
-> **Environments:** all · **Who it hurts:** An application whose layer filter composes another step under a blur of `TileMode::Clamp`, over content that scrolls out of the window · **Parity:** none (the engine)
+> **Environments:** all · **Who it hurts:** An application whose filtered layer scrolls a list millions of pixels out of the window under a blur of `TileMode::Clamp` · **Parity:** none (the engine)
 
-- A `Clamp` blur that is the first step of a layer's filter reads a frame of its own over the nearest part of its content. One after another step, or in a chain with a step that colours transparency, shares the frame it writes, which holds the content only within twice the viewport: past that the layer draws nothing (`FilterPlan`, `crates/flui-engine/src/painter/filter_plan.rs`).
-- The step before the blur is then asked for the part of its output nearest to what shows, which a walk from the last pass to the first does not know: the demand has to be planned over the content's box as well. The entry closes when `a_clamped_blur_fills_the_viewport_however_far_its_content_is` has a row for each.
-- One limit stays: content whose nearest edge lies past 2^24 pixels from the corner of the window draws nothing, since no frame can be placed there (`frame_over`, in the same file).
+- Content whose nearest edge lies past 2^24 pixels from the corner of the window draws nothing, since no frame can be placed there (`frame_over`, `crates/flui-engine/src/painter/filter_plan.rs`). The entry closes when such a blur reads its edge from a frame of its own coordinates.
 
 ### Image sampling limits ADR-0457 leaves
 

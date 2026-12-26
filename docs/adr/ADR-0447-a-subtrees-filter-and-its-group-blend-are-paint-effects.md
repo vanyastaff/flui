@@ -685,8 +685,8 @@ at most `MAX_MORPHOLOGY_RADIUS`.
 **The tile mode decides whether a length bounds a blur.** For a blur of any other tile mode
 the engine takes the whole region asked of the filter as its output (`queue_image_filter`,
 `crates/flui-engine/src/painter/image_filter.rs`): a `Clamp` blur smears its edge pixels to the
-clips where it is the chain's first step, wherever the content lies within 2^24 pixels
-(`a_clamped_blur_fills_the_viewport_however_far_its_content_is`; [the rest](../gaps.md#a-clamped-blur-after-another-step-ends-a-viewport-away)),
+clips, whatever steps stand before it and after it, wherever the content lies within 2^24 pixels
+(`a_clamped_blur_fills_the_viewport_however_far_its_content_is`; [the rest](../gaps.md#a-clamped-blur-over-content-224-pixels-away-draws-nothing)),
 and a `Repeat` or `Mirror` one tiles its input across them. `main`'s scene gives such a
 blur an infinite growth (`kernel_reach`, `crates/flui-layer/src/damage/closure.rs`),
 while `ImageFilter::modifies_transparent_black` answers false for every blur. So a tiled blur
