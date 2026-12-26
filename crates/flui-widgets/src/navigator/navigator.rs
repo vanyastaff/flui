@@ -61,7 +61,7 @@ use super::observer::{NavigatorObserver, Notification, deliver};
 use super::overlay_route::NavigatorRoute;
 use super::page_stack::PagesOf;
 use super::page_transitions::{AdoptedTransitions, PageTransitions};
-use super::result::RouteResult;
+use super::result::{ResultType, RouteResult};
 use super::route::{AnyResult, RouteId, RoutePopDisposition, UndeliveredResult};
 use super::subtree::RouteSubtree;
 use crate::interaction::hidden_scope::HiddenScope;
@@ -407,6 +407,9 @@ impl NavigatorShared {
     /// panic propagates once all of them have run.
     fn apply(&self, mut outcome: FlushOutcome) {
         let mut failure = flui_foundation::panic::FirstPanic::new();
+        let mut not_taken = Vec::new();
+        // Values of a Router's pages that nobody waits for.
+        let mut unawaited = Vec::new();
         // 0. Everything the flush owed to user code, **in the order it was
         //    produced** — a multi-pass flush must not deliver a later pass's
         //    refusal ahead of an earlier pass's pop — and before the observers
@@ -435,6 +438,29 @@ impl NavigatorShared {
                             modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
                         if let Some(modal) = modals.get(&route) {
                             failure.contain(|| modal.notify_pop_invoked(did_pop));
+                        }
+                    }
+                    DeferredEffect::NotTaken {
+                        route,
+                        expected,
+                        value,
+                    } => {
+                        // Whatever is left is dropped below, once the pop is
+                        // told: its `Drop` may navigate.
+                        let mut value = Some(value);
+                        let is_page = self
+                            .page_stack()
+                            .is_some_and(|stack| stack.give_result(route, &mut value));
+                        if let Some(value) = value {
+                            if is_page {
+                                unawaited.push(value);
+                            } else {
+                                not_taken.push(UndeliveredResult::TypeMismatch {
+                                    route,
+                                    expected,
+                                    value,
+                                });
+                            }
                         }
                     }
                     DeferredEffect::LocalHistoryPopped(route) => {
@@ -526,6 +552,10 @@ impl NavigatorShared {
                     .collect()
             };
             failure.contain(|| self.overlay.rearrange(&ordered));
+        }
+        failure.contain(|| report_undelivered("pop", not_taken));
+        for value in unawaited {
+            failure.retire(value);
         }
         failure.retire(outcome);
         failure.resume();
@@ -658,7 +688,7 @@ impl NavigatorShared {
         }
     }
 
-    /// Complete every still-pending route result with `Ok(None)`: the
+    /// Complete every still-pending route result with no value: the
     /// navigator is unmounting, and no pop will ever deliver them. The
     /// completions are prepared under the history borrow and run, waking their
     /// awaiting tasks, after it is released; each runs under `first`.
@@ -666,6 +696,14 @@ impl NavigatorShared {
         let completions = self.history.borrow_mut().terminal_result_completions();
         for complete in completions {
             first.contain(complete);
+        }
+    }
+
+    /// See [`NavigatorHandle::page_stack`].
+    fn page_stack(&self) -> Option<Rc<dyn super::page_stack::PageStack>> {
+        match &*self.pages_of.borrow() {
+            PagesOf::Stack(stack) => stack.upgrade(),
+            PagesOf::Navigator | PagesOf::Released => None,
         }
     }
 
@@ -826,7 +864,7 @@ fn report_undelivered(operation: &'static str, undelivered: Vec<UndeliveredResul
                 tracing::error!(
                     operation,
                     route = route.get(),
-                    expected,
+                    expected = expected.name(),
                     supplied,
                     "pop result has the wrong type for this route; completed with None"
                 );
@@ -1188,7 +1226,7 @@ impl NavigatorHandle {
     /// A navigator a [`Router`](crate::Router) drives admits only pageless
     /// popups here (`PopupRoute`); any other route has no path and is refused
     /// (ADR-0330 §4): it is disposed unpushed, the returned result is already
-    /// complete with `Ok(None)`, the refusal is logged, and a debug build panics.
+    /// complete with no value, the refusal is logged, and a debug build panics.
     /// `seed_initial`, `push_replacement[_with]` and `push_and_remove_until`
     /// refuse a popup too, the same way: what they replace, sweep or seed
     /// beneath belongs to the Router.
@@ -1234,7 +1272,7 @@ impl NavigatorHandle {
 
     /// Push `route` and complete the current top **as replaced** — observers see
     /// `did_replace`, never `did_remove`, and the replaced route's future resolves
-    /// with `Ok(None)`.
+    /// with no value.
     ///
     /// # Panics
     ///
@@ -1297,7 +1335,7 @@ impl NavigatorHandle {
 
     /// Push `route`, then walk downward from the old top completing every present
     /// route until `keep` answers `true` — the addition and all removals share one
-    /// flush. Removed routes complete their futures with `Ok(None)` and
+    /// flush. Removed routes complete their futures with no value and
     /// observers see `did_remove` for each.
     ///
     /// `keep` receives each route's [`RouteId`]; `|_| false` clears everything
@@ -1388,7 +1426,9 @@ impl NavigatorHandle {
         (id, result)
     }
 
-    fn pop_erased(&self, result: Option<AnyResult>) -> bool {
+    /// [`pop`](Self::pop), delivering `result`: what a page or a Router whose
+    /// type for it was checked already pops with.
+    pub(crate) fn pop_erased(&self, result: Option<AnyResult>) -> bool {
         self.shared.mutate("pop", |history| {
             // A refused pop's result reaches no route; the history's channel
             // reports it once the guard releases.
@@ -1413,7 +1453,7 @@ impl NavigatorHandle {
     /// Pop the top route with no result.
     ///
     /// The popped route's future resolves with its `current_result()` fallback, or
-    /// `Ok(None)`. Returns whether a present route was found. A route that refuses
+    /// no value. Returns whether a present route was found. A route that refuses
     /// (`Route::did_pop` → `false`) stays, and this still returns `true`.
     ///
     /// Under a [`Router`](crate::Router) the Router's last page is never
@@ -1428,11 +1468,10 @@ impl NavigatorHandle {
     /// Pop the top route, delivering `result` to whoever awaits its
     /// [`RouteResult`].
     ///
-    /// `T` is checked at **delivery**, not at the call site: the navigator holds a
-    /// heterogeneous stack and cannot know the top route's `Output`. Passing the
-    /// wrong type does not panic: the route completes with
-    /// [`RouteResultError::TypeMismatch`](crate::RouteResultError::TypeMismatch),
-    /// and the value is reported and dropped outside the history borrow.
+    /// A value of another type than the route delivers does not keep the route:
+    /// it completes with no value, and the value is reported and dropped outside
+    /// the history borrow. The application's handles refuse it before the pop.
+    #[cfg(any(test, feature = "testing"))]
     pub fn pop_with<T: 'static>(&self, result: T) -> bool {
         self.pop_erased(Some(AnyResult::new(result)))
     }
@@ -1484,7 +1523,7 @@ impl NavigatorHandle {
     /// Remove `id` without popping it.
     ///
     /// **The removed route still completes its future**, with its
-    /// `current_result()` fallback or `Ok(None)`. Completing only on `pop` would hang
+    /// `current_result()` fallback or no value. Completing only on `pop` would hang
     /// every awaiter.
     pub fn remove_route(&self, id: RouteId) -> bool {
         self.remove_route_erased(id, None)
@@ -1511,6 +1550,11 @@ impl NavigatorHandle {
     /// The loop also stops at a pop that is refused: under a
     /// [`Router`](crate::Router) it stops at the Router's last page, which
     /// [`pop`](Self::pop) never takes.
+    ///
+    /// A route takes at most 64 pops for the entries of its own history; one
+    /// with more is then removed as [`remove_route`](Self::remove_route) does
+    /// it, with no transition, and what is left of its history goes without its
+    /// `on_remove`, as at any disposal.
     ///
     /// `keep` receives each candidate's [`RouteId`]; same shape as
     /// [`push_and_remove_until`](Self::push_and_remove_until)'s `keep`.
@@ -1552,8 +1596,14 @@ impl NavigatorHandle {
                     last_candidate = Some(candidate);
                     same_route_pops = 1;
                 }
-                if same_route_pops >= MAX_SAME_ROUTE_POPS {
-                    break;
+                if same_route_pops >= MAX_SAME_ROUTE_POPS && self.pops_internally(candidate) {
+                    // A caller that takes pages off needs this one gone, however
+                    // long a history its page has.
+                    if !self.remove_route(candidate) {
+                        break;
+                    }
+                    last_candidate = None;
+                    same_route_pops = 0;
                 }
             } else {
                 last_candidate = None;
@@ -1671,6 +1721,12 @@ impl NavigatorHandle {
         self.shared.history.borrow().current()
     }
 
+    /// The type of the value `route` delivers; `None` once it is gone. A page
+    /// of a stack delivers none of its own: the stack knows its entry's.
+    pub(crate) fn result_type(&self, route: RouteId) -> Option<ResultType> {
+        self.shared.history.borrow().result_type(route)
+    }
+
     /// The present routes, bottom to top: a route leaving with its exit
     /// transition is not among them.
     pub(crate) fn present_route_ids(&self) -> Vec<RouteId> {
@@ -1725,10 +1781,7 @@ impl NavigatorHandle {
 
     /// The stack this navigator's pages belong to.
     pub(super) fn page_stack(&self) -> Option<Rc<dyn super::page_stack::PageStack>> {
-        match &*self.shared.pages_of.borrow() {
-            PagesOf::Stack(stack) => stack.upgrade(),
-            PagesOf::Navigator | PagesOf::Released => None,
-        }
+        self.shared.page_stack()
     }
 
     /// Whether this navigator's UI runtime is building now. A mutation a

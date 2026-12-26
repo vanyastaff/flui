@@ -8,7 +8,6 @@ use std::sync::{
 };
 
 use crossbeam_channel::{Sender, TrySendError};
-#[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{
     SurfaceGeneration,
@@ -274,6 +273,21 @@ impl SharedState {
     pub(crate) fn work_goes_on(&self) -> bool {
         crate::pulse::beat();
         self.health() != ExecutorHealth::Died
+    }
+
+    /// The next backend call of a turn: contained in `caught`, and not made where the executor
+    /// died during a call before it (ADR-0305 §9), or while its caller got here. `None` for a call
+    /// that was not made, and for one that panicked, whose panic `caught` then holds.
+    pub(crate) fn ask_backend<T>(
+        &self,
+        caught: &mut FirstPanic,
+        call: impl FnOnce() -> T,
+    ) -> Option<T> {
+        if self.work_goes_on() {
+            caught.contain(call)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn depth(&self) -> usize {

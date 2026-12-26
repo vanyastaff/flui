@@ -343,6 +343,40 @@ impl ImageFilterPass {
             | Self::Program(_) => false,
         }
     }
+
+    /// Whether the pass reads past the edge of its input, whose edges it then has to know: a blur
+    /// that carries them on, repeats its input or mirrors it.
+    #[must_use]
+    pub(crate) fn tiles_its_input(&self) -> bool {
+        match self {
+            Self::Blur { tile_mode, .. } => *tile_mode != flui_painting::paint::TileMode::Decal,
+            Self::Morph { .. }
+            | Self::ColorMatrix(_)
+            | Self::Lut(_)
+            | Self::Resample { .. }
+            | Self::Projective(_)
+            | Self::Program(_) => false,
+        }
+    }
+
+    /// Whether the pass draws over all of its output, wherever its input holds anything.
+    #[must_use]
+    pub(crate) fn fills_its_output(&self) -> bool {
+        self.modifies_transparent_black() || self.tiles_its_input()
+    }
+
+    /// Whether the pass shows its input at another place: a map, whose input has a frame of its own.
+    #[must_use]
+    pub(crate) fn moves_its_input(&self) -> bool {
+        match self {
+            Self::Resample { .. } | Self::Projective(_) => true,
+            Self::Morph { .. }
+            | Self::Blur { .. }
+            | Self::ColorMatrix(_)
+            | Self::Lut(_)
+            | Self::Program(_) => false,
+        }
+    }
 }
 
 /// The pass a transform layer with a perspective row lowers to (ADR-0437).
@@ -502,12 +536,6 @@ impl FilterOp {
                 terminal: BlurTerminal::FullRes,
             });
             let frame = output.bounds();
-            let fills_its_frame = pass.modifies_transparent_black()
-                || matches!(
-                    pass,
-                    ImageFilterPass::Blur { tile_mode, .. }
-                        if *tile_mode != flui_painting::paint::TileMode::Decal
-                );
             let shown = if support.is_empty() {
                 Rect::ZERO
             } else {
@@ -515,7 +543,11 @@ impl FilterOp {
                     .intersect(&frame)
                     .unwrap_or_default()
             };
-            support = if fills_its_frame { frame } else { shown };
+            support = if pass.fills_its_output() {
+                frame
+            } else {
+                shown
+            };
             input = output;
         }
         Ok(steps)

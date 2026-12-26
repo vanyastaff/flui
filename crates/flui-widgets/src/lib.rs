@@ -134,6 +134,7 @@ mod scene3d_view;
 mod scroll;
 mod semantics;
 mod stack;
+mod surface_point;
 mod swipe;
 mod text;
 mod transitions;
@@ -252,8 +253,8 @@ pub use motion::particles;
 pub use navigator::{
     FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, PageError, PageHandle,
     PageRoute, PageTransitionBuilder, PageTransitions, ParallaxPageTransition, PopInvokedCallback,
-    PopScope, PopupRoute, PushCompletion, Route, RouteAnimation, RouteBindingSlot,
-    RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteResultError, RouteSettings,
+    PopScope, PopupRoute, PushCompletion, ResultType, Route, RouteAnimation, RouteBindingSlot,
+    RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteSettings,
     RouteTransitionsBuilder,
 };
 pub use observe::{
@@ -309,18 +310,19 @@ pub use scroll::{
     OverscrollBehavior, PageController, PageIndicator, PageIndicatorState, PageIndicatorStyle,
     PageIndicatorStyleError, PageSnap, PageView, PageViewState, RefreshController,
     RefreshIndicator, RefreshIndicatorPhase, RefreshIndicatorState, RefreshIndicatorStyle,
-    RefreshIntent, RowExtent, ScrollBehavior, ScrollBehaviorDetails, ScrollCause, ScrollChange,
-    ScrollConfiguration, ScrollController, ScrollDevice, ScrollEndReason, ScrollListener,
-    ScrollListenerState, ScrollMetrics, ScrollNotification, ScrollPhysics, ScrollPhysicsError,
-    ScrollPhysicsParameter, ScrollStep, ScrollView, ScrollViewConfig, Scrollable,
-    ScrollableDetails, Scrollbar, ScrollbarOrientation, ScrollbarState, SharedScrollPhysics,
-    SharedSnapPolicy, ShrinkWrappingViewport, SingleChildScrollView, SliverAnimatedList,
-    SliverAnimatedListState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
-    SliverConstrainedCrossAxis, SliverCrossAxisGroup, SliverCrossAxisItem, SliverFillRemaining,
-    SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
-    SliverFixedExtentList, SliverFractionalPadding, SliverGrid, SliverIgnorePointer,
-    SliverLayoutBuilder, SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage,
-    SliverOpacity, SliverPadding, SliverPersistentHeader, SliverTable, SliverTableState,
+    RefreshIntent, RevealAlignment, RevealRowError, RowExtent, ScrollBehavior,
+    ScrollBehaviorDetails, ScrollCause, ScrollChange, ScrollConfiguration, ScrollController,
+    ScrollDevice, ScrollEndReason, ScrollListener, ScrollListenerState, ScrollMetrics,
+    ScrollNotification, ScrollPhysics, ScrollPhysicsError, ScrollPhysicsParameter, ScrollStep,
+    ScrollView, ScrollViewConfig, Scrollable, ScrollableDetails, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, SharedScrollPhysics, SharedSnapPolicy, ShrinkWrappingViewport,
+    SingleChildScrollView, SliverAnimatedList, SliverAnimatedListState, SliverChildBuilderDelegate,
+    SliverClipRRect, SliverClipRect, SliverConstrainedCrossAxis, SliverCrossAxisGroup,
+    SliverCrossAxisItem, SliverFillRemaining, SliverFillRemainingAndOverscroll,
+    SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList,
+    SliverFractionalPadding, SliverGrid, SliverIgnorePointer, SliverLayoutBuilder,
+    SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage, SliverOpacity,
+    SliverPadding, SliverPersistentHeader, SliverTable, SliverTableController, SliverTableState,
     SliverToBoxAdapter, SliverVisibility, SnapPolicy, Viewport, ViewportFraction,
     WheelScrollDistances,
 };

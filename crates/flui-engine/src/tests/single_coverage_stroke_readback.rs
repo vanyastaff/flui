@@ -924,7 +924,7 @@ fn partial_frame_rect_sized_single_coverage_stroke() {
             output: OutputEncoding::Identity,
             stripes: None,
             scene,
-            clear: ClearColor::offscreen(scene.version().background()),
+            clear: ClearColor::offscreen(scene.background()),
         };
         let (_, owed) = protocol
             .run(

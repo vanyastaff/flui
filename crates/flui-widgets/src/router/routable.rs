@@ -3,6 +3,7 @@
 use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 
 use super::__derive::{NestSite, ParseFailure};
+use crate::navigator::ResultType;
 
 /// A typed set of locations: the route type a [`Router`](super::Router) keeps
 /// a stack of.
@@ -98,6 +99,18 @@ pub trait Routable: Clone + PartialEq + 'static {
     /// (the default) leaves the page's route unnamed.
     fn semantics_label(&self) -> Option<String> {
         None
+    }
+
+    /// The type of the value this route's page returns
+    /// ([`RouterHandle::push_for_result`](super::RouterHandle::push_for_result)):
+    /// `#[route("/path", returns = T)]` declares `T`, and a `#[nest]` variant
+    /// answers for the child it holds. `()`, the default, for a page that
+    /// returns none.
+    ///
+    /// The answer is the same each time for one value: a push and a pop each
+    /// ask it, and refuse another type.
+    fn result_type(&self) -> ResultType {
+        ResultType::of::<()>()
     }
 
     /// The value `path` names, read in place: what a parent route type calls

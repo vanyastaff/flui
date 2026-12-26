@@ -298,7 +298,9 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
-use flui_semantics::{SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, Toggled};
+use flui_semantics::{
+    SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, SetSize, Toggled,
+};
 use live_paint::{
     ELEVATION, FILL, OneValue, SHADOW, SurfacePaint, SurfaceSource, Written, live, one_value, set,
 };
@@ -12442,6 +12444,38 @@ fn harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_part
     }
 }
 
+/// The slivers before one are those between it and the center, whichever way it grows.
+fn harness_viewport_names_the_slivers_laid_out_before_one() {
+    let sliver = || {
+        sliver_node(RenderSliverToBoxAdapter::new())
+            .child(box_node(RenderSizedBox::fixed(10.0, 10.0)))
+    };
+    let mut viewport = RenderViewport::new(AxisDirection::TopToBottom);
+    let _ = viewport.set_center(Some(2));
+    let mut node = box_node(viewport).label("viewport");
+    for _ in 0..5 {
+        node = node.child(sliver());
+    }
+    let mut run = RenderTester::mount(node)
+        .with_size(Size::new(100.0, 100.0))
+        .run_layout();
+    let viewport = run.id("viewport");
+    run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+        let before: Vec<_> = (0..6).map(|at| viewport.laid_out_before(at)).collect();
+        assert_eq!(
+            before,
+            [
+                Some(1..2),
+                Some(2..2),
+                Some(2..2),
+                Some(2..3),
+                Some(2..4),
+                None
+            ]
+        );
+    });
+}
+
 fn harness_viewport_stacks_two_slivers() {
     let run = RenderTester::mount(viewport_multi([
         fixed_extent_list(20.0, vec![box_node(RenderColoredBox::red(300.0, 1000.0))])
@@ -14616,6 +14650,12 @@ fn harness_table_with_a_row_index_is_a_row_of_nodes() {
     assert_eq!(config.role(), SemanticsRole::Row);
     assert_eq!(config.row_index(), third);
     assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
+
+    assert_eq!(row.set_row_index(None), RenderUpdateImpact::SEMANTICS);
+    let mut config = SemanticsConfiguration::new();
+    RenderBox::describe_semantics_configuration(&row, &mut config);
+    assert_eq!(config.row_index(), None);
+    assert!(!config.is_semantics_boundary());
 }
 
 /// Until something else is declared, the set that a lazy sliver announces is all its items, under
@@ -14642,6 +14682,19 @@ fn harness_sliver_lists_announce_all_their_items() {
             let mut config = SemanticsConfiguration::new();
             sliver.describe_semantics_configuration(&mut config);
             assert_eq!((config.label(), config.collection()), (None, None));
+            // Nobody is told the name of what is no set, until it is one again.
+            let label = std::sync::Arc::from("Invoices");
+            assert_eq!(
+                sliver.set_collection_label(Some(&label)),
+                RenderUpdateImpact::NONE
+            );
+            assert_eq!(
+                sliver.set_semantic_set(Some(SetSize::Known(9))),
+                RenderUpdateImpact::SEMANTICS
+            );
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            assert_eq!(config.label(), Some("Invoices"));
         }};
     }
     use flui_rendering::traits::RenderSliver as _;
@@ -15768,21 +15821,13 @@ fn harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_
         "the defining pinned behavior: the child stays at 0.0",
     );
 
-    // Trap #5 regression: the pinned header's `max_scroll_obstruction_extent`
-    // (min_extent) must be visible to the viewport's own accounting for the
-    // FOLLOWING sliver via `max_scroll_obstruction_extent_before` — this is
-    // the mechanism `max_scroll_obstruction_extent` actually feeds (see the
-    // module-level note above the correction to the source plan's citation).
-    let mut obstruction_before_filler = None;
+    // What follows the header asks the viewport which slivers precede it, and reads the obstruction
+    // asserted above from each.
+    let mut before_filler = None;
     run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
-        obstruction_before_filler = vp.max_scroll_obstruction_extent_before(1);
+        before_filler = vp.laid_out_before(1);
     });
-    assert_eq!(
-        obstruction_before_filler,
-        Some(40.0),
-        "the pinned header's max_scroll_obstruction_extent must accumulate into \
-         the viewport's max_scroll_obstruction_extent_before for slivers after it",
-    );
+    assert_eq!(before_filler, Some(0..1));
 }
 
 fn harness_swapping_the_snap_controller_moves_the_layout_listener() {
@@ -20424,6 +20469,10 @@ fn family_viewport() {
             (
                 "viewport_stacks_two_slivers",
                 harness_viewport_stacks_two_slivers,
+            ),
+            (
+                "viewport_names_the_slivers_laid_out_before_one",
+                harness_viewport_names_the_slivers_laid_out_before_one,
             ),
             (
                 "viewport_predicts_the_size_it_takes",

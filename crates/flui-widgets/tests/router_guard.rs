@@ -36,6 +36,8 @@ use flui_widgets::{
     ValueListenableBuilder,
 };
 
+use crate::outlet::OnDrop;
+
 mod recheck;
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -47,13 +49,13 @@ const VACANT: &str = "does not admit its floor";
 enum AppRoute {
     #[route("/")]
     Home,
-    #[route("/login")]
+    #[route("/login", returns = u32)]
     Login,
-    #[route("/admin")]
+    #[route("/admin", returns = u32)]
     Admin,
-    #[route("/admin/users")]
+    #[route("/admin/users", returns = u32)]
     Users,
-    #[route("/page/:n")]
+    #[route("/page/:n", returns = u32)]
     Page { n: u32 },
     #[nest("/shop")]
     Shop(Nested<ShopRoute>),
@@ -61,10 +63,12 @@ enum AppRoute {
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum ShopRoute {
-    #[route("/")]
+    #[route("/", returns = bool)]
     Front,
     #[route("/vip")]
     Vip,
+    #[route("/gift", returns = OnDrop)]
+    Gift,
     #[route("/closed")]
     Closed,
 }
@@ -277,7 +281,7 @@ fn a_refused_push_leaves_the_stack_and_answers_refused() {
     };
     assert_eq!(router.push(Admin), Err(refused("/admin")));
     assert_eq!(
-        router.push_for_result::<u8>(Admin).map(drop),
+        router.push_for_result::<u32>(Admin).map(drop),
         Err(refused("/admin"))
     );
     assert_eq!(router.replace(Admin), Err(refused("/admin")));
@@ -479,8 +483,58 @@ fn a_redirected_push_for_result_resolves_with_the_targets_value() {
     let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
     assert_eq!(
         result.as_mut().poll(&mut poll),
-        std::task::Poll::Ready(Ok(Some(7)))
+        std::task::Poll::Ready(Some(7))
     );
+}
+
+#[test]
+fn a_redirected_push_for_result_of_another_type_resolves_to_none() {
+    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+        Admin => Guard::Redirect(shop(ShopRoute::Front)),
+        _ => Guard::Allow,
+    });
+    let router = seen.router();
+    let result = router
+        .push_for_result::<u32>(Admin)
+        .expect("the redirect is admitted");
+    app.settle();
+    assert_eq!(seen.stack(), [Home, shop(ShopRoute::Front)]);
+    assert!(
+        matches!(router.pop_with(7_u32), Err(RouterError::ResultType { .. })),
+        "the page there returns a bool"
+    );
+    assert_eq!(result.try_take(), None);
+    assert_eq!(router.pop_with(true), Ok(true));
+    app.settle();
+    assert_eq!(seen.stack(), [Home]);
+    assert_eq!(result.try_take(), Some(None));
+}
+
+#[test]
+fn a_value_a_redirected_push_does_not_await_may_navigate_as_it_drops() {
+    let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
+        Admin => Guard::Redirect(shop(ShopRoute::Gift)),
+        _ => Guard::Allow,
+    });
+    let router = seen.router();
+    let result = router
+        .push_for_result::<u32>(Admin)
+        .expect("the redirect is admitted");
+    app.settle();
+    let value = OnDrop(Some(Box::new({
+        let router = router.clone();
+        move || router.push(Login).expect("a value that drops may navigate")
+    })));
+    let (popped, log) = log_capture::capture(|| router.pop_with(value));
+    assert_eq!(popped, Ok(true));
+    assert_eq!(
+        log.count_containing("wrong type"),
+        0,
+        "the page returns that type: {log}"
+    );
+    app.settle();
+    assert_eq!(seen.stack(), [Home, Login]);
+    assert_eq!(result.try_take(), Some(None));
 }
 
 #[test]
@@ -489,7 +543,7 @@ fn guard_map_wraps_a_child_redirect() {
         match route {
             ShopRoute::Vip => Guard::Redirect(ShopRoute::Front),
             ShopRoute::Closed => Guard::Refuse,
-            ShopRoute::Front => Guard::Allow,
+            ShopRoute::Front | ShopRoute::Gift => Guard::Allow,
         }
     }
     let (mut app, seen) = running(vec![Home], |navigation| match navigation.to() {
@@ -1079,7 +1133,7 @@ fn a_vacant_router_answers_no_location_and_takes_a_handles_push() {
     let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
     assert_eq!(
         result.as_mut().poll(&mut poll),
-        std::task::Poll::Ready(Ok(None)),
+        std::task::Poll::Ready(None),
         "the push has a result of its own"
     );
 }
