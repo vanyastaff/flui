@@ -28,6 +28,11 @@ impl FilterDemand {
         }
     }
 
+    /// Where the transforms alone put the whole viewport.
+    pub(super) fn whole(self) -> Rect<f64> {
+        self.core
+    }
+
     /// The part of it inside `rect`, or `None` where nothing is left.
     pub(super) fn within(self, rect: Rect<f64>) -> Option<Self> {
         let shown = self
