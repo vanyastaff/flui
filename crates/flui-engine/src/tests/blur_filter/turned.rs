@@ -2,10 +2,10 @@
 //! Gaussian they state (ADR-0447 §5).
 
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
-use flui_layer::{SceneBuilder, TransformLayer};
+use flui_layer::{BackdropFilterLayer, SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
-    paint::{FilterLength, ImageFilter, Paint},
+    paint::{BlendMode, FilterLength, ImageFilter, Paint, TileMode},
     styling::Color,
 };
 
@@ -13,6 +13,8 @@ use super::gpu_tests::normal_cdf;
 
 const SIDE: u32 = 160;
 const BLOCK: Rect<f64> = Rect::from_ltrb(-36.0, -20.0, 36.0, 20.0);
+/// Covers the frame under every map of the cases.
+const EVERYWHERE: Rect<f64> = Rect::from_ltrb(-400.0, -400.0, 400.0, 400.0);
 
 /// How much of a pixel at `at`, in the space of the blur, a blur of `sigma` leaves of [`BLOCK`].
 fn stated(at: Offset<f64>, sigma: [f64; 2]) -> f64 {
@@ -55,33 +57,47 @@ fn a_blur_off_the_device_axes_is_the_stated_gaussian() {
             [6.0, 6.0],
         ),
     ] {
-        let mut builder = SceneBuilder::new();
-        builder.push_transform(TransformLayer::at_rest(map));
-        builder.push_image_filter(ImageFilter::blur_directional(
-            FilterLength::new(sigma[0]),
-            FilterLength::new(sigma[1]),
-        ));
-        let mut canvas = Canvas::new();
-        canvas.draw_rect(BLOCK, &Paint::fill(Color::BLACK));
-        builder.add_picture(canvas.finish());
-        let pixels = renderer
-            .render_scene(&builder.build(), (SIDE, SIDE))
-            .expect("a turned blur is drawn");
-
-        let back = map.try_inverse().expect("a turn or a shear has an inverse");
-        let mut worst = (0.0, (0, 0));
-        for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
-            let (x, y) = (index as u32 % SIDE, index as u32 / SIDE);
-            let at = Offset::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
-            let (dx, dy) = back.transform_point(at.dx, at.dy);
-            let expected = 255.0 * (1.0 - stated(Offset::new(dx, dy), sigma));
-            let miss = (f64::from(pixel[0]) - expected).abs();
-            if miss > worst.0 {
-                worst = (miss, (x, y));
+        for (path, is_backdrop) in [("a subtree's", false), ("a backdrop's", true)] {
+            let filter = ImageFilter::Blur {
+                sigma_x: FilterLength::new(sigma[0]),
+                sigma_y: FilterLength::new(sigma[1]),
+                // The page around the block goes on past the frame a backdrop reads.
+                tile_mode: if is_backdrop {
+                    TileMode::Clamp
+                } else {
+                    TileMode::Decal
+                },
+            };
+            let mut canvas = Canvas::new();
+            canvas.draw_rect(BLOCK, &Paint::fill(Color::BLACK));
+            let mut builder = SceneBuilder::new();
+            builder.push_transform(TransformLayer::at_rest(map));
+            if is_backdrop {
+                builder.add_picture(canvas.finish());
+                builder.add(BackdropFilterLayer::new(filter, BlendMode::Src, EVERYWHERE));
+            } else {
+                builder.push_image_filter(filter);
+                builder.add_picture(canvas.finish());
             }
-        }
-        if worst.0 > 3.0 {
-            misses.push((case, worst));
+            let pixels = renderer
+                .render_scene(&builder.build(), (SIDE, SIDE))
+                .expect("a turned blur is drawn");
+
+            let back = map.try_inverse().expect("a turn or a shear has an inverse");
+            let mut worst = (0.0, (0, 0));
+            for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (index as u32 % SIDE, index as u32 / SIDE);
+                let at = Offset::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let (dx, dy) = back.transform_point(at.dx, at.dy);
+                let expected = 255.0 * (1.0 - stated(Offset::new(dx, dy), sigma));
+                let miss = (f64::from(pixel[0]) - expected).abs();
+                if miss > worst.0 {
+                    worst = (miss, (x, y));
+                }
+            }
+            if worst.0 > 3.0 {
+                misses.push((path, case, worst));
+            }
         }
     }
     assert!(misses.is_empty(), "levels off, and where: {misses:?}");

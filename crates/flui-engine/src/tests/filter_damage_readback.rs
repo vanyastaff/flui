@@ -627,7 +627,7 @@ fn a_backdrop_filter_reads_past_its_panel_however_deep_its_group_is() {
     }
 }
 
-/// A filter drawn by the kernel that bounds the stated one says so when it is
+/// A morphology drawn by the box around its kernel says so when it is
 /// first drawn that way, not in each frame, and again after it was drawn as
 /// stated or left the scene.
 #[test]

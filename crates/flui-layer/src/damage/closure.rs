@@ -682,7 +682,7 @@ mod tests {
     use super::*;
     use crate::BackdropFilterLayer;
     use flui_foundation::geometry::Point;
-    use flui_painting::paint::{BlendMode, FilterLength};
+    use flui_painting::paint::{BlendMode, BlurAxis, FilterLength};
 
     /// A layer kernel after a 2x magnifier blurs the magnified content by
     /// twice its sigma (ADR-0468 §1), under a scale of 3 above the layer by

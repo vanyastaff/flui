@@ -1,4 +1,4 @@
-//! The filter layers drawn by a kernel that bounds the stated one, each said
+//! The filter layers whose morphology is drawn by the box around it, each said
 //! once (ADR-0447 §5).
 //!
 //! A morphology whose square a map turns or shears off the device axes is
@@ -56,7 +56,7 @@ impl BoundedKernels {
 
 impl FramePainter {
     /// Notes how the kernels of the filter layer at `at` were drawn, and says
-    /// so the first time one of them is drawn by the kernel that bounds it.
+    /// so the first time one of them is drawn by the box around it.
     pub(crate) fn note_kernels(&mut self, at: EntryAddress, kernels: DrawnKernels) {
         // Noted before the event: a subscriber is the application's code.
         if self.bounded_kernels.note(at, kernels)
@@ -68,8 +68,8 @@ impl FramePainter {
                 entry = at.entry.get(),
                 ?stated,
                 ?drawn,
-                "a filter's kernel is turned off the device axes: it is drawn by the one whose \
-                 box bounds it"
+                "a morphology is turned off the device axes: it is drawn by the box around \
+                 its kernel"
             );
         }
     }

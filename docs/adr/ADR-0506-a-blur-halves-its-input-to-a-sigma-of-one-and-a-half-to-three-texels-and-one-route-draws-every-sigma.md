@@ -11,7 +11,8 @@
   (a backdrop's chain is planned backwards from its output)
 - **Revised:** 2026-12-24: "Failure paths" draws a sigma past the greatest a pass draws as that greatest and names
   no other refusal, since a filter's lengths are finite and not negative by their type (ADR-0447 §8). The greatest
-  sigma is 540 and was 1600, and a layer's blurs that read more than a texture holds are cut around the viewport (§3)
+  sigma is 540 and was 1600, and a layer's blurs that read more than a texture holds are cut around the viewport (§3);
+  2026-12-26: a kernel no device axis holds takes the passes of an oblique line (ADR-0447 §5), and §3 and §4 count them
 - **Sources:** `google/skia@a6d4367a961e`, `flutter/flutter@5aa48fd726ce` (`engine/src/flutter/impeller`),
   `linebender/vello@b14c41d4efb5`; Bjørge, "Bandwidth-Efficient Rendering" (SIGGRAPH 2015); Nehab, Maximo, Lima
   and Hoppe, "GPU-Efficient Recursive Filtering and Summed-Area Tables" (SIGGRAPH Asia 2011); Sigg and Hadwiger,
@@ -93,8 +94,9 @@ hardware this engine is timed on.
 
 For `l` levels, the larger of the two axes', a blur is `l` halvings of four bilinear fetches, the Gaussian across,
 the Gaussian down, and `l` doublings of one bilinear fetch: at most `2 · l + 2` passes. An axis that is not blurred
-takes no Gaussian pass. A caller that composites the result bilinearly leaves the last doubling to its composite
-(`BlurTerminal::Reduced`).
+takes no Gaussian pass. A kernel turned or sheared off the axes takes one Gaussian along an axis at most and up to
+seven passes along an oblique line after it, eleven fetches each (`flui_painting::paint::BlurKernel`, ADR-0447 §5). A
+caller that composites the result bilinearly leaves the last doubling to its composite (`BlurTerminal::Reduced`).
 
 `record::blur_plan::BlurPlan` walks the passes backwards from the output, and each writes the texels the next one
 reads. `Span` holds them by level and place, counted from the root's origin:
@@ -124,7 +126,7 @@ ended there.
 `BlurAxis::reach()` is `2^h · r + 3 · (2^h - 1)` device pixels for `h` halvings and a Gaussian of `r` texels: the
 kernel's, and 1.5 texels of each level on the way down and up. The engine's planners, `flui-layer`'s damage closure
 and the paint walk's bound (ADR-0447 §6) take it. It is at most `5 · sigma + 1`, where the pyramid's was up to 9.8
-times its sigma.
+times its sigma. A kernel with an oblique line reaches `BlurKernel::reach()`, a bound of `7.25 · sigma + 8`.
 
 ### Failure paths
 

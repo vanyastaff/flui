@@ -411,11 +411,11 @@ mod tests {
         assert!((sigma_x - 4.0).abs() < 1e-5 && (sigma_y - 3.0).abs() < 1e-5);
     }
 
-    /// An anisotropic blur after a turning transform step is drawn by the
-    /// even blur its box bounds; an isotropic one, whose covariance a turn
-    /// keeps, by its own sigma.
+    /// A streak after an eighth of a turn has equal sigmas on the device axes, which
+    /// go wholly together; an isotropic blur, whose covariance a turn
+    /// keeps, has its own sigma and no slant.
     #[test]
-    fn a_blur_after_a_rotating_transform_step_is_drawn_by_the_kernel_that_bounds_it() {
+    fn a_blur_after_a_rotating_transform_step_keeps_its_slant() {
         let turned = lower(
             &ImageFilter::Compose(vec![
                 turn(std::f64::consts::FRAC_PI_4),
@@ -425,25 +425,33 @@ mod tests {
         )
         .expect("a turned kernel is drawn");
         let ImageFilterPass::Blur {
-            sigma_x, sigma_y, ..
+            sigma_x,
+            sigma_y,
+            correlation,
+            ..
         } = turned[1]
         else {
             panic!("a blur lowers to a blur: {turned:?}");
         };
         let half = 4.0 * std::f32::consts::FRAC_1_SQRT_2;
         assert!((sigma_x - half).abs() < 1e-5 && (sigma_y - half).abs() < 1e-5);
+        assert!((correlation - 1.0).abs() < 1e-6, "{correlation}");
         let round = lower(
             &ImageFilter::Compose(vec![turn(0.3), blur(4.0)]),
             DMat2::IDENTITY,
         )
         .expect("a round Gaussian is the same under a turn");
         let ImageFilterPass::Blur {
-            sigma_x, sigma_y, ..
+            sigma_x,
+            sigma_y,
+            correlation,
+            ..
         } = round[1]
         else {
             panic!("a blur lowers to a blur: {round:?}");
         };
         assert!((sigma_x - 4.0).abs() < 1e-5 && (sigma_y - 4.0).abs() < 1e-5);
+        assert_eq!(correlation, 0.0);
     }
 
     /// A morphology under a turn draws the box around its turned square, and
@@ -590,7 +598,7 @@ mod tests {
     /// no kernel that is drawn as it is stated: an uneven scale takes each
     /// axis by its own, and a turn keeps an even blur.
     #[test]
-    fn a_chain_says_which_kernel_is_drawn_by_the_one_that_bounds_it() {
+    fn a_chain_says_which_morphology_is_drawn_by_the_box_around_it() {
         let kernels = |filter: &ImageFilter, lengths| lowered(filter, lengths).expect("lowers").1;
         let uneven = DMat2::from_diagonal(glam::DVec2::new(2.0, 0.5));
         let quarter = DMat2::from_angle(std::f64::consts::FRAC_PI_2);

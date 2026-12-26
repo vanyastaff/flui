@@ -642,10 +642,10 @@ impl ImageFilterPass {
                     clippy::cast_sign_loss,
                     reason = "a whole number of pixels, at most eight of BlurAxis::MAX_SIGMA"
                 )]
-                let [across, down] = blur_kernel(sigma, *correlation)
+                let reach = blur_kernel(sigma, *correlation)
                     .reach()
                     .map(|reach| reach as u32);
-                Ok((across, down))
+                Ok(reach.into())
             }
             Self::Morph { radius, .. } => {
                 // The renderer draws a larger radius as the limit.
