@@ -809,6 +809,14 @@ impl<R: Routable> RouterShared<R> {
                 }
                 extra = above;
                 moved = true;
+                // A page of a branch that is not shown leaves without its exit,
+                // whose animation would stand still until the branch is back.
+                if key.is_some_and(|run| self.is_parked(run)) {
+                    for (id, _) in current[common..].iter().rev() {
+                        navigator.remove_route(*id);
+                    }
+                    continue;
+                }
                 // The scope of a page that leaves may move the stack, and the
                 // navigator with it: what stays is read at each pop.
                 navigator.pop_until(|id| self.stays(id));

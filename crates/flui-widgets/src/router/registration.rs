@@ -60,7 +60,7 @@ impl<C: Routable> Registration<C> {
         let Some(scope) = scope else {
             self.leave();
             self.report(format_args!(
-                "a `{}<{}>` is mounted under no shell of a Router's run, and shows nothing",
+                "`{}<{}>` is mounted under no shell of a Router's run, and shows nothing",
                 self.widget,
                 type_name::<C>()
             ));
@@ -79,7 +79,7 @@ impl<C: Routable> Registration<C> {
         let Some(level) = level else {
             scope.mismatched.set(true);
             self.report(format_args!(
-                "a `{}<{}>` is mounted under a run of `{}` (variant `{}`), and shows nothing",
+                "`{}<{}>` is mounted under a run of `{}` (variant `{}`), and shows nothing",
                 self.widget,
                 type_name::<C>(),
                 scope.child_name,

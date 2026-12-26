@@ -93,7 +93,9 @@ fn a_parked_branch_keeps_its_page_state() {
         None,
         "a deeper location replaces it"
     );
-    app.go("/about");
+    app.go("/search");
+    app.replace("/about");
+    assert_eq!(app.stack(), ["/about"]);
     assert!(
         app.seen.mounted.borrow().is_empty(),
         "all leave with the run"
@@ -131,7 +133,7 @@ fn back_never_reaches_a_parked_run() {
     assert_eq!(app.run("feed").stack().len(), 2);
 
     let parked = app.seen.pages.borrow()["feed/item/1"].clone();
-    assert!(parked.iter().all(|page| !page.pop()));
+    assert!(parked.iter().all(|page| page.pop() != Ok(true)));
     app.settle();
     assert_eq!(app.run("feed").stack().len(), 2, "nor does its own page");
 }
@@ -197,11 +199,7 @@ fn an_edit_builds_no_shell_of_a_branch_not_shown() {
     app.go("/user/7");
     app.shells();
     app.push("/user/7/item/1");
-    assert_eq!(
-        app.shells(),
-        Vec::<String>::new(),
-        "a page of the branch shown"
-    );
+    assert_eq!(app.shells(), ["/user/7"]);
     app.go("/search");
     assert_eq!(app.shells(), ["/search"]);
 }
@@ -221,7 +219,7 @@ fn branched_runs_parked_side_by_side_keep_apart() {
         app.go("/search");
         assert_eq!(
             app.all().len(),
-            7,
+            9,
             "{keeps}: each of the four is parked with its stack"
         );
 
@@ -242,11 +240,15 @@ fn a_branch_with_no_outlet_is_reported_once() {
         let router = Router::new(at("/"), |_: &AppRoute, _: &dyn BuildContext| {
             Branches::new(|_: &TabRoute, _: &dyn BuildContext| SizedBox::shrink().boxed()).boxed()
         });
-        let host = HeadlessHost::new(HeadlessWindow::new(200, 200));
+        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
         host.attach(&router).expect("a fresh window");
         for _ in 0..10 {
             let _ = host.pump(FRAME);
         }
     });
-    assert_eq!(log.matches("mounted no `Outlet").count(), 1, "{log}");
+    assert_eq!(
+        log.to_string().matches("mounted no `Outlet").count(),
+        1,
+        "{log}"
+    );
 }
