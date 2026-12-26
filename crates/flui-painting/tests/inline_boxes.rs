@@ -2035,3 +2035,60 @@ fn a_cut_text_of_two_alike_spans_is_counted_as_one_span_is() {
     });
     assert_eq!(spent, [(2, 0), (0, 1), (0, 0), (0, 0)]);
 }
+
+/// Beside boxes, a U+FFFC written in a span's text is still a character with a face: the
+/// underline runs through it and under no box.
+#[test]
+fn an_underline_runs_through_a_written_character_beside_boxes() {
+    let underlined = TextStyle::new()
+        .with_font_size(SIZE)
+        .with_decoration(TextDecoration::UNDERLINE);
+    let text = TextSpan::styled("aa", underlined)
+        .with_child(measured())
+        .with_child(TextSpan::new("bb\u{FFFC}cc"))
+        .with_child(measured())
+        .with_child(TextSpan::new("dd"));
+    let painter = laid_out(text, WIDE, &[sized(20.0, 10.0); 2]);
+    let list = record(|canvas| painter.paint(canvas, Offset::ZERO));
+    let underlined: f64 = list
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { rect, .. } => Some(rect.width()),
+            _ => None,
+        })
+        .sum();
+    assert!(
+        near(underlined, painter.width() - 40.0),
+        "{underlined} of {}",
+        painter.width()
+    );
+}
+
+/// A written U+FFFC with no box breaks its line as the text around it says: an opening
+/// quotation mark inside a word allows the break after the space that follows it.
+#[test]
+fn a_written_object_character_breaks_as_text_does() {
+    let text = "aaaa a\u{201C} \u{FFFC}";
+    let before = laid_out(root("aaaa a\u{201C} "), WIDE, &[]).width();
+    let painter = laid_out(root(text), before + 1.0, &[]);
+    let object = text.len() - '\u{FFFC}'.len_utf8();
+    assert!(near(
+        caret(&painter, "aaaa ".len()).dy,
+        caret(&painter, 0).dy
+    ));
+    assert!(caret(&painter, object).dy > caret(&painter, 0).dy);
+}
+
+/// A mark that is prepended to what follows it is not one cluster with a written U+FFFC: a
+/// selection of the character is as wide as the character.
+#[test]
+fn a_prepended_mark_takes_none_of_a_written_object_character() {
+    let alone = laid_out(root("\u{FFFC}"), WIDE, &[]).width();
+    let painter = laid_out(root("a\u{D4E}\u{FFFC}b"), WIDE, &[]);
+    let object = "a\u{D4E}".len();
+    let selected = painter.boxes_for_selection(object, object + '\u{FFFC}'.len_utf8());
+    let [selected] = &selected[..] else {
+        panic!("one box: {selected:?}");
+    };
+    assert!(near(selected.rect.width(), alone), "{selected:?}, {alone}");
+}
