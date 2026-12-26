@@ -156,18 +156,26 @@ impl WaylandWindow {
     /// way a renderer presents: `false` where the compositor has no
     /// `wl_shm`, the window has no drawable area, is hidden or is closed.
     pub(crate) fn present_blank(&self) -> bool {
+        let metrics = PlatformWindow::state(self).metrics;
+        match metrics.filter(|_| self.has_role()) {
+            Some(metrics) => self.attach_blank(&self.surface.0, metrics.physical()),
+            None => false,
+        }
+    }
+
+    /// Attach a blank buffer of `size` to `surface` and commit it.
+    pub(super) fn attach_blank(
+        &self,
+        surface: &wayland_client::protocol::wl_surface::WlSurface,
+        size: flui_foundation::geometry::DeviceSize,
+    ) -> bool {
         use std::os::fd::AsFd;
 
         use wayland_client::protocol::wl_shm;
 
-        let (Some(shm), Some(metrics), true) = (
-            self.shm.as_ref(),
-            PlatformWindow::state(self).metrics,
-            self.has_role(),
-        ) else {
+        let Some(shm) = self.shm.as_ref() else {
             return false;
         };
-        let size = metrics.physical();
         let (width, height) = (size.width, size.height);
         let Some(stride) = width.checked_mul(4) else {
             return false;
@@ -192,7 +200,6 @@ impl WaylandWindow {
             (),
         );
         pool.destroy();
-        let surface = &self.surface.0;
         surface.attach(Some(&buffer), 0, 0);
         client_frame::surfaces::damage_all(surface);
         surface.commit();

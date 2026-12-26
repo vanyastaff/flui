@@ -13,6 +13,7 @@ use std::{
     marker::PhantomData,
 };
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId};
 
 use super::{
@@ -390,6 +391,10 @@ where
     fn unmount(&mut self, owner: &mut crate::ElementOwner<'_>) {
         self.behavior.on_unmount(&mut self.core, owner);
         self.core.unmount(owner);
+    }
+
+    fn drop_state(&mut self, failure: &mut FirstPanic) {
+        self.behavior.drop_state(failure);
     }
 
     fn activate(&mut self, owner: &mut crate::ElementOwner<'_>) {

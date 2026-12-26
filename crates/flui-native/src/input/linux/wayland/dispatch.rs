@@ -32,8 +32,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
-use flui_foundation::IdMint;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{IdMint, PopupId};
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::input::keyboard::{KeyEvent, KeyPress, KeyState};
 use flui_platform::input::pointer::{PointerEvent, PointerKind};
@@ -76,8 +76,8 @@ use crate::owner::linux::monotonic;
 use crate::owner::linux::wayland::ShownCursor;
 use crate::owner::linux::wayland::user_input::{MAX_SEATS, UserInput};
 use crate::owner::linux::wayland::{
-    CursorGlobals, FramePointer, LastInput, PointerOffer, SeatText, SeatWindow, TextRecorder,
-    TextWire, WaylandInput, WaylandState,
+    CursorGlobals, FramePointer, LastInput, PointerOffer, SeatPopup, SeatText, SeatWindow,
+    TextRecorder, TextWire, WaylandInput, WaylandState,
 };
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::window_delivery::WindowDelivery;
@@ -85,10 +85,12 @@ use crate::owner::window_delivery::WindowDelivery;
 mod cursors;
 mod grab;
 mod objects;
+mod popups;
 
 use cursors::{ImageBuffer, ThemeSurface, show_cursor, show_frame_cursor};
 use grab::{Hold, end_hold, hold, let_go_of_pointer};
 use objects::{GestureData, HeldTool, PointerData, SeatData};
+use popups::AttachedPopup;
 
 /// The newest `wl_seat` the input understands: version 9 says which way a
 /// scroll turned relative to the fingers.
@@ -211,6 +213,8 @@ struct Attached {
     scale: WindowScale,
     /// The frame it draws itself, whose surfaces the pointer's events go to.
     frame: Rc<dyn FramePointer>,
+    /// Its popups on the screen.
+    popups: Vec<AttachedPopup>,
     /// The constraint it asked for on a seat's pointer, until it lets go,
     /// the keyboard leaves it, or the compositor ends it.
     hold: Option<Hold>,
@@ -381,6 +385,8 @@ pub(super) struct Shared {
     labels: RefCell<IdMint<NonZeroU64>>,
     /// The seat keys minted.
     seat_keys: RefCell<IdMint<NonZeroU64>>,
+    /// The surface keys minted for popups.
+    popup_keys: RefCell<IdMint<NonZeroU64>>,
     /// The cursor theme loaded at each buffer scale a cursor was drawn at.
     themes: RefCell<Vec<(NonZeroU32, CursorTheme)>>,
     /// The last application image shown as a cursor.
@@ -405,8 +411,12 @@ impl Shared {
     /// `seat` reports a user input, `serial`, that went to `surface`: what
     /// the next activation token names. Called by a dispatch with no cell of
     /// the input borrowed.
+    ///
+    /// An input on a popup is recorded on its window: the popup is gone by the time what the user
+    /// chose there writes a selection or opens a window, and the keyboard is the window's.
     fn record_input(&self, seat: SeatKey, serial: u32, surface: WlSurface) {
         if let Some(seat) = self.seat_of(seat) {
+            let surface = self.window_surface(&surface).unwrap_or(surface);
             self.last_input.record(UserInput {
                 seat,
                 serial,
@@ -521,15 +531,15 @@ impl Shared {
     /// pointer's seat: what a press on a title bar of the application's is
     /// answered by.
     fn content_frame(&self, pointer: &WlPointer) -> Option<(Rc<dyn FramePointer>, WlSeat)> {
-        let (key, seat) = self.objects.borrow().seats.iter().find_map(|seat| {
+        let (surface, seat) = self.objects.borrow().seats.iter().find_map(|seat| {
             let held = seat.pointer.as_ref()?;
-            let (key, _) = (held.pointer == *pointer).then_some(held.focus)??;
-            Some((key, seat.seat.clone()))
+            let surface = (held.pointer == *pointer).then(|| held.focus_surface.clone())??;
+            Some((surface, seat.seat.clone()))
         })?;
         self.windows
             .borrow()
             .iter()
-            .find(|window| surface_key(window.id) == key)
+            .find(|window| window.surface == surface)
             .map(|window| (Rc::clone(&window.frame), seat))
     }
 
@@ -631,6 +641,7 @@ impl SeatInput {
             layout_callback: Rc::default(),
             labels: RefCell::default(),
             seat_keys: RefCell::default(),
+            popup_keys: RefCell::default(),
             themes: RefCell::default(),
             image: RefCell::default(),
             #[cfg(any(test, feature = "testing"))]
@@ -703,17 +714,19 @@ impl SeatInput {
     /// in `failure`, the turn's.
     fn hand_out(&self, inputs: Vec<(Target, PlatformInput)>, failure: &mut FirstPanic) {
         for (target, input) in inputs {
-            let deliveries: Vec<Rc<WindowDelivery>> = self
-                .shared
-                .windows
-                .borrow()
-                .iter()
-                .filter(|window| match target {
-                    Target::Surface(surface) => surface_key(window.id) == surface,
-                    Target::Everywhere => true,
-                })
-                .map(|window| Rc::clone(&window.delivery))
-                .collect();
+            let deliveries: Vec<(Rc<WindowDelivery>, Option<PopupId>)> =
+                (self.shared.windows.borrow().iter())
+                    .filter_map(|window| {
+                        let popup = match target {
+                            Target::Surface(surface) if surface_key(window.id) != surface => {
+                                let mut popups = window.popups.iter();
+                                Some(popups.find(|popup| popup.key == surface)?.id)
+                            }
+                            Target::Surface(_) | Target::Everywhere => None,
+                        };
+                        Some((Rc::clone(&window.delivery), popup))
+                    })
+                    .collect();
             let hover = match &input {
                 PlatformInput::Pointer(PointerEvent::Enter(signal))
                     if signal.pointer.kind == PointerKind::Mouse =>
@@ -727,7 +740,11 @@ impl SeatInput {
                 }
                 _ => None,
             };
-            for delivery in deliveries {
+            for (delivery, popup) in deliveries {
+                if let Some(popup) = popup {
+                    failure.contain(|| delivery.dispatch_popup_input(popup, input.clone()));
+                    continue;
+                }
                 failure.contain(|| delivery.dispatch_input(input.clone()));
                 if let Some(hovered) = hover {
                     failure.contain(|| delivery.report_hover(hovered));
@@ -1265,6 +1282,7 @@ impl WaylandInput for SeatInput {
             cursor: Cursor::Icon(CursorIcon::Default),
             scale: window.scale,
             frame: window.frame,
+            popups: Vec::new(),
             hold: None,
         });
     }
@@ -1284,6 +1302,12 @@ impl WaylandInput for SeatInput {
         // A closed window holds no pointer.
         if let Some(hold) = hold {
             end_hold(&self.shared, id, hold);
+        }
+        for popup in removed
+            .iter_mut()
+            .flat_map(|window| window.popups.drain(..))
+        {
+            self.shared.popup_gone(&popup);
         }
         let surface = surface_key(id);
         {
@@ -1315,6 +1339,14 @@ impl WaylandInput for SeatInput {
             .record_seat(arrival(None), SeatEvent::SurfaceGone(surface));
         // The window's own drop may release what its handler held.
         contain_owner_callback(|| drop(removed));
+    }
+
+    fn attach_popup(&self, popup: SeatPopup) {
+        self.shared.attach_popup(popup);
+    }
+
+    fn detach_popup(&self, surface: &WlSurface) {
+        self.shared.detach_popup(surface);
     }
 
     /// A system cursor needs `cursor-shape` or shared memory for the theme,

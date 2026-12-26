@@ -84,7 +84,7 @@ pub struct Text {
     direction: Option<TextDirection>,
     max_lines: Option<u32>,
     wrap: bool,
-    overflow: TextOverflow,
+    overflow: Option<TextOverflow>,
     links: Option<Rc<ReachedLinks>>,
     site: CreationSite,
 }
@@ -149,7 +149,7 @@ impl Text {
             direction: None,
             max_lines: None,
             wrap: true,
-            overflow: TextOverflow::Visible,
+            overflow: None,
             links: None,
             site: CreationSite::here(),
         }
@@ -195,7 +195,8 @@ impl Text {
         self
     }
 
-    /// What the text does with what its box cannot show (ADR-0503). Unset, it
+    /// What the text does with what its box cannot show (ADR-0503). Unset, the ambient
+    /// [`DefaultTextStyle`] says, and without one it
     /// is painted past the edge of the box ([`TextOverflow::Visible`]).
     ///
     /// An ellipsis keeps as many lines as [`max_lines`](Self::max_lines) allows
@@ -213,7 +214,7 @@ impl Text {
     /// ```
     #[must_use]
     pub fn overflow(mut self, overflow: TextOverflow) -> Self {
-        self.overflow = overflow;
+        self.overflow = Some(overflow);
         self
     }
 
@@ -299,7 +300,7 @@ impl Text {
     /// The paragraph this text is in the style and at the sizes around `ctx`.
     fn paragraph(&self, ctx: &RenderObjectContext<'_>) -> RichText {
         // No scope above behaves as an empty style with no alignment or cap.
-        let (ambient_style, ambient_align, ambient_max_lines) = ctx
+        let ambient = ctx
             .depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient)
             .unwrap_or_default();
         let (sizing, weight) = ctx
@@ -315,16 +316,19 @@ impl Text {
         // `TextStyle` has no `inherit` flag, so the merge is unconditional (all
         // fields optional).
         let style = match &self.style {
-            Some(own) => ambient_style.merge(own),
-            None => ambient_style,
+            Some(own) => ambient.style.merge(own),
+            None => ambient.style,
         };
         RichText {
             content: self.span(style).into(),
-            align: self.align.or(ambient_align).unwrap_or(TextAlign::Start),
+            align: self
+                .align
+                .or(ambient.text_align)
+                .unwrap_or(TextAlign::Start),
             direction: self.direction,
-            max_lines: self.max_lines.or(ambient_max_lines),
+            max_lines: self.max_lines.or(ambient.max_lines),
             wrap: self.wrap,
-            overflow: self.overflow,
+            overflow: self.overflow.or(ambient.overflow).unwrap_or_default(),
             text_sizing: sizing,
             font_weight_adjustment: weight,
             site: self.site,

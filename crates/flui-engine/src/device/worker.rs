@@ -3,9 +3,9 @@
 //! §8). wasm32 has no thread to ask on: the web retires its executor and
 //! awaits a new context instead.
 
-use std::{any::Any, sync::mpsc};
+use std::sync::mpsc;
 
-use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 
 use crate::{
     device::request::{DeviceRequestId, DeviceWaker},
@@ -13,8 +13,9 @@ use crate::{
 };
 
 /// What the worker hands back: the request's answer, or the payload of a
-/// panic in it (wgpu's error handler, a `tracing` subscriber).
-type Answer<T> = Result<Result<T>, Box<dyn Any + Send>>;
+/// panic in it (wgpu's error handler, a `tracing` subscriber) with where it
+/// was raised.
+type Answer<T> = Result<Result<T>, CaughtPanic>;
 
 /// One device request under way on its worker, and the ticket the executor
 /// started it under.
@@ -50,13 +51,13 @@ impl<T: Send + 'static> DeviceWorker<T> {
                 let asked = caught.contain(request);
                 let answer: Answer<T> = asked.ok_or_else(|| {
                     caught
-                        .into_payload()
+                        .into_caught()
                         .expect("BUG: a contained request that returned nothing panicked")
                 });
                 // The receiver is gone only when nobody waits for this
                 // request any more: its device goes with this thread.
-                if let Err(mpsc::SendError(Err(payload))) = hand_over.send(answer) {
-                    discard_payload(payload);
+                if let Err(mpsc::SendError(Err(caught))) = hand_over.send(answer) {
+                    drop(caught);
                 }
                 waker.wake();
             })
@@ -102,7 +103,7 @@ impl<T: Send + 'static> DeviceWorker<T> {
         let received = self.answer.try_recv();
         match received {
             Ok(Ok(answer)) => Some(answer),
-            Ok(Err(payload)) => std::panic::resume_unwind(payload),
+            Ok(Err(caught)) => caught.raise(),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => {
                 unreachable!("BUG: a device worker hands its answer over before it ends")
@@ -116,11 +117,11 @@ impl<T> Drop for DeviceWorker<T> {
         // A panic handed over and never taken is discarded, not resumed: the
         // executor stopped waiting for this request.
         #[cfg(test)]
-        if let Some(Err(payload)) = self.waited.take() {
-            discard_payload(payload);
+        if let Some(Err(caught)) = self.waited.take() {
+            drop(caught);
         }
-        if let Ok(Err(payload)) = self.answer.try_recv() {
-            discard_payload(payload);
+        if let Ok(Err(caught)) = self.answer.try_recv() {
+            drop(caught);
         }
     }
 }

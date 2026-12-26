@@ -6,7 +6,7 @@ use std::any::Any;
 use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
 use flui_layer::SceneVersion;
 
-use super::{GpuContext, SlotDraw};
+use super::{GpuContext, draw::SlotDraw};
 use crate::executor::SlotId;
 use crate::painter::FramePainter;
 use crate::painter::poisoned::{EntryKind, Poisoned};
@@ -81,17 +81,20 @@ impl GpuContext {
         painter: &mut FramePainter,
         caught: &mut FirstPanic,
     ) {
-        let Some(payload) = painter.take_cut_panic().into_payload() else {
+        let Some(cut) = painter.take_cut_panic().into_caught() else {
             return;
         };
-        let text = payload_text(&*payload).map(str::to_owned);
+        let text = cut.text().map(str::to_owned);
         match (draw, self.slots.get_mut(slot)) {
             (SlotDraw::Frame { .. }, Some(record)) => {
-                if let Some(later) = record.left_out_panic.hold(payload) {
+                // The slot's left-out panic is a bare payload: its report names no line
+                // (`docs/gaps.md`).
+                if let Some(later) = record.left_out_panic.hold(cut.into_payload()) {
                     discard_payload(later);
                 }
             }
-            _ => caught.record(payload),
+            // The caller's: it keeps where the cut was raised (ADR-0537).
+            _ => caught.absorb(FirstPanic::from(cut)),
         }
         let _told = caught.contain(|| {
             tracing::error!(

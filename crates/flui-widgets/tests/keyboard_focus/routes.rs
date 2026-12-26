@@ -862,12 +862,12 @@ pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
 /// while consuming the key, and leaves the key to the host at an unguarded root.
 pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
     use flui_foundation::ChangeNotifier;
-    use flui_widgets::PopScope;
+    use flui_widgets::{PopOutcome, PopScope};
 
     let counts = Rc::new(Cell::new(0));
     let can_pop = Rc::new(Cell::new(false));
     let toggle = ChangeNotifier::new();
-    let outcomes: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let outcomes: Rc<RefCell<Vec<PopOutcome>>> = Rc::new(RefCell::new(Vec::new()));
 
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     let home_counts = Rc::clone(&counts);
@@ -883,8 +883,8 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
             let recorded = Rc::clone(&recorded);
             PopScope::new(control("home", &counts))
                 .can_pop(allow_pop.get())
-                .on_pop_invoked(move |_ctx, did_pop| {
-                    recorded.borrow_mut().push(did_pop);
+                .on_pop_invoked(move |_ctx, pop| {
+                    recorded.borrow_mut().push(pop.outcome());
                 })
                 .into_view()
                 .boxed()
@@ -918,7 +918,7 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
     );
     settle(&mut harness);
     assert_eq!(navigator.route_ids().len(), 1);
-    assert_eq!(*outcomes.borrow(), [false]);
+    assert_eq!(*outcomes.borrow(), [PopOutcome::Refused]);
 
     can_pop.set(true);
     toggle.notify_listeners();
@@ -931,4 +931,117 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
         !press(&manager, &Key::Named(NamedKey::GoBack)),
         "GoBack at an unguarded root route reaches the host"
     );
+}
+
+/// A page a callback opens while another leaves keeps the keyboard: a scope of
+/// the leaving page, or a control of the page below as the focus returns to it.
+/// The route the pop uncovered takes no focus from it.
+pub(crate) fn a_page_pushed_as_another_leaves_takes_the_focus() {
+    use flui_widgets::PopScope;
+
+    for from_scope in [true, false] {
+        let counts = Rc::new(Cell::new(0));
+        let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+        let opens = Rc::new(Cell::new(false));
+        let open = {
+            let (navigator, counts, opens) = (navigator.clone(), Rc::clone(&counts), opens.clone());
+            Rc::new(move || {
+                if opens.take() {
+                    drop(navigator.push(page("opened", &counts)));
+                }
+            })
+        };
+        let returned = Rc::clone(&open);
+        navigator.seed_initial(PageRoute::<i32>::new(move |_, _, _| {
+            let returned = Rc::clone(&returned);
+            Focus::new(SizedBox::new(40.0, 40.0))
+                .debug_label("home")
+                .on_focus_change(move |_ctx, focused| {
+                    if focused && !from_scope {
+                        returned();
+                    }
+                })
+                .into_view()
+                .boxed()
+        }));
+        let mut harness = mount(Navigator::new(navigator.clone()));
+        settle(&mut harness);
+        assert!(tab(&harness.focus_manager()));
+        assert_eq!(focused(&harness).as_deref(), Some("home"));
+
+        let left = Rc::clone(&open);
+        let detail = Rc::clone(&counts);
+        drop(navigator.push(PageRoute::<i32>::new(move |_, _, _| {
+            let left = Rc::clone(&left);
+            PopScope::new(control("detail", &detail))
+                .on_pop_invoked(move |_ctx, _| {
+                    if from_scope {
+                        left();
+                    }
+                })
+                .into_view()
+                .boxed()
+        })));
+        settle(&mut harness);
+        assert_eq!(focused(&harness).as_deref(), Some("detail"));
+
+        opens.set(true);
+        assert!(navigator.pop());
+        settle(&mut harness);
+        assert_eq!(navigator.route_ids().len(), 2, "the callback opened a page");
+        assert_eq!(
+            focused(&harness).as_deref(),
+            Some("opened"),
+            "from a scope: {from_scope}"
+        );
+        let manager = harness.focus_manager();
+        manager.unfocus();
+        assert!(tab(&manager));
+        assert_eq!(
+            focused(&harness).as_deref(),
+            Some("opened"),
+            "the opened page is a Tab stop, from a scope: {from_scope}"
+        );
+    }
+}
+
+/// A Back pressed while the scopes of a nested navigator's page hear a refusal
+/// is taken there: the page around the navigator is not popped in its place.
+pub(crate) fn a_back_during_a_refusal_goes_no_further() {
+    use flui_widgets::{PopOutcome, PopScope};
+
+    let counts = Rc::new(Cell::new(0));
+    let (outer, mut harness) = home(&counts);
+    let manager = harness.focus_manager();
+    let inner = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+    inner.seed_initial(page("inner-home", &counts));
+    let nested = inner.clone();
+    drop(outer.push(PageRoute::<i32>::new(move |_, _, _| {
+        Navigator::new(nested.clone()).into_view().boxed()
+    })));
+    settle(&mut harness);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(Cell::new(None));
+    let (told, answer, keys) = (Rc::clone(&heard), Rc::clone(&taken), Rc::clone(&manager));
+    drop(inner.push(PageRoute::<i32>::new(move |_, _, _| {
+        let (told, answer, keys) = (Rc::clone(&told), Rc::clone(&answer), Rc::clone(&keys));
+        PopScope::new(control("guarded", &counts))
+            .can_pop(false)
+            .on_pop_invoked(move |_ctx, pop| {
+                told.borrow_mut().push(pop.outcome());
+                if answer.get().is_none() {
+                    answer.set(Some(press(&keys, &Key::Named(NamedKey::GoBack))));
+                }
+            })
+            .into_view()
+            .boxed()
+    })));
+    settle(&mut harness);
+    assert_eq!(focused(&harness).as_deref(), Some("guarded"));
+
+    assert!(inner.maybe_pop(), "the veto handles it");
+    settle(&mut harness);
+    assert_eq!(*heard.borrow(), [PopOutcome::Refused], "heard once");
+    assert_eq!(taken.get(), Some(true), "the key is consumed");
+    assert_eq!(outer.route_ids().len(), 2, "the page around it stays");
 }

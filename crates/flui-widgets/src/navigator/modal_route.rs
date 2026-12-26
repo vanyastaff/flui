@@ -81,6 +81,7 @@
 // consumers and do not surface every knob. `ModalHandle::set_offstage` in
 // particular has no public caller until `Hero` drives it.
 
+use std::any::Any;
 use std::cell::Cell;
 #[expect(
     clippy::disallowed_types,
@@ -111,7 +112,7 @@ use super::overlay_route::{
 };
 use super::page_handle::{PageHandle, PageScope};
 use super::page_transitions::{AdoptedTransition, transitions_of};
-use super::pop_scope::{PopEntryRegistry, PopEntryScope};
+use super::pop_scope::{PopEntryRegistry, PopEntryScope, PopOutcome};
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 use super::route_keys::RouteKeys;
 use super::subtree::{RouteSubtreeAnchor, RouteSubtreeCell};
@@ -1318,12 +1319,9 @@ impl fmt::Debug for ModalHandle {
 }
 
 impl ModalHandle {
-    /// Deliver the pop-invoked callback (`did_pop`, …) to every `PopScope`
-    /// registered in this route's page. Called by
-    /// `NavigatorShared::apply` **outside** the history borrow — the callbacks
-    /// are user code and may call back into the navigator.
-    pub(crate) fn notify_pop_invoked(&self, did_pop: bool) {
-        self.inner.pop_entries.notify_pop_invoked(did_pop);
+    /// The `PopScope`s of this route's page.
+    pub(super) fn scopes(&self) -> &PopEntryRegistry {
+        &self.inner.pop_entries
     }
 
     /// Make this route's focus scope the active one and restore the focus it
@@ -1582,13 +1580,12 @@ impl<T: 'static> Route for ModalRoute<T> {
         self.inner.pop_entries.any_vetoes()
     }
 
-    /// The route-level hook only. The user-facing `PopScope` fan-out is **not** fired from here: this runs inside
-    /// the flush, under the history borrow, where a user callback calling back
-    /// into the navigator panics on a second borrow. The flush owes the fan-out through
-    /// `FlushOutcome::pop_invoked`, and `apply` delivers it via
-    /// `ModalHandle::notify_pop_invoked` outside the borrow.
-    fn on_pop_invoked(&mut self, did_pop: bool) {
-        self.transition.on_pop_invoked(did_pop);
+    /// The route-level hook only. The page's `PopScope`s are **not** told from
+    /// here: this runs under the history borrow, where a callback calling back
+    /// into the navigator would panic on a second one. `maybe_pop::tell` runs
+    /// them with nothing borrowed.
+    fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {
+        self.transition.on_pop_invoked(outcome, result);
     }
 
     /// Close the relay **before** `TransitionRoute::dispose` drops the controller:

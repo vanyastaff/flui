@@ -20,8 +20,11 @@ use std::any::Any;
 use std::cell::Cell;
 
 mod commit;
+pub mod location;
 mod os_boundary;
 pub use commit::{Obligation, Outbox, commit, commit_into};
+use location::Located;
+pub use location::PanicLocation;
 pub use os_boundary::{AfterPanic, ContainedIvars, contain_os_entry, os_entry};
 
 /// The text of a panic payload, when it has any.
@@ -63,12 +66,15 @@ pub fn is_internal_invariant(text: &str) -> bool {
 pub fn discard_payload(payload: Box<dyn Any + Send>) {
     let mut pending = Some(payload);
     while let Some(payload) = pending.take() {
+        let mark = location::mark();
         #[expect(
             clippy::disallowed_methods,
             reason = "the containment primitive owners catch through (ADR-0287)"
         )]
         if let Err(next) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
         {
+            // Discarded: the claim only ends the records of the destructor's raises.
+            let _: Located = location::claim(mark, &*next);
             pending = Some(next);
         }
     }
@@ -78,6 +84,7 @@ pub fn discard_payload(payload: Box<dyn Any + Send>) {
 /// destructor runs contained and a panic it raises is discarded with
 /// [`discard_payload`] (ADR-0281 §3).
 pub fn drop_contained<T>(value: T) {
+    let mark = location::mark();
     #[expect(
         clippy::disallowed_methods,
         reason = "the containment primitive owners catch through (ADR-0287)"
@@ -85,6 +92,7 @@ pub fn drop_contained<T>(value: T) {
     if let Err(payload) =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(value)))
     {
+        let _: Located = location::claim(mark, &*payload);
         discard_payload(payload);
     }
 }
@@ -96,13 +104,17 @@ pub fn drop_contained<T>(value: T) {
 /// payload is held, later payloads are discarded under containment
 /// ([`discard_payload`]), and
 /// [`resume`](Self::resume) raises the first once everything has run.
+///
+/// It keeps where the held panic was raised when its own catch saw it
+/// ([`held_location`](Self::held_location), ADR-0537).
 #[derive(Default)]
-pub struct FirstPanic(Option<Box<dyn Any + Send>>);
+pub struct FirstPanic(Option<Box<dyn Any + Send>>, Located);
 
 impl std::fmt::Debug for FirstPanic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FirstPanic")
             .field("held", &self.0.is_some())
+            .field("location", &self.1.get())
             .finish()
     }
 }
@@ -111,11 +123,12 @@ impl FirstPanic {
     /// A collector holding no panic.
     #[must_use]
     pub const fn new() -> Self {
-        Self(None)
+        Self(None, Located::none())
     }
 
     /// Run `run`, holding its panic if it has one and none is held yet.
     pub fn contain<R>(&mut self, run: impl FnOnce() -> R) -> Option<R> {
+        let mark = location::mark();
         #[expect(
             clippy::disallowed_methods,
             reason = "the containment primitive owners catch through (ADR-0287)"
@@ -123,9 +136,21 @@ impl FirstPanic {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
             Ok(value) => Some(value),
             Err(payload) => {
-                self.record(payload);
+                let located = location::claim(mark, &*payload);
+                self.hold(payload, located);
                 None
             }
+        }
+    }
+
+    /// Hold `payload` and where it was raised unless an earlier panic is
+    /// held; discard it otherwise.
+    fn hold(&mut self, payload: Box<dyn Any + Send>, located: Located) {
+        if self.0.is_none() {
+            self.0 = Some(payload);
+            self.1 = located;
+        } else {
+            discard_payload(payload);
         }
     }
 
@@ -138,14 +163,18 @@ impl FirstPanic {
     }
 
     /// Hold `payload` unless an earlier panic is held; discard it otherwise.
+    /// A bare payload comes without where it was raised.
     pub fn record(&mut self, payload: Box<dyn Any + Send>) {
-        Self::fold(&mut self.0, Some(payload));
+        self.hold(payload, Located::none());
     }
 
-    /// Hold `later`'s panic unless an earlier one is held here; a panic it
-    /// held after this one is discarded under containment.
-    pub fn absorb(&mut self, later: Self) {
-        Self::fold(&mut self.0, later.into_payload());
+    /// Hold `later`'s panic, with where it was raised, unless an earlier one
+    /// is held here; a panic it held after this one is discarded under
+    /// containment.
+    pub fn absorb(&mut self, mut later: Self) {
+        if let Some(payload) = later.0.take() {
+            self.hold(payload, later.1.take());
+        }
     }
 
     /// Whether a panic is held.
@@ -161,6 +190,13 @@ impl FirstPanic {
         self.0.as_deref()
     }
 
+    /// Where the held panic was raised, when its catch could tell
+    /// (ADR-0537). Always `None` without `debug_assertions`.
+    #[must_use]
+    pub fn held_location(&self) -> Option<&PanicLocation> {
+        self.1.get()
+    }
+
     /// Fold `next` into `first`: the first payload stays, a later one is
     /// discarded under containment.
     pub fn fold(first: &mut Option<Box<dyn Any + Send>>, next: Option<Box<dyn Any + Send>>) {
@@ -174,11 +210,17 @@ impl FirstPanic {
     }
 
     /// The held payload, for a caller that cannot raise it (a native callback
-    /// boundary) and reports it instead. Dropping a `FirstPanic` destroys a
+    /// boundary) and reports it instead. Its location stays behind: a caller
+    /// that resumes or hands on the panic takes [`resume`](Self::resume) or
+    /// [`into_caught`](Self::into_caught). Dropping a `FirstPanic` destroys a
     /// held payload under containment ([`discard_payload`]).
     #[must_use]
     pub fn into_payload(mut self) -> Option<Box<dyn Any + Send>> {
-        self.0.take()
+        let payload = self.0.take();
+        if let Some(payload) = &payload {
+            location::record_handed_on(&**payload);
+        }
+        payload
     }
 
     /// Raise the held panic, if there is one. Called while the thread is
@@ -190,6 +232,7 @@ impl FirstPanic {
             if std::thread::panicking() {
                 discard_payload(payload);
             } else {
+                location::record_resume(&self.1, &*payload);
                 std::panic::resume_unwind(payload);
             }
         }
@@ -197,14 +240,18 @@ impl FirstPanic {
     /// The held panic as a [`CaughtPanic`], or `None` when none is held.
     #[must_use]
     pub fn into_caught(mut self) -> Option<CaughtPanic> {
-        self.0.take().map(CaughtPanic)
+        let located = self.1.take();
+        self.0
+            .take()
+            .map(|payload| CaughtPanic { payload, located })
     }
 }
 
 impl From<CaughtPanic> for FirstPanic {
     /// A collector holding `caught`'s panic.
     fn from(caught: CaughtPanic) -> Self {
-        Self(Some(caught.into_payload()))
+        let (payload, located) = caught.into_parts();
+        Self(Some(payload), located)
     }
 }
 
@@ -226,13 +273,16 @@ pub fn catch<R>(run: impl FnOnce() -> R) -> Result<R, CaughtPanic> {
 /// A caught panic: it holds its payload until it is raised or taken, and
 /// dropping it destroys the payload under containment ([`discard_payload`]).
 #[must_use = "dropping a caught panic discards it"]
-pub struct CaughtPanic(Box<dyn Any + Send>);
+pub struct CaughtPanic {
+    payload: Box<dyn Any + Send>,
+    located: Located,
+}
 
 impl CaughtPanic {
     /// The payload, to inspect it before it is raised or dropped.
     #[must_use]
     pub fn payload(&self) -> &(dyn Any + Send) {
-        &*self.0
+        &*self.payload
     }
 
     /// The payload's text, when it has any ([`payload_text`]).
@@ -241,18 +291,35 @@ impl CaughtPanic {
         payload_text(self.payload())
     }
 
-    /// The payload, for a caller that hands it on.
+    /// Where the panic was raised, when its catch could tell (ADR-0537).
+    /// Always `None` without `debug_assertions`.
     #[must_use]
-    pub fn into_payload(mut self) -> Box<dyn Any + Send> {
+    pub fn location(&self) -> Option<&PanicLocation> {
+        self.located.get()
+    }
+
+    /// The payload, for a caller that hands it on. Its location stays
+    /// behind.
+    #[must_use]
+    pub fn into_payload(self) -> Box<dyn Any + Send> {
+        let (payload, _) = self.into_parts();
+        location::record_handed_on(&*payload);
+        payload
+    }
+
+    fn into_parts(mut self) -> (Box<dyn Any + Send>, Located) {
         // A box of `()` allocates nothing; it is what `self` drops instead.
-        std::mem::replace(&mut self.0, Box::new(()))
+        let payload = std::mem::replace(&mut self.payload, Box::new(()));
+        (payload, self.located.take())
     }
 
     /// Resume the panic. Unlike [`FirstPanic::resume`], it never returns:
     /// raised from a destructor while the thread already unwinds, the panic
     /// aborts, as in std (ADR-0281).
     pub fn raise(self) -> ! {
-        std::panic::resume_unwind(self.into_payload())
+        let (payload, located) = self.into_parts();
+        location::record_resume(&located, &*payload);
+        std::panic::resume_unwind(payload)
     }
 }
 
@@ -260,13 +327,14 @@ impl std::fmt::Debug for CaughtPanic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CaughtPanic")
             .field("text", &self.text())
+            .field("location", &self.location())
             .finish()
     }
 }
 
 impl Drop for CaughtPanic {
     fn drop(&mut self) {
-        discard_payload(std::mem::replace(&mut self.0, Box::new(())));
+        discard_payload(std::mem::replace(&mut self.payload, Box::new(())));
     }
 }
 
@@ -282,6 +350,8 @@ impl Drop for CaughtPanic {
 pub struct PanicRecovery {
     incoming: bool,
     first: Option<CapturedFailure>,
+    /// Where the first failure was raised, when its catch could tell.
+    first_location: Located,
     blocking_class: Option<FailureClass>,
     /// The text of each panic caught after the first, whose payload is
     /// dropped unreported; [`Self::finish_reporting`] hands it on.
@@ -346,6 +416,7 @@ pub enum FailureClass {
 #[doc(hidden)]
 pub struct RecoveryFailure {
     captured: Option<CapturedFailure>,
+    location: Located,
     blocking_class: Option<FailureClass>,
 }
 
@@ -380,6 +451,13 @@ impl RecoveryFailure {
     #[must_use]
     pub fn blocking_class(&self) -> Option<FailureClass> {
         self.blocking_class
+    }
+
+    /// Where the first failure was raised, when its catch could tell
+    /// (ADR-0537). Always `None` without `debug_assertions`.
+    #[must_use]
+    pub fn location(&self) -> Option<&PanicLocation> {
+        self.location.get()
     }
 }
 
@@ -469,6 +547,7 @@ impl PanicRecovery {
         Self {
             incoming: std::thread::panicking(),
             first: None,
+            first_location: Located::none(),
             blocking_class: None,
             competing: Vec::new(),
         }
@@ -521,8 +600,10 @@ impl PanicRecovery {
     /// Standalone propagation uses [`Self::finish`] instead.
     #[must_use]
     pub fn into_failure(mut self) -> Option<RecoveryFailure> {
+        let location = self.first_location.take();
         self.first.take().map(|captured| RecoveryFailure {
             captured: Some(captured),
+            location,
             blocking_class: self.blocking_class,
         })
     }
@@ -537,6 +618,7 @@ impl PanicRecovery {
     /// failure is still the one resumed.
     pub fn finish_reporting(mut self, report: impl FnOnce(&[String])) {
         let competing = std::mem::take(&mut self.competing);
+        let mark = location::mark();
         #[expect(
             clippy::disallowed_methods,
             reason = "the containment primitive owners catch through (ADR-0287)"
@@ -545,6 +627,7 @@ impl PanicRecovery {
             && let Err(payload) =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(&competing)))
         {
+            let _: Located = location::claim(mark, &*payload);
             discard_payload(payload);
         }
         self.finish();
@@ -553,6 +636,7 @@ impl PanicRecovery {
     pub fn finish(mut self) {
         match self.first.take() {
             Some(CapturedFailure::Authoritative { payload, .. }) => {
+                location::record_resume(&self.first_location, &*payload);
                 std::panic::resume_unwind(payload);
             }
             Some(CapturedFailure::InheritedAnnotation { payload, .. }) => {
@@ -577,6 +661,7 @@ impl RecoveryScope<'_> {
             channels: self.channels,
             class,
         };
+        let mark = location::mark();
         #[expect(
             clippy::disallowed_methods,
             reason = "the containment primitive owners catch through (ADR-0287)"
@@ -584,16 +669,21 @@ impl RecoveryScope<'_> {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(&mut child))) {
             Ok(()) => true,
             Err(payload) => {
-                child.capture(payload);
+                let located = location::claim(mark, &*payload);
+                child.capture_owned(CapturedFailure::Authoritative { payload, class }, located);
                 false
             }
         }
     }
 
     /// Stamp a payload captured at another framework producer without resuming it.
+    /// A bare payload comes without where it was raised.
     #[doc(hidden)]
     pub fn capture_classified(&mut self, class: FailureClass, payload: Box<dyn Any + Send>) {
-        self.capture_owned(CapturedFailure::Authoritative { payload, class });
+        self.capture_owned(
+            CapturedFailure::Authoritative { payload, class },
+            Located::none(),
+        );
     }
 
     /// Adopt a relay's receipt in capture order, before a later escaped payload.
@@ -608,10 +698,11 @@ impl RecoveryScope<'_> {
             .captured
             .take()
             .expect("BUG: live failure receipt owns its captured failure");
-        self.capture_owned(captured);
+        let located = failure.location.take();
+        self.capture_owned(captured, located);
     }
 
-    fn capture_owned(&mut self, captured: CapturedFailure) {
+    fn capture_owned(&mut self, captured: CapturedFailure, located: Located) {
         let class = captured.class();
         if class != FailureClass::Delivery && self.owner.blocking_class.is_none() {
             self.owner.blocking_class = Some(class);
@@ -631,6 +722,7 @@ impl RecoveryScope<'_> {
                 }
                 first => first,
             });
+            self.owner.first_location = located;
         }
         self.mark_active_channels();
     }
@@ -715,8 +807,11 @@ impl RecoveryScope<'_> {
         self.run_classified(self.class, action);
     }
 
-    pub(crate) fn capture(&mut self, payload: Box<dyn Any + Send>) {
-        self.capture_classified(self.class, payload);
+    /// Own `caught` as this delivery's failure, with where it was raised.
+    pub(crate) fn capture(&mut self, caught: CaughtPanic) {
+        let (payload, located) = caught.into_parts();
+        let class = self.class;
+        self.capture_owned(CapturedFailure::Authoritative { payload, class }, located);
     }
 
     /// Whether this delivery, or an enclosing one, already holds a failure.

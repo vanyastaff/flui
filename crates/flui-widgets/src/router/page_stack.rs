@@ -4,10 +4,14 @@
 
 use std::rc::Rc;
 
+use smallvec::SmallVec;
+
 use super::handle::RouterError;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use super::run::{RunPath, Shown};
+use crate::navigator::awaited_result::AwaitedResult;
+use crate::navigator::maybe_pop::{PopAnswer, PopRequest};
 use crate::navigator::page_stack::PageStack;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{NavigatorHandle, ResultType, RouteId};
@@ -23,6 +27,29 @@ impl<R: Routable> RouterShared<R> {
         let first = stack.iter().position(stands_for)?;
         let last = stack.iter().rposition(stands_for)?;
         Some(first..=last)
+    }
+
+    /// The navigators of the `Outlet`s inside `route` that show the topmost
+    /// entry it stands for, innermost first; none for a page of an entry.
+    fn outlets_inside(&self, route: RouteId) -> SmallVec<[NavigatorHandle; 3]> {
+        let shown = self.pages.borrow().get(&route).copied();
+        let Some(Shown::Shell(run)) = shown else {
+            return SmallVec::new();
+        };
+        let Some(places) = self.places_of(route) else {
+            return SmallVec::new();
+        };
+        let runs = self
+            .stack
+            .borrow()
+            .get(*places.end())
+            .map_or_else(RunPath::new, |entry| entry.runs.clone());
+        runs.iter()
+            .rev()
+            .take_while(|held| **held != run)
+            .chain(std::iter::once(&run))
+            .filter_map(|&run| self.outlet_of(run))
+            .collect()
     }
 
     /// The place of the top entry.
@@ -42,26 +69,47 @@ impl<R: Routable> RouterShared<R> {
     /// system Back does: the page the innermost
     /// `Outlet` shows first, then, for a run's last entry, its shell, whose
     /// own scopes hear it. An entry no page shows yet has none to ask.
-    fn ask_top(&self) -> Result<bool, RouterError> {
+    ///
+    /// Refuses a value of another type than what is on top returns.
+    fn ask_top(&self, request: &mut PopRequest) -> Result<PopAnswer, RouterError> {
         let _editing = self.editable()?;
         // The Back was for the page a panic left on the screen, and that page
         // has left now.
         if self.catch_up_top() {
-            return Ok(true);
+            return Ok(PopAnswer::Stayed);
+        }
+        let outer = self.navigator()?;
+        if !self.top_returns(&outer, None, request.value.as_ref())? {
+            return Ok(PopAnswer::Stayed);
         }
         if let Some(covered) = self.covering_popup() {
-            return Ok(covered.maybe_pop());
+            return Ok(covered.ask_to_pop(request));
         }
-        {
-            let _told = self.announce_on_exit();
-            if self.take_unplaced_top().is_some() {
-                return Ok(true);
-            }
+        if self.pop_unplaced(&mut request.value) {
+            return Ok(PopAnswer::Popped);
         }
-        if self.top_placements().iter().any(NavigatorHandle::maybe_pop) {
-            return Ok(true);
-        }
-        Ok(self.navigator()?.maybe_pop())
+        let top = self.top_key();
+        let answer = self
+            .top_placements()
+            .iter()
+            .map(|inner| inner.ask_to_pop(request))
+            .find(|answer| *answer != PopAnswer::Unhandled);
+        let answer = match answer {
+            Some(answer) => answer,
+            None => outer.ask_to_pop(request),
+        };
+        Ok(match answer {
+            // The page a run shows for its last entry stays on its navigator
+            // when the shell leaves with it, so the stack tells.
+            PopAnswer::Refused { left: false } => PopAnswer::Refused {
+                left: !self
+                    .stack
+                    .borrow()
+                    .iter()
+                    .any(|entry| Some(entry.key) == top),
+            },
+            answer => answer,
+        })
     }
 }
 
@@ -82,25 +130,12 @@ impl<R: Routable> PageStack for RouterShared<R> {
         if places.start() != places.end() || Some(*places.end()) != self.top_place() {
             return false;
         }
-        let shown = self.pages.borrow().get(&route).copied();
-        let Some(Shown::Shell(run)) = shown else {
-            return true;
-        };
         // The page of the entry, and each shell between it and this one.
-        let inside = self.top_entry().map_or_else(RunPath::new, |top| {
-            top.runs
-                .into_iter()
-                .skip_while(|held| *held != run)
-                .collect()
-        });
-        inside
-            .iter()
-            .filter_map(|&run| self.outlet_of(run))
-            .all(|inner| {
-                inner
-                    .current()
-                    .is_none_or(|page| self.owns(page) && inner.lets_leave(page))
-            })
+        self.outlets_inside(route).iter().all(|inner| {
+            inner
+                .current()
+                .is_none_or(|page| self.owns(page) && inner.lets_leave(page))
+        })
     }
 
     fn is_top_page(&self, route: RouteId) -> bool {
@@ -143,33 +178,55 @@ impl<R: Routable> PageStack for RouterShared<R> {
 
     fn result_type(&self, route: RouteId) -> Option<ResultType> {
         let places = self.places_of(route)?;
-        let top = Rc::clone(&self.stack.borrow().get(*places.end())?.route);
-        Some(top.result_type())
+        let bottom = Rc::clone(&self.stack.borrow().get(*places.start())?.route);
+        Some(bottom.result_type())
     }
 
-    fn give_result(&self, route: RouteId, value: &mut Option<AnyResult>) -> bool {
-        let left = self
-            .places_of(route)
-            .and_then(|places| Some(self.stack.borrow().get(*places.end())?.key));
-        let Some(entry) = left else {
-            return false;
-        };
-        *value = value.take().and_then(|value| self.give(entry, value));
-        true
+    fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>> {
+        let places = self.places_of(route)?;
+        let entry = self.stack.borrow().get(*places.end())?.key;
+        let mut results = self.results.borrow_mut();
+        let place = results.iter().position(|(key, _)| *key == entry)?;
+        Some(results.remove(place).1)
     }
 
-    fn maybe_pop(&self, route: RouteId) -> bool {
+    fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+        self.outlets_inside(route)
+            .into_iter()
+            .filter_map(|inner| {
+                let page = inner.current().filter(|page| self.owns(*page))?;
+                Some((inner, page))
+            })
+            .collect()
+    }
+
+    fn ask_to_pop(
+        &self,
+        route: RouteId,
+        request: &mut PopRequest,
+    ) -> Result<PopAnswer, ResultType> {
+        // An edit refused because the Router unmounted, builds or decides, asks
+        // nobody.
         let Ok(_editing) = self.editable() else {
-            return false;
+            return Ok(PopAnswer::Unhandled);
         };
         // As a system Back: see `ask_top`.
-        self.catch_up_top() || (self.stands_for_top(route) && self.maybe_pop_top())
+        if self.catch_up_top() {
+            return Ok(PopAnswer::Stayed);
+        }
+        if !self.stands_for_top(route) {
+            return Ok(PopAnswer::Unhandled);
+        }
+        match self.ask_top(request) {
+            Ok(answer) => Ok(answer),
+            Err(RouterError::ResultType { declared, .. }) => Err(declared),
+            Err(_) => Ok(PopAnswer::Unhandled),
+        }
     }
 
-    fn maybe_pop_top(&self) -> bool {
-        // An edit refused because the Router unmounted, builds or decides, handles
-        // nothing.
-        self.ask_top().unwrap_or(false)
+    fn ask_top_to_pop(&self, request: &mut PopRequest) -> PopAnswer {
+        // As above.
+        self.ask_top(request).unwrap_or(PopAnswer::Unhandled)
     }
 
     fn popup_host(&self) -> Option<NavigatorHandle> {

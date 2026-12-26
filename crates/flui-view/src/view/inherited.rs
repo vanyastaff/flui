@@ -306,7 +306,7 @@ pub trait InheritedData: Clone + 'static {
 )]
 pub trait InheritedView: Clone + 'static + Sized {
     /// The data type this InheritedView provides.
-    type Data: Clone + 'static;
+    type Data: 'static;
 
     /// Get the data to provide to descendants.
     fn data(&self) -> &Self::Data;

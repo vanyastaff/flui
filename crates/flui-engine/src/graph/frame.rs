@@ -39,7 +39,7 @@ use crate::{
         blur_plan::{BlurPlan, MAX_PASSES},
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
-            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer,
+            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer, blur_kernel,
         },
         morph_plan::MorphPlan,
         spatial::IsolatedSurface,
@@ -814,12 +814,18 @@ pub(crate) fn pass_target_sizes(
         ImageFilterPass::Blur {
             sigma_x,
             sigma_y,
+            correlation,
             tile_mode,
-        } => BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent)
-            .passes()
-            .iter()
-            .map(|pass| pass.target.size())
-            .collect(),
+        } => BlurPlan::new(
+            blur_kernel([*sigma_x, *sigma_y], *correlation),
+            *tile_mode,
+            step,
+            max_extent,
+        )
+        .passes()
+        .iter()
+        .map(|pass| pass.target.size())
+        .collect(),
         ImageFilterPass::Morph { radius, .. } => MorphPlan::new(*radius)
             .passes()
             .iter()
@@ -868,9 +874,15 @@ pub(crate) fn chain_cost<'a>(
             ImageFilterPass::Blur {
                 sigma_x,
                 sigma_y,
+                correlation,
                 tile_mode,
             } => {
-                let plan = BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent);
+                let plan = BlurPlan::new(
+                    blur_kernel([*sigma_x, *sigma_y], *correlation),
+                    *tile_mode,
+                    step,
+                    max_extent,
+                );
                 (plan.fetches().ok_or_else(overflow)?, plan.passes().len())
             }
             ImageFilterPass::Morph { radius, .. } => {

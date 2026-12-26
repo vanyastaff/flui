@@ -78,6 +78,7 @@ pub fn measure_warm_render_graph<R>(
         ImageFilterPass::Blur {
             sigma_x: 4.0,
             sigma_y: 4.0,
+            correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
@@ -159,6 +160,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         ImageFilterPass::Blur {
             sigma_x: 2.0,
             sigma_y: 2.0,
+            correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
@@ -393,7 +395,7 @@ pub fn record_scene_version(
     scene: &flui_layer::SceneVersion,
 ) -> crate::error::Result<()> {
     let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-    let _ = crate::layers::walk::record_scene(
+    let _ = crate::layers::recorder::record_scene(
         scene,
         None,
         crate::record::cache::CachePolicy::Enabled,
@@ -430,7 +432,7 @@ pub fn record_scene_version_with_overlays(
         painter.arm_overlay_marks(overlays, surface);
     }
     let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-    let _ = crate::layers::walk::record_scene(
+    let _ = crate::layers::recorder::record_scene(
         scene,
         None,
         crate::record::cache::CachePolicy::Bypass,

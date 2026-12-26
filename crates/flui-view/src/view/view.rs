@@ -7,6 +7,7 @@
 
 use std::any::{Any, TypeId};
 
+use flui_foundation::panic::FirstPanic;
 use flui_rendering::lazy::LazySlot;
 
 /// An element's depth in the element tree (root = 0), as stamped by
@@ -543,6 +544,23 @@ pub trait ElementBase: Any + 'static {
     /// is provided so implementations may unregister `GlobalKey`s and
     /// recurse into child unmounts.
     fn unmount(&mut self, owner: &mut crate::ElementOwner<'_>);
+
+    /// Drops the state of this element and the values its `provide` published, and
+    /// keeps its view, which is what an inherited element publishes.
+    ///
+    /// Called once, after [`unmount`](Self::unmount), the unmount hooks and the observation of
+    /// the removal, when the element has left the tree and no ID resolves to it. The state goes
+    /// here and not with the element because authors release through `Drop` as well as through
+    /// `dispose`. It outlives the hooks because it holds the tokens that keep them registered.
+    ///
+    /// Each value is retired by `failure`, which holds the first panic of a destructor.
+    ///
+    /// The default does nothing: such an element owns no state.
+    #[expect(
+        unused_variables,
+        reason = "the default body ignores its argument; its name documents the signature an override receives"
+    )]
+    fn drop_state(&mut self, failure: &mut FirstPanic) {}
 
     /// Activate this Element (re-inserted into tree).
     ///

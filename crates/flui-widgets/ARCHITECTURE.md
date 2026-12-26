@@ -3579,8 +3579,8 @@ narrows it: a pop result is typed and stays on the owner thread. There are no
 named routes (ADR-0330 §4): a page an application navigates to is a value of
 its `Router`'s route type, and a value the page needs travels in that value.
 
-**Choice:** every caller-supplied result is either delivered to a route or
-reported exactly once, and dropped outside any guard. Its `Drop` is user code,
+**Choice:** every result a caller supplies is delivered to a route, handed back
+(`PageHandle::maybe_pop_with`), or reported exactly once and dropped outside any guard. Its `Drop` is user code,
 and user code that runs under the history borrow and re-enters the navigator
 panics on a second borrow. `warn` when there was no route to deliver to; `error`
 when a route received it and the type did not match its `Output`. An application's
@@ -3591,7 +3591,8 @@ for is dropped there, not reported.
 The undelivered paths are not the edge cases a reader expects: an empty stack,
 a top mid-exit-transition, a target already completed, an id belonging to
 another navigator, an unmounted handle, a user `Route::did_pop` returning
-`false`, `maybe_pop_with` under a `PopScope` veto (which reports *handled*
+`false`, the testing `NavigatorHandle::maybe_pop_with` under a `PopScope` veto
+(which reports *handled*
 while discarding), and `maybe_pop` on a lone route. That last one is the
 commonest stack shape: a lone present route's disposition is `Bubble`
 (`RoutePopDisposition`, from `pop_disposition_of_top`), so the bottom-most route
@@ -3617,6 +3618,25 @@ observers" records.
 **Choice:** `apply` runs step 0 — everything the flush owes user
 code, including deferred `PopScope` effects — before step 1 delivers to observers.
 So a `PopScope` callback runs **before** `NavigatorObserver.didPop`.
+
+A `PopScope<T>` hears the value the page leaves with, lent as `&T` (ADR-0443
+§6), before the page's result completes. The scopes of one pop are the leaving
+route's, and, for a shell that leaves with its run's last entry, those of the
+pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
+too. A `go` that takes a whole run off tells the shell's scopes alone
+([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)). Each runs under
+one `FirstPanic`, so a scope that panics keeps neither the next one nor the
+result from its turn. A scope of another type than its page returns hears no
+value and is logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
+
+A page's scopes hear one pop at a time (`navigator/maybe_pop.rs`). While they
+do, the page is marked, and what a callback does to that page waits or is
+refused: a pop of it leaves at once and is told, and its result completed, when
+the scopes have returned; `maybe_pop` answers `false` and `maybe_pop_with`
+`Busy`. A refusal is told by the one who asked, after `mutate` released the
+history, with the value lent; a panic of its callbacks comes back beside the
+value from `maybe_pop_with` and unwinds from `maybe_pop`. Pinned by
+`tests/pop_scope/maybe_pop_with.rs`.
 
 **Re-entrancy is permitted.** Refusing a synchronous navigation from inside the
 callback would mean never having to sequence the interleaving; FLUI permits it,
@@ -4154,10 +4174,11 @@ top, a popup's own type included (ADR-0443 §6). `push_for_result` returns a
 neither `T`, the value nor the result is `Send` (ADR-0330 §3).
 
 The Router holds each awaited result beside its stack, by `EntryKey`
-(`src/router/entry_result.rs`), not in the page: every page of a Router is an
+(`src/navigator/awaited_result.rs`), not in the page: every page of a Router is an
 `EntryPage` that takes no value, so the value it is popped with comes out of
-the history's flush, before `PopInvoked` is heard and with the history
-released, and `PageStack::give_result` hands it to the entry the page shows. An
+the history's flush. With the history released, `PageStack::claim_result` takes
+the result out of the entry the page shows before a scope runs, so a scope that
+navigates cannot end it with no value. An
 entry whose `Outlet` has not placed it yet, and one another `Outlet` takes
 over, thus deliver their value, and a run handle's replacement of its bottom entry,
 which keeps its shell page, ends the replaced entry's result. A value nobody
@@ -4168,7 +4189,14 @@ without the entry.
 Every exit resolves the result: a value, or `None` for an entry that leaves
 without one (a pop, a replace, a `go` that drops it, an unmount), and for a
 push the guard redirected to a route of another type. A popup's result stays
-in its route, and an unmounted navigator completes each still pending after the
+in its route until it leaves, and then travels in the flush's outcome as a
+page's does (`LeavingResult`). `NavigatorShared::apply` completes both last,
+after the scopes, the observers and the disposals of that flush, so the waker of
+a waiting task may navigate. What a flush owes is the history's, so a route hook
+that panics delays a popup's value to the navigator's next flush. The result of
+a Router's page ends with no value instead when an edit of the Router comes
+before that flush: it finds the page gone and lets its entry go. An unmounted
+navigator completes each still pending after the
 history borrow is released, each contained so that a panicking waker or observer
 leaves the rest to complete. Completion does not pop a route: a pop
 through a handle that outlived the navigator still runs the route's `did_pop`,

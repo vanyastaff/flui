@@ -14,6 +14,8 @@
   [ADR-0406](ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
   (a retained result equals its recomputation),
   [ADR-0441](ADR-0441-a-viewport-is-a-repaint-boundary.md) (a viewport is a repaint boundary)
+- **Revised:** 2026-12-26: a blur is drawn as stated under every map (ADR-0447 §5), so Consequences leaves the
+  wider kernel to a shadow and a morphology
 - **Sources:** `flutter/flutter@493b58a7` (3.50.3)
   `packages/flutter/lib/src/rendering/sliver_multi_box_adaptor.dart:737-742`;
   `chromium/chromium@d3196b84`
@@ -88,7 +90,7 @@ const EDGE: f64 = 1.0;
   ink grown by `ReachStep::margin(EDGE)` (ADR-0447 §6), below an effect transform of the same content too,
   where the reach had no bound before.
 - **A kernel the renderer draws wider than stated is the renderer's to correct.** Under a map that scales
-  the axes apart the engine draws a shadow, and under one that turns such a scale or shears a filter, with
+  the axes apart the engine draws a shadow, and under one that shears a morphology, with
   a kernel that bounds the stated one. The walk answers by the stated one. A row whose stated halo is a
   unit clear of the clip is left out, and its drawn halo comes into the clip at once when the stated one
   does ([gaps](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)).

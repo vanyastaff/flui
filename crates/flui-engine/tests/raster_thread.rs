@@ -636,9 +636,10 @@ fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
             .position(|call| matches!(call, SlotCall::Render(..)))
             .expect("the render ran");
         assert!(
-            calls[render_at + 1..]
-                .iter()
-                .all(|call| matches!(call, SlotCall::Detach(_))),
+            !calls[render_at + 1..].is_empty()
+                && calls[render_at + 1..]
+                    .iter()
+                    .all(|call| matches!(call, SlotCall::Detach(_))),
             "{status:?}: after the call it died during, the executor only takes its slots down: \
              {calls:?}"
         );
@@ -1536,11 +1537,8 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
     let Some(flui_engine::executor::SlotFailure::Panicked(payload)) = failure else {
         panic!("the dropped scene's panic is its slot's failure: {failure:?}");
     };
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("a scene's destructor panicked")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some("a scene's destructor panicked"));
+    drop(payload);
     assert_eq!(
         settled
             .iter()

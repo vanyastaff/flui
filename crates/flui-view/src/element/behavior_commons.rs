@@ -178,8 +178,8 @@ fn recover_build(
     caught: FirstPanic,
 ) -> BoxedView {
     let building = state.self_id;
-    let payload = caught
-        .into_payload()
+    let caught = caught
+        .into_caught()
         .expect("BUG: a build that returned no view holds its panic");
     // Below an error view there is no other to stand in: the failure takes the
     // whole substitute out of the tree, in the seam this panic goes on to.
@@ -191,7 +191,7 @@ fn recover_build(
         if let Some(element) = building {
             owner.reactive.end_element_build(element, false);
         }
-        std::panic::resume_unwind(payload);
+        caught.raise();
     };
     {
         // Classification borrows the original; retire it before recovery
@@ -199,8 +199,8 @@ fn recover_build(
         // could otherwise abort even after successful ErrorView substitution.
         let Some(element) = building else {
             let error =
-                FrameworkError::from_panic(payload.as_ref(), format!("building {behavior_name}"));
-            flui_foundation::panic::discard_payload(payload);
+                FrameworkError::from_panic(caught.payload(), format!("building {behavior_name}"));
+            drop(caught);
             // A panicking log is contained so ErrorView substitution
             // proceeds.
             FirstPanic::new().contain(|| {
@@ -220,11 +220,12 @@ fn recover_build(
             },
             view_type,
             LifecycleHook::Build,
-            payload.as_ref(),
+            caught.payload(),
+            caught.location(),
             format!("building {behavior_name}"),
         )
         .with_site(state.site);
-        flui_foundation::panic::discard_payload(payload);
+        drop(caught);
         owner.reactive.end_element_build(element, false);
         // A recovery factory failure retains its existing authority. No
         // successful recovery record is published until it returns a view.
