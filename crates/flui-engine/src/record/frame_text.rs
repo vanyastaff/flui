@@ -343,7 +343,6 @@ impl DrawSegment {
             // These are blended over the destination.
             DrawRun::Rect(_)
             | DrawRun::EllipticalRect(_)
-            | DrawRun::Circle(_)
             | DrawRun::Arc(_)
             | DrawRun::Shadow(_)
             | DrawRun::ExternalImage(_)

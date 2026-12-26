@@ -37,8 +37,7 @@ use crate::record::effects::{
 };
 use crate::record::ink::PixelBox;
 use crate::record::instancing::{
-    ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, RectInstance,
-    TextureInstance,
+    ArcInstance, EllipticalRectInstance, GlyphInstance, RectInstance, TextureInstance,
 };
 use crate::record::vertex::Vertex;
 
@@ -236,21 +235,6 @@ impl Shift for EllipticalRectInstance {
     }
 }
 
-impl Shift for CircleInstance {
-    fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
-        // The centre is always placed by the translation.
-        let Self {
-            center_radius: _,
-            color: _,
-            transform: _,
-            transform_translate,
-            clip_id: _,
-            _pad: _,
-        } = self;
-        visit(transform_translate);
-    }
-}
-
 impl Shift for ArcInstance {
     fn positions(&mut self, mut visit: impl FnMut(&mut [f32])) {
         // The centre is always placed by the translation.
@@ -396,9 +380,9 @@ mod tests {
     use std::mem::offset_of;
 
     use super::{
-        ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, IDENTITY,
-        LinearGradientInstance, PixelOrigin, RadialGradientInstance, RectInstance, ShadowInstance,
-        Shift, SweepGradientInstance, TextureInstance, Vertex,
+        ArcInstance, EllipticalRectInstance, GlyphInstance, IDENTITY, LinearGradientInstance,
+        PixelOrigin, RadialGradientInstance, RectInstance, ShadowInstance, Shift,
+        SweepGradientInstance, TextureInstance, Vertex,
     };
 
     /// `T` with every word a distinct whole float.
@@ -461,7 +445,7 @@ mod tests {
             transform_translate: [0.0; 2],
             ..patterned()
         };
-        let rows: [Row; 15] = [
+        let rows: [Row; 14] = [
             (
                 "an affine rect",
                 moved(patterned::<RectInstance>()),
@@ -481,11 +465,6 @@ mod tests {
                 "a baked elliptical rect",
                 moved(baked_elliptical_rect),
                 vec![offset_of!(EllipticalRectInstance, bounds)],
-            ),
-            (
-                "a circle",
-                moved(patterned::<CircleInstance>()),
-                vec![offset_of!(CircleInstance, transform_translate)],
             ),
             (
                 "an arc",

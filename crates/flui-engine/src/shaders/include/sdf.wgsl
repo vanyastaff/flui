@@ -1,8 +1,7 @@
 // Shared analytic 2D signed-distance fields, outward normals, and L2 screen-space AA.
 //
-// Prepended in `shaders.rs` to each clip (`CLIP_CARRIED` and its siblings) and to
-// `circle_compact_z.wgsl`, which takes none, so every shape and shadow
-// pipeline evaluates one canonical definition.
+// Prepended in `shaders.rs` to each clip (`CLIP_CARRIED` and its siblings), so every
+// shape and shadow pipeline evaluates one canonical definition.
 
 const RECT_FLAG_ALIASED: u32 = 1u;
 const RECT_FLAG_SUPERELLIPSE: u32 = 2u;
@@ -259,8 +258,6 @@ const CIRCLE_CORNER_CUT: f32 = 0.21460184;
 /// The part an `n = 4` corner of `sdRoundedSuperellipse` cuts away, over
 /// `r * r`: `1 - gamma(5/4)^2 / gamma(3/2)`.
 const SQUIRCLE_CORNER_CUT: f32 = 0.07296272;
-/// The area of the unit disc a circle instance draws in its unit coordinates.
-const UNIT_DISC_AREA: f32 = 3.14159265;
 
 /// How a shape centred at the origin of `p`, of half size `half` along `p`'s
 /// axes and of area `area` in `p`'s units, is drawn where it is thinner than
@@ -297,8 +294,7 @@ struct SubpixelShape {
 /// the ellipse inscribed in its box, whose device bounding box is narrower
 /// under a rotation. The edges `p.x = ±half.x` lie `2 * half.x / |grad p.x|`
 /// device pixels apart under any affine map, so the shape's own axes measure
-/// it whatever the rotation, skew or scale. A circle is the unit box of its
-/// unit coordinates; its grown axes make an ellipse. `derivatives` are
+/// it whatever the rotation, skew or scale. `derivatives` are
 /// `p`'s (`screenDerivatives`).
 fn subpixelShape(
     p: vec2<f32>,
@@ -385,16 +381,35 @@ fn bandCoverage(d: f32, width: f32, derivatives: ScreenDerivatives, normal: vec2
     return edgeCoverage(ink, pixel) * select(1.0, width / drawn, band);
 }
 
-/// Coverage at `unit` of the unit circle a circle instance draws: `d` is
-/// `|unit| - 1`, the exact distance in unit space, and the L2 screen gradient
-/// of `d` sets the edge one device pixel wide under any affine map. Where the
-/// oval is thinner than a device pixel it is drawn as `subpixelShape`
-/// describes; its grown axes make an ellipse in unit space.
-fn ovalCoverage(unit: vec2<f32>) -> f32 {
-    let shape = subpixelShape(unit, screenDerivatives(unit), vec2<f32>(1.0), UNIT_DISC_AREA, true);
-    let d = length(unit / shape.grown) - 1.0;
-    let aa = max(length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5, 1e-6);
-    return subpixelCoverage(shape, 1.0 - smoothstep(-aa, aa, d));
+/// Coverage at `p` of the box of half size `half` whose corners are circles of the radii `r`,
+/// or for a positive `width` of the concentric band that wide inside it (`bandCoverage`). It
+/// takes no derivative, `p`'s are `derivatives`, so a shader may evaluate it after its clip.
+///
+/// A fill thinner than a device pixel covers its area (`subpixelShape`). A band's box is
+/// admitted by the recorder only when its two sides stay apart (`bands::band_sides_stay_apart`)
+/// and keeps its size.
+fn roundedBoxCoverage(
+    p: vec2<f32>,
+    derivatives: ScreenDerivatives,
+    half: vec2<f32>,
+    r: vec4<f32>,
+    width: f32,
+) -> f32 {
+    if (width > 0.0) {
+        let dist = sdRoundedBox(p, half, r);
+        return bandCoverage(dist, width, derivatives, sdRoundedBoxNormal(p, half, r));
+    }
+    // Radii that reach the middle of both sides leave a circle, or an ellipse under the map a
+    // circle is drawn with (`RectInstance::disc`). It grows to an ellipse and not to a box: the
+    // position is carried back to the circle, whose field it is measured in.
+    let round = all(r >= vec4<f32>(max(half.x, half.y)));
+    let shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, r, false), round);
+    let back = select(vec2<f32>(1.0), half / max(shape.grown, vec2<f32>(1e-30)), round);
+    let box_half = select(shape.grown, half, round);
+    let at = p * back;
+    let edge = ScreenDerivatives(derivatives.dx * back, derivatives.dy * back);
+    let dist = sdRoundedBox(at, box_half, r);
+    return subpixelCoverage(shape, sdfToAlpha(dist, edge, sdRoundedBoxNormal(at, box_half, r)));
 }
 
 /// Coverage at `p` of the box of half size `half` whose corners are the

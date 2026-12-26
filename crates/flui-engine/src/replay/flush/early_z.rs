@@ -11,7 +11,7 @@
 //! coverage mask is read for it (`run_clip`): their scissor holds the
 //! rectangles that leave whole pixels, and the slot they name in the clip table
 //! one other shape among them. Compact rounded and glyph instances carry both.
-//! A circle, a gradient and a shadow draw once a scissor, and under no slot.
+//! A gradient and a shadow draw once a scissor, and under no slot.
 
 use std::ops::Range;
 
@@ -26,9 +26,8 @@ use crate::{
         command_ir::{RecordedRun, spans_within},
         effects::LinearGradientInstance,
         instancing::{
-            CircleInstance, CompactCircleInstance, CompactGlyphInstance, CompactOpaqueRectInstance,
-            CompactRoundedRectInstance, GlyphInstance, GlyphPageKind, RectInstance, ShadowInstance,
-            pack_texel_scissor,
+            CompactGlyphInstance, CompactOpaqueRectInstance, CompactRoundedRectInstance,
+            GlyphInstance, GlyphPageKind, RectInstance, ShadowInstance, pack_texel_scissor,
         },
     },
     replay::{GpuReplay, ReplayContext, quad},
@@ -41,7 +40,6 @@ use crate::{
 pub(crate) struct EarlyZState {
     opaque_rects: Vec<CompactOpaqueRectInstance>,
     rounded_rects: Vec<CompactRoundedRectInstance>,
-    circles: Vec<CompactCircleInstance>,
     glyphs: Vec<CompactGlyphInstance>,
     linear_gradients: Vec<LinearGradientInstance>,
     shadows: Vec<ShadowInstance>,
@@ -56,7 +54,6 @@ impl EarlyZState {
         Self {
             opaque_rects: Vec::new(),
             rounded_rects: Vec::new(),
-            circles: Vec::new(),
             glyphs: Vec::new(),
             linear_gradients: Vec::new(),
             shadows: Vec::new(),
@@ -72,8 +69,6 @@ impl EarlyZState {
         self.opaque_rects.shrink_to_fit();
         self.rounded_rects.clear();
         self.rounded_rects.shrink_to_fit();
-        self.circles.clear();
-        self.circles.shrink_to_fit();
         self.glyphs.clear();
         self.glyphs.shrink_to_fit();
         self.linear_gradients.clear();
@@ -88,7 +83,6 @@ impl EarlyZState {
         self.draws.clear();
         self.opaque_rects.clear();
         self.rounded_rects.clear();
-        self.circles.clear();
         self.glyphs.clear();
         self.linear_gradients.clear();
         self.shadows.clear();
@@ -106,16 +100,11 @@ impl EarlyZState {
     }
 
     /// Whether an early-Z pass since this state was made, or since a critical
-    /// reclaim, drew a box through the compact rounded shader
-    /// (`rect_rounded_z.wgsl`) and a circle through the compact circle shader
-    /// (`circle_compact_z.wgsl`): each pass clears its arenas and keeps their
-    /// capacity.
+    /// reclaim, drew a box or a circle through the compact rounded shader
+    /// (`rect_rounded_z.wgsl`): each pass clears its arena and keeps its capacity.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn compact_shapes_drawn(&self) -> (bool, bool) {
-        (
-            self.rounded_rects.capacity() > 0,
-            self.circles.capacity() > 0,
-        )
+    pub(crate) fn compact_box_drawn(&self) -> bool {
+        self.rounded_rects.capacity() > 0
     }
 
     /// Whether an early-Z pass drew a glyph through the compact glyph shader
@@ -129,7 +118,6 @@ impl EarlyZState {
     pub(crate) fn retained_scratch_capacity(&self) -> usize {
         self.opaque_rects.capacity()
             + self.rounded_rects.capacity()
-            + self.circles.capacity()
             + self.glyphs.capacity()
             + self.linear_gradients.capacity()
             + self.shadows.capacity()
@@ -175,22 +163,10 @@ fn is_compact_glyph(glyph: &GlyphInstance) -> bool {
                 .is_some_and(|page| page.kind() != GlyphPageKind::Msdf))
 }
 
-fn is_compact_circle(inst: &CircleInstance) -> bool {
-    inst.clip_id == 0
-        && inst.transform[1] == 0.0
-        && inst.transform[2] == 0.0
-        && inst.transform[0] > 0.0
-        && inst.transform[3] > 0.0
-        && (inst.center_radius[2] * (inst.transform[0] - inst.transform[3])).abs() <= 1e-3
-        && inst.center_radius[0] == 0.0
-        && inst.center_radius[1] == 0.0
-}
-
 /// The compact instances a draw takes, and the pipeline that goes with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Batch {
     Rounded,
-    Circle,
     Glyph,
     LinearGradient,
     Shadow,
@@ -269,10 +245,6 @@ fn is_compact_run(segment: &DrawSegment, run: &DrawRun, clip: ClipForm) -> bool 
         DrawRun::Glyph(range) => segment.glyph_batch.instances[range.clone()]
             .iter()
             .all(is_compact_glyph),
-        // One that names a slot is not compact.
-        DrawRun::Circle(range) => segment.circle_batch.instances[range.clone()]
-            .iter()
-            .all(is_compact_circle),
         DrawRun::Shadow(_) | DrawRun::LinearGradient(_) => clip != ClipForm::Slot,
         _ => false,
     }
@@ -386,37 +358,6 @@ impl EarlyZState {
                     let glyphs = self.glyphs[first..].iter();
                     let glyphs = glyphs.map(|glyph| (glyph.clip_id, glyph.dst_rect));
                     add_stretches(&mut self.draws, (Batch::Glyph, whole), slots, first, glyphs);
-                }
-                DrawRun::Circle(range) => {
-                    let depth_z = next_depth();
-                    for (piece, region) in spans_within(&segment.circle_scissors, range.clone()) {
-                        let Some(scissor) = texels(region.scissor) else {
-                            continue;
-                        };
-                        let first = self.circles.len() as u32;
-                        self.circles
-                            .extend(segment.circle_batch.instances[piece].iter().map(|circle| {
-                                CompactCircleInstance {
-                                    center_radius_z: [
-                                        circle.transform_translate[0],
-                                        circle.transform_translate[1],
-                                        circle.center_radius[2] * circle.transform[0],
-                                        depth_z,
-                                    ],
-                                    color: circle.color,
-                                }
-                            }));
-                        let instances = first..self.circles.len() as u32;
-                        add_draw(
-                            &mut self.draws,
-                            BatchDraw {
-                                batch: Batch::Circle,
-                                instances,
-                                slots: false,
-                                scissor,
-                            },
-                        );
-                    }
                 }
                 DrawRun::LinearGradient(_) => {
                     let depth_z = next_depth();
@@ -572,7 +513,6 @@ impl GpuReplay {
             "Early-Z Rounded Rects",
             bytemuck::cast_slice(&state.rounded_rects),
         );
-        let circles = upload("Early-Z Circles", bytemuck::cast_slice(&state.circles));
         let glyphs = upload("Early-Z Glyphs", bytemuck::cast_slice(&state.glyphs));
         let gradients = upload(
             "Early-Z Linear Gradients",
@@ -637,10 +577,6 @@ impl GpuReplay {
                         }
                         &rounded
                     }
-                    Batch::Circle => {
-                        pass.set_pipeline(pipelines.early_z(device, EarlyZPipeline::Circle));
-                        &circles
-                    }
                     Batch::Glyph => {
                         let Some(atlas) = self.glyph_bindings.as_ref().map(GlyphBindings::group)
                         else {
@@ -686,7 +622,7 @@ impl GpuReplay {
             }
             let mesh = match draw.batch {
                 Batch::Rounded | Batch::LinearGradient => self.quads.of_box(),
-                Batch::Circle | Batch::Glyph | Batch::Shadow => quad::QUAD,
+                Batch::Glyph | Batch::Shadow => quad::QUAD,
             };
             pass.draw_indexed(mesh, 0, draw.instances.clone());
         }
@@ -807,12 +743,11 @@ mod early_z_state_tests {
         let mut state = EarlyZState::new();
         state.opaque_rects.reserve(16);
         state.rounded_rects.reserve(16);
-        state.circles.reserve(16);
         state.glyphs.reserve(16);
         state.linear_gradients.reserve(16);
         state.shadows.reserve(16);
         state.draws.reserve(16);
-        assert!(state.retained_scratch_capacity() >= 7 * 16);
+        assert!(state.retained_scratch_capacity() >= 6 * 16);
 
         state.release_scratch();
         assert_eq!(state.retained_scratch_capacity(), 0);

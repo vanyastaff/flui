@@ -292,7 +292,6 @@ impl EdgeRects {
             ),
             DrawRun::Rect(_)
             | DrawRun::EllipticalRect(_)
-            | DrawRun::Circle(_)
             | DrawRun::Arc(_)
             | DrawRun::Shadow(_)
             | DrawRun::Glyph(_)

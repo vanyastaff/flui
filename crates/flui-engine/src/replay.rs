@@ -334,11 +334,11 @@ impl GpuReplay {
         self.early_z.passes_drawn()
     }
 
-    /// Whether an early-Z pass drew a compact rounded box and a compact
-    /// circle ([`flush::early_z::EarlyZState::compact_shapes_drawn`]).
+    /// Whether an early-Z pass drew a box or a circle through the compact rounded
+    /// shader ([`flush::early_z::EarlyZState::compact_box_drawn`]).
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn compact_shapes_drawn(&self) -> (bool, bool) {
-        self.early_z.compact_shapes_drawn()
+    pub(crate) fn compact_box_drawn(&self) -> bool {
+        self.early_z.compact_box_drawn()
     }
 
     /// Whether an early-Z pass drew a glyph through the compact glyph shader

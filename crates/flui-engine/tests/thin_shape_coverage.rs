@@ -626,6 +626,7 @@ fn a_circle_or_oval_thinner_than_a_pixel_covers_its_area() {
     let Some(renderer) = renderer_or_skip() else {
         return;
     };
+    const SQUARES: [f64; 3] = [2.0, 8.0, 14.0];
     let circle = |radius: f64| Shape {
         name: format!("circle {radius}"),
         draw: Box::new(move |canvas| canvas.draw_circle(Point::new(0.0, 0.0), radius, &ink())),
@@ -642,21 +643,30 @@ fn a_circle_or_oval_thinner_than_a_pixel_covers_its_area() {
         pieces: vec![(1.0, oval_outline(0.3, 0.1))],
         device_pieces: Vec::new(),
     });
-    // A circle beside an opaque square on whole device pixels: two runs take
-    // the painter's-order early-Z path, whose compact circle shader draws an
+    // A circle beside three opaque squares on whole device pixels: four boxes take
+    // the painter's-order early-Z path, whose compact rounded shader draws an
     // upright circle (the route
-    // `a_thin_circle_beside_a_square_takes_the_compact_circle_shader` holds).
+    // `a_thin_circle_beside_squares_takes_the_compact_rounded_shader` holds).
     upright_or_turned.push(Shape {
-        name: "circle 0.25 beside a square".to_owned(),
+        name: "circle 0.25 beside squares".to_owned(),
         draw: Box::new(|canvas| {
             canvas.draw_circle(Point::new(0.0, 0.0), 0.25, &ink());
             canvas.save();
             canvas.set_transform(Matrix4::identity());
-            canvas.draw_rect(Rect::from_ltrb(2.0, 2.0, 6.0, 6.0), &ink());
+            for left in SQUARES {
+                canvas.draw_rect(Rect::from_xywh(left, 2.0, 4.0, 4.0), &ink());
+            }
             canvas.restore();
         }),
         pieces: vec![(1.0, oval_outline(0.25, 0.25))],
-        device_pieces: vec![(1.0, vec![[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]])],
+        device_pieces: SQUARES
+            .map(|x| {
+                (
+                    1.0,
+                    vec![[x, 2.0], [x + 4.0, 2.0], [x + 4.0, 6.0], [x, 6.0]],
+                )
+            })
+            .to_vec(),
     });
     let mut found = failures(
         &renderer,
@@ -669,6 +679,64 @@ fn a_circle_or_oval_thinner_than_a_pixel_covers_its_area() {
         &[Placement::Upright, Placement::Turned, Placement::Stretched],
     ));
     assert!(found.is_empty(), "{found:#?}");
+}
+
+/// An oval long one way and under a pixel the other grows across to a pixel as an ellipse. Grown
+/// as the box about it, it would cover the four corners an ellipse leaves out, 27% over its area.
+///
+/// Red-check: with `round` false in `roundedBoxCoverage`, every placement is over.
+#[test]
+fn a_long_oval_thinner_than_a_pixel_covers_its_area() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let ovals = [0.1, 0.2, 0.3].map(|ry| oval(12.0, ry));
+    let placements = [Placement::Upright, Placement::Turned, Placement::Stretched];
+    let found = failures(&renderer, &ovals, &placements);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Circles and ovals of a few pixels and more lie where their contour does, turned and
+/// stretched as well. The one-pixel smoothstep edge is off a straight edge's area by up to a
+/// tenth of a pixel, which a curve and a slant add to.
+#[test]
+fn a_circle_or_oval_covers_its_area_at_any_size_and_map() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    const SUM: f64 = 0.01;
+    const LEVELS: f64 = 255.0 / 6.0;
+    let shapes = [
+        oval(3.0, 3.0),
+        oval(9.0, 9.0),
+        oval(19.0, 19.0),
+        oval(12.0, 5.0),
+        oval(18.0, 9.0),
+    ];
+    let placements = [
+        Placement::Upright,
+        Placement::Halved,
+        Placement::Turned,
+        Placement::Stretched,
+    ];
+    let found = failures_within(&renderer, &shapes, &placements, SUM, LEVELS);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A filled oval of the semi-axes `rx` and `ry`; one of equal ones is drawn as a circle.
+fn oval(rx: f64, ry: f64) -> Shape {
+    Shape {
+        name: format!("oval {rx} by {ry}"),
+        draw: Box::new(move |canvas| {
+            if rx == ry {
+                canvas.draw_circle(Point::new(0.0, 0.0), rx, &ink());
+            } else {
+                canvas.draw_oval(Rect::from_ltrb(-rx, -ry, rx, ry), &ink());
+            }
+        }),
+        pieces: vec![(1.0, oval_outline(rx, ry))],
+        device_pieces: Vec::new(),
+    }
 }
 
 #[test]

@@ -107,8 +107,6 @@ pub(crate) enum RunPipeline {
     Rect,
     RectUnclipped,
     EllipticalRect,
-    Circle,
-    CircleUnclipped,
     Arc,
     Shadow,
     ShadowUnclipped,
@@ -126,15 +124,13 @@ pub(crate) enum RunPipeline {
 
 impl RunPipeline {
     /// How many there are.
-    pub(crate) const COUNT: usize = 14;
+    pub(crate) const COUNT: usize = 12;
 
     /// Every one of them, at its own index.
     pub(crate) const ALL: [Self; Self::COUNT] = [
         Self::Rect,
         Self::RectUnclipped,
         Self::EllipticalRect,
-        Self::Circle,
-        Self::CircleUnclipped,
         Self::Arc,
         Self::Shadow,
         Self::ShadowUnclipped,
@@ -192,18 +188,6 @@ impl RunPipeline {
                 "Instanced Elliptical Rect Pipeline",
                 crate::shaders::RECT_ELLIPTICAL,
                 instance::EllipticalRectInstance::layout(),
-            ),
-            Self::Circle => (
-                &layouts.shape_clipped,
-                "Instanced Circle Pipeline",
-                crate::shaders::CIRCLE_INSTANCED,
-                instance::CircleInstance::layout(),
-            ),
-            Self::CircleUnclipped => (
-                &layouts.shape,
-                "Instanced Circle Unclipped Pipeline",
-                crate::shaders::CIRCLE_INSTANCED_UNCLIPPED,
-                instance::CircleInstance::layout(),
             ),
             Self::Arc => (
                 &layouts.shape_clipped,
@@ -291,7 +275,6 @@ pub(crate) enum EarlyZPipeline {
     OpaqueRect,
     RoundedRect,
     RoundedRectClipped,
-    Circle,
     Glyph,
     GlyphClipped,
     LinearGradient,
@@ -304,7 +287,7 @@ pub(crate) enum EarlyZPipeline {
 
 impl EarlyZPipeline {
     /// How many there are.
-    pub(crate) const COUNT: usize = 10;
+    pub(crate) const COUNT: usize = 9;
 
     /// Finds or creates the pipeline over an attachment of `surface_format`.
     pub(crate) fn create(
@@ -335,13 +318,6 @@ impl EarlyZPipeline {
                 "Instanced Rounded Rect Clipped Early-Z Pipeline",
                 crate::shaders::RECT_ROUNDED_Z_CLIPPED,
                 instance::CompactRoundedRectInstance::layout(),
-                BlendState::ALPHA_BLENDING,
-            ),
-            Self::Circle => (
-                &layouts.shape,
-                "Instanced Circle Compact Early-Z Pipeline",
-                crate::shaders::CIRCLE_COMPACT_Z,
-                instance::CompactCircleInstance::layout(),
                 BlendState::ALPHA_BLENDING,
             ),
             Self::Glyph => (

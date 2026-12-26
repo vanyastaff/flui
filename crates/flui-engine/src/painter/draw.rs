@@ -118,11 +118,9 @@ impl super::FramePainter {
 
     /// Draw a filled or stroked circle.
     ///
-    /// The circle is batched as a `CircleInstance` via the SDF pipeline —
-    /// no tessellation, sub-pixel accurate at any scale.  `radius` is in
-    /// device pixels; the current transform's scale is baked into the instance
-    /// by `DrawBatcher::circle` so the analytical SDF always operates in
-    /// the correct device-pixel space.
+    /// A filled circle is one rounded box whose radius is half its side
+    /// (`RectInstance::disc`), whose distance field is exact at any scale. `radius` is in
+    /// local units.
     pub(crate) fn draw_circle(
         &mut self,
         center: flui_foundation::geometry::Point<f64>,
@@ -166,10 +164,8 @@ impl super::FramePainter {
 
     /// Draw a filled or stroked oval (axis-aligned ellipse).
     ///
-    /// The bounding rectangle `rect` defines the ellipse axes.  The shape is
-    /// rendered via the circle-SDF pipeline with a non-uniform transform that
-    /// stretches the unit circle to the ellipse aspect ratio — no tessellation
-    /// required.
+    /// The bounding rectangle `rect` defines the ellipse axes. A filled oval is drawn as a
+    /// circle is ([`Self::draw_circle`]), under the map that stretches it to `rect`.
     pub(crate) fn draw_oval(
         &mut self,
         rect: flui_foundation::geometry::Rect<f64>,

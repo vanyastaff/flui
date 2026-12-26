@@ -91,9 +91,9 @@ const FOUR_SAMPLES: (Samples, StrokeDepth) = (Samples::Four, StrokeDepth::Absent
 
 impl DeferredPipeline {
     /// What a plain first frame draws with, the cheapest to compile first: rectangles, rounded
-    /// boxes, text and circles without a clip, the same under one, an icon, then what takes a
+    /// boxes, circles among them, and text without a clip, the same under one, an icon, then what takes a
     /// driver a quarter of a second.
-    pub(crate) const LIKELY: [Self; 23] = {
+    pub(crate) const LIKELY: [Self; 20] = {
         use EarlyZPipeline as Z;
         use RunPipeline as R;
 
@@ -109,13 +109,10 @@ impl DeferredPipeline {
             Self::EarlyZ(Z::Glyph),
             run(R::RectUnclipped),
             run(R::GlyphUnclipped),
-            Self::EarlyZ(Z::Circle),
-            run(R::CircleUnclipped),
             Self::EarlyZ(Z::GlyphClipped),
             run(R::Glyph),
             run(R::Rect),
             Self::EarlyZ(Z::RoundedRectClipped),
-            run(R::Circle),
             Self::Shape(
                 ShapeGeometry::Tiles,
                 PipelineKey::alpha_blend(),
