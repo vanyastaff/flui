@@ -11,7 +11,7 @@ use crate::{
 /// The sizes of scenes whose targets are kept at once.
 const KEPT_SIZES: usize = 4;
 /// A depth, an accumulation target and a weight target for each size.
-const KEPT_TARGETS: usize = 3 * KEPT_SIZES;
+pub(super) const KEPT_TARGETS: usize = 3 * KEPT_SIZES;
 
 struct KeptTarget {
     view: wgpu::TextureView,
@@ -72,17 +72,14 @@ impl KeptTargets {
         entry.view.clone()
     }
 
-    /// Drops the targets last used before `before`; answers whether it dropped
-    /// any.
-    pub(super) fn evict_before(&mut self, before: u64) -> bool {
+    /// Drops the targets last used before `before`.
+    pub(super) fn evict_before(&mut self, before: u64) {
         let held = self.bytes();
-        let dropped = self
-            .entries
+        self.entries
             .retain(|_, target| target.last_used_frame >= before);
         self.dropped = self
             .dropped
             .saturating_add(held.saturating_sub(self.bytes()));
-        dropped
     }
 
     /// The frame the least recently used target was last used in.
@@ -173,9 +170,10 @@ mod tests {
         assert_eq!(kept.entries.len(), KEPT_TARGETS);
         assert_eq!(kept.take_dropped(), 32 * 32 * 4 * 4 + 64 * 48 * 4);
         assert_eq!(kept.oldest(), Some(10));
-        assert!(!kept.evict_before(10), "used in the frame asked about");
+        kept.evict_before(10);
+        assert_eq!(kept.take_dropped(), 0, "used in the frame asked about");
         let held = kept.bytes();
-        assert!(kept.evict_before(11));
+        kept.evict_before(11);
         assert_eq!((kept.is_empty(), kept.take_dropped()), (true, held));
     }
 }

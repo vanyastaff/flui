@@ -185,19 +185,16 @@ impl Scene3dResources {
     }
 
     /// Drops the attachments and the shadow map last used before `before`,
-    /// and the bind groups over them; answers the bytes dropped.
+    /// and the groups over the map; answers the bytes dropped.
     fn evict_attachments(&mut self, before: u64) -> u64 {
         let held = self.attachment_bytes();
-        // A kept group holds the views it names alive: an evicted texture is
-        // freed only once the groups over it go too.
-        if self.kept_targets.evict_before(before) {
-            self.bind_groups.forget_wboit_resolve();
-        }
+        self.kept_targets.evict_before(before);
         if self
             .shadow_map
             .take_if(|(_, used)| *used < before)
             .is_some()
         {
+            // A kept group holds the views it names alive.
             self.bind_groups.forget_scene_groups();
             self.dropped.add(MemoryClass::Transient, shadow_map_bytes());
         }
@@ -490,7 +487,13 @@ impl MemoryHolder for Scene3dResources {
             attachments,
         );
         let mut attachments = DroppedBytes::default();
-        attachments.add(MemoryClass::Transient, self.kept_targets.take_dropped());
+        let dropped = self.kept_targets.take_dropped();
+        if dropped > 0 {
+            // The composite's group holds the targets it samples alive: they are
+            // freed once it goes too, whether evicted or pushed out.
+            self.bind_groups.forget_wboit_resolve();
+        }
+        attachments.add(MemoryClass::Transient, dropped);
         let mut meshes = DroppedBytes::default();
         std::mem::swap(&mut meshes, &mut self.dropped);
         // The shadow map is an attachment; the meshes the only cache bytes.
@@ -543,13 +546,15 @@ impl MemoryHolder for Scene3dResources {
 mod tests {
     use super::*;
 
-    /// A shadow map and WBOIT targets evicted as idle take the kept groups
-    /// over them along, so nothing holds the evicted textures alive.
+    /// WBOIT targets pushed out by a full set, and targets and a shadow map evicted
+    /// as idle, take the kept groups over them along, so nothing holds a dropped
+    /// texture alive.
     ///
-    /// Red-check: drop the `forget_scene_groups` or the `forget_wboit_resolve`
-    /// call from `evict_attachments` and a group outlives the texture it names.
+    /// Red-check: drop the `forget_scene_groups` call from `evict_attachments` or
+    /// the `forget_wboit_resolve` one from `report` and a group outlives the
+    /// texture it names.
     #[test]
-    fn evicting_an_idle_shadow_map_or_wboit_target_drops_the_groups_over_it() {
+    fn a_dropped_shadow_map_or_wboit_target_drops_the_groups_over_it() {
         let Some((device, queue)) =
             crate::tests::support::try_test_device_and_queue("Scene3d bind group eviction")
         else {
@@ -563,7 +568,6 @@ mod tests {
         .expect("the test device draws 3D");
         let shadow_view = resources.ensure_shadow_map(&device);
         let dfg = resources.ensure_fallbacks(&device, &queue).dfg.clone();
-        let [accum, weight] = resources.wboit_targets(&device, (4, 4));
         let region = resources.frame_data.write(
             &device,
             &queue,
@@ -576,12 +580,32 @@ mod tests {
         let _ = resources
             .bind_groups
             .scene(&device, &layouts, &region.buffer, &shadow_view, &dfg);
-        let _ = resources
-            .bind_groups
-            .wboit_resolve(&device, &layouts, [&accum, &weight]);
+        let composite = |resources: &mut Scene3dResources| {
+            let [accum, weight] = resources.wboit_targets(&device, (4, 4));
+            let layouts = super::super::bindings::GroupLayouts {
+                pipelines: &pipelines,
+                samplers: &resources.samplers,
+            };
+            let _ = resources
+                .bind_groups
+                .wboit_resolve(&device, &layouts, [&accum, &weight]);
+        };
+        composite(&mut resources);
         assert_eq!(resources.bind_groups.held_groups(), (false, 1, true));
 
         let mut ledger = crate::resources::memory::MemoryLedger::default();
+        for size in 1..=super::super::kept_targets::KEPT_TARGETS as u32 {
+            let _ = resources.kept_depth(&device, (size, 8), Samples::One);
+        }
+        let _ = ledger.measure(&mut [&mut resources]);
+        assert_eq!(
+            resources.bind_groups.held_groups(),
+            (false, 1, false),
+            "no kept group names a target pushed out"
+        );
+        composite(&mut resources);
+        assert_eq!(resources.bind_groups.held_groups(), (false, 1, true));
+
         for _ in 0..=MAX_ATTACHMENT_IDLE_FRAMES {
             ledger.advance_tick();
             resources.begin_draw(ledger.tick());

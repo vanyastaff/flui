@@ -70,16 +70,19 @@ pub(crate) struct AttachmentRefused {
 }
 
 /// The usage of a texture no pass loads or stores: an attachment, transient
-/// where the device can say so. Every native backend can.
+/// where `device` knows the word. Every native backend does.
 fn attachment_usage(device: &wgpu::Device) -> wgpu::TextureUsages {
-    let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
-    #[cfg(target_arch = "wasm32")]
-    if device.adapter_info().backend == wgpu::Backend::BrowserWebGpu
-        && !names_transient_attachments(&js_sys::global())
-    {
-        return attachment;
-    }
-    attachment | wgpu::TextureUsages::TRANSIENT_ATTACHMENT
+    let knows_transient = match device.adapter_info().backend {
+        #[cfg(target_arch = "wasm32")]
+        wgpu::Backend::BrowserWebGpu => names_transient_attachments(&js_sys::global()),
+        _ => true,
+    };
+    let transient = if knows_transient {
+        wgpu::TextureUsages::TRANSIENT_ATTACHMENT
+    } else {
+        wgpu::TextureUsages::empty()
+    };
+    wgpu::TextureUsages::RENDER_ATTACHMENT | transient
 }
 
 /// Whether the WebGPU of the page whose global object is `global` has the usage
