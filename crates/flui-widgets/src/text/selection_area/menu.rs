@@ -208,7 +208,7 @@ impl SelectionModel {
         }
     }
 
-    /// A secondary tap at `global` won the arena: the area takes the focus
+    /// A secondary tap at `pointer` won the arena: the area takes the focus
     /// and the popup opens. A press on the selection keeps it, so the menu
     /// acts on it; elsewhere the word there is selected on Apple platforms,
     /// and the selection is cleared on the others, as their own text does.
@@ -217,7 +217,7 @@ impl SelectionModel {
     pub(super) fn secondary_tapped(
         self: &Rc<Self>,
         ctx: &mut EventContext<'_>,
-        global: Offset<f64>,
+        pointer: Offset<f64>,
     ) {
         let mut failure = FirstPanic::new();
         self.hide_handles(&mut failure);
@@ -227,7 +227,7 @@ impl SelectionModel {
             });
         }
         let ordered = self.ordered();
-        let hit = self.position_under(&ordered, global);
+        let hit = self.position_under(&ordered, pointer);
         let selection = self.selection.borrow().clone();
         let on_selection = match (&hit, &selection) {
             (Some(hit), Some(selection)) => {
@@ -251,7 +251,7 @@ impl SelectionModel {
         failure.contain(|| {
             self.handles
                 .menu
-                .open(ctx, MenuCause::SecondaryClick, Some(global));
+                .open(ctx, MenuCause::SecondaryClick, Some(pointer));
         });
         failure.resume();
     }

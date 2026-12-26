@@ -31,7 +31,8 @@ impl PipelineOwner {
     ///
     /// A pointer event names a point of the surface it came to, and
     /// [`transform_to`](Self::transform_to) the root answers in the window's coordinates, so a point
-    /// goes through this before the two meet. `None` when `transform_to` is.
+    /// goes through this before the two meet. `None` for a node out of the tree under the root, and
+    /// for one of a popup whose page has no committed place there.
     #[must_use]
     pub fn surface_to_root(&self, node: RenderId) -> Option<Matrix4> {
         let mut at = node;
@@ -41,7 +42,7 @@ impl PipelineOwner {
             }
             match self.render_tree.parent(at) {
                 Some(parent) => at = parent,
-                None => return Some(Matrix4::IDENTITY),
+                None => return (self.root_id == Some(at)).then_some(Matrix4::IDENTITY),
             }
         }
     }

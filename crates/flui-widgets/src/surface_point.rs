@@ -6,7 +6,8 @@ use flui_rendering::pipeline::PipelineCell;
 
 /// `at`, where a pointer is on the surface that shows `shown`, in the render root's coordinates:
 /// a popup's surface has an origin of its own, and the committed layout is measured from the
-/// window's. `None` while `shown` is not laid out or a frame phase holds the pipeline.
+/// window's. `None` while `shown` is out of the tree or in a popup with no committed place, and while
+/// a frame phase holds the pipeline.
 pub(crate) fn surface_point_in_root(
     owner: &PipelineCell,
     shown: &SubtreeAnchor,
