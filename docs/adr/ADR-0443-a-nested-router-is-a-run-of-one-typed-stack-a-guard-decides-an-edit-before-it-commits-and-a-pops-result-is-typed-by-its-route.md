@@ -804,10 +804,12 @@ pub enum PopOutcome { Popped, Refused }
   `on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>)`; a modal route hands
   `result` to each `PopScope<T>`, downcast to `&T` by the type its mount checked.
 - **Order.** A pop's deferred effect owns the value. With no borrow of the history held, it calls
-  each scope of the leaving page with `&value`, and once the observers heard the pop and the page is
-  disposed it completes the `RouteResult` with the value, so a task it wakes finds the navigator
-  settled. A shell that leaves with its run's last entry takes that entry's page with it, whose
-  scopes hear the value before the shell's.
+  each scope of the leaving page with `&value`, and once the observers heard the pop it completes
+  the `RouteResult` with the value, after everything else that pop owes, so a task it wakes finds
+  the navigator settled. A shell that leaves with its run's last entry takes that entry's page with
+  it, whose scopes hear the value before the shell's, as they hear a refusal of the shell's.
+  A route hook that panics cuts the flush, not what it owes: the next one tells the scopes and
+  completes the result.
   A scope that panics is contained by `FirstPanic`: the later scopes still run, the result is
   still delivered, and the first panic resumes after (ADR-0281).
 - **System Back carries no value.** A page that must return one on Back vetoes it
@@ -968,6 +970,8 @@ pub enum PopOutcome { Popped, Refused }
   `a_panicking_pop_scope_does_not_lose_the_result`,
   `a_pop_scope_of_another_result_type_is_reported_and_still_vetoes`,
   `a_waker_of_a_popups_result_may_navigate`,
+  `a_pop_scope_that_fits_its_page_reports_nothing`,
+  `a_shells_veto_is_heard_by_the_page_inside_it`, and, once `maybe_pop_with` is built,
   `maybe_pop_with_hands_the_value_back_when_refused`,
   `a_panicking_scope_in_a_refused_maybe_pop_with_hands_back_the_value_and_the_panic`,
   `maybe_pop_with_from_its_own_refusal_is_busy`,

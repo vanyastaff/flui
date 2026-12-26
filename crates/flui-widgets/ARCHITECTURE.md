@@ -3593,7 +3593,9 @@ So a `PopScope` callback runs **before** `NavigatorObserver.didPop`.
 A `PopScope<T>` hears the value the page leaves with, lent as `&T` (ADR-0443
 §6), before the page's result completes. The scopes of one pop are the leaving
 route's, and, for a shell that leaves with its run's last entry, those of the
-pages its `Outlet`s show, innermost first. Each runs under the `FirstPanic` of
+pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
+too. A `go` that takes a whole run off tells the shell's scopes alone
+([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
 `apply`, so a scope that panics keeps neither the next one nor the result from
 its turn. A scope of another type than its page returns hears no value and is
 logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
@@ -4151,8 +4153,9 @@ without one (a pop, a replace, a `go` that drops it, an unmount), and for a
 push the guard redirected to a route of another type. A popup's result stays
 in its route until it leaves, and then travels in the flush's outcome as a
 page's does (`LeavingResult`). `NavigatorShared::apply` completes both last,
-after the scopes, the observers and the disposals, so the waker of a waiting
-task may navigate. An unmounted navigator completes each still pending after the
+after the scopes, the observers and the disposals of that flush, so the waker of
+a waiting task may navigate. What a flush owes is the history's, so a route hook
+that panics delays it to the next flush and loses no value.
 history borrow is released, each contained so that a panicking waker or observer
 leaves the rest to complete. Completion does not pop a route: a pop
 through a handle that outlived the navigator still runs the route's `did_pop`,

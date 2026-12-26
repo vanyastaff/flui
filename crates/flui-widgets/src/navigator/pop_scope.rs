@@ -54,7 +54,7 @@ impl<'a, T> PopInvoked<'a, T> {
         self.outcome
     }
 
-    /// The value the route left with. `None` when it left with none, as on a
+    /// The value the route left with. `None` when it left with none, as a page on a
     /// system Back, and when the pop was refused.
     #[must_use]
     pub fn result(&self) -> Option<&'a T> {

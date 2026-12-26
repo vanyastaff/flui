@@ -302,11 +302,12 @@ impl RouteEntry {
         (observation, await_push)
     }
 
-    /// What the route leaves with, or, when it refused, the value it was popped
-    /// with. If the route is `finished_when_popped` it is finalized straight to
+    /// Pop the route, which owes [`DeferredEffect::Popped`] from then on, or
+    /// hand the value back when it refused.
+    /// If the route is `finished_when_popped` it is finalized straight to
     /// `Dispose`, which is exactly the "pop finished synchronously" case the
     /// flush's `Pop` arm anticipates.
-    fn handle_pop(&mut self) -> Result<LeavingResult, Option<AnyResult>> {
+    fn handle_pop(&mut self, owed: &mut Vec<DeferredEffect>) -> Result<(), Option<AnyResult>> {
         self.state = RouteLifecycle::Popping;
 
         // Completion and the route's lifecycle are separate: a navigator that
@@ -317,6 +318,10 @@ impl RouteEntry {
         let leaving = self.route.did_pop(result).inspect_err(|_| {
             self.state = RouteLifecycle::Idle;
         })?;
+        // Neither the `PopScope`s nor the task awaiting the result runs here:
+        // both may call back into the navigator, whose history is borrowed.
+        // Owed before the route's hook below, whose panic would drop it here.
+        owed.push(DeferredEffect::Popped(leaving));
 
         // Order matters. A route can reach `Dispose` *inside* `did_pop`: it finalizes
         // itself, and only then is the `on_pop_invoked` callback run. So the
@@ -331,11 +336,12 @@ impl RouteEntry {
         if self.route.finished_when_popped() {
             self.state = RouteLifecycle::Dispose;
         }
-        self.route.on_pop_invoked(
-            PopOutcome::Popped,
-            leaving.value.as_ref().map(AnyResult::as_any),
-        );
-        Ok(leaving)
+        let value = match owed.last() {
+            Some(DeferredEffect::Popped(leaving)) => leaving.value.as_ref().map(AnyResult::as_any),
+            _ => None,
+        };
+        self.route.on_pop_invoked(PopOutcome::Popped, value);
+        Ok(())
     }
 
     /// Leave with the pending result and move to `Remove`.
@@ -520,6 +526,10 @@ pub(crate) struct RouteHistory {
     /// What the most recent flush left for the caller to apply. This module is
     /// pure data, so it hands the overlay work out instead of doing it inline.
     last_outcome: Option<FlushOutcome>,
+    /// What the running flush owes to user code. Of the history, not of the
+    /// walk: what a route hook's panic cuts off goes out with the next flush,
+    /// and a popped value reaches whoever awaits it.
+    owed: Vec<DeferredEffect>,
     /// Caller-supplied results nothing consumed, awaiting a drop with the guard
     /// released — see [`take_undelivered`](Self::take_undelivered).
     undelivered: Vec<UndeliveredResult>,
@@ -538,9 +548,11 @@ impl Drop for RouteHistory {
         let entries = super::lifecycle::RetiredValues(std::mem::take(&mut self.entries));
         let outcome = super::lifecycle::Terminal::new(self.last_outcome.take());
         let undelivered = super::lifecycle::RetiredValues(std::mem::take(&mut self.undelivered));
+        let owed = super::lifecycle::RetiredValues(std::mem::take(&mut self.owed));
         drop(entries);
         drop(outcome);
         drop(undelivered);
+        drop(owed);
     }
 }
 
@@ -618,6 +630,12 @@ impl RouteHistory {
             .iter_mut()
             .filter_map(|entry| entry.route.claim_result())
             .collect()
+    }
+
+    /// Take what a flush a panic cut short still owes, for a navigator that
+    /// unmounts and flushes no more.
+    pub(crate) fn take_owed(&mut self) -> Vec<DeferredEffect> {
+        std::mem::take(&mut self.owed)
     }
 
     /// Take what the most recent flush left to apply. `None` if already taken.
@@ -1215,7 +1233,7 @@ impl RouteHistory {
     fn flush_inner(&mut self, rearrange_overlay: bool) -> FlushOutcome {
         let mut index: isize = self.entries.len() as isize - 1;
         let mut next: Option<RouteId> = None;
-        let mut deferred: Vec<DeferredEffect> = Vec::new();
+
         let mut can_remove_or_add = false;
         let mut popped_route: Option<RouteId> = None;
         let mut seen_top_active_route = false;
@@ -1258,7 +1276,7 @@ impl RouteHistory {
                         self.entries[position].handle_push(previous, replaced, next.is_none());
                     self.queues.enqueue(observation);
                     if let Some(future) = await_push {
-                        deferred.push(DeferredEffect::AwaitPush(
+                        self.owed.push(DeferredEffect::AwaitPush(
                             self.entries[position].id(),
                             future,
                         ));
@@ -1286,12 +1304,8 @@ impl RouteHistory {
                 }
 
                 RouteLifecycle::Pop => {
-                    match self.entries[position].handle_pop() {
-                        Ok(leaving) => {
-                            // Neither the `PopScope`s nor the task awaiting the
-                            // result runs here: both may call back into the
-                            // navigator, whose history is borrowed.
-                            deferred.push(DeferredEffect::Popped(leaving));
+                    match self.entries[position].handle_pop(&mut self.owed) {
+                        Ok(()) => {
                             if !seen_top_active_route {
                                 if let Some(popped) = popped_route {
                                     self.entries[position].handle_did_pop_next(popped);
@@ -1321,7 +1335,7 @@ impl RouteHistory {
                             // The route refused the pop; it returns to `Idle`. A
                             // local-history pop is one kind of refusal: its owed
                             // `on_remove` drains in `apply`, outside this lock.
-                            deferred.push(DeferredEffect::LocalHistoryPopped(
+                            self.owed.push(DeferredEffect::LocalHistoryPopped(
                                 self.entries[position].id(),
                             ));
                             debug_assert_eq!(self.entries[position].state, RouteLifecycle::Idle);
@@ -1334,7 +1348,7 @@ impl RouteHistory {
 
                 RouteLifecycle::Complete => {
                     let leaving = self.entries[position].handle_complete();
-                    deferred.push(DeferredEffect::Completed(leaving));
+                    self.owed.push(DeferredEffect::Completed(leaving));
                     debug_assert_eq!(self.entries[position].state, RouteLifecycle::Remove);
                     advance = false;
                 }
@@ -1399,11 +1413,9 @@ impl RouteHistory {
         // cannot leave the borrow. See `observer.rs` for the ordering divergence
         // this buys — they precede the observer callbacks rather than following
         // them, and are invisible through the observer surface.
-        deferred.extend(
-            self.flush_route_announcement()
-                .into_iter()
-                .map(DeferredEffect::NeighboursChanged),
-        );
+        let changed = self.flush_route_announcement();
+        self.owed
+            .extend(changed.into_iter().map(DeferredEffect::NeighboursChanged));
 
         let last = self.current();
         if let Some(top) = last
@@ -1427,7 +1439,7 @@ impl RouteHistory {
             notifications,
             disposed,
             dying: to_be_disposed,
-            deferred,
+            deferred: std::mem::take(&mut self.owed),
         }
     }
 

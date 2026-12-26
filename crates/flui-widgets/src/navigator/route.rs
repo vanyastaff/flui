@@ -445,12 +445,14 @@ pub(crate) struct RouteRecord<R: Route> {
     installed: bool,
 }
 
+/// A result still unclaimed, as after a panic in the route's own hook, ends
+/// with no value.
 impl<R: Route> Drop for RouteRecord<R> {
     fn drop(&mut self) {
         let route = self.route.withdraw();
-        let completer = self.completer.withdraw();
+        let awaited = super::lifecycle::Terminal::new(self.claim_result());
         drop(route);
-        drop(completer);
+        drop(awaited);
     }
 }
 
@@ -548,24 +550,23 @@ impl<R: Route> ErasedRoute for RouteRecord<R> {
     }
 
     fn did_complete(&mut self, result: Option<AnyResult>) -> LeavingResult {
-        let awaited = self.claim_result();
         // `result ?? current_result`. The fallback applies only when no result
         // was supplied, never in place of one of another type.
-        let value = if awaited.is_some() {
+        let value = if self.is_completed() {
+            result
+        } else {
             let value = result.or_else(|| self.route.current_result().map(AnyResult::new));
             let typed = value
                 .as_ref()
                 .and_then(|value| value.as_any().downcast_ref::<R::Output>()); // the pop-result type-erasure boundary (ADR-0019)
             self.route.did_complete(typed);
             value
-        } else {
-            result
         };
         LeavingResult {
             route: self.id,
             expected: self.result_type(),
             value,
-            awaited,
+            awaited: self.claim_result(),
         }
     }
 

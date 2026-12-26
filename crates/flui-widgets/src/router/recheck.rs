@@ -43,6 +43,7 @@ impl<R: Routable> RouterShared<R> {
         let _editing = self.editable()?;
         let _told = self.announce_on_exit();
         let navigator = self.navigator()?;
+        self.forget_left();
         let entries = self.entries();
         let guard = self.guard();
         let stopped = guard.and_then(|guard| {

@@ -1018,10 +1018,12 @@ impl<R: Routable> RouterShared<R> {
         self.end_cut_syncs()
     }
 
-    /// Forget the pages that have left their navigator. A navigator runs the
-    /// scopes of a page it pops before the Router hears of the pop, and a
-    /// scope may pop again: the entry must be off the stack by then.
-    fn forget_left(&self) {
+    /// Forget the pages that have left their navigator, as every edit does
+    /// before it reads the stack. A navigator runs the scopes of a page it pops
+    /// before the Router hears of the pop, and a scope may navigate: an entry
+    /// still on the stack would then be kept, or extended, by that edit and go
+    /// once the pop is told.
+    pub(super) fn forget_left(&self) {
         let mut present = Vec::new();
         if let Ok(outer) = self.navigator() {
             present = outer.present_route_ids();
