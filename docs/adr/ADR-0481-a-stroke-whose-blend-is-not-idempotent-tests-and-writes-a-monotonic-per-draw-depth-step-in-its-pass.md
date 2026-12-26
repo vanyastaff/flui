@@ -255,7 +255,8 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
 - When `StrokeDepth::Present`, `PassAttachments` (`resources/pass_attachments.rs`) lends a
   transient `wgpu::TextureFormat::Depth16Unorm` view at the pass's resolved `(width, height)` and
   `Samples` (`AttachmentKey { width, height, format, samples }`), created with
-  `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT` and attached with
+  `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT` (without the second in a browser that does not know
+  it, ADR-0542 §2) and attached with
   `depth_ops: Some(Operations { load: LoadOp::Clear(0.0), store: StoreOp::Discard })`,
   `stencil_ops: None`.
 - `Depth16Unorm` is chosen over `Depth24Plus` and `Depth32Float`: `wgpu` guarantees `Depth16Unorm`
