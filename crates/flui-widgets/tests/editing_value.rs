@@ -24,8 +24,8 @@ use flui_semantics::ActionOutcome;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
 use flui_view::{BoxedView, ViewExt as _};
 use flui_widgets::{
-    EditableText, EditingText, PlaceholderContent, PlaceholderHandle, PlaceholderId, SizedBox,
-    TextEditingController,
+    EditableText, EditingText, FieldLines, PlaceholderContent, PlaceholderHandle, PlaceholderId,
+    SizedBox, TextEditingController,
 };
 
 use crate::common::harness::{Harness, mount_with_ime_on};
@@ -202,11 +202,18 @@ impl TextStoreObserver for Heard {
 
 impl Field {
     fn of(controller: TextEditingController) -> Self {
+        Self::configured(controller, |field| field)
+    }
+
+    fn configured(
+        controller: TextEditingController,
+        configure: impl FnOnce(EditableText) -> EditableText,
+    ) -> Self {
         let node = FocusNode::with_debug_label("field with chips");
         let changed = Rc::new(RefCell::new(Vec::new()));
         let heard = Rc::clone(&changed);
         let mut harness = mount_with_ime_on(
-            EditableText::new(controller.clone(), Rc::clone(&node))
+            configure(EditableText::new(controller.clone(), Rc::clone(&node)))
                 .on_changed(move |_ctx, text| heard.borrow_mut().push(text.to_owned())),
             TargetPlatform::Linux,
         );
@@ -1026,16 +1033,43 @@ fn a_selection_of_chips_alone_claims_no_primary_selection() {
 // A mounted field
 // ============================================================================
 
-/// The field shows a chip as the character that stands for it and builds no content: a frame, a caret
-/// step and a screen reader's read each meet one character.
+/// A field shows a chip as the character that stands for it and builds no content: a frame, a caret
+/// step, a deletion and a screen reader's read each meet one character, which an obscured field masks
+/// as any other.
 #[test]
 fn a_field_with_a_chip_shows_its_character() {
-    let mut field = Field::new("a0b");
-    field.controller.set_caret_byte_offset(1);
-    field.controller.move_caret_right();
-    assert_eq!(field.controller.caret_byte_offset(), byte("a0b", 2));
-    field.harness.tick();
-    let tree = field.harness.a11y_tree().expect("published semantics");
-    let node = tree.find(Role::TextInput).expect("the field");
-    assert_eq!(node.value(), Some(marked("a*b").as_str()));
+    type Configure = fn(EditableText) -> EditableText;
+    let fields: [(Role, Configure, String); 3] = [
+        (Role::TextInput, |field| field, marked("a*b")),
+        (
+            Role::PasswordInput,
+            |field| field.obscure_text(true),
+            "\u{2022}".repeat(3),
+        ),
+        (
+            Role::MultilineTextInput,
+            |field| field.lines(FieldLines::many(..)),
+            marked("a*b"),
+        ),
+    ];
+    for (role, configure, shown) in fields {
+        let mut field = Field::configured(controller("a0b"), configure);
+        let tree = field.harness.a11y_tree().expect("published semantics");
+        let node = tree.find(role).expect("the field");
+        assert_eq!(node.value(), Some(shown.as_str()), "{role:?}");
+
+        field.controller.set_caret_byte_offset(1);
+        field.controller.move_caret_right();
+        assert_eq!(field.controller.caret_byte_offset(), byte("a0b", 2));
+        field.harness.tick();
+        field.edit(|session| {
+            session.insert_at_selection("x").expect("in range");
+        });
+        field.harness.tick();
+        assert_eq!(written(&field.controller), "a0xb", "{role:?}");
+        field.controller.backspace();
+        field.controller.backspace();
+        field.harness.tick();
+        assert_eq!(written(&field.controller), "ab", "{role:?}");
+    }
 }
