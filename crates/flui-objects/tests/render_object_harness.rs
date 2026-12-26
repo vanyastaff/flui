@@ -14646,25 +14646,56 @@ fn harness_table_with_a_row_index_is_a_row_of_nodes() {
     assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
 }
 
-/// Until something else is declared, the set that a lazy sliver announces is all its items.
-fn harness_sliver_list_announces_all_its_items() {
-    let mut list = RenderSliverList::new(7, 40.0);
-    let mut config = SemanticsConfiguration::new();
-    flui_rendering::traits::RenderSliver::describe_semantics_configuration(&list, &mut config);
-    let collection = config.collection().expect("a set");
-    assert_eq!(collection.count(), Some(7));
+/// Until something else is declared, the set that a lazy sliver announces is all its items, under
+/// the label it was given.
+fn harness_sliver_lists_announce_all_their_items() {
+    macro_rules! announces {
+        ($sliver:expr) => {{
+            let mut sliver = $sliver;
+            let label = std::sync::Arc::from("Orders");
+            for impact in [RenderUpdateImpact::SEMANTICS, RenderUpdateImpact::NONE] {
+                assert_eq!(sliver.set_collection_label(Some(&label)), impact);
+            }
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            let collection = config.collection().expect("a set");
+            assert_eq!(
+                (config.label(), collection.count()),
+                (Some("Orders"), Some(7))
+            );
 
-    let label = std::sync::Arc::from("Orders");
-    for impact in [
-        RenderUpdateImpact::SEMANTICS,
-        flui_rendering::RenderUpdateImpact::NONE,
-    ] {
-        assert_eq!(list.set_semantic_set(None), impact);
-        assert_eq!(list.set_collection_label(Some(&label)), impact);
+            for impact in [RenderUpdateImpact::SEMANTICS, RenderUpdateImpact::NONE] {
+                assert_eq!(sliver.set_semantic_set(None), impact);
+            }
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            assert_eq!((config.label(), config.collection()), (None, None));
+        }};
     }
-    let mut config = SemanticsConfiguration::new();
-    flui_rendering::traits::RenderSliver::describe_semantics_configuration(&list, &mut config);
-    assert_eq!(config.collection(), None);
+    use flui_rendering::traits::RenderSliver as _;
+
+    announces!(RenderSliverList::new(7, 50.0));
+    announces!(RenderSliverFixedExtentList::new(50.0, 7));
+    announces!(RenderSliverVariedExtentList::new(
+        Rc::new(varied_extent::Extents::fixed(50.0)),
+        7,
+    ));
+    announces!(RenderSliverGrid::new(
+        SliverGridDelegateWithFixedCrossAxisCount::new(6),
+        7,
+    ));
+    announces!(RenderSliverCarousel::new(
+        CarouselConfig::new(
+            CarouselLayout::uncontained(50.0).expect("a positive extent"),
+            0.0,
+        ),
+        7,
+        CarouselItemFrames::new(),
+    ));
+    announces!(RenderTreeSliver::new(
+        tree_sliver::Tree::flat(7, 50.0).revision(),
+        TreeIndentation::STANDARD,
+    ));
 }
 
 /// A table whose rows go on in another one draws the line between two rows on that edge.
@@ -20254,8 +20285,8 @@ fn family_wrap_flow_table() {
                 harness_table_with_a_row_index_is_a_row_of_nodes,
             ),
             (
-                "sliver_list_announces_all_its_items",
-                harness_sliver_list_announces_all_its_items,
+                "sliver_lists_announce_all_their_items",
+                harness_sliver_lists_announce_all_their_items,
             ),
             (
                 "paragraph_max_lines_of_zero_changes_nothing",
