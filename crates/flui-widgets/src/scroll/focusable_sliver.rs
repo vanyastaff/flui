@@ -6,7 +6,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::CreationSite;
-use flui_foundation::geometry::Axis;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
@@ -101,18 +100,10 @@ impl StatelessView for FocusableSliver {
                 item_count,
                 grid,
             } => {
-                // The axis and direction come from the sliver's own layout, and an
-                // unbuilt row is reached through the enclosing reveal scope, so the
-                // configured axis and position are not read.
                 let config = ListFocusConfig {
-                    item_count: *item_count,
-                    axis: Axis::Vertical,
-                    reversed: false,
-                    position: None,
-                    extent_estimate: 0.0,
                     empty_list_label: self.empty_label.clone(),
-                    sliver: true,
                     grid: *grid,
+                    ..ListFocusConfig::of_sliver(*item_count)
                 };
                 FocusableList::new(config, sliver.clone()).boxed()
             }
@@ -158,7 +149,7 @@ mod sealed {
 }
 
 /// Each built row inside its focus marker, which carries the row's key.
-fn marked(index: usize, row: BoxedView) -> BoxedView {
+pub(super) fn marked(index: usize, row: BoxedView) -> BoxedView {
     BoxedView::new(ListItemFocus::new(index, row, false))
 }
 

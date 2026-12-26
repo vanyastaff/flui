@@ -1,5 +1,6 @@
 //! [`SliverTable`]: a table whose rows are lazy children of the page's viewport (ADR-0538).
 
+mod reveal;
 mod row;
 mod width_record;
 
@@ -20,11 +21,15 @@ use flui_view::element::{
 };
 use flui_view::prelude::*;
 
+use self::reveal::RevealedTable;
+pub use self::reveal::{RevealAlignment, RevealRowError, SliverTableController};
 use self::row::{Columns, Place, RowOfTable};
 use self::width_record::{MeasuredBy, WidthRecord, is_by_content};
+use super::focusable_sliver::marked;
+use super::list_focus::{FocusableList, ListFocusConfig};
 use super::{
-    ItemExtentDelegate, ItemExtentDimensions, PinnedHeaderSliver, SliverMainAxisGroup,
-    SliverToBoxAdapter,
+    ItemExtentDelegate, ItemExtentDimensions, PinnedHeaderSliver, ScrollPositionScope,
+    SliverMainAxisGroup, SliverToBoxAdapter,
 };
 use crate::anchored_box::AnchoredSliver;
 use crate::interaction::{ExcludeFocus, Listener, Offstage};
@@ -94,6 +99,8 @@ pub struct SliverTable {
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
     find_index_by_key: Option<FindIndex>,
+    focusable: bool,
+    controller: Option<SliverTableController>,
     semantics_label: Option<Arc<str>>,
     #[view(site)]
     site: CreationSite,
@@ -147,6 +154,8 @@ impl SliverTable {
             text_baseline: None,
             border: None,
             find_index_by_key: None,
+            focusable: false,
+            controller: None,
             semantics_label: None,
             site: CreationSite::here(),
         }
@@ -219,6 +228,23 @@ impl SliverTable {
         self
     }
 
+    /// Builder: whether the keyboard reaches the rows: one Tab stop for all of them, and the arrow
+    /// keys, Page Up and Down, Home and End between them. A focused row that scrolls out of the window
+    /// keeps its state and the focus. The focus goes to the first focusable cell of a row, or to the row.
+    /// A table with no rows is no Tab stop. They are not reached unless told so.
+    #[must_use]
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Builder: what takes the page to a row by its index.
+    #[must_use]
+    pub fn controller(mut self, controller: SliverTableController) -> Self {
+        self.controller = Some(controller);
+        self
+    }
+
     /// Builder: the name of the table for assistive technology, which is told the number of rows and
     /// columns, and the place of each cell, without it.
     #[must_use]
@@ -248,11 +274,22 @@ impl SliverTable {
 
     /// `list` as the rows of this table. It is no set of its own: the table counts them.
     fn as_rows<R: LazyMultiBoxRender>(&self, list: SliverMultiBoxAdaptor<R>) -> BoxedView {
+        let list = if self.is_focusable() {
+            list.map_children(marked)
+        } else {
+            list
+        };
         let list = list.semantics(SemanticSetMapping::none());
         match self.find_index_by_key.clone() {
             Some(find) => list.find_index_by_key(move |key| find(key)).boxed(),
             None => list.boxed(),
         }
+    }
+
+    /// Whether the rows are a Tab stop. The list node of an empty list announces a list, which is no
+    /// part of a table.
+    fn is_focusable(&self) -> bool {
+        self.focusable && self.row_count > 0
     }
 
     /// The sliver of the data rows.
@@ -316,8 +353,20 @@ impl StatefulView for SliverTable {
     type State = SliverTableState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let widths = WidthRecord::new(ctx.pipeline_owner(), ctx.post_frame_handle());
+        let revealed = Rc::new(RevealedTable::new(
+            widths.rows(),
+            ctx.pipeline_owner(),
+            ctx.post_frame_handle(),
+        ));
+        revealed.set_row_count(self.row_count);
+        if let Some(controller) = &self.controller {
+            controller.attach(&revealed);
+        }
         SliverTableState {
-            widths: WidthRecord::new(ctx.pipeline_owner(), ctx.post_frame_handle()),
+            widths,
+            revealed,
+            controller: self.controller.clone(),
         }
     }
 }
@@ -325,6 +374,10 @@ impl StatefulView for SliverTable {
 /// The state of a [`SliverTable`]: the content widths its rows share.
 pub struct SliverTableState {
     widths: WidthRecord,
+    /// What the controller of the table drives.
+    revealed: Rc<RevealedTable>,
+    /// The controller that was given the table last.
+    controller: Option<SliverTableController>,
 }
 
 impl fmt::Debug for SliverTableState {
@@ -334,6 +387,30 @@ impl fmt::Debug for SliverTableState {
 }
 
 impl ViewState<SliverTable> for SliverTableState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.revealed
+            .set_page(ScrollPositionScope::controller_of(ctx));
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        self.revealed
+            .set_page(ScrollPositionScope::controller_of(ctx));
+    }
+
+    fn did_update_view(&mut self, _old: &SliverTable, new: &SliverTable) {
+        self.revealed.set_row_count(new.row_count);
+        if self.controller == new.controller {
+            return;
+        }
+        if let Some(controller) = self.controller.take() {
+            controller.detach(&self.revealed);
+        }
+        self.controller.clone_from(&new.controller);
+        if let Some(controller) = &self.controller {
+            controller.attach(&self.revealed);
+        }
+    }
+
     fn build(&self, view: &SliverTable, ctx: &dyn BuildContext) -> impl IntoView {
         // Measured where a column is as wide as its content, and there alone.
         let widest = view.widest.clone().filter(|_| is_by_content(&view.columns));
@@ -367,8 +444,20 @@ impl ViewState<SliverTable> for SliverTableState {
                 .child(header);
             slivers.push(PinnedHeaderSliver::new(header).boxed());
         }
-        slivers.push(AnchoredSliver::new(self.widths.rows(), view.rows(&columns)).boxed());
+        let rows = view.rows(&columns);
+        let rows = if view.is_focusable() {
+            FocusableList::new(ListFocusConfig::of_sliver(view.row_count), rows).boxed()
+        } else {
+            rows
+        };
+        slivers.push(AnchoredSliver::new(self.widths.rows(), rows).boxed());
         SliverSemantics::from_configuration(view.configuration())
             .child(SliverMainAxisGroup::new(slivers))
+    }
+
+    fn dispose(&mut self) {
+        if let Some(controller) = self.controller.take() {
+            controller.detach(&self.revealed);
+        }
     }
 }

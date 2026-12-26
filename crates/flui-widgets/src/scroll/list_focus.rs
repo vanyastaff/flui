@@ -37,14 +37,13 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, impl_inherited_view};
 use flui_view::{KeepAliveHandle, KeepAliveLease};
 
+use super::row_place::row_offset;
 use super::{ScrollController, ScrollPositionScope};
 use crate::anchored_box::AnchoredSliver;
 use crate::interaction::focus::Focus;
 use crate::interaction::focus_reveal::{FocusRevealScope, SharedRevealTarget};
 use crate::semantics::{ExcludeSemantics, Semantics, SliverSemantics};
-use flui_objects::{
-    RenderSliverList, RenderSliverVariedExtentList, RenderTreeSliver, SubtreeAnchor,
-};
+use flui_objects::SubtreeAnchor;
 use flui_semantics::{SemanticsConfiguration, SemanticsRole};
 
 // ============================================================================
@@ -299,31 +298,8 @@ impl ListFocusController {
     fn indexed_row_offset(&self, index: usize) -> Option<(f64, f64)> {
         self.inner.laid_out.read(|owner, anchor_id| {
             let (constraints, _) = owner.sliver_layout(anchor_id)?;
-            let mut current = *owner.render_tree().children(anchor_id).first()?;
-            for _ in 0..4 {
-                if let Some(offset) = owner
-                    .render_object::<RenderSliverVariedExtentList>(current)
-                    .and_then(|list| list.reveal_offset(index))
-                    .or_else(|| {
-                        owner
-                            .render_object::<RenderSliverList>(current)
-                            .and_then(|list| list.reveal_offset(index))
-                    })
-                    .or_else(|| {
-                        owner
-                            .render_object::<RenderTreeSliver>(current)
-                            .and_then(|tree| tree.row_offset(index))
-                    })
-                {
-                    return Some((constraints.preceding_scroll_extent, offset));
-                }
-                let children = owner.render_tree().children(current);
-                if children.len() != 1 {
-                    break;
-                }
-                current = children[0];
-            }
-            None
+            let offset = row_offset(owner, anchor_id, index)?;
+            Some((constraints.preceding_scroll_extent, offset))
         })
     }
 
@@ -741,6 +717,24 @@ pub(crate) struct ListFocusConfig {
     pub(crate) sliver: bool,
     /// The rows are grid tiles: the cross-axis arrows move along a row.
     pub(crate) grid: bool,
+}
+
+impl ListFocusConfig {
+    /// The rows are `item_count` children of a sliver. The axis and direction come from the
+    /// sliver's own layout, and an unbuilt row is reached through the enclosing reveal scope, so the
+    /// configured axis and position are not read.
+    pub(crate) fn of_sliver(item_count: usize) -> Self {
+        Self {
+            item_count,
+            axis: Axis::Vertical,
+            reversed: false,
+            position: None,
+            extent_estimate: 0.0,
+            empty_list_label: None,
+            sliver: true,
+            grid: false,
+        }
+    }
 }
 
 /// The list node around a list's rows: one Tab stop, the arrow keys, and the

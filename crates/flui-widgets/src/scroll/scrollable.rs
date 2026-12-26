@@ -72,7 +72,7 @@ use flui_foundation::Listenable;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
-use flui_rendering::pipeline::WeakPipelineCell;
+use flui_rendering::pipeline::{PipelineOwner, WeakPipelineCell};
 use flui_rendering::view::ScrollPosition;
 use flui_view::prelude::StatefulView;
 use flui_view::{
@@ -1651,107 +1651,123 @@ struct RevealMove {
     reversed: bool,
 }
 
-/// The scroll obstruction, in logical pixels, painted in front of `target`
-/// inside the viewport driven by `controller`, and whether that obstruction
-/// sits at the viewport's trailing edge (a reverse-growth sliver inside a
-/// centered viewport flips the leading edge).
+/// Where a render object is in the viewport of a scroll view.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PlaceInViewport {
+    /// How much of the viewport, in logical pixels, stays covered in front of the object by what
+    /// is pinned before it.
+    pub(super) obstruction: f64,
+    /// Whether that is at the viewport's trailing edge: the object grows in reverse, from the
+    /// center of the viewport.
+    pub(super) is_reverse_half: bool,
+    /// Where in the viewport the offset zero is, as a share of its length.
+    pub(super) anchor: f64,
+}
+
+/// The place of `target` in the viewport scrolled by `position`, `None` when it is in none.
 ///
-/// Walks from `target` up the render tree to the `RenderViewport` whose offset
-/// is `controller`'s position:
+/// Walks from `target` up the render tree to the viewport whose offset is `position`:
 /// - Resets across any inner viewport of slivers so a nested scrollable's
 ///   obstructions do not leak into an outer scrollable.
 /// - Counts a lazy list's own sticky header obstruction in front of the
 ///   revealed row (`obstruction_before_item`, which is `0.0` for the header
 ///   itself or rows above the first header).
 /// - Counts preceding siblings inside a `RenderSliverMainAxisGroup`.
-/// - Counts preceding slivers in the matching `RenderViewport` via
-///   `max_scroll_obstruction_extent_before`.
+/// - Counts preceding slivers in the matching viewport.
 ///
 /// The viewport of a `SingleChildScrollView` holds one box, which nothing in it covers, so the walk
-/// ends without a match there: no obstruction.
-fn obstruction_before_target(
-    pipeline: Option<&WeakPipelineCell>,
-    controller: &ScrollController,
+/// ends without a match there.
+pub(super) fn place_in_viewport(
+    owner: &PipelineOwner,
+    position: &ScrollPosition,
     target: flui_foundation::RenderId,
-) -> (f64, bool) {
+) -> Option<PlaceInViewport> {
     use flui_objects::{
         RenderShrinkWrappingViewport, RenderSliverList, RenderSliverMainAxisGroup,
         RenderSliverVariedExtentList, RenderViewport,
     };
     use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
-    let Some(pipeline) = pipeline.and_then(WeakPipelineCell::upgrade) else {
-        return (0.0, false);
-    };
-    let position = controller.position();
-    pipeline
-        .try_with_layout(|owner| {
-            let tree = owner.render_tree();
-            let mut child = target;
-            let mut obstruction = 0.0_f64;
-            while let Some(parent) = tree.parent(child) {
-                if let Some(viewport) =
-                    owner.render_object::<RenderViewport<ScrollPosition>>(parent)
-                {
-                    if viewport.offset().ptr_eq(&position) {
-                        let child_index =
-                            tree.children(parent).iter().position(|&id| id == child)?;
-                        let before = viewport
-                            .max_scroll_obstruction_extent_before(child_index)
-                            .unwrap_or(0.0);
-                        let reverse_half = viewport.center().is_some_and(|c| child_index < c);
-                        return Some((obstruction + before, reverse_half));
-                    }
-                    // Crossed an inner viewport that belongs to a nested
-                    // scrollable: discard its obstructions before continuing
-                    // up to this scrollable's viewport.
-                    obstruction = 0.0;
-                } else if owner
-                    .render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
-                    .is_some()
-                {
-                    // A nested scrollable's viewport too: a scroll view that takes its
-                    // content's size, as an item of a list is.
-                    obstruction = 0.0;
-                } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
-                    if let Some(index) = tree
-                        .get(child)
-                        .and_then(|node| node.parent_data())
-                        .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
-                        .map(|data| data.index)
-                    {
-                        obstruction += list.obstruction_before_item(index);
-                    }
-                } else if let Some(list) =
-                    owner.render_object::<RenderSliverVariedExtentList>(parent)
-                {
-                    if let Some(index) = tree
-                        .get(child)
-                        .and_then(|node| node.parent_data())
-                        .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
-                        .map(|data| data.index)
-                    {
-                        obstruction += list.obstruction_before_item(index);
-                    }
-                } else if owner
-                    .render_object::<RenderSliverMainAxisGroup>(parent)
-                    .is_some()
-                {
-                    for &sibling in tree.children(parent) {
-                        if sibling == child {
-                            break;
-                        }
-                        if let Some((_, geometry)) = owner.sliver_layout(sibling) {
-                            obstruction += geometry.max_scroll_obstruction_extent;
-                        }
-                    }
-                }
-                child = parent;
+    let tree = owner.render_tree();
+    let mut child = target;
+    let mut obstruction = 0.0_f64;
+    while let Some(parent) = tree.parent(child) {
+        let index_in_list = || {
+            tree.get(child)
+                .and_then(|node| node.parent_data())
+                .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
+                .map(|data| data.index)
+        };
+        let before_child = || -> f64 {
+            tree.children(parent)
+                .iter()
+                .take_while(|&&sibling| sibling != child)
+                .filter_map(|&sibling| owner.sliver_layout(sibling))
+                .map(|(_, geometry)| geometry.max_scroll_obstruction_extent)
+                .sum()
+        };
+        if let Some(viewport) = owner.render_object::<RenderViewport<ScrollPosition>>(parent) {
+            if viewport.offset().ptr_eq(position) {
+                let child_index = tree.children(parent).iter().position(|&id| id == child)?;
+                let before = viewport
+                    .max_scroll_obstruction_extent_before(child_index)
+                    .unwrap_or(0.0);
+                return Some(PlaceInViewport {
+                    obstruction: obstruction + before,
+                    is_reverse_half: viewport.center().is_some_and(|c| child_index < c),
+                    anchor: viewport.anchor(),
+                });
             }
-            None
+            // Crossed an inner viewport that belongs to a nested
+            // scrollable: discard its obstructions before continuing
+            // up to this scrollable's viewport.
+            obstruction = 0.0;
+        } else if let Some(viewport) =
+            owner.render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
+        {
+            // A scroll view that takes its content's size, as an item of a list is.
+            if viewport.offset().ptr_eq(position) {
+                return Some(PlaceInViewport {
+                    obstruction: obstruction + before_child(),
+                    is_reverse_half: false,
+                    anchor: 0.0,
+                });
+            }
+            obstruction = 0.0;
+        } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
+            obstruction += index_in_list().map_or(0.0, |index| list.obstruction_before_item(index));
+        } else if let Some(list) = owner.render_object::<RenderSliverVariedExtentList>(parent) {
+            obstruction += index_in_list().map_or(0.0, |index| list.obstruction_before_item(index));
+        } else if owner
+            .render_object::<RenderSliverMainAxisGroup>(parent)
+            .is_some()
+        {
+            obstruction += before_child();
+        }
+        child = parent;
+    }
+    None
+}
+
+/// The scroll obstruction, in logical pixels, painted in front of `target`
+/// inside the viewport driven by `controller`, and whether that obstruction
+/// sits at the viewport's trailing edge ([`place_in_viewport`]); none for a
+/// target that is not in that viewport.
+fn obstruction_before_target(
+    pipeline: Option<&WeakPipelineCell>,
+    controller: &ScrollController,
+    target: flui_foundation::RenderId,
+) -> (f64, bool) {
+    pipeline
+        .and_then(WeakPipelineCell::upgrade)
+        .and_then(|pipeline| {
+            pipeline
+                .try_with_layout(|owner| place_in_viewport(owner, &controller.position(), target))
         })
         .flatten()
-        .unwrap_or((0.0, false))
+        .map_or((0.0, false), |place| {
+            (place.obstruction, place.is_reverse_half)
+        })
 }
 
 /// The unobstructed viewport span along the scroll axis after removing
