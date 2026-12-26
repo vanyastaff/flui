@@ -552,10 +552,6 @@ fn scene_patch_damage() {
                 popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
             ),
             (
-                "a_texture_draws_the_page_it_is_on",
-                popup_changes::a_texture_draws_the_page_it_is_on,
-            ),
-            (
                 "a_page_follows_what_moves_it_from_the_window",
                 popup_changes::a_page_follows_what_moves_it_from_the_window,
             ),

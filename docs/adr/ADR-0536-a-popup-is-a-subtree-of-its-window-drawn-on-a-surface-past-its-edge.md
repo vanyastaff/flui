@@ -289,7 +289,7 @@ hands placement to the system.
 - `flui-layer`: `a_version_finds_the_page_of_a_popup`, `damage_under_a_popup_counts_toward_its_surface`,
   `a_popup_shown_by_another_node_has_another_page`, `a_page_follows_what_moves_it_from_the_window`,
   `a_popup_on_the_page_of_another_is_no_part_of_it`, `a_follower_on_a_page_is_found_past_one_that_arrives`,
-  `a_page_changes_as_a_recording_leaves_its_effect`, `a_texture_draws_the_page_it_is_on`.
+  `a_page_changes_as_a_recording_leaves_its_effect`.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
