@@ -443,8 +443,11 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 - **The frame's graph** (`FrameGraph` over `RenderGraph`, [ADR-0414], [ADR-0429]) orders the passes of filters,
   shadows, offscreens and blends before replay, and lends their textures. Clip masks and a blend's copy of its
   destination come from the pool instead.
-- **3D scenes** record on the encode worker, draw identical instances together, and keep the image of a still
-  scene in the window's cache ([ADR-0432], [ADR-0434], [ADR-0435], [ADR-0473]).
+- **A 3D scene runs a plan of up to four passes**: a shadow map, the opaque draws, the translucent ones and their
+  composite ([ADR-0542]). What one pass alone touches comes from the attachments the 2D passes take in turn, which
+  hold no memory on a tile-based GPU; what a later pass reads the scenes keep. The passes record on the encode
+  worker, identical instances are drawn together, and the image of a still scene stays in the window's cache
+  ([ADR-0432], [ADR-0434], [ADR-0435], [ADR-0473]).
 
 ### Damage and the retained image
 
@@ -591,7 +594,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501] |
 | Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
 | Layers, filters, backdrops | [ADR-0099], [ADR-0230], [ADR-0437], [ADR-0447], [ADR-0468], [ADR-0506] |
-| 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473] |
+| 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542] |
 | External surfaces | [ADR-0444] |
 | Surfaces, colour, pacing, backends | [ADR-0063], [ADR-0244], [ADR-0256], [ADR-0356], [ADR-0404], [ADR-0462], [ADR-0495], [ADR-0500] |
 | Goldens | [ADR-0400] |
@@ -685,3 +688,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0528]: ../../docs/adr/ADR-0528-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md
 [ADR-0530]: ../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md
 [ADR-0540]: ../../docs/adr/ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md
+[ADR-0542]: ../../docs/adr/ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md

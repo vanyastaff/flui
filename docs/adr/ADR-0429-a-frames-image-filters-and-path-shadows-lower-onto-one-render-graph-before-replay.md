@@ -3,6 +3,8 @@
 - **Status:** Accepted (2026-12-10)
 - **Revised:** 2026-12-20: §1 and §3 state `replay::ReplayResources` on `FramePainter` beside
   `GpuResources` as the owner of `FrameGraph` (ADR-0458 §3 M12)
+- **Revised:** 2026-12-25: a four-sample attachment and a depth are no target of the graph: the 3D scenes that had
+  them left it for a plan of their own ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md))
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -43,7 +45,7 @@ allocation and without moving replay's draw-order walk?
 - Aliasing across stages and filters: the peak of a chain, and of a frame of chains, is what the
   compiler can prove live at once, not what each helper held.
 - Every attachment's load and store from the one compiler: a write is stored only for a later
-  reader, an MSAA target resolved in its pass and a depth target are discarded.
+  reader and discarded otherwise.
 - Zero heap allocations on a warm frame for lowering, compiling and materializing
   (`warm_frame_allocations`).
 - Replay stays a synchronous walk of `draw_order` (ADR-0414 §3); the graph decides targets and
@@ -64,8 +66,9 @@ allocation and without moving replay's draw-order walk?
 ## Decision
 
 Chosen option: 2, because it is the only one whose compiler sees every intermediate of a frame
-while replay keeps its walk and its zero-allocation warm path; option 5 builds on it and is left
-for the MSAA and depth passes still off the graph.
+while replay keeps its walk and its zero-allocation warm path. What option 5 asks for is met outside the
+graph: the four-sample and depth attachments one pass alone touches come from a cache of their own
+(ADR-0454 §3, ADR-0542 §2).
 
 ### §1 Lowering
 
@@ -152,8 +155,8 @@ returns, on every exit.
 - Neutral, because `PassKind::Copy` is back on the graph for a backdrop's snapshot and copy.
 - Bad, because packing matches exact descriptors: chains of different sizes in one frame share no
   slot (a frame of two chains and a filtered path shadow binds 123 474 of 238 422 bytes).
-- Bad, because clip masks, SSAA tiles, the backdrop copy of an advanced blend and the 3D scenes
-  still take pool textures or graphs of their own ([gaps](../gaps.md)).
+- Bad, because clip masks and the backdrop copy of an advanced blend still take pool textures
+  ([gaps](../gaps.md)).
 
 ### Confirmation
 
@@ -174,8 +177,8 @@ returns, on every exit.
 - `painter::tests::frame_graph::an_intermediate_is_stored_only_for_a_later_reader`, and the same
   assertion in each test above: every transient write stores if and only if a later pass reads
   it, and its first write clears.
-- `graph::tests::synthesizes_tbdr_discard_and_aliases_disjoint_transients`: an MSAA target
-  resolved in its pass and a depth target are discarded.
+- `graph::tests::synthesizes_tbdr_discard_and_aliases_disjoint_transients`: a colour output no later pass
+  reads is discarded; `graph::tests::a_transient_drawn_over_is_kept_and_loaded_not_cleared`.
 - `warm_frame_allocations` drives `testing::measure_warm_render_graph` through `FrameGraph::begin`,
   a nested path shadow, a three-stage chain, a layer with two filters and `finish`: no allocation.
 - `tests::path_shadow_readback`, the filter, colour-matrix, layer-blend and layer-effect readback
@@ -214,7 +217,7 @@ returns, on every exit.
 
 - Good, because on tile-based GPUs a `TRANSIENT_ATTACHMENT` texture never reaches memory, which
   the compiler can prove for a discarded MSAA or depth target.
-- Neutral, because it needs those targets on the graph first (the 3D scenes, SSAA, clip masks).
+- Neutral, because no stage on the graph has such a target.
 
 ## More information
 

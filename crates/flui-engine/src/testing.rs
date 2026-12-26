@@ -190,7 +190,6 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         width: 64,
         height: 64,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        sample_count: 1,
     };
 
     let mut warmed = false;
