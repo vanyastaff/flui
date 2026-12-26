@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::PopupId;
-use flui_platform::popup::PopupEvent;
+use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
     WindowHandler,
@@ -49,6 +49,8 @@ pub enum HandlerCall {
     SurfaceChanged(SurfaceChange),
     /// [`WindowHandler::popup`], with the popup and what became of it.
     Popup(PopupId, PopupEvent),
+    /// [`WindowHandler::popup_surface_changed`], with the popup and the change.
+    PopupSurfaceChanged(PopupId, PopupSurfaceChange),
     /// [`WindowHandler::back_requested`].
     BackRequested,
 }
@@ -263,6 +265,11 @@ impl WindowHandler for RecordingWindowHandler {
         }) {
             reaction(change);
         }
+    }
+
+    fn popup_surface_changed(&self, id: PopupId, change: PopupSurfaceChange) {
+        let call = HandlerCall::PopupSurfaceChanged(id, change);
+        self.calls.borrow_mut().push(call);
     }
 
     fn popup(&self, id: PopupId, event: PopupEvent) {

@@ -2244,6 +2244,12 @@ mod owner_tests {
         fn back_requested(&self) {}
 
         fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+        fn popup_surface_changed(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::popup::PopupSurfaceChange,
+        ) {
+        }
     }
 
     #[test]
