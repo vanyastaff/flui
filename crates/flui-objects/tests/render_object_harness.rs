@@ -14619,6 +14619,33 @@ fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
     );
 }
 
+/// A row of a larger table is a node of its own under any parent, and so is each of its cells.
+fn harness_table_with_a_row_index_is_a_row_of_nodes() {
+    let mut config = SemanticsConfiguration::new();
+    RenderBox::describe_semantics_configuration(&RenderTable::new(1), &mut config);
+    assert!(!config.is_semantics_boundary());
+
+    let mut row = RenderTable::new(1);
+    let _ = row.set_row_index(std::num::NonZeroUsize::new(3));
+    RenderBox::describe_semantics_configuration(&row, &mut config);
+    assert_eq!(config.role(), SemanticsRole::Row);
+    assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
+}
+
+/// Until something else is declared, the set that a lazy sliver announces is all its items.
+fn harness_sliver_list_announces_all_its_items() {
+    let mut list = RenderSliverList::new(7, 40.0);
+    let mut config = SemanticsConfiguration::new();
+    flui_rendering::traits::RenderSliver::describe_semantics_configuration(&list, &mut config);
+    let collection = config.collection().expect("a set");
+    assert_eq!(collection.count(), Some(7));
+
+    let _ = list.set_semantic_set(None);
+    let mut config = SemanticsConfiguration::new();
+    flui_rendering::traits::RenderSliver::describe_semantics_configuration(&list, &mut config);
+    assert_eq!(config.collection(), None);
+}
+
 /// A table whose rows go on in another one draws the line between two rows on that edge.
 fn harness_table_draws_the_line_it_shares_with_another() {
     let side = |color| BorderSide::new(color, 2.0, BorderStyle::Solid);
@@ -20191,6 +20218,14 @@ fn family_wrap_flow_table() {
             (
                 "table_draws_the_line_it_shares_with_another",
                 harness_table_draws_the_line_it_shares_with_another,
+            ),
+            (
+                "table_with_a_row_index_is_a_row_of_nodes",
+                harness_table_with_a_row_index_is_a_row_of_nodes,
+            ),
+            (
+                "sliver_list_announces_all_its_items",
+                harness_sliver_list_announces_all_its_items,
             ),
             (
                 "paragraph_max_lines_of_zero_changes_nothing",

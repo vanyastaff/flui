@@ -818,8 +818,8 @@ fn the_semantics_tree_is_a_table_of_rows_of_cells() {
             };
             let index = row.row_index().expect("each row says which it is");
             assert_eq!(
-                (row.role(), index == 0),
-                (Role::Row, of_header),
+                (row.role(), row.position_in_set(), index == 0),
+                (Role::Row, None, of_header),
                 "{described}"
             );
             let row_cells = children(&tree, row);
