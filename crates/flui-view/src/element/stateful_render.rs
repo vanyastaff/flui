@@ -194,8 +194,9 @@ where
     }
 
     fn drop_state(&mut self) {
-        self.state = None;
-        self.publication = Publication::default();
+        // Declared first, so it drops second, also when the state's destructor panics.
+        let _published = std::mem::take(&mut self.publication);
+        drop(self.state.take());
     }
 
     fn on_activate(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {

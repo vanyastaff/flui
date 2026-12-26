@@ -532,8 +532,8 @@ pub trait ElementBase: Any + 'static {
     /// recurse into child unmounts.
     fn unmount(&mut self, owner: &mut crate::ElementOwner<'_>);
 
-    /// Drops the state of this element and the values it published for its descendants, and
-    /// keeps its view.
+    /// Drops the state of this element and the values its `provide` published, and
+    /// keeps its view, which is what an inherited element publishes.
     ///
     /// Called once, after [`unmount`](Self::unmount), the unmount hooks and the observation of
     /// the removal, when the element has left the tree and no ID resolves to it. The state goes

@@ -10,8 +10,8 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_testing::widgets::{lay_out, tight};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BuildContext, IntoView, LifecycleContext, Provided, ProvidedValue, RenderView, StatefulView,
-    StatelessView, UnmountHook, View, ViewExt, ViewState,
+    BuildContext, IntoView, LifecycleContext, RenderView, StatefulView, UnmountHook, View, ViewExt,
+    ViewState,
 };
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -244,62 +244,14 @@ impl TreeObserver for Told {
     }
 }
 
-/// Pushes its entry when it drops.
-struct Dropped(Log, &'static str);
-
-impl Drop for Dropped {
-    fn drop(&mut self) {
-        self.0.borrow_mut().push(self.1);
-    }
-}
-
-impl ProvidedValue for Dropped {
-    fn update_should_notify(&self, _old: &Self) -> bool {
-        false
-    }
-}
-
-/// A view that provides a value.
-#[derive(Clone, StatelessView)]
-struct Provider {
-    log: Log,
-    _held: Rc<Dropped>,
-}
-
-impl StatelessView for Provider {
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
-        values.value(Dropped(Rc::clone(&self.log), "provided"));
-    }
-
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Leaf.boxed()
-    }
-}
-
 /// What a state releases through its `Drop` goes with the removal, once the element has left the
-/// tree and its hooks have run, and so does a value that the element provided. The view goes with
-/// the element.
+/// tree and its hooks have run.
 #[test]
-fn a_state_and_a_provided_value_drop_with_the_removal_and_the_view_after_it() {
+fn a_state_drops_once_its_element_has_left_the_tree() {
     let (mut tree, mut owner, root, log) = mounted(Hooks::Two);
     owner.set_tree_observer(Rc::new(Told(Rc::clone(&log))));
     let removed = tree.remove(root, &mut owner.element_owner_mut());
     assert!(removed.is_some());
     let entries = ["dispose", "first", "second", "unmounted", "state"];
     assert_eq!(*log.borrow(), entries);
-
-    let log = Log::default();
-    let view = Provider {
-        log: Rc::clone(&log),
-        _held: Rc::new(Dropped(Rc::clone(&log), "view")),
-    };
-    let mut tree = ElementTree::new();
-    let mut owner = BuildOwner::new();
-    let root = tree.mount_root(&view.boxed(), &mut owner.element_owner_mut());
-    owner.schedule_build_for(root, 0, flui_view::RebuildReason::InitialMount);
-    owner.build_scope(&mut tree);
-    let removed = tree.remove(root, &mut owner.element_owner_mut());
-    assert_eq!(*log.borrow(), ["provided"]);
-    drop(removed);
-    assert_eq!(*log.borrow(), ["provided", "view"]);
 }

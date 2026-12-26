@@ -410,8 +410,8 @@ where
     )]
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {}
 
-    /// Drops what the element owns apart from its view: the state and the values it published for
-    /// its descendants. The last thing of a removal, once `on_unmount` and the unmount hooks have
+    /// Drops what the element owns apart from its view: the state and the values its `provide`
+    /// published. The last thing of a removal, once `on_unmount` and the unmount hooks have
     /// run and no ID resolves to the element.
     ///
     /// Default is a no-op. A behavior that owns such a value overrides it.
@@ -1175,8 +1175,9 @@ where
     }
 
     fn drop_state(&mut self) {
-        self.state = None;
-        self.publication = Publication::default();
+        // Declared first, so it drops second, also when the state's destructor panics.
+        let _published = std::mem::take(&mut self.publication);
+        drop(self.state.take());
     }
 
     /// Run `ViewState::activate` under the same containment shape as
