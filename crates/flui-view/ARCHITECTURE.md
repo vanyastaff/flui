@@ -322,7 +322,7 @@ fails leaves none of the handlers it registered in the interaction lane
 (ADR-0494, `a_creation_that_fails_leaves_no_target`), and an update that panics none of those it
 registered before (`a_configured_view_leaves_no_target_whether_its_update_fails_or_not`).
 
-A removal always finishes: a destructor of the application's that panics stops
+A removal always finishes: a destructor of a state, or of a value it published, that panics stops
 nothing, and the first such panic goes on once the whole subtree has left
 (`ElementTree::remove_subtree`), or everything the frame's last sweep unmounts
 (`BuildOwner::finalize_tree`). A keyed child whose render object cannot be
@@ -331,6 +331,18 @@ other, and one another parent was taking is unmounted at once
 (`a_wake_that_panics_strands_no_keyed_child`). A removal that cleans up after a failure destroys
 its own panic instead, so the first failure is the one that is recorded and the
 error view still takes the place (`contain_cleanup`).
+
+What leaves the tree is disposed in the removal and destroyed after the frame
+([ADR-0541](../../docs/adr/ADR-0541-a-removed-element-is-disposed-in-the-build-and-its-memory-is-freed-after-the-frame.md)):
+`dispose`, the unmount hooks, `ElementUnmounted` and the drop of the state come in the build, and the
+`ElementNode` with its view waits in `BuildOwner` (a `Retired<ElementNode>`), as its render object does in
+`PipelineCell`. `WidgetsBinding::free_retired` destroys them one at a time with the tree not borrowed, the
+last to leave first, so a parent lets go of the views it shares with its children before they are destroyed.
+What the sweep of the inactive elements unmounts counts as older than what the same frame's build removed
+(`Retired::end_pass`), for the same reason. A test that removes elements from a bare `BuildOwner` takes them
+with `BuildOwner::take_retired`. Pinned by flui-runtime's
+`a_removed_view_is_destroyed_after_the_scene_is_handed_over` and
+`a_nested_view_is_destroyed_one_level_at_a_time`.
 
 **Reason:** a child that failed is in no child list, so nothing would ever take
 it out: its key would answer for the next mount of the same view, which panics

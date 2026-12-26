@@ -411,9 +411,13 @@ impl PipelineCell {
             .unwrap_or_else(|removed| removed.refuse())
     }
 
-    /// Removes the render subtree rooted at `id` and drops the removed render
-    /// objects outside this cell's borrow, so their `Drop` implementations
-    /// (and any delegates they own) can read the pipeline cleanly.
+    /// Removes the render subtree rooted at `id` and answers how many nodes left. The removed
+    /// render objects wait for [`free_retired`](Self::free_retired) (ADR-0541).
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of a node's `detach`, or of the wake of the parent it left, once
+    /// the whole subtree is out.
     #[must_use]
     pub fn remove_render_object(&self, id: flui_foundation::RenderId) -> usize {
         let removed = self.with_mut(|owner| owner.take_removed_render_object(id));

@@ -585,3 +585,63 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
     });
     cell.with(|owner| assert!(!owner.render_tree().contains(inner)));
 }
+
+/// Asks its cell for the owner, to write, when it drops.
+#[derive(Debug)]
+struct ComesBack {
+    pipeline: std::rc::Weak<RefCell<Option<PipelineCell>>>,
+    left: Rc<std::cell::Cell<Option<usize>>>,
+}
+
+impl Drop for ComesBack {
+    fn drop(&mut self) {
+        let Some(slot) = self.pipeline.upgrade() else {
+            return;
+        };
+        let pipeline = slot.borrow().clone().expect("the test filled it");
+        let nodes = pipeline.with_mut(|owner| owner.render_tree().len());
+        self.left.set(Some(nodes));
+    }
+}
+
+impl flui_foundation::inspect::Inspect for ComesBack {
+    fn kind(&self) -> &'static str {
+        "ComesBack"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for ComesBack {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// The destructor of a render object that is freed may take the owner to write.
+#[test]
+fn a_freed_render_object_finds_its_pipeline_not_borrowed() {
+    let (cell, top, _) = parent_of_rows(1, &DropLog::default());
+    let slot = Rc::new(RefCell::new(Some(cell.clone())));
+    let left = Rc::new(std::cell::Cell::new(None));
+    let object: BoxedRenderObject = Box::new(ComesBack {
+        pipeline: Rc::downgrade(&slot),
+        left: Rc::clone(&left),
+    });
+    let id = cell
+        .with_mut(|owner| owner.insert_child_render_object(top, object))
+        .expect("live parent");
+
+    assert_eq!(cell.remove_render_object(id), 1);
+    assert_eq!(left.get(), None, "it waits");
+    let waiting = cell.free_retired(std::num::NonZeroUsize::MAX, &mut |kind, _| {
+        panic!("the destructor of {kind} fails");
+    });
+    assert_eq!((waiting, left.get()), (0, Some(2)));
+}
