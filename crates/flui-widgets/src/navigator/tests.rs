@@ -3,12 +3,14 @@
 //! Every test here constructs a `RouteHistory` and nothing else. No element tree,
 //! no build owner, no render pipeline, no overlay.
 
+use std::any::Any;
 use std::rc::Rc;
 
 use std::cell::RefCell;
 
 use super::binding::RouteBinding;
 use super::history::RouteHistory;
+use super::pop_scope::PopOutcome;
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 
 // ============================================================================

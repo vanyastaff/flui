@@ -10,7 +10,7 @@ use flui::material::ElevatedButton;
 use flui::view::{Signal, SignalWriteExt as _};
 use flui::widgets::{
     AnimatedSize, Dismissible, Draggable, EditableText, Focus, Form, GestureDetector,
-    InteractiveViewer, Listener, MouseRegion, PageView, PopScope, RawButton,
+    InteractiveViewer, Listener, MouseRegion, PageView, PopOutcome, PopScope, RawButton,
     RawTextField, RefreshIndicator, Semantics,
 };
 

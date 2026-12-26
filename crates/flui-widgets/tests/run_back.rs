@@ -26,7 +26,7 @@ use flui_widgets::__test_access::LocalHistoryEntry;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Offstage, Outlet, PageError, PageHandle, PageTransitions, ParallaxPageTransition,
-    PopScope, Restore, SizedBox,
+    PopOutcome, PopScope, Restore, SizedBox,
 };
 
 use crate::navigator::local_history::HandleProbe;
@@ -134,7 +134,9 @@ impl StatelessView for Bar {
         PopScope::new(SizedBox::new(10.0, 10.0))
             .can_pop(!(index && self.seen.index_refuses.get()))
             .on_pop_invoked(move |_ctx, pop| {
-                let left = (top && pop.outcome() == PopOutcome::Popped).then(|| seen.on_leave.take()).flatten();
+                let left = (top && pop.outcome() == PopOutcome::Popped)
+                    .then(|| seen.on_leave.take())
+                    .flatten();
                 if let Some(left) = left {
                     left();
                 }

@@ -20,7 +20,7 @@ use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationOp, NavigationRefused, RouteParseError};
 use flui_view::navigation::{OpenDeclarations, OpenUrlRefused, OpenedUrl};
 use flui_widgets::prelude::*;
-use flui_widgets::{AnimatedBuilder, PopScope, Restore, SizedBox, Stack};
+use flui_widgets::{AnimatedBuilder, PopOutcome, PopScope, Restore, SizedBox, Stack};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -455,7 +455,9 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
                         let invoked = Rc::clone(&invoked);
                         PopScope::new(page)
                             .can_pop(false)
-                            .on_pop_invoked(move |_ctx, pop| invoked.borrow_mut().push(pop.outcome()))
+                            .on_pop_invoked(move |_ctx, pop| {
+                                invoked.borrow_mut().push(pop.outcome())
+                            })
                             .into_view()
                             .boxed()
                     }
@@ -477,7 +479,7 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
     assert_eq!(stack(&captured), [AppRoute::Home, AppRoute::Note { id: 1 }]);
     assert_eq!(
         *invoked.borrow(),
-        [false],
+        [PopOutcome::Refused],
         "the scope heard the refused pop"
     );
 }
@@ -1171,5 +1173,5 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
     );
     settle(&mut host);
     assert_eq!(stack(&captured), [AppRoute::Home]);
-    assert_eq!(*root_invoked.borrow(), [false]);
+    assert_eq!(*root_invoked.borrow(), [PopOutcome::Refused]);
 }

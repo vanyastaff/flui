@@ -198,8 +198,8 @@ pub(crate) fn navigator_of_then_push_from_a_route_build_does_not_deadlock() {
 /// `PopScope` — ADR-0019's deferred veto, landed via the route's `PopEntry`
 /// registry. A `can_pop(false)` scope makes
 /// `maybe_pop` refuse-and-report-handled — the route stays, and every scope
-/// hears `on_pop_invoked(false)`. A programmatic `pop()` is **not** blocked
-/// (`canPop` guards the user's back navigation, not code) and reports `true`.
+/// hears `PopOutcome::Refused`. A programmatic `pop()` is **not** blocked
+/// (`canPop` guards the user's back navigation, not code) and reports `Popped`.
 /// Unmounting the scope deregisters it: the next `maybe_pop` pops normally.
 ///
 /// Red-check: drop the `vetoes_pop` arm from `pop_disposition_of_top` — the
@@ -208,9 +208,9 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     use std::cell::Cell;
 
     use flui_widgets::PageRoute;
-    use flui_widgets::PopScope;
+    use flui_widgets::{PopOutcome, PopScope};
 
-    let outcomes: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let outcomes: Rc<RefCell<Vec<PopOutcome>>> = Rc::new(RefCell::new(Vec::new()));
     let blocking = Rc::new(Cell::new(true));
 
     let built = Built::default();
@@ -237,7 +237,7 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     );
     assert_eq!(
         outcomes.borrow_mut().as_slice(),
-        [false],
+        [PopOutcome::Refused],
         "the scope heard the refusal"
     );
 
@@ -247,7 +247,7 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     assert_eq!(handle.route_ids().len(), 1, "pop() ignores can_pop");
     assert_eq!(
         outcomes.borrow_mut().as_slice(),
-        [false, true],
+        [PopOutcome::Refused, PopOutcome::Popped],
         "the scope heard the successful pop"
     );
 }
