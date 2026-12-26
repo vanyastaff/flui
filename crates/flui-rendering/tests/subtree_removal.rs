@@ -365,7 +365,12 @@ fn a_removal_batch_whose_scope_unwinds_still_marks_the_parent() {
 
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             cell.with_batched_removals(top, || {
-                cell.with_mut(|owner| owner.remove_render_object(row));
+                if removed_node_panics {
+                    // Its destructor runs in a removal through the owner, not through the cell.
+                    cell.with_mut(|owner| owner.remove_render_object(row));
+                } else {
+                    assert_eq!(cell.remove_render_object(row), 1);
+                }
                 panic!("a hook of the batch panics");
             })
         }))
@@ -644,4 +649,66 @@ fn a_freed_render_object_finds_its_pipeline_not_borrowed() {
         panic!("the destructor of {kind} fails");
     });
     assert_eq!((waiting, left.get()), (0, Some(2)));
+}
+
+/// Panics when it is asked what kind it is.
+#[derive(Debug)]
+struct Unnamed {
+    log: DropLog,
+}
+
+impl Drop for Unnamed {
+    fn drop(&mut self) {
+        self.log.borrow_mut().push("unnamed");
+    }
+}
+
+impl flui_foundation::inspect::Inspect for Unnamed {
+    fn kind(&self) -> &'static str {
+        panic!("it has no kind")
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for Unnamed {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// A render object that panics as it is asked its kind, which naming a failure needs, stops none
+/// of the rest from being freed.
+#[test]
+fn a_render_object_whose_kind_panics_is_freed_with_the_rest() {
+    let log = DropLog::default();
+    let (cell, top, _) = parent_of_rows(1, &log);
+    let unnamed: BoxedRenderObject = Box::new(Unnamed {
+        log: Rc::clone(&log),
+    });
+    let ids = cell.with_mut(|owner| {
+        [object("before", &log), unnamed].map(|object| {
+            owner
+                .insert_child_render_object(top, object)
+                .expect("live parent")
+        })
+    });
+    for id in ids {
+        assert_eq!(cell.remove_render_object(id), 1);
+    }
+
+    let mut told = Vec::new();
+    let waiting = cell.free_retired(std::num::NonZeroUsize::MAX, &mut |kind, payload| {
+        let text = flui_foundation::panic::payload_text(&*payload).map(str::to_owned);
+        told.push((kind, text));
+    });
+    assert_eq!(waiting, 0);
+    assert_eq!(*log.borrow(), ["unnamed", "before"]);
+    assert_eq!(told, [("render object", Some("it has no kind".to_owned()))]);
 }

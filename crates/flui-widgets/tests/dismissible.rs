@@ -216,15 +216,15 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                     let late: Vec<_> = log
                         .records()
                         .iter()
-                        .filter_map(|record| record.field("panic_message"))
+                        .filter_map(|record| {
+                            Some((record.field("destroyed")?, record.field("panic_message")?))
+                        })
                         .collect();
-                    assert_eq!(late.len(), 1, "it is reported once: {log}");
-                    assert!(
-                        late[0].starts_with("destroying a removed `")
-                            && late[0].contains("Dismissible")
-                            && late[0].ends_with("intentional dismissal capture retirement panic"),
-                        "by the view it came from: {log}"
-                    );
+                    let [(destroyed, message)] = late.as_slice() else {
+                        panic!("it is reported once: {log}");
+                    };
+                    assert!(destroyed.contains("Dismissible"), "by its view: {log}");
+                    assert_eq!(*message, "intentional dismissal capture retirement panic");
                 } else {
                     // Queued updates own the retired event source until their final post-frame
                     // callback drops it. The updates are accepted when the frame publishes the

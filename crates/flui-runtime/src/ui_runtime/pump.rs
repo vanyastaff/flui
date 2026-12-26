@@ -199,9 +199,11 @@ impl UiRuntime {
     /// reachable: `tests/ui/render_frame_is_private.rs` pins the private-method
     /// diagnostic, beside a valid host pump caller (`tests/compiler_guards.rs`).
     ///
-    /// Last, whatever the outcome, the elements and render objects that left the trees are freed
+    /// Then, whatever the outcome, the elements and render objects that left the trees are freed
     /// (ADR-0541): their hooks ran and their states dropped where they left, and the destructors
-    /// of their views and render objects run here, after the scene is handed to `sink`.
+    /// of their views and render objects run here, after the scene is handed to `sink`. They run
+    /// before the turn looks at its deadlines and answers who waits for it to settle, so what a
+    /// destructor asks for counts in both.
     ///
     /// The clock is read once. That instant is the scheduler's frame
     /// timestamp and the time the UI runtime's `Vsync` controllers tick at
@@ -215,7 +217,7 @@ impl UiRuntime {
         clock: &mut dyn FrameClockSource,
         sink: &mut dyn FrameSink,
     ) -> FrameOutcome {
-        self.then_free_retired(|ui_runtime| ui_runtime.pump_entered(clock, sink))
+        self.pump_entered(clock, sink)
     }
 
     fn pump_entered(
@@ -291,7 +293,7 @@ impl UiRuntime {
         if !admitted {
             return outcome.unwrap_or_else(|failure| failure.raise());
         }
-        self.finish_owner_activity(outcome, DeadlineWork::Observe)
+        self.finish_owner_activity(self.free_retired_after(outcome), DeadlineWork::Observe)
     }
 
     /// A wake that runs no frame: clear the scheduler's frame latch, drain
@@ -312,10 +314,6 @@ impl UiRuntime {
     /// failure preserves ready tasks and retries their wake delivery.
     /// What the turn took out of a tree is freed at its end, as after a frame.
     pub fn pump_background(&mut self) {
-        self.then_free_retired(|ui_runtime| ui_runtime.run_background_turn());
-    }
-
-    fn run_background_turn(&self) {
         self.begin_recorded_input();
         self.deliver_input_records();
         let mut turn = None;
@@ -335,7 +333,7 @@ impl UiRuntime {
         if !admitted {
             return outcome.unwrap_or_else(|failure| failure.raise());
         }
-        self.finish_owner_activity(outcome, DeadlineWork::Poll);
+        self.finish_owner_activity(self.free_retired_after(outcome), DeadlineWork::Poll);
     }
 
     /// Commit the owner inbox at the Idle boundary and report whether the

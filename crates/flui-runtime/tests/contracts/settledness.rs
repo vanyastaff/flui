@@ -1134,3 +1134,57 @@ fn an_owner_dispatch_answers_the_settled_waits_of_a_host_without_a_half() {
     assert_eq!(outcome.end, WaitEnd::Unsatisfied);
     assert_eq!(outcome.scope, SettleScope::RuntimeOnly);
 }
+
+/// A turn that ends by destroying a removed view is not settled when the destructor asks for a
+/// frame: the wait it would have answered holds on until that frame ran.
+#[test]
+fn a_turn_is_judged_settled_after_its_late_destructors_ran() {
+    /// Asks for a frame when it is destroyed.
+    struct Asks(flui_scheduler::PostFrameHandle);
+
+    impl Drop for Asks {
+        fn drop(&mut self) {
+            self.0.schedule_frame().expect("the owner is live");
+        }
+    }
+
+    #[derive(Clone, flui_view::StatelessView)]
+    struct Root {
+        _asks: Rc<Asks>,
+    }
+
+    impl flui_view::StatelessView for Root {
+        fn build(&self, _: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
+            flui_widgets::SizedBox::square(10.0)
+        }
+    }
+
+    let clock = ManualClock::new();
+    let (mut runtime, agent, window) = idle_runtime(&clock, false);
+    runtime.enter(|runtime| runtime.widgets().detach_root_widget());
+    let root = Root {
+        _asks: Rc::new(Asks(runtime.owner_frame().post_frame_handle())),
+    };
+    runtime.attach_root_widget(&root).expect("the root mounts");
+    drop(root);
+    let (mut runtime, _agent, window) = run_until_idle(&clock, (runtime, agent, window));
+
+    let mut settled = window
+        .call::<WaitSettled>(settled_params(window.id(), 1_000))
+        .expect("the inbox has room");
+    runtime.enter(|runtime| runtime.widgets().detach_root_widget());
+    let mut turn = |settled: &mut AgentAnswer<WaitOutcome>| {
+        clock.advance(Duration::from_millis(16));
+        let _ = runtime.pump(&mut SampledClock(clock.now()), &mut Shown);
+        settled.try_take()
+    };
+    assert!(
+        turn(&mut settled).is_none(),
+        "the destructor's frame is still owed"
+    );
+    let outcome = (0..16)
+        .find_map(|_| turn(&mut settled))
+        .expect("answered once it ran")
+        .expect("an answer");
+    assert_eq!(outcome.end, WaitEnd::Satisfied);
+}

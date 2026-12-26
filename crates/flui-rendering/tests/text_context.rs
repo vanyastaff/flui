@@ -293,7 +293,8 @@ fn show_the_page(text: &TextContextHandle, scene: &mut SceneHost) -> (PipelineOw
 
 /// What takes a page away leaves the context no more of its texts than it keeps for a page that
 /// comes back: the frame without it, which measures nothing, a frame whose layout fails, one whose
-/// layout fails while it settles before the frame, and the end of its pipeline, which no frame
+/// layout fails while it settles before the frame, the end of its pipeline, and the freeing of what
+/// was taken away (ADR-0541), which no frame
 /// follows.
 #[test]
 fn a_page_taken_away_leaves_the_context_its_bound_of_texts() {
@@ -315,6 +316,16 @@ fn a_page_taken_away_leaves_the_context_its_bound_of_texts() {
     let (owner, _) = show_the_page(&text, &mut SceneHost::new());
     drop(owner);
     left("the end of its pipeline");
+
+    let (owner, page) = show_the_page(&text, &mut SceneHost::new());
+    let pipeline = PipelineCell::new(owner);
+    let removed = pipeline.remove_render_object(page);
+    assert_eq!(idle(&text), 0, "what waits to be freed holds them");
+    let count = |nodes| std::num::NonZeroUsize::new(nodes).expect("not zero");
+    let failed = &mut |kind, _| panic!("the destructor of {kind} fails");
+    assert_eq!(pipeline.free_retired(count(removed - 1), failed), 1);
+    assert_eq!(pipeline.free_retired(count(1), failed), 0);
+    left("the freeing of the last of it");
 
     type Failing = fn(&PipelineCell) -> bool;
     let failing: [(&str, Failing); 2] = [

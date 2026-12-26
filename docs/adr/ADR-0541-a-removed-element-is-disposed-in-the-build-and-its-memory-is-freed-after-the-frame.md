@@ -180,11 +180,16 @@ The close of a presentation, the drop of its owners and a memory-pressure notice
   the `State` or of a value it published goes on out of the removal once the subtree has left, the first of
   several, and each of them drops under `FirstPanic::retire`.
 - A late destructor runs under `FirstPanic::retire`, one value at a time. The rest of the portion is destroyed,
-  and the first panic is reported at once through `UiRuntime::report_contained_panic`, with the type of the
-  view or render object that raised it. It does not join the build's recovered panics, which the next frame
-  discards. It fails no frame and stops no reconcile. For a view this is a change: today its panic goes on out
-  of the removal. A render object's is recorded against its element today.
-- At a close the first panic goes on once every value is destroyed.
+  and the first panic of a presentation is reported at once as a contained
+  `FrameFailureKind::DestructorPanic`, with the type of the view or the kind of the render object, which every
+  `FrameFailureDetail` policy tells; the others are logged by that name. It does not join the build's recovered
+  panics, which the next frame discards. It fails no frame and stops no reconcile. For a view this is a change:
+  today its panic goes on out of the removal. A render object's is recorded against its element today.
+- The values are freed before the turn reads its deadlines and answers who waits for it to settle, so a frame
+  that a late destructor asks for counts in both.
+- Under test the report is kept, and the next pump, verb or end raises it unless the test takes it
+  (`take_destructor_panics`), as a paint panic is (ADR-0478 §5).
+- At a close the first panic, that of the detach among them, goes on once every value is destroyed.
 
 ### §5 Global keys
 

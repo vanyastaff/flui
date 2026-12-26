@@ -7,7 +7,7 @@ use super::presentation_lifecycle::HostLifecycle;
 use super::{DEFAULT_COMMAND_CAPACITY, UiRuntime, UiRuntimeError};
 use crate::frame_failure::{
     FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
-    FrameFailureReport, PanicText,
+    FrameFailureReport,
 };
 use crate::presentation::{PresentationState, PresentationWindow, RuntimeCapabilities};
 use crate::presentation_forest::PresentationForest;
@@ -439,24 +439,7 @@ impl UiRuntime {
         address: flui_foundation::PresentationAddress,
         payload: &(dyn std::any::Any + Send),
     ) {
-        self.report_contained(address, None, payload);
-    }
-
-    /// [`Self::report_contained_panic`]; `destroyed` names the removed view or render object the
-    /// panic came from, when it is a late destructor's (ADR-0541 §4).
-    pub(super) fn report_contained(
-        &self,
-        address: flui_foundation::PresentationAddress,
-        destroyed: Option<&str>,
-        payload: &(dyn std::any::Any + Send),
-    ) {
         let (message, internal_invariant) = self.frame_failure_detail.get().panic_text(payload);
-        let message = match (destroyed, message) {
-            (Some(owner), PanicText::Verbatim(text)) => PanicText::Verbatim(
-                format!("destroying a removed `{owner}`: {text}").into_boxed_str(),
-            ),
-            (_, message) => message,
-        };
         if address.ui_runtime_id != self.id {
             return;
         }
@@ -781,6 +764,22 @@ impl UiRuntime {
                     internal_invariant,
                     panic_message = %message,
                     "application callback panic contained; the ui_runtime keeps running"
+                );
+            }
+            FrameFailureKind::DestructorPanic {
+                destroyed,
+                message,
+                internal_invariant,
+            } => {
+                tracing::error!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    ui_runtime_id = report.address.ui_runtime_id.as_u64(),
+                    internal_invariant,
+                    destroyed,
+                    panic_message = %message,
+                    "the destructor of a removed view or render object panicked; the rest of \
+                     what was removed is destroyed"
                 );
             }
         }));

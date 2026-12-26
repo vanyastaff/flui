@@ -5,7 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::ViewKey;
+use flui_foundation::geometry::Size;
 use flui_foundation::observe::{ElementUnmounted, TreeObserver};
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
 use flui_runtime::sink::SubmitVerdict;
 use flui_runtime::testing::ScriptedSink;
@@ -14,7 +16,7 @@ use flui_view::{
     BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, LifecycleContext, RebuildHandle,
     RebuildReason, StatefulView, StatelessView, UnmountHook, View, ViewExt, ViewState,
 };
-use flui_widgets::{Column, SizedBox};
+use flui_widgets::{Column, CustomPaint, SizedBox};
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
 
@@ -229,15 +231,18 @@ fn a_late_destructor_that_panics_fails_no_frame() {
         row(&Log::default(), logging(&log, "last")),
     ]);
     let mut runtime = runtime(&shown);
-    let reports: Rc<RefCell<Vec<String>>> = Rc::default();
+    let reports: Rc<RefCell<Vec<(&str, String)>>> = Rc::default();
     let seen = Rc::clone(&reports);
     runtime.set_frame_failure_detail(flui_runtime::frame_failure::FrameFailureDetail::Verbatim);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         assert_eq!(report.disposition, FailureDisposition::Contained);
-        let FrameFailureKind::CallbackPanic { message, .. } = &report.kind else {
-            panic!("not a callback's: {report:?}");
+        let FrameFailureKind::DestructorPanic {
+            destroyed, message, ..
+        } = &report.kind
+        else {
+            panic!("not a destructor's: {report:?}");
         };
-        seen.borrow_mut().push(message.to_string());
+        seen.borrow_mut().push((*destroyed, message.to_string()));
     })));
 
     shown.clear();
@@ -246,9 +251,9 @@ fn a_late_destructor_that_panics_fails_no_frame() {
     assert_eq!(*log.borrow(), ["last", "failing", "failing", "first"]);
     assert_eq!(
         *reports.borrow(),
-        [format!(
-            "destroying a removed `{}`: the view's destructor fails",
-            std::any::type_name::<Row>()
+        [(
+            std::any::type_name::<Row>(),
+            "the view's destructor fails".to_owned()
         )]
     );
 
@@ -382,4 +387,116 @@ fn a_nested_view_is_destroyed_one_level_at_a_time() {
     let _ = pump(&mut runtime, &mut ScriptedSink::always_presents());
     assert_eq!(depth.destroyed.get(), LEVELS);
     assert_eq!(depth.most.get(), 1);
+}
+
+/// Runs a closure when the last render object that paints with it is destroyed.
+struct Paints(#[expect(dead_code, reason = "held for its destructor")] OnDrop);
+
+impl std::fmt::Debug for Paints {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Paints").finish_non_exhaustive()
+    }
+}
+
+impl CustomPainter for Paints {
+    fn paint(&self, _: &mut CustomPaintContext<'_>) {}
+
+    fn should_repaint(&self, _: &dyn CustomPainter) -> bool {
+        false
+    }
+}
+
+/// A row whose render object, freed after its view, runs `late` when it is destroyed.
+fn painted(late: OnDrop) -> BoxedView {
+    CustomPaint::new()
+        .painter(Paints(late))
+        .size(Size::new(10.0, 10.0))
+        .boxed()
+}
+
+/// Every turn that can take something out of a tree frees it, whatever the turn does then: one
+/// that runs no frame, and a pump that panics, whose panic goes on.
+#[test]
+fn every_turn_frees_what_left_the_trees() {
+    let log = Log::default();
+    let rows = || {
+        vec![
+            row(&Log::default(), logging(&log, "view")),
+            painted(logging(&log, "render object")),
+        ]
+    };
+
+    let shown = Shown::new(rows());
+    let mut detached = runtime(&shown);
+    shown.rows.borrow_mut().clear();
+    detached.enter(|runtime| runtime.widgets().detach_root_widget());
+    assert!(log.borrow().is_empty(), "nothing is destroyed yet");
+    detached.pump_background();
+    assert_eq!(*log.borrow(), ["view", "render object"]);
+    log.borrow_mut().clear();
+
+    let shown = Shown::new(rows());
+    let mut unwinding = runtime(&shown);
+    unwinding
+        .owner_frame()
+        .post_frame_handle()
+        .schedule(|_| panic!("the callback fails"))
+        .expect("the owner takes it");
+    shown.clear();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pump(&mut unwinding, &mut ScriptedSink::always_presents())
+    }))
+    .expect_err("the panic goes on");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*unwound),
+        Some("the callback fails")
+    );
+    assert_eq!(*log.borrow(), ["view", "render object"]);
+}
+
+/// A close whose detach fails still destroys the views and the render objects with their owners
+/// there and neither tree borrowed, and ends with the first failure.
+#[test]
+fn a_close_that_fails_still_destroys_what_left_while_its_trees_stand() {
+    #[derive(Clone, StatefulView)]
+    struct Fails;
+    struct FailsState(#[expect(dead_code, reason = "held for its destructor")] OnDrop);
+    impl StatefulView for Fails {
+        type State = FailsState;
+
+        fn create_state(&self, _: &dyn LifecycleContext) -> FailsState {
+            FailsState(OnDrop(Box::new(|| panic!("the state's destructor fails"))))
+        }
+    }
+    impl ViewState<Fails> for FailsState {
+        fn build(&self, _: &Fails, _: &dyn BuildContext) -> impl IntoView {
+            SizedBox::new(10.0, 10.0)
+        }
+    }
+
+    let shown = Shown::new(Vec::new());
+    let found: Rc<RefCell<Vec<KeyLookup>>> = Rc::default();
+    let late = || {
+        let (key, found) = (shown.key.clone(), Rc::clone(&found));
+        OnDrop(Box::new(move || {
+            found.borrow_mut().push(key.current_element());
+        }))
+    };
+    shown
+        .rows
+        .borrow_mut()
+        .extend([row(&Log::default(), late()), Fails.boxed(), painted(late())]);
+    let mut runtime = runtime(&shown);
+    shown.rows.borrow_mut().clear();
+
+    let closing = runtime.presentation_id();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.close_presentation_entered(closing)
+    }))
+    .expect_err("the failure goes on");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*unwound),
+        Some("the state's destructor fails")
+    );
+    assert_eq!(*found.borrow(), [KeyLookup::NotMounted; 2]);
 }

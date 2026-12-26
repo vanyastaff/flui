@@ -379,6 +379,8 @@ fn owner_local_write_paths() {
         ],
     );
 }
+#[path = "destructor_panic.rs"]
+mod destructor_panic;
 mod ownership_table;
 #[path = "paint_panic.rs"]
 mod paint_panic;

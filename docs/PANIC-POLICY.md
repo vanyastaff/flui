@@ -93,6 +93,7 @@ the AppKit and UIKit entries that have none, the end of the process
 | An input handler, post-frame callback, lifecycle observer, command, or close-request handler | one `CallbackPanic` report; the UI runtime and the process run on |
 | Layout, or a frame segment around paint | one `frame_failure` report per failure; the frame is retried with backoff, at most one attempt per `FAILURE_RETRY_CAP` (1 s) once the streak is long |
 | A render object's `paint` or `paint_effects` | the frame is presented with the object's box filled and its subtree left out; one `PaintPanic` report per streak of panics; the object is painted again on its own invalidation (ADR-0478) |
+| The destructor of a removed view or render object, run once the frame is out | the frame is shown and the rest of what was removed is destroyed; one `DestructorPanic` report for each window's turn, the others are logged (ADR-0541) |
 | The engine's own recording of a display list or an effect layer | the frame is presented without it; one `CallbackPanic` report; it is recorded again once its content, its transform or its textures change (ADR-0540) |
 | Anything else of the engine's frame | one `CallbackPanic` report; the frame is not presented, the engine's caches start empty, and the window draws again at its next change (ADR-0305 §7) |
 | Closing a UI runtime that is not the last | one `CallbackPanic` report; the rest is destroyed without further `dispose` calls, each destructor contained |

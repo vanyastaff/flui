@@ -456,8 +456,9 @@ impl PipelineCell {
                 break;
             };
             freed = true;
-            let kind = node.kind();
             let mut failure = FirstPanic::new();
+            // `Inspect::kind` is the application's too.
+            let kind = failure.contain(|| node.kind()).unwrap_or("render object");
             failure.retire(node);
             if let Some(payload) = failure.into_payload() {
                 on_panic(kind, payload);

@@ -20,6 +20,10 @@ mod plugin_pipeline_layout;
 #[path = "plugin_pipeline_paint_panic.rs"]
 mod plugin_pipeline_paint_panic;
 
+#[cfg(feature = "app-plugin")]
+#[path = "plugin_pipeline_removal.rs"]
+mod plugin_pipeline_removal;
+
 #[path = "refused_entries.rs"]
 mod refused_entries;
 

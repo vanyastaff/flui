@@ -124,6 +124,17 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             None,
             *internal_invariant,
         ),
+        FrameFailureKind::DestructorPanic {
+            destroyed,
+            message,
+            internal_invariant,
+        } => (
+            LogEntryKind::CallbackPanic,
+            kept(message),
+            Some(format!("destructor of {destroyed}")),
+            None,
+            *internal_invariant,
+        ),
         FrameFailureKind::SegmentPanic {
             message,
             phase,
@@ -508,6 +519,20 @@ mod tests {
                 ),
             ),
             (
+                FrameFailureKind::DestructorPanic {
+                    destroyed: "app::Row",
+                    message: PanicText::Redacted,
+                    internal_invariant: false,
+                },
+                FrameFailureDetail::Redacted,
+                (
+                    LogEntryKind::CallbackPanic,
+                    Some("destructor of app::Row"),
+                    None,
+                    false,
+                ),
+            ),
+            (
                 FrameFailureKind::DeviceLost {
                     recovery: DeviceRecovery::Pending,
                 },
@@ -525,7 +550,9 @@ mod tests {
         for (seq, (kind, detail, (entry_kind, site, message, invariant))) in (1_u64..).zip(cases) {
             let dropped = !matches!(
                 kind,
-                FrameFailureKind::SamplingPanic { .. } | FrameFailureKind::CallbackPanic { .. }
+                FrameFailureKind::SamplingPanic { .. }
+                    | FrameFailureKind::CallbackPanic { .. }
+                    | FrameFailureKind::DestructorPanic { .. }
             );
             let disposition = if dropped {
                 FailureDisposition::FrameDropped

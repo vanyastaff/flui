@@ -12,7 +12,8 @@
 //!
 //! An entry's `message` and `path` follow the application's failure-detail policy: the panic's
 //! text and the element path in a debug build, absent in a release build unless the application
-//! asked for them; `site` names a step of the framework and is always kept.
+//! asked for them; `site` names a step of the framework or a type of the program and is always
+//! kept.
 
 use crate::tree::WindowId;
 
@@ -31,7 +32,8 @@ vocabulary! {
         /// frame went on.
         ViewPanic => "view_panic",
         /// An application callback (a press, a gesture, a post-frame callback, a command)
-        /// panicked outside a frame; the runtime went on.
+        /// panicked outside a frame, or the destructor of a view or render object that a frame
+        /// removed; the runtime went on.
         CallbackPanic => "callback_panic",
         /// A panic escaped a frame's build, layout, paint or scene step; the frame was dropped.
         FramePanic => "frame_panic",
@@ -76,8 +78,9 @@ pub struct LogEntry {
     )]
     pub message: Option<String>,
     /// Where it happened: the lifecycle hook (`build`), the frame step (`pipeline`), the paint
-    /// site (`layer_update`), the sampling stage (`animation`) or what the GPU refused
-    /// (`out_of_memory`).
+    /// site (`layer_update`), the sampling stage (`animation`), what the GPU refused
+    /// (`out_of_memory`) or the removed view or render object whose destructor panicked
+    /// (`destructor of app::Row`).
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

@@ -3,61 +3,69 @@
 use std::any::Any;
 use std::num::NonZeroUsize;
 
-use flui_foundation::PresentationId;
-use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch, discard_payload};
 
 use super::UiRuntime;
+use crate::frame_failure::FrameFailureKind;
 use crate::presentation::PresentationState;
 
 impl UiRuntime {
-    /// Runs `operation`, one that can take elements out of a tree, and then frees what it took out,
-    /// whatever its outcome. A panic of `operation` goes on after that.
-    pub(super) fn then_free_retired<T>(&mut self, operation: impl FnOnce(&mut Self) -> T) -> T {
-        let mut failure = FirstPanic::new();
-        let result = failure.contain(|| operation(self));
-        failure.contain(|| self.free_retired());
-        failure.resume();
-        result.expect("BUG: an operation that did not finish holds its panic")
+    /// [`Self::free_retired`] at the end of a turn that ended with `outcome`, which stays the
+    /// first failure of the turn.
+    pub(super) fn free_retired_after<T>(
+        &self,
+        outcome: Result<T, CaughtPanic>,
+    ) -> Result<T, CaughtPanic> {
+        match (outcome, catch(|| self.free_retired())) {
+            (Ok(_), Err(failure)) | (Err(failure), _) => Err(failure),
+            (Ok(value), Ok(())) => Ok(value),
+        }
     }
 
     /// Frees every element and render object that left a tree of this runtime, with neither
     /// tree borrowed.
     ///
     /// A destructor that panics keeps no other from running and fails no frame: the first in a
-    /// presentation is reported against it, by the view or render object it came from.
+    /// presentation is reported against it, by the view or render object it came from, and the
+    /// others are logged.
     fn free_retired(&self) {
         self.enter(|ui_runtime| {
             for presentation in ui_runtime.presentations.iter() {
                 let mut first = None;
-                presentation.free_retired(&mut |owner, payload| {
+                presentation.free_retired(&mut |destroyed, payload| {
                     if first.is_none() {
-                        first = Some((owner, payload));
+                        first = Some((destroyed, payload));
                     } else {
+                        tracing::error!(
+                            destroyed,
+                            "another destructor of a removed view or render object panicked"
+                        );
                         discard_payload(payload);
                     }
                 });
-                if let Some((owner, payload)) = first {
-                    ui_runtime.report_late_destructor(presentation.id(), owner, payload);
+                if let Some((destroyed, payload)) = first {
+                    ui_runtime.report_destructor_panic(presentation, destroyed, &*payload);
+                    discard_payload(payload);
                 }
             }
         });
     }
 
-    fn report_late_destructor(
+    fn report_destructor_panic(
         &self,
-        presentation_id: PresentationId,
-        owner: &'static str,
-        payload: Box<dyn Any + Send>,
+        presentation: &PresentationState,
+        destroyed: &'static str,
+        payload: &(dyn Any + Send),
     ) {
-        self.report_contained(
-            flui_foundation::PresentationAddress {
-                ui_runtime_id: self.id,
-                presentation_id,
+        let (message, internal_invariant) = self.frame_failure_detail.get().panic_text(payload);
+        self.report_frame_failure(
+            presentation,
+            FrameFailureKind::DestructorPanic {
+                destroyed,
+                message,
+                internal_invariant,
             },
-            Some(owner),
-            &*payload,
         );
-        discard_payload(payload);
     }
 }
 
