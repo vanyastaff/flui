@@ -1590,3 +1590,223 @@ fn a_long_text_answers_for_the_boxes_and_the_sizing_it_is_asked_with() {
         ask(&long(), &mut fresh, &double, &large)
     );
 }
+
+/// Spans and boxes of one paragraph: each piece of text in its size, `□` standing for the next
+/// box.
+fn paragraph(
+    pieces: &[(&str, TextStyle)],
+    sizes: &[(f32, f32)],
+) -> (Vec<(String, Option<TextStyle>)>, Vec<InlineBoxSpec>) {
+    let spans: Vec<(String, Option<TextStyle>)> = pieces
+        .iter()
+        .map(|(text, style)| (text.replace('□', "\u{FFFC}"), Some(style.clone())))
+        .collect();
+    let joined: String = spans.iter().map(|(text, _)| text.as_str()).collect();
+    let boxes = joined
+        .match_indices('\u{FFFC}')
+        .zip(sizes)
+        .map(|((offset, _), &(width, height))| at_byte(offset, width, height))
+        .collect();
+    (spans, boxes)
+}
+
+fn size(size: f64) -> TextStyle {
+    TextStyle::new().with_font_size(size)
+}
+
+/// A line an ellipsis cuts is as tall as what it shows: every box and every span of it, and
+/// none of what the ellipsis stands for. Each cut paragraph is as tall as the one that holds
+/// only what it shows.
+#[test]
+fn a_cut_line_is_as_tall_as_what_it_shows() {
+    let (text, large) = (size(16.0), size(48.0));
+    let long = "b".repeat(40);
+    let long = long.as_str();
+    let tall = (6.0, 100.0);
+    // What is cut, its boxes, and what a line shows of it, whose boxes are the first ones.
+    type Row<'a> = (
+        &'a str,
+        Vec<(&'a str, TextStyle)>,
+        Vec<(f32, f32)>,
+        Vec<(&'a str, TextStyle)>,
+        Vec<(f32, f32)>,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a box the ellipsis stands for",
+            vec![("aaaa□", text.clone()), (long, text.clone())],
+            vec![(200.0, 100.0)],
+            vec![("aaaa", text.clone())],
+            vec![],
+        ),
+        (
+            "a box before all the text",
+            vec![("□", text.clone()), (long, text.clone())],
+            vec![tall],
+            vec![("□a", text.clone())],
+            vec![tall],
+        ),
+        (
+            "a taller span the ellipsis starts in",
+            vec![("aaaaaa", text.clone()), ("BBBBBBBBBBBB", large.clone())],
+            vec![],
+            vec![("a", text.clone())],
+            vec![],
+        ),
+        (
+            "boxes alone in their spans",
+            vec![
+                ("aa", text.clone()),
+                ("□", size(30.0)),
+                ("□", size(50.0)),
+                (long, text.clone()),
+            ],
+            vec![(5.0, 5.0), (5.0, 5.0)],
+            vec![("aa", text.clone()), ("□", size(30.0)), ("□", size(50.0))],
+            vec![(5.0, 5.0), (5.0, 5.0)],
+        ),
+        (
+            "a larger span after a box",
+            vec![
+                ("□", text.clone()),
+                ("BB", large.clone()),
+                (long, text.clone()),
+            ],
+            vec![(5.0, 5.0)],
+            vec![("□", text.clone()), ("BB", large)],
+            vec![(5.0, 5.0)],
+        ),
+        (
+            "a span with a line height of its own",
+            vec![("aa", size(16.0).with_height(3.0)), (long, text)],
+            vec![],
+            vec![("aa", size(16.0).with_height(3.0))],
+            vec![],
+        ),
+    ];
+    let mut context = context();
+    let mut height = |pieces: &[(&str, TextStyle)], sizes: &[(f32, f32)], cut: bool| {
+        let (spans, boxes) = paragraph(pieces, sizes);
+        let spec = ParagraphSpec {
+            max_lines: cut.then_some(1),
+            overflow: if cut {
+                TextOverflow::Ellipsis
+            } else {
+                TextOverflow::Visible
+            },
+            wrap: cut,
+            ..spec(&spans, &boxes, 80.0)
+        };
+        context.shape(&spec).expect("lays out").metrics().height
+    };
+    for (name, pieces, sizes, shown, shown_sizes) in rows {
+        let (cut, whole) = (
+            height(&pieces, &sizes, true),
+            height(&shown, &shown_sizes, false),
+        );
+        assert!(near(cut, whole), "{name}: {cut} and {whole}");
+    }
+}
+
+/// The root of a cut line's height is the box of the first span that has text, whatever the
+/// paragraph's own size is, also where that text is a break alone: an empty span before it
+/// gives none.
+#[test]
+fn a_cut_line_stands_on_the_box_of_the_first_text() {
+    let long = "b".repeat(40);
+    let long = long.as_str();
+    let rows = [
+        (
+            "a break",
+            vec![("\n", size(10.0)), ("a", size(12.0)), (long, size(30.0))],
+        ),
+        (
+            "a break after an empty span",
+            vec![
+                ("", size(30.0)),
+                ("\n", size(10.0)),
+                ("a", size(12.0)),
+                (long, size(30.0)),
+            ],
+        ),
+    ];
+    for (name, pieces) in rows {
+        let (spans, _) = paragraph(&pieces, &[]);
+        let cut = ParagraphSpec {
+            font_size: 30.0,
+            max_lines: Some(2),
+            overflow: TextOverflow::Ellipsis,
+            ..spec(&spans, &[], 38.0)
+        };
+        let height = context().shape(&cut).expect("lays out").metrics().height;
+        assert!(near(height, 12.0 + 14.4), "{name}: {height}");
+    }
+}
+
+/// Lines an ellipsis cuts in a box too low for them are tried again with one more line than
+/// fit: the last of them is lower where what made it high is hidden.
+#[test]
+fn a_cut_text_keeps_a_line_that_is_lower_once_it_is_the_last() {
+    let (spans, boxes) = paragraph(&[("aa\nbbbb□\ncc", size(16.0))], &[(60.0, 100.0)]);
+    let cut = ParagraphSpec {
+        overflow: TextOverflow::Ellipsis,
+        max_height: Some(40.0),
+        ..spec(&spans, &boxes, 100.0)
+    };
+    let height = context().shape(&cut).expect("lays out").metrics().height;
+    assert!(near(height, 38.4), "two lines: {height}");
+}
+
+/// The foot of the first line's text is the foot of that line where no box hangs from it, the
+/// break that ends it included.
+#[test]
+fn the_ideographic_baseline_of_a_line_without_a_box_is_its_foot() {
+    let (spans, _) = paragraph(
+        &[("aa", size(16.0)), ("\n", size(60.0)), ("bb", size(16.0))],
+        &[],
+    );
+    let laid = context()
+        .shape(&spec(&spans, &[], 200.0))
+        .expect("lays out");
+    let metrics = laid.metrics();
+    let under = metrics.ideographic_baseline - metrics.alphabetic_baseline;
+    assert!(under > 10.0, "{under} under the baseline");
+}
+
+/// The first line of text that ends at hard breaks alone has its own box below the baseline,
+/// not what another line's ellipsis says is hidden.
+#[test]
+fn a_first_line_cut_at_a_hard_break_leaves_its_own_hidden_text_out() {
+    let pieces = [
+        ("x□aaaaaaaaaaaaaaaaaaaaaaaa", size(16.0)),
+        ("BB", size(60.0)),
+        ("\nshort", size(16.0)),
+    ];
+    let (spans, boxes) = paragraph(&pieces, &[(5.0, 5.0)]);
+    let cut = ParagraphSpec {
+        wrap: false,
+        overflow: TextOverflow::Ellipsis,
+        ..spec(&spans, &boxes, 100.0)
+    };
+    let metrics = context().shape(&cut).expect("lays out").metrics();
+    let under = metrics.ideographic_baseline - metrics.alphabetic_baseline;
+    assert!(under < 8.0, "{under} under the baseline");
+}
+
+/// Boxes a right-to-left line shows count towards its height when the ones it hides come first
+/// in the order they are seen.
+#[test]
+fn a_cut_right_to_left_line_is_as_tall_as_the_boxes_it_shows() {
+    let pieces = [("□□□□□□□□□□□□□□□□□□□□", size(16.0))];
+    let mut sizes = vec![(10.0, 10.0); 20];
+    sizes[0] = (10.0, 100.0);
+    let (spans, boxes) = paragraph(&pieces, &sizes);
+    let cut = ParagraphSpec {
+        direction: TextDirection::Rtl,
+        max_lines: Some(1),
+        overflow: TextOverflow::Ellipsis,
+        ..spec(&spans, &boxes, 80.0)
+    };
+    let height = context().shape(&cut).expect("lays out").metrics().height;
+    assert!(height > 100.0, "{height}");
+}
