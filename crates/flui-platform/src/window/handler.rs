@@ -99,6 +99,8 @@ pub trait WindowHandler {
     ///
     /// Positions count from the corner of the popup's page, in logical pixels. It is delivered in
     /// the window's causal FIFO, in order with the window's own input, and answered as that is.
+    /// A drag over the popup is the window's: it is reported through [`input`](Self::input), at a
+    /// point of the window's content.
     fn popup_input(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult;
 
     /// The window published a new [`WindowState`](crate::WindowState): one

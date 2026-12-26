@@ -20,8 +20,9 @@ pub struct Corner {
 /// Where a compositor is asked to place a popup, and what it may change where that has no room.
 ///
 /// It holds less than a [`PopupPlacement`](super::PopupPlacement): a fallback on the other axis
-/// than the first side's, the margin to the edge of the area and the slack before a popup flips
-/// back have no counterpart there, and the compositor goes without them.
+/// than the first side's, the choice of the roomiest side for a popup that fits on none, the margin to
+/// the edge of the area and the slack before a popup flips back have no counterpart there, and the
+/// compositor goes without them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Positioner {
@@ -37,7 +38,8 @@ pub struct Positioner {
     pub offset: Offset<f64>,
     /// Whether it may go to the opposite side, along the horizontal and the vertical axis.
     pub flip: [bool; 2],
-    /// Whether it may move along the edge it hangs from, by axis.
+    /// Whether it may move, by axis: along the edge it hangs from, and over the anchor under
+    /// [`NoFit::Overlap`].
     pub slide: [bool; 2],
     /// Whether it may be cut to the room there is, by axis.
     pub resize: [bool; 2],
@@ -45,8 +47,8 @@ pub struct Positioner {
 
 impl PopupPage {
     /// The page as a compositor is asked to place it: on the first side listed, aligned to the
-    /// anchor along it, flipped where the opposite side is listed too, and cut under
-    /// [`NoFit::Shrink`].
+    /// anchor along it, flipped where the opposite side is listed too, and under
+    /// [`NoFit::Shrink`] cut to the room there is, or else moved over the anchor.
     #[must_use]
     pub fn positioner(&self) -> Positioner {
         let placement = &self.placement;
@@ -99,7 +101,8 @@ impl PopupPage {
                 Offset::new(gap, 0.0)
             },
             flip: [flips && !vertical, flips && vertical],
-            slide: [vertical, !vertical],
+            // A page that keeps its size may cover its anchor: it moves away from the edge too.
+            slide: [vertical || !resize, !vertical || !resize],
             resize: [resize; 2],
         }
     }

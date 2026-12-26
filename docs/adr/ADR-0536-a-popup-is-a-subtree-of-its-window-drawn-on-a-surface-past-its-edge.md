@@ -128,7 +128,8 @@ hands placement to the system.
    reading direction applied first: the first side is the anchor edge with the gravity away from it
    (the frame lists the side the popup is on first, so the remembered side is kept), the alignment is
    the anchor's corner along that edge with a slide, a fallback on the opposite side of the same axis is
-   a flip, and `NoFit::Shrink` is a resize. A fallback on the other axis, the margin and the slack before
+   a flip, `NoFit::Shrink` is a resize, and `NoFit::Overlap` a slide on both axes. A fallback on the other
+   axis, the choice of the roomiest side for a page that fits on none, the margin and the slack before
    flipping back (`FLIP_BACK_SLACK`) have no positioner field: the host drops them, and the parity row
    says so. The size requested is the one the page takes in its layout under the output's limit, so a page
    whose content changes asks again, and until the answer stands at its own size where it was placed. A page

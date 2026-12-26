@@ -61,10 +61,10 @@ fn a_placement_maps_to_the_positioner_it_means() {
 }
 
 /// A fallback on the opposite side is a flip on that axis alone, the popup slides along the edge
-/// it hangs from, and `NoFit::Shrink` lets it be cut. A fallback on the other axis and the margin
+/// it hangs from, and `NoFit::Shrink` lets it be cut while `NoFit::Overlap` lets it cover the anchor. A fallback on the other axis and the margin
 /// change nothing: a positioner holds neither.
 ///
-/// Red-check: flip for any fallback listed.
+/// Red-check: flip for any fallback listed, or slide along the edge alone under `NoFit::Overlap`.
 #[test]
 fn a_positioner_says_what_may_change_and_drops_the_rest() {
     use PlacementSide::{Above, Below, End, Start};
@@ -85,6 +85,7 @@ fn a_positioner_says_what_may_change_and_drops_the_rest() {
             assert_eq!(asked(dropped, direction), plain, "{side:?}");
             let whole = asked(alone.no_fit(NoFit::Overlap), direction);
             assert_eq!(whole.resize, [false; 2], "{side:?}");
+            assert_eq!(whole.slide, [true; 2], "{side:?}");
         }
     }
 }
