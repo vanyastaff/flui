@@ -10,7 +10,10 @@
   without a shaping ([ADR-0452](/docs/adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)).
 - **`flui-painting`**: `LongTextPainter::placeholder_rect`, and `ParagraphSpec::inline_boxes` with its
   `InlineBoxSpec` for a caller that shapes a paragraph itself. `TextLayoutError` gains `PlaceholderCount`,
-  `InvalidPlaceholderSize` and `InvalidPlaceholderOffset`.
+  `InvalidPlaceholderSize`, `InvalidPlaceholderBaseline` and `InvalidPlaceholderOffset`. `PlaceholderSpan::TEXT` is
+  the character a placeholder is in a text.
+- **`flui-painting`**: no widget measures a child for a placeholder yet. A `RichText` or a `RenderParagraph` whose text
+  holds a `PlaceholderSpan::measured` fails its layout with `PlaceholderCount`; `PlaceholderSpan::fixed` works there.
 - **`flui-painting`**: `text_boundaries::line_break_between`, whether a line may end between two characters by
   UAX #14.
 
@@ -20,7 +23,9 @@
   span. `with_child` and `with_children` take text spans as before. `TextSpan::visit` visits text spans alone.
 - **`flui-painting`**: breaking: `PlaceholderSpan` states who sizes its box (`size`, a `PlaceholderSize`) beside
   its `alignment` and `baseline`, and `PlaceholderDimensions` is what was measured for one, `width`, `height` and
-  `baseline_offset`. `PlaceholderSpan::fixed` and `measured` replace `new` and `with_baseline`. The serialized
+  `baseline_offset`, each a public field: `PlaceholderDimensions::new` is gone, and so are the methods `width`, `height`,
+  `alignment`, `area` and `aspect_ratio` of both types. `PlaceholderSpan::fixed` and `measured` replace `new` and
+  `with_baseline`. `InlineSpan::Placeholder` holds an `Arc<PlaceholderSpan>`; `InlineSpan::from` makes one. The serialized
   form of a placeholder, and of a span with children, changes with them.
 - **`flui-painting`**: breaking: `TextSpan::link_covers_text` is `link_covers_content`: a link that holds only a
   placeholder is a link.

@@ -116,7 +116,8 @@ pub struct TextPainter {
     pub(super) layout_cache: Option<TextLayoutCache>,
 
     /// What the next shaping starts from: a text measured before it is laid out, or the buffers of
-    /// an outdated layout. A painter holds this or `layout_cache`, not both, unless it is asked
+    /// an outdated layout. A painter holds this or `layout_cache`, not both, unless its text has boxes
+    /// and was asked about around others than the layout has, or it is asked
     /// under fonts or a sizing its layout is not of, or in a box its label does not answer for.
     next_shaping: NextShaping,
 }

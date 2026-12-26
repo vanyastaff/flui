@@ -227,11 +227,12 @@ A placeholder is one U+FFFC of the text and one inline box of its layout (`parle
 ADR-0452). Its span states the box's size, or the measurement gives it, one for each measured placeholder in
 ordinal order; another count is `TextLayoutError::PlaceholderCount`. Where the boxes stand is part of
 what the text is shaped from, and how large they are only ends and places the lines: a layout asked for with
-boxes of other sizes takes the shaping, sets them (`Shaping::take_boxes`) and is broken again once. An intrinsic
-width is asked with other boxes than a layout, so it is read from the probe, never from the committed
-layout's lines. A line is as tall as the boxes it shows (`shape/line_boxes.rs`), and
+boxes of other sizes takes the shaping, sets them (`Shaping::take_boxes`) and is broken again. An intrinsic
+width may be asked with other boxes than the layout has: the committed layout answers one asked with its own, and
+the probe any other. A line is as tall as the boxes it shows (`shape/line_boxes.rs`), and
 `TextPainter::placeholder_rects` reads them where the shown lines have them (`shape/box_rects.rs`): `None` for
-one a line limit cuts or an ellipsis hides. A text with a box is never a label.
+one a line limit cuts or an ellipsis hides. The ideographic baseline stays at the foot of the first line's
+text where a box hangs below it (`LineBoxes::under_text`). A text with a box is never a label.
 
 The painter's cache keys on the context's collection and its
 `FontCollection::generation`, so a layout from another UI runtime's collection, or
