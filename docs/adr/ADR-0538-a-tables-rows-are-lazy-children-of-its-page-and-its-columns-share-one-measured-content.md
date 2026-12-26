@@ -363,7 +363,8 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   place a height is stated.
 - `flui-objects`, over `RenderTable`s in the harness:
   `tables_of_one_record_line_up_whichever_of_them_grew_it`,
-  `a_width_no_column_can_have_widens_none`, `a_cell_that_fails_to_measure_widens_no_column`,
+  `a_width_no_column_can_have_widens_none`,
+  `a_width_no_column_can_have_leaves_the_other_rows_theirs`, `a_cell_that_fails_to_measure_widens_no_column`,
   `a_wake_that_panics_fails_no_table`, `a_table_moved_in_the_tree_joins_its_record_again`,
   `a_closed_record_asks_no_cell_for_an_intrinsic_width`, `a_dry_layout_writes_no_record`,
   `a_detached_table_leaves_the_record`, `another_record_moves_the_table_to_it` and
