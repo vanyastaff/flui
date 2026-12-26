@@ -398,7 +398,7 @@ fn an_agent_presses_the_counter_on_a_live_device() {
         &project,
         &device,
         Edits::Ignored,
-        &target.iter().map(CounterTarget::env).collect::<Vec<_>>(),
+        target.as_ref().map(CounterTarget::env).as_slice(),
     );
     started.unwrap_or_else(|message| panic!("{message}"));
 
