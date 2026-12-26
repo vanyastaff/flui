@@ -17,6 +17,7 @@ mod dfg;
 pub(crate) use dfg::sample_dfg;
 mod cards;
 mod frame_data;
+mod instances;
 mod kept;
 mod kept_targets;
 mod lighting;

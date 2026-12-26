@@ -24,6 +24,8 @@
 //! `__test_access` names its handles for tests, ADR-0083 §4), and there is no
 //! per-route focus scope.
 
+// The Router holds what `awaited_result` defines.
+pub(crate) mod awaited_result;
 // `pub(crate)` only so `crate::__test_access` can re-export the items the
 // integration tests still reach (ADR-0083 §4); nothing here is public.
 mod anchored_page;
@@ -39,6 +41,7 @@ mod hero_tags;
 mod history;
 pub(crate) mod lifecycle;
 pub(crate) mod local_history;
+pub(crate) mod maybe_pop;
 pub(crate) mod modal_route;
 #[expect(
     clippy::module_inception,
@@ -63,6 +66,7 @@ pub use binding::RouteBindingSlot;
 pub use hero::{Hero, HeroMode};
 pub use hero_controller::{FlightDirection, HeroController};
 pub use hero_controller_scope::HeroControllerScope;
+pub use maybe_pop::{MaybePopped, RefusedPop};
 pub(crate) use navigator::{Navigator, NavigatorHandle, WeakNavigatorHandle};
 pub(crate) use observer::NavigatorObserver;
 pub use overlay_route::{
@@ -72,7 +76,7 @@ pub use page_handle::{PageError, PageHandle};
 pub use page_route::{PageRoute, PopupRoute};
 pub use page_transitions::{PageTransitionBuilder, PageTransitions};
 pub use parallax_transition::ParallaxPageTransition;
-pub use pop_scope::{PopInvokedCallback, PopScope};
+pub use pop_scope::{PopInvoked, PopOutcome, PopScope};
 pub use result::{ResultType, RouteResult};
 pub use route::{PushCompletion, Route, RouteId, RouteSettings};
 

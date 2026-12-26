@@ -13,16 +13,16 @@
 //! instead — unchanged behavior for every caller that does not opt into
 //! substitution.
 
-use std::any::{Any, TypeId};
+use std::any::TypeId;
 
 use flui_foundation::ElementId;
-use flui_foundation::panic::{FirstPanic, payload_text};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, payload_text};
 
 use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic, StagedRecoveredPanic};
 use crate::view::{ErrorView, FailureSubstitute, NoErrorViewAbove, View, recovery_view_for};
 
 use super::element_tree::{ElementNode, ElementTree, InsertedChild};
-use super::{ProvisionalOrder, SubtreeRemoval};
+use super::{ChildPlace, ProvisionalOrder, SubtreeRemoval};
 
 /// A lifecycle-hook panic caught inside a per-child containment window —
 /// the typed-error half of [`ElementTree::mount_or_substitute`] /
@@ -64,27 +64,27 @@ pub(crate) struct ChildHookPanic {
     /// handoff and carries the owned token here. It is published only after
     /// substitute mount succeeds; any earlier unwind drops it automatically.
     pub(crate) staged: Option<StagedRecoveredPanic>,
-    /// The caught panic payload, unconverted — the primitive builds the
+    /// The caught panic, unconverted: the primitive builds the
     /// `FrameworkError`/`RecoveredPanic` from it exactly once.
-    pub(crate) payload: Box<dyn Any + Send>,
+    pub(crate) payload: CaughtPanic,
 }
 
 impl ChildHookPanic {
     /// Go on with the caught panic, for a caller that puts nothing in the
     /// place of the element.
     pub(super) fn resume(self) -> ! {
-        std::panic::resume_unwind(self.payload)
+        self.payload.raise()
     }
 }
 
 /// Run one containment window: its value, or the payload of the panic that
 /// interrupted it, for the [`ChildHookPanic`] the window reports.
-pub(super) fn contain_window<R>(window: impl FnOnce() -> R) -> Result<R, Box<dyn Any + Send>> {
+pub(super) fn contain_window<R>(window: impl FnOnce() -> R) -> Result<R, CaughtPanic> {
     let mut caught = FirstPanic::new();
     let finished = caught.contain(window);
     finished.ok_or_else(move || {
         caught
-            .into_payload()
+            .into_caught()
             .expect("BUG: a window that returned nothing holds its panic")
     })
 }
@@ -126,13 +126,13 @@ impl ElementTree {
             .or_else(|| shows(id, TypeId::of::<ErrorView>()).then_some(id))
     }
 
-    /// Mount `view` at `(parent, slot)`, substituting the registered
+    /// Mount `view` under `parent` at `at`, substituting the registered
     /// `ErrorView` when a user lifecycle hook inside the containment window
     /// panics (see [`ChildHookPanic`]).
     ///
     /// On success this behaves exactly like [`insert`](Self::insert). On a
     /// caught panic the insert has taken its element out again; this mounts
-    /// the substitute unbounded at the same `(parent, slot)` through
+    /// the substitute unbounded at the same place through
     /// the same insert path, then records at most one [`RecoveredPanic`]
     /// through `owner`. A staged exact behavior record is committed only after
     /// the substitute mounts; otherwise this window creates its own coarser
@@ -161,12 +161,12 @@ impl ElementTree {
         &mut self,
         view: &crate::BoxedView,
         parent: ElementId,
-        slot: usize,
+        at: ChildPlace,
         owner: &mut crate::ElementOwner<'_>,
         order: ProvisionalOrder<'_>,
         context: impl Into<String>,
     ) -> InsertedChild {
-        match self.try_insert_with_provisional_order(view, parent, slot, owner, order) {
+        match self.try_insert_with_provisional_order(view, parent, at, owner, order) {
             Ok(inserted) => inserted,
             Err(panic) => {
                 let Some(place) = NoErrorViewAbove::over(self, parent) else {
@@ -183,7 +183,7 @@ impl ElementTree {
                 // one staging the panic — is reused for the committed
                 // record too (`RecoveredPanic::with_error`), never
                 // re-derived from the payload a second time.
-                let error = crate::view::FrameworkError::from_panic(payload.as_ref(), context);
+                let error = crate::view::FrameworkError::from_panic(payload.payload(), context);
                 let substitute_view =
                     recovery_view_for(&error, owner.capabilities.error_view_builder, place);
                 // Deliberately unbounded: if the registered error-view
@@ -191,7 +191,7 @@ impl ElementTree {
                 // substitute, and the crash names a broken factory instead
                 // of hiding it.
                 let substitute = self
-                    .try_insert_with_provisional_order(&substitute_view, parent, slot, owner, order)
+                    .try_insert_with_provisional_order(&substitute_view, parent, at, owner, order)
                     .unwrap_or_else(|substitute_panic| substitute_panic.resume());
 
                 // An inner seam (e.g. `StatefulBehavior::on_activate`)
@@ -206,24 +206,27 @@ impl ElementTree {
                             element: withdrawn,
                             substitute: substitute.id(),
                             parent,
-                            slot,
+                            slot: at.tree_slot(),
+                            lazy_slot: at.lazy_slot(),
                         },
                         view.view_type_id(),
                         hook,
-                        payload.as_ref(),
+                        payload.payload(),
+                        payload.location(),
                         error,
                     )
                     .with_site(view.creation_site());
                     owner.push_recovered_panic(panic);
                 }
-                flui_foundation::panic::discard_payload(payload);
+                // Dropping a caught panic destroys its payload under containment.
+                drop(payload);
                 substitute
             }
         }
     }
 
     /// Update the element at `id` with `view`, substituting the registered
-    /// `ErrorView` at `(resident parent, replacement_slot)` when the update's
+    /// `ErrorView` at the resident's parent and `at` when the update's
     /// containment window (`try_update`) catches a panic (see
     /// [`ChildHookPanic`]).
     ///
@@ -251,14 +254,14 @@ impl ElementTree {
         &mut self,
         id: ElementId,
         view: &dyn View,
-        replacement_slot: usize,
+        at: ChildPlace,
         owner: &mut crate::ElementOwner<'_>,
         context: impl Into<String>,
     ) -> ElementId {
         let Err(panic) = self.try_update(id, view, owner) else {
             return id;
         };
-        self.recover_update_panic(id, view, replacement_slot, owner, context, panic)
+        self.recover_update_panic(id, view, at, owner, context, panic)
     }
 
     #[cold]
@@ -267,7 +270,7 @@ impl ElementTree {
         &mut self,
         id: ElementId,
         view: &dyn View,
-        replacement_slot: usize,
+        at: ChildPlace,
         owner: &mut crate::ElementOwner<'_>,
         context: impl Into<String>,
         panic: ChildHookPanic,
@@ -300,14 +303,14 @@ impl ElementTree {
 
         contain_cleanup(|| self.remove_subtree(id, owner, SubtreeRemoval::Finalize));
 
-        let error = crate::view::FrameworkError::from_panic(payload.as_ref(), context);
+        let error = crate::view::FrameworkError::from_panic(payload.payload(), context);
         let substitute_view =
             recovery_view_for(&error, owner.capabilities.error_view_builder, place);
         let substitute_id = self
             .try_insert_with_provisional_order(
                 &substitute_view,
                 parent,
-                replacement_slot,
+                at,
                 owner,
                 ProvisionalOrder::NONE,
             )
@@ -322,17 +325,20 @@ impl ElementTree {
                     element: Some(id),
                     substitute: substitute_id,
                     parent,
-                    slot: replacement_slot,
+                    slot: at.tree_slot(),
+                    lazy_slot: at.lazy_slot(),
                 },
                 view.view_type_id(),
                 hook,
-                payload.as_ref(),
+                payload.payload(),
+                payload.location(),
                 error,
             )
             .with_site(view.creation_site());
             owner.push_recovered_panic(panic);
         }
-        flui_foundation::panic::discard_payload(payload);
+        // Dropping a caught panic destroys its payload under containment.
+        drop(payload);
         substitute_id
     }
 }

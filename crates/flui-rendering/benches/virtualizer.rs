@@ -502,7 +502,7 @@ fn bench_lazy_sliver_query_band(c: &mut Criterion) {
 fn bench_lazy_sliver_frame_settled(c: &mut Criterion) {
     let mut group = c.benchmark_group("lazy_sliver/frame_settled");
     // `frame_settled`: one `run_layout` pass over an already-settled resident
-    // band — no pending child requests. O(K · log N) where K is bounded by
+    // band with every wanted key in place. O(K · log N) where K is bounded by
     // the viewport. Expected result: grows very slowly with N (log factor
     // only).
     for &n in SIZES {

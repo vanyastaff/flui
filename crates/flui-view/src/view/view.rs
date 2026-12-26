@@ -7,7 +7,8 @@
 
 use std::any::{Any, TypeId};
 
-use flui_rendering::parent_data::SliverSlot;
+use flui_foundation::panic::FirstPanic;
+use flui_rendering::lazy::LazySlot;
 
 /// An element's depth in the element tree (root = 0), as stamped by
 /// [`ElementTree`](crate::tree::ElementTree).
@@ -532,6 +533,23 @@ pub trait ElementBase: Any + 'static {
     /// recurse into child unmounts.
     fn unmount(&mut self, owner: &mut crate::ElementOwner<'_>);
 
+    /// Drops the state of this element and the values its `provide` published, and
+    /// keeps its view, which is what an inherited element publishes.
+    ///
+    /// Called once, after [`unmount`](Self::unmount), the unmount hooks and the observation of
+    /// the removal, when the element has left the tree and no ID resolves to it. The state goes
+    /// here and not with the element because authors release through `Drop` as well as through
+    /// `dispose`. It outlives the hooks because it holds the tokens that keep them registered.
+    ///
+    /// Each value is retired by `failure`, which holds the first panic of a destructor.
+    ///
+    /// The default does nothing: such an element owns no state.
+    #[expect(
+        unused_variables,
+        reason = "the default body ignores its argument; its name documents the signature an override receives"
+    )]
+    fn drop_state(&mut self, failure: &mut FirstPanic) {}
+
     /// Activate this Element (re-inserted into tree).
     ///
     /// Called when a previously deactivated Element is reinserted. The
@@ -723,23 +741,24 @@ pub trait ElementBase: Any + 'static {
         None
     }
 
-    /// The slot this element would hand a sparse child at `logical`.
+    /// The position of `child`, a direct child of this element, when the
+    /// element hosts lazy children and `child` is a resident. Default `None`.
     ///
-    /// A sparse host's render child takes it whether it is that child or a
-    /// first render descendant of it (`ElementTree::render_place`,
-    /// `SparseChildren`). Default is the 1:1 mapping.
-    fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
-        SliverSlot::identity(logical)
+    /// A lazy host answers from the one record of its children, which it
+    /// writes while it serves its render object's demand: a question asked
+    /// from inside that service is a bug, and panics.
+    fn lazy_slot_of(&self, child: flui_foundation::ElementId) -> Option<LazySlot> {
+        let _ = child;
+        None
     }
-    /// Whether this element hosts lazy sliver children — i.e. it is the
-    /// adaptor whose `SparseChildren` mounts and evicts them.
+
+    /// Whether this element hosts lazy children: it builds and evicts them on
+    /// its render object's demand, and lists none of them among its children.
     ///
-    /// The discriminator for "which element is *the* sparse child": that is the
-    /// direct child of the nearest element answering `true` here. A slot alone
-    /// cannot answer it, because a component element passes its slot down to
-    /// its own children, so several elements in one item carry the same value.
+    /// The discriminator for "which element is *the* lazy child": that is the
+    /// direct child of the nearest element answering `true` here.
     /// Default `false`.
-    fn hosts_sparse_children(&self) -> bool {
+    fn hosts_lazy_children(&self) -> bool {
         false
     }
 

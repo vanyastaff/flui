@@ -43,6 +43,7 @@ mod derive_hygiene;
 mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
+mod drop_state;
 mod failed_creations;
 mod failed_inserts;
 mod failed_removals;
@@ -67,6 +68,10 @@ mod interrupted_reconcile;
 mod lazy_items_in_walks;
 #[path = "lazy_keyed_residents.rs"]
 mod lazy_keyed_residents;
+mod lazy_places;
+mod lazy_residency;
+mod lazy_rows;
+mod lazy_service;
 #[path = "lazy_update_containment.rs"]
 mod lazy_update_containment;
 #[path = "support/lifecycle_hook_payload_retirement.rs"]

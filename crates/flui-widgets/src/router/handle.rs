@@ -6,10 +6,10 @@ use std::rc::Rc;
 use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::{RouteParseError, RoutePath};
 
-use super::entry_result::pending;
 use super::recheck::Recheck;
 use super::routable::Routable;
 use super::stack_core::StackCore;
+use crate::navigator::awaited_result::awaited;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{ResultType, RouteResult};
 
@@ -146,7 +146,7 @@ impl<R: Routable> RouterHandle<R> {
         if declared != asked {
             return Err(RouterError::ResultType { declared, asked });
         }
-        let (entry, result) = pending();
+        let (entry, result) = awaited();
         self.core.push(route, Some(entry))?;
         Ok(result)
     }

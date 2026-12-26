@@ -1,8 +1,6 @@
 //! Mounting: the root, child insertion and replacement, and the ancestor parent data a new child inherits.
 
-use std::any::Any;
-
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_foundation::{ElementId, RenderId, ViewKey};
 use flui_rendering::pipeline::PipelineCell;
 use smallvec::SmallVec;
@@ -16,7 +14,8 @@ use super::global_key_retake::{
     try_retake_global_key,
 };
 use super::{
-    ElementNode, ElementTree, InheritedScope, RenderPlace, SubtreeRemoval, compute_inherited_scope,
+    ChildPlace, ElementNode, ElementTree, InheritedScope, RenderPlace, SubtreeRemoval,
+    compute_inherited_scope,
 };
 
 /// What an insert did with the child it was asked to produce.
@@ -45,6 +44,8 @@ impl InsertedChild {
 #[must_use = "the wake of the host may have panicked"]
 pub(crate) struct SeatedReplacement {
     pub(crate) element: ElementId,
+    /// Where it stands under its parent.
+    pub(crate) place: ChildPlace,
     /// The panic of the host's wake, which came after: the caller records the
     /// first failure before it lets this one go on.
     pub(crate) wake: FirstPanic,
@@ -244,7 +245,19 @@ impl ElementTree {
         slot: usize,
         owner: &mut crate::ElementOwner<'_>,
     ) -> ElementId {
-        self.try_insert_with_provisional_order(view, parent, slot, owner, ProvisionalOrder::NONE)
+        self.insert_at(view, parent, ChildPlace::Dense(slot), owner)
+    }
+
+    /// [`insert`](Self::insert) at a place that may be a position under a lazy host, which the
+    /// host records for the child itself.
+    pub(crate) fn insert_at(
+        &mut self,
+        view: &BoxedView,
+        parent: ElementId,
+        place: ChildPlace,
+        owner: &mut crate::ElementOwner<'_>,
+    ) -> ElementId {
+        self.try_insert_with_provisional_order(view, parent, place, owner, ProvisionalOrder::NONE)
             .unwrap_or_else(|panic| panic.resume())
             .id()
     }
@@ -327,6 +340,7 @@ impl ElementTree {
         }
         SeatedReplacement {
             element: replacement,
+            place: ChildPlace::Dense(slot),
             wake,
         }
     }
@@ -341,11 +355,11 @@ impl ElementTree {
         &mut self,
         parent: ElementId,
         old_child: ElementId,
-        payload: Box<dyn Any + Send>,
+        payload: CaughtPanic,
         owner: &mut crate::ElementOwner<'_>,
     ) -> ! {
         self.vacate_child(parent, old_child, owner);
-        std::panic::resume_unwind(payload)
+        payload.raise()
     }
 
     /// Leave the place of `child` in the child list of `parent` empty, and queue `parent` for the
@@ -387,7 +401,7 @@ impl ElementTree {
         let inserted = self.mount_or_substitute(
             view,
             parent,
-            slot,
+            ChildPlace::Dense(slot),
             owner,
             ProvisionalOrder::during_first_build(&earlier),
             "mounting child in a first build",
@@ -476,7 +490,7 @@ impl ElementTree {
         &mut self,
         view: &BoxedView,
         parent: ElementId,
-        slot: usize,
+        place: ChildPlace,
         owner: &mut crate::ElementOwner<'_>,
         order: ProvisionalOrder<'_>,
     ) -> Result<InsertedChild, ChildHookPanic> {
@@ -484,6 +498,7 @@ impl ElementTree {
             reconciled_prefix,
             unclaimed_old_slots,
         } = order;
+        let slot = place.tree_slot();
         // ADV-1 state migration. Before creating a fresh element,
         // check whether `view` has a `GlobalKey` that points at an
         // existing element. If it is inactive, pull it back; if it is still
@@ -492,7 +507,7 @@ impl ElementTree {
         if let Some(key) = global_key_of(view) {
             let destination = RetakeDestination {
                 parent,
-                slot,
+                place,
                 reconciled_prefix,
                 unclaimed_old_slots,
             };
@@ -607,7 +622,7 @@ impl ElementTree {
 
         if let Err(payload) = contain_window(|| self.join_parent(id, view, parent, slot, owner)) {
             self.withdraw_insert(InsertedChild::Minted(id), owner);
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
         Ok(InsertedChild::Minted(id))
     }

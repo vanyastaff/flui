@@ -29,6 +29,7 @@ use flui_view::{BoxedView, ViewExt};
 
 use crate::interaction::{Focus, Listener};
 
+use super::maybe_pop::{PopAnswer, PopRequest};
 use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
 use super::route::RouteId;
 
@@ -212,6 +213,12 @@ pub(super) fn activate(navigator: &NavigatorHandle) {
     }
 }
 
+/// Whether who is asked takes the Back. One whose scopes are hearing of a pop
+/// does, and pops nothing: what encloses it is not asked in its place.
+fn takes(ask: impl FnOnce(&mut PopRequest) -> PopAnswer) -> bool {
+    PopRequest::ask(ask) != PopAnswer::Unhandled
+}
+
 /// The descent from `navigator`: the stacks built in its top page first,
 /// then its own top page. With `act`, the first that can take the Back pops
 /// (or hears its scope refuse); without, it answers whether one could.
@@ -232,14 +239,14 @@ fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
             && !stack.is_top_page(top)
         {
             return if act {
-                stack.maybe_pop_top()
+                takes(|request| stack.ask_top_to_pop(request))
             } else {
                 stack.handles_back()
             };
         }
     }
     if act {
-        navigator.maybe_pop()
+        takes(|request| navigator.ask_to_pop(request))
     } else {
         navigator.handles_back()
     }

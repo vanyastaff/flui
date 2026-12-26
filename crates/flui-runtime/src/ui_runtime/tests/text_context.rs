@@ -263,6 +263,7 @@ fn the_overlay_shapes_through_the_ui_runtime_text_context() {
             .shape(&flui_painting::parley_text::ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 11.0,
                 max_width: None,

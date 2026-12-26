@@ -182,7 +182,7 @@ reaches past its content (`GroupComposite::reaches_past_its_content`) damages al
 over every effect's `read_closure` (`src/damage/closure.rs`, ADR-0304 §6) with `close_over`: a
 backdrop filter reads its bounds grown by the kernel's reach in every tile mode, since it addresses its
 tile mode at the edge of that read (the kernel the renderer draws under the transform,
-`ImageFilter::device_sigma` and `device_radius`, and `BlurAxis::reach` of it for a blur) and
+`ImageFilter::device_sigma` and `device_radius`, and `BlurKernel::reach` of it for a blur) and
 writes its bounds; a foreground image filter with a kernel, a program or a transform stage reads and
 writes its children's extents moved and grown the same way (`FilterReads::Near`); one that holds a blur
 whose tile mode is not `Decal`, which smears or tiles its input across all its clips show, reads and

@@ -9,8 +9,8 @@ use std::rc::Rc;
 use flui_foundation::geometry::Rect;
 use flui_interaction::__runtime::mark_widget_owned;
 use flui_interaction::focus::{
-    EntryTarget, FocusAttachment, FocusCause, FocusManager, FocusNode, FocusNodeRegistration,
-    FocusRequestOutcome, FocusScopeNode, FocusTreeError, KeyEventResult,
+    EntryTarget, FocusAttachment, FocusCause, FocusDirection, FocusManager, FocusNode,
+    FocusNodeRegistration, FocusRequestOutcome, FocusScopeNode, FocusTreeError, KeyEventResult,
 };
 use flui_interaction::ids::FocusNodeId;
 use flui_platform::{
@@ -155,6 +155,30 @@ fn focus_transition_contracts() {
         (
             "a subtree moved under a barred parent hears it",
             a_subtree_moved_under_a_barred_parent_hears_it,
+        ),
+        (
+            "the_ancestors_of_a_removed_focused_node_hear_it_go",
+            the_ancestors_of_a_removed_focused_node_hear_it_go,
+        ),
+        (
+            "a_focused_node_that_moves_tells_both_parents",
+            a_focused_node_that_moves_tells_both_parents,
+        ),
+        (
+            "a_close_after_a_failed_focus_listener_keeps_the_failure",
+            a_close_after_a_failed_focus_listener_keeps_the_failure,
+        ),
+        (
+            "a_request_from_the_parent_a_focused_node_left_waits_for_the_move",
+            a_request_from_the_parent_a_focused_node_left_waits_for_the_move,
+        ),
+        (
+            "a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up",
+            a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up,
+        ),
+        (
+            "a_node_adopted_from_a_tree_without_a_manager_joins_the_live_one",
+            a_node_adopted_from_a_tree_without_a_manager_joins_the_live_one,
         ),
     ]);
 }
@@ -397,6 +421,183 @@ fn a_subtree_moved_under_a_barred_parent_hears_it() {
     );
     drop(failing);
     drop(listening);
+}
+
+/// Whether each of `nodes` had the focus inside it each time its listeners ran.
+fn hear_focus(
+    nodes: &[(&'static str, &Rc<FocusNode>)],
+) -> (Heard, Vec<flui_foundation::Subscription>) {
+    let heard: Heard = Rc::default();
+    let listening = nodes.iter().map(|&(name, node)| {
+        let (log, reader) = (Rc::clone(&heard), Rc::downgrade(node));
+        node.subscribe(move || {
+            let node = reader.upgrade().expect("a node delivering is alive");
+            log.borrow_mut().push((name, node.has_focus()));
+        })
+    });
+    let listening = listening.collect();
+    (heard, listening)
+}
+
+/// Two groups, a node with the focus in the first of them and one beside both.
+struct Grouped {
+    manager: Rc<FocusManager>,
+    first: Rc<FocusNode>,
+    second: Rc<FocusNode>,
+    node: Rc<FocusNode>,
+    beside: Rc<FocusNode>,
+    attachment: FocusAttachment,
+    _others: [FocusAttachment; 3],
+}
+
+fn grouped() -> Grouped {
+    let manager = FocusManager::new();
+    let [first, second, node, beside] =
+        ["first", "second", "node", "beside"].map(FocusNode::with_debug_label);
+    for group in [&first, &second] {
+        group.set_skip_traversal(true);
+    }
+    let others = [&first, &second, &beside]
+        .map(|node| manager.root_scope().attach_node(node).expect("attach"));
+    let attachment = first.attach_node(&node).expect("node");
+    let _ = node.request_focus();
+    assert!(node.has_primary_focus());
+    Grouped {
+        manager,
+        first,
+        second,
+        node,
+        beside,
+        attachment,
+        _others: others,
+    }
+}
+
+/// The ancestors of a focused node that leaves the tree hear the focus go once it settles
+/// elsewhere, though the node has them no more by then. The same when it is put back under another
+/// parent before that: those it left hear the loss and those it got hear the focus come.
+///
+/// Red-check: publish the edge from the ancestors the node has at the settlement, and `first`
+/// hears nothing.
+fn the_ancestors_of_a_removed_focused_node_hear_it_go() {
+    let g = grouped();
+    let (heard, _listening) = hear_focus(&[("first", &g.first), ("second", &g.second)]);
+    let _ = g.attachment.detach();
+    assert_eq!(*heard.borrow(), [], "a removal runs no listener");
+    g.manager.settle_orphaned_focus();
+    assert!(g.beside.has_primary_focus());
+    assert_eq!(*heard.borrow(), [("first", false)]);
+
+    let g = grouped();
+    let (heard, _listening) = hear_focus(&[("first", &g.first), ("second", &g.second)]);
+    let _ = g.attachment.detach();
+    let _back = g.second.attach_node(&g.node).expect("back in the tree");
+    g.manager.settle_orphaned_focus();
+    assert!(g.node.has_primary_focus());
+    assert_eq!(*heard.borrow(), [("first", false), ("second", true)]);
+}
+
+/// A focused node that moves between parents keeps the focus: the parent it left hears the loss,
+/// the one it got hears the focus come, and nobody hears an edge of the primary focus. A later
+/// change starts from the new parent.
+///
+/// Red-check: move it without telling the change of its ancestors, and neither parent hears.
+fn a_focused_node_that_moves_tells_both_parents() {
+    let g = grouped();
+    let (edges, _edges) = record_edges(&g.manager);
+    let (heard, _listening) = hear_focus(&[("first", &g.first), ("second", &g.second)]);
+    g.attachment.reparent(&g.second).expect("moves");
+    assert!(g.node.has_primary_focus());
+    assert_eq!(*heard.borrow(), [("first", false), ("second", true)]);
+    assert_eq!(*edges.borrow(), [], "the primary focus is where it was");
+
+    heard.borrow_mut().clear();
+    let _ = g.beside.request_focus();
+    assert_eq!(*heard.borrow(), [("second", false)]);
+}
+
+/// A listener that closes the manager after another node's listener panicked in the same delivery
+/// runs a close that keeps that panic: nobody hears of the close, and the panic is what leaves the
+/// call. The same for a node that moves and for a focus that does.
+///
+/// Red-check: deliver every node under the failure state the round began with, and the close tells
+/// another node: the one that closes it, again, or the one that is still to hear.
+fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
+    let changes: [fn(&Grouped); 2] = [
+        |g| g.attachment.reparent(&g.second).expect("moves"),
+        |g| {
+            let _ = g.beside.request_focus();
+        },
+    ];
+    for (moves, change) in [true, false].into_iter().zip(changes) {
+        let g = grouped();
+        let closer = if moves { &g.second } else { &g.node };
+        let last = if moves { &g.node } else { &g.beside };
+        let (heard, _listening) = hear_focus(&[("closer", closer), ("last", last)]);
+        let _failing = g.first.subscribe(|| panic!("first failed"));
+        let manager = Rc::downgrade(&g.manager);
+        let _closing = closer.subscribe(move || manager.upgrade().expect("alive").close());
+
+        let failure = catch_unwind(AssertUnwindSafe(|| change(&g))).expect_err("resumes");
+        assert_eq!(failure.downcast_ref::<&str>(), Some(&"first failed"));
+        assert!(g.manager.is_closed());
+        assert_eq!(*heard.borrow(), [("closer", moves)]);
+    }
+}
+
+/// A parent that asks for the focus elsewhere as a focused node leaves it is served once both
+/// parents heard of the move, and the parent the node got hears the focus go again.
+///
+/// Red-check: tell the parents outside a notification, and the request is applied before the new
+/// parent hears the focus come.
+fn a_request_from_the_parent_a_focused_node_left_waits_for_the_move() {
+    let g = grouped();
+    let (edges, _edges) = record_edges(&g.manager);
+    let beside = Rc::clone(&g.beside);
+    let _asking = g.first.subscribe(move || {
+        let _ = beside.request_focus();
+    });
+    let (heard, _listening) = hear_focus(&[("first", &g.first), ("second", &g.second)]);
+    g.attachment.reparent(&g.second).expect("moves");
+    assert!(g.beside.has_primary_focus());
+    assert_eq!(
+        *heard.borrow(),
+        [("first", false), ("second", true), ("second", false)]
+    );
+    assert_eq!(*edges.borrow(), [(Some(g.node.id()), Some(g.beside.id()))]);
+}
+
+/// A focused node that moves under a parent whose descendants cannot take focus gives the focus
+/// up, as it does when its parent bars them in place, and that parent never hears a focus come.
+///
+/// Red-check: keep the focus of a node that cannot take it, and it stays primary.
+fn a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up() {
+    let g = grouped();
+    g.second.set_descendants_are_focusable(false);
+    let (heard, _listening) = hear_focus(&[("first", &g.first), ("second", &g.second)]);
+    g.attachment.reparent(&g.second).expect("moves");
+    assert!(!g.node.can_request_focus());
+    assert!(g.manager.primary_focus().is_none());
+    assert_eq!(*heard.borrow(), [("first", false)]);
+}
+
+/// A node adopted out of a tree that has no manager yet joins the live one: its attachment is
+/// current and what it asked for while it waited is granted.
+///
+/// Red-check: move it as within one tree, and its attachment is stale from the start.
+fn a_node_adopted_from_a_tree_without_a_manager_joins_the_live_one() {
+    let manager = FocusManager::new();
+    let (loose, node) = (FocusNode::new(), FocusNode::new());
+    let old = loose.attach_node(&node).expect("a tree with no manager");
+    let _ = node.request_focus();
+    let attachment = manager.root_scope().adopt_node(&node).expect("adopt");
+    assert!(attachment.is_attached() && !old.is_attached());
+    assert!(node.has_primary_focus());
+    assert_eq!(loose.children().len(), 0);
+    assert_eq!(
+        attachment.detach(),
+        flui_interaction::focus::FocusDetachOutcome::Detached
+    );
 }
 
 /// A listener that requests focus during a notification has its request
@@ -749,6 +950,10 @@ fn traversal_unit_contracts() {
     run_rows(&[
         ("a unit is one tab stop", unit_is_one_tab_stop),
         (
+            "an arrow leaves a unit and enters it through its entry",
+            an_arrow_leaves_a_unit_and_enters_it_through_its_entry,
+        ),
+        (
             "pending and unit entries focus the unit",
             pending_and_unit_entries_focus_the_unit,
         ),
@@ -794,6 +999,44 @@ fn unit_is_one_tab_stop() {
     );
     assert!(manager.focus_previous());
     assert!(fixture.before.has_primary_focus());
+}
+
+/// An arrow treats a unit as Tab does. From a row, the list around it is no place to go, though it
+/// reaches past the row on every side: the arrow leaves for the node beyond. From outside, the
+/// list is one candidate entered where its entry says, not at the row nearest to the arrow.
+///
+/// Red-check: make every node below the boundary a candidate. Down from the last row lands on the
+/// list, whose entry is that row again; Right from beside the last row lands on that row.
+fn an_arrow_leaves_a_unit_and_enters_it_through_its_entry() {
+    let fixture = list_fixture(None);
+    let ListFixture {
+        manager,
+        before,
+        list,
+        rows,
+        after,
+        ..
+    } = &fixture;
+    list.set_rect(Rect::from_xywh(0.0, 20.0, 100.0, 70.0));
+    let entered = Rc::new(Cell::new(2));
+    let _entry = list.register_traversal_entry(Rc::new({
+        let (rows, entered) = (rows.clone(), Rc::clone(&entered));
+        move || EntryTarget::Node(Rc::clone(&rows[entered.get()]))
+    }));
+    let _ = rows[2].request_focus();
+    assert!(manager.focus_in_direction(FocusDirection::Down));
+    assert!(after.has_primary_focus(), "Down leaves past the last row");
+
+    entered.set(0);
+    assert!(manager.focus_in_direction(FocusDirection::Up));
+    assert!(rows[0].has_primary_focus(), "Up enters through the entry");
+    assert!(manager.focus_in_direction(FocusDirection::Down));
+    assert!(rows[1].has_primary_focus(), "Down moves between the rows");
+
+    before.set_rect(Rect::from_xywh(-200.0, 40.0, 100.0, 10.0));
+    let _ = before.request_focus();
+    assert!(manager.focus_in_direction(FocusDirection::Right));
+    assert!(rows[0].has_primary_focus(), "Right enters it the same way");
 }
 
 fn pending_and_unit_entries_focus_the_unit() {

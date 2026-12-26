@@ -77,6 +77,7 @@ impl GestureBinding {
                     CancelReason::Platform,
                 ));
                 let delivered = caught(|| {
+                    let _dispatched = self.scoped_dispatched();
                     self.handle_pointer_event_after_signal_withdrawal(
                         surface,
                         &cancel,

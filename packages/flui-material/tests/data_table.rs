@@ -18,11 +18,15 @@ use flui_material::{
     DataCell, DataColumn, DataRow, DataTable, DataTableThemeData, Theme, ThemeData,
 };
 use flui_objects::{RenderCenter, RenderPadding, RenderParagraph};
-use flui_protocol::wire::Role;
+use flui_protocol::wire::{Checked, Role};
 use flui_sdk::geometry::{Rect, Size};
+use flui_sdk::painting::DrawOp;
+use flui_sdk::painting::styling::{BoxDecoration, Color};
+use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::rendering::objects::TrackSize;
-use flui_sdk::widgets::Text;
+use flui_sdk::widgets::{Text, WidgetState, WidgetStateProperty, WidgetStates};
 use flui_testing::fixture::Constrain;
+use flui_testing::log_capture::capture;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 use crate::common;
@@ -352,4 +356,259 @@ pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking(
         "56px heading + >=64px data row must lay out to >=120px without clamping min>max, got {size:?}"
     );
     t.finish();
+}
+
+/// Among rows that can be selected, one that cannot has the colour of a disabled row, with the
+/// column of checkboxes and without it. In a table of which none can, no row is disabled.
+pub fn a_row_that_cannot_be_selected_is_disabled_without_checkboxes_too() {
+    let disabled = Color::rgb(1, 2, 3);
+    for (shows_checkboxes, selectable) in [(true, true), (false, true), (true, false)] {
+        let color = WidgetStateProperty::resolve_with(move |states: &WidgetStates| {
+            states
+                .contains_state(WidgetState::Disabled)
+                .then_some(disabled)
+        });
+        let mut rows = vec![
+            DataRow::new(vec![text_cell("Ada")]),
+            DataRow::new(vec![text_cell("Grace")]),
+        ];
+        if selectable {
+            rows[0] = rows[0].clone().on_select_changed(|_, _| {});
+        }
+        let table = DataTable::new(vec![text_column("Name")], rows)
+            .show_checkbox_column(shows_checkboxes)
+            .data_row_color(color);
+        let mut t = mount(ThemeData::light(), table);
+        t.pump();
+        const GRACE: f64 = 56.0 + 48.0;
+        let filled: Vec<f64> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Rect { rect, paint } if paint.color == disabled => Some(rect.top()),
+                _ => None,
+            })
+            .collect();
+        let expected: &[f64] = if selectable { &[GRACE] } else { &[] };
+        assert_eq!(
+            filled, expected,
+            "checkboxes: {shows_checkboxes}, selectable: {selectable}"
+        );
+        if shows_checkboxes {
+            let boxes = t.find_all(&find::role(Role::CheckBox).all());
+            assert!(boxes.iter().all(|found| found.node.name.is_some()));
+        }
+        t.finish();
+    }
+}
+
+/// A column after the first starts half the spacing in, and the last ends at the table's margin.
+pub fn a_later_column_starts_half_the_spacing_in() {
+    let columns = ["Name", "Town"].map(text_column).to_vec();
+    let rows = vec![DataRow::new(vec![text_cell("Ada"), text_cell("London")])];
+    let table = DataTable::new(columns, rows)
+        .column_spacing(20.0)
+        .horizontal_margin(30.0);
+    let mut t = mount(ThemeData::light(), table);
+    let inset = |t: &mut Tester, text| label(t, text).left() - cell(t, text).left();
+    assert_eq!(inset(&mut t, "Name"), 30.0);
+    assert_eq!(inset(&mut t, "Town"), 10.0);
+    let (town, glyphs) = (cell(&mut t, "Town"), label(&mut t, "London"));
+    assert_eq!(town.right() - glyphs.right(), 30.0);
+    t.finish();
+}
+
+/// Each builder of a look draws as the same field of the theme's `data_table_theme` does, and not
+/// as the default.
+pub fn each_builder_of_a_look_does_what_the_field_of_the_theme_does() {
+    type Build = fn(DataTable) -> DataTable;
+    type Look = fn(&mut DataTableThemeData);
+    let cases: [(&str, Build, Look); 12] = [
+        (
+            "decoration",
+            |table| table.decoration(BoxDecoration::with_color(Color::RED)),
+            |look| look.decoration = Some(BoxDecoration::with_color(Color::RED)),
+        ),
+        (
+            "data_row_color",
+            |table| table.data_row_color(WidgetStateProperty::all(Some(Color::RED))),
+            |look| look.data_row_color = Some(WidgetStateProperty::all(Some(Color::RED))),
+        ),
+        (
+            "data_row_min_height",
+            |table| table.data_row_min_height(70.0),
+            |look| look.data_row_min_height = Some(70.0),
+        ),
+        (
+            "data_row_max_height",
+            |table| table.data_row_max_height(70.0),
+            |look| look.data_row_max_height = Some(70.0),
+        ),
+        (
+            "data_text_style",
+            |table| table.data_text_style(TextStyle::new().with_font_size(20.0)),
+            |look| look.data_text_style = Some(TextStyle::new().with_font_size(20.0)),
+        ),
+        (
+            "heading_row_color",
+            |table| table.heading_row_color(WidgetStateProperty::all(Some(Color::RED))),
+            |look| look.heading_row_color = Some(WidgetStateProperty::all(Some(Color::RED))),
+        ),
+        (
+            "heading_row_height",
+            |table| table.heading_row_height(70.0),
+            |look| look.heading_row_height = Some(70.0),
+        ),
+        (
+            "heading_text_style",
+            |table| table.heading_text_style(TextStyle::new().with_font_size(20.0)),
+            |look| look.heading_text_style = Some(TextStyle::new().with_font_size(20.0)),
+        ),
+        (
+            "horizontal_margin",
+            |table| table.horizontal_margin(30.0),
+            |look| look.horizontal_margin = Some(30.0),
+        ),
+        (
+            "column_spacing",
+            |table| table.column_spacing(30.0),
+            |look| look.column_spacing = Some(30.0),
+        ),
+        (
+            "divider_thickness",
+            |table| table.divider_thickness(5.0),
+            |look| look.divider_thickness = Some(5.0),
+        ),
+        (
+            "checkbox_horizontal_margin",
+            |table| table.checkbox_horizontal_margin(30.0),
+            |look| look.checkbox_horizontal_margin = Some(30.0),
+        ),
+    ];
+    let drawn = |build: Build, look: Look| {
+        let mut theme = ThemeData::light();
+        look(theme.data_table_theme.get_or_insert_default());
+        let columns = ["Name", "Town"].map(text_column).to_vec();
+        let row = |name, town| DataRow::new(vec![text_cell(name), text_cell(town)]);
+        let rows = vec![
+            row("Ada", "London").on_select_changed(|_, _| {}),
+            row("Grace", "New York"),
+        ];
+        let mut t = mount(theme, build(DataTable::new(columns, rows)));
+        t.pump();
+        let drawn: Vec<String> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .map(|command| format!("{command:?}"))
+            .collect();
+        finish_with_its_checkboxes_named(t);
+        drawn
+    };
+    let plain = drawn(|table| table, |_| {});
+    for (field, build, look) in cases {
+        let built = drawn(build, |_| {});
+        assert_ne!(built, plain, "{field} changes nothing");
+        assert_eq!(built, drawn(|table| table, look), "{field}");
+    }
+}
+
+/// A selected row has the primary colour at 8%, and the others none. A divider is over each row but
+/// the first, or under every row when the table asks for a bottom border.
+pub fn a_selected_row_is_tinted_and_the_rows_are_divided() {
+    let theme = ThemeData::light();
+    let tint = theme.color_scheme.primary.with_opacity(0.08);
+    let divider = theme.color_scheme.outline_variant;
+    for (has_bottom_border, dividers) in
+        [(false, vec![56.0, 104.0]), (true, vec![56.0, 104.0, 152.0])]
+    {
+        let rows = vec![
+            DataRow::new(vec![text_cell("Ada")]),
+            DataRow::new(vec![text_cell("Grace")]).selected(true),
+        ];
+        let table = DataTable::new(vec![text_column("Name")], rows);
+        let mut t = mount(
+            ThemeData::light(),
+            table.show_bottom_border(has_bottom_border),
+        );
+        t.pump();
+        let list = t.frame().draw_list();
+        let (mut tinted, mut divided) = (Vec::new(), Vec::new());
+        for command in &list {
+            match &command.op {
+                DrawOp::Rect { rect, paint } if paint.color == tint => tinted.push(rect.top()),
+                DrawOp::Rect { rect, paint } if paint.color == divider => divided.push(rect.top()),
+                DrawOp::Line { p1, paint, .. } if paint.color == divider => divided.push(p1.y),
+                _ => {}
+            }
+        }
+        assert_eq!(tinted, [104.0]);
+        let near = |(at, expected): (&f64, &f64)| (at - expected).abs() <= 1.0;
+        assert!(
+            divided.len() == dividers.len() && divided.iter().zip(&dividers).all(near),
+            "{divided:?} for {dividers:?}"
+        );
+        t.finish();
+    }
+}
+
+/// The heading's checkbox shows whether none, some or all of the rows that can be selected are, and
+/// a tap on it calls the rows it changes.
+pub fn the_heading_checkbox_sums_up_the_rows() {
+    for (selected, state, calls) in [
+        ([false, false], Checked::False, vec![(0, true), (1, true)]),
+        ([true, false], Checked::Mixed, vec![(1, true)]),
+        ([true, true], Checked::True, vec![(0, false), (1, false)]),
+    ] {
+        let called = Rc::new(RefCell::new(Vec::new()));
+        let mut rows: Vec<DataRow> = selected
+            .into_iter()
+            .enumerate()
+            .map(|(index, selected)| {
+                let called = Rc::clone(&called);
+                DataRow::new(vec![text_cell("Ada")])
+                    .selected(selected)
+                    .on_select_changed(move |_, next| called.borrow_mut().push((index, next)))
+            })
+            .collect();
+        // One that cannot be selected is in no sum.
+        rows.push(DataRow::new(vec![text_cell("Ada")]));
+        let table = DataTable::new(vec![text_column("Name")], rows);
+        let mut t = mount(ThemeData::light(), table);
+        let boxes = t.find_all(&find::role(Role::CheckBox).all());
+        assert_eq!(boxes[0].node.checked, Some(state), "{selected:?}");
+        t.tap(&find::text("Select all"));
+        assert_eq!(*called.borrow(), calls, "{selected:?}");
+        finish_with_its_checkboxes_named(t);
+    }
+}
+
+/// A text wider than its column goes on in another line, in the heading and in a row.
+pub fn a_text_wider_than_its_column_wraps() {
+    let long = "a text of several words";
+    let column = text_column(long).column_width(TrackSize::Fixed(120.0));
+    let row = DataRow::new(vec![text_cell(long)]);
+    let mut t = mount(ThemeData::light(), DataTable::new(vec![column], vec![row]));
+    let lines = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
+        let painter = paragraph.painter();
+        let hidden = painter.hidden_text().count();
+        (painter.line_metrics().len() > 1, hidden)
+    });
+    let lines: Vec<_> = lines.into_iter().map(|(_, lines)| lines).collect();
+    assert_eq!(lines, [(true, 0), (true, 0)]);
+    t.finish();
+}
+
+/// The log tells of rows that do not have a cell for each column, and of no others.
+pub fn only_rows_of_another_length_are_told_of() {
+    let table = |cells: usize| {
+        let cells = (0..cells).map(|_| text_cell("Ada")).collect();
+        DataTable::new(vec![text_column("Name")], vec![DataRow::new(cells)])
+    };
+    for (cells, warnings) in [(0, 1), (1, 0), (2, 1)] {
+        let (_, log) = capture(|| table(cells));
+        let told = log.count_containing("one cell per column");
+        assert_eq!(told, warnings, "{cells} cells: {log}");
+    }
 }

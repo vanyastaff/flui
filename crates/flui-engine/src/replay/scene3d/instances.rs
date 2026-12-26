@@ -1,0 +1,147 @@
+//! The instances of a `Scene3d` on their way into the frame buffer: the textures their materials
+//! name, the batches they draw in, and the bytes of the scene's region.
+
+use std::num::NonZeroU64;
+
+use bytemuck::bytes_of;
+use flui_painting::scene3d::{MeshInstance3d, Scene3d};
+
+use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
+
+use super::{
+    batches::{BatchKey, InstanceBatcher},
+    frame_data::FrameData,
+    materials::{MaterialViews, is_translucent, mesh_instance, resolve_materials},
+    resources::FallbackTextures,
+    uniforms::{MESH_INSTANCE_SIZE, MeshInstance, SCENE_UNIFORMS_STRIDE, Scene3dUniforms},
+};
+
+/// The instances of `scene` one region of the frame buffer holds. Those past
+/// them are not drawn; every device holds hundreds of thousands.
+pub(super) fn drawn_instances<'s>(
+    scene: &'s Scene3d,
+    device: &wgpu::Device,
+) -> &'s [MeshInstance3d] {
+    let bytes = FrameData::max_region(device).saturating_sub(SCENE_UNIFORMS_STRIDE);
+    let most = usize::try_from(bytes / MESH_INSTANCE_SIZE).unwrap_or(usize::MAX);
+    &scene.instances()[..scene.instances().len().min(most)]
+}
+
+/// The instances of the scene being prepared. `Scene3dResources` keeps one from scene to scene for
+/// the capacity of its vectors.
+#[derive(Default)]
+pub(super) struct SceneInstances {
+    /// What the material of each instance resolved to.
+    materials: Vec<MaterialViews>,
+    batcher: InstanceBatcher,
+    /// The scene's uniforms, then its instances in batch order.
+    region: Vec<u8>,
+    /// How many instances the batches hold.
+    placed: u32,
+}
+
+impl SceneInstances {
+    /// Resolves the material of each of `instances`, as [`resolve_materials`] does; answers
+    /// whether every image they name loaded.
+    pub(super) fn resolve(
+        &mut self,
+        instances: &[MeshInstance3d],
+        instance_surfaces: &[Option<u16>],
+        live_textures: &[PooledTexture],
+        resources: &mut GpuResources,
+    ) -> bool {
+        resolve_materials(
+            instances,
+            instance_surfaces,
+            live_textures,
+            resources,
+            &mut self.materials,
+        )
+    }
+
+    /// Puts each of `instances`, the ones resolved, into a batch; answers whether all of them are
+    /// in one. An instance whose mesh is not resident is in none.
+    pub(super) fn arrange(
+        &mut self,
+        instances: &[MeshInstance3d],
+        fallbacks: &FallbackTextures,
+        sdr_range: &ImageRangeBinding,
+        is_resident: impl Fn(&NonZeroU64) -> bool,
+    ) -> bool {
+        let mut complete = true;
+        self.batcher.clear();
+        for (inst, material) in instances.iter().zip(&self.materials) {
+            if !is_resident(&inst.mesh.id()) {
+                complete = false;
+                self.batcher.skip();
+                continue;
+            }
+            let translucent = is_translucent(&inst.material);
+            let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
+            self.batcher.push(BatchKey {
+                mesh: inst.mesh.id(),
+                translucent,
+                material,
+                double_sided: inst.material.double_sided && !translucent,
+            });
+        }
+        self.placed = self.batcher.arrange();
+        complete
+    }
+
+    /// The bytes of the scene's region: `uniforms` and, after them, `instances` in the order
+    /// [`Self::arrange`] gave them. `samples_linear` is whether a surface drawn in this frame
+    /// samples as linear light.
+    pub(super) fn region(
+        &mut self,
+        uniforms: &Scene3dUniforms,
+        instances: &[MeshInstance3d],
+        samples_linear: bool,
+    ) -> &[u8] {
+        let Self {
+            materials,
+            batcher,
+            region,
+            placed,
+        } = self;
+        let places = instances.iter().zip(&*materials).enumerate().filter_map(
+            |(index, (inst, material))| {
+                let position = batcher.place(index)?;
+                Some((position, mesh_instance(inst, material, samples_linear)))
+            },
+        );
+        fill_region(region, uniforms, *placed, places);
+        region
+    }
+
+    /// The batches and the materials they bind.
+    pub(super) fn batcher(&self) -> &InstanceBatcher {
+        &self.batcher
+    }
+
+    /// Drops the textures it holds.
+    pub(super) fn release(&mut self) {
+        self.materials.clear();
+        self.batcher.clear();
+    }
+}
+
+/// Fills `region` with `uniforms` and, after them, `count` instances, each at
+/// the position it comes with.
+fn fill_region(
+    region: &mut Vec<u8>,
+    uniforms: &Scene3dUniforms,
+    count: u32,
+    instances: impl Iterator<Item = (u32, MeshInstance)>,
+) {
+    let start = |position: u32| {
+        usize::try_from(SCENE_UNIFORMS_STRIDE + u64::from(position) * MESH_INSTANCE_SIZE)
+            .expect("BUG: a region is bounded by the buffer size limit")
+    };
+    region.clear();
+    region.extend_from_slice(bytes_of(uniforms));
+    region.resize(start(count), 0);
+    for (position, instance) in instances {
+        region[start(position)..start(position + 1)].copy_from_slice(bytes_of(&instance));
+    }
+}

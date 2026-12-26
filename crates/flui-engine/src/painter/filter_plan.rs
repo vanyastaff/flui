@@ -547,6 +547,7 @@ mod tests {
         let blur = |tile_mode| ImageFilterPass::Blur {
             sigma_x: 2.0,
             sigma_y: 2.0,
+            correlation: 0.0,
             tile_mode,
         };
         let shift = || ImageFilterPass::Resample {

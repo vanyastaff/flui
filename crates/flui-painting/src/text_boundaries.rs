@@ -1,10 +1,19 @@
 //! Grapheme and word boundaries over ICU4X, the segmenters Parley marks its
-//! clusters with (ADR-0416 §6; `ARCHITECTURE.md`, mapping decision 15).
+//! clusters with (ADR-0416 §6; `ARCHITECTURE.md`, mapping decision 15), and
+//! whether a line may end beside an object replacement character.
 //!
 //! Hit-testing and carets snap to these boundaries, and an editor that steps
 //! its caret through them moves the way the painted text is clustered:
 //! one user-perceived character (an extended grapheme cluster, UAX #29) at a
 //! time, and one word segment (UAX #29 word boundaries) at a time.
+//!
+//! They are tailored in one place. A U+FFFC, the character a placeholder is in
+//! a text, is a grapheme and a word segment of its own with a boundary on each
+//! side: UAX #29 joins a combining mark or a joiner after it and a prepended
+//! mark before it to it, and a caret would pass a box with an accent beside it
+//! as one character (ADR-0452 §9). Parley makes a box a cluster of its own, and
+//! the shaper splits its text beside a U+FFFC with no box, so the painted
+//! clusters are the same.
 //!
 //! Offsets are UTF-8 byte offsets into the text; every boundary is a `char`
 //! boundary. ICU4X segments forward only, so a query near an offset starts
@@ -13,18 +22,23 @@
 //! nothing before it changes the answer, and a query costs the length of its
 //! line, not of the text.
 //!
-//! Both segmenters are borrowed from compiled data in a `const` block, so
-//! there is no `static` and nothing to build per call. The word segmenter is
-//! the one for non-complex scripts: no dictionary or LSTM data, so CJK and
-//! Thai text segments per character.
+//! The segmenters are borrowed from compiled data in a `const` block, so
+//! there is no `static` and nothing to build per call. The word and the line
+//! segmenter are the ones for non-complex scripts: no dictionary or LSTM data,
+//! so CJK and Thai text segments per character.
 
 use std::ops::Range;
 
-use icu_segmenter::options::WordBreakInvariantOptions;
-use icu_segmenter::{
-    GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, WordSegmenter,
-    WordSegmenterBorrowed,
+use icu_segmenter::options::{
+    LineBreakOptions, LineBreakStrictness, LineBreakWordOption, WordBreakInvariantOptions,
 };
+use icu_segmenter::{
+    GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, LineSegmenter,
+    LineSegmenterBorrowed, WordSegmenter, WordSegmenterBorrowed,
+};
+
+/// The character a placeholder is in a text, box or not.
+pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
 
 fn grapheme_segmenter() -> GraphemeClusterSegmenterBorrowed<'static> {
     const { GraphemeClusterSegmenter::new() }
@@ -32,6 +46,38 @@ fn grapheme_segmenter() -> GraphemeClusterSegmenterBorrowed<'static> {
 
 fn word_segmenter() -> WordSegmenterBorrowed<'static> {
     const { WordSegmenter::new_for_non_complex_scripts(WordBreakInvariantOptions::default()) }
+}
+
+/// The segmenter Parley's analysis runs over text whose style asks for no other
+/// (`SegmenterKey::DEFAULT` in `parley_engine`), without a dictionary.
+pub(crate) fn line_segmenter() -> LineSegmenterBorrowed<'static> {
+    let mut options = LineBreakOptions::default();
+    options.strictness = Some(LineBreakStrictness::Strict);
+    options.word_option = Some(LineBreakWordOption::Normal);
+    LineSegmenter::new_for_non_complex_scripts(options)
+}
+
+/// Whether a line may end between `before` and `after`, two characters in a row
+/// after `before_before`, by UAX #14 as the line segmenter reads those three.
+///
+/// A paragraph asks it of the pairs beside a box, which breaks as its U+FFFC
+/// does (line break class CB): the line may end on either side of it but where the
+/// character there forbids that, as a comma after it does and an opening bracket
+/// before it, with a space between them too.
+#[must_use]
+pub fn line_break_between(before_before: Option<char>, before: char, after: char) -> bool {
+    const LONGEST: usize = 3 * 4;
+    let mut text = [0; LONGEST];
+    let mut end = 0;
+    let mut start_of_after = 0;
+    for character in before_before.into_iter().chain([before, after]) {
+        start_of_after = end;
+        end += character.encode_utf8(&mut text[end..]).len();
+    }
+    // The first characters of well-formed text are well formed.
+    line_segmenter()
+        .segment_utf8(&text[..end])
+        .any(|boundary| boundary == start_of_after)
 }
 
 /// Whether painted text ends its line at `character`, however wide its box is.
@@ -52,11 +98,52 @@ fn line_start(text: &str, at: usize) -> usize {
         .map_or(0, |lf| lf + 1)
 }
 
+/// The boundaries of `text` that `boundaries`, a segmentation by UAX #29, finds, and one on each
+/// side of every U+FFFC.
+///
+/// No segment of words or graphemes holds two of them, since both rules break between two, so
+/// a segment is cut around the one it holds.
+fn around_object_replacements<'t>(
+    text: &'t str,
+    mut boundaries: impl Iterator<Item = usize> + 't,
+) -> impl Iterator<Item = usize> + 't {
+    let mut start = 0;
+    // The end of a segment that is cut, and the cut that is still to come.
+    let mut later = (None, None);
+    std::iter::from_fn(move || {
+        if let Some(cut) = later.0.take().or_else(|| later.1.take()) {
+            return Some(cut);
+        }
+        let end = boundaries.next()?;
+        let segment = &text[start..end];
+        let found = (segment.len() > OBJECT_REPLACEMENT.len_utf8())
+            .then(|| segment.find(OBJECT_REPLACEMENT))
+            .flatten();
+        let Some(found) = found else {
+            start = end;
+            return Some(end);
+        };
+        let object = start + found;
+        let past = object + OBJECT_REPLACEMENT.len_utf8();
+        let first = if found > 0 {
+            later.0 = Some(past);
+            object
+        } else {
+            past
+        };
+        if past < end {
+            later.1 = Some(end);
+        }
+        start = end;
+        Some(first)
+    })
+}
+
 /// The grapheme boundaries of `text` from `from`, a boundary, as offsets
 /// into `text`.
 fn grapheme_boundaries_from(text: &str, from: usize) -> impl Iterator<Item = usize> + '_ {
-    grapheme_segmenter()
-        .segment_str(&text[from..])
+    let text = &text[from..];
+    around_object_replacements(text, grapheme_segmenter().segment_str(text))
         .map(move |boundary| from + boundary)
 }
 
@@ -125,7 +212,7 @@ pub fn grapheme_floor(text: &str, offset: usize) -> usize {
 
 /// The byte range of each extended grapheme cluster of `text`, in order.
 pub fn graphemes(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    pairs(grapheme_segmenter().segment_str(text))
+    pairs(grapheme_boundaries_from(text, 0))
 }
 
 /// One UAX #29 word segment: a word, a run of whitespace, or a punctuation
@@ -161,7 +248,9 @@ pub fn word_segments_from(text: &str, at: usize) -> impl Iterator<Item = WordSeg
 }
 
 fn word_segments_at(text: &str, from: usize) -> impl Iterator<Item = WordSegment> + '_ {
-    pairs(word_segmenter().segment_str(&text[from..])).map(move |range| {
+    let rest = &text[from..];
+    let boundaries = around_object_replacements(rest, word_segmenter().segment_str(rest));
+    pairs(boundaries).map(move |range| {
         let (start, end) = (from + range.start, from + range.end);
         WordSegment {
             start,

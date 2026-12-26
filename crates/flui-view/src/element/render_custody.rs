@@ -27,7 +27,7 @@ use super::{
 use crate::{
     RenderObjectContext, RenderView,
     owner::LifecycleHook,
-    tree::{ElementTree, RenderPlace, contain_cleanup},
+    tree::{ElementTree, RenderPlace, contain_cleanup, stamp_lazy_slot},
     view::RenderUpdate,
 };
 
@@ -176,6 +176,9 @@ where
     let place = tree
         .zip(core.self_id)
         .map_or_else(RenderPlace::default, |(tree, id)| tree.render_place(id));
+    // Asked before anything enters the render tree. The host's own service is not on the stack:
+    // a service mounts and updates its children, and a first build runs after it.
+    let lazy_slot = tree.and_then(|tree| tree.lazy_slot_at(place));
     let parent = place.parent.filter(|&parent| {
         pipeline_owner.with(|pipeline_owner| pipeline_owner.render_tree().contains(parent))
     });
@@ -198,12 +201,12 @@ where
         // The node reports where its view was created when an error names it.
         pipeline_owner.set_creation_site(render_id, core.site);
 
-        // The first render descendants of a lazy sliver's child carry its
-        // index the moment they attach, however many composite elements stand
-        // between; the sliver rebuilds its `logical -> dense slot` map from
+        // The first render descendants of a lazy host's child carry its
+        // position the moment they attach, however many composite elements
+        // stand between; the render object finds the child of a key through
         // this parent data on every layout.
-        if let Some(sliver_slot) = place.sliver_slot {
-            super::behavior_commons::stamp_sliver_slot(pipeline_owner, render_id, sliver_slot);
+        if let Some(lazy_slot) = lazy_slot {
+            stamp_lazy_slot(pipeline_owner, render_id, lazy_slot);
         }
     });
     tracing::debug!(render_id = ?*slot, "render element created its render object");
@@ -379,17 +382,17 @@ fn update_unwound(
     updated: bool,
     caught: FirstPanic,
 ) {
-    if !updated {
-        caught.resume();
-    } else if let Some(payload) = caught.held() {
+    if updated {
         owner.record_hook_panic(
             core.self_id,
             core.site,
             view_type,
             LifecycleHook::Update,
-            payload,
+            &caught,
             "dropping what an update of RenderElement replaced",
         );
+    } else {
+        caught.resume();
     }
 }
 
@@ -426,16 +429,7 @@ fn stage_hook_panic(
     context: &'static str,
     caught: &FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
-        owner.record_armed_lifecycle_panic(
-            core.self_id,
-            core.site,
-            view_type,
-            hook,
-            payload,
-            context,
-        );
-    }
+    owner.record_armed_lifecycle_panic(core.self_id, core.site, view_type, hook, caught, context);
 }
 
 /// Runs `release` on the render object, then removes it and its subtree from
@@ -501,16 +495,14 @@ fn finish_unmount(
     caught: FirstPanic,
 ) {
     let mut record = |caught: FirstPanic, context: &'static str| {
-        if let Some(payload) = caught.held() {
-            owner.record_hook_panic(
-                core.self_id,
-                core.site,
-                view_type,
-                LifecycleHook::UnmountRenderObject,
-                payload,
-                context,
-            );
-        }
+        owner.record_hook_panic(
+            core.self_id,
+            core.site,
+            view_type,
+            LifecycleHook::UnmountRenderObject,
+            &caught,
+            context,
+        );
         // Recorded, the payload is destroyed under containment.
     };
     record(caught, "unmounting the render object of RenderElement");

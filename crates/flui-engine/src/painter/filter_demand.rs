@@ -28,6 +28,11 @@ impl FilterDemand {
         }
     }
 
+    /// Where the transforms alone put the whole viewport.
+    pub(super) fn whole(self) -> Rect<f64> {
+        self.core
+    }
+
     /// The part of it inside `rect`, or `None` where nothing is left.
     pub(super) fn within(self, rect: Rect<f64>) -> Option<Self> {
         let shown = self
@@ -121,6 +126,7 @@ mod tests {
         ImageFilterPass::Blur {
             sigma_x: sigma,
             sigma_y: sigma,
+            correlation: 0.0,
             tile_mode: TileMode::Decal,
         }
     }

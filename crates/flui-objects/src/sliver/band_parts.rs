@@ -24,6 +24,7 @@ use std::ops::Range;
 use flui_foundation::Variable;
 use flui_rendering::constraints::{SliverConstraints, SliverGeometry, child_paint_offset};
 use flui_rendering::context::SliverLayoutContext;
+use flui_rendering::lazy::DemandPass;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::virtualization::Virtualizer;
 
@@ -53,9 +54,9 @@ pub(super) struct BandParts<'a> {
 /// What the sticky step leaves for the list's geometry and its element.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Stuck {
-    /// The index the list wants built though it lies outside its band: the stuck header the
-    /// band left, resident or not.
-    pub(super) kept_outside_band: Option<usize>,
+    /// The stuck header, resident or not, in the band or outside it: the list wants it built
+    /// wherever it lies.
+    pub(super) kept: Option<usize>,
     /// The main-axis extent of the stuck header shown, which the list reports as its scroll
     /// obstruction; `0.0` when it shows none.
     pub(super) obstruction: f64,
@@ -80,7 +81,8 @@ impl BandParts<'_> {
         virtualizer: &mut Virtualizer,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
         pass: &mut PartsBuilder,
-        pinned: &PinnedChildren,
+        demand: &mut DemandPass<'_, usize>,
+        pinned: &PinnedChildren<usize>,
         mut place_pinned: impl FnMut(&Virtualizer, usize) -> Option<PinnedPlace>,
         extents: &BandExtents<'_>,
         pending_correction: &mut f64,
@@ -107,18 +109,17 @@ impl BandParts<'_> {
             return Ok(Stuck::default());
         };
         let outside = !self.band.contains(&header);
-        let kept_outside_band = outside.then_some(header);
         let slot = (0..ctx.child_count()).find(|&slot| {
             ctx.child_parent_data(slot)
                 .is_some_and(|data| data.index == header)
         });
         let Some(slot) = slot else {
             if outside {
-                // The band does not request it; the element admits it as the kept index.
-                let _outcome = ctx.request_child_build(header);
+                // The walk did not name it; the region the list commits keeps it.
+                let _owed = demand.want(header);
             }
             return Ok(Stuck {
-                kept_outside_band,
+                kept: Some(header),
                 obstruction: 0.0,
             });
         };
@@ -151,7 +152,7 @@ impl BandParts<'_> {
         );
         pass.show(slot, None);
         Ok(Stuck {
-            kept_outside_band,
+            kept: Some(header),
             obstruction: extent,
         })
     }

@@ -56,6 +56,15 @@ impl FramePainter {
             .map_or(Rect::ZERO, |demand| demand.shown))
     }
 
+    /// Where the transforms alone put the whole viewport in the innermost open layer: what may be
+    /// asked of it whatever clips and damage leave, so what is sized by it is the same in a partial
+    /// frame as in a full one. Nothing where nothing can show.
+    pub(super) fn whole_demand(&self) -> Result<Rect<f64>, RecordError> {
+        Ok(self
+            .nested_demand()?
+            .map_or(Rect::ZERO, FilterDemand::whole))
+    }
+
     /// Bound a nested effect's desired output by all enclosing layers' regions,
     /// composite clips and filter preimages, from outermost to innermost: each
     /// layer cuts what can show to its own region and clip, then an image
@@ -201,6 +210,7 @@ mod tests {
         painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
             sigma_x: 4.0,
             sigma_y: 4.0,
+            correlation: 0.0,
             tile_mode: TileMode::Decal,
         });
         painter.save();

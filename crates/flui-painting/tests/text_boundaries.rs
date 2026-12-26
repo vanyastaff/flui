@@ -2,7 +2,7 @@
 //! (`flui_painting::text_boundaries`, ADR-0416 §6).
 
 use flui_painting::text_boundaries::{
-    grapheme_floor, graphemes, is_grapheme_boundary, next_grapheme_boundary,
+    grapheme_floor, graphemes, is_grapheme_boundary, line_break_between, next_grapheme_boundary,
     next_lettered_word_end, next_word_start, previous_grapheme_boundary,
     previous_lettered_word_start, previous_word_start, word_segments, word_segments_from,
     word_starts,
@@ -144,4 +144,100 @@ fn a_lettered_word_passes_over_punctuation() {
             "{text:?} {offset}"
         );
     }
+}
+
+/// A U+FFFC is a character and a word of its own whatever stands beside it. UAX #29 joins a
+/// combining mark and a joiner after it to it and a prepended mark before it, so a caret would
+/// pass the box it stands for together with an accent, and a backspace would take both.
+#[test]
+fn an_object_replacement_character_is_a_grapheme_and_a_word_of_its_own() {
+    // What stands before the character and after it, with nothing that is a boundary inside.
+    let cases = [
+        ("a combining mark after it", "a", "\u{301}"),
+        ("a joiner after it", "", "\u{200D}"),
+        ("a prepended mark before it", "\u{600}", ""),
+        ("marks on both sides", "\u{600}", "\u{301}"),
+        ("another one after it", "", "\u{FFFC}"),
+        ("letters beside it", "a", "b"),
+        ("nothing beside it", "", ""),
+    ];
+    for (name, before, after) in cases {
+        for lead in ["", "ab\n", "\u{FFFC}\u{301}x "] {
+            let text = format!("{lead}{before}\u{FFFC}{after} end");
+            let start = lead.len() + before.len();
+            let end = start + "\u{FFFC}".len();
+            for boundary in [start, end] {
+                assert!(is_grapheme_boundary(&text, boundary), "{name}: {text:?}");
+                assert_eq!(grapheme_floor(&text, boundary), boundary, "{name}");
+            }
+            assert_eq!(next_grapheme_boundary(&text, start), end, "{name}");
+            assert_eq!(previous_grapheme_boundary(&text, end), start, "{name}");
+            assert!(
+                graphemes(&text).any(|cluster| cluster == (start..end)),
+                "{name}: {text:?}"
+            );
+            assert!(
+                word_segments(&text).any(|word| (word.start, word.end) == (start, end)),
+                "{name}: {text:?}"
+            );
+            assert!(word_starts(&text).any(|word| word == start), "{name}");
+            // The segments are cut and nothing is lost of them.
+            for pieces in [
+                graphemes(&text).collect::<Vec<_>>(),
+                word_segments(&text)
+                    .map(|word| word.start..word.end)
+                    .collect(),
+            ] {
+                let mut at = 0;
+                for piece in pieces {
+                    assert_eq!(piece.start, at, "{name}: {text:?}");
+                    assert!(piece.end > at, "{name}: an empty segment of {text:?}");
+                    at = piece.end;
+                }
+                assert_eq!(at, text.len(), "{name}: {text:?}");
+            }
+        }
+    }
+}
+
+/// A line may end on either side of a U+FFFC but where UAX #14 forbids that of an object whose
+/// class is a contingent break: a chip keeps the comma after it and the bracket before it.
+#[test]
+fn a_line_breaks_beside_an_object_replacement_character_as_uax_14_says() {
+    const OBJECT: char = '\u{FFFC}';
+    for after in [
+        ')', ']', '}', '?', '!', '/', ',', '.', ':', ';', ' ', '\u{301}', '"', '\u{A0}', '\u{2060}',
+    ] {
+        for before in [None, Some('a'), Some(' ')] {
+            assert!(
+                !line_break_between(before, OBJECT, after),
+                "a line ends between the object and {after:?}"
+            );
+        }
+    }
+    for before in ['(', '[', '{', '"', '\u{A0}', '\u{2060}'] {
+        for first in [None, Some('a'), Some(' ')] {
+            assert!(
+                !line_break_between(first, before, OBJECT),
+                "a line ends between {before:?} and the object"
+            );
+        }
+    }
+    for bracket in ['(', '['] {
+        assert!(
+            !line_break_between(Some(bracket), ' ', OBJECT),
+            "a line ends between {bracket:?}, a space and the object"
+        );
+    }
+    for beside in ['a', '\u{430}', '7', '-', '\u{4E2D}', OBJECT] {
+        assert!(
+            line_break_between(None, OBJECT, beside),
+            "no line ends between the object and {beside:?}"
+        );
+        assert!(
+            line_break_between(Some(' '), beside, OBJECT),
+            "no line ends between {beside:?} and the object"
+        );
+    }
+    assert!(line_break_between(Some('a'), ' ', OBJECT));
 }

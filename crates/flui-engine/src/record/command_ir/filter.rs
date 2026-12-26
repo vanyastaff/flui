@@ -2,7 +2,7 @@
 
 use crate::pixel_space::AttachmentOrigin;
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{BlurAxis, ColorMatrix};
+use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
 use super::{DrawItem, GroupClip, SealedSegment, StageId};
@@ -187,14 +187,17 @@ pub(crate) enum ImageFilterSpec {
     ///
     /// ## Kernel extent
     ///
-    /// The support is `BlurAxis::reach` along each axis, what the passes of a
+    /// The support is `BlurKernel::reach` along each axis, what the passes of a
     /// `record::blur_plan::BlurPlan` read of their input.
     /// The sampling support expands independently along each physical axis.
     Blur {
-        /// Gaussian sigma for the horizontal sub-pass.
+        /// The deviation of the kernel along the device's x axis, in pixels.
         sigma_x: f32,
-        /// Gaussian sigma for the vertical sub-pass.
+        /// The deviation of the kernel along the device's y axis, in pixels.
         sigma_y: f32,
+        /// The covariance of the two device axes over the product of their sigmas:
+        /// zero where the axes hold the kernel.
+        correlation: f32,
         /// Boundary addressing mode for samples past the source support.
         tile_mode: flui_painting::paint::TileMode,
     },
@@ -264,14 +267,17 @@ pub(crate) enum ImageFilterPass {
     ///
     /// ## Kernel extent
     ///
-    /// The support is `BlurAxis::reach` along each axis, what the passes of a
+    /// The support is `BlurKernel::reach` along each axis, what the passes of a
     /// `record::blur_plan::BlurPlan` read of their input.
     /// Grows output independently by the horizontal and vertical sampling radii.
     Blur {
-        /// Gaussian sigma for the horizontal sub-pass.
+        /// The deviation of the kernel along the device's x axis, in pixels.
         sigma_x: f32,
-        /// Gaussian sigma for the vertical sub-pass.
+        /// The deviation of the kernel along the device's y axis, in pixels.
         sigma_y: f32,
+        /// The covariance of the two device axes over the product of their sigmas:
+        /// zero where the axes hold the kernel.
+        correlation: f32,
         /// Boundary addressing mode for samples past the source support.
         tile_mode: flui_painting::paint::TileMode,
     },
@@ -392,6 +398,33 @@ pub(crate) struct ProjectivePass {
     /// device's texture limit about the layer's origin, so the preimage of an
     /// output near the plane's horizon never asks for a texture past it.
     pub(crate) input_limit: Rect<f64>,
+}
+
+impl ProjectivePass {
+    /// About how many samples the pass takes of its input to write `output`: those of the pixels at
+    /// the centres of eight parts of it each way, each for its part. The area of the input does not
+    /// say it: a pixel that covers sixteen texels one way and a sixteenth of one the other takes
+    /// sixteen samples over a texel's area.
+    pub(crate) fn samples(&self, output: FilterFrame) -> usize {
+        const PARTS: u32 = 8;
+        let frame = output.bounds();
+        let at = |low: f64, size: f64, part: u32| {
+            low + size * (f64::from(part) + 0.5) / f64::from(PARTS)
+        };
+        let taken: usize = (0..PARTS * PARTS)
+            .map(|part| {
+                let point = glam::DVec2::new(
+                    at(frame.left(), frame.width(), part % PARTS),
+                    at(frame.top(), frame.height(), part / PARTS),
+                );
+                self.map
+                    .footprint(point)
+                    .map_or(1, |steps| self.filter.samples(steps))
+            })
+            .sum();
+        let mean = taken as f64 / f64::from(PARTS * PARTS);
+        (mean * frame.width() * frame.height()).ceil() as usize
+    }
 }
 
 /// Root-space integer origin and texel dimensions of one working framebuffer stage
@@ -563,6 +596,12 @@ impl FilterOp {
     }
 }
 
+/// How a blur pass of `sigma` device pixels along each axis is drawn, its two axes of this
+/// `correlation`.
+pub(crate) fn blur_kernel(sigma: [f32; 2], correlation: f32) -> BlurKernel {
+    BlurKernel::of_sigma(sigma.map(f64::from), f64::from(correlation))
+}
+
 impl ImageFilterPass {
     /// Actual per-axis integer kernel support, after validating shader
     /// arithmetic. A resample has none: it moves its support, which
@@ -592,18 +631,21 @@ impl ImageFilterPass {
         };
         match self {
             Self::Blur {
-                sigma_x, sigma_y, ..
+                sigma_x,
+                sigma_y,
+                correlation,
+                ..
             } => {
-                let reach = |sigma: f32| {
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "a whole number of pixels, at most five of BlurAxis::MAX_SIGMA"
-                    )]
-                    let pixels = BlurAxis::of(f64::from(length(sigma)?)).reach() as u32;
-                    Ok(pixels)
-                };
-                Ok((reach(*sigma_x)?, reach(*sigma_y)?))
+                let sigma = [length(*sigma_x)?, length(*sigma_y)?];
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a whole number of pixels, at most eight of BlurAxis::MAX_SIGMA"
+                )]
+                let reach = blur_kernel(sigma, *correlation)
+                    .reach()
+                    .map(|reach| reach as u32);
+                Ok(reach.into())
             }
             Self::Morph { radius, .. } => {
                 // The renderer draws a larger radius as the limit.
@@ -633,7 +675,13 @@ impl ImageFilterPass {
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
         if let Self::Projective(pass) = self {
             let reach = pass.filter.reach();
-            return Ok(pass.map.output_bounds(input.inflate(reach, reach)));
+            let shown = pass.map.output_bounds(input.inflate(reach, reach));
+            let spill = pass.filter.spill();
+            return Ok(if shown.is_empty() {
+                shown
+            } else {
+                shown.inflate(spill, spill)
+            });
         }
         if let Self::Resample { map, filter } = self {
             let reach = filter.reach();
@@ -658,9 +706,10 @@ impl ImageFilterPass {
         output: Rect<f64>,
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
         if let Self::Projective(pass) = self {
+            let spill = pass.filter.spill();
             let shown = pass
                 .map
-                .input_bounds(output)
+                .input_bounds(output.inflate(spill, spill))
                 .intersect(&pass.input_limit)
                 .filter(|shown| !shown.is_empty());
             let reach = pass.filter.reach();
@@ -684,10 +733,12 @@ impl ImageFilterSpec {
             Self::Blur {
                 sigma_x,
                 sigma_y,
+                correlation,
                 tile_mode,
             } => f(&[ImageFilterPass::Blur {
                 sigma_x: *sigma_x,
                 sigma_y: *sigma_y,
+                correlation: *correlation,
                 tile_mode: *tile_mode,
             }]),
             #[cfg(all(test, feature = "testing"))]
@@ -736,11 +787,13 @@ impl ImageFilterSpec {
             Self::Blur {
                 sigma_x,
                 sigma_y,
+                correlation,
                 tile_mode,
             } => {
                 smallvec::smallvec![ImageFilterPass::Blur {
                     sigma_x,
                     sigma_y,
+                    correlation,
                     tile_mode,
                 }]
             }
@@ -752,6 +805,43 @@ impl ImageFilterSpec {
                 }]
             }
             Self::Chain(passes) => passes,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The samples charged for a projective pass are those `mean_over_pixel` takes, on an axis the
+    /// map shrinks while it enlarges the other included.
+    ///
+    /// Red-check: charge the area of the input.
+    #[test]
+    fn a_projective_pass_is_charged_the_samples_it_takes() {
+        let output = FilterFrame {
+            origin: AttachmentOrigin::ROOT,
+            dim: (64, 32),
+        };
+        for (across, down, a_pixel) in [
+            (1.0, 1.0, 1),
+            (0.5, 0.5, 1),
+            (4.0, 2.0, 8),
+            (16.0, 1.0 / 16.0, 16),
+            (100.0, 100.0, 256),
+        ] {
+            let to_output =
+                glam::DMat3::from_diagonal(glam::DVec3::new(1.0 / across, 1.0 / down, 1.0));
+            let pass = ProjectivePass {
+                map: Homography::try_new(to_output).expect("a scale is invertible"),
+                filter: ResampleFilter::Mean,
+                input_limit: Rect::ZERO,
+            };
+            assert_eq!(
+                pass.samples(output),
+                a_pixel * 64 * 32,
+                "{across} texels a pixel across and {down} down"
+            );
         }
     }
 }

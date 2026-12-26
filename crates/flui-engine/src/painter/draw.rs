@@ -889,6 +889,7 @@ fn text_shadow_blur(
     let spec = crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x: device,
         sigma_y: device,
+        correlation: 0.0,
         tile_mode: flui_painting::paint::TileMode::Decal,
     };
     match spec.validate() {

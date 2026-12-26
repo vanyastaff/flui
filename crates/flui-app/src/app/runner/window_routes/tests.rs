@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::PopupId;
+use flui_foundation::{IdMint, PopupId};
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::popup::{PopupDismissal, PopupEvent};
 use flui_platform::{
@@ -35,8 +35,13 @@ fn the_input_route_hears_everything_before_it_in_order() {
     }
     let heard = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&heard);
-    routes.route_input(move |input| {
-        log.borrow_mut().push(input);
+    let popup = IdMint::<PopupId>::new().next().expect("an id");
+    assert_eq!(
+        routes.popup_input(popup, PlatformInput::Ime(ImeEvent::Enabled)),
+        DispatchEventResult::DEFERRED
+    );
+    routes.route_input(move |from, input| {
+        log.borrow_mut().push((from, input));
         DispatchEventResult::resolved(false, true)
     });
     assert_eq!(
@@ -45,13 +50,19 @@ fn the_input_route_hears_everything_before_it_in_order() {
         "a routed input is answered by the route"
     );
     let heard = heard.borrow();
-    assert_eq!(heard.len(), 4, "{heard:?}");
-    assert!(
-        matches!(heard[0], PlatformInput::Capabilities(c) if c == InputCapabilities::UNAVAILABLE)
+    assert_eq!(heard.len(), 5, "{heard:?}");
+    let from: Vec<_> = heard.iter().map(|(from, _)| *from).collect();
+    assert_eq!(
+        from,
+        [None, None, None, Some(popup), None],
+        "in one order with the window's"
     );
-    assert!(matches!(heard[1], PlatformInput::Ime(ImeEvent::Enabled)));
-    assert!(matches!(heard[2], PlatformInput::Capabilities(c) if c == pen));
-    assert!(matches!(heard[3], PlatformInput::Ime(ImeEvent::Disabled)));
+    assert!(
+        matches!(heard[0].1, PlatformInput::Capabilities(c) if c == InputCapabilities::UNAVAILABLE)
+    );
+    assert!(matches!(heard[1].1, PlatformInput::Ime(ImeEvent::Enabled)));
+    assert!(matches!(heard[2].1, PlatformInput::Capabilities(c) if c == pen));
+    assert!(matches!(heard[4].1, PlatformInput::Ime(ImeEvent::Disabled)));
 }
 
 /// A state change, a frame request and a surface change that arrive before

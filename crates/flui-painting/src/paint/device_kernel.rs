@@ -4,11 +4,12 @@ use flui_foundation::geometry::Matrix4;
 
 use super::{FilterLength, ImageFilter};
 
-/// A kernel on the device axes: a blur's sigmas or a morphology's radii, in device pixels.
+/// What a kernel comes to on the device: a blur's sigmas or a morphology's radii, in device pixels.
 ///
-/// A blur and a morphology are drawn along x and then along y. Where the map turns or shears the
-/// kernel they state off those axes, this is the kernel whose box bounds it: no pixel the stated
-/// one reaches lies outside, and it deviates as far along each device axis.
+/// The lengths are the kernel's along each device axis. Where the map turns or shears it off those
+/// axes, a blur is drawn as stated from them and its [`correlation`](Self::correlation)
+/// ([`BlurKernel`](super::BlurKernel)), and a morphology is drawn by the box around it, which no
+/// pixel the stated one reaches lies outside.
 ///
 /// ```
 /// use flui_foundation::geometry::Matrix4;
@@ -22,6 +23,7 @@ use super::{FilterLength, ImageFilter};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeviceKernel {
     lengths: [f64; 2],
+    correlation: f64,
     exact: bool,
 }
 
@@ -33,7 +35,14 @@ impl DeviceKernel {
         self.lengths
     }
 
-    /// Whether this is the stated kernel under the map, and not the one whose box bounds it.
+    /// The covariance of a blur's x and y on the device over the product of its sigmas, in
+    /// `-1.0..=1.0`: zero where the device axes hold it, and for a morphology.
+    #[must_use]
+    pub const fn correlation(self) -> f64 {
+        self.correlation
+    }
+
+    /// Whether the lengths alone are the stated kernel under the map: the device axes hold it.
     #[must_use]
     pub const fn is_exact(self) -> bool {
         self.exact
@@ -75,9 +84,18 @@ impl ImageFilter {
         let greatest = lengths[0].max(lengths[1]);
         let beside = |[across, down]: [f64; 2]| (across / greatest) * (down / greatest);
         let mixed = beside(of_x) + beside(of_y);
+        let exact = greatest == 0.0 || mixed.abs() <= 16.0 * f64::EPSILON;
+        let within = |[across, down]: [f64; 2]| (across / lengths[0]) * (down / lengths[1]);
+        // A length past an `f64` leaves no measure of how the axes go together.
+        let correlation = within(of_x) + within(of_y);
         DeviceKernel {
             lengths,
-            exact: greatest == 0.0 || mixed.abs() <= 16.0 * f64::EPSILON,
+            correlation: if exact || !correlation.is_finite() {
+                0.0
+            } else {
+                correlation.clamp(-1.0, 1.0)
+            },
+            exact,
         }
     }
 
@@ -96,6 +114,7 @@ impl ImageFilter {
         DeviceKernel {
             lengths: [0, 1]
                 .map(|axis| stepped(radius, of_x[axis].abs()) + stepped(radius, of_y[axis].abs())),
+            correlation: 0.0,
             exact: radius == FilterLength::ZERO
                 || halves.contains(&0.0)
                 || filled.abs() >= 1.0 - 16.0 * f64::EPSILON,

@@ -67,8 +67,8 @@ pub struct TextLayoutResult {
     pub alphabetic_baseline: f64,
     /// Distance to the ideographic baseline from top.
     ///
-    /// The first line's bottom edge: Parley reports no per-font ideographic
-    /// baseline.
+    /// The bottom edge of the first line, or of its text where a box in the text hangs
+    /// below that: Parley reports no per-font ideographic baseline.
     pub ideographic_baseline: f64,
     /// Whether the layout was truncated to a maximum line count.
     pub truncated: bool,

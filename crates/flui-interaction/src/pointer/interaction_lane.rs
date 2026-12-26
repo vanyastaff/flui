@@ -101,6 +101,51 @@ macro_rules! impl_lane_ticket {
     };
 }
 
+impl PointerTarget {
+    /// Remove an internal proxy pointer target from its lane even when called
+    /// outside `lane.enter(...)` (for example during binding close or focus loss).
+    pub(crate) fn retire_proxy(&self) {
+        let Some(lane) = self.lane.upgrade() else {
+            return;
+        };
+        let removed = {
+            lane.target_owners.borrow_mut().remove(&self.target_id);
+            lane.scroll_contact_feeds
+                .borrow_mut()
+                .remove(&self.target_id);
+            lane.targets.borrow_mut().remove(&self.target_id)
+        };
+        drop(removed);
+    }
+}
+
+impl ScrollTarget {
+    /// Handle carrying the presentation owner latch of this scroll target so
+    /// temporary arbitration proxies retire when that presentation closes.
+    pub(crate) fn owner_lane_handle(
+        &self,
+    ) -> Result<InteractionDispatchHandle, InteractionDispatchError> {
+        let lane = self
+            .lane
+            .upgrade()
+            .ok_or(InteractionDispatchError::OwnerGone)?;
+        if lane.owner.is_closed() {
+            return Err(InteractionDispatchError::OwnerGone);
+        }
+        if lane.entered_depth.get() == 0 {
+            return Err(InteractionDispatchError::InactiveRuntime);
+        }
+        if !lane.scroll_targets.borrow().contains_key(&self.target_id) {
+            return Err(InteractionDispatchError::TargetGone);
+        }
+        Ok(InteractionDispatchHandle {
+            lane_id: self.lane_id,
+            lane: Weak::clone(&self.lane),
+            owner: lane.owner_latch(self.target_id),
+        })
+    }
+}
+
 /// Opaque owner-local identity for an ordinary pointer event target.
 ///
 /// Framework authors store this value in render objects and hit-test entries
@@ -670,8 +715,44 @@ impl MouseRegionCell {
         self.current.borrow().clone()
     }
 
+    fn hover_callback(&self) -> Option<MouseHoverCallback> {
+        self.current.borrow().on_hover.clone()
+    }
+
     fn replace(&self, callbacks: MouseRegionCallbacks) -> MouseRegionCallbacks {
         std::mem::replace(&mut *self.current.borrow_mut(), callbacks)
+    }
+
+    fn retire_with_first_panic(cell: Rc<Self>, first_panic: &mut FirstPanic) {
+        match Rc::try_unwrap(cell) {
+            Ok(cell) => {
+                let callbacks = cell.current.into_inner();
+                // Separate callback owners must not drop in one frame or two
+                // panicking destructors would abort the process.
+                keep_first(
+                    first_panic,
+                    caught(|| drop(callbacks.on_enter)),
+                    "mouse enter callback cleanup (hover-interleaved)",
+                );
+                keep_first(
+                    first_panic,
+                    caught(|| drop(callbacks.on_exit)),
+                    "mouse exit callback cleanup (hover-interleaved)",
+                );
+                keep_first(
+                    first_panic,
+                    caught(|| drop(callbacks.on_hover)),
+                    "mouse hover callback cleanup (hover-interleaved)",
+                );
+            }
+            Err(shared) => {
+                keep_first(
+                    first_panic,
+                    caught(|| drop(shared)),
+                    "mouse hover cell cleanup (hover-interleaved)",
+                );
+            }
+        }
     }
 
     pub(super) fn retire(cell: Rc<Self>, failure: &mut crate::close::ClosePanic) {
@@ -939,7 +1020,7 @@ impl ResolvedHitRoute {
 /// invoked once, inline, with nothing stored in `lane.routes`.
 struct ResolvedHoverInterleavedEntry {
     pointer: Option<(Rc<HandlerCell>, LocalEventTransform, OwnerLatch)>,
-    hover_callback: Option<(MouseHoverCallback, OwnerLatch)>,
+    hover_cell: Option<(Rc<MouseRegionCell>, OwnerLatch)>,
 }
 
 /// Runs a fresh hit test against a live render tree.
@@ -1252,6 +1333,8 @@ impl Drop for InteractionLane {
         let targets = self.inner.targets.take();
         let mouse_targets = self.inner.mouse_targets.take();
         let scroll_targets = self.inner.scroll_targets.take();
+        let scroll_target_axes = self.inner.scroll_target_axes.take();
+        let _ = self.inner.scroll_contact_feeds.take();
         let pan_zoom_targets = self.inner.pan_zoom_targets.take();
         let smart_zoom_targets = self.inner.smart_zoom_targets.take();
         let path_clip_targets = self.inner.path_clip_targets.take();
@@ -1279,6 +1362,9 @@ impl Drop for InteractionLane {
         }
         for target in ordered_lane_values(scroll_targets) {
             failure.retire(target);
+        }
+        for (_, can_scroll) in ordered_lane_values(scroll_target_axes) {
+            failure.retire(can_scroll);
         }
         for target in ordered_lane_values(pan_zoom_targets) {
             failure.retire(target);
@@ -2949,7 +3035,14 @@ impl InteractionDispatchHandle {
             PointerEvent::Move(update) if update.buttons.is_empty()
         );
 
-        let resolved: Vec<ResolvedHoverInterleavedEntry> = {
+        // Resolve pointer cells first and drop the `targets` borrow before
+        // resolving mouse regions or emitting tracing events, which may reenter
+        // the lane.
+        struct StagedHoverInterleavedEntry {
+            pointer: Option<(Rc<HandlerCell>, LocalEventTransform, OwnerLatch)>,
+            mouse_target: Option<MouseRegionTarget>,
+        }
+        let staged: Vec<StagedHoverInterleavedEntry> = {
             let targets = lane.targets.borrow();
             path.iter()
                 .filter_map(|entry| {
@@ -2962,32 +3055,45 @@ impl InteractionDispatchHandle {
                             )
                         })
                     });
-                    let hover_callback = hover_qualifies
+                    let mouse_target = hover_qualifies
                         .then_some(entry.mouse_annotation.as_ref())
                         .flatten()
-                        .and_then(|annotation| {
-                            match self.resolve_mouse_region(annotation.target.clone()) {
-                                Ok((cell, latch)) => {
-                                    cell.snapshot().on_hover.map(|callback| (callback, latch))
-                                }
-                                Err(error) => {
-                                    tracing::debug!(
-                                        ?error,
-                                        "mouse-hover target unavailable during interleaved dispatch"
-                                    );
-                                    None
-                                }
-                            }
-                        });
-                    (pointer.is_some() || hover_callback.is_some()).then_some(
-                        ResolvedHoverInterleavedEntry {
+                        .map(|annotation| annotation.target.clone());
+                    (pointer.is_some() || mouse_target.is_some()).then_some(
+                        StagedHoverInterleavedEntry {
                             pointer,
-                            hover_callback,
+                            mouse_target,
                         },
                     )
                 })
                 .collect()
         };
+        let resolved: Vec<ResolvedHoverInterleavedEntry> = staged
+            .into_iter()
+            .filter_map(|staged| {
+                let StagedHoverInterleavedEntry {
+                    pointer,
+                    mouse_target,
+                } = staged;
+                let hover_cell =
+                    mouse_target.and_then(|target| match self.resolve_mouse_region(target) {
+                        Ok((cell, latch)) => Some((cell, latch)),
+                        Err(error) => {
+                            tracing::debug!(
+                                ?error,
+                                "mouse-hover target unavailable during interleaved dispatch"
+                            );
+                            None
+                        }
+                    });
+                (pointer.is_some() || hover_cell.is_some()).then_some(
+                    ResolvedHoverInterleavedEntry {
+                        pointer,
+                        hover_cell,
+                    },
+                )
+            })
+            .collect();
 
         let pointer = crate::events::pointer_source(event).copied();
         let position = event.position();
@@ -2999,8 +3105,10 @@ impl InteractionDispatchHandle {
                     LocalEventTransform::Local(local) => local_event.localize(event, local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 };
-                // An earlier callback may have closed this entry's owner.
+                // An earlier callback may have closed this entry's owner or
+                // unregistered this target.
                 if !latch.is_closed()
+                    && cell.hears(event)
                     && !matches!(transform, LocalEventTransform::NonInvertible)
                     && (!matches!(transform, LocalEventTransform::Local(_)) || heard.is_some())
                 {
@@ -3043,9 +3151,10 @@ impl InteractionDispatchHandle {
                     "pointer target cell cleanup (hover-interleaved)",
                 );
             }
-            if let Some((callback, latch)) = entry.hover_callback {
+            if let Some((cell, latch)) = entry.hover_cell {
                 if !latch.is_closed()
                     && let (Some(pointer), Some(position)) = (pointer, position)
+                    && let Some(callback) = cell.hover_callback()
                 {
                     let delivered = caught(|| callback(pointer, position));
                     keep_first(
@@ -3053,16 +3162,24 @@ impl InteractionDispatchHandle {
                         delivered,
                         "mouse hover callback (hover-interleaved)",
                     );
+                    let snapshot_cleanup = caught(|| drop(callback));
+                    keep_first(
+                        &mut first_panic,
+                        snapshot_cleanup,
+                        "mouse hover snapshot cleanup (hover-interleaved)",
+                    );
                 }
-                let snapshot_cleanup = caught(|| drop(callback));
-                keep_first(
-                    &mut first_panic,
-                    snapshot_cleanup,
-                    "mouse hover snapshot cleanup (hover-interleaved)",
-                );
+                MouseRegionCell::retire_with_first_panic(cell, &mut first_panic);
             }
         }
         first_panic
+    }
+}
+
+impl InteractionLane {
+    #[cfg(test)]
+    pub(crate) fn pointer_target_count(&self) -> usize {
+        self.inner.targets.borrow().len()
     }
 }
 

@@ -74,7 +74,7 @@ impl LayerDispatcher<'_> {
                 }
             }
             // Nothing to open here. An annotation is metadata only, and
-            // `walk::record_scene` records the others itself: a picture's
+            // `recorder::record_scene` records the others itself: a picture's
             // list inside a scope of its own (ADR-0463 §1), a follower's
             // resolved transform, an image filter's group
             // ([`Self::enter_image_filter`]), a backdrop filter's ordered
@@ -165,7 +165,7 @@ impl LayerDispatcher<'_> {
                 }
             }
             // Nothing to close here: a picture's scope closed with its list,
-            // an annotation opens nothing, and `walk::record_scene` closes
+            // an annotation opens nothing, and `recorder::record_scene` closes
             // the others itself.
             Layer::Picture(_)
             | Layer::AnnotatedRegion(_)

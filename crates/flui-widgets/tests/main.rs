@@ -201,6 +201,7 @@ mod layout_options;
 mod lazy_grid;
 #[path = "lazy_list.rs"]
 mod lazy_list;
+mod lazy_window_cap;
 #[path = "listenable_relays.rs"]
 mod listenable_relays;
 #[path = "listener.rs"]
@@ -256,6 +257,8 @@ mod parent_data_ancestry;
 #[path = "particles.rs"]
 mod particles;
 mod performs;
+#[path = "pop_scope.rs"]
+mod pop_scope;
 #[path = "popup_surfaces.rs"]
 mod popup_surfaces;
 #[path = "raw_button.rs"]
@@ -337,6 +340,8 @@ mod sliver_layout_builder;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
 mod sliver_table;
+#[path = "sliver_table_reveal.rs"]
+mod sliver_table_reveal;
 #[path = "sliver_visibility.rs"]
 mod sliver_visibility;
 #[path = "stack_positioned.rs"]

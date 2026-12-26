@@ -432,6 +432,10 @@ fn scene3d_contract() {
         ],
     );
 }
+#[path = "inline_boxes.rs"]
+mod inline_boxes;
+#[path = "placeholder_spans.rs"]
+mod placeholder_spans;
 #[path = "shape_cache.rs"]
 mod shape_cache;
 #[path = "shapes_contract.rs"]
@@ -1626,6 +1630,22 @@ fn blur_kernel_contract() {
             (
                 "a_reach_grows_with_sigma_within_five_of_it",
                 blur_kernel::a_reach_grows_with_sigma_within_five_of_it,
+            ),
+            (
+                "the_passes_of_a_kernel_draw_its_covariance",
+                blur_kernel::the_passes_of_a_kernel_draw_its_covariance,
+            ),
+            (
+                "a_kernel_reads_within_its_reach",
+                blur_kernel::a_kernel_reads_within_its_reach,
+            ),
+            (
+                "a_long_streak_takes_few_fetches",
+                blur_kernel::a_long_streak_takes_few_fetches,
+            ),
+            (
+                "a_kernel_the_axes_hold_takes_no_line",
+                blur_kernel::a_kernel_the_axes_hold_takes_no_line,
             ),
         ],
     );
