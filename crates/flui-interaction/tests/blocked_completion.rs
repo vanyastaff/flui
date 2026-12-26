@@ -254,6 +254,21 @@ fn a_cancelled_recognizer_drops_the_gesture_it_completed() {
     }
 }
 
+/// Red-check: leave out the `Drop` of the completed gestures, and the released rows keep a member
+/// in their contests.
+#[test]
+fn a_dropped_recognizer_leaves_the_contests_of_the_gesture_it_completed() {
+    for row in COMPLETED {
+        let mut desk = Desk::new(row.build);
+        (row.perform)(&desk);
+        desk.recognizer = double_tap(GestureArena::new(), &Log::default());
+        assert_eq!(desk.heard(), [""; 0], "{}: dropped", row.name);
+        desk.decide(GestureDisposition::Rejected);
+        assert_eq!(desk.heard(), [""; 0], "{}: after the win", row.name);
+        assert!(desk.arena.is_empty(), "{}: no contest is left", row.name);
+    }
+}
+
 /// A finger that waits for its win is still held to the slop, and a released press does not keep
 /// the recognizer from the next one.
 ///

@@ -320,7 +320,10 @@ impl DoubleTapGestureRecognizer {
             && claim.holds(entry.contest())
         {
             first = caught(|| {
-                self.contact.withdraw();
+                let _ = match end {
+                    ClaimEnd::Lost => self.contact.withdraw(),
+                    ClaimEnd::Cancelled => self.contact.cancel(),
+                };
             });
         }
         let details = claim.leave(end, self.contact.arena(), &mut first);

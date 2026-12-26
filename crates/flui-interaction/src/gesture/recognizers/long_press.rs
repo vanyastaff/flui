@@ -676,7 +676,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     return;
                 }
                 let start = self.start_details(contact.kind);
-                let (phase, velocity) = {
+                let (phase, won, velocity) = {
                     let mut state = self.state.borrow_mut();
                     let phase = std::mem::take(&mut state.phase);
                     state.local = dispatch.local.position().unwrap_or(contact.local);
@@ -684,7 +684,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     let time = state
                         .timeline
                         .instant(event_time(dispatch.local), self.contact.instant_at(clock));
-                    (phase, state.velocity_tracker.velocity_at(time))
+                    (phase, state.won, state.velocity_tracker.velocity_at(time))
                 };
                 let details = self.details(contact.kind);
                 let end = LongPressEndDetails {
@@ -701,7 +701,16 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 {
                     let contest = entry.contest();
                     self.released
-                        .ask(vec![(entry, false)], ReleasedPress { start, end });
+                        .ask(vec![(entry.clone(), won)], ReleasedPress { start, end });
+                    if phase == LongPressPhase::Asking {
+                        // The release came from a callback of the deadline, which may not have asked
+                        // yet and will not once the contact is gone.
+                        keep_first(
+                            &mut first,
+                            caught(|| entry.ask()),
+                            "released long press vote",
+                        );
+                    }
                     self.finish_contact(contact.id, ContactEnd::Contending, &mut first);
                     keep_first(
                         &mut first,
