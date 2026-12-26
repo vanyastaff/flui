@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect};
-use flui_layer::SceneBuilder;
+use flui_layer::{SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
     paint::{FragmentProgram, Image, Paint},
@@ -177,5 +177,37 @@ fn card_scene3d_depth_intersection_wboit_fragment_shader_and_raycast() {
             "the program shades the card of {content}: {:?}",
             [red, green, blue]
         );
+    }
+}
+
+/// Under a device scale of 2 a card shows its whole picture, not the quarter
+/// of it an unscaled recording covers.
+#[test]
+fn a_card_shows_its_whole_picture_under_a_device_scale() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut picture = Canvas::new();
+    picture.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
+        &Paint::fill(Color::rgb(255, 0, 0)),
+    );
+    let card = Card3d::try_from_picture(Arc::new(picture.finish()), 40.0, 40.0, Matrix4::IDENTITY)
+        .expect("valid card");
+    let mut canvas = Canvas::new();
+    canvas.draw_card_scene3d(
+        Rect::from_xywh(0.0, 0.0, 48.0, 48.0),
+        CardScene3d::new().with_card(card),
+    );
+    let mut builder = SceneBuilder::new();
+    builder.push_transform(TransformLayer::at_rest(Matrix4::scaling(2.0, 2.0, 1.0)));
+    builder.add_picture(canvas.finish());
+    builder.pop();
+    let pixels = renderer
+        .render_scene(&builder.build(), (96, 96))
+        .expect("the frame renders");
+    for (x, y) in [(20, 20), (80, 20), (20, 80), (80, 80)] {
+        let pixel = pixel_at(&pixels, 96, x, y);
+        assert!(pixel[0] > 250 && pixel[3] > 250, "({x}, {y}): {pixel:?}");
     }
 }

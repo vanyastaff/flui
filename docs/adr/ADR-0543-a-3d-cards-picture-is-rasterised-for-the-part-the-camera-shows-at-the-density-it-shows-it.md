@@ -1,0 +1,186 @@
+# ADR-0543: A 3D card's picture is rasterised for the part of the card the camera shows, at the density it shows it
+
+- **Status:** Accepted (2026-12-26)
+- **Date:** 2026-12-26
+- **Related:**
+  [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)
+  (the glyph route a card's text takes, and the gap this closes),
+  [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
+  §2 (a layer under a camera, whose input is sized from its output's preimage),
+  [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
+  §3 (a mesh's surface, whose density stays its layer's),
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  (the memory a surface is counted in)
+- **Sources:** `chromium/src` main on 2026-12-26, `cc/layers/layer_impl.cc:1009-1072` and
+  `ui/gfx/geometry/transform_util.cc:181-184`; Apple, "Drawing sharp layer-based content in
+  visionOS", <https://developer.apple.com/documentation/visionos/drawing-sharp-layer-based-content>
+
+## Context and problem statement
+
+A `Card3d` of a `CardScene3d` holds a display list. The engine records the list into an offscreen
+and draws the card as a quad that samples it (`crates/flui-engine/src/painter/scene3d.rs`,
+`replay/scene3d/cards.rs`). At `45c91f56` that offscreen has the card's logical size times the
+device scale of the scene's box, whatever the camera shows of the card:
+
+- a card brought near the camera, or a scene seen through a long lens, magnifies the offscreen, and
+  its text softens (the gap ADR-0430 left);
+- a card turned away or far off is drawn from more texels than it shows, sampled without a mip
+  chain, so its text shimmers as it turns;
+- a card outside the view is rasterised all the same;
+- a side past 4 096 texels is cut to 4 096.
+
+The list is also recorded without the scale: under a device scale of 2 it fills a quarter of its
+offscreen, and past the limit on a side what does not fit is lost.
+
+How large is a card's offscreen, and what of the card does it hold?
+
+## Decision drivers
+
+- **Sharp at any magnification.** Text on a card has a texel for every device pixel it covers,
+  however near the camera stands.
+- **Cost follows what is shown, not how near it is.** Neither the zoom nor the size of a card sets
+  how many texels a frame fills.
+- **A moving camera does not make a texture a frame.** The texture pool lends by exact size, so a size
+  that follows the camera continuously misses it every frame.
+- **No state between frames.** A record is a function of the frame (ADR-0473 keeps the one image
+  worth keeping), so there is no hysteresis to carry.
+- **The authored form stays.** An application names a card's size and content and no density.
+
+## Considered options
+
+1. The offscreen of the whole card, at the largest magnification of its corners.
+2. The offscreen of the part of the card the view shows, at the density it shows it there, on each axis.
+3. The offscreen of the whole card at its device scale, supersampled by at most 2, as ADR-0437 does
+   for a layer.
+4. Distance-field glyphs drawn as geometry in the scene's own pass.
+
+## Decision
+
+Chosen option: 2, because it alone meets the first two drivers together: option 1 is as sharp and its
+cost grows with the square of the zoom, option 3 bounds the cost and softens past 2.
+
+### §1 The shown part and its density
+
+`record::card_window::CardWindow` states what a card's offscreen holds:
+
+```rust
+pub(crate) struct CardWindow {
+    /// Texels a logical unit of the card has along each axis.
+    density: DVec2,
+    /// The window's first texel, counted from the card's top left corner, and its size.
+    origin: UVec2,
+    size: UVec2,
+}
+impl CardWindow {
+    pub(crate) fn of(plane: &CardPlane, view: &CardView) -> Option<Self>;
+}
+```
+
+`CardPlane` is the card's rectangle carried to clip space by the camera and the card's transform. It
+is cut by the six planes of the view volume before any divide, as the rasteriser cuts it, so a corner
+at or behind the camera reaches no arithmetic. A card with nothing left has no window: it is neither
+recorded nor drawn.
+
+The density of an axis is the largest length, in device pixels, a logical unit along it is shown at,
+read from the projection's Jacobian at the corners of the part that is left. The two axes are read
+apart: a card turned about Y is narrow and tall, and one density would fill a texel row for pixels
+that do not exist.
+
+### §2 Steps
+
+A density is the scale of the scene's box times a power of the fourth root of two, the least one that
+is enough, so an offscreen is oversampled by less than 1.19 on an axis. An axis within a hundredth of
+the box's own scale has that scale. The window's edges lie on multiples of 64 texels, or at the
+card's own edge. A camera that moves within a step asks the pool for the same few sizes, and one
+that goes to and fro across a step's edge finds both sizes there.
+
+Text needs no step of its own. Where the two axes have one density its glyphs are masks at one of a
+few sizes, and elsewhere they are canonical distance fields, one for a glyph at any scale (ADR-0430 §1).
+
+### §3 Bounds
+
+The shown part has at most four texels for each device pixel of the scene's box, and the window, its
+edges on their multiples, no side past the
+device's limit or 4 096 texels. The density goes down by whole steps, both axes together, until it
+fits, and the frame counts the card among its clamped surfaces (`scene3d_viewports_clamped`). Only a
+plane seen at a grazing angle and reaching far off asks for that much: a card that faces the view shows
+at most as many logical units as the box has pixels for.
+
+### §4 What draws it
+
+The list is recorded under the window's map (the density, then the window's origin), so its content
+fills the card whatever the scale. The background and the card's fragment program cover the card's own
+rectangle under the same map: `uv` runs over the whole card, and `frag_coord` is a texel of the
+offscreen. Cards that hold one list, one size and one background share an offscreen when their windows
+are equal. The quad maps its `uv` to the window (`ProjectiveCardUniforms::window`).
+
+A material's live picture (`PbrMaterial::try_live_2d_surface`) keeps the size its author names in
+texels. Past the limit on a side it is recorded under the scale that fits it.
+
+### Consequences
+
+- Good, because text on a card is as sharp under a camera a hand away as it is flat.
+- Good, because a card drawn past the edges of its view costs its view's pixels, and one outside it
+  costs nothing.
+- Good, because a card turned away is rasterised narrow, with the analytic edges of the 2D
+  pipelines, in place of sampling a wide offscreen at a fraction of its texels.
+- Bad, because a plane seen at a grazing angle is still sampled without a mip chain at its far end:
+  the density is right where the card is nearest.
+- Bad, because a fragment program that draws by `frag_coord` moves when the window does; one that
+  draws by `uv` does not.
+- Neutral, because the density at the corners is the largest one exactly for a card turned about one
+  axis. Turned about two at a steep perspective the largest can lie between two corners, and the
+  offscreen there is short of a texel for each pixel.
+- Neutral, because a mesh's surface keeps its layer's device scale (ADR-0438 §3): a mesh maps its
+  `uv` freely, so what it shows of a surface is a question for each of its triangles.
+
+### Confirmation
+
+- `record::card_window` tests: the window of a card that faces the view, of one nearer, of one turned
+  about each axis, of one past each edge of the view, of one that crosses the camera's plane, and of one
+  outside; the same window within a step; the bounds of §3.
+- `tests::card_scene_readback`: `a_card_shows_its_whole_picture_under_a_device_scale`;
+  `text_on_a_near_card_is_as_sharp_as_flat_text`, which tells the density of §1 from the box's own scale;
+  `a_card_past_the_views_edges_costs_the_views_texels`.
+- The size assertion of `ProjectiveCardUniforms`.
+
+## Pros and cons of the options
+
+### 1. The whole card at the largest magnification
+
+- Good, because the quad's `uv` stays the card's and the offscreen needs no origin.
+- Bad, because the texels grow with the square of the zoom: a card of 360 by 640 logical pixels at a
+  device scale of 3 and a zoom of 2 is 2 160 by 3 840, 33 MB, of which the screen shows a quarter; past
+  4 096 it softens again.
+
+### 2. The shown part at its density
+
+- Good, because the zoom drops out: a nearer card shows less of itself at more texels a unit.
+- Good, because the cut that finds the part also finds a card that shows nothing.
+- Bad, because the window is one more input of the offscreen's key and one more value of the quad's
+  uniform.
+
+### 3. The whole card, supersampled by at most 2
+
+- Good, because it is one constant, and what the engine does for a layer under a camera.
+- Bad, because it softens past 2, and fills four times the texels for a card half of which is far off.
+
+### 4. Distance-field glyphs in the scene's pass
+
+- Good, because a glyph has no resolution to choose.
+- Bad, because a card is a whole display list: its shapes, images, clips and effects would each need a
+  form that writes the scene's depth and its translucent targets, or a card's text would be drawn apart
+  from what lies over it.
+
+## More information
+
+- Chromium takes one scale for a layer under a perspective: the larger side of the unit square at the
+  layer's origin, rounded to a whole number "to prevent jitter when animating the transform", at least
+  the page's own and capped so that five tiles cover a side (`cc/layers/layer_impl.cc:1020-1058`). The
+  square at the origin says nothing of the corner nearest the camera, and the cap softens a large
+  layer whose middle fills the screen.
+- visionOS redraws a layer's captured drawing commands at 2 to 8 times its size as the person looks at
+  it, and asks the application to opt in and to keep its layers small, since the whole layer is drawn at
+  that size.
+- Revisit when a widget draws cards of this kind in numbers: the windows of many small cards could
+  share one texture.
