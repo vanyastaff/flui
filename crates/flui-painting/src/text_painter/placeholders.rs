@@ -8,7 +8,6 @@ use smallvec::SmallVec;
 
 use super::TextPainter;
 use crate::parley_text::{InlineBoxSpec, ParagraphLayout};
-use crate::text_boundaries::OBJECT_REPLACEMENT;
 use crate::text_layout::TextLayoutError;
 use crate::typography::{
     InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderOrdinal, PlaceholderSize,
@@ -62,17 +61,14 @@ pub(super) fn boxes_at(
     dimensions: &[PlaceholderDimensions],
 ) -> Result<Boxes, TextLayoutError> {
     counted(offsets.len(), dimensions)?;
-    let mut free = 0;
-    let mut boxes = Boxes::with_capacity(offsets.len());
-    for (&offset, &dimensions) in offsets.iter().zip(dimensions) {
-        let mut rest = text.get(offset..).unwrap_or_default().chars();
-        if offset < free || rest.next() != Some(OBJECT_REPLACEMENT) {
-            return Err(TextLayoutError::InvalidPlaceholderOffset { offset });
-        }
-        free = offset + OBJECT_REPLACEMENT.len_utf8();
-        let alignment = PlaceholderAlignment::Baseline;
-        boxes.push(InlineBoxSpec::try_new(offset, dimensions, alignment)?);
-    }
+    let boxes = offsets
+        .iter()
+        .zip(dimensions)
+        .map(|(&offset, &dimensions)| {
+            InlineBoxSpec::try_new(offset, dimensions, PlaceholderAlignment::Baseline)
+        })
+        .collect::<Result<Boxes, _>>()?;
+    InlineBoxSpec::validate_places(&boxes, std::iter::once(text))?;
     Ok(boxes)
 }
 

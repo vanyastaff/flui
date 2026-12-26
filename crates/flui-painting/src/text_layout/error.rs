@@ -48,13 +48,20 @@ pub enum TextLayoutError {
         /// How many dimensions the measurement gave.
         supplied: usize,
     },
-    /// A length of a placeholder's box is negative or has no finite value in the backend.
+    /// The width or the height of a placeholder's box is negative or has no finite value in the backend.
     #[error("invalid placeholder size: {width} by {height}")]
     InvalidPlaceholderSize {
         /// The width given.
         width: f64,
         /// The height given.
         height: f64,
+    },
+    /// The baseline of a placeholder's box is above its top or has no finite value in the
+    /// backend.
+    #[error("invalid placeholder baseline: {offset} below the top of its box")]
+    InvalidPlaceholderBaseline {
+        /// The distance given, from the top of the box down.
+        offset: f64,
     },
     /// A paragraph names a box where its text has no U+FFFC, or out of the order of the text.
     #[error("no placeholder can stand at byte {offset} of the text")]

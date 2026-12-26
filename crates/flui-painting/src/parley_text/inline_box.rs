@@ -44,28 +44,42 @@ impl InlineBoxSpec {
         dimensions: PlaceholderDimensions,
         alignment: PlaceholderAlignment,
     ) -> Result<Self, TextLayoutError> {
-        let spec = Self {
+        validate_lengths(dimensions)?;
+        Ok(Self {
             offset,
             width: dimensions.width as f32,
             height: dimensions.height as f32,
             baseline_offset: dimensions.baseline_offset.map(|offset| offset as f32),
             alignment,
-        };
-        if spec.has_a_size() {
-            Ok(spec)
-        } else {
-            Err(TextLayoutError::InvalidPlaceholderSize {
-                width: dimensions.width,
-                height: dimensions.height,
-            })
-        }
+        })
     }
 
-    fn has_a_size(&self) -> bool {
-        [self.width, self.height]
-            .into_iter()
-            .chain(self.baseline_offset)
-            .all(|length| length.is_finite() && length >= 0.0)
+    /// Refuses `boxes` of which one stands at no U+FFFC of the text `spans` make, or out of the
+    /// order of that text.
+    pub(crate) fn validate_places<'t>(
+        boxes: &[Self],
+        mut spans: impl Iterator<Item = &'t str>,
+    ) -> Result<(), TextLayoutError> {
+        // The span the last box stands in, and where the text goes on past that box.
+        let (mut span, mut span_start) = (spans.next().unwrap_or_default(), 0);
+        let mut free = 0;
+        for &Self { offset, .. } in boxes {
+            while offset >= span_start + span.len()
+                && let Some(next) = spans.next()
+            {
+                span_start += span.len();
+                span = next;
+            }
+            let stands = offset >= free
+                && span
+                    .get(offset - span_start..)
+                    .is_some_and(|rest| rest.starts_with(OBJECT_REPLACEMENT));
+            if !stands {
+                return Err(TextLayoutError::InvalidPlaceholderOffset { offset });
+            }
+            free = offset + OBJECT_REPLACEMENT.len_utf8();
+        }
+        Ok(())
     }
 
     /// The baseline Parley has the box by and how it aligns that: a box above the baseline and
@@ -93,40 +107,46 @@ impl InlineBoxSpec {
     }
 }
 
-/// Refuses `boxes` that Parley would not take at their places in the text of `spans`: one that
-/// has no size, one that stands at no U+FFFC and one out of the order of the text.
+/// Refuses `boxes` that Parley would not take at their places in the text of `spans`: one with a
+/// length no box has, one that stands at no U+FFFC and one out of the order of the text.
 pub(super) fn validate(
     boxes: &[InlineBoxSpec],
     spans: &[(String, Option<TextStyle>)],
 ) -> Result<(), TextLayoutError> {
-    let mut spans = spans.iter().map(|(text, _)| text.as_str());
-    // The span the last box stands in, and where the text goes on past that box.
-    let (mut span, mut span_start) = (spans.next().unwrap_or_default(), 0);
-    let mut free = 0;
     for placed in boxes {
-        if !placed.has_a_size() {
-            return Err(TextLayoutError::InvalidPlaceholderSize {
-                width: f64::from(placed.width),
-                height: f64::from(placed.height),
-            });
-        }
-        let offset = placed.offset;
-        while offset >= span_start + span.len()
-            && let Some(next) = spans.next()
-        {
-            span_start += span.len();
-            span = next;
-        }
-        let stands = offset >= free
-            && span
-                .get(offset - span_start..)
-                .is_some_and(|rest| rest.starts_with(OBJECT_REPLACEMENT));
-        if !stands {
-            return Err(TextLayoutError::InvalidPlaceholderOffset { offset });
-        }
-        free = offset + OBJECT_REPLACEMENT.len_utf8();
+        validate_lengths(PlaceholderDimensions {
+            width: f64::from(placed.width),
+            height: f64::from(placed.height),
+            baseline_offset: placed.baseline_offset.map(f64::from),
+        })?;
     }
-    Ok(())
+    InlineBoxSpec::validate_places(boxes, spans.iter().map(|(text, _)| text.as_str()))
+}
+
+/// Refuses `dimensions` of which one is negative or no finite `f32`, by the one that is.
+fn validate_lengths(dimensions: PlaceholderDimensions) -> Result<(), TextLayoutError> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a length past `f32` is infinite there, which is refused"
+    )]
+    let is_length = |length: f64| {
+        let length = length as f32;
+        length.is_finite() && length >= 0.0
+    };
+    let PlaceholderDimensions {
+        width,
+        height,
+        baseline_offset,
+    } = dimensions;
+    if !is_length(width) || !is_length(height) {
+        return Err(TextLayoutError::InvalidPlaceholderSize { width, height });
+    }
+    match baseline_offset {
+        Some(offset) if !is_length(offset) => {
+            Err(TextLayoutError::InvalidPlaceholderBaseline { offset })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Has `builder`, which builds `text`, set `boxes` in it, each by its index in the list, and
