@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_foundation::MonotonicClock as _;
 use flui_platform::HapticFeedback;
@@ -45,4 +46,34 @@ fn a_haptic_past_its_deadline_is_due_work_at_its_wake() {
         host.runtime.next_wake().is_none_or(|at| at > now),
         "and the loop sleeps"
     );
+}
+
+/// One deadline that came is due work whichever others are still to come.
+///
+/// Red-check: let the last deadline of the enumeration answer alone, and the task that sleeps
+/// longer hides the haptic.
+#[test]
+fn a_later_deadline_hides_no_due_one() {
+    let mut host = Hosted::new();
+    let driver = host.runtime.owner_frame().async_driver();
+    let sleep = driver.timer().sleep(Duration::from_secs(3600));
+    let _task = driver.spawn_local(Box::pin(sleep));
+    host.frame();
+    let asleep = host.runtime.next_wake().expect("the task's deadline");
+    assert!(!host.runtime.has_pending_due_work(), "not before its time");
+
+    let haptics = host
+        .runtime
+        .widgets()
+        .with_build_owner(|owner| owner.capabilities().haptics.clone())
+        .expect("the presentation installs its haptics");
+    let _ = haptics.perform(
+        HapticFeedback::Drop,
+        HapticRequest::new(HapticTiming::FramePresented),
+    );
+    let wake = host.runtime.next_wake().expect("the haptic's deadline");
+    assert!(wake < asleep, "premise: the haptic comes first");
+    host.clock
+        .advance(wake.saturating_duration_since(host.clock.now()));
+    assert!(host.runtime.has_pending_due_work(), "the haptic is due");
 }
