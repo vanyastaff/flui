@@ -33,6 +33,7 @@
     reason = "keys are column indices the application authors"
 )]
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use flui_foundation::TextDirection;
@@ -80,6 +81,8 @@ pub struct RenderTable {
     border: Option<TableBorder>,
     line_above: bool,
     line_below: bool,
+    /// Which row of a longer table the one row is, counted from one.
+    row_index: Option<NonZeroUsize>,
     row_decorations: Vec<Option<BoxDecoration>>,
     /// The content widths the columns are laid out by together with other tables.
     shared_content: Option<Rc<ColumnContent>>,
@@ -138,6 +141,7 @@ impl RenderTable {
             border: None,
             line_above: false,
             line_below: false,
+            row_index: None,
             row_decorations: Vec::new(),
             shared_content: None,
             node: None,
@@ -341,6 +345,20 @@ impl RenderTable {
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
+    /// Says that this table of one row is the row `index`, counted from one, of a longer one. It is
+    /// a `Row` in the semantics tree then, under the node that says which table; a table that is not
+    /// told so has no node of its own.
+    pub fn set_row_index(
+        &mut self,
+        index: Option<NonZeroUsize>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.row_index == index {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.row_index = index;
+        flui_rendering::RenderUpdateImpact::SEMANTICS
+    }
+
     /// Updates the per-row background decorations. A change repaints and lays nothing out.
     pub fn set_row_decorations(
         &mut self,
@@ -536,6 +554,18 @@ impl RenderBox for RenderTable {
     type Arity = Variable;
     type ParentData = TableCellParentData;
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        if let Some(index) = self.row_index {
+            config.set_role(flui_semantics::SemanticsRole::Row);
+            config.set_row_index(index);
+            config.set_semantics_boundary(true);
+            config.set_explicit_child_nodes(true);
+        }
+    }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
         self.node = Some(handle);
@@ -1058,7 +1088,10 @@ impl RenderBox for RenderTable {
             let table_height = self.row_tops.last().copied().unwrap_or(0.0);
             let rect = Rect::from_ltrb(0.0, 0.0, self.table_width, table_height);
             let first = usize::from(!self.line_above);
-            let end = self.row_tops.len() - usize::from(!self.line_below);
+            let end = self
+                .row_tops
+                .len()
+                .saturating_sub(usize::from(!self.line_below));
             let interior_rows = self.row_tops.get(first..end).unwrap_or_default();
             // Precomputed at layout time: which entry is the table's own edge
             // depends on the reading direction, so slicing here would be wrong

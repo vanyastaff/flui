@@ -1,6 +1,8 @@
 //! One row of a [`SliverTable`](super::SliverTable): a table of one row that lays its columns out
 //! by the record all of them share.
 
+use std::any::Any;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use flui_foundation::ViewKey;
@@ -13,11 +15,12 @@ use flui_painting::typography::TextBaseline;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::protocol::BoxProtocol;
+use flui_semantics::{CellPosition, SemanticsConfiguration, SemanticsRole};
 use flui_view::element::ElementKind;
-use flui_view::{BoxedView, RenderObjectContext, RenderView, View};
+use flui_view::{BoxedView, RenderObjectContext, RenderView, View, ViewExt as _};
 
-use crate::Directionality;
-use crate::layout::{TableRow, identified_cells, square_up_to};
+use crate::layout::{TableCell, TableRow, identified_cells, square_up_to};
+use crate::{Directionality, Semantics};
 
 /// What the rows of one table have in common.
 #[derive(Clone, Debug)]
@@ -38,12 +41,23 @@ pub(super) struct RowOfTable {
     decoration: Option<BoxDecoration>,
     cells: Vec<BoxedView>,
     border: Option<RowBorder>,
+    /// The row's place among the rows of the table, the header included, counted from one.
+    row_index: Option<NonZeroUsize>,
 }
 
 impl RowOfTable {
     pub(super) fn new(columns: &Columns, row: TableRow, place: Place) -> Self {
         let rows = square_up_to(columns.sizes.len(), vec![row]);
-        let cells = identified_cells(&rows);
+        let row_index = place.row_index();
+        let cells = identified_cells(&rows, |column, cell| {
+            let position = row_index.zip(NonZeroUsize::MIN.checked_add(column));
+            match position {
+                Some((row, column)) => {
+                    announced(cell, place.role_of_cells(), CellPosition::new(row, column))
+                }
+                None => cell.clone(),
+            }
+        });
         let (key, decoration) = rows
             .into_iter()
             .next()
@@ -56,7 +70,8 @@ impl RowOfTable {
             border: columns
                 .border
                 .as_ref()
-                .map(|border| RowBorder::of(border, place)),
+                .and_then(|border| RowBorder::of(border, place)),
+            row_index,
         }
     }
 
@@ -76,6 +91,7 @@ impl RowOfTable {
             | table.set_row_decorations(vec![self.decoration.clone()])
             | table.set_text_direction(Directionality::of_render_object(ctx))
             | table.set_shared_content(Some(Rc::clone(&self.columns.content)))
+            | table.set_row_index(self.row_index)
     }
 }
 
@@ -123,9 +139,11 @@ impl View for RowOfTable {
 
 flui_view::__adopter_entry!(RowOfTable, flui_view::element::RenderElement<RowOfTable>);
 
-/// Where a row stands in its table, as far as the border asks.
+/// Where a row stands in its table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
+    /// Beside the table, to measure its columns: the row is never shown.
+    Measured,
     /// The header, over `rows` rows.
     Header { rows: usize },
     /// A row of the data, of `rows`.
@@ -134,6 +152,49 @@ pub(super) enum Place {
         rows: usize,
         under_header: bool,
     },
+}
+
+impl Place {
+    /// The row's place among the rows of the table, the header included, counted from one. `None`
+    /// for one that is no row of it.
+    fn row_index(self) -> Option<NonZeroUsize> {
+        let above = match self {
+            Self::Measured => return None,
+            Self::Header { .. } => 0,
+            Self::Data {
+                index,
+                under_header,
+                ..
+            } => index.checked_add(usize::from(under_header))?,
+        };
+        NonZeroUsize::MIN.checked_add(above)
+    }
+
+    fn role_of_cells(self) -> SemanticsRole {
+        match self {
+            Self::Header { .. } => SemanticsRole::ColumnHeader,
+            Self::Data { .. } | Self::Measured => SemanticsRole::Cell,
+        }
+    }
+}
+
+/// `cell` as a node of its own in the semantics tree, at `position`. A [`TableCell`] keeps its place
+/// next to the table, whose layout reads its alignment, and the node is inside it.
+fn announced(cell: &BoxedView, role: SemanticsRole, position: CellPosition) -> BoxedView {
+    let as_node = |child: BoxedView| {
+        let mut configuration = SemanticsConfiguration::new();
+        configuration.set_role(role);
+        configuration.set_cell_position(position);
+        Semantics::from_configuration(configuration)
+            .container(true)
+            .child(child)
+            .boxed()
+    };
+    let table_cell = (cell.as_view() as &dyn Any).downcast_ref::<TableCell>(); // a row takes any view for a cell
+    match table_cell {
+        Some(table_cell) => table_cell.clone().map_child(as_node).boxed(),
+        None => as_node(cell.clone()),
+    }
 }
 
 /// The lines of a whole table's border that one row draws, so that each is drawn once.
@@ -148,8 +209,9 @@ struct RowBorder {
 
 impl RowBorder {
     /// The line under the header is the header's, which keeps it while it is stuck.
-    fn of(border: &TableBorder, place: Place) -> Self {
+    fn of(border: &TableBorder, place: Place) -> Option<Self> {
         let (is_first, is_last, line_above, line_below) = match place {
+            Place::Measured => return None,
             Place::Header { rows } => (true, rows == 0, false, rows != 0),
             Place::Data {
                 index,
@@ -177,11 +239,11 @@ impl RowBorder {
             outer.border_radius.bottom_left = Radius::ZERO;
             outer.border_radius.bottom_right = Radius::ZERO;
         }
-        Self {
+        Some(Self {
             outer,
             line_above,
             line_below,
-        }
+        })
     }
 }
 
