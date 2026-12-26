@@ -7,8 +7,7 @@
 //! boundary that holds it, or in a bound that is stored by a linear bound of
 //! it in its own space. What no box in a local space can hold rides beside the
 //! bounds of a scope and a subtree (`Scope`): the device pixels of a filter and
-//! of a turned pixel, added once the bounds are mapped to the surface, and how
-//! far a blur reaches, added where a map scales the axes apart.
+//! of a turned pixel, added once the bounds are mapped to the surface.
 
 mod chain;
 mod followers;

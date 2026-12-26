@@ -2,7 +2,7 @@
 //! itself (ADR-0065).
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::SceneBuilder;
 use flui_painting::FontCollection;
 use flui_painting::GlyphFill;
@@ -1220,6 +1220,59 @@ fn a_colour_emoji_casts_a_silhouette(renderer: &crate::headless::HeadlessRendere
     );
 }
 
+/// A text shadow's blur is carried by the map that draws the text: under a turn of a stretch the
+/// shadow is the picture of its glyphs under an image filter of the same sigma.
+///
+/// Red-check: a blur alike along both device axes, by the longer scale of the map, stands where
+/// the filter leaves the target white.
+fn a_text_shadows_blur_is_carried_by_its_map(renderer: &crate::headless::HeadlessRenderer) {
+    let fonts = FontCollection::new();
+    let painter = laid_out(&fonts, "H", black(48.0), TextDirection::Ltr, f64::INFINITY);
+    let map = Matrix4::translation(90.0, 30.0, 0.0)
+        * Matrix4::rotation_z(0.5)
+        * Matrix4::scaling(2.0, 0.6, 1.0);
+    let sigma = 4.0;
+    let shadow = |blur: f64| {
+        let mut canvas = Canvas::new();
+        canvas.draw_paragraph_shadow(
+            &recorded(&painter),
+            ORIGIN,
+            Color::BLACK,
+            flui_painting::BlurSigma::try_new(blur).expect("the sigma is in range"),
+        );
+        canvas.finish()
+    };
+    let drawn = |blur: f64, filtered: bool| {
+        let mut builder = SceneBuilder::new();
+        builder.push_transform(flui_layer::TransformLayer::at_rest(map));
+        if filtered {
+            builder.push_image_filter(flui_painting::paint::ImageFilter::blur_with_tile_mode(
+                flui_painting::paint::FilterLength::new(sigma),
+                flui_painting::paint::FilterLength::new(sigma),
+                flui_painting::paint::TileMode::Decal,
+            ));
+        }
+        builder.add_picture(shadow(blur));
+        if filtered {
+            builder.pop();
+        }
+        builder.pop();
+        renderer
+            .render_scene(&builder.build(), WIDE)
+            .expect("the shadow renders")
+    };
+    // A sigma too small to weigh draws the glyphs sharp, for the filter to blur.
+    let (carried, filtered) = (drawn(sigma, false), drawn(1e-30, true));
+    let darkest = carried.iter().min().copied().unwrap_or(255);
+    assert!(darkest < 180, "precondition: the shadow inks, {darkest}");
+    let apart = carried
+        .iter()
+        .zip(&filtered)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(apart <= Some(3), "{apart:?} levels from the filter's blur");
+}
+
 /// Text shadows read back as ADR-0309 §3 specifies.
 #[test]
 fn text_shadows_read_back() {
@@ -1227,7 +1280,7 @@ fn text_shadows_read_back() {
         return;
     };
     type Row = (&'static str, fn(&crate::headless::HeadlessRenderer));
-    let rows: [Row; 3] = [
+    let rows: [Row; 4] = [
         (
             "a_blurred_text_shadow_inks_outside_the_silhouette",
             a_blurred_text_shadow_inks_outside_the_silhouette,
@@ -1239,6 +1292,10 @@ fn text_shadows_read_back() {
         (
             "a_colour_emoji_casts_a_silhouette",
             a_colour_emoji_casts_a_silhouette,
+        ),
+        (
+            "a_text_shadows_blur_is_carried_by_its_map",
+            a_text_shadows_blur_is_carried_by_its_map,
         ),
     ];
     let failed: Vec<&str> = rows

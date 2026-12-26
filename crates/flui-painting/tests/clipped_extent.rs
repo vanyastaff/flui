@@ -86,7 +86,7 @@ pub(crate) fn a_clip_cuts_how_far_a_draw_reaches() {
                 clip(canvas);
                 draw(canvas);
             });
-            let Some(DamageExtent::Bounded { rect, spread: 0.0 }) = reached else {
+            let Some(DamageExtent::Bounded(rect)) = reached else {
                 panic!("{name} under {clip_name}: {reached:?}");
             };
             let off = [
@@ -110,7 +110,7 @@ pub(crate) fn a_clip_cuts_only_what_is_drawn_under_it() {
     let whole = extent(fill);
     let inner = Rect::from_ltrb(25.0, 35.0, 30.0, 40.0);
     let small = |canvas: &mut Canvas| canvas.draw_rect(inner, &Paint::fill(Color::RED));
-    let open = Some(DamageExtent::rect(OPEN));
+    let open = Some(DamageExtent::Bounded(OPEN));
     type Draw<'a> = &'a dyn Fn(&mut Canvas);
     let cases: [(&str, Draw<'_>, Option<DamageExtent>); 10] = [
         (
@@ -249,7 +249,7 @@ pub(crate) fn a_refused_clip_leaves_nothing_to_reach() {
         fill(canvas);
         canvas.restore();
     });
-    assert_eq!(list.damage_extent(), Some(DamageExtent::rect(OPEN)));
+    assert_eq!(list.damage_extent(), Some(DamageExtent::Bounded(OPEN)));
 }
 
 /// The part of the list whose pixels others replace is cut with the rest: a texture past its
@@ -265,7 +265,7 @@ pub(crate) fn a_clip_cuts_the_volatile_extent() {
             1.0,
         );
     });
-    assert_eq!(list.volatile_extent(), Some(DamageExtent::rect(OPEN)));
+    assert_eq!(list.volatile_extent(), Some(DamageExtent::Bounded(OPEN)));
 }
 
 /// One axis of a scene: the ends of `rect` along it.
@@ -305,7 +305,6 @@ pub(crate) fn a_pixel_shared_by_ink_and_clip_is_in_the_extent() {
                     }
                     draw_blurred(canvas, ink, sigma);
                 });
-                let reach = blur_reach(sigma);
                 for (scale, stretch) in [(0.03, 1.0), (0.4, 1.0), (1.0, 3.0), (2.5, 1.0)] {
                     let place = Matrix4::translation(0.15, 0.0, 0.0)
                         * Matrix4::scaling(scale, scale * stretch, 1.0);
@@ -316,10 +315,7 @@ pub(crate) fn a_pixel_shared_by_ink_and_clip_is_in_the_extent() {
                         .transformed(&place)
                         .covering_rect()
                         .expect("a finite extent");
-                    let (left, right) = on_target(ink);
-                    // The blur is as wide on every axis as on the one stretched most.
-                    let blurred = reach * scale * stretch;
-                    let inked = (left - blurred, right + blurred);
+                    let inked = on_target(ink.expand(blur_reach(sigma)));
                     for pixel in -1..60 {
                         let pixel = (f64::from(pixel), f64::from(pixel) + 1.0);
                         let shows = overlap(pixel, inked)
@@ -387,58 +383,46 @@ pub(crate) fn ink_beside_a_clip_reaches_a_strip_of_it() {
             canvas.clip_rect(OPEN);
             canvas.draw_rect(ink, &Paint::fill(Color::RED));
         });
-        assert_eq!(reached, Some(DamageExtent::rect(strip)), "{ink:?}");
+        assert_eq!(reached, Some(DamageExtent::Bounded(strip)), "{ink:?}");
     }
 }
 
-/// A blurred draw whose blur leaves its clip is said to reach the smaller of its own box, the
-/// blur included, and the clip; one that the clip cuts, or that lies beside it, the clip: under a
-/// shear outside the list the blur of what is cut off stands in the clip as well.
+/// A blurred draw is cut by its clip as ink of its reach is: what of the blur lies in the clip, and
+/// a strip of the clip beside one that lies off it.
 pub(crate) fn a_blurred_draw_reaches_no_more_than_its_clip() {
-    let blurred = |clip: Rect<f64>, shape: Rect<f64>| {
-        extent(|canvas| {
-            canvas.clip_rect(clip);
-            draw_blurred(canvas, shape, 4.0);
-        })
-    };
     let wide = Rect::from_ltrb(0.0, 0.0, 400.0, 400.0);
-    let at_an_edge = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
-    assert_eq!(
-        blurred(wide, at_an_edge),
-        Some(DamageExtent::Bounded {
-            rect: at_an_edge,
-            spread: blur_reach(4.0)
-        }),
-        "a small draw at the edge of a large clip"
-    );
-    let as_the_clip = [
+    let small = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+    let around = small.expand(5.0);
+    let inside = Rect::from_ltrb(5.0, 5.0, 15.0, 15.0);
+    // The blur reaches 13 past each draw.
+    assert_eq!(blur_reach(4.0), 13.0);
+    for (name, clip, shape, reached) in [
         (
-            "a blur wider than the clip",
-            at_an_edge.expand(5.0),
-            at_an_edge,
-        ),
-        (
-            "a draw larger than the clip",
-            Rect::from_ltrb(5.0, 5.0, 15.0, 15.0),
+            "a draw at the edge of a large clip",
             wide,
+            small,
+            Rect::from_ltrb(0.0, 0.0, 23.0, 23.0),
         ),
+        ("a blur wider than the clip", around, small, around),
+        ("a draw larger than the clip", inside, wide, inside),
         (
             "a draw cut on one side",
             Rect::from_ltrb(-300.0, 0.0, 300.0, 20.0),
             Rect::from_ltrb(30.0, 0.0, 200.0, 40.0),
+            Rect::from_ltrb(17.0, 0.0, 213.0, 20.0),
         ),
         (
             "a draw beside the clip",
             wide,
             Rect::from_ltrb(0.0, 900.0, 10.0, 910.0),
+            Rect::from_ltrb(0.0, 399.0, 23.0, 400.0),
         ),
-    ];
-    for (name, clip, shape) in as_the_clip {
-        assert_eq!(
-            blurred(clip, shape),
-            Some(DamageExtent::rect(clip)),
-            "{name}"
-        );
+    ] {
+        let extent = extent(|canvas| {
+            canvas.clip_rect(clip);
+            draw_blurred(canvas, shape, 4.0);
+        });
+        assert_eq!(extent, Some(DamageExtent::Bounded(reached)), "{name}");
     }
 }
 
@@ -474,5 +458,5 @@ pub(crate) fn a_measure_cuts_as_a_recording_does() {
     let mut measuring = MeasuringCanvas::new();
     draw(measuring.start_at(Offset::ZERO));
     assert_eq!(measuring.take().extent, recorded.damage_extent());
-    assert_eq!(recorded.damage_extent(), Some(DamageExtent::rect(clip)));
+    assert_eq!(recorded.damage_extent(), Some(DamageExtent::Bounded(clip)));
 }
