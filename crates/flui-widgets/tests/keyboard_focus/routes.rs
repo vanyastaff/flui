@@ -994,5 +994,13 @@ pub(crate) fn a_page_pushed_as_another_leaves_takes_the_focus() {
             Some("opened"),
             "from a scope: {from_scope}"
         );
+        let manager = harness.focus_manager();
+        manager.unfocus();
+        assert!(tab(&manager));
+        assert_eq!(
+            focused(&harness).as_deref(),
+            Some("opened"),
+            "the opened page is a Tab stop, from a scope: {from_scope}"
+        );
     }
 }

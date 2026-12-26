@@ -494,8 +494,6 @@ impl NavigatorShared {
             failure.retire(modals);
         }
 
-        let on_top = |route| self.history.borrow().current() == Some(route);
-        // 0b. The new top route takes the keyboard: its scope becomes active and
         //     the focus it remembers is restored.
         //     Also outside the borrow — moving the focus fires user focus-change
         //     listeners, and one that calls back into this navigator would
@@ -511,7 +509,7 @@ impl NavigatorShared {
             })
             // A callback of step 0 may have pushed another page, whose own
             // `apply` gave it the keyboard.
-            .filter(|(top, _)| on_top(*top))
+            .filter(|(top, _)| self.history.borrow().current() == Some(*top))
         {
             // The new top becomes focusable and takes the focus first, then
             // every other route stops being focusable: there is never a frame
@@ -527,7 +525,7 @@ impl NavigatorShared {
                 failure.contain(|| modal.activate_focus_scope(replaces_a_route));
             }
             for (route, modal) in &modals {
-                if *route != top && on_top(top) {
+                if *route != top {
                     failure.contain(|| modal.set_focusable(false));
                 }
             }
