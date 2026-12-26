@@ -74,7 +74,6 @@ impl Window {
         content.push_effect(PopupLayer::new(self.popup, PAGE), RenderId::new(4), 0);
         let moves = self
             .moves
-            .clone()
             .map(|track| TransformLayer::tracked(Matrix4::IDENTITY, track));
         let on_a_track = moves.is_some();
         if let Some(moves) = moves {
