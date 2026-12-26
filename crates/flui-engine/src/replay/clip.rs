@@ -711,7 +711,7 @@ mod tests {
         );
         let rows: [Row; 9] = [
             (
-                "identity, the whole attachment reads it",
+                "the whole of the root's attachment reads it",
                 Some(Rect::from_ltrb(10.5, 20.25, 100.5, 50.75)),
                 AttachmentOrigin::ROOT,
                 full((1024, 1024)),

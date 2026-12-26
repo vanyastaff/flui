@@ -29,7 +29,7 @@ use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope, PopupRoute,
-    RouteResult, RouterError, SizedBox,
+    Restore, RouteResult, RouterError, SizedBox,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -322,24 +322,27 @@ fn photos_page(seen: &Rc<Seen>) -> BoxedView {
 
 fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
     let pages = Rc::clone(seen);
-    Router::from_stack(stack, move |route: &AppRoute, ctx: &dyn BuildContext| {
-        *pages.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-        match route {
-            AppRoute::Home => {
-                pages.saw("home", ctx);
-                square()
+    Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *pages.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            match route {
+                AppRoute::Home => {
+                    pages.saw("home", ctx);
+                    square()
+                }
+                AppRoute::Sale { .. } => {
+                    pages.saw("sale", ctx);
+                    shop_page(&pages)
+                }
+                AppRoute::Shop { shop, .. } => {
+                    pages.saw(&format!("shop {shop}"), ctx);
+                    shop_page(&pages)
+                }
             }
-            AppRoute::Sale { .. } => {
-                pages.saw("sale", ctx);
-                shop_page(&pages)
-            }
-            AppRoute::Shop { shop, .. } => {
-                pages.saw(&format!("shop {shop}"), ctx);
-                shop_page(&pages)
-            }
-        }
-    })
-    .expect("a stack that is not empty")
+        },
+    )
+    .restore(Restore::new(stack))
 }
 
 /// The app under test in its one window.
