@@ -1086,6 +1086,7 @@ fn terminal_router_construction_matrix(case: &str) {
     impl Clone for CloneRoute {
         fn clone(&self) -> Self {
             assert!(!self.second, "first route clone failure");
+            COPIES_MADE.set(COPIES_MADE.get() + 1);
             Self {
                 second: false,
                 copied: true,
@@ -1098,6 +1099,7 @@ fn terminal_router_construction_matrix(case: &str) {
         }
     }
     thread_local! {
+        static COPIES_MADE: Cell<usize> = const { Cell::new(0) };
         static COPIES_DROPPED: Cell<usize> = const { Cell::new(0) };
     }
     impl Drop for CloneRoute {
@@ -1164,10 +1166,12 @@ fn terminal_router_construction_matrix(case: &str) {
             flui_foundation::panic::payload_text(failure.as_ref()),
             Some("first route clone failure")
         );
+        // The floor of both routers, and the copy made before the failing one.
+        assert_eq!(COPIES_MADE.get(), 3);
         assert_eq!(
             COPIES_DROPPED.get(),
-            1,
-            "the copy made before the failing clone is destroyed by its unwind"
+            3,
+            "the copies made before the failing clone are destroyed by its unwind"
         );
     }
     let healthy = Router::new(AppRoute::Home, |_, _| Text::new("recovery").boxed());
@@ -2731,4 +2735,27 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
         [2, 1],
         "a new router view builds its page again"
     );
+}
+
+/// The floor opens with the pages below it that its path derives, and a
+/// restored stack stands in place of all of them.
+pub(crate) fn a_floor_opens_with_the_pages_its_path_derives() {
+    let floor = || AppRoute::NoteEdit { id: 5 };
+    let restored = vec![AppRoute::Tag { name: "x".into() }];
+    for (restore, opened) in [
+        (
+            None,
+            vec![AppRoute::Home, AppRoute::Note { id: 5 }, floor()],
+        ),
+        (Some(restored.clone()), restored),
+    ] {
+        let probe = Probe::default();
+        let mut router = Router::new(floor(), recording_pages(&probe));
+        if let Some(stack) = restore {
+            router = router.restore(Restore::new(stack));
+        }
+        let mut laid = mount(router);
+        settle(&mut laid);
+        assert_eq!(probe.handle().stack(), opened);
+    }
 }
