@@ -20,6 +20,7 @@ use crate::device::{
 use super::{
     batches::InstanceBatcher,
     passes::{ScenePass, draw_composite},
+    pipelines::SidedPipelines,
     uniforms::MESH_INSTANCE_SIZE,
 };
 
@@ -52,10 +53,7 @@ pub(super) enum SceneDraws {
     /// The meshes' depths into a directional light's shadow map.
     Shadow { pipeline: wgpu::RenderPipeline },
     /// The lit colour of the opaque batches.
-    Opaque {
-        cull: wgpu::RenderPipeline,
-        twosided: wgpu::RenderPipeline,
-    },
+    Opaque { pipelines: SidedPipelines },
     /// The translucent batches into the accumulation and weight targets,
     /// tested against the opaque batches' depth.
     Translucent { pipeline: wgpu::RenderPipeline },
@@ -233,9 +231,9 @@ impl SideRecording for Scene3dRecording {
                 let mut render = pass.begin_reserved(stamp.clone(), encoder);
                 match draws {
                     SceneDraws::Shadow { pipeline } => self.draw_shadow(&mut render, pipeline),
-                    SceneDraws::Opaque { cull, twosided } => {
+                    SceneDraws::Opaque { pipelines } => {
                         self.draw_batches(&mut render, &self.opaque_batches, |batch| {
-                            if batch.double_sided { twosided } else { cull }
+                            pipelines.of(batch.double_sided)
                         });
                     }
                     SceneDraws::Translucent { pipeline } => {
