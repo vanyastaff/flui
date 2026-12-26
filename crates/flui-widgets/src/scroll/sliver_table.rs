@@ -5,22 +5,34 @@ mod width_record;
 
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use flui_foundation::CreationSite;
+use flui_foundation::{CreationSite, ValueKey, ViewKey};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::TrackSize;
 use flui_painting::styling::TableBorder;
 use flui_painting::typography::TextBaseline;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
-use flui_view::element::{SliverFixedExtentList, SliverList, SliverVariedExtentList};
+use flui_semantics::{SemanticsConfiguration, SemanticsRole, SetSize, TableShape};
+use flui_view::element::{
+    LazyMultiBoxRender, SemanticSetMapping, SliverFixedExtentList, SliverList,
+    SliverMultiBoxAdaptor, SliverVariedExtentList,
+};
 use flui_view::prelude::*;
 
 use self::row::{Columns, Place, RowOfTable};
-use self::width_record::{MeasuredBy, WidthRecord};
-use super::{ItemExtentDelegate, ItemExtentDimensions, PinnedHeaderSliver, SliverMainAxisGroup};
+use self::width_record::{MeasuredBy, WidthRecord, is_by_content};
+use super::{
+    ItemExtentDelegate, ItemExtentDimensions, PinnedHeaderSliver, SliverMainAxisGroup,
+    SliverToBoxAdapter,
+};
 use crate::anchored_box::AnchoredSliver;
-use crate::interaction::Listener;
+use crate::interaction::{ExcludeFocus, Listener, Offstage};
 use crate::layout::TableRow;
+use crate::semantics::SliverSemantics;
+
+/// Where the row that carries a key is in the data now.
+type FindIndex = Rc<dyn Fn(&dyn ViewKey) -> Option<usize>>;
 
 /// A table whose rows are built as the page's viewport reaches them.
 ///
@@ -36,14 +48,16 @@ use crate::layout::TableRow;
 /// A [`TrackSize::Intrinsic`] column is as wide as the widest of the header's cell and the cells of
 /// the first window of rows. Once a window of rows was shown, or all there are, the columns are
 /// closed: a row that scrolls in, a filter or a sort moves no column, and a later wider cell is laid
-/// out at the width its column has.
+/// out at the width its column has. They stay open while a row near the window, the header or a
+/// [`widest`](Self::widest) cell holds something whose layout failed.
 ///
 /// The columns are measured again when their sizes, the ambient text style, text scale, font
 /// weight, locale or text direction change, and when [`measured_by`](Self::measured_by) does.
 ///
 /// # Rows
 ///
-/// A row that carries a [`key`](TableRow::key) keeps its state while it stays near the window. A row
+/// A row that carries a [`key`](TableRow::key) keeps its state while it stays near the window, and
+/// [`find_index_by_key`](Self::find_index_by_key) says more about one that the data moves. A row
 /// whose cells do not match the columns in number is squared up, with a warning in the log.
 ///
 /// # Examples
@@ -74,10 +88,13 @@ pub struct SliverTable {
     row_count: usize,
     row: Rc<dyn Fn(usize) -> TableRow>,
     header: Option<TableRow>,
+    widest: Option<TableRow>,
     measured_by: Option<Rc<dyn MeasuredBy>>,
     vertical_alignment: TableCellVerticalAlignment,
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
+    find_index_by_key: Option<FindIndex>,
+    semantics_label: Option<Arc<str>>,
     #[view(site)]
     site: CreationSite,
 }
@@ -124,10 +141,13 @@ impl SliverTable {
             row_count,
             row: Rc::new(row),
             header: None,
+            widest: None,
             measured_by: None,
             vertical_alignment: TableCellVerticalAlignment::Top,
             text_baseline: None,
             border: None,
+            find_index_by_key: None,
+            semantics_label: None,
             site: CreationSite::here(),
         }
     }
@@ -137,6 +157,20 @@ impl SliverTable {
     #[must_use]
     pub fn header(mut self, row: TableRow) -> Self {
         self.header = Some(row);
+        self
+    }
+
+    /// Builder: cells measured with the first window of rows and never shown: one cell per column,
+    /// each from the row where that column is widest. A page that knows its widest values keeps the
+    /// columns from cutting a row that is not in the first window.
+    ///
+    /// They are measured while the columns are, and their first appearance measures the columns again.
+    /// Name the version of the data they come from in
+    /// [`measured_by`](Self::measured_by), and other cells are measured when it changes. A table with no
+    /// [`TrackSize::Intrinsic`] column builds none of them.
+    #[must_use]
+    pub fn widest(mut self, cells: TableRow) -> Self {
+        self.widest = Some(cells);
         self
     }
 
@@ -172,6 +206,54 @@ impl SliverTable {
         self
     }
 
+    /// Builder: where the row that carries a key is in the data now, `None` for one that left. A row
+    /// that moves among the rows near the window keeps its state without it. With it, so does one that
+    /// moves to where no row was built, if the page shows that place in the same frame. A row that moves
+    /// away from the window is dropped with its state.
+    #[must_use]
+    pub fn find_index_by_key(
+        mut self,
+        find: impl Fn(&dyn ViewKey) -> Option<usize> + 'static,
+    ) -> Self {
+        self.find_index_by_key = Some(Rc::new(find));
+        self
+    }
+
+    /// Builder: the name of the table for assistive technology, which is told the number of rows and
+    /// columns, and the place of each cell, without it.
+    #[must_use]
+    pub fn semantics_label(mut self, label: impl Into<Arc<str>>) -> Self {
+        self.semantics_label = Some(label.into());
+        self
+    }
+
+    /// What the table is to assistive technology: all the rows there are, the built and the others.
+    fn configuration(&self) -> SemanticsConfiguration {
+        let rows = self
+            .row_count
+            .checked_add(usize::from(self.header.is_some()));
+        let mut configuration = SemanticsConfiguration::new();
+        configuration.set_role(SemanticsRole::Table);
+        configuration.set_semantics_boundary(true);
+        configuration.set_table_shape(TableShape::new(
+            rows.map_or(SetSize::Unknown, SetSize::Known),
+            SetSize::Known(self.columns.len()),
+        ));
+        if let Some(label) = &self.semantics_label {
+            configuration.set_label(label);
+        }
+        configuration
+    }
+
+    /// `list` as the rows of this table. It is no set of its own: the table counts them.
+    fn as_rows<R: LazyMultiBoxRender>(&self, list: SliverMultiBoxAdaptor<R>) -> BoxedView {
+        let list = list.semantics(SemanticSetMapping::none());
+        match self.find_index_by_key.clone() {
+            Some(find) => list.find_index_by_key(move |key| find(key)).boxed(),
+            None => list.boxed(),
+        }
+    }
+
     /// The sliver of the data rows.
     fn rows(&self, columns: &Columns) -> BoxedView {
         let (columns, row) = (columns.clone(), Rc::clone(&self.row));
@@ -186,15 +268,15 @@ impl SliverTable {
         });
         match self.row_extent.0 {
             Extent::Fixed(extent) if is_row_extent(extent) => {
-                SliverFixedExtentList::new(extent, rows, build).boxed()
+                self.as_rows(SliverFixedExtentList::new(extent, rows, build))
             }
             Extent::Content { estimate } if is_row_extent(estimate) => {
-                SliverList::new(rows, estimate, build).boxed()
+                self.as_rows(SliverList::new(rows, estimate, build))
             }
             // The sliver that asks for each extent answers one that is none with an error of its
             // layout.
             Extent::Fixed(_) | Extent::Content { .. } => {
-                SliverVariedExtentList::new(rows, Rc::new(NoExtent), build).boxed()
+                self.as_rows(SliverVariedExtentList::new(rows, Rc::new(NoExtent), build))
             }
         }
     }
@@ -252,16 +334,30 @@ impl fmt::Debug for SliverTableState {
 
 impl ViewState<SliverTable> for SliverTableState {
     fn build(&self, view: &SliverTable, ctx: &dyn BuildContext) -> impl IntoView {
+        // Measured where a column is as wide as its content, and there alone.
+        let widest = view.widest.clone().filter(|_| is_by_content(&view.columns));
         let columns = Columns {
             sizes: Rc::clone(&view.columns),
-            content: self
-                .widths
-                .content(&view.columns, view.measured_by.as_ref(), ctx),
+            content: self.widths.content(
+                &view.columns,
+                view.measured_by.as_ref(),
+                widest.is_some(),
+                ctx,
+            ),
             vertical_alignment: view.vertical_alignment,
             text_baseline: view.text_baseline,
             border: view.border,
         };
-        let mut slivers = Vec::with_capacity(2);
+        let mut slivers = Vec::with_capacity(3);
+        if let Some(widest) = widest {
+            // Laid out at the table's width, for the columns to be measured by.
+            let measured = RowOfTable::new(&columns, widest, Place::Measured);
+            let hidden = Offstage::new().child(ExcludeFocus::new(measured));
+            slivers.push(PartOfTable::new(
+                "widest",
+                SliverToBoxAdapter::new().child(hidden),
+            ));
+        }
         if let Some(header) = view.header.clone() {
             let place = Place::Header {
                 rows: view.row_count,
@@ -271,9 +367,34 @@ impl ViewState<SliverTable> for SliverTableState {
             let header = Listener::new()
                 .behavior(HitTestBehavior::Opaque)
                 .child(header);
-            slivers.push(PinnedHeaderSliver::new(header).boxed());
+            slivers.push(PartOfTable::new("header", PinnedHeaderSliver::new(header)));
         }
-        slivers.push(AnchoredSliver::new(self.widths.rows(), view.rows(&columns)).boxed());
-        SliverMainAxisGroup::new(slivers)
+        let rows = AnchoredSliver::new(self.widths.rows(), view.rows(&columns));
+        slivers.push(PartOfTable::new("rows", rows));
+        SliverSemantics::from_configuration(view.configuration())
+            .child(SliverMainAxisGroup::new(slivers))
+    }
+}
+
+/// A sliver of a table by its name, so that it keeps its state when one before it comes or goes.
+#[derive(Clone, StatelessView)]
+struct PartOfTable {
+    #[view(key)]
+    name: ValueKey<&'static str>,
+    sliver: BoxedView,
+}
+
+impl PartOfTable {
+    fn new(name: &'static str, sliver: impl IntoView) -> Self {
+        Self {
+            name: ValueKey::new(name),
+            sliver: sliver.into_view().boxed(),
+        }
+    }
+}
+
+impl StatelessView for PartOfTable {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.sliver.clone()
     }
 }

@@ -78,12 +78,7 @@ pub(super) struct SpatialViewport {
 impl SpatialViewport {
     /// The width over the height the camera projects onto.
     pub(super) fn aspect(&self) -> f64 {
-        let (width, height) = self.logical;
-        if height > 1e-4 {
-            width / height
-        } else {
-            f64::from(self.px.0) / f64::from(self.px.1)
-        }
+        crate::record::spatial::camera_aspect(self.logical, self.px)
     }
 }
 
@@ -166,12 +161,12 @@ impl GpuReplay {
                 SpatialPayload::CardScene3d {
                     group,
                     card_surfaces,
-                    card_surface_indices,
+                    cards,
                 },
             ) => ResolvedImage::Pooled(self.render_card_scene3d_to_transient(
                 group,
                 card_surfaces,
-                card_surface_indices,
+                cards,
                 vp,
                 ctx,
             )?),

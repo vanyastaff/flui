@@ -203,15 +203,18 @@ measures nothing, and reads nothing of what the cells are laid out by.
   column. The table's state closes it from a post-frame callback, which asks for no frame (ADR-0367).
   The callback holds the record it was registered for and registers itself again while that record is
   open and the table is mounted, since rows arrive by a scroll that does not rebuild the table. A
-  frame that failed leaves the record open.
+  frame in which something in a cell of the table failed to be measured or laid out leaves the record
+  open, and so does each frame after it until that is laid out or its row is dropped.
 - **A later row that is wider does not widen its column.** Its cell is laid out at the column's
   width, and its text takes the overflow the cell gives it; `SliverDataTable` gives its cells an
   ellipsis. An application that knows its widest values passes them to `widest`, one cell per column,
   each from the row where it is widest. Those are views made to be measured, in a sliver of no extent
   at the head of the group, under `Offstage` and `ExcludeFocus`: laid out, not painted, hit, focused
-  or announced.
-- **The record belongs to what was measured.** With a content column, the state reads the columns, the `widest`
-  cells, the text scaler, the font weight adjustment, the default text style, the locale and the text
+  or announced. They are views, which nothing compares, so their coming and going starts a new record
+  and other cells do not: `measured_by` names the version of the data they come from. A table that
+  measures nothing builds none.
+- **The record belongs to what was measured.** With a content column, the state reads the columns,
+  the text scaler, the font weight adjustment, the default text style, the locale and the text
   direction, and a change of any starts a new open record, which the rows of the band measure. What
   the cells carry themselves the table cannot see, so it takes it as a value:
   `measured_by(impl PartialEq + 'static)`. `SliverDataTable` passes its resolved text styles and
@@ -326,13 +329,16 @@ The tree is a `Table`, its rows, their cells, and nothing between them:
   there is one, by a checked addition whose overflow is `SetSize::Unknown`.
 - The header is a `Row` of `ColumnHeader`s. Each lazy child is a `Row` with its `row_index`, and each
   cell carries its `CellPosition`: the first data row is row 2 under a header and row 1 without one.
-- The list declares no collection of its own. Today both lists always declare one, role `List`
-  (`RenderSliverFixedExtentList::describe_semantics_configuration`), which would stand between the
-  table and its rows; they gain a way to declare none, and only this table uses it.
+  The row's builder gives each cell its node, inside the cell's `TableCell` where it has one, since
+  the table's layout reads that one's alignment: a `TableCell` that another view of the cell builds
+  is not seen.
+- The list declares no collection of its own. A lazy sliver declares one, role `List`, by default
+  (`crates/flui-objects/src/sliver/announced_set.rs`), which would stand between the table and its
+  rows; `SemanticSetMapping::none()` declares none, and only this table uses it.
 
 `TableShape` and `CellPosition` are documented for a table that is not all built
-(`crates/flui-semantics/src/collection.rs:62-140`), and no widget sets them today. A row outside the
-band is not in the tree: a reader reaches it by scrolling the page's node or by the arrow keys of §6.
+(`crates/flui-semantics/src/collection.rs`). A row outside the band is not in the tree: a reader
+reaches it by scrolling the page's node or by the arrow keys of §6.
 
 ### Consequences
 
@@ -383,8 +389,12 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   `a_resize_builds_no_row`, `a_border_is_drawn_once_around_and_between_the_rows`,
   `reveal_puts_an_unbuilt_row_below_the_header_and_keeps_the_focus`,
   `reveal_reaches_a_table_below_the_window`, `reveal_clears_a_pinned_app_bar`, `each_refusal_of_reveal_is_answered`,
-  `a_focused_row_outlives_the_band`, `a_row_that_holds_its_editor_outlives_the_band`, and
-  `the_semantics_tree_is_a_table_of_rows_of_cells`, with and without a header.
+  `a_focused_row_outlives_the_band`, `a_row_that_holds_its_editor_outlives_the_band`,
+  `the_semantics_tree_is_a_table_of_rows_of_cells`, with and without a header,
+  `widest_cells_are_measured_when_they_first_appear`,
+  `a_frame_that_failed_to_measure_a_cell_leaves_the_columns_open`,
+  `a_keyed_row_keeps_its_state_where_the_data_moves_it` and
+  `a_row_that_stays_is_announced_at_its_new_place`.
 - `flui-material`: `a_cell_wider_than_its_column_ends_in_an_ellipsis` and
   `the_header_checkbox_shows_the_stated_selection_and_only_with_a_handler`.
 - The perf scenarios `lazy_table_filter`, `lazy_table_returns` and `lazy_table_scroll` at 300 and

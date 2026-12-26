@@ -70,6 +70,26 @@ pub(crate) fn hidden_table_borders_do_not_paint() {
     );
 }
 
+/// A line between rows runs between the outer sides, and there is none in a table that its sides
+/// fill.
+pub(crate) fn a_line_between_rows_stays_inside_the_outer_sides() {
+    let side = |width| BorderSide::new(Color::RED, width, BorderStyle::Solid);
+    let border = TableBorder::symmetric(side(1.0), side(4.0));
+    for (width, expected) in [(100.0, vec![(4.0, 96.0)]), (8.0, vec![]), (2.0, vec![])] {
+        let mut canvas = Canvas::new();
+        let rect = Rect::from_ltrb(0.0, 0.0, width, 50.0);
+        let ratio = flui_foundation::geometry::DevicePixelRatio::ONE;
+        border.paint(&mut canvas, rect, &[25.0], &[], ratio);
+        let mut lines = Vec::new();
+        for command in &canvas.finish() {
+            if let DrawOp::Line { p1, p2, .. } = &command.op {
+                lines.push((p1.x, p2.x));
+            }
+        }
+        assert_eq!(lines, expected, "{width} wide");
+    }
+}
+
 pub(crate) fn hidden_edges_do_not_shorten_visible_neighboring_edges() {
     let decoration = BoxDecoration::new().set_border(Some(Border {
         top: Some(BorderSide::new(Color::RED, 10.0, BorderStyle::None)),
