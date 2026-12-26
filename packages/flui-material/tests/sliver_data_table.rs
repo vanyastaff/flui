@@ -22,10 +22,10 @@ use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::painting::{Alignment, DrawOp};
 use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::WidgetStateProperty;
 use flui_sdk::widgets::{
     Container, CustomScrollView, Directionality, RevealAlignment, SliverTableController, Text,
 };
+use flui_sdk::widgets::{WidgetState, WidgetStateProperty, WidgetStates};
 use flui_testing::fixture::Constrain;
 use flui_testing::log_capture::capture;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -466,7 +466,7 @@ pub fn the_widest_values_widen_the_columns() {
 /// A row with too few cells gets empty ones, and one with too many loses the rest. The log says it once
 /// for the rows that a build of the table brings.
 pub fn a_row_with_another_number_of_cells_is_squared_up() {
-    let table = SliverDataTable::new(columns(), 2, |index| match index {
+    let table = SliverDataTable::new(columns(), 3, |index| match index {
         0 => DataRow::new(vec![text_cell("Short")]),
         _ => DataRow::new(vec![text_cell("Long"), text_cell("1"), text_cell("Extra")]),
     });
@@ -476,31 +476,31 @@ pub fn a_row_with_another_number_of_cells_is_squared_up() {
         t.finish();
         texts
     });
-    assert_eq!(texts, ["Name", "Age", "Short", "Long", "1"]);
+    assert_eq!(texts, ["Name", "Age", "Short", "Long", "1", "Long", "1"]);
     assert_eq!(log.count_containing("one cell per column"), 1, "{log}");
 }
 
-/// A name that logs each state made for it.
+/// A name that logs each state made for it, and shows the one its state was made for.
 #[derive(Clone, StatefulView)]
 struct Name {
     name: usize,
     made: Rc<RefCell<Vec<usize>>>,
 }
 
-struct NameState;
+struct NameState(usize);
 
 impl StatefulView for Name {
     type State = NameState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> NameState {
         self.made.borrow_mut().push(self.name);
-        NameState
+        NameState(self.name)
     }
 }
 
 impl ViewState<Name> for NameState {
-    fn build(&self, view: &Name, _ctx: &dyn BuildContext) -> impl IntoView {
-        Text::new(format!("Row {}", view.name))
+    fn build(&self, _view: &Name, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(format!("Row {}", self.0))
     }
 }
 
@@ -592,13 +592,22 @@ pub fn the_decoration_shows_at_the_heading() {
 pub fn a_decoration_is_drawn_as_around_a_box() {
     let side = BorderSide::new(Color::rgb(0, 128, 0), 4.0, BorderStyle::Solid);
     let bordered = BoxDecoration::with_color(Color::RED).set_border(Some(Border::all(side)));
-    let shadow = BoxShadow::new(Color::BLUE, Offset::new(1.0, 1.0), 3.0, 0.0).with_inset(true);
+    let shadow = BoxShadow::new(Color::BLUE, Offset::new(1.0, 1.0), 3.0, 0.0);
+    let ramp = LinearGradient::new(
+        Alignment::TOP_LEFT,
+        Alignment::TOP_RIGHT,
+        [Color::RED, Color::BLUE],
+    );
+    // A shadow inside the box draws the border twice: it starts at its inner edge.
     let cases = [
+        bordered.clone(),
         bordered.clone().set_shape(BoxShape::Circle),
+        bordered.clone().set_gradient(Some(Gradient::Linear(ramp))),
+        bordered.clone().set_box_shadow(Some(vec![shadow])),
         bordered
             .clone()
             .set_border_radius(Some(BorderRadius::all(Radius::circular(12.0)))),
-        bordered.set_box_shadow(Some(vec![shadow])),
+        bordered.set_box_shadow(Some(vec![shadow.with_inset(true)])),
     ];
     let drawn = |t: &mut Tester| -> Vec<String> {
         let list = t.frame().draw_list();
@@ -620,7 +629,12 @@ pub fn a_decoration_is_drawn_as_around_a_box() {
         assert_eq!(cell(&mut t, "Row 2").bottom(), 200.0);
         let drawn = drawn(&mut t);
         for command in expected {
-            assert!(drawn.contains(&command), "{command} of {decoration:?}");
+            let times = drawn.iter().filter(|drawn| **drawn == command).count();
+            let most = if is_inset(&decoration) { 2 } else { 1 };
+            assert!(
+                (1..=most).contains(&times),
+                "{times} times {command} of {decoration:?}"
+            );
         }
         t.finish();
     }
@@ -668,4 +682,36 @@ pub fn a_row_of_no_height_is_as_tall_as_by_default() {
     assert_eq!(rows(0.0).0, 48.0);
     let (tall, text) = rows(f64::INFINITY);
     assert!((tall - text).abs() < 1.0, "{tall} for a text of {text}");
+}
+
+fn is_inset(decoration: &BoxDecoration) -> bool {
+    let mut shadows = decoration.box_shadow.iter().flatten();
+    shadows.any(|shadow| shadow.inset)
+}
+
+/// The rows of a table that states no selection are not disabled, and those of one that states it are
+/// when they cannot be selected.
+pub fn a_row_is_disabled_in_a_table_with_a_selection_alone() {
+    let disabled = Color::rgb(1, 2, 3);
+    for (selection, expected) in [(None, 0), (Some(RowSelection::None), 2)] {
+        let color = WidgetStateProperty::resolve_with(move |states: &WidgetStates| {
+            let is_disabled = states.contains_state(WidgetState::Disabled);
+            is_disabled.then_some(disabled)
+        });
+        let mut table = SliverDataTable::new(columns(), 2, row).style(DataTableThemeData {
+            data_row_color: Some(color),
+            ..DataTableThemeData::default()
+        });
+        if let Some(selection) = selection {
+            table = table.selection(selection);
+        }
+        let mut t = mount(table);
+        let list = t.frame().draw_list();
+        let filled = list.iter().filter(
+            |command| matches!(&command.op, DrawOp::Rect { paint, .. } if paint.color == disabled),
+        );
+        assert_eq!(filled.count(), expected, "{selection:?}");
+        assert_eq!(checkboxes(&mut t).len(), expected);
+        t.finish();
+    }
 }

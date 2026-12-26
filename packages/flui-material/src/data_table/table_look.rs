@@ -666,6 +666,9 @@ mod tests {
                 checkbox_horizontal_margin: Some(bad),
                 column_spacing: Some(bad),
                 divider_thickness: Some(bad),
+                heading_row_height: Some(bad),
+                data_row_min_height: Some(bad),
+                data_row_max_height: Some(bad),
                 ..DataTableThemeData::default()
             };
             let style = resolve_style(&given, &theme);
@@ -674,6 +677,41 @@ mod tests {
             assert_eq!(style.checkbox_margin_end, DEFAULT_HORIZONTAL_MARGIN / 2.0);
             assert_eq!(style.column_spacing, DEFAULT_COLUMN_SPACING);
             assert_eq!(style.divider_thickness, DEFAULT_DIVIDER_THICKNESS);
+            assert_eq!(style.heading_row_height, DEFAULT_HEADING_ROW_HEIGHT);
+            assert_eq!(style.data_row_min_height, DEFAULT_DATA_ROW_HEIGHT);
+            // A row may be as tall as its content.
+            let most = if bad == f64::INFINITY {
+                bad
+            } else {
+                DEFAULT_DATA_ROW_HEIGHT
+            };
+            assert_eq!(style.data_row_max_height, most);
         }
+    }
+
+    #[test]
+    fn resolve_style_keeps_a_metric_of_zero() {
+        let given = DataTableThemeData {
+            horizontal_margin: Some(0.0),
+            checkbox_horizontal_margin: Some(0.0),
+            column_spacing: Some(0.0),
+            divider_thickness: Some(0.0),
+            heading_row_height: Some(0.0),
+            data_row_min_height: Some(0.0),
+            data_row_max_height: Some(0.0),
+            ..DataTableThemeData::default()
+        };
+        let style = resolve_style(&given, &ThemeData::light());
+        let metrics = [
+            style.horizontal_margin,
+            style.checkbox_margin_start,
+            style.checkbox_margin_end,
+            style.column_spacing,
+            style.divider_thickness,
+            style.heading_row_height,
+            style.data_row_min_height,
+            style.data_row_max_height,
+        ];
+        assert_eq!(metrics, [0.0; 8]);
     }
 }

@@ -569,6 +569,26 @@ fn selection_control_contracts() {
             data_table::a_data_row_min_height_above_default_expands_max_height_without_panicking,
         ),
         (
+            "data_table::each builder of a look does what the field of the theme does",
+            data_table::each_builder_of_a_look_does_what_the_field_of_the_theme_does,
+        ),
+        (
+            "data_table::a selected row is tinted and the rows are divided",
+            data_table::a_selected_row_is_tinted_and_the_rows_are_divided,
+        ),
+        (
+            "data_table::the heading checkbox sums up the rows",
+            data_table::the_heading_checkbox_sums_up_the_rows,
+        ),
+        (
+            "data_table::a text wider than its column wraps",
+            data_table::a_text_wider_than_its_column_wraps,
+        ),
+        (
+            "data_table::only rows of another length are told of",
+            data_table::only_rows_of_another_length_are_told_of,
+        ),
+        (
             "data_table::a later column starts half the spacing in",
             data_table::a_later_column_starts_half_the_spacing_in,
         ),
@@ -639,6 +659,10 @@ fn selection_control_contracts() {
         (
             "sliver_data_table::a row keeps its state through a sort and the keyboard reaches every row",
             sliver_data_table::a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row,
+        ),
+        (
+            "sliver_data_table::a row is disabled in a table with a selection alone",
+            sliver_data_table::a_row_is_disabled_in_a_table_with_a_selection_alone,
         ),
     ]);
 }
