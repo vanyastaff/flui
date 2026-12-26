@@ -1689,11 +1689,14 @@ impl NavigatorHandle {
             // Forget about this pop, we were disposed in the meantime.
             return PopAnswer::Stayed;
         }
-        if let Some(top) = self.current()
-            && let Some(modal) = self.route_modal(top)
-            && modal.scopes().is_hearing()
-        {
-            return PopAnswer::Busy;
+        if let Some(top) = self.current() {
+            // A page inside a shell may be hearing of a pop that this
+            // navigator was not asked for: its scopes hear this one too.
+            let modal = self.route_modal(top);
+            let pages = self.shared.pages_of_pop(modal.as_ref(), top);
+            if pages.iter().any(|page| page.scopes().is_hearing()) {
+                return PopAnswer::Busy;
+            }
         }
 
         let PopRequest { value, failure } = request;

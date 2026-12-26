@@ -20,6 +20,7 @@ use std::sync::Arc;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::{SurfaceChange, WindowId, WindowMode};
 use rustc_hash::FxHashMap;
+use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::{Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
@@ -36,7 +37,9 @@ use web_time::Instant;
 use super::export::Exports;
 use super::surface::SurfaceHandle;
 use super::{ToplevelRecord, WaylandWindow, frame_mode, set_destination};
-use crate::owner::linux::wayland::{SUSPENSION_VERSION, WaylandProtocol, WaylandState};
+use crate::owner::linux::wayland::{
+    POPUP_VERSION, SUSPENSION_VERSION, WaylandProtocol, WaylandState,
+};
 use crate::window::linux::wayland::frame::last_live;
 
 /// The role objects of a window, destroyed as it hides or once its handler
@@ -69,10 +72,11 @@ impl Roles {
     }
 }
 
-/// What a window's role objects are made with, each time it is shown.
+/// What the role objects of a window and of its popups are made with, each time it is shown.
 pub(super) struct RoleMaker {
-    wm_base: XdgWmBase,
-    viewporter: Option<WpViewporter>,
+    pub(super) compositor: WlCompositor,
+    pub(super) wm_base: XdgWmBase,
+    pub(super) viewporter: Option<WpViewporter>,
     decoration: Option<ZxdgDecorationManagerV1>,
     fractional_scale: Option<WpFractionalScaleManagerV1>,
     queue: QueueHandle<WaylandState>,
@@ -81,6 +85,7 @@ pub(super) struct RoleMaker {
 impl RoleMaker {
     pub(super) fn of(protocol: &WaylandProtocol) -> Self {
         Self {
+            compositor: protocol.compositor.clone(),
             wm_base: protocol.wm_base.clone(),
             viewporter: protocol.viewporter.clone(),
             decoration: protocol.decoration.clone(),
@@ -92,6 +97,11 @@ impl RoleMaker {
     /// The compositor tells a window when it suspends it.
     pub(super) fn tells_suspension(&self) -> bool {
         self.wm_base.version() >= SUSPENSION_VERSION
+    }
+
+    /// The window's popups go on surfaces of their own.
+    pub(super) fn shows_popups(&self) -> bool {
+        self.wm_base.version() >= POPUP_VERSION
     }
 
     /// Make `surface` a toplevel. It has no buffer, committed or attached.
@@ -172,6 +182,7 @@ impl WaylandWindow {
     pub(super) fn settle_role(&self) {
         let mut failure = FirstPanic::new();
         if !self.visible.get() && self.has_role() {
+            self.take_popups(&mut failure);
             // The handler lets go of its swap chain before this returns, a
             // renderer on a thread of its own too: no present comes after it, unless
             // that thread hangs and is given up.

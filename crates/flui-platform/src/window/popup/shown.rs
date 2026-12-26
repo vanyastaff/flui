@@ -1,10 +1,10 @@
-//! The popups a simulated window system has on its screen.
+//! The popups a window is to have on its screen, as its commands and the window system leave them.
 
 use flui_foundation::PopupId;
 
 use super::{PopupCommand, PopupEvent, PopupShow};
 
-/// The popups of one window as a window system without a screen keeps them:
+/// The popups of one window as its host keeps them:
 /// what each request does to them, the same in every such host. They
 /// [`leave`](Self::leave) the screen with their window.
 #[derive(Debug, Clone, Default)]

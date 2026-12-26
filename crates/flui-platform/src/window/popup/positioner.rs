@@ -4,7 +4,7 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 
-use super::{Edge, NoFit, PlacementAlignment, PopupPage};
+use super::{Edge, NoFit, PlacementAlignment, PlacementSide, PopupPage};
 
 /// An edge or a corner of a rectangle, or its middle: along each axis `-1` for the left or top,
 /// `1` for the right or bottom, `0` for the middle.
@@ -140,5 +140,26 @@ impl PopupPage {
             slide: [vertical || !resize, !vertical || !resize],
             resize: [resize; 2],
         }
+    }
+
+    /// The side of the anchor a compositor put the page on when it answers
+    /// [`positioner`](Self::positioner) with `rect`: the one listed across the anchor from the
+    /// first where the page lies past that edge, and the first otherwise, since a page may be
+    /// moved over its anchor but starts from there.
+    #[must_use]
+    pub fn side_at(&self, rect: Rect) -> PlacementSide {
+        /// A compositor counts in whole pixels, so a page beside its anchor may reach this far
+        /// over it.
+        const ROUNDING: f64 = 1.0;
+        let edge_of = |side| Edge::of(side, self.direction);
+        let first = self.placement.sides[0];
+        let (across, past) = match edge_of(first) {
+            Edge::Top => (Edge::Bottom, rect.top() - self.anchor.bottom()),
+            Edge::Bottom => (Edge::Top, self.anchor.top() - rect.bottom()),
+            Edge::Left => (Edge::Right, rect.left() - self.anchor.right()),
+            Edge::Right => (Edge::Left, self.anchor.left() - rect.right()),
+        };
+        let flipped = self.placement.sides().find(|side| edge_of(*side) == across);
+        flipped.filter(|_| past > -ROUNDING).unwrap_or(first)
     }
 }

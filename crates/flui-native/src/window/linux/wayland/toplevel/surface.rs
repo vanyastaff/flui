@@ -83,23 +83,27 @@ pub(crate) struct ArmedCallback {
 }
 
 impl HasWindowHandle for WaylandSurface {
-    #[expect(
-        unsafe_code,
-        reason = "a raw window handle is borrowed from the surface this target keeps alive"
-    )]
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         if self.retirement.is_retired() {
             return Err(HandleError::Unavailable);
         }
-        let surface = NonNull::new(self.surface.0.id().as_ptr().cast::<c_void>())
-            .ok_or(HandleError::Unavailable)?;
-        let raw = RawWindowHandle::Wayland(WaylandWindowHandle::new(surface));
-        // SAFETY: `surface` is the `wl_proxy` of the `wl_surface` this
-        // target's `SurfaceHandle` owns, which destroys it only when the
-        // last holder drops; this target is one, so the proxy outlives
-        // the borrow of `self` the handle carries.
-        Ok(unsafe { WindowHandle::borrow_raw(raw) })
+        wayland_window(&self.surface)
     }
+}
+
+/// The `wl_surface` of `surface`, borrowed for as long as that is.
+#[expect(
+    unsafe_code,
+    reason = "a raw window handle is borrowed from the surface its holder keeps alive"
+)]
+pub(super) fn wayland_window(surface: &SurfaceHandle) -> Result<WindowHandle<'_>, HandleError> {
+    let proxy =
+        NonNull::new(surface.0.id().as_ptr().cast::<c_void>()).ok_or(HandleError::Unavailable)?;
+    let raw = RawWindowHandle::Wayland(WaylandWindowHandle::new(proxy));
+    // SAFETY: `proxy` is the `wl_proxy` of the `wl_surface` that `surface`
+    // owns and destroys only as it drops, so it outlives the borrow of
+    // `surface` the handle carries.
+    Ok(unsafe { WindowHandle::borrow_raw(raw) })
 }
 
 impl HasDisplayHandle for WaylandSurface {
@@ -129,7 +133,7 @@ impl flui_platform::DisplayConnection for WaylandDisplay {}
     unsafe_code,
     reason = "a raw display handle is borrowed from the connection it is made from"
 )]
-fn wayland_display(connection: &Connection) -> Result<DisplayHandle<'_>, HandleError> {
+pub(super) fn wayland_display(connection: &Connection) -> Result<DisplayHandle<'_>, HandleError> {
     let backend: wayland_backend::client::Backend = connection.backend();
     let display =
         NonNull::new(backend.display_ptr().cast::<c_void>()).ok_or(HandleError::Unavailable)?;
