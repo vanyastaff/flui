@@ -503,18 +503,62 @@ fn a_redirect_out_of_a_run_leaves_the_run() {
     }
 }
 
-#[test]
-fn an_entry_a_popups_observer_took_out_is_guarded_when_the_go_adds_it_again() {
-    /// Runs its action on the first pop it hears of.
-    struct Leaves(RefCell<Option<Box<dyn FnOnce()>>>);
-    impl NavigatorObserver for Leaves {
-        fn did_pop(&self, _route: RouteId, _previous: Option<RouteId>) {
-            let leave = self.0.take();
-            if let Some(leave) = leave {
-                leave();
-            }
+/// Runs its action on the first pop it hears of.
+struct Leaves(RefCell<Option<Box<dyn FnOnce()>>>);
+
+impl NavigatorObserver for Leaves {
+    fn did_pop(&self, _route: RouteId, _previous: Option<RouteId>) {
+        let leave = self.0.take();
+        if let Some(leave) = leave {
+            leave();
         }
     }
+}
+
+#[test]
+fn a_go_puts_back_an_entry_its_guard_popped() {
+    let page_1 = Page { n: 1 };
+    let seen = Rc::new(Seen::default());
+    let page: Rc<RefCell<Option<(PageHandle, NavigatorHandle)>>> = Rc::default();
+    let pops: Rc<RefCell<Option<NavigatorHandle>>> = Rc::default();
+    let (pages, sees, guard_pops) = (Rc::clone(&page), Rc::clone(&seen), Rc::clone(&pops));
+    let guarded = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
+        *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        if matches!(route, Page { .. }) {
+            *pages.borrow_mut() = PageHandle::of(ctx).zip(NavigatorHandle::maybe_of(ctx));
+        }
+        SizedBox::new(10.0, 10.0).boxed()
+    })
+    .restore(Restore::new(vec![Home, Admin, Users, page_1]))
+    .guard(move |navigation| {
+        let navigator = (*navigation.to() == Users).then(|| guard_pops.take());
+        if let Some(navigator) = navigator.flatten() {
+            assert!(navigator.pop(), "`Admin` leaves");
+        }
+        Guard::Allow
+    });
+    let mut app = App::open(None, &guarded);
+    let router = seen.router();
+    let (top, navigator) = page.borrow().clone().expect("the page was built");
+    let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
+    let popup = top.push_popup(popup).expect("the page is current");
+    app.settle();
+    // `Users` leaves as the popup is dismissed, so the edit asks about it, and
+    // the guard then pops the page below it.
+    let leaving = router.clone();
+    let popped = navigator.clone();
+    navigator.add_observer(Rc::new(Leaves(RefCell::new(Some(Box::new(move || {
+        assert_eq!(leaving.go("/admin"), Ok(()));
+        pops.replace(Some(popped));
+    }))))));
+    assert_eq!(router.go("/admin/users"), Ok(()));
+    app.settle();
+    assert_eq!(seen.stack(), [Home, Admin, Users]);
+    drop(popup);
+}
+
+#[test]
+fn an_entry_a_popups_observer_took_out_is_guarded_when_the_go_adds_it_again() {
     let page_1 = Page { n: 1 };
     for (sign_out, location, answer, asked, stack) in [
         (false, "/admin", Err(refused("/admin")), vec![Admin], Home),

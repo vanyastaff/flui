@@ -333,7 +333,11 @@ impl<R: Routable> RouterShared<R> {
             if let Some(guard) = guard.as_ref().filter(|_| matched < admitted) {
                 let added = target.0[matched..admitted].iter().map(|to| &**to);
                 match self.decide(guard, from.as_deref(), added, cause) {
-                    None => admitted = matched,
+                    // It may have popped a page: what is kept is read again.
+                    None => {
+                        admitted = matched;
+                        continue;
+                    }
                     Some(Stopped { at: 0, .. })
                         if matched == 0 && leaves_out_root::<R>(&target.0) =>
                     {
