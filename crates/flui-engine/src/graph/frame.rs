@@ -13,7 +13,7 @@
 //! an earlier item, and one materialize acquires the slots.
 //!
 //! Outside this graph: the attachments one pass alone touches live in
-//! [`SampleAttachments`](crate::resources::sample_attachments::SampleAttachments)
+//! [`PassAttachments`](crate::resources::pass_attachments::PassAttachments)
 //! (ADR-0454 §3); clip masks ([`clip_mask`](crate::replay::clip_mask)),
 //! isolated coverage scratch, an advanced blend's backdrop copy and the live 2D
 //! surfaces of a 3D scene take [`TexturePool`] textures directly; and a 3D

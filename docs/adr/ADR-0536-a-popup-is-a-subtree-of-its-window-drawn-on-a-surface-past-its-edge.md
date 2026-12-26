@@ -191,8 +191,8 @@ hands placement to the system.
    - a press outside every window of the application: the grab on Wayland and X11, the parent's
      `WM_ACTIVATEAPP` on Win32, `NSApplicationDidResignActiveNotification` and a local event monitor on
      AppKit;
-   - a press in another window of the application (ADR-0446), which the runner, seeing every window's
-     input whatever runtime holds it, turns into a dismissal of every popup of the others, on every
+   - a press in another window of the application (ADR-0446), which the owner of the UI runtimes, seeing every window's
+     input whatever runtime holds it, turns into a dismissal of every popup then open in the others, on every
      host;
    - a press on the system's frame of the parent (`WM_NCLBUTTONDOWN`, the AppKit title bar through the
      local monitor), which reaches no barrier;
@@ -268,7 +268,10 @@ hands placement to the system.
   position measured on another display, which dismisses nothing.
 - `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`,
   `a_queued_page_takes_input_once_its_frame_settles`.
-- `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`.
+- `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
+  `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`.
+- `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,
+  `a_press_elsewhere_survives_a_popup_that_fails_to_hear`.
 - `flui-engine` and `flui-layer`: `a_popup_layer_is_drawn_into_its_slot_and_left_out_of_the_window`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,

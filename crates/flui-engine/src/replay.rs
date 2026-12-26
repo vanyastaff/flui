@@ -192,7 +192,7 @@ pub(super) struct GpuReplay {
     pub(super) unclipped_path_bind_group: Option<wgpu::BindGroup>,
     /// Transient frame-wide ramp texture of gradient stops.
     pub(super) gradient_stops: flush::ordered::GradientStopRamp,
-    /// Painter's-Order Early-Z depth attachment LRU and compact instance arenas.
+    /// The compact instance arenas of the painter's-order Early-Z passes.
     pub(super) early_z: flush::early_z::EarlyZState,
     /// Target clip-binding caches, coverage-mask lowering scratch, and frame mask textures.
     pub(super) clips: clip::ClipReplayState,

@@ -1,7 +1,18 @@
 # ADR-0452: A paragraph lays out the boxes its spans embed, and an editing value holds its placeholders
 
-- **Status:** Proposed (2026-12-25)
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
+- **Supersedes:** [ADR-0223](ADR-0223-authored-semantics-regions.md) for two clauses only,
+  "`RenderBox` and `RenderSliver` expose before-child and after-child contributions" and the
+  identity's "before/after namespace" (§6 adds a third list among the children and a third
+  namespace);
+  [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
+  §6's clause that grapheme and word boundaries come from ICU4X's segmenters (§9 tailors them: a
+  U+FFFC is a segment of its own);
+  [ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)
+  §1's list of texts for which no table is made (§3 adds a text that holds an inline box);
+  [ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)
+  for the consequence that a field does not need the placeholders a `TextPainter` keeps (§4)
 - **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   (§1: Parley lays a paragraph out once and that layout is the paragraph; §6: ICU4X is the one
   source of boundaries),
@@ -1638,16 +1649,17 @@ value with placeholders shows them, in every catalog that wraps the field.
 
 ### What acceptance writes, and what each change rewrites
 
-A `Proposed` record supersedes nothing. This record follows the protocol of the spec it
-belongs to (`docs/plans/specs/render-object-coverage/tasks.md`, "Execution rules"): the change
-that accepts it writes the `Supersedes:` and `Superseded-by:` pairs, leaves the text of each
-superseded section as it is, and adds one bullet per unbuilt section to
+This record follows the protocol of the spec it belongs to
+(`docs/plans/specs/render-object-coverage/tasks.md`, "Execution rules"): the change that
+accepted it wrote the `Supersedes:` and `Superseded-by:` pairs, left the text of each
+superseded section as it is, and added one bullet per unbuilt section to
 [`docs/gaps.md`](../gaps.md#accepted-adr-sections-not-built-yet). The change that builds a
 section removes its bullet and rewrites the records it makes untrue. The text of ADR-0223, of
-ADR-0416 §6, of ADR-0491 §1 and of ADR-0492 so stays as it is; what is rewritten is the
-approved spec and the records of the last table below.
+ADR-0416 §6, of ADR-0491 §1 and of ADR-0492 so stays as it is; what was rewritten on
+acceptance is the approved spec, and each change that builds rewrites the records of the last
+table below.
 
-**The pairs the accepting change writes:**
+**The pairs written on acceptance:**
 
 | Superseded | By | For |
 |---|---|---|
@@ -1667,7 +1679,7 @@ ends as any other. ADR-0183 stands: a placeholder's span is sized as any span. A
 stands: §8 says what a text with children compares, and §9 what a field compares of a
 content. ADR-0287 and ADR-0323 are followed as they stand (§9, §12).
 
-**The bullets the accepting change adds to `docs/gaps.md`,** each removed by the change named:
+**The bullets added to `docs/gaps.md` on acceptance,** each removed by the change named:
 
 | Bullet | Removed by |
 |---|---|
@@ -1675,7 +1687,7 @@ content. ADR-0287 and ADR-0323 are followed as they stand (§9, §12).
 | ADR-0452 §5 to §8 for a paragraph: inline children of `RenderParagraph`, `SemanticsRegions::among_children`, a text nested in a paragraph under a `SelectionArea`, `InlineContent` | the paragraph change |
 | ADR-0452 §5 for the editable, the field's part of §6, and §9 to §11: `EditingText` and the content of a placeholder, its holders, the history's placeholders, one replace for the writes of a lock that touch, the field built from the value | the field change |
 
-**The spec lines the accepting change edits,** under
+**The spec lines edited on acceptance,** under
 `docs/plans/specs/render-object-coverage/`, since this record decides what they left
 *proposed* or reverses them:
 

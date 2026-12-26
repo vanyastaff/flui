@@ -540,7 +540,7 @@ fn two_crossing_translucent_strokes_composite_in_painters_order() {
 
 /// Opaque `SrcOver`, `Src`, and `Clear` self-crossing strokes and
 /// `PointMode::Lines` open `1` render pass and record `0` `Depth16Unorm`
-/// entries in `SampleAttachments` (ADR-0481 Confirmation).
+/// entries in `PassAttachments` (ADR-0481 Confirmation).
 #[test]
 fn opaque_strokes_open_no_extra_pass_and_take_no_depth_attachment() {
     let Some((device, queue)) =
@@ -595,7 +595,9 @@ fn opaque_strokes_open_no_extra_pass_and_take_no_depth_attachment() {
     painter.finish_frame();
     assert_eq!(work.render_passes, 1, "opaque SrcOver strokes use 1 pass");
     assert_eq!(
-        painter.sample_attachments().depth_entries(),
+        painter
+            .pass_attachments()
+            .entries_of(wgpu::TextureFormat::Depth16Unorm),
         0,
         "opaque SrcOver strokes allocate 0 Depth16Unorm entries"
     );
@@ -620,7 +622,9 @@ fn opaque_strokes_open_no_extra_pass_and_take_no_depth_attachment() {
         painter.submit_encoder(encoder).expect("submit succeeds");
         painter.finish_frame();
         assert_eq!(
-            painter.sample_attachments().depth_entries(),
+            painter
+                .pass_attachments()
+                .entries_of(wgpu::TextureFormat::Depth16Unorm),
             0,
             "opaque {mode:?} stroke allocates 0 Depth16Unorm entries"
         );
@@ -719,7 +723,9 @@ fn translucent_strokes_share_their_content_pass() {
     assert_eq!(work1.render_passes, 1, "100 strokes share 1 render pass");
     assert_eq!(work1.multisample_passes, 1, "1 four-sample pass");
     assert_eq!(
-        painter.sample_attachments().depth_entries(),
+        painter
+            .pass_attachments()
+            .entries_of(wgpu::TextureFormat::Depth16Unorm),
         1,
         "exactly 1 Depth16Unorm entry created"
     );
@@ -727,7 +733,9 @@ fn translucent_strokes_share_their_content_pass() {
     let work2 = draw_100(&mut painter);
     assert_eq!(work2.render_passes, 1);
     assert_eq!(
-        painter.sample_attachments().depth_entries(),
+        painter
+            .pass_attachments()
+            .entries_of(wgpu::TextureFormat::Depth16Unorm),
         1,
         "same Depth16Unorm entry reused across frames"
     );
@@ -793,11 +801,16 @@ fn stroke_depth_hard_limit_downgrades_without_dropping_the_frame() {
         assert_eq!(depth, StrokeDepth::Present);
         assert_eq!(encoder.work().sample_downgrades, 1);
         assert_eq!(
-            resources.sample_attachments().color_entries(Samples::Four),
+            resources.pass_attachments().entries_of(FORMAT),
             0,
             "atomic admission creates zero stranded 4-sample colour textures"
         );
-        assert_eq!(resources.sample_attachments().depth_entries(), 1);
+        assert_eq!(
+            resources
+                .pass_attachments()
+                .entries_of(wgpu::TextureFormat::Depth16Unorm),
+            1
+        );
         queue.submit(encoder.finish());
     }
 
@@ -830,7 +843,12 @@ fn stroke_depth_hard_limit_downgrades_without_dropping_the_frame() {
         assert_eq!(samples, Samples::One);
         assert_eq!(depth, StrokeDepth::Absent);
         assert_eq!(encoder.work().sample_downgrades, 1);
-        assert_eq!(resources2.sample_attachments().depth_entries(), 0);
+        assert_eq!(
+            resources2
+                .pass_attachments()
+                .entries_of(wgpu::TextureFormat::Depth16Unorm),
+            0
+        );
         queue.submit(encoder.finish());
     }
 

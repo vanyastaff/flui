@@ -29,7 +29,7 @@ pub enum PopupEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PopupDismissal {
-    /// The user pressed outside every window of the application, or on the
+    /// The user pressed in another window of the application, outside every one of them, or on the
     /// system's frame of the popup's window.
     PressOutside,
     /// The window moved, was resized, was hidden or minimized, or the monitor
