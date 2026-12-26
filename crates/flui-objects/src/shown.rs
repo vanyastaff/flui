@@ -8,8 +8,10 @@
 //! `RenderAnimatedInset`, `RenderSingleChildViewport`). [`SliverParts`] is the answer of a sliver
 //! that shows some of the children it lays out, whole or each under a clip of its own
 //! (`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`,
-//! `RenderSliverGrid`, `RenderSliverCarousel`, `RenderSliverResizingHeader`). The sliver clips
-//! keep a third shown record, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`):
+//! `RenderSliverGrid`, `RenderSliverCarousel`, `RenderSliverResizingHeader`). [`InlineParts`] is
+//! the answer of a text that places the children its spans embed on its lines
+//! (`RenderParagraph`, ADR-0452 §5): shown whole or absent. The sliver clips
+//! keep a fourth shown record, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`):
 //! one child under one shape, read in a [`SliverFrame`].
 //!
 //! # The overflow clip
@@ -109,6 +111,23 @@
 //!   cannot change it.
 //!
 //! A child's offset is not in the record: it stays the parent data's committed offset.
+//!
+//! # The placed inline children
+//!
+//! A child whose placeholder an ellipsis stands for, or a line cut drops, has no place on a line.
+//! It is laid out, since its size decided how the lines broke, and [`InlineParts`] leaves it out:
+//! not painted, not hit, not published.
+//!
+//! - **One writer, on every exit.** `perform_layout` begins with [`InlineParts::begin`] and
+//!   commits the rectangles its painter answers once the text is laid out. A layout that returns
+//!   `Err`, or panics and is caught by the pipeline, shows no child until one succeeds.
+//! - **No answer from a stand-in.** A pass that was handed a stand-in size for a child broke its
+//!   lines around a box no child has, so it commits nothing: the text shows and no child does
+//!   until the object lays out again, in the frame the child recovers in.
+//! - **Readers delegate.** Paint, hit testing and `visits_child_for_semantics` read
+//!   [`InlineParts::shows`].
+//! - **No rectangle.** A child's place is its parent data's committed offset, which the same pass
+//!   writes.
 
 use std::ops::Range;
 
@@ -119,6 +138,7 @@ use flui_rendering::constraints::{
     AxisDirection, GrowthDirection, SliverConstraints, SliverGeometry, right_way_up,
 };
 use flui_rendering::context::{PaintContext, SliverHitTestContext};
+use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::{BoxLayoutContext, BoxProtocol, ParentData, Protocol, RenderResult};
 
 /// Whether a box must clip its children to its size: `true` until a layout that returned `Ok`,
@@ -567,6 +587,59 @@ impl SliverParts {
             }
         }
         false
+    }
+}
+
+/// The inline children a text object's layout placed on its lines: one answer per child, in
+/// slot order.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct InlineParts {
+    /// `None` until a pass places children: a page holds a text object for each of its texts,
+    /// and nearly all of them embed none.
+    placed: Option<Box<Placed>>,
+}
+
+/// Whether the last committed pass placed each child; empty when none has committed since the
+/// last one began.
+#[derive(Debug, Clone, Default)]
+struct Placed(Vec<bool>);
+
+const _: () = assert!(std::mem::size_of::<InlineParts>() == std::mem::size_of::<usize>());
+
+impl InlineParts {
+    /// A record no layout has written: no child is shown.
+    pub(crate) const fn new() -> Self {
+        Self { placed: None }
+    }
+
+    /// Starts a layout: no child is shown until [`Self::commit`].
+    pub(crate) fn begin(&mut self) {
+        if let Some(placed) = &mut self.placed {
+            placed.0.clear();
+        }
+    }
+
+    /// Keeps the children `rects` places, one entry per child. A pass that handed the object a
+    /// stand-in size for a child commits nothing.
+    pub(crate) fn commit(
+        &mut self,
+        ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
+        rects: &[Option<Rect>],
+    ) {
+        if ctx.descendant_layout_degraded() || rects.is_empty() {
+            return;
+        }
+        let placed = &mut self.placed.get_or_insert_default().0;
+        placed.clear();
+        placed.extend(rects.iter().map(Option::is_some));
+    }
+
+    /// Whether the last committed pass placed the child at `slot`.
+    pub(crate) fn shows(&self, slot: usize) -> bool {
+        self.placed
+            .as_ref()
+            .and_then(|placed| placed.0.get(slot).copied())
+            .unwrap_or(false)
     }
 }
 

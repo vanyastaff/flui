@@ -1,11 +1,13 @@
 //! Which part of a paragraph a pointer is over, and the accessible nodes a
-//! paragraph with links publishes.
+//! paragraph with links or inline children publishes.
 //!
 //! A paragraph's text is cut into runs wherever its link or its cursor
-//! changes. A link and a cursor cover a span's children unless a child sets
+//! changes, and after the character of each inline child. A link and a cursor cover a span's
+//! children unless a child sets
 //! its own, so a run takes them from the innermost span that sets each.
 //! Links are numbered in document order, the order
 //! [`InlineSpan::links`] lists them in: that index is the identity the
+//! widget's [`TextLinkRoute`]s and the runs share.
 //! widget's [`TextLinkRoute`]s and the runs share.
 
 use std::ops::Range;
@@ -16,9 +18,12 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_interaction::events::CursorIcon;
 use flui_interaction::pointer::PointerTarget;
 use flui_painting::TextPainter;
-use flui_painting::typography::{InlineSpan, PlaceholderSpan, TextAffinity, TextBox, TextSpan};
+use flui_painting::typography::{
+    InlineSpan, PlaceholderSize, PlaceholderSpan, TextAffinity, TextBox,
+};
 use flui_semantics::{
-    SemanticsAction, SemanticsConfiguration, SemanticsRegion, SemanticsRegionKey, SemanticsRole,
+    InterleavedRegion, SemanticsAction, SemanticsConfiguration, SemanticsRegion,
+    SemanticsRegionKey, SemanticsRole,
 };
 
 use crate::{FocusRingStyle, SemanticsActionRoute};
@@ -167,7 +172,8 @@ impl ShownGlyphs<'_> {
     }
 }
 
-/// A stretch of a paragraph's text whose spans share one link and one cursor.
+/// A stretch of a paragraph's text whose spans share one link and one cursor, and that no inline
+/// child stands inside: one ends with the character of its placeholder.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SpanRun {
     /// Byte range in the paragraph's plain text.
@@ -180,59 +186,80 @@ pub(super) struct SpanRun {
     /// its index among the spans that set one, in document order; `None`
     /// for text read as written.
     overridden: Option<usize>,
+    /// How many measured placeholders stand before the run, which is the slot of the first child
+    /// it is read before.
+    before_child: usize,
     /// What assistive technology reads for the run: each span's semantics
-    /// label in place of its own text.
+    /// label in place of its own text, and nothing for a placeholder.
     label: String,
 }
 
-/// A paragraph's text, cut where its link or its cursor changes.
+/// A paragraph's text, cut where its link or its cursor changes and after each measured
+/// placeholder.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SpanRuns {
     runs: Vec<SpanRun>,
     link_count: usize,
     override_count: usize,
     has_cursor: bool,
+    /// How many measured placeholders the text holds, each an inline child's.
+    measured: usize,
 }
 
 impl SpanRuns {
-    /// Those of a text without a link, a cursor or an accessibility override.
+    /// Those of a text without a link, a cursor, an accessibility override or an inline child.
     pub(super) const NONE: Self = Self {
         runs: Vec::new(),
         link_count: 0,
         override_count: 0,
         has_cursor: false,
+        measured: 0,
     };
 
     /// The runs of `text`, which a paragraph shapes as its plain text; none
-    /// when no span sets a link, a cursor or an accessibility override, as
+    /// when no span sets a link, a cursor or an accessibility override and none is measured, as
     /// for most text.
     pub(super) fn of(text: &InlineSpan) -> Self {
-        fn interactive(span: &TextSpan) -> bool {
-            span.link.is_some()
-                || span.mouse_cursor.is_some()
-                || span.semantics_label.is_some()
-                || span.children.iter().any(|child| match child {
-                    InlineSpan::Text(child) => interactive(child),
-                    InlineSpan::Placeholder(_) => false,
-                })
+        fn interactive(span: &InlineSpan) -> bool {
+            match span {
+                InlineSpan::Text(span) => {
+                    span.link.is_some()
+                        || span.mouse_cursor.is_some()
+                        || span.semantics_label.is_some()
+                        || span.children.iter().any(interactive)
+                }
+                InlineSpan::Placeholder(placeholder) => {
+                    placeholder.size == PlaceholderSize::Measured
+                }
+            }
         }
         let mut runs = Self::NONE;
-        if let InlineSpan::Text(root) = text
-            && interactive(root)
-        {
-            let mut offset = 0;
-            runs.walk(root, None, None, &mut offset);
+        if interactive(text) {
+            runs.walk(text, None, None, &mut 0);
         }
         runs
     }
 
     fn walk(
         &mut self,
-        span: &TextSpan,
+        span: &InlineSpan,
         link: Option<usize>,
         cursor: Option<CursorIcon>,
         offset: &mut usize,
     ) {
+        let start = *offset;
+        let span = match span {
+            InlineSpan::Text(span) => span,
+            InlineSpan::Placeholder(placeholder) => {
+                // One position, which the link and the cursor of its span cover.
+                *offset += PlaceholderSpan::TEXT.len();
+                self.push(start..*offset, link, cursor, None, "");
+                if placeholder.size == PlaceholderSize::Measured {
+                    self.measured += 1;
+                }
+                return;
+            }
+        };
         // A link its children shadow everywhere covers no content: it takes no
         // index, as `InlineSpan::links` leaves it out.
         let link = if span.link_covers_content() {
@@ -256,19 +283,10 @@ impl SpanRuns {
             self.override_count += 1;
             self.override_count - 1
         });
-        let start = *offset;
         *offset += text.len();
         self.push(start..*offset, link, cursor, overridden, label);
         for child in &span.children {
-            match child {
-                InlineSpan::Text(child) => self.walk(child, link, cursor, offset),
-                InlineSpan::Placeholder(_) => {
-                    // One position, which the link and the cursor of its span cover.
-                    let start = *offset;
-                    *offset += PlaceholderSpan::TEXT.len();
-                    self.push(start..*offset, link, cursor, None, PlaceholderSpan::TEXT);
-                }
-            }
+            self.walk(child, link, cursor, offset);
         }
     }
 
@@ -283,9 +301,13 @@ impl SpanRuns {
         if range.is_empty() && label.is_empty() {
             return;
         }
+        let before_child = self.measured;
         match self.runs.last_mut() {
             Some(last)
-                if last.link == link && last.cursor == cursor && last.overridden == overridden =>
+                if last.link == link
+                    && last.cursor == cursor
+                    && last.overridden == overridden
+                    && last.before_child == before_child =>
             {
                 last.range.end = range.end;
                 last.label.push_str(label);
@@ -295,9 +317,15 @@ impl SpanRuns {
                 link,
                 cursor,
                 overridden,
+                before_child,
                 label: label.to_owned(),
             }),
         }
+    }
+
+    /// How many inline children the text embeds.
+    pub(super) fn measured_placeholders(&self) -> usize {
+        self.measured
     }
 
     /// How many spans set an accessibility override.
@@ -316,12 +344,16 @@ impl SpanRuns {
     }
 
     /// The bytes where the text enters or leaves a link or an overridden
-    /// span, in order: where a selectable paragraph's runs are cut, so each
-    /// region holds its own.
+    /// span or an inline child ends, in order: where a selectable paragraph's runs are cut, so
+    /// each region holds its own.
     pub(super) fn region_edges(&self) -> Vec<usize> {
         self.runs
             .windows(2)
-            .filter(|pair| pair[0].link != pair[1].link || pair[0].overridden != pair[1].overridden)
+            .filter(|pair| {
+                pair[0].link != pair[1].link
+                    || pair[0].overridden != pair[1].overridden
+                    || pair[0].before_child != pair[1].before_child
+            })
             .map(|pair| pair[1].range.start)
             .collect()
     }
@@ -390,7 +422,8 @@ impl SpanRuns {
     }
 
     /// One accessible node per stretch of text that is a link or is not, in
-    /// reading order, bounded by the stretch's glyphs in the committed
+    /// reading order, each with the slot of the inline child it is read before, bounded by the
+    /// stretch's glyphs in the committed
     /// layout, an ellipsis among them where it stands for some of the stretch.
     ///
     /// A link with a route is a focusable [`SemanticsRole::Link`] that
@@ -401,8 +434,10 @@ impl SpanRuns {
     /// stretch that `max_lines` leaves out with no ellipsis for it publishes
     /// nothing, as it paints nothing. A stretch that is only a semantics label
     /// (a textless span's) has no glyphs of its own: it is bounded by the
-    /// paragraph, `bounds`, so it is still read in its place. A selectable
-    /// paragraph passes its runs' bytes as
+    /// paragraph, `bounds`, so it is still read in its place. A stretch ends with an inline
+    /// child's placeholder too, and is read before the child whose character it holds; one that
+    /// holds nothing else speaks nothing and publishes nothing, unless it is a link or hosts runs.
+    /// A selectable paragraph passes its runs' bytes as
     /// `run_ranges`, and each region holds the runs in its bytes ([`host_runs`]);
     /// each span whose accessibility override replaces its text is then a
     /// region of its own outside a link, hidden when the override silences it.
@@ -414,7 +449,7 @@ impl SpanRuns {
         direction: Option<TextDirection>,
         bounds: Rect<f64>,
         run_ranges: &[Range<usize>],
-    ) -> Vec<SemanticsRegion> {
+    ) -> Vec<InterleavedRegion> {
         let mut regions = Vec::new();
         let mut spans = Vec::new();
         let (mut text_ordinal, mut continued_ordinal) = (0, 0);
@@ -424,6 +459,7 @@ impl SpanRuns {
         let hosting = !run_ranges.is_empty();
         let same_region = |first: &SpanRun, next: &SpanRun| {
             next.link == first.link
+                && next.before_child == first.before_child
                 && (!hosting || first.link.is_some() || next.overridden == first.overridden)
         };
         let mut runs = self.runs.iter().peekable();
@@ -473,13 +509,14 @@ impl SpanRuns {
                 None => continue,
             };
             // A silenced span reads as nothing; hosting runs, it still holds
-            // its characters, hidden, so a selection across it covers them.
+            // its characters, hidden, so a selection across it covers them. A stretch that only
+            // holds placeholders is in sight: hosting runs, it is a region with no label.
             let silenced = label.is_empty() && routed.is_none();
-            if silenced && !(hosting && first.overridden.is_some()) {
+            if silenced && !hosting {
                 continue;
             }
             let mut config = SemanticsConfiguration::new();
-            if silenced {
+            if silenced && first.overridden.is_some() {
                 config.set_hidden(true);
             } else if !label.is_empty() {
                 config.set_label(label);
@@ -503,7 +540,10 @@ impl SpanRuns {
             if boxes.len() != 1 {
                 region.hit_rects = Some(boxes);
             }
-            regions.push(region);
+            regions.push(InterleavedRegion {
+                before_child: first.before_child,
+                region,
+            });
         }
         if !run_ranges.is_empty() {
             host_runs(&mut regions, &spans, run_ranges);
@@ -542,7 +582,11 @@ impl RegionIdentity {
 /// bidirectional text whose runs leave byte order, where a run crosses a
 /// link edge (a grapheme cluster a link starts inside), or where a region
 /// publishes nothing.
-fn host_runs(regions: &mut [SemanticsRegion], spans: &[Range<usize>], run_ranges: &[Range<usize>]) {
+fn host_runs(
+    regions: &mut [InterleavedRegion],
+    spans: &[Range<usize>],
+    run_ranges: &[Range<usize>],
+) {
     let Some(last) = spans.len().checked_sub(1) else {
         return;
     };
@@ -561,9 +605,9 @@ fn host_runs(regions: &mut [SemanticsRegion], spans: &[Range<usize>], run_ranges
     if owners.windows(2).any(|pair| pair[1] < pair[0]) {
         return;
     }
-    for (index, region) in regions.iter_mut().enumerate() {
+    for (index, entry) in regions.iter_mut().enumerate() {
         let first = owners.partition_point(|&owner| owner < index);
         let end = owners.partition_point(|&owner| owner <= index);
-        region.config.set_hosted_runs(Some(first..end));
+        entry.region.config.set_hosted_runs(Some(first..end));
     }
 }

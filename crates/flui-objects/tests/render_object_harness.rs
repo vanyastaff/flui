@@ -11,7 +11,7 @@
 //! | `RenderErrorBox` | `harness_render_error_box_*` | yes | — | — | yes | — |
 //! | `RenderCustomPaint` | `harness_custom_paint_*` | yes | yes | yes | yes | order, paint size, poison |
 //! | `RenderImage` | `harness_image_*` | yes | — | yes | yes | intrinsics before the image resolves |
-//! | `RenderParagraph` | `harness_paragraph_*` | yes | — | yes | yes | semantics runs |
+//! | `RenderParagraph` | `harness_paragraph_*` | yes | yes | yes | yes | queries with inline children, shown children, semantics runs |
 //! | `RenderIcon` | `harness_icon_*` | yes | — | yes | yes | — |
 //! | `RenderEditable` | `harness_editable_*` | yes | yes | yes | yes | — |
 //! | `RenderPadding` | `harness_padding_*` | yes | yes | — | yes | queries |
@@ -197,6 +197,8 @@ mod grid;
 mod icon;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
+#[path = "harness/inline_children.rs"]
+mod inline_children;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
 #[path = "harness/live_paint.rs"]
@@ -16293,6 +16295,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     icon,
     image_paint,
+    inline_children,
     layout_geometry,
     live_paint,
     overflow_bar,
@@ -19251,6 +19254,10 @@ fn family_shown() {
                 shown::harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "paragraph_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_paragraph_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -20081,6 +20088,79 @@ fn family_tree_sliver() {
             (
                 "tree_sliver_animates_at_most_its_limit_of_blocks",
                 tree_sliver::harness_tree_sliver_animates_at_most_its_limit_of_blocks,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_inline_children() {
+    run_family(
+        "inline_children",
+        &[
+            (
+                "paragraph_places_an_inline_child_on_its_line",
+                inline_children::harness_paragraph_places_an_inline_child_on_its_line,
+            ),
+            (
+                "paragraph_aligns_an_inline_child_to_the_baseline",
+                inline_children::harness_paragraph_aligns_an_inline_child_to_the_baseline,
+            ),
+            (
+                "paragraph_lays_each_inline_child_out_once",
+                inline_children::harness_paragraph_lays_each_inline_child_out_once,
+            ),
+            (
+                "paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics",
+                inline_children::harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics,
+            ),
+            (
+                "paragraph_places_a_child_after_a_truncated_one",
+                inline_children::harness_paragraph_places_a_child_after_a_truncated_one,
+            ),
+            (
+                "paragraph_places_a_child_after_a_fixed_placeholder",
+                inline_children::harness_paragraph_places_a_child_after_a_fixed_placeholder,
+            ),
+            (
+                "paragraph_orders_inline_children_right_to_left_in_rtl",
+                inline_children::harness_paragraph_orders_inline_children_right_to_left_in_rtl,
+            ),
+            (
+                "paragraph_places_inline_children_in_mixed_direction_text",
+                inline_children::harness_paragraph_places_inline_children_in_mixed_direction_text,
+            ),
+            (
+                "paragraph_moves_an_inline_child_with_justified_text",
+                inline_children::harness_paragraph_moves_an_inline_child_with_justified_text,
+            ),
+            (
+                "paragraph_intrinsics_include_inline_children",
+                inline_children::harness_paragraph_intrinsics_include_inline_children,
+            ),
+            (
+                "paragraph_dry_layout_includes_inline_children",
+                inline_children::harness_paragraph_dry_layout_includes_inline_children,
+            ),
+            (
+                "paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap",
+                inline_children::harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap,
+            ),
+            (
+                "paragraph_refuses_children_that_differ_from_its_placeholders",
+                inline_children::harness_paragraph_refuses_children_that_differ_from_its_placeholders,
+            ),
+            (
+                "paragraph_shows_no_child_after_a_failed_layout",
+                inline_children::harness_paragraph_shows_no_child_after_a_failed_layout,
+            ),
+            (
+                "paragraph_without_inline_children_lays_out_as_before",
+                inline_children::harness_paragraph_without_inline_children_lays_out_as_before,
+            ),
+            (
+                "paragraph_highlights_a_selected_inline_child_over_it",
+                inline_children::harness_paragraph_highlights_a_selected_inline_child_over_it,
             ),
         ],
     );

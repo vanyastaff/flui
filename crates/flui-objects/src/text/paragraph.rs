@@ -16,19 +16,25 @@
 //! and a paragraph with routed links publishes one accessible node per link
 //! and per stretch of text between them (`links` module).
 //!
-//! Out of scope for this object (separable): inline `WidgetSpan` children.
+//! The boxes its spans leave to be measured
+//! ([`PlaceholderSpan::measured`]) are its children, the n-th child for the n-th of them: it lays
+//! each out once, breaks its lines around their sizes and places them where the lines have them
+//! (ADR-0452 §5). A child with no place, behind an ellipsis or past the last line kept, is not
+//! painted, hit or published. Its nodes are read among the regions of the text, at its character
+//! (ADR-0452 §6).
 
+mod inline_children;
 mod interaction;
 mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
-use std::cell::RefCell;
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{FieldValue, Fields, Inspect, Payload, Seq, Untyped, Value};
-use flui_foundation::{Leaf, RenderId, TextDirection};
+use flui_foundation::{RenderId, TextDirection, Variable};
 use flui_interaction::events::CursorIcon;
 use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
@@ -58,9 +64,27 @@ use flui_rendering::{
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
 use crate::SubtreeAnchor;
+use crate::shown::InlineParts;
 use crate::text::runs::{LaidLines, text_runs};
+use inline_children::{boxes_of_widths, child_constraints};
 use interaction::Interaction;
 use links::{ShownGlyphs, SpanRuns};
+
+/// The boxes of a paragraph's inline children at `width`, each measured without laying it out:
+/// the three contexts that measure so share the names of their methods and no type.
+macro_rules! dry_boxes {
+    ($paragraph:expr, $ctx:expr, $width:expr) => {{
+        let of_child = child_constraints($width);
+        $paragraph.inline_boxes($ctx.child_count(), |slot, baseline| {
+            let size = $ctx.child_dry_layout(slot, of_child)?;
+            let distance = match baseline {
+                Some(baseline) => $ctx.child_dry_baseline(slot, of_child, baseline)?,
+                None => None,
+            };
+            Ok((size, distance))
+        })
+    }};
+}
 
 /// Render object that lays out and paints a styled text span.
 #[derive(Debug)]
@@ -77,7 +101,9 @@ pub struct RenderParagraph {
     mounted: Option<RenderId>,
     /// What [`plain_text`](Self::plain_text) answers, once asked since the
     /// text last changed.
-    plain_text: RefCell<Option<Rc<str>>>,
+    plain_text: OnceCell<Rc<str>>,
+    /// The inline children the committed layout placed on its lines.
+    inline_parts: InlineParts,
 }
 
 // A page holds one for every text on it.
@@ -94,7 +120,8 @@ impl RenderParagraph {
                 .with_text_direction(direction),
             anchor: None,
             mounted: None,
-            plain_text: RefCell::new(None),
+            plain_text: OnceCell::new(),
+            inline_parts: InlineParts::new(),
         }
     }
 
@@ -124,8 +151,7 @@ impl RenderParagraph {
     /// and shared from then on.
     #[must_use]
     pub fn plain_text(&self) -> Rc<str> {
-        let mut cached = self.plain_text.borrow_mut();
-        Rc::clone(cached.get_or_insert_with(|| {
+        Rc::clone(self.plain_text.get_or_init(|| {
             Rc::from(
                 self.painter
                     .text()
@@ -266,7 +292,7 @@ impl RenderParagraph {
     ///
     /// Each stands where [`shown_caret`](Self::shown_caret) has it; the clip around the leaders of a
     /// paragraph that clips its text hides the handle of one the box does not show.
-    fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Leaf>) {
+    fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Variable>) {
         let Some(range) = self.interaction().selection.as_ref() else {
             return;
         };
@@ -300,37 +326,48 @@ impl RenderParagraph {
         }
     }
 
-    /// Paints the selection's boxes behind the glyphs, each once: with a
-    /// translucent colour an overlap would read darker.
-    fn paint_selection(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        let Some(range) = self.interaction().selection.as_ref() else {
-            return;
-        };
-        if range.is_empty() || self.interaction().selection_color.is_transparent() {
-            return;
-        }
-        if self.painter.text().is_none() {
-            return;
+    /// The selected bytes that are highlighted, their ends on grapheme boundaries of the current
+    /// text; `None` where nothing is.
+    fn highlighted(&self) -> Option<std::ops::Range<usize>> {
+        let range = self.interaction().selection.as_ref()?;
+        if range.is_empty()
+            || self.interaction().selection_color.is_transparent()
+            || self.painter.text().is_none()
+        {
+            return None;
         }
         let text = self.plain_text();
         let start = text_boundaries::grapheme_floor(&text, range.start);
         let end = text_boundaries::grapheme_floor(&text, range.end);
-        if start >= end {
+        (start < end).then_some(start..end)
+    }
+
+    /// Paints the selection's boxes behind the glyphs, each once: with a
+    /// translucent colour an overlap would read darker. The highlight of a shown inline child is
+    /// painted over it, in [`paint_inline_children`](Self::paint_inline_children).
+    fn paint_selection(&self, ctx: &mut PaintContext<'_, Variable>) {
+        let Some(selected) = self.highlighted() else {
             return;
-        }
+        };
         let paint = Paint::fill(self.interaction().selection_color);
-        let mut drawn: smallvec::SmallVec<[Rect; 8]> = smallvec::SmallVec::new();
-        // The blanks a line ends with stand past it.
         let within = self.keeps_within(ctx.size());
-        for text_box in self.painter.boxes_for_selection(start, end) {
-            let rect = within.map_or(Some(text_box.rect), |within| {
-                text_box.rect.intersect(&within)
-            });
-            let Some(rect) = rect.filter(|rect| !rect.is_empty() && !drawn.contains(rect)) else {
-                continue;
-            };
-            drawn.push(rect);
-            ctx.canvas().draw_rect(rect, &paint);
+        let mut drawn: smallvec::SmallVec<[Rect; 8]> = smallvec::SmallVec::new();
+        for part in self.between_children(selected) {
+            for rect in self.selection_rects(part, within) {
+                if !drawn.contains(&rect) {
+                    drawn.push(rect);
+                    ctx.canvas().draw_rect(rect, &paint);
+                }
+            }
+        }
+    }
+
+    /// Paints the glyphs over the highlight of those that are selected.
+    fn paint_text(&self, ctx: &mut PaintContext<'_, Variable>) {
+        self.paint_selection(ctx);
+        match self.painter.ink_bounds() {
+            Some(ink) => ctx.draw_within(ink, |canvas| self.painter.paint(canvas, Offset::ZERO)),
+            None => self.painter.paint(ctx.canvas(), Offset::ZERO),
         }
     }
 
@@ -377,31 +414,50 @@ impl RenderParagraph {
     }
 
     /// The runs selectable text publishes (ADR-0214 §2 as amended): its
-    /// authored text, cut where a link or an overridden span starts or ends
-    /// so each region holds its own. `None` for text that is not selectable,
+    /// authored text, cut where a link or an overridden span starts or ends and after an inline
+    /// child, so each region holds its own, and around each placeholder, which is a run of its
+    /// own. `None` for text that is not selectable,
     /// not laid out, or silenced whole: such text publishes nothing.
     fn selectable_runs(&self) -> Option<TextContent> {
         self.interaction().selectable.as_ref()?;
         let span = self.painter.text()?;
-        if span.semantics_text_is_empty() {
+        if span.semantics_text_is_empty() && !self.embeds_children() {
             return None;
         }
-        let cuts = if self.reads_by_regions() {
+        let mut cuts = if self.reads_by_regions() {
             self.interaction().runs.region_edges()
         } else {
             Vec::new()
         };
+        let edges = cuts.len();
+        cuts.extend(
+            span.placeholders()
+                .flat_map(|(byte, _)| [byte, byte + PlaceholderSpan::TEXT.len()]),
+        );
+        if cuts.len() > edges {
+            cuts.sort_unstable();
+        }
         self.semantics_text_content(&self.plain_text(), &cuts)
     }
 
     /// Whether the text is read through regions of its own instead of one
-    /// label: when it routes links, or when it is selectable and a span's
+    /// label: when it routes links, when it embeds inline children, which are read among them, or
+    /// when it is selectable and a span's
     /// accessibility override reads part of it differently from its glyphs
-    /// (ADR-0282, and its amendment for overrides).
+    /// (ADR-0282, and its amendment for overrides; ADR-0452 §6).
+    ///
+    /// It reads the spans and not the layout: a text whose one child an ellipsis hides at some
+    /// width keeps its regions, and the nodes assistive technology is on.
     fn reads_by_regions(&self) -> bool {
         self.routes_links()
+            || self.embeds_children()
             || (self.interaction().selectable.is_some()
                 && self.interaction().runs.override_count() > 0)
+    }
+
+    /// Whether a span of the text leaves its box to a child.
+    fn embeds_children(&self) -> bool {
+        self.interaction().runs.measured_placeholders() > 0
     }
 
     /// Names the link that holds the primary keyboard focus and the ring it
@@ -610,7 +666,7 @@ impl RenderParagraph {
         if runs != self.interaction().runs {
             self.interaction_mut().runs = runs;
         }
-        *self.plain_text.borrow_mut() = None;
+        self.plain_text.take();
         let mut impact = text_invalidation_impact(self.painter.set_text(Some(text)), true);
         if semantics_changed {
             impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
@@ -951,7 +1007,7 @@ impl FieldValue for TextRuns<'_> {
 }
 
 impl RenderBox for RenderParagraph {
-    type Arity = Leaf;
+    type Arity = Variable;
     type ParentData = BoxParentData;
 
     /// `hit_test` misses outside the size before anything else, and the type
@@ -975,12 +1031,25 @@ impl RenderBox for RenderParagraph {
 
     fn perform_layout(
         &mut self,
-        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> RenderResult<Size> {
+        self.inline_parts.begin();
         let constraints = *ctx.constraints();
+        let of_child = child_constraints(constraints.max_width);
+        // Each child once, before the text context is lent: a child may be a text itself.
+        let boxes = self.inline_boxes(ctx.child_count(), |slot, baseline| {
+            let size = ctx.layout_child(slot, of_child)?;
+            let distance = match baseline {
+                Some(baseline) => ctx.child_distance_to_actual_baseline(slot, baseline)?,
+                None => None,
+            };
+            Ok((size, distance))
+        })?;
         ctx.text()?
             .measurement()
+            .placeholders(&boxes)
             .layout(&mut self.painter, text_constraints(&constraints))?;
+        self.place_inline_children(ctx);
         // The text's own size, then clamped into the box constraints.
         let size = constraints.constrain(self.painter.size());
         self.publish_shown_links(size);
@@ -992,9 +1061,11 @@ impl RenderBox for RenderParagraph {
         constraints: BoxConstraints,
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
+        let boxes = dry_boxes!(self, ctx, constraints.max_width)?;
         let text_size = ctx
             .text()?
             .measurement()
+            .placeholders(&boxes)
             .dry_size(&self.painter, text_constraints(&constraints))?;
         Ok(constraints.constrain(text_size))
     }
@@ -1009,11 +1080,16 @@ impl RenderBox for RenderParagraph {
             TextBaseline::Alphabetic => PainterBaseline::Alphabetic,
             TextBaseline::Ideographic => PainterBaseline::Ideographic,
         };
-        Ok(ctx.text()?.measurement().dry_baseline(
-            &self.painter,
-            text_constraints(&constraints),
-            painter_baseline,
-        )?)
+        let boxes = dry_boxes!(self, ctx, constraints.max_width)?;
+        Ok(ctx
+            .text()?
+            .measurement()
+            .placeholders(&boxes)
+            .dry_baseline(
+                &self.painter,
+                text_constraints(&constraints),
+                painter_baseline,
+            )?)
     }
 
     // Width intrinsics ignore the height extent (text width does not depend on
@@ -1024,9 +1100,13 @@ impl RenderBox for RenderParagraph {
         _height: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
+        let boxes = boxes_of_widths(ctx.child_count(), |slot| {
+            ctx.child_min_intrinsic_width(slot, f64::INFINITY)
+        })?;
         Ok(ctx
             .text()?
             .measurement()
+            .placeholders(&boxes)
             .min_intrinsic_width(&self.painter)?)
     }
 
@@ -1035,9 +1115,13 @@ impl RenderBox for RenderParagraph {
         _height: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
+        let boxes = boxes_of_widths(ctx.child_count(), |slot| {
+            ctx.child_max_intrinsic_width(slot, f64::INFINITY)
+        })?;
         Ok(ctx
             .text()?
             .measurement()
+            .placeholders(&boxes)
             .max_intrinsic_width(&self.painter)?)
     }
 
@@ -1046,10 +1130,7 @@ impl RenderBox for RenderParagraph {
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
-        Ok(ctx
-            .text()?
-            .measurement()
-            .intrinsic_height(&self.painter, width)?)
+        self.compute_max_intrinsic_height(width, ctx)
     }
 
     fn compute_max_intrinsic_height(
@@ -1057,9 +1138,11 @@ impl RenderBox for RenderParagraph {
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
+        let boxes = dry_boxes!(self, ctx, width)?;
         Ok(ctx
             .text()?
             .measurement()
+            .placeholders(&boxes)
             .intrinsic_height(&self.painter, width)?)
     }
 
@@ -1082,33 +1165,38 @@ impl RenderBox for RenderParagraph {
         }))
     }
 
-    fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
+    fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         // The recorder pre-translates the canvas to this node's origin, so the
         // text paints in local coordinates. Skipped before layout (no cache).
         if !self.painter.has_layout() {
             return;
         }
-        let clip = self.clip(ctx.size());
-        if let Some(clip) = clip {
-            ctx.canvas().save();
-            ctx.canvas().clip_rect(clip);
-        }
-        self.paint_selection(ctx);
-        match self.painter.ink_bounds() {
-            // Inside a clip the canvas is lent already.
-            Some(ink) if clip.is_none() => {
-                ctx.draw_within(ink, |canvas| self.painter.paint(canvas, Offset::ZERO));
+        match self.clip(ctx.size()) {
+            // A child records its own drawing, which a clip of the canvas does not reach.
+            Some(rect) if ctx.child_count() > 0 => {
+                ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
+                    self.paint_text(ctx);
+                    self.paint_inline_children(ctx);
+                    self.paint_handle_leaders(ctx);
+                });
             }
-            _ => self.painter.paint(ctx.canvas(), Offset::ZERO),
-        }
-        if clip.is_some() {
-            ctx.canvas().restore();
-        }
-        match clip.filter(|_| self.publishes_handles()) {
-            Some(rect) => ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
+            Some(rect) => {
+                ctx.canvas().save();
+                ctx.canvas().clip_rect(rect);
+                self.paint_selection(ctx);
+                self.painter.paint(ctx.canvas(), Offset::ZERO);
+                ctx.canvas().restore();
+                if self.publishes_handles() {
+                    ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
+                        self.paint_handle_leaders(ctx);
+                    });
+                }
+            }
+            None => {
+                self.paint_text(ctx);
+                self.paint_inline_children(ctx);
                 self.paint_handle_leaders(ctx);
-            }),
-            None => self.paint_handle_leaders(ctx),
+            }
         }
         // The ring follows each line of the focused link, just outside its
         // glyphs, so it covers none of them.
@@ -1127,14 +1215,22 @@ impl RenderBox for RenderParagraph {
         }
     }
 
-    /// The whole box is hit, as for any leaf. Over a routed link the hit
+    /// The whole box is hit, as for any leaf, after the shown inline children from the last to the
+    /// first. Over a routed link the hit
     /// routes to that link and asks for its cursor (a pointing hand unless
     /// the span sets another); over a span that sets a cursor it asks for
     /// that cursor. Elsewhere the paragraph routes nowhere and defers the
     /// cursor.
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Leaf, BoxParentData>) -> bool {
+    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
         if !ctx.is_within_own_size() {
             return false;
+        }
+        // The topmost child first. What it takes, the link of its span is still routed: a press the
+        // child leaves alone is the link's.
+        for slot in (0..ctx.child_count()).rev() {
+            if self.inline_parts.shows(slot) && ctx.hit_test_child_at_layout_offset(slot) {
+                break;
+            }
         }
         if (self.interaction().link_routes.is_empty() && !self.interaction().runs.has_cursor())
             || !self.painter.has_layout()
@@ -1155,6 +1251,15 @@ impl RenderBox for RenderParagraph {
             ctx.set_self_hit_cursor(CursorRequest::Show(Cursor::Icon(cursor)));
         }
         true
+    }
+
+    fn visits_child_for_semantics(&self, child_slot: usize, _size: Size) -> bool {
+        self.inline_parts.shows(child_slot)
+    }
+
+    /// Where the paragraph clips its text it clips its children by the same box.
+    fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {
+        self.painter.has_layout().then(|| self.clip(size)).flatten()
     }
 
     /// A routed link takes presses on its glyphs, as hit testing routes them to it: under an
@@ -1180,8 +1285,10 @@ impl RenderBox for RenderParagraph {
         }
     }
 
-    /// A paragraph with routed links publishes one region per link and per
-    /// stretch of text between them, bounded by their glyphs. Selectable,
+    /// A paragraph with routed links or inline children publishes one region per link and per
+    /// stretch of text between them, bounded by their glyphs and read before the child whose
+    /// character ends it. Every region is among the children, with a child or without, so the first
+    /// child a text gains changes the identity of none before it. Selectable,
     /// each region holds the paragraph's runs in its bytes, and each span
     /// whose accessibility override replaces its text is a region too.
     fn semantics_regions(&self, size: Size) -> SemanticsRegions {
@@ -1197,7 +1304,8 @@ impl RenderBox for RenderParagraph {
                     .collect()
             });
         SemanticsRegions {
-            before_children: self.interaction().runs.semantics_regions(
+            before_children: Vec::new(),
+            among_children: self.interaction().runs.semantics_regions(
                 &self.shown_glyphs(size),
                 &self.interaction().link_routes,
                 self.interaction().link_focus.map(|focus| focus.link),
@@ -1205,20 +1313,18 @@ impl RenderBox for RenderParagraph {
                 flui_foundation::geometry::Rect::from_ltwh(0.0, 0.0, size.width, size.height),
                 &run_ranges,
             ),
-            among_children: Vec::new(),
             after_children: Vec::new(),
         }
     }
 
-    /// Covers the plain-text case this object supports (no `WidgetSpan`
-    /// children — see the module doc's "Out of scope" list): the label uses
-    /// each span's accessibility override in place of its own text,
+    /// The label uses each span's accessibility override in place of its own text,
     /// preserving children. The text direction is the paragraph's.
     ///
-    /// A paragraph with routed links, or selectable with a span's
+    /// A paragraph with inline children, with routed links, or selectable with a span's
     /// accessibility override, is instead a boundary whose children are its
-    /// [`semantics_regions`](Self::semantics_regions): its links, overridden
-    /// spans and the text between them, read in order, so no text is read
+    /// [`semantics_regions`](Self::semantics_regions) and the nodes of its inline children: its
+    /// links, overridden spans and the text between them, read in order, so no text is read
+    /// twice.
     /// twice.
     ///
     /// Mapping decision (see `crates/flui-objects/ARCHITECTURE.md` "Mapping
@@ -1233,7 +1339,7 @@ impl RenderBox for RenderParagraph {
             return;
         };
         let text = span.to_semantics_text();
-        if text.is_empty() {
+        if text.is_empty() && !self.embeds_children() {
             return;
         }
         if self.reads_by_regions() {
