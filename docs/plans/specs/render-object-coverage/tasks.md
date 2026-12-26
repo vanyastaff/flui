@@ -308,7 +308,7 @@ joining the field's group in RC15). Whoever lands second rebases.
   `cargo heli test --doc -p flui-painting`.
 - **Depends:** RC19 **Size:** L
 
-### RC21. Paragraph inline children — gated
+### RC21. Paragraph inline children (gated)
 
 - **What:** ADR-0452 §5 to §8 in `flui-objects` and `flui-widgets`: `RenderParagraph` with
   `Arity = Variable` in the form the text family then has (a dropped `Laid` of ADR-0521, or
