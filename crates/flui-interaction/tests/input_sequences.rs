@@ -3,7 +3,7 @@
 //! reissues one.
 
 use rustc_hash::FxHashSet;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Offset;
@@ -554,4 +554,66 @@ fn supersede_on_refused_first_click_does_not_leak_old_sequence() {
         None,
         "a refused first-click Down that superseded an old contact must not report the old sequence {old_seq:?}"
     );
+}
+
+type Heard = Rc<RefCell<Vec<(&'static str, Option<InputSequenceId>)>>>;
+
+/// A path whose one target records each event with the sequence the arena names during it.
+fn recording_path(
+    lane: &InteractionLane,
+    binding: &GestureBinding,
+    heard: &Heard,
+) -> HitTestResult {
+    let (log, arena) = (Rc::clone(heard), binding.arena().clone());
+    let target = lane
+        .dispatch_handle()
+        .register_pointer(move |dispatch| {
+            let kind = match dispatch.local {
+                PointerEvent::Down(_) => "down",
+                PointerEvent::Move(motion) if motion.buttons.is_empty() => "hover",
+                PointerEvent::Move(_) => "move",
+                PointerEvent::Cancel(_) => "cancel",
+                _ => "other",
+            };
+            log.borrow_mut().push((kind, arena.dispatched_sequence()));
+        })
+        .expect("a pointer target");
+    let mut path = HitTestResult::new();
+    path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+    path
+}
+
+/// A press that a callback of the same Down made for its pointer ends as any contact another one
+/// takes the place of: its target hears a cancel, under its own sequence, and the Down that made it
+/// goes on.
+///
+/// Red-check: only drop the route the nested press left, and its target never hears the cancel.
+#[test]
+fn a_press_made_while_the_pointer_goes_down_is_cancelled() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let (inner, outer) = (Heard::default(), Heard::default());
+    lane.enter(|| {
+        let nested = recording_path(&lane, &binding, &inner);
+        let path = recording_path(&lane, &binding, &outer);
+        let first = Cell::new(None);
+        let second = binding
+            .dispatch_pointer_on(InputSurface::Window, &down(1), |_| {
+                first.set(
+                    binding
+                        .dispatch_pointer_on(InputSurface::Window, &down(1), |_| nested.clone())
+                        .sequence(),
+                );
+                path.clone()
+            })
+            .sequence();
+        let first = first.get();
+        assert!(first.is_some() && second.is_some() && first != second);
+        assert_eq!(inner.take(), [("down", first), ("cancel", first)]);
+        assert_eq!(outer.take(), [("down", second)]);
+        binding.handle_pointer_event(&up(1), |_| HitTestResult::new());
+        assert_eq!(inner.take(), []);
+        assert_eq!(outer.take(), [("other", second)]);
+        assert!(binding.arena().is_empty(), "both contests are over");
+    });
 }
