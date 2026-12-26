@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
+use flui_foundation::panic::payload_text;
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
@@ -18,7 +19,7 @@ use flui_view::{
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
 
-/// Pushes its entry when it drops, and panics then where it is to.
+/// Pushes its entry when it drops, and panics with it then where it is to.
 struct Dropped {
     log: Log,
     entry: &'static str,
@@ -28,7 +29,7 @@ struct Dropped {
 impl Drop for Dropped {
     fn drop(&mut self) {
         self.log.borrow_mut().push(self.entry);
-        assert!(!self.panics, "the destructor fails");
+        assert!(!self.panics, "{}", self.entry);
     }
 }
 
@@ -211,8 +212,8 @@ const KINDS: [(&str, MakeView, bool); 4] = [
 ];
 
 /// Mounts and builds the view that `make` gives, and removes it: what the log says while the
-/// element that left is still held, whether the removal panicked, and the log at the end.
-fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, bool, Vec<&'static str>) {
+/// element that left is still held, the text of the panic it raised, and the log at the end.
+fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, Option<String>, Vec<&'static str>) {
     let log = Log::default();
     let view = make(Held::new(&log, panics));
     let mut tree = ElementTree::new();
@@ -226,10 +227,14 @@ fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, bool, Vec<&'stati
         tree.remove(root, &mut owner.element_owner_mut())
     }));
     let in_removal = log.borrow().clone();
-    let has_panicked = removed.is_err();
+    let raised = removed
+        .as_ref()
+        .err()
+        .and_then(|payload| payload_text(&**payload))
+        .map(str::to_owned);
     drop(removed);
     let at_the_end = log.borrow().clone();
-    (in_removal, has_panicked, at_the_end)
+    (in_removal, raised, at_the_end)
 }
 
 #[test]
@@ -239,8 +244,8 @@ fn a_state_and_what_it_provided_drop_in_the_removal_and_the_view_after_it() {
         if has_state {
             expected.insert(0, "state");
         }
-        let (in_removal, has_panicked, at_the_end) = remove(make, false);
-        assert_eq!((&in_removal, has_panicked), (&expected, false), "{kind}");
+        let (in_removal, raised, at_the_end) = remove(make, false);
+        assert_eq!((&in_removal, raised), (&expected, None), "{kind}");
         expected.push("view");
         assert_eq!(at_the_end, expected, "{kind}");
     }
@@ -251,8 +256,9 @@ fn a_state_and_what_it_provided_drop_in_the_removal_and_the_view_after_it() {
 #[test]
 fn destructors_that_panic_leave_the_removal_whole() {
     for (kind, make, has_state) in KINDS {
-        let (in_removal, has_panicked, _) = remove(make, true);
-        assert!(has_panicked, "{kind}");
+        let (in_removal, raised, _) = remove(make, true);
+        let first = if has_state { "state" } else { "provided" };
+        assert_eq!(raised.as_deref(), Some(first), "{kind}");
         let states = usize::from(!has_state);
         assert_eq!(
             in_removal,
