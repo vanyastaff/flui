@@ -35,7 +35,7 @@ use flui_animation::AnimationRunFuture;
 use super::binding::{RouteCommand, RouteCommandQueue};
 use super::lifecycle::RouteLifecycle;
 use super::observer::{Notification, Observation, ObservationQueues};
-use super::result::RouteResult;
+use super::result::{ResultType, RouteResult};
 use super::route::{
     AnyResult, ErasedRoute, PushCompletion, Route, RouteId, RoutePopDisposition, RouteRecord,
     TerminalResultCompletion, UndeliveredResult,
@@ -435,12 +435,24 @@ pub(crate) struct FlushOutcome {
 ///
 /// Not `Copy`/`PartialEq`/`Eq`: [`AwaitPush`](Self::AwaitPush) carries a
 /// [`AnimationRunFuture`], which is neither.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) enum DeferredEffect {
     /// The pop-invoked callback (`did_pop`, …) for this route's `PopScope`s —
     /// raised by `handle_pop` for the `true` case, and by `maybe_pop`'s
     /// do-not-pop arm for a refusal.
     PopInvoked(RouteId, bool),
+    /// The value a popped route's own `Output` does not take. For a page of a
+    /// [`PageStack`](super::page_stack::PageStack) it is the result of the
+    /// entry that leaves with it, given before an observer takes that entry
+    /// off; for any other route nobody takes it.
+    NotTaken {
+        /// The popped route.
+        route: RouteId,
+        /// The type its `Output` is.
+        expected: ResultType,
+        /// What it was popped with.
+        value: AnyResult,
+    },
     /// A `did_pop` that refused — it may have consumed a local-history entry,
     /// whose `on_remove` is owed on the route's registry. A plain refusal drains to nothing.
     LocalHistoryPopped(RouteId),
@@ -606,7 +618,7 @@ impl RouteHistory {
         self.entries.iter_mut().find(|entry| entry.id() == id)
     }
 
-    /// The `Ok(None)` completions every still-pending result is owed when the
+    /// The completion with no value every still-pending result is owed when the
     /// navigator unmounts. The caller runs them after releasing the borrow.
     pub(crate) fn terminal_result_completions(&mut self) -> Vec<TerminalResultCompletion> {
         self.entries
@@ -755,6 +767,14 @@ impl RouteHistory {
             .iter()
             .find(|entry| entry.id() == id)
             .map(|entry| entry.route.will_handle_pop_internally())
+    }
+
+    /// The type of the value `id` delivers; `None` once it is gone.
+    pub(crate) fn result_type(&self, id: RouteId) -> Option<ResultType> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id() == id)
+            .map(|entry| entry.route.result_type())
     }
 
     /// `id`'s own `Route::vetoes_pop` — a registered `PopScope` with
@@ -1274,8 +1294,21 @@ impl RouteHistory {
 
                 RouteLifecycle::Pop => {
                     let (popped_ok, undelivered) = self.entries[position].handle_pop();
-                    self.undelivered.extend(undelivered);
                     if popped_ok {
+                        match undelivered {
+                            // Before the scopes: one that pops again may have
+                            // the entry leave its stack.
+                            Some(UndeliveredResult::TypeMismatch {
+                                route,
+                                expected,
+                                value,
+                            }) => deferred.push(DeferredEffect::NotTaken {
+                                route,
+                                expected,
+                                value,
+                            }),
+                            other => self.undelivered.extend(other),
+                        }
                         // The user-facing `PopScope` fan-out is owed but NOT
                         // fired here — deferred through the outcome so it runs
                         // outside the history borrow (see `FlushOutcome::pop_invoked`).
@@ -1304,6 +1337,7 @@ impl RouteHistory {
                             can_remove_or_add = true;
                         }
                     } else {
+                        self.undelivered.extend(undelivered);
                         // The route refused the pop; it returns to `Idle`. A
                         // local-history pop is one kind of refusal — its owed
                         // `on_remove` drains in `apply`, outside this lock.

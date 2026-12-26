@@ -134,6 +134,7 @@ mod scene3d_view;
 mod scroll;
 mod semantics;
 mod stack;
+mod surface_point;
 mod swipe;
 mod text;
 mod transitions;
@@ -252,8 +253,8 @@ pub use motion::particles;
 pub use navigator::{
     FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, PageError, PageHandle,
     PageRoute, PageTransitionBuilder, PageTransitions, ParallaxPageTransition, PopInvokedCallback,
-    PopScope, PopupRoute, PushCompletion, Route, RouteAnimation, RouteBindingSlot,
-    RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteResultError, RouteSettings,
+    PopScope, PopupRoute, PushCompletion, ResultType, Route, RouteAnimation, RouteBindingSlot,
+    RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteSettings,
     RouteTransitionsBuilder,
 };
 pub use observe::{

@@ -1,6 +1,6 @@
 //! The pop-result channel: [`Completer`] and [`RouteResult`].
 //!
-//! The module is private; [`RouteResult`] and [`RouteResultError`] are
+//! The module is private; [`RouteResult`] and [`ResultType`] are
 //! re-exported from the crate root. The channel is owner-thread state, an
 //! `Rc`/`RefCell` pair: neither half nor the value crosses a thread (ADR-0330
 //! §3).
@@ -25,42 +25,68 @@
 //! small channel built from `std::task`, and the future is polled by the frame-driven
 //! `AsyncDriver` that ADR-0018 already installed.
 
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-/// A typed route result could not be delivered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RouteResultError {
-    /// The route was popped with a value of another type than its result.
-    /// The pop went ahead; the value was dropped and reported.
-    TypeMismatch {
-        /// `type_name` of the route's result type.
-        expected: &'static str,
-    },
+/// The type of the value a page or a popup returns: `T` of a
+/// [`PopupRoute<T>`](crate::PopupRoute), or what a route's variant declares
+/// with `#[route("/path", returns = T)]`
+/// ([`Routable::result_type`](crate::Routable::result_type)).
+#[derive(Clone, Copy)]
+pub struct ResultType {
+    id: TypeId,
+    name: &'static str,
 }
 
-impl std::fmt::Display for RouteResultError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TypeMismatch { expected } => {
-                write!(f, "route result type mismatch: expected `{expected}`")
-            }
+impl ResultType {
+    /// The result type `T`.
+    #[must_use]
+    pub fn of<T: 'static>() -> Self {
+        Self {
+            id: TypeId::of::<T>(),
+            name: std::any::type_name::<T>(),
         }
+    }
+
+    /// The type's name, for a message: [`type_name`](std::any::type_name) of it.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.name
     }
 }
 
-impl std::error::Error for RouteResultError {}
+/// By the type itself: a type's name need not be the same everywhere, nor two
+/// types' names apart.
+impl PartialEq for ResultType {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for ResultType {}
+
+impl std::fmt::Debug for ResultType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ResultType({})", self.name)
+    }
+}
+
+impl std::fmt::Display for ResultType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
 
 /// Completed-ness and the value are distinct: a route may legitimately complete
-/// with `Ok(None)`, which is not the same as "not completed".
+/// with no value, which is not the same as "not completed".
 enum Completion<T> {
     Pending,
     /// The route completed, with this result.
-    Done(Result<Option<T>, RouteResultError>),
+    Done(Option<T>),
     /// The completed value has already been delivered.
     Consumed,
 }
@@ -70,7 +96,7 @@ impl<T> Completion<T> {
         !matches!(self, Self::Pending)
     }
 
-    fn take(&mut self) -> Poll<Result<Option<T>, RouteResultError>> {
+    fn take(&mut self) -> Poll<Option<T>> {
         match core::mem::replace(self, Self::Consumed) {
             Self::Done(value) => Poll::Ready(value),
             Self::Pending => {
@@ -115,7 +141,7 @@ impl<T> Clone for Completer<T> {
 /// The read half: the route's `popped` future.
 ///
 /// Resolves to the value passed to `pop`/`remove_route`, the route's
-/// `current_result()` fallback, no value, or a typed result error. **Dropping
+/// `current_result()` fallback, or no value. **Dropping
 /// it does not cancel anything**: the route completes regardless, as any future
 /// that nobody awaits still completes.
 ///
@@ -162,7 +188,7 @@ impl<T> Completer<T> {
     /// Complete with `value`. Returns `false` if it was already completed, in
     /// which case `value` is dropped outside the shared borrow and nothing is
     /// woken.
-    pub(crate) fn complete(&self, value: Result<Option<T>, RouteResultError>) -> bool {
+    pub(crate) fn complete(&self, value: Option<T>) -> bool {
         let outcome = {
             let mut shared = self.shared.borrow_mut();
             if shared.value.is_done() {
@@ -189,7 +215,7 @@ impl<T> Completer<T> {
 }
 
 impl<T: 'static> Future for RouteResult<T> {
-    type Output = Result<Option<T>, RouteResultError>;
+    type Output = Option<T>;
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         {
@@ -198,7 +224,7 @@ impl<T: 'static> Future for RouteResult<T> {
                 return Poll::Ready(value);
             }
             if shared.value.is_done() {
-                return Poll::Ready(Ok(None));
+                return Poll::Ready(None);
             }
         }
         // Cloning and retiring a waker can invoke user code. Neither happens
@@ -220,7 +246,7 @@ impl<T: 'static> Future for RouteResult<T> {
             let value = self.shared.borrow_mut().value.take();
             match value {
                 Poll::Ready(value) => Poll::Ready(value),
-                Poll::Pending => Poll::Ready(Ok(None)),
+                Poll::Pending => Poll::Ready(None),
             }
         } else {
             Poll::Pending
@@ -235,10 +261,10 @@ impl<T> RouteResult<T> {
     /// route machinery is pure data, and so are its tests.
     ///
     /// The nesting is meaningful, not accidental: the **outer** `Option` is
-    /// "is a completed value still available?", while the `Result` contains
-    /// either the route's optional value or its typed delivery error.
+    /// "is a completed value still available?", the inner one the value the
+    /// route was popped with, if any.
     #[must_use]
-    pub fn try_take(&self) -> Option<Result<Option<T>, RouteResultError>> {
+    pub fn try_take(&self) -> Option<Option<T>> {
         let value = self.shared.borrow_mut().value.take();
         match value {
             Poll::Ready(value) => Some(value),
@@ -246,7 +272,7 @@ impl<T> RouteResult<T> {
         }
     }
 
-    /// Whether the route has completed (even with `Ok(None)` or an error).
+    /// Whether the route has completed (even with no value).
     #[must_use]
     pub fn is_completed(&self) -> bool {
         self.shared.borrow().value.is_done()
@@ -346,7 +372,7 @@ mod tests {
                 .expect("result remains owned");
             Completer { shared }
         });
-        assert!(completer.complete(Ok(Some(7))));
+        assert!(completer.complete(Some(7)));
     }
 
     unsafe fn clone_waker(data: *const ()) -> RawWaker {
@@ -403,10 +429,7 @@ mod tests {
         })
     }
 
-    fn poll(
-        result: &mut RouteResult<i32>,
-        waker: &Waker,
-    ) -> Poll<Result<Option<i32>, RouteResultError>> {
+    fn poll(result: &mut RouteResult<i32>, waker: &Waker) -> Poll<Option<i32>> {
         Pin::new(result).poll(&mut Context::from_waker(waker))
     }
 
@@ -414,25 +437,14 @@ mod tests {
         let (completer, result) = Completer::new();
         assert_eq!(result.try_take(), None);
         let terminal = completer.clone();
-        assert!(completer.complete(Ok(Some(42))));
-        assert_eq!(result.try_take(), Some(Ok(Some(42))));
+        assert!(completer.complete(Some(42)));
+        assert_eq!(result.try_take(), Some(Some(42)));
         assert_eq!(result.try_take(), None);
-        assert!(!terminal.complete(Ok(None)));
+        assert!(!terminal.complete(None));
 
         let (completer, result) = Completer::<i32>::new();
-        assert!(completer.complete(Ok(None)));
-        assert_eq!(result.try_take(), Some(Ok(None)));
-    }
-
-    fn poll_delivers_typed_error() {
-        let (completer, mut result) = Completer::<i32>::new();
-        let error = RouteResultError::TypeMismatch { expected: "i32" };
-        assert_eq!(
-            error.to_string(),
-            "route result type mismatch: expected `i32`"
-        );
-        assert!(completer.complete(Err(error)));
-        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Err(error)));
+        assert!(completer.complete(None));
+        assert_eq!(result.try_take(), Some(None));
     }
 
     fn clone_reentry_can_complete_before_waiter_registration() {
@@ -440,9 +452,9 @@ mod tests {
         let _reentry = ReentryFixture::install(&completer, true);
         let probe = probe();
         let waker = probe.waker();
-        assert_eq!(poll(&mut result, &waker), Poll::Ready(Ok(Some(7))));
+        assert_eq!(poll(&mut result, &waker), Poll::Ready(Some(7)));
         assert!(result.is_completed());
-        assert!(!completer.complete(Ok(Some(8))));
+        assert!(!completer.complete(Some(8)));
     }
 
     fn clone_failure_keeps_pending_work_deliverable() {
@@ -455,9 +467,9 @@ mod tests {
             .expect_err("clone must fail");
         assert_eq!(failure.downcast_ref::<&str>(), Some(&"clone failure"));
         assert_eq!(poll(&mut result, &waker), Poll::Pending);
-        assert!(completer.complete(Ok(Some(9))));
+        assert!(completer.complete(Some(9)));
         assert_eq!(probe.wakes.load(Ordering::Relaxed), 1);
-        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Ok(Some(9))));
+        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(9)));
     }
 
     fn old_waiter_retirement_failure_preserves_replacement_and_next_completion() {
@@ -474,9 +486,9 @@ mod tests {
         probe.fail_drop.store(false, Ordering::Relaxed);
         let failure = outcome.expect_err("old waiter retirement must fail");
         assert_eq!(failure.downcast_ref::<&str>(), Some(&"retirement failure"));
-        assert!(completer.complete(Ok(Some(11))));
+        assert!(completer.complete(Some(11)));
         assert_eq!(counter.count(), 1);
-        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Ok(Some(11))));
+        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(11)));
     }
 
     fn completed_value_survives_unused_waiter_retirement_failure() {
@@ -490,8 +502,8 @@ mod tests {
         let failure = outcome.expect_err("unused waiter retirement must fail");
         assert_eq!(failure.downcast_ref::<&str>(), Some(&"retirement failure"));
         assert!(result.is_completed());
-        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Ok(Some(7))));
-        assert!(!completer.complete(Ok(Some(8))));
+        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(7)));
+        assert!(!completer.complete(Some(8)));
     }
 
     struct ResultValue {
@@ -507,17 +519,14 @@ mod tests {
         let waker = probe.waker();
         assert_eq!(poll(&mut result, &waker), Poll::Pending);
         probe.fail_wake.store(true, Ordering::Relaxed);
-        let failure = catch_unwind(AssertUnwindSafe(|| completer.complete(Ok(Some(13)))))
+        let failure = catch_unwind(AssertUnwindSafe(|| completer.complete(Some(13))))
             .expect_err("wake must fail after completion commits");
         assert_eq!(failure.downcast_ref::<&str>(), Some(&"wake failure"));
-        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Ok(Some(13))));
-        assert!(!completer.complete(Ok(Some(14))));
+        assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(13)));
+        assert!(!completer.complete(Some(14)));
         let (next, mut next_result) = Completer::new();
-        assert!(next.complete(Ok(Some(15))));
-        assert_eq!(
-            poll(&mut next_result, Waker::noop()),
-            Poll::Ready(Ok(Some(15)))
-        );
+        assert!(next.complete(Some(15)));
+        assert_eq!(poll(&mut next_result, Waker::noop()), Poll::Ready(Some(15)));
     }
 
     impl Drop for ResultValue {
@@ -541,11 +550,9 @@ mod tests {
             fail_drop,
             drops: Arc::clone(&drops),
         };
-        assert!(completer.complete(Ok(Some(value(false)))));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
-            completer.complete(Ok(Some(value(true))))
-        }))
-        .expect_err("rejected user value must fail retirement");
+        assert!(completer.complete(Some(value(false))));
+        let failure = catch_unwind(AssertUnwindSafe(|| completer.complete(Some(value(true)))))
+            .expect_err("rejected user value must fail retirement");
         assert_eq!(
             failure.downcast_ref::<&str>(),
             Some(&"rejected result failure")
@@ -554,9 +561,8 @@ mod tests {
         let accepted = result
             .try_take()
             .expect("completion retained")
-            .expect("typed result retained")
             .expect("accepted value retained");
-        assert!(!completer.complete(Ok(None)));
+        assert!(!completer.complete(None));
         drop(accepted);
         assert_eq!(drops.load(Ordering::Relaxed), 2);
     }
@@ -570,7 +576,6 @@ mod tests {
                     "try_take_distinguishes_pending_and_typed_completion",
                     try_take_distinguishes_pending_and_typed_completion as fn(),
                 ),
-                ("poll_delivers_typed_error", poll_delivers_typed_error),
                 (
                     "wake_failure_keeps_completion_and_next_result_deliverable",
                     wake_failure_keeps_completion_and_next_result_deliverable,

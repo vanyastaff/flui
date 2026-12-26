@@ -9,13 +9,15 @@ use flui_foundation::MutatedDuringBuild;
 use flui_view::navigation::{RouteParseError, RoutePath};
 use smallvec::SmallVec;
 
+use super::entry_result::EntryResult;
 use super::guard::{NavigationCause, Redirects, Stopped, leaves_out_root};
 use super::handle::RouterError;
 use super::placement::{PopTarget, StartedRuns};
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, stack_of};
-use super::run::{EntryKey, PushedPage, RunKey, RunPath};
-use crate::navigator::NavigatorHandle;
+use super::run::{EntryKey, RunKey, RunPath};
+use crate::navigator::route::AnyResult;
+use crate::navigator::{NavigatorHandle, ResultType, RouteId};
 
 impl<R: Routable> RouterShared<R> {
     /// Whether an edit may run now: the router is mounted, its guard is not
@@ -107,14 +109,14 @@ impl<R: Routable> RouterShared<R> {
             .is_some_and(|id| !self.pages.borrow().contains_key(&id))
     }
 
-    /// Push `route`, placing its page through `pushed`: on the outer
+    /// Push `route`, whose entry owns `result`: its page goes on the outer
     /// navigator, or on the `Outlet`'s when the value continues the top run,
     /// which it does when the edit is made `within` that run.
     pub(super) fn push(
         &self,
         route: Rc<R>,
         within: Option<RunKey>,
-        pushed: &mut dyn PushedPage,
+        mut result: Option<Box<dyn EntryResult>>,
     ) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
@@ -170,7 +172,7 @@ impl<R: Routable> RouterShared<R> {
                     continue;
                 }
             }
-            entry = match self.push_into_run(shared, entry, &mut started, pushed, &holds) {
+            entry = match self.push_into_run(shared, entry, &mut started, &mut result, &holds) {
                 Ok(()) => return Ok(()),
                 Err(entry) => entry,
             };
@@ -181,10 +183,9 @@ impl<R: Routable> RouterShared<R> {
             given_back += 1;
         };
         let shown = entry.page_at(0);
-        let mut entry = Some(entry);
         // An empty stack shows the blank page, which this one replaces.
         let blank = self.blank_page();
-        pushed.push(&navigator, page, blank, &mut |id| {
+        let commit = |id| {
             {
                 let mut pages = self.pages.borrow_mut();
                 if let Some(blank) = blank {
@@ -192,9 +193,12 @@ impl<R: Routable> RouterShared<R> {
                 }
                 pages.insert(id, shown);
             }
-            self.stack.borrow_mut().extend(entry.take());
-            self.runs.borrow_mut().extend(started.drain(..));
-        });
+            self.add_top(entry, result, &mut started);
+        };
+        match blank {
+            Some(blank) => navigator.push_replacement_page(blank, page, commit),
+            None => navigator.push_page(page, commit),
+        }
         Ok(())
     }
 
@@ -226,14 +230,19 @@ impl<R: Routable> RouterShared<R> {
         self.apply(next, started, within)
     }
 
-    /// Pop with `pop` on the navigator that shows the top: a popup, the
-    /// outermost first, else the innermost `Outlet` that shows the top entry
-    /// with another page below it, else the outer navigator's top page,
-    /// unless it is the last.
+    /// Pop the navigator that shows the top, with the value taken out of
+    /// `result` when it goes: a popup, the outermost first, else the innermost
+    /// `Outlet` that shows the top entry with another page below it, else the
+    /// outer navigator's top page, unless it is the last.
+    ///
+    /// Refuses a value of another type than what is on top returns, and moves
+    /// nothing (ADR-0443 §6). Answers `false` when the route's own
+    /// `result_type` moved the top: what the caller meant to pop is covered or
+    /// gone.
     pub(super) fn pop_top(
         &self,
         within: Option<RunKey>,
-        pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
+        result: &mut Option<AnyResult>,
     ) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
@@ -241,22 +250,71 @@ impl<R: Routable> RouterShared<R> {
         // It may end a sync a panic cut short, which builds pages.
         self.catch_up_top();
         self.require_current(within)?;
+        if let Some(value) = result.as_ref() {
+            let asked = value.result_type();
+            let read = self.on_top(&navigator);
+            let declared = self.top_result_type(&navigator);
+            // The route's own code ran.
+            self.require_current(within)?;
+            if self.on_top(&navigator) != read {
+                return Ok(false);
+            }
+            if let Some(declared) = declared
+                && declared != asked
+            {
+                return Err(RouterError::ResultType { declared, asked });
+            }
+        }
         if self.popup_on_top(&navigator) {
-            return Ok(pop(&navigator));
+            return Ok(navigator.pop_erased(result.take()));
         }
         match self.pop_target() {
-            PopTarget::Inner(inner) => Ok(pop(&inner)),
+            PopTarget::Inner(inner) => Ok(inner.pop_erased(result.take())),
             PopTarget::Unplaced => {
                 // Told also when a result the entry held ends in a panic.
                 let _told = self.announce_on_exit();
-                Ok(self.take_unplaced_top().is_some())
+                if let Some(top) = self.top_key() {
+                    *result = result.take().and_then(|value| self.give(top, value));
+                }
+                let popped = self.take_unplaced_top().is_some();
+                // What nobody waits for drops with the entry off the stack.
+                drop(result.take());
+                Ok(popped)
             }
             PopTarget::Outer if self.stack.borrow().len() <= 1 => Ok(false),
             PopTarget::Outer => {
                 let _told = self.announce_on_exit();
-                Ok(pop(&navigator))
+                Ok(navigator.pop_erased(result.take()))
             }
         }
+    }
+
+    /// The popup a pop would take off, on `navigator`, the outer one, or on an
+    /// `Outlet`'s, with the navigator that holds it.
+    fn top_popup(&self, navigator: &NavigatorHandle) -> Option<(NavigatorHandle, RouteId)> {
+        let holds = if self.popup_on_top(navigator) {
+            navigator.clone()
+        } else {
+            self.covering_popup()?
+        };
+        let popup = holds.current()?;
+        Some((holds, popup))
+    }
+
+    /// What a pop would take off: the popup, if there is one, and the top
+    /// entry.
+    fn on_top(&self, navigator: &NavigatorHandle) -> (Option<RouteId>, Option<EntryKey>) {
+        let popup = self.top_popup(navigator).map(|(_, popup)| popup);
+        (popup, self.top_key())
+    }
+
+    /// What a pop would take off returns: a popup, else the top entry. `None`
+    /// for an empty stack.
+    fn top_result_type(&self, navigator: &NavigatorHandle) -> Option<ResultType> {
+        if let Some((holds, popup)) = self.top_popup(navigator) {
+            return holds.result_type(popup);
+        }
+        self.top_entry().map(|top| top.route.result_type())
     }
 
     /// Navigate to `path`, whose stack [`Routable::back_stack`] derives: how

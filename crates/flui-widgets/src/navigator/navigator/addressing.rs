@@ -18,7 +18,7 @@
 //!
 //! A refused typed push cannot answer with a `Result` without changing a
 //! public signature, so it returns a [`RouteResult`] already completed with
-//! `Ok(None)`, logs the refusal with `tracing::error!`, and fails a debug
+//! no value, logs the refusal with `tracing::error!`, and fails a debug
 //! assertion. The stack is untouched and the refused route is disposed
 //! unpushed.
 
@@ -177,7 +177,7 @@ impl NavigatorHandle {
     }
 
     /// Refuse `route` at a typed public door: dispose it unpushed, report, and
-    /// hand back a result that is already complete with `Ok(None)`.
+    /// hand back a result that is already complete with no value.
     ///
     /// # Panics
     ///
@@ -203,7 +203,7 @@ impl NavigatorHandle {
         drop(route);
         tracing::error!(operation, route_type = report.route_type, "{report}");
         let (completer, result) = Completer::new();
-        completer.complete(Ok(None));
+        completer.complete(None);
         debug_assert!(false, "{report}");
         result
     }
@@ -214,37 +214,35 @@ impl NavigatorHandle {
     }
 
     /// Push a Router page with its entrance transition. Commit its typed
-    /// entry before observers receive the push, and hand back the page's
-    /// result, which an observer that pops it at once has already completed.
+    /// entry before observers receive the push.
     pub(crate) fn push_page<P: NavigatorRoute, O>(
         &self,
         route: P,
         commit: impl FnOnce(RouteId) -> O,
-    ) -> (O, RouteResult<P::Output>) {
+    ) -> O {
         let mut route = super::super::lifecycle::Terminal::new(route);
         let mut commit = super::super::lifecycle::Terminal::new(commit);
         let id = self.prepare(&*route);
-        let (result, committed) = self.commit_pages(
+        let (_, committed) = self.commit_pages(
             "push",
             |history| history.push_with_id(id, route.take_value()).1,
             || commit.take_value()(id),
         );
-        (committed, result)
+        committed
     }
 
     /// Push a Router page that replaces `target`: a push-replacement aimed at
-    /// one captured route. Commit its typed replacement before delivery, and
-    /// hand back the page's result.
+    /// one captured route. Commit its typed replacement before delivery.
     pub(crate) fn push_replacement_page<P: NavigatorRoute, O>(
         &self,
         target: RouteId,
         route: P,
         commit: impl FnOnce(RouteId) -> O,
-    ) -> (O, RouteResult<P::Output>) {
+    ) -> O {
         let mut route = super::super::lifecycle::Terminal::new(route);
         let mut commit = super::super::lifecycle::Terminal::new(commit);
         let id = self.prepare(&*route);
-        let (result, committed) = self.commit_pages(
+        let (_, committed) = self.commit_pages(
             "push_replacement",
             |history| {
                 history
@@ -258,7 +256,7 @@ impl NavigatorHandle {
             },
             || commit.take_value()(id),
         );
-        (committed, result)
+        committed
     }
 
     /// Replace every route above `keep` (every route, for `None`) with `below`

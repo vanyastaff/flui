@@ -239,8 +239,7 @@ struct Ending {
     /// Whether its draw reached the painter ([`Drawn::painted`]).
     painted: bool,
     /// What a host that waits for the frame under way is told, before the settlement wakes the
-    /// window: that this one holds nothing back. `None` for a presented frame, and for one a dead
-    /// executor never drew.
+    /// window: that this one holds nothing back. `None` for a presented frame.
     told: Option<SettledFrames>,
 }
 
@@ -283,17 +282,19 @@ struct Turn<'a, B> {
 
 impl<B: RasterBackend> Turn<'_, B> {
     /// Whether the executor died: a call of this turn wedged past the owner's deadline, then
-    /// returned, and the owner gave its windows up (ADR-0305 §9). Asked before every call up to the
-    /// draw; the calls after it do not ask yet (#4628).
+    /// returned, and the owner gave its windows up (ADR-0305 §9). No call reaches the backend after
+    /// that ([`SharedState::ask_backend`]); this says it where the turn has more to do about it.
     fn died(&self) -> bool {
         !self.shared.work_goes_on()
     }
 
-    /// Ask the backend, contained; `None` for a call that panicked, whose panic joins the turn's
-    /// failure.
+    /// Ask the backend ([`SharedState::ask_backend`]); `None` for a call that panicked, whose panic
+    /// joins the turn's failure, and for one a dead executor does not make.
     fn ask<T>(&mut self, call: impl FnOnce(&mut B, SlotId) -> T) -> Option<T> {
         let mut caught = FirstPanic::new();
-        let answer = caught.contain(|| call(self.backend, self.slot.id));
+        let answer = self
+            .shared
+            .ask_backend(&mut caught, || call(self.backend, self.slot.id));
         if let Some(payload) = caught.into_payload() {
             self.failures.join(SlotFailure::Panicked(payload));
         }
@@ -303,11 +304,11 @@ impl<B: RasterBackend> Turn<'_, B> {
     /// Hand the backend a setting of the slot's, unless the executor died. Answers whether it took
     /// it; its panic or refusal is held in the slot's record.
     fn set(&mut self, call: impl FnOnce(&mut B, SlotId) -> Result<(), Error>) -> bool {
-        if self.died() {
-            return false;
-        }
         let mut caught = FirstPanic::new();
-        match caught.contain(|| call(self.backend, self.slot.id)) {
+        match self
+            .shared
+            .ask_backend(&mut caught, || call(self.backend, self.slot.id))
+        {
             Some(Ok(())) => return true,
             Some(Err(error)) => hold(&self.slot.inbox, SlotFailure::Refused(error), self.first),
             None => hold_panic(&self.slot.inbox, caught, self.first),
@@ -373,9 +374,6 @@ impl<B: RasterBackend> Turn<'_, B> {
     /// tried again: the slot keeps its configuration until the owner sends another size or the
     /// device is rebuilt.
     fn resize(&mut self, size: DeviceSize, generation: SurfaceGeneration) -> Option<SizeAnswer> {
-        if self.died() {
-            return None;
-        }
         let event = match self.ask(|backend, id| backend.resize(id, size))? {
             Ok(()) => {
                 self.slot.applied = generation;
@@ -409,7 +407,10 @@ impl<B: RasterBackend> Turn<'_, B> {
             if let Some(size) = size {
                 size.commit(&mut state);
             }
-            (self.failures.held.take()).and_then(|failure| state.hold_failure(failure))
+            self.failures
+                .held
+                .take()
+                .and_then(|failure| state.hold_failure(failure))
         };
         retire(None, extra, self.first);
         self.finish();
@@ -419,7 +420,7 @@ impl<B: RasterBackend> Turn<'_, B> {
     /// and a hidden slot's next frame draws the newest image.
     fn apply_textures(&mut self, frame: &mut SceneSnapshot) {
         let updates = std::mem::take(&mut frame.textures);
-        if updates.is_empty() || self.died() {
+        if updates.is_empty() {
             return;
         }
         if let Some(Err(error)) = self.ask(|backend, id| backend.apply_textures(id, updates)) {
@@ -443,10 +444,7 @@ impl<B: RasterBackend> Turn<'_, B> {
         // A call before this one that the executor died during (a resize or a texture upload that
         // wedged) leaves the frame to settle failed, in its slot's order.
         if self.died() {
-            return Ending {
-                told: None,
-                ..Ending::undrawn(FrameStatus::Failed, frame.stamp)
-            };
+            return Ending::undrawn(FrameStatus::Failed, frame.stamp);
         }
         let slot = &mut *self.slot;
         if !slot.visibility.is_shown() {
@@ -464,19 +462,20 @@ impl<B: RasterBackend> Turn<'_, B> {
             return Ending::undrawn(FrameStatus::SurfaceStale, frame.stamp);
         }
         let damage = slot.full_redraw.map_or(frame.damage, DamageRegion::Full);
-        let state = DrawState {
-            shared: self.shared,
-            rebuilds,
-        };
+        let shared = self.shared;
+        let state = DrawState { shared, rebuilds };
         let (drawn, after) = draw(self.backend, slot, state, |backend, id| {
             let render_start = web_time::Instant::now();
             if frame.keep_image {
                 backend.keep_next_image(id);
+                if !shared.work_goes_on() {
+                    return Ok((PresentOutcome::NotShown, None));
+                }
             }
             let outcome = backend.render(id, frame.stamp, &frame.scene, damage, at)?;
             let raster_cpu_us = micros_since(render_start);
-            let counters = outcome
-                .delivers_counters()
+            // A dead executor's frame has its settlement and no counters.
+            let counters = (outcome.delivers_counters() && shared.work_goes_on())
                 .then(|| backend.take_last_counters(id))
                 .flatten()
                 .map(|mut counters| {
@@ -561,15 +560,13 @@ impl<B: RasterBackend> Turn<'_, B> {
     /// answering is cut off at [`GPU_TIMES_PER_FRAME`].
     fn take_gpu_times(&mut self) -> [Option<GpuFrameTime>; UNDRAINED_GPU_TIMES] {
         let mut times = [None; UNDRAINED_GPU_TIMES];
-        let _taken = self.ask(|backend, id| {
-            for _ in 0..GPU_TIMES_PER_FRAME {
-                let Some(time) = backend.take_gpu_time(id) else {
-                    break;
-                };
-                times.rotate_left(1);
-                times[UNDRAINED_GPU_TIMES - 1] = Some(time);
-            }
-        });
+        for _ in 0..GPU_TIMES_PER_FRAME {
+            let Some(time) = self.ask(B::take_gpu_time).flatten() else {
+                break;
+            };
+            times.rotate_left(1);
+            times[UNDRAINED_GPU_TIMES - 1] = Some(time);
+        }
         times
     }
 
@@ -624,7 +621,11 @@ impl<B: RasterBackend> Turn<'_, B> {
         }
         // Held before the settlement, which carries the mark of every panic held since the slot's
         // last one.
-        let extra = (self.failures.held.take()).and_then(|failure| state.hold_failure(failure));
+        let extra = self
+            .failures
+            .held
+            .take()
+            .and_then(|failure| state.hold_failure(failure));
         state.count_ticks(0, passed_over);
         state.tracks_cut &= !stands_on_screen(ending.status);
         // A moving scene is drawn again at its next tick, which asks for nobody.
@@ -681,6 +682,10 @@ impl<B: RasterBackend> Turn<'_, B> {
             reports,
             ..
         } = self;
+        debug_assert!(
+            failures.held.is_none(),
+            "BUG: a turn finished before its record took its failure"
+        );
         for spare in failures.spare {
             retire(None, Some(spare), first);
         }
