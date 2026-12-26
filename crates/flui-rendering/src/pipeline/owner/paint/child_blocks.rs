@@ -102,10 +102,17 @@ impl ChildBlocks {
             reach.grown(ROUNDING)
         };
         let measured_by_f64 = match near {
+            // The origins too: the places come of them, and may be near where they cancel out.
             Reach::Within(rect) => [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
-                .iter()
-                .all(|edge| edge.abs() <= FARTHEST),
-            _ => true,
+                .into_iter()
+                .chain(
+                    [origin, block.origin]
+                        .into_iter()
+                        .flat_map(|at| [at.dx, at.dy]),
+                )
+                .all(|coordinate| coordinate.abs() <= FARTHEST),
+            Reach::Nothing => true,
+            Reach::Unbounded | Reach::Pinned => false,
         };
         if !measured_by_f64 || !near.hidden_by(cull) {
             return BlockLook::Each;
@@ -185,6 +192,7 @@ impl BlockCache {
         layout: u64,
     ) -> Option<ChildBlocks> {
         if children <= BLOCK {
+            self.forget(parent);
             return None;
         }
         let mut held = self.parents.get_mut(&parent).map_or_default(std::mem::take);
@@ -296,6 +304,12 @@ mod tests {
         let mut cache = BlockCache::default();
         assert!(cache.take(parent(), BLOCK, EDITS, 1).is_none());
         assert!(cache.take(parent(), BLOCK + 1, EDITS, 1).is_some());
+        let mut shrunk = painted(40);
+        assert!(shrunk.take(parent(), BLOCK, EDITS, 1).is_none());
+        assert!(
+            shrunk.parents.is_empty(),
+            "a parent that lost its rows keeps no blocks"
+        );
     }
 
     /// A block answers with the union of its children, and only while the clips hide it.
@@ -335,6 +349,20 @@ mod tests {
         assert_eq!(blocks.look(16, far, WINDOW), BlockLook::Each);
         let touching = Cull::To(Rect::from_min_max(Point::ZERO, Point::new(100.0, 320.0)));
         assert_ne!(blocks.look(16, Offset::ZERO, touching), BlockLook::Each);
+    }
+
+    /// A block whose parent stands where neighbouring numbers are farther apart than the rounding
+    /// allowed for is not stepped over once it moved, though its children come out near the clip.
+    #[test]
+    fn a_block_of_a_parent_too_far_to_measure_is_not_stepped_over() {
+        let far = Offset::new(0.0, 2.0 * FARTHEST);
+        let mut blocks = painted(40).take(parent(), 40, EDITS, 1).expect("blocks");
+        for slot in 0..40 {
+            blocks.come_to(slot, far);
+            blocks.learn(slot, row(top(slot)));
+        }
+        let nearer = Offset::new(0.0, far.dy - 1.0);
+        assert_eq!(blocks.look(16, nearer, WINDOW), BlockLook::Each);
     }
 
     /// What passes through the parent has each block ask its children, once and however many paints

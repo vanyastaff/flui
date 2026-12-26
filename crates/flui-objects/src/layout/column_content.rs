@@ -16,7 +16,11 @@ const WIDEST_CELL: f64 = 9_007_199_254_740_992.0;
 /// What a cell that answers `extent` adds to a shared column: nothing for an extent no column can
 /// have.
 pub(super) fn shared_extent(extent: f64) -> f64 {
-    if extent <= WIDEST_CELL { extent } else { 0.0 }
+    if (0.0..=WIDEST_CELL).contains(&extent) {
+        extent
+    } else {
+        0.0
+    }
 }
 
 /// The widest intrinsic widths of one column's cells.
@@ -105,20 +109,20 @@ impl ColumnContent {
         if !self.is_open() {
             return;
         }
-        let mut wider = self.widths.borrow().clone();
+        let mut widths = self.widths.borrow_mut();
         let mut grew = false;
         for (column, width) in measured.0.iter().enumerate() {
             for (kind, extent) in [
                 (IntrinsicQuery::Min, width.min),
                 (IntrinsicQuery::Max, width.max),
             ] {
-                grew |= wider.widen(column, kind, extent);
+                grew |= widths.widen(column, kind, extent);
             }
         }
+        drop(widths);
         if !grew {
             return;
         }
-        self.widths.replace(wider);
         // Marking wakes the host, whose code may detach a table.
         let others: SmallVec<[LocalRenderInvalidationHandle; 8]> = self
             .tables

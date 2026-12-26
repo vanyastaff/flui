@@ -98,12 +98,17 @@ impl PipelineOwner {
         })
     }
 
-    /// Whether the paint walk draws `node` (`id`) and its subtree: not a follower the last
-    /// composite resolved to hidden, not skipped, laid out, and not a sliver its geometry
-    /// hides.
+    /// Whether `node` (`id`) and its subtree are in the picture: the paint walk draws it
+    /// ([`paint_enters`](Self::paint_enters)), and it is no follower the last composite resolved
+    /// to hidden.
     pub(super) fn paint_walk_draws(&self, id: RenderId, node: &RenderNode) -> bool {
-        !(self.last_hidden_follower_ids.contains(&id)
-            || node.skip_paint()
+        !self.last_hidden_follower_ids.contains(&id) && Self::paint_enters(node)
+    }
+
+    /// Whether the paint walk goes into `node`: not skipped, laid out, and not a sliver its
+    /// geometry hides. It goes into a hidden follower, which the composite leaves out.
+    pub(super) fn paint_enters(node: &RenderNode) -> bool {
+        !(node.skip_paint()
             || node.needs_layout()
             || node
                 .geometry_sliver()
