@@ -54,6 +54,7 @@ pub(crate) fn apply_resample(
     let (mode, cubic_bc) = match filter {
         ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
         ResampleFilter::Cubic(cubic) => (1_u32, [cubic.b(), cubic.c()]),
+        ResampleFilter::Mean => (2_u32, [0.0, 0.0]),
     };
     // `resample.wgsl` tests `all(source >= decal.xy) && all(source <= decal.zw)`
     // inclusively; emit inverted bounds for an empty decal so even `(0, 0)`

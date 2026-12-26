@@ -173,7 +173,7 @@ impl FramePainter {
         self.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![
             ImageFilterPass::Projective(Box::new(ProjectivePass {
                 map,
-                filter: ResampleFilter::Linear,
+                filter: ResampleFilter::Mean,
                 input_limit,
             }))
         ]));

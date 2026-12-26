@@ -3,7 +3,8 @@
 // Resamples a premultiplied RGBA source through an affine or projective map:
 // the output pixel whose centre is `p` (in output texels) shows the source at
 // `(X, Y) / Z` with `(X, Y, Z) = map · (p, 1)`, in source texels, read either
-// through the bound hardware sampler (nearest or bilinear) or through a
+// through the bound hardware sampler (nearest or bilinear), as the mean of bilinear samples
+// across the output pixel (what a shrunk picture needs, ADR-0437 §2), or through a
 // separable 16-tap Mitchell-Netravali bicubic filter, whose weights are those
 // of `cubic.wgsl`, shared with the image draws. A point outside `decal`,
 // or whose `Z` is not positive or whose camera depth `1 / Z` is below
@@ -27,13 +28,18 @@
 // | 24          | 8    | source_size | Source texture size in texels                  |
 // | 32          | 16   | decal       | Source texels read, `[l, t, r, b]`             |
 // | 48          | 8    | cubic_bc    | Mitchell-Netravali `[b, c]` parameters         |
-// | 56          | 4    | mode        | `0u` = hardware sampler, `1u` = 16-tap cubic   |
+// | 56          | 4    | mode        | `0u` = sampler, `1u` = 16-tap cubic, `2u` = mean |
 // | 60          | 4    | pad         | Explicit alignment padding                     |
 // | 64          | 16   | projective  | `[zx, zy, z0]` the map's Z row, then `w_min`   |
 import package::cubic::{mitchell_weights, clamp_premultiplied};
 
 const RESAMPLE_MODE_SAMPLER: u32 = 0u;
 const RESAMPLE_MODE_CUBIC: u32 = 1u;
+const RESAMPLE_MODE_MEAN: u32 = 2u;
+
+/// The most samples a pixel takes along one axis: where the source is shrunk more than this many
+/// times, they stand further than a texel apart.
+const MAX_SAMPLES: f32 = 16.0;
 
 struct ResampleUniforms {
     /// `[xx, xy, yx, yy]` mapping output texel `p` to `(xx*p.x + xy*p.y, yx*p.x + yy*p.y)`.
@@ -47,7 +53,7 @@ struct ResampleUniforms {
     decal: vec4<f32>,
     /// Mitchell-Netravali `[b, c]` parameters when `mode == RESAMPLE_MODE_CUBIC`.
     cubic_bc: vec2<f32>,
-    /// `RESAMPLE_MODE_SAMPLER` (`0u`) or `RESAMPLE_MODE_CUBIC` (`1u`).
+    /// `RESAMPLE_MODE_SAMPLER` (`0u`), `RESAMPLE_MODE_CUBIC` (`1u`) or `RESAMPLE_MODE_MEAN` (`2u`).
     mode: u32,
     pad: u32,
     /// `[zx, zy, z0, w_min]`: the map's third row, whose value at `p` is the
@@ -79,18 +85,70 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
+/// What the map shows at an output point.
+struct Shown {
+    /// The shown point, in source texels.
+    source: vec2<f32>,
+    /// The reciprocal of its camera depth; 1 where nothing is in front of the camera.
+    z: f32,
+    /// Whether the source holds anything there.
+    inside: bool,
+}
+
+fn shown_at(p: vec2<f32>) -> Shown {
+    let z = dot(u.projective.xy, p) + u.projective.z;
+    // In front of the camera plane by at least `w_min`: `0 < z <= 1 / w_min`.
+    let front = z > 0.0 && z * u.projective.w <= 1.0;
+    let divisor = select(1.0, z, front);
+    let source = vec2<f32>(
+        dot(u.linear.xy, p) + u.translate.x,
+        dot(u.linear.zw, p) + u.translate.y,
+    ) / divisor;
+    let inside = front && all(source >= u.decal.xy) && all(source <= u.decal.zw);
+    return Shown(source, divisor, inside);
+}
+
+/// How many samples a pixel takes along an axis on which it covers `texels` of the source: one
+/// about every texel, and one alone up to a quarter more than a texel.
+fn samples_over(texels: vec2<f32>) -> i32 {
+    return i32(clamp(ceil(length(texels) - 0.25), 1.0, MAX_SAMPLES));
+}
+
+/// The mean of the source over the output pixel whose centre is `p`: a grid of bilinear samples
+/// across the pixel, each mapped and tested on its own. Where the map does not shrink the source
+/// the grid is the one sample at the centre.
+fn mean_over_pixel(p: vec2<f32>) -> vec4<f32> {
+    let centre = shown_at(p);
+    // How far the shown point moves for one pixel along each axis.
+    let across = (u.linear.xz - centre.source * u.projective.x) / centre.z;
+    let down = (u.linear.yw - centre.source * u.projective.y) / centre.z;
+    let columns = samples_over(across);
+    let rows = samples_over(down);
+    let spacing = 1.0 / vec2<f32>(f32(columns), f32(rows));
+    var sum = vec4<f32>(0.0);
+    for (var row = 0; row < rows; row = row + 1) {
+        for (var column = 0; column < columns; column = column + 1) {
+            let offset = (vec2<f32>(f32(column), f32(row)) + 0.5) * spacing - 0.5;
+            let shown = shown_at(p + offset);
+            if (shown.inside) {
+                let uv = shown.source / u.source_size;
+                sum = sum + textureSampleLevel(src_texture, src_sampler, uv, 0.0);
+            }
+        }
+    }
+    return sum * spacing.x * spacing.y;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The fragment position is the output pixel's centre, in output texels.
     let p = in.position.xy;
-    let z = dot(u.projective.xy, p) + u.projective.z;
-    // In front of the camera plane by at least `w_min`: `0 < z <= 1 / w_min`.
-    let front = z > 0.0 && z * u.projective.w <= 1.0;
-    let source = vec2<f32>(
-        dot(u.linear.xy, p) + u.translate.x,
-        dot(u.linear.zw, p) + u.translate.y,
-    ) / select(1.0, z, front);
-    let inside = front && all(source >= u.decal.xy) && all(source <= u.decal.zw);
+    if (u.mode == RESAMPLE_MODE_MEAN) {
+        return mean_over_pixel(p);
+    }
+    let centre = shown_at(p);
+    let source = centre.source;
+    let inside = centre.inside;
     if (u.mode == RESAMPLE_MODE_CUBIC) {
         if (!inside) {
             return vec4<f32>(0.0);

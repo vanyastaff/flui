@@ -1136,15 +1136,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Scrolling does not use it: an ancestor hears the scroll views below it through `ScrollListener`, which subscribes to their positions (`crates/flui-widgets/ARCHITECTURE.md`, "A scroll listener subscribes to the positions below it").
 - The entry closes when a production widget listens and another sends through the transport, or when the transport and its six types are deleted.
 
-### Nested 3D transforms flatten, and a projected layer is read through one tap
+### Nested 3D transforms flatten
 
-> **Environments:** all · **Who it hurts:** Subtrees that rely on nested 3D transforms composing as one, and content drawn steeply toward a camera · **Parity:** none yet
+> **Environments:** all · **Who it hurts:** Subtrees that rely on nested 3D transforms composing as one · **Parity:** none yet
 
 - A transform layer with a perspective row draws its subtree offscreen and composites it through a projective resample ([ADR-0437](adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2): it is the one way to draw under a camera. A canvas op recorded under a matrix with a perspective row is refused by its kind and counted in `DisplayList::refused().perspective` ([ADR-0465](adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) §2), which is the decided rule, not a gap.
 - Transforms with depth terms flatten at each layer (§1), as CSS's flat `transform-style` does: two nested turns about Y compose as two flattenings, not as one 4x4 matrix, so a subtree built for `preserve-3d` draws flattened.
-- The projected picture is read through one bilinear tap: content shrunk many times toward the plane's horizon aliases, as no mip chain of the offscreen is built, and content magnified past `MAX_SUPERSAMPLE` (2.0) softens.
-- What it takes: a 3D rendering context that sorts and splits the planes of nested layers (Chrome's compositor splits them through a BSP tree) for `preserve-3d`; a mip chain or an anisotropic read for the pass.
-- The entry closes when two nested `Transform3d` layers turned about Y draw as one 4x4 matrix and a plane receding to its horizon reads through a filtered chain, each with a readback beside `crates/flui-engine/src/tests/projective_layer_readback.rs`.
+- The entry closes when two nested `Transform3d` layers turned about Y draw as one 4x4 matrix, with a readback beside `crates/flui-engine/src/tests/projective_layer_readback.rs`.
 
 ### Whether a public struct of the render crates may gain a field is not decided
 

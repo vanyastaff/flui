@@ -14,6 +14,9 @@ pub(crate) enum ResampleFilter {
     Nearest,
     /// Bilinear interpolation between the four texels around it.
     Linear,
+    /// Bilinear interpolation where the map enlarges the source, and the mean of what the output
+    /// pixel covers where it shrinks it, up to sixteen times along an axis.
+    Mean,
     /// Separable 4x4 Mitchell-Netravali bicubic interpolation.
     Cubic(flui_painting::paint::CubicResampler),
 }
@@ -34,16 +37,17 @@ impl ResampleFilter {
     pub(crate) fn reach(self) -> f64 {
         match self {
             Self::Nearest => ImageSampling::Nearest.reach(),
-            Self::Linear => ImageSampling::Linear.reach(),
+            Self::Linear | Self::Mean => ImageSampling::Linear.reach(),
             Self::Cubic(cubic) => ImageSampling::Cubic(cubic).reach(),
         }
     }
 
-    /// The texels one output pixel reads.
+    /// The texels one sample reads: an output pixel takes one, or one about every texel it covers
+    /// for a [`Mean`](Self::Mean).
     pub(crate) fn taps(self) -> usize {
         match self {
             Self::Nearest => 1,
-            Self::Linear => 4,
+            Self::Linear | Self::Mean => 4,
             Self::Cubic(_) => 16,
         }
     }
@@ -51,7 +55,7 @@ impl ResampleFilter {
     pub(crate) fn filter_mode(self) -> wgpu::FilterMode {
         match self {
             Self::Nearest => wgpu::FilterMode::Nearest,
-            Self::Linear | Self::Cubic(_) => wgpu::FilterMode::Linear,
+            Self::Linear | Self::Mean | Self::Cubic(_) => wgpu::FilterMode::Linear,
         }
     }
 }

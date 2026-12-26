@@ -281,3 +281,64 @@ fn a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip
         assert!(is_red(&pixels, x, y), "({x}, {y}) keeps the red fill");
     }
 }
+
+/// A plane of lines one pixel wide, black and white in turn, that recedes from the camera is an
+/// even grey wherever a pixel covers two lines or more, within half a line of one colour: not a
+/// pattern of light and dark bands.
+///
+/// Red-check: read the projected picture through `ResampleFilter::Linear`, one sample a pixel.
+#[test]
+fn a_receding_plane_of_thin_lines_fades_to_an_even_grey() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (width, height) = (300.0, 1200.0);
+    let matrix = turned(
+        Matrix4::rotation_x(75.0_f64.to_radians()),
+        Some(500.0),
+        width,
+        height,
+    );
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, width, height),
+        &Paint::fill(Color::BLACK),
+    );
+    for line in (0..1200).step_by(2) {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, f64::from(line), width, 1.0),
+            &Paint::fill(Color::WHITE),
+        );
+    }
+    let mut builder = SceneBuilder::new();
+    builder.push_transform(TransformLayer::at_rest(matrix));
+    builder.add_picture(canvas.finish());
+    let pixels = render(&renderer, &builder.build());
+
+    // The row of the surface each line of the plane lands on, down the middle of the plane.
+    let row_of = |line: f64| {
+        matrix
+            .project_plane_point(width / 2.0, line)
+            .expect("the plane is in front of the camera")
+            .1
+    };
+    let mut judged = 0;
+    // The lines nearer than that lie behind the camera.
+    for line in 1..1000 {
+        let (row, next) = (row_of(f64::from(line)), row_of(f64::from(line + 1)));
+        let covered = 1.0 / (next - row).abs();
+        if !(2.0..=14.0).contains(&covered) || !(0.0..f64::from(HEIGHT)).contains(&row) {
+            continue;
+        }
+        let index = ((row as u32 * WIDTH + 200) * 4) as usize;
+        let grey = f64::from(pixels[index]);
+        // A mean over `covered` lines holds at most half a line more of one colour than the other.
+        let uneven = 128.0 / covered + 8.0;
+        assert!(
+            (grey - 127.5).abs() <= uneven,
+            "row {row:.1} covers {covered:.1} lines a pixel and is {grey}"
+        );
+        judged += 1;
+    }
+    assert!(judged > 200, "only {judged} lines were judged");
+}

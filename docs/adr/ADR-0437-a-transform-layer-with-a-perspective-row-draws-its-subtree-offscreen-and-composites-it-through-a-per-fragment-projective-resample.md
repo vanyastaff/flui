@@ -2,8 +2,8 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-23 (§1: coordinate queries, hits, semantics, the contrast audit and what a matrix hides read the same
-  flattened maps)
+- **Revised:** 2026-12-26 (§2: a pixel shows the mean of what it covers), 2026-12-23 (§1: coordinate queries, hits,
+  semantics, the contrast audit and what a matrix hides read the same flattened maps)
 - **Superseded-by:** [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
   for §3 only (a canvas refuses an op under a perspective row when it records it, so the engine
   no longer collapses one); §3 below states the current rule
@@ -105,11 +105,21 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
   (`Homography::largest_scale`, the greatest singular value of its Jacobian at the corners of the
   output's preimage), clamped to `1.0..=MAX_SUPERSAMPLE` (2.0). The pass's map is `F · S⁻¹`.
 - **The pass.** `apply_resample` takes the map as a homogeneous `glam::DMat3`: each output texel
-  shows the input at `(X, Y) / Z`, `(X, Y, Z) = map · (p, 1)`, through the bilinear sampler. `Z`
+  shows the input at `(X, Y) / Z`, `(X, Y, Z) = map · (p, 1)`. `Z`
   is the reciprocal of the shown point's camera depth, so the shader reads transparent black where
   `Z <= 0` or `Z · W_MIN > 1`. `ResampleUniforms` gains `projective: vec4<f32>` (the map's third
   row and `W_MIN`) and grows from 64 to 80 bytes; an affine map passes `[0, 0, 1, W_MIN]`, whose
   divide by one changes no bit of a transform image filter or a backdrop resample.
+- **A pixel shows the mean of what it covers** (`ResampleFilter::Mean`). The map's Jacobian at the
+  pixel's centre gives how many texels the pixel covers along each of its axes. It takes a grid of
+  bilinear samples inside itself, about one a texel and at most 16 an axis, each mapped and tested
+  against the camera plane and the content's edge on its own, and shows their mean. Where the
+  projection does not shrink the plane the grid is the one sample at the centre. The samples lie
+  inside the pixel, so the input's preimage grows by nothing, and there are about as many of them as
+  texels of the input are shown and pixels drawn, however far the plane recedes. A mip chain of the
+  offscreen would shrink both axes alike, so a plane that recedes along one of them would blur along
+  the other unless read anisotropically, and it takes a texture a third larger and a pass a level for
+  every projected layer in every frame.
 - **Bounds.** `Homography::output_bounds` carries the input support's corners through the map and
   cuts the quad at `w >= W_MIN` (`1 / 1024`) before the divide (Sutherland-Hodgman in homogeneous
   coordinates): the group's output support, and so its composite and damage, is the projected
@@ -146,9 +156,9 @@ layer, which §2 draws.
 - Bad, because each projected layer costs an offscreen and a full-screen-quad pass over its
   projected box: a carousel of many tilted tiles pays per tile, where native perspective would
   pay nothing extra.
-- Bad, because the projected picture is resampled bilinearly: strong minification toward the
-  horizon aliases (no mip chain), and magnification past `MAX_SUPERSAMPLE` softens. Text on a
-  tilted card is a resampled mask or field, not a projected glyph.
+- Bad, because magnification past `MAX_SUPERSAMPLE` softens, content shrunk more than sixteen times
+  along an axis is sampled further than a texel apart, and text on a tilted card is a resampled mask
+  or field, not a projected glyph.
 - Bad, because nested transforms with depth terms flatten at each layer, as CSS's flat style does;
   a subtree that relies on two such layers composing as one 4x4 matrix (`preserve-3d`) draws
   flattened.
@@ -168,6 +178,9 @@ layer, which §2 draws.
 - `tests::projective_layer_readback::a_card_crossing_the_camera_plane_draws_its_front_part` (a
   card whose near part lies behind the camera records, draws up to its far edge and not past it,
   and a picture beside it draws).
+- `tests::projective_layer_readback::a_receding_plane_of_thin_lines_fades_to_an_even_grey` (lines a
+  pixel wide on a plane turned 75 degrees: every row that covers 2 to 14 of them is grey within what
+  a mean over so many lines allows).
 - `tests::projective_layer_readback::a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
   (§3, through the recording refusal).
 - `painter::tests::projective::a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corners`
