@@ -72,7 +72,8 @@ fn a_keyed_request_builds_the_child_for_its_key() {
     assert_eq!(page.wanted(0), Some(vec![]), "nothing is wanted twice");
 }
 
-/// A service drops the children the region has left and no other: those it holds, and the one it
+/// A service drops the children the region has left and no other, once a layout has read the data
+/// it judges: those the region holds, and the one it
 /// keeps outside its run, stay the elements they were.
 #[test]
 fn a_retain_set_drops_only_the_children_outside_it() {
@@ -83,6 +84,13 @@ fn a_retain_set_drops_only_the_children_outside_it() {
     assert_eq!(before.len(), 8);
 
     page.show(sliver(LazyWindow::new(3..5).keeping(1)));
+    page.layout();
+    assert!(page.service());
+    assert_eq!(
+        page.residents(0),
+        before,
+        "a kept key: the next region judges"
+    );
     page.layout();
     assert!(page.service(), "the service evicted");
 
