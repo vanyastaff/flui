@@ -552,6 +552,14 @@ fn scene_patch_damage() {
                 popup_changes::a_page_follows_what_moves_it_from_the_window,
             ),
             (
+                "a_follower_on_a_page_is_found_past_one_that_arrives",
+                popup_changes::a_follower_on_a_page_is_found_past_one_that_arrives,
+            ),
+            (
+                "a_popup_on_the_page_of_another_is_no_part_of_it",
+                popup_changes::a_popup_on_the_page_of_another_is_no_part_of_it,
+            ),
+            (
                 "a_popup_shown_by_another_node_has_another_page",
                 popup_changes::a_popup_shown_by_another_node_has_another_page,
             ),

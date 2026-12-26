@@ -5,11 +5,12 @@ use std::sync::Arc;
 use flui_foundation::PopupId;
 use smallvec::SmallVec;
 
-use super::content::{BoundaryContent, Entry, EntryIndex};
+use super::content::{BoundaryContent, EntryIndex, LinkRole};
 use super::footprint::{moves, same_entry};
 use super::geometry::Geometry;
 use super::id::{NodeKey, SceneVersionId};
 use super::version::{Address, VersionInner};
+use crate::link::LayerLink;
 use crate::track::TrackTime;
 
 /// The popup layers of a version and the last change of their pages. A window has a few, so each is
@@ -17,10 +18,10 @@ use crate::track::TrackTime;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Popups {
     /// Every popup layer of the scene, in the order they were indexed.
-    layers: SmallVec<[(PopupId, Address); 1]>,
+    layers: SmallVec<[(PopupId, Address); 2]>,
     /// The version that last changed what the surface of each popup shows, for every popup the root
     /// reaches a layer of.
-    changed: SmallVec<[(PopupId, SceneVersionId); 1]>,
+    changed: SmallVec<[(PopupId, SceneVersionId); 2]>,
 }
 
 /// What a patch changed, for the pages it changed with it.
@@ -97,8 +98,25 @@ impl Popups {
             let mut above = Above::new(new);
             let record = |node| base.record(node).zip(next.record(node));
             for &node in changes.touched {
-                if record(node).is_some_and(|(a, b)| !Arc::ptr_eq(a.content(), b.content())) {
-                    mark(above.node(node));
+                let Some((old, new)) = record(node).map(|(a, b)| (a.content(), b.content())) else {
+                    continue;
+                };
+                if Arc::ptr_eq(old, new) {
+                    continue;
+                }
+                let popup = above.node(node);
+                if popup.is_some() && !same_run((old, None), (new, None)) {
+                    mark(popup);
+                }
+                // The moved followers are paired by their rank on a link: where one came or went,
+                // those after it pair with others, or with none.
+                if !followers(old)
+                    .map(|(link, _)| link)
+                    .eq(followers(new).map(|(link, _)| link))
+                {
+                    for (_, entry) in followers(new) {
+                        mark(above.entry(Address { node, entry }));
+                    }
                 }
             }
             for &node in changes.placed {
@@ -115,7 +133,8 @@ impl Popups {
 }
 
 /// Whether the tracks of `version` draw anything on the page of `popup` otherwise at `to` than at
-/// `from`.
+/// `from`. A follower stands where its leader comes to rest, so none goes with a track that moves
+/// its leader elsewhere.
 pub(crate) fn page_moved(
     version: &VersionInner,
     popup: PopupId,
@@ -126,7 +145,6 @@ pub(crate) fn page_moved(
     }
     let mut above = Above::new(Geometry::new(version));
     let mut on_page = |node, entry| above.entry(Address { node, entry }) == Some(popup);
-    let mut tracked = false;
     for (_, &node) in version.tracked.iter() {
         let Some(record) = version.record(node) else {
             continue;
@@ -138,16 +156,9 @@ pub(crate) fn page_moved(
             if on_page(node, entry) {
                 return true;
             }
-            tracked = true;
         }
     }
-    // A follower on the page goes with a leader that moves anywhere in the scene.
-    tracked
-        && version
-            .links
-            .iter()
-            .flat_map(|(_, users)| &users.followers)
-            .any(|follower| on_page(follower.node, follower.entry))
+    false
 }
 
 /// The popup whose page a node or an entry of a version is on: that of the nearest popup layer
@@ -224,18 +235,60 @@ fn same_page(
     if Arc::ptr_eq(old, new) {
         return before.entry == after.entry;
     }
-    let (from, to) = (before.entry.get(), after.entry.get());
-    let (held, holds) = (
-        &old.entries()[from..old.scope_end(from)],
-        &new.entries()[to..new.scope_end(to)],
-    );
-    // Where an entry stands on the page: under which of its entries.
-    let under = |entry: &Entry, page: usize| {
-        let parent = entry.parent()?.get();
-        parent.checked_sub(page)
-    };
-    held.len() == holds.len()
-        && held.iter().zip(holds).enumerate().all(|(at, (a, b))| {
-            under(a, from) == under(b, to) && same_entry(old, from + at, new, to + at)
-        })
+    same_run((old, Some(before.entry)), (new, Some(after.entry)))
+}
+
+/// Whether two contents hold the same, or their effects at the entries named do: what stands on
+/// the page of a popup layer in them is left out, since that is drawn on another surface.
+fn same_run(
+    (old, from): (&BoundaryContent, Option<EntryIndex>),
+    (new, to): (&BoundaryContent, Option<EntryIndex>),
+) -> bool {
+    let mut held = run(old, from);
+    let mut holds = run(new, to);
+    loop {
+        match (held.next(), holds.next()) {
+            (None, None) => return true,
+            (Some((a, depth)), Some((b, now))) if depth == now && same_entry(old, a, new, b) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The positions of the entries of `content`, or of its effect at `top` with what it holds, each
+/// with the number of entries it stands under.
+fn run(
+    content: &BoundaryContent,
+    top: Option<EntryIndex>,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let entries = content.entries();
+    let (mut at, end) = top.map_or((0, entries.len()), |top| {
+        (top.get(), content.scope_end(top.get()))
+    });
+    std::iter::from_fn(move || {
+        while content
+            .popups()
+            .iter()
+            .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
+        {
+            at = content.scope_end(at);
+        }
+        if at >= end {
+            return None;
+        }
+        let above = |entry: &EntryIndex| entries[entry.get()].parent();
+        let depth = std::iter::successors(entries[at].parent(), above)
+            .take_while(|parent| top.is_none_or(|top| parent.get() >= top.get()))
+            .count();
+        at += 1;
+        Some((at - 1, depth))
+    })
+}
+
+/// The followers of `content`, in paint order.
+fn followers(content: &BoundaryContent) -> impl Iterator<Item = (LayerLink, EntryIndex)> + '_ {
+    let users = content.links().iter();
+    users
+        .filter(|(_, role, _)| *role == LinkRole::Follower)
+        .map(|(link, _, entry)| (*link, *entry))
 }

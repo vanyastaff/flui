@@ -486,7 +486,8 @@ impl SceneVersion {
 
     /// The version that last changed what the surface of `popup` shows, `None` where the root
     /// reaches no layer of it. The damage a patch answers is of the window's surface alone: a
-    /// popup's is drawn again where this is another version than the one it was drawn from.
+    /// popup's is drawn again where this is another version than the one it was drawn from, as
+    /// well as for a track ([`Self::popup_moved`]) and a new image of a texture on it.
     #[must_use]
     pub fn popup_changed(&self, popup: PopupId) -> Option<SceneVersionId> {
         self.0.popups.changed(popup)

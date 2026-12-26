@@ -245,9 +245,10 @@ fn damage_under_a_popup_counts_toward_its_surface() {
     );
 }
 
-/// A page that moves by a track is drawn at each time of it, and once more at none after it.
+/// A page that moves by a track is drawn at each time of it, and not again once it rests.
 ///
-/// Red-check: owe a popup nothing for the time its last frame was drawn at.
+/// Red-check: owe a popup nothing for the time its last frame was drawn at, or a frame for any
+/// other time.
 #[test]
 fn a_page_on_a_track_is_drawn_as_it_moves() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -274,4 +275,11 @@ fn a_page_on_a_track_is_drawn_as_it_moves() {
         let pixels = capture.read_rgba().expect("the pixels read back");
         holds(&pixels, Rect::from_xywh(x, 0.0, 6.0, 5.0), RED, NOTHING);
     }
+    capture
+        .painter_mut()
+        .sample_tracks_at(start.saturating_add(whole * 2));
+    capture
+        .render_scene(&Scene::of_popup(version, view))
+        .expect("the frame renders");
+    assert_eq!(capture.last_plan(), Some(FramePlan::Skip), "at rest");
 }

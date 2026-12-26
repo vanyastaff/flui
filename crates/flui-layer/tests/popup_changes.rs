@@ -50,7 +50,9 @@ struct Window {
     nodes: [SceneNodeId; 3],
     /// What the window and the menu's page record in the root's content.
     drawn: [Arc<Chunk>; 2],
-    width: f64,
+    /// What the menu's child records, and the widths of the two pages.
+    on_page: Arc<Chunk>,
+    widths: [f64; 2],
 }
 
 impl Window {
@@ -60,6 +62,7 @@ impl Window {
         let mut writer = owner.writer();
         let nodes = [(); 3].map(|()| writer.mint_node());
         let drawn = [(); 2].map(|()| recorded(&mut writer));
+        let on_page = recorded(&mut writer);
         for node in nodes {
             writer.push(publish(node, BoundaryContent::builder().finish()));
         }
@@ -70,7 +73,8 @@ impl Window {
             submenu,
             nodes,
             drawn,
-            width: 100.0,
+            on_page,
+            widths: [100.0, 50.0],
         };
         let [side, _, inner] = window.nodes;
         window.apply(|window, writer| {
@@ -78,7 +82,7 @@ impl Window {
                 let op = leaf(writer, node);
                 writer.push(op);
             }
-            let op = window.page(writer);
+            let op = window.page();
             writer.push(op);
             writer.push(window.root(writer));
         });
@@ -89,19 +93,27 @@ impl Window {
         let mut content = BoundaryContent::builder();
         content.chunk(Arc::clone(&self.drawn[0]));
         content.slot(self.nodes[0]);
-        under(&mut content, popup_layer(self.menu, self.width), |page| {
-            page.chunk(Arc::clone(&self.drawn[1]));
-            page.slot(self.nodes[1]);
-        });
+        under(
+            &mut content,
+            popup_layer(self.menu, self.widths[0]),
+            |page| {
+                page.chunk(Arc::clone(&self.drawn[1]));
+                page.slot(self.nodes[1]);
+            },
+        );
         publish(writer.current().root(), content.finish())
     }
 
-    fn page(&self, writer: &mut SceneWriter<'_>) -> SceneOp {
+    fn page(&self) -> SceneOp {
         let mut content = BoundaryContent::builder();
-        content.chunk(recorded(writer));
-        under(&mut content, popup_layer(self.submenu, 50.0), |page| {
-            page.slot(self.nodes[2]);
-        });
+        content.chunk(Arc::clone(&self.on_page));
+        under(
+            &mut content,
+            popup_layer(self.submenu, self.widths[1]),
+            |page| {
+                page.slot(self.nodes[2]);
+            },
+        );
         publish(self.nodes[1], content.finish())
     }
 
@@ -144,7 +156,7 @@ pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
     let mut window = Window::new();
     let [side, page, inner] = window.nodes;
     type Edit = Box<dyn FnOnce(&mut Window, &mut SceneWriter<'_>)>;
-    let rows: [(&str, Edit, [bool; 3]); 11] = [
+    let rows: [(&str, Edit, [bool; 3]); 12] = [
         (
             "the window's own recording",
             Box::new(|window, writer| {
@@ -182,7 +194,7 @@ pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
         (
             "the size of the page",
             Box::new(|window, writer| {
-                window.width = 120.0;
+                window.widths[0] = 120.0;
                 writer.push(window.root(writer));
             }),
             [true, false, false],
@@ -190,7 +202,8 @@ pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
         (
             "a child of the page",
             Box::new(|window, writer| {
-                let op = window.page(writer);
+                window.on_page = recorded(writer);
+                let op = window.page();
                 writer.push(op);
             }),
             [true, false, false],
@@ -204,6 +217,14 @@ pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
             "a child of the page put where it is",
             Box::new(move |_, writer| writer.push(place(page, 5.0, 0.0))),
             [false; 3],
+        ),
+        (
+            "the size of the submenu, whose layer is on the menu's page",
+            Box::new(|window, writer| {
+                window.widths[1] = 60.0;
+                writer.push(window.page());
+            }),
+            [false, true, false],
         ),
         (
             "a child of the submenu",
@@ -265,7 +286,7 @@ pub(crate) fn a_popup_shown_by_another_node_has_another_page() {
 }
 
 /// A follower on a page changes it as its leader in the window moves, and a track moves the page
-/// it is on alone, or the page of what follows a leader anywhere.
+/// it is on alone.
 ///
 /// Red-check: leave the moved followers out of `Changes`, or answer for every track of the scene.
 pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
@@ -330,7 +351,7 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
 
     for (follows, track, expected) in [
         (true, [false; 3], [false, false]),
-        (true, [true, false, false], [true, false]),
+        (true, [true, false, false], [false, false]),
         (false, [true, false, false], [false, false]),
         (false, [false, true, false], [true, false]),
         (false, [false, false, true], [false, true]),
@@ -348,4 +369,77 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
             "{follows} {track:?}"
         );
     }
+}
+
+/// What is on the page of a popup whose layer stands beside what another page holds, in one
+/// content, is no part of that other page.
+///
+/// Red-check: compare the whole of the outer layer's scope.
+pub(crate) fn a_popup_on_the_page_of_another_is_no_part_of_it() {
+    let (menu, submenu) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let [page_run, first, second] = [(); 3].map(|()| recorded(&mut writer));
+    let mut changed = |inner: Option<&Arc<Chunk>>| {
+        let mut content = BoundaryContent::builder();
+        under(&mut content, popup_layer(menu, 10.0), |page| {
+            if let Some(inner) = inner {
+                under(page, popup_layer(submenu, 10.0), |page| {
+                    page.chunk(Arc::clone(inner));
+                });
+            }
+            page.chunk(Arc::clone(&page_run));
+        });
+        owner.writer().push(publish(root, content.finish()));
+        owner.apply(SURFACE).expect("the menu applies");
+        let version = owner.current();
+        [menu, submenu].map(|popup| version.popup_changed(popup) == Some(version.id()))
+    };
+    assert_eq!(changed(Some(&first)), [true, true], "both open");
+
+    assert_eq!(changed(Some(&second)), [false, true], "the submenu's");
+    assert_eq!(changed(None), [false, false], "the submenu is gone");
+}
+
+/// A follower on a page is found where one comes before it on its link as their leader moves.
+///
+/// Red-check: note the followers the patch pairs, alone.
+pub(crate) fn a_follower_on_a_page_is_found_past_one_that_arrives() {
+    let (menu, _) = two_popups();
+    let link = LayerLink::new();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let leader = writer.mint_node();
+    let mut leading = BoundaryContent::builder();
+    under(
+        &mut leading,
+        LeaderLayer::new(link, Size::new(10.0, 10.0)),
+        |_| {},
+    );
+    writer.push(publish(leader, leading.finish()));
+    let recording = recorded(&mut writer);
+    let content = |arrived: bool| {
+        let mut content = BoundaryContent::builder();
+        content.slot(leader);
+        let follow = |content: &mut ContentBuilder| {
+            under(content, FollowerLayer::new(link), |content| {
+                content.chunk(Arc::clone(&recording));
+            });
+        };
+        if arrived {
+            follow(&mut content);
+        }
+        under(&mut content, popup_layer(menu, 10.0), follow);
+        publish(root, content.finish())
+    };
+    writer.push(content(false));
+    owner.apply(SURFACE).expect("the menu applies");
+    let mut writer = owner.writer();
+    writer.push(content(true));
+    writer.push(place(leader, 30.0, 0.0));
+    owner.apply(SURFACE).expect("another follower arrives");
+    let version = owner.current();
+    assert_eq!(version.popup_changed(menu), Some(version.id()));
 }
