@@ -9,8 +9,8 @@ use std::rc::Rc;
 use flui_foundation::geometry::Rect;
 use flui_interaction::__runtime::mark_widget_owned;
 use flui_interaction::focus::{
-    EntryTarget, FocusAttachment, FocusCause, FocusManager, FocusNode, FocusNodeRegistration,
-    FocusRequestOutcome, FocusScopeNode, FocusTreeError, KeyEventResult,
+    EntryTarget, FocusAttachment, FocusCause, FocusDirection, FocusManager, FocusNode,
+    FocusNodeRegistration, FocusRequestOutcome, FocusScopeNode, FocusTreeError, KeyEventResult,
 };
 use flui_interaction::ids::FocusNodeId;
 use flui_platform::{
@@ -891,6 +891,10 @@ fn traversal_unit_contracts() {
     run_rows(&[
         ("a unit is one tab stop", unit_is_one_tab_stop),
         (
+            "an arrow leaves a unit and enters it through its entry",
+            an_arrow_leaves_a_unit_and_enters_it_through_its_entry,
+        ),
+        (
             "pending and unit entries focus the unit",
             pending_and_unit_entries_focus_the_unit,
         ),
@@ -936,6 +940,44 @@ fn unit_is_one_tab_stop() {
     );
     assert!(manager.focus_previous());
     assert!(fixture.before.has_primary_focus());
+}
+
+/// An arrow treats a unit as Tab does. From a row, the list around it is no place to go, though it
+/// reaches past the row on every side: the arrow leaves for the node beyond. From outside, the
+/// list is one candidate entered where its entry says, not at the row nearest to the arrow.
+///
+/// Red-check: make every node below the boundary a candidate. Down from the last row lands on the
+/// list, whose entry is that row again; Right from beside the last row lands on that row.
+fn an_arrow_leaves_a_unit_and_enters_it_through_its_entry() {
+    let fixture = list_fixture(None);
+    let ListFixture {
+        manager,
+        before,
+        list,
+        rows,
+        after,
+        ..
+    } = &fixture;
+    list.set_rect(Rect::from_xywh(0.0, 20.0, 100.0, 70.0));
+    let entered = Rc::new(Cell::new(2));
+    let _entry = list.register_traversal_entry(Rc::new({
+        let (rows, entered) = (rows.clone(), Rc::clone(&entered));
+        move || EntryTarget::Node(Rc::clone(&rows[entered.get()]))
+    }));
+    let _ = rows[2].request_focus();
+    assert!(manager.focus_in_direction(FocusDirection::Down));
+    assert!(after.has_primary_focus(), "Down leaves past the last row");
+
+    entered.set(0);
+    assert!(manager.focus_in_direction(FocusDirection::Up));
+    assert!(rows[0].has_primary_focus(), "Up enters through the entry");
+    assert!(manager.focus_in_direction(FocusDirection::Down));
+    assert!(rows[1].has_primary_focus(), "Down moves between the rows");
+
+    before.set_rect(Rect::from_xywh(-200.0, 40.0, 100.0, 10.0));
+    let _ = before.request_focus();
+    assert!(manager.focus_in_direction(FocusDirection::Right));
+    assert!(rows[0].has_primary_focus(), "Right enters it the same way");
 }
 
 fn pending_and_unit_entries_focus_the_unit() {
