@@ -181,6 +181,9 @@ impl Drop for NotificationDepthGuard<'_> {
     }
 }
 
+/// A focused node, or none, and its ancestors, innermost first.
+type FocusPath = SmallVec<[Rc<FocusNode>; 16]>;
+
 /// Makes a caught failure visible to nested owner cleanup without retaining
 /// that policy after the observer call has returned to its caller.
 pub(super) struct NotificationFailureGuard<'a> {
@@ -551,7 +554,7 @@ impl FocusManager {
         }
         self.count_transition();
         let previous = std::mem::replace(&mut *self.primary_focus.borrow_mut(), node.clone());
-        let mut previous_path = self.retell_path();
+        let (mut previous_path, _) = self.retell_path();
         if let Some(previous) = &previous {
             previous_path.retain(|told| !Rc::ptr_eq(told, previous));
         }
@@ -575,21 +578,21 @@ impl FocusManager {
             );
         });
         failure_guard.preserve(round.has_failure());
-        Self::notify_focus_nodes(previous.as_ref(), previous_path, node.as_ref(), round);
+        self.notify_focus_nodes(previous.as_ref(), previous_path, node.as_ref(), round);
         self.notify_listeners(previous, node, round);
     }
 
-    /// Record the primary focus and its ancestors as told, answering those told before that are
-    /// still alive.
-    fn retell_path(&self) -> SmallVec<[Rc<FocusNode>; 16]> {
+    /// Record the primary focus and its ancestors as told, answering the path told before, as far
+    /// as it is still alive, and this one.
+    fn retell_path(&self) -> (FocusPath, FocusPath) {
         let primary = self.primary_focus();
-        let path = primary.iter().flat_map(|primary| {
-            std::iter::once(Rc::downgrade(primary))
-                .chain(primary.ancestors().map(|ancestor| Rc::downgrade(&ancestor)))
-        });
-        let path = path.collect();
+        let current: FocusPath = primary
+            .iter()
+            .flat_map(|primary| std::iter::once(Rc::clone(primary)).chain(primary.ancestors()))
+            .collect();
+        let path = current.iter().map(Rc::downgrade).collect();
         let told = std::mem::replace(&mut *self.told_path.borrow_mut(), path);
-        told.iter().filter_map(Weak::upgrade).collect()
+        (told.iter().filter_map(Weak::upgrade).collect(), current)
     }
 
     /// The primary focus is another node, or none, from here on ([`Self::transitions`]).
@@ -760,9 +763,7 @@ impl FocusManager {
         let mut round = self.focus_round();
         {
             let _guard = NotificationDepthGuard::enter(&self.notification_depth);
-            let failure_guard = self.notification_failure_scope(round.has_failure());
             self.tell_path_change(&mut round);
-            failure_guard.preserve(round.has_failure());
         }
         if self.notification_depth.get() == 0 {
             self.drain_pending_focus_transitions(&mut round);
@@ -840,13 +841,13 @@ impl FocusManager {
     }
 
     fn notify_focus_nodes(
+        &self,
         previous: Option<&Rc<FocusNode>>,
-        mut previous_path: SmallVec<[Rc<FocusNode>; 16]>,
+        mut previous_path: FocusPath,
         new: Option<&Rc<FocusNode>>,
         round: &mut PanicRecovery,
     ) {
-        let mut new_path: SmallVec<[Rc<FocusNode>; 16]> =
-            new.into_iter().flat_map(|node| node.ancestors()).collect();
+        let mut new_path: FocusPath = new.into_iter().flat_map(|node| node.ancestors()).collect();
         // Ancestors above the lowest common ancestor remain focused across the
         // transition; popping the shared root suffix skips scanning them.
         while let (Some(a), Some(b)) = (previous_path.last(), new_path.last())
@@ -856,7 +857,7 @@ impl FocusManager {
             new_path.pop();
         }
 
-        let mut changed: SmallVec<[Rc<FocusNode>; 16]> = SmallVec::new();
+        let mut changed: FocusPath = SmallVec::new();
         for node in &previous_path {
             let id = node.id();
             if !new_path.iter().any(|candidate| candidate.id() == id)
@@ -880,6 +881,7 @@ impl FocusManager {
             }
         }
         for node in changed {
+            let _failure_guard = self.notification_round_guard(round);
             node.notify_listeners_in_round(&mut round.scope());
         }
     }
@@ -887,16 +889,16 @@ impl FocusManager {
     /// Tell the ancestors the primary focus left or got since its path was last told: the tree
     /// moved under it, and it stayed where it is.
     fn tell_path_change(&self, round: &mut PanicRecovery) {
-        let previous = self.retell_path();
-        let told = self.told_path.borrow().clone();
-        let current: SmallVec<[Rc<FocusNode>; 16]> =
-            told.iter().filter_map(Weak::upgrade).collect();
+        let (previous, current) = self.retell_path();
         let missing_from = |path: &[Rc<FocusNode>], node: &Rc<FocusNode>| {
             !path.iter().any(|other| Rc::ptr_eq(other, node))
         };
         let left = previous.iter().filter(|node| missing_from(&current, node));
         let entered = current.iter().filter(|node| missing_from(&previous, node));
         for node in left.chain(entered) {
+            // Latched for each node: what a listener does after another one failed preserves
+            // that failure.
+            let _failure_guard = self.notification_round_guard(round);
             node.notify_tree_change_in_round(&mut round.scope());
         }
     }
@@ -1427,7 +1429,7 @@ impl FocusManager {
         // The ancestors that were told of the focus hear before the node that had it. A
         // parentless node (the root scope parked on itself) is never notified, as
         // `FocusNode::notify_listeners` never notifies it.
-        let mut notified = self.retell_path();
+        let (mut notified, _) = self.retell_path();
         if previous.is_some() && !notified.is_empty() {
             notified.rotate_left(1);
         }

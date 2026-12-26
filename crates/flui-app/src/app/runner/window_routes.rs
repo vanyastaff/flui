@@ -36,7 +36,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
-use flui_platform::popup::PopupEvent;
+use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
     SurfaceChange, WindowHandler, WindowId,
@@ -146,6 +146,9 @@ struct Held {
     popups: VecDeque<(PopupId, PopupEvent)>,
 }
 
+/// What follows the surfaces of a window's popups.
+type PopupSurfaceRoute = Rc<dyn Fn(PopupId, PopupSurfaceChange)>;
+
 /// The runner's handler of one window: what each obligation does, pointed at
 /// the window's presentation once it exists. See the module doc.
 #[derive(Default)]
@@ -164,6 +167,9 @@ pub(crate) struct WindowRoutes {
     surface_changed: Slot<SurfaceChange, ()>,
     back_requested: Slot<(), ()>,
     popup: Slot<(PopupId, PopupEvent), ()>,
+    /// Shared, not taken out for a call: a popup may lose its surface from inside the call that
+    /// gives another one its own, and is destroyed as this returns.
+    popup_surface: RefCell<Option<PopupSurfaceRoute>>,
     held: RefCell<Held>,
 }
 
@@ -328,6 +334,20 @@ impl WindowRoutes {
         self.deliver_held_popups();
     }
 
+    /// Route the surfaces of the window's popups. None is there before the route: a popup is shown
+    /// by what the presentation mounts.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page shows no popup past its canvas")
+    )]
+    pub(crate) fn route_popup_surface(
+        &self,
+        route: impl Fn(PopupId, PopupSurfaceChange) + 'static,
+    ) {
+        let replaced = self.popup_surface.replace(Some(Rc::new(route)));
+        drop(replaced);
+    }
+
     /// Hand the held reports to the popup route, in order, as
     /// [`Self::deliver_held_inputs`] does input.
     fn deliver_held_popups(&self) {
@@ -424,6 +444,15 @@ impl WindowHandler for WindowRoutes {
         contained((), "window surface", || {
             if self.surface_changed.call(change).is_none() {
                 self.held.borrow_mut().surface = Some(change);
+            }
+        });
+    }
+
+    fn popup_surface_changed(&self, id: PopupId, change: PopupSurfaceChange) {
+        contained((), "popup surface", || {
+            let route = self.popup_surface.borrow().clone();
+            if let Some(route) = route {
+                route(id, change);
             }
         });
     }

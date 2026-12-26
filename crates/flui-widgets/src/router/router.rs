@@ -21,7 +21,6 @@ use flui_view::{BoxedView, BuildContextExt};
 use crate::navigator::lifecycle::{RetiredValues, Terminal};
 use crate::navigator::page_stack::{PageStack, PagesOf};
 
-use super::entry_result::EntryResult;
 use super::guard::{Guard, GuardFn, Navigation, NavigationCause};
 use super::handle::{RouterError, RouterHandle};
 use super::placement::{EntryPage, Follows, StartedRuns, entry_page};
@@ -30,6 +29,7 @@ use super::routable::Routable;
 use super::run::{EntryKey, Keys, RunKey, RunPath, RunRecord, Shown};
 use super::stack_core::StackCore;
 use crate::SizedBox;
+use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::{
     Navigator, NavigatorHandle, NavigatorObserver, PageHandle, PageRoute, RouteAnimation, RouteId,
     RouteTransitionsBuilder, WeakNavigatorHandle,
@@ -907,7 +907,7 @@ pub(super) struct RouterShared<R: Routable> {
     pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord>>,
     /// The result each entry pushed for one owns, completed once the entry
     /// has left the stack.
-    pub(super) results: RefCell<Vec<(EntryKey, Box<dyn EntryResult>)>>,
+    pub(super) results: RefCell<Vec<(EntryKey, Box<dyn AwaitedResult>)>>,
     pub(super) keys: Keys,
     /// Shared with every page's builder, so a new builder reaches pages
     /// already on the stack.

@@ -339,11 +339,14 @@ impl RasterHost {
             return [None, None];
         };
         let failed = std::mem::replace(&mut slot.panic, FirstPanic::new()).into_caught();
-        let mut left_out = FirstPanic::new();
-        if let Some(payload) = placed.sender.take_left_out_panic(slot.slot) {
-            left_out.record(payload);
+        let left_out = placed.sender.take_left_out_panic(slot.slot);
+        // Taken whether or not the window left one out itself, whose panic is the one reported.
+        let popups = self.take_popups_left_out(address);
+        let mut first = FirstPanic::new();
+        for payload in [left_out, popups].into_iter().flatten() {
+            first.record(payload);
         }
-        [failed, left_out.into_caught()]
+        [failed, first.into_caught()]
     }
 
     /// Where the context's device stands.

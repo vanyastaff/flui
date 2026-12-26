@@ -862,12 +862,12 @@ pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
 /// while consuming the key, and leaves the key to the host at an unguarded root.
 pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
     use flui_foundation::ChangeNotifier;
-    use flui_widgets::PopScope;
+    use flui_widgets::{PopOutcome, PopScope};
 
     let counts = Rc::new(Cell::new(0));
     let can_pop = Rc::new(Cell::new(false));
     let toggle = ChangeNotifier::new();
-    let outcomes: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let outcomes: Rc<RefCell<Vec<PopOutcome>>> = Rc::new(RefCell::new(Vec::new()));
 
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     let home_counts = Rc::clone(&counts);
@@ -883,8 +883,8 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
             let recorded = Rc::clone(&recorded);
             PopScope::new(control("home", &counts))
                 .can_pop(allow_pop.get())
-                .on_pop_invoked(move |_ctx, did_pop| {
-                    recorded.borrow_mut().push(did_pop);
+                .on_pop_invoked(move |_ctx, pop| {
+                    recorded.borrow_mut().push(pop.outcome());
                 })
                 .into_view()
                 .boxed()
@@ -918,7 +918,7 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
     );
     settle(&mut harness);
     assert_eq!(navigator.route_ids().len(), 1);
-    assert_eq!(*outcomes.borrow(), [false]);
+    assert_eq!(*outcomes.borrow(), [PopOutcome::Refused]);
 
     can_pop.set(true);
     toggle.notify_listeners();

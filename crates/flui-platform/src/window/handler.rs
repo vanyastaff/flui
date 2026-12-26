@@ -10,7 +10,7 @@
 
 use flui_foundation::PopupId;
 
-use crate::popup::PopupEvent;
+use crate::popup::{PopupEvent, PopupSurfaceChange};
 use crate::{DispatchEventResult, FrameRequest, PlatformInput};
 
 /// What a [`WindowHandler`] answers when its window is asked to close.
@@ -157,6 +157,16 @@ pub trait WindowHandler {
     /// it answers. A popup that left because its window was hidden, minimized
     /// or closed, or lost the capability, is not reported: the snapshot is.
     fn popup(&self, id: PopupId, event: PopupEvent);
+
+    /// Popup `id` of this window has a surface to be drawn on, or is about to lose it
+    /// (ADR-0536 §5).
+    ///
+    /// The host calls it on the thread that opened the window, not from the window's FIFO: a
+    /// renderer has let go of a surface when a
+    /// [`Release`](PopupSurfaceChange::Release) returns. It names every surface it showed in a
+    /// release before it destroys the native one, whoever closed the popup, the window's own close
+    /// among them.
+    fn popup_surface_changed(&self, id: PopupId, change: PopupSurfaceChange);
 }
 
 #[cfg(test)]

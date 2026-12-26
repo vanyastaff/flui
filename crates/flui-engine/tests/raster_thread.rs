@@ -636,9 +636,10 @@ fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
             .position(|call| matches!(call, SlotCall::Render(..)))
             .expect("the render ran");
         assert!(
-            calls[render_at + 1..]
-                .iter()
-                .all(|call| matches!(call, SlotCall::Detach(_))),
+            !calls[render_at + 1..].is_empty()
+                && calls[render_at + 1..]
+                    .iter()
+                    .all(|call| matches!(call, SlotCall::Detach(_))),
             "{status:?}: after the call it died during, the executor only takes its slots down: \
              {calls:?}"
         );

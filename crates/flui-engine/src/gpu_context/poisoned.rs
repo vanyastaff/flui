@@ -6,7 +6,7 @@ use std::any::Any;
 use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
 use flui_layer::SceneVersion;
 
-use super::{GpuContext, SlotDraw};
+use super::{GpuContext, draw::SlotDraw};
 use crate::executor::SlotId;
 use crate::painter::FramePainter;
 use crate::painter::poisoned::{EntryKind, Poisoned};

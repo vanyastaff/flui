@@ -373,7 +373,7 @@ fn a_kept_recording_in_a_layer_is_settled_in_every_frame() {
         let mut hits = 0;
         let (work, pixels) = bench.frame(|painter| {
             let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-            hits = crate::layers::walk::record_scene(
+            hits = crate::layers::recorder::record_scene(
                 scene.version(),
                 None,
                 crate::record::cache::CachePolicy::Enabled,

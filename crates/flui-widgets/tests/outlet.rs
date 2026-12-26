@@ -1292,7 +1292,7 @@ fn a_popup_that_navigates_as_an_edit_dismisses_it_is_followed() {
         move |_ctx, _animation, _secondary| {
             let navigates = Rc::clone(&navigates);
             PopScope::new(SizedBox::new(10.0, 10.0))
-                .on_pop_invoked(move |_ctx, _did_pop| navigates())
+                .on_pop_invoked(move |_ctx, _| navigates())
                 .boxed()
         },
     )));
@@ -1501,7 +1501,7 @@ fn go_cut_short(seen: &Rc<Seen>, t: &mut Tester) {
         seen.inner()
             .push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
                 PopScope::new(SizedBox::new(10.0, 10.0))
-                    .on_pop_invoked(|_ctx, _did_pop| fails())
+                    .on_pop_invoked(|_ctx, _| fails())
                     .boxed()
             })),
     );

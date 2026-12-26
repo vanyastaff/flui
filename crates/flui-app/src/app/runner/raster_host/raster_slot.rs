@@ -232,6 +232,9 @@ impl RasterSlot {
             return (settled, caught);
         }
         let address = self.address;
+        let _settled = self
+            .host
+            .try_with(|host| host.settle_popups(address, crate::app::runner::run_now()));
         let mut drained = self
             .host
             .settled
@@ -545,6 +548,11 @@ impl RasterSlot {
             })
             .unwrap_or(false);
 
+        // After the window's own frame, whose scene they show; before the reports, which a panic
+        // in one joins.
+        first.contain(|| {
+            let _drawn = self.host.try_with(|host| host.draw_popups(address, now));
+        });
         // Before the report, so a hook's panic is resumed with the frame's: an inline turn of
         // the frame drew the tick the report came with.
         first.absorb(self.settle_picture(ui_runtime));

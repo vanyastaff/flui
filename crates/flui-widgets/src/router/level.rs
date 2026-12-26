@@ -16,7 +16,6 @@ use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::RoutePath;
 use rustc_hash::FxHashMap;
 
-use super::entry_result::EntryResult;
 use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
 use super::recheck::Recheck;
@@ -25,6 +24,7 @@ use super::router::{Editing, RouterRetiredValues, RouterShared};
 use super::run::{EntryKey, RunKey, RunPlacement, RunRecord};
 use super::stack_core::StackCore;
 use crate::navigator::NavigatorObserver;
+use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::page_stack::PageStack;
 use crate::navigator::route::AnyResult;
 
@@ -90,7 +90,7 @@ pub(super) trait RunRouter {
         &self,
         run: RunKey,
         route: RouteValue,
-        result: Option<Box<dyn EntryResult>>,
+        result: Option<Box<dyn AwaitedResult>>,
     ) -> Result<(), RouterError>;
 
     fn replace_in(&self, run: RunKey, route: RouteValue) -> Result<(), RouterError>;
@@ -175,7 +175,7 @@ impl<R: Routable> RunRouter for RouterShared<R> {
         &self,
         run: RunKey,
         route: RouteValue,
-        result: Option<Box<dyn EntryResult>>,
+        result: Option<Box<dyn AwaitedResult>>,
     ) -> Result<(), RouterError> {
         self.push(own(route), Some(run), result)
     }

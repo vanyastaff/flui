@@ -4,10 +4,13 @@
 
 use std::rc::Rc;
 
+use smallvec::SmallVec;
+
 use super::handle::RouterError;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use super::run::{RunPath, Shown};
+use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::page_stack::PageStack;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{NavigatorHandle, ResultType, RouteId};
@@ -23,6 +26,29 @@ impl<R: Routable> RouterShared<R> {
         let first = stack.iter().position(stands_for)?;
         let last = stack.iter().rposition(stands_for)?;
         Some(first..=last)
+    }
+
+    /// The navigators of the `Outlet`s inside `route` that show the topmost
+    /// entry it stands for, innermost first; none for a page of an entry.
+    fn outlets_inside(&self, route: RouteId) -> SmallVec<[NavigatorHandle; 3]> {
+        let shown = self.pages.borrow().get(&route).copied();
+        let Some(Shown::Shell(run)) = shown else {
+            return SmallVec::new();
+        };
+        let Some(places) = self.places_of(route) else {
+            return SmallVec::new();
+        };
+        let runs = self
+            .stack
+            .borrow()
+            .get(*places.end())
+            .map_or_else(RunPath::new, |entry| entry.runs.clone());
+        runs.iter()
+            .rev()
+            .take_while(|held| **held != run)
+            .chain(std::iter::once(&run))
+            .filter_map(|&run| self.outlet_of(run))
+            .collect()
     }
 
     /// The place of the top entry.
@@ -82,25 +108,12 @@ impl<R: Routable> PageStack for RouterShared<R> {
         if places.start() != places.end() || Some(*places.end()) != self.top_place() {
             return false;
         }
-        let shown = self.pages.borrow().get(&route).copied();
-        let Some(Shown::Shell(run)) = shown else {
-            return true;
-        };
         // The page of the entry, and each shell between it and this one.
-        let inside = self.top_entry().map_or_else(RunPath::new, |top| {
-            top.runs
-                .into_iter()
-                .skip_while(|held| *held != run)
-                .collect()
-        });
-        inside
-            .iter()
-            .filter_map(|&run| self.outlet_of(run))
-            .all(|inner| {
-                inner
-                    .current()
-                    .is_none_or(|page| self.owns(page) && inner.lets_leave(page))
-            })
+        self.outlets_inside(route).iter().all(|inner| {
+            inner
+                .current()
+                .is_none_or(|page| self.owns(page) && inner.lets_leave(page))
+        })
     }
 
     fn is_top_page(&self, route: RouteId) -> bool {
@@ -143,19 +156,26 @@ impl<R: Routable> PageStack for RouterShared<R> {
 
     fn result_type(&self, route: RouteId) -> Option<ResultType> {
         let places = self.places_of(route)?;
-        let top = Rc::clone(&self.stack.borrow().get(*places.end())?.route);
-        Some(top.result_type())
+        let bottom = Rc::clone(&self.stack.borrow().get(*places.start())?.route);
+        Some(bottom.result_type())
     }
 
-    fn give_result(&self, route: RouteId, value: &mut Option<AnyResult>) -> bool {
-        let left = self
-            .places_of(route)
-            .and_then(|places| Some(self.stack.borrow().get(*places.end())?.key));
-        let Some(entry) = left else {
-            return false;
-        };
-        *value = value.take().and_then(|value| self.give(entry, value));
-        true
+    fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>> {
+        let places = self.places_of(route)?;
+        let entry = self.stack.borrow().get(*places.end())?.key;
+        let mut results = self.results.borrow_mut();
+        let place = results.iter().position(|(key, _)| *key == entry)?;
+        Some(results.remove(place).1)
+    }
+
+    fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+        self.outlets_inside(route)
+            .into_iter()
+            .filter_map(|inner| {
+                let page = inner.current().filter(|page| self.owns(*page))?;
+                Some((inner, page))
+            })
+            .collect()
     }
 
     fn maybe_pop(&self, route: RouteId) -> bool {
