@@ -2570,7 +2570,10 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
 
     let text = |size| TextSpan::styled("words", TextStyle::default().with_font_size(size));
     let mut paragraph = RenderParagraph::new(text(14.0), TextDirection::Ltr);
-    assert_eq!(paragraph.set_text(text(14.0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_text(text(14.0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
     assert_eq!(
         paragraph.set_text(text(20.0)),
         RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
@@ -14612,7 +14615,10 @@ fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
     let decorations = vec![Some(BoxDecoration::with_color(Color::RED))];
 
-    assert_eq!(table.set_border(Some(border)), RenderUpdateImpact::PAINT);
+    assert_eq!(
+        table.set_border(Some(border)),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
     assert_eq!(
         table.set_row_decorations(decorations),
         RenderUpdateImpact::PAINT
@@ -14626,7 +14632,15 @@ fn harness_table_with_a_row_index_is_a_row_of_nodes() {
     assert!(!config.is_semantics_boundary());
 
     let mut row = RenderTable::new(1);
-    let _ = row.set_row_index(std::num::NonZeroUsize::new(3));
+    let third = std::num::NonZeroUsize::new(3);
+    assert_eq!(
+        row.set_row_index(third),
+        flui_rendering::RenderUpdateImpact::SEMANTICS
+    );
+    assert_eq!(
+        row.set_row_index(third),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
     RenderBox::describe_semantics_configuration(&row, &mut config);
     assert_eq!(config.role(), SemanticsRole::Row);
     assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
@@ -14640,7 +14654,14 @@ fn harness_sliver_list_announces_all_its_items() {
     let collection = config.collection().expect("a set");
     assert_eq!(collection.count(), Some(7));
 
-    let _ = list.set_semantic_set(None);
+    let label = std::sync::Arc::from("Orders");
+    for impact in [
+        RenderUpdateImpact::SEMANTICS,
+        flui_rendering::RenderUpdateImpact::NONE,
+    ] {
+        assert_eq!(list.set_semantic_set(None), impact);
+        assert_eq!(list.set_collection_label(Some(&label)), impact);
+    }
     let mut config = SemanticsConfiguration::new();
     flui_rendering::traits::RenderSliver::describe_semantics_configuration(&list, &mut config);
     assert_eq!(config.collection(), None);
@@ -14686,9 +14707,18 @@ fn harness_table_draws_the_line_it_shares_with_another() {
 /// `max_lines` of zero is no limit, so setting it again changes nothing.
 fn harness_paragraph_max_lines_of_zero_changes_nothing() {
     let mut paragraph = RenderParagraph::new(TextSpan::new("text"), TextDirection::Ltr);
-    assert_eq!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
-    assert_ne!(paragraph.set_max_lines(Some(2)), RenderUpdateImpact::NONE);
-    assert_ne!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_max_lines(Some(0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_ne!(
+        paragraph.set_max_lines(Some(2)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_ne!(
+        paragraph.set_max_lines(Some(0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
 }
 
 /// A quarter turn keeps rectangles upright to the last bit, which the engine asks for before it
