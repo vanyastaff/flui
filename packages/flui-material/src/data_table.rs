@@ -1,5 +1,5 @@
-//! [`DataTable`] — a tabular data display with an optional leading
-//! selection checkbox column.
+//! [`DataTable`] and [`SliverDataTable`]: rows of data under column headings, with an optional
+//! leading selection checkbox column.
 //!
 //! # Composition: per-cell `InkWell`, not a row-spanning ink responder
 //!
@@ -198,7 +198,11 @@ impl DataRow {
 
 /// A Material Design data table: a heading row of [`DataColumn`] labels
 /// above [`DataRow`]s of [`DataCell`]s, with an optional leading selection
-/// checkbox column.
+/// checkbox column. Every row is built and laid out.
+///
+/// Take it for a table that is content: a handful of rows inside a card, sized by all of them. A
+/// table longer than the window is a [`SliverDataTable`], which builds the rows near the window and
+/// keeps the heading in sight.
 ///
 /// See [`DataTable`]'s docs for the M3 default token table, the layout strategy,
 /// and the named deferrals.
@@ -286,9 +290,8 @@ impl DataRow {
 ///   tied to the deferred sort feature.
 /// - **`DataTable` border and clip behavior** — the table always composes
 ///   with no clip and no `TableBorder`.
-/// - **Sticky headers** — a `DataTable` never scrolls independently of its
-///   heading row; this is a property of whatever scrolls a `DataTable`, not
-///   of the widget itself.
+/// - **Sticky headers**: a `DataTable` never scrolls independently of its
+///   heading row; the heading of a [`SliverDataTable`] stays in sight.
 /// - **Dense/`VisualDensity`** — no consumer wired to this crate yet,
 ///   matching every other selection control in this crate.
 #[derive(Clone, StatelessView)]

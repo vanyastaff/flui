@@ -609,6 +609,7 @@ support = [
     "RadioState",
     "RadioThemeData",
     "RippleConfiguration",
+    "RowSelection",
     "ScaffoldMessengerHandle",
     "ScaffoldMessengerState",
     "ScaffoldState",
@@ -649,8 +650,6 @@ carousel_view = ["CarouselView"]
 checkbox = ["Checkbox"]
 
 chip = ["Chip", "FilterChip"]
-
-data_table = ["DataTable"]
 
 dialog = ["AlertDialog", "Dialog"]
 

@@ -230,11 +230,14 @@ impl TableLook {
     }
 }
 
+/// Runs with what the heading's checkbox would show next.
+type HeadingCallback = Rc<dyn Fn(&mut EventContext<'_>, Option<bool>)>;
+
 /// The checkbox of the heading: what it shows, and what a tap on it does.
 pub(super) struct SelectAll {
     /// `None` when some rows are selected and others are not.
     pub(super) checked: Option<bool>,
-    pub(super) on_change: Rc<dyn Fn(&mut EventContext<'_>, Option<bool>)>,
+    pub(super) on_change: HeadingCallback,
 }
 
 // =============================================================================
@@ -571,7 +574,7 @@ fn wrap_selectable(
 #[track_caller]
 fn header_checkbox_cell(
     checked: Option<bool>,
-    on_change: Rc<dyn Fn(&mut EventContext<'_>, Option<bool>)>,
+    on_change: HeadingCallback,
     margin_start: f64,
     margin_end: f64,
     direction: TextDirection,

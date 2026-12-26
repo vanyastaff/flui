@@ -674,7 +674,8 @@ pub struct RadioThemeData {
     pub overlay_color: Option<StateColor>,
 }
 
-/// Overrides [`DataTable`](crate::DataTable)'s M3 token defaults, one field
+/// Overrides the M3 token defaults of [`DataTable`](crate::DataTable) and
+/// [`SliverDataTable`](crate::SliverDataTable), one field
 /// at a time — an unset field here still falls through to `DataTable`'s own
 /// M3 default table (see `data_table.rs`'s `DEFAULT_*` constants), it does
 /// not blank the whole slot.

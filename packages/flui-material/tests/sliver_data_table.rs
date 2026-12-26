@@ -367,10 +367,8 @@ pub fn the_widest_values_widen_the_columns() {
     t.finish();
     let mut t = mount(table().widest(vec![text_cell("9"), text_cell("one million and one")]));
     assert!(cell(&mut t, "Age").width() > without);
-    assert!(
-        t.find_all(&find::text("one million and one").all())
-            .is_empty()
-    );
+    let shown = t.find_all(&find::text("one million and one").all());
+    assert_eq!(shown.len(), 0, "{shown:?}");
     t.finish();
 }
 
