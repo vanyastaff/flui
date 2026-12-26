@@ -570,6 +570,14 @@ fn a_cut_page_that_shrinks_asks_for_its_new_size() {
     assert!(shows_none(&host), "nothing to show");
     assert!(!opener.is_on_top(), "and the route stays");
     assert_eq!(size_at(&mut host, 60.0), Size::new(80.0, 60.0));
+
+    // Its content goes in the frame that learns of the cut.
+    assert_eq!(size_at(&mut host, 400.0), Size::new(80.0, 400.0));
+    let grown = shown(&host);
+    height.set(0.0);
+    place(&mut host, &grown, cut, PlacementSide::Below);
+    assert!(shows_none(&host), "nothing to show");
+    assert_eq!(size_at(&mut host, 60.0), Size::new(80.0, 60.0));
 }
 
 /// A page of whole rows takes less than it is given, which is no reason to ask again.
