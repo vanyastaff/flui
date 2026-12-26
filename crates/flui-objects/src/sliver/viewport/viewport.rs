@@ -6,6 +6,8 @@
 //! zero-scroll line at `main_axis_extent * anchor` from the leading edge.
 //! `showOnScreen` and lazy child creation stay out of this file.
 
+use std::ops::Range;
+
 use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Rect, Size};
@@ -62,7 +64,6 @@ struct ViewportLayout {
     min_scroll_extent: f64,
     max_scroll_extent: f64,
     max_scroll_obstruction_extent: f64,
-    sliver_obstruction_extents: Vec<f64>,
     has_visual_overflow: bool,
     staged_positions: Vec<StagedPosition>,
 }
@@ -80,12 +81,7 @@ impl PassRecord for ViewportLayout {
         &mut self.staged_positions
     }
 
-    fn record_child(
-        &mut self,
-        slot: usize,
-        growth_direction: GrowthDirection,
-        geometry: &SliverGeometry,
-    ) {
+    fn record_child(&mut self, growth_direction: GrowthDirection, geometry: &SliverGeometry) {
         match growth_direction {
             GrowthDirection::Forward => {
                 self.max_scroll_extent += geometry.scroll_extent;
@@ -95,12 +91,6 @@ impl PassRecord for ViewportLayout {
             }
         }
         self.max_scroll_obstruction_extent += geometry.max_scroll_obstruction_extent;
-        // Slot-indexed (see `max_scroll_obstruction_extent_before`): each
-        // child is visited exactly once per accepted pass, so writing by its
-        // absolute index is correct whichever group the walk visits first.
-        if let Some(extent) = self.sliver_obstruction_extents.get_mut(slot) {
-            *extent = geometry.max_scroll_obstruction_extent;
-        }
         if geometry.has_visual_overflow {
             self.has_visual_overflow = true;
         }
@@ -357,31 +347,22 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         self.core.layout.max_scroll_obstruction_extent
     }
 
-    /// Total obstruction extent contributed by the slivers between `center`
-    /// and `child_index`, in growth-direction order.
+    /// The slivers laid out before the child at `child_index`, as a range of child indexes: from
+    /// the center to it, and for a child that grows in reverse, from it to the center.
     ///
-    /// A FORWARD child (`child_index >=
-    /// center`) sums indices `[center, child_index)`; a REVERSE child
-    /// (`child_index < center`) sums indices `(child_index, center)` — the
-    /// slivers *closer to center* than it, which for a reverse-growth child
-    /// are the ones at higher indices. `sliver_obstruction_extents` is
-    /// slot-indexed (written by absolute child index, not layout-walk
-    /// order — see `ViewportLayout::record_child`), so this reads correctly
-    /// regardless of which group `layout_child_sequence` visited first.
+    /// `None` when the last layout had no such child.
     #[inline]
     #[must_use]
-    pub fn max_scroll_obstruction_extent_before(&self, child_index: usize) -> Option<f64> {
-        let extents = &self.core.layout.sliver_obstruction_extents;
-        let len = extents.len();
+    pub fn laid_out_before(&self, child_index: usize) -> Option<Range<usize>> {
+        let len = self.core.layout.child_count;
         if child_index >= len {
             return None;
         }
-
         let center = self.center.unwrap_or(0).min(len.saturating_sub(1));
         Some(if child_index >= center {
-            extents[center..child_index].iter().sum()
+            center..child_index
         } else {
-            extents[child_index + 1..center].iter().sum()
+            child_index + 1..center
         })
     }
 
@@ -422,12 +403,6 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         layout.has_visual_overflow = false;
 
         let child_count = ctx.child_count();
-        // Slot-indexed (not layout-walk order): `record_child` writes
-        // `sliver_obstruction_extents[index]` directly, so
-        // `max_scroll_obstruction_extent_before` reads correctly regardless
-        // of which group — forward or reverse — this pass visits first.
-        layout.sliver_obstruction_extents.clear();
-        layout.sliver_obstruction_extents.resize(child_count, 0.0);
 
         let center = self.clamp_center(child_count);
 
@@ -533,7 +508,6 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
             layout.min_scroll_extent = 0.0;
             layout.max_scroll_extent = 0.0;
             layout.max_scroll_obstruction_extent = 0.0;
-            layout.sliver_obstruction_extents.clear();
             layout.has_visual_overflow = false;
             let _ = layout_offset.apply_content_dimensions(0.0, 0.0);
             self.core.scroll.offset.accept_layout(layout_offset)?;

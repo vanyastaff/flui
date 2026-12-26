@@ -346,11 +346,15 @@ impl HeldPointerQueue {
         debug_assert!(self.total_len() <= HELD_POINTER_CAPACITY);
     }
 
-    /// Remove hover motion only, retaining every contact epoch intact.
-    pub fn drop_hovers(&mut self) {
+    /// The pointer left the window: remove the hover motion it leaves behind there, and on what lies
+    /// in the window. A popup's stays, since its surface reports a leave of its own, and so does
+    /// every contact.
+    pub fn drop_window_hovers(&mut self) {
         let before = self.events.len();
-        self.events
-            .retain(|event| Self::motion_class(event) != Some(MotionClass::Hover));
+        self.events.retain(|held| {
+            Self::motion_class(held) != Some(MotionClass::Hover)
+                || !held.surface.is_left_with_window()
+        });
         let dropped = before.saturating_sub(self.events.len());
         self.counters.dropped_events = self.counters.dropped_events.saturating_add(dropped);
         if dropped != 0 {
@@ -1958,6 +1962,33 @@ mod tests {
         );
     }
 
+    /// A pointer that leaves the window leaves a hover held for a popup, whose surface tells of a
+    /// leave of its own.
+    ///
+    /// Red-check: drop the hover of every surface, and none is held.
+    fn a_leave_of_the_window_keeps_a_popups_held_hover() {
+        let popup = InputSurface::Popup(flui_foundation::PopupId::from_wire(
+            std::num::NonZeroU64::MIN,
+        ));
+        let mut queue = HeldPointerQueue::new(PresentationId::new(1));
+        queue.append_on(InputSurface::Window, hover(pointer(1), 1.0), false);
+        queue.append_on(popup, hover(pointer(2), 2.0), false);
+        queue.append_on(InputSurface::Window, down(pointer(3)), false);
+        queue.drop_window_hovers();
+        let held: Vec<_> = queue
+            .events
+            .iter()
+            .map(|held| (held.surface, held.pointer_id()))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (popup, Some(pointer(2))),
+                (InputSurface::Window, Some(pointer(3)))
+            ]
+        );
+    }
+
     #[test]
     fn held_input_reentry_matrix() {
         crate::table_test::run_table(
@@ -2023,6 +2054,10 @@ mod tests {
                 (
                     "a_replay_traces_how_many_events_it_finished_or_discarded",
                     a_replay_traces_how_many_events_it_finished_or_discarded as fn(),
+                ),
+                (
+                    "a_leave_of_the_window_keeps_a_popups_held_hover",
+                    a_leave_of_the_window_keeps_a_popups_held_hover as fn(),
                 ),
                 (
                     "held_motion_keeps_a_bounded_history",
