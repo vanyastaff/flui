@@ -96,6 +96,7 @@ mod orphaned_render_mount;
 mod owner_key_lookup_reentry;
 #[path = "support/owner_key_retirement.rs"]
 mod owner_key_retirement;
+mod pending_layout_marks;
 #[path = "persist.rs"]
 mod persist;
 #[path = "production_reconcile_emits.rs"]

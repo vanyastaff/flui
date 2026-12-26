@@ -567,6 +567,7 @@ impl WindowSource {
             self.shared.background_owed.set(true);
         }
         self.shared.screen.published(state.is_seen());
+        self.shared.popups.published(&state);
         let _ = self.states.commit(state, Phase::Open, |_| true);
     }
 
@@ -651,6 +652,7 @@ impl WindowSource {
     pub fn drain(&self) {
         let mut first = flui_foundation::panic::FirstPanic::new();
         first.contain(|| self.shared.follow_screen());
+        self.shared.take_displaced_popups(&mut first);
         if self.shared.background_owed.replace(false) && !self.shared.closed.get() {
             first.contain(|| self.shared.background_changed());
         }

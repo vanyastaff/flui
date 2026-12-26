@@ -25,10 +25,9 @@ impl GpuReplay {
     pub(super) fn render_card_scene3d_to_transient(
         &mut self,
         group: &CardScene3d,
-        card_surfaces: &mut [Option<IsolatedSurface>],
+        card_surfaces: &[IsolatedSurface],
         card_surface_indices: &[Option<u16>],
         viewport: SpatialViewport,
-        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         // Its uniform and its group of five.
@@ -48,20 +47,10 @@ impl GpuReplay {
         // Step 1: Rasterize deduplicated 2D `Picture` / `custom_shader` cards into transient textures.
         let mut rendered_cards =
             std::mem::take(&mut ctx.replay_resources.scene3d_mut().rendered_cards);
-        rendered_cards.clear();
-        for slot in card_surfaces.iter_mut() {
-            if let Some(sub) = slot.take() {
-                match self.rasterize_isolated_surface(sub, segment_pool.as_deref_mut(), ctx) {
-                    Ok(tex) => rendered_cards.push(Some(tex)),
-                    Err(err) => {
-                        rendered_cards.clear();
-                        ctx.replay_resources.scene3d_mut().rendered_cards = rendered_cards;
-                        return Err(err);
-                    }
-                }
-            } else {
-                rendered_cards.push(None);
-            }
+        if let Err(error) = self.rasterize_live_surfaces(card_surfaces, &mut rendered_cards, ctx) {
+            rendered_cards.clear();
+            ctx.replay_resources.scene3d_mut().rendered_cards = rendered_cards;
+            return Err(error);
         }
 
         let ReplayContext {
@@ -120,8 +109,7 @@ impl GpuReplay {
             let rendered_slot = card_surface_indices
                 .get(idx)
                 .and_then(|&s| s)
-                .and_then(|s_idx| rendered_cards.get(usize::from(s_idx)))
-                .and_then(Option::as_ref);
+                .and_then(|s_idx| rendered_cards.get(usize::from(s_idx)));
             let (tex_view, tex_range, is_premul) = if let Some(pooled) = rendered_slot {
                 (pooled.view().clone(), None, 1.0_f32)
             } else if let SurfaceContent::Image(ref img) = card.content {

@@ -42,9 +42,13 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::Rect;
 use flui_painting::styling::Color;
+use flui_platform::popup::PopupPlacement;
 use flui_view::{BoxedView, BuildContext};
 
+use super::anchored_page::PageAnchor;
 use super::binding::{RouteBindingSlot, TransitionGroup};
 use super::modal_route::{BarrierName, ModalRoute};
 use super::overlay_route::{
@@ -485,6 +489,58 @@ impl<T: 'static> PopupRoute<T> {
     #[must_use]
     pub fn barrier_dismissible(mut self, dismissible: bool) -> Self {
         self.modal = self.modal.barrier_dismissible(dismissible);
+        self
+    }
+
+    /// Hang the page from `anchor`, a rectangle in the coordinates of the
+    /// navigator's overlay, by `placement`, whose sides follow `direction`.
+    ///
+    /// Where the window can show the page past its edge, the page is on a popup
+    /// of its own, placed on the monitor the anchor is on. Elsewhere it stays
+    /// in the overlay, placed clear of the keyboard and the safe area. Its
+    /// theme, its focus and its semantics are the window's in both. A popup
+    /// goes with its route, and a route with its popup: a window that moves, is
+    /// resized or hidden, or a system that takes the popup away, removes the
+    /// route with no value and no exit transition.
+    ///
+    /// ```
+    /// use flui_foundation::TextDirection;
+    /// use flui_foundation::geometry::Rect;
+    /// use flui_widgets::prelude::*;
+    /// use flui_widgets::{PlacementSide, PopupPlacement, PopupRoute, Text};
+    ///
+    /// let button = Rect::from_ltwh(16.0, 40.0, 96.0, 32.0);
+    /// let route = PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
+    ///     Text::new("Saved").into_view().boxed()
+    /// })
+    /// .anchored(
+    ///     button,
+    ///     PopupPlacement::new(PlacementSide::Below).fallback(PlacementSide::Above),
+    ///     TextDirection::Ltr,
+    /// );
+    /// # let _ = route;
+    /// ```
+    #[must_use]
+    pub fn anchored(
+        mut self,
+        anchor: Rect,
+        placement: PopupPlacement,
+        direction: TextDirection,
+    ) -> Self {
+        self.modal = self.modal.anchored(PageAnchor {
+            anchor,
+            placement,
+            direction,
+        });
+        self
+    }
+
+    /// Keep an [`anchored`](Self::anchored) page in the overlay, inside the
+    /// window, though the window shows popups past its edge. A page that is
+    /// not anchored is in the overlay anyway.
+    #[must_use]
+    pub fn inside_window(mut self) -> Self {
+        self.modal = self.modal.inside_window();
         self
     }
 

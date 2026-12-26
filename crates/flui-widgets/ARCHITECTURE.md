@@ -1421,7 +1421,10 @@ panic reaches the caller. Unmounting the area removes its route.
 
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
-and down. `PopupPlacement` places it: inside the overlay
+and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
+window, on the monitor the anchor is on, where the window reports its screen, the route then going
+as the window moves, is resized or leaves the screen, or as that monitor goes (ADR-0536 §9);
+elsewhere inside the overlay
 less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
 trailing edge where it would run past the area, over the anchor where there
 is no room under it, and, with room on neither side, at its full size on the
@@ -3732,6 +3735,14 @@ The Router's state owns the one map of what each page shows,
 navigator and every `Outlet`'s; an `Outlet` holds its navigator, its page
 function and its transitions and no copy of the stack.
 
+A run whose child type has `#[nest]` variants holds runs of its own: an entry
+carries one `RunKey` per level, outermost first, and the navigator at depth `d`
+shows its page at that depth, the shell of its run there or the entry itself.
+The levels meet through `src/router/level.rs`: an entry's value crosses them
+erased, each `NestLevel` is the `LevelHost` of the level below it, and the
+Router answers them by `RunKey`, so no code names two levels' types beyond a
+parent and its child.
+
 The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a
 crate-private inherited `RunScope`. An `Outlet<C>` registers for the run of
@@ -3739,7 +3750,7 @@ the nearest `RunScope` in `init_state`, and again in
 `did_change_dependencies` when the scope names another run; the build that
 mounts the `Outlet`'s navigator seeds one page per entry of the run on it, from
 the entries as they are then, so a deep link opens the shell and its run in one
-frame (a level below the first is not built: `docs/gaps.md`), and
+frame, and
 an edit made before that build moves entries alone. An `Outlet` of
 another child type or under no shell shows nothing and is reported once
 with `tracing::error!`; so is a shell that mounts no `Outlet` at all by the end of the
@@ -3752,18 +3763,24 @@ An edit builds every page it adds first, then commits the entries, then
 brings each navigator to what they say it shows (`src/router/placement.rs`):
 user code that panics while a page is built (a route's `Clone`, `to_path` or
 label) leaves the stack and the pages as they were, though the popups `replace`
-and `go` pop first are gone. A sync of an
-`Outlet`'s navigator that such a panic cuts short is ended by the next push or
-pop. The pages shared
+and `go` pop first are gone. A page's scope or a popup's that panics as it
+leaves cuts the sync of its navigator and of those after it short: each stays
+marked `Follows::Behind`. The next edit, a `go` to the same location
+included, ends them all, and a system Back that takes such a page off does no
+more. What an edit retires (entries, runs, the results no page completes)
+runs user code too: it drops after the navigators follow, or in the unwind of
+a sync that was cut short. A scope may also navigate as its page
+leaves: the sync reads the entries again after each page. The pages shared
 from the bottom stay, one added on top is pushed, a replaced top page is
 replaced, pages above the shared part pop, and any other change replaces the
-tail. A push that continues the top run is a page of the run's `Outlet`, and
-the shell stays; the popups above the shell are popped first. A replacement
+tail. A push that continues runs of the top entry is a page of the innermost
+one's `Outlet`, and the shells stay; the popups above them are popped first. A replacement
 continues the run of the entry below the one it replaces, so a replaced
 bottom entry takes its shell with it. A pop a navigator makes reaches the
 stack through the Router's observer on that navigator: an `Entry` page
 forgets its entry, a `Shell` page every entry of its run. A Router pop takes
-a popup on the `Outlet`'s navigator before the run's top entry. A Back
+a popup before the run's top entry: one on the outer navigator, then one on an
+`Outlet`'s, outermost first. A Back
 descends into the `Outlet`'s navigator as into any navigator built in a
 page, so it pops the run's top entry first and the shell with the run's
 last. A page on a navigator built in another page is current only while
@@ -3804,8 +3821,9 @@ run does not pop itself.
 `an_outlet_whose_page_fails_to_build_hands_its_run_back`,
 `an_outlet_moved_to_another_shell_shows_that_run_alone`,
 `a_popup_that_navigates_as_an_edit_dismisses_it_is_followed`,
-`a_push_whose_route_opens_an_equal_run_while_its_page_is_built_joins_it` and
-`perf_a_nested_push_allocates_no_more_than_a_flat_push`.
+`a_push_whose_route_opens_an_equal_run_while_its_page_is_built_joins_it`,
+`perf_a_nested_push_allocates_no_more_than_a_flat_push`; and, for the levels
+below the first, every test of `tests/run_depth.rs`.
 
 ### A run's handle edits that run through the outer Router
 
@@ -3877,7 +3895,7 @@ swipe over a page is admitted, at its start and at its release, while the page
 stands for one entry and the page inside its `Outlet` lets it leave; at its
 release no popup may cover the page either, on any navigator; a release
 refused then settles the page back. When a run at the bottom of the stack gains its
-second entry or loses it, the outer pages build again, since the shell's back
+second entry or loses it, the pages that show its shells build again, since the shell's back
 button follows an entry its own navigator never hears of.
 
 **Rejected:** a count of local-history entries kept on the shell's route: a

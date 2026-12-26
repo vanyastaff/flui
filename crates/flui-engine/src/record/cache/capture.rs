@@ -415,7 +415,6 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
-            attachment_to_root: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -508,7 +507,6 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
-            attachment_to_root: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -629,7 +627,6 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
-            attachment_to_root: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -1228,7 +1225,6 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
-            attachment_to_root,
             clip_table,
             runs,
             record_error,
@@ -1259,7 +1255,7 @@ impl DrawSegment {
         // By their elements: what a recording charged its budget follows
         // the arenas' growth, which is not the IR.
         let text = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{attachment_to_root:?}{record_error:?}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{record_error:?}",
             &tess_batches[..],
             &resident_mesh_batches[..],
             &glyph_scissors[..],

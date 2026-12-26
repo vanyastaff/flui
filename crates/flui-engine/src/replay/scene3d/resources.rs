@@ -248,9 +248,9 @@ pub(crate) struct Scene3dResources {
     pub(super) parallel_encoding: bool,
     pub(super) opaque_cards: Vec<(bool, wgpu::BindGroup)>,
     pub(super) wboit_cards: Vec<(bool, wgpu::BindGroup)>,
-    pub(super) live_textures: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
+    pub(super) live_textures: Vec<crate::resources::texture_pool::PooledTexture>,
     pub(super) mat_views: Vec<MaterialViews>,
-    pub(super) rendered_cards: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
+    pub(super) rendered_cards: Vec<crate::resources::texture_pool::PooledTexture>,
     /// Viewports and card surfaces recorded at a side above the size limit
     /// since the last report (`RasterCounters::scene3d_viewports_clamped`).
     pub(super) viewports_clamped: u64,

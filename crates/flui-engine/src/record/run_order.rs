@@ -181,7 +181,7 @@ impl RunOrder {
             let joins = joins(segment, &run.kind);
             let last = latest[kind].as_mut().filter(|last| {
                 let first = &segment.runs[last.place];
-                last.joins && joins && follows(first, run) && cut_alike(segment, first, run)
+                last.joins && joins && follows(first, run) && cut_alike(first, run)
             });
             if let Some(last) = last {
                 let joined = last.ink.union(ink);
@@ -353,9 +353,8 @@ fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
 /// a chain its own scissor and slot are, so that no mask is read for either.
 /// The run then holds the chain of a draw with a slot, if it has one, which
 /// says that its draws are asked for theirs.
-fn cut_alike(segment: &DrawSegment, last: &RecordedRun, next: &RecordedRun) -> bool {
-    let in_its_draws =
-        |run: &RecordedRun| run.clip.form_through(segment.attachment_to_root) != ClipForm::Mask;
+fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
+    let in_its_draws = |run: &RecordedRun| run.clip.form() != ClipForm::Mask;
     last.clip == next.clip || (in_its_draws(last) && in_its_draws(next))
 }
 

@@ -31,7 +31,6 @@ pub(crate) struct GroupCompositeSpec<'a> {
     pub tint: [f32; 3],
     pub mode: BlendMode,
     pub clip: Option<&'a GroupClip>,
-    pub attachment_to_root: [f64; 6],
     pub scissor: crate::record::command_ir::ScissorRect,
     pub foreground_is_coverage: bool,
 }
@@ -54,13 +53,12 @@ impl GpuReplay {
             tint,
             mode,
             clip,
-            attachment_to_root,
             scissor,
             foreground_is_coverage,
         } = spec;
         let unclipped = ClipChain::default();
         let chain = clip.map_or(&unclipped, |clip| &clip.chain);
-        let form = match chain.form_through(attachment_to_root) {
+        let form = match chain.form() {
             // A clip that holds the group whole cuts none of its pixels.
             ClipForm::Slot
                 if chain
@@ -103,8 +101,7 @@ impl GpuReplay {
         let binding = if form == ClipForm::Mask {
             // A group's chain already holds its inherited scissor (the damage
             // among it) as a leaf, so the chain's own bounds crop this mask.
-            self.prepare_clip_binding_with_mapping(
-                attachment_to_root,
+            self.prepare_clip_binding(
                 chain,
                 super::clip::MaskFootprint::from_scissor(
                     None,

@@ -198,13 +198,8 @@ fn rectangle(right: f64) -> ClipContours {
         )
         .expect("within budget");
     let mut contours = ClipContours::default();
-    clip.contours_into(
-        glam::DAffine2::IDENTITY,
-        (32, 32),
-        usize::MAX,
-        &mut contours,
-    )
-    .expect("finite");
+    clip.contours_into(glam::DVec2::ZERO, (32, 32), usize::MAX, &mut contours)
+        .expect("finite");
     contours
 }
 
