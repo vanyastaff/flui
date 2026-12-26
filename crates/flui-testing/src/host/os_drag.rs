@@ -29,6 +29,7 @@ impl std::fmt::Debug for HeadlessOsDrags {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HeadlessOsDrags")
             .field("end", &self.end)
+            .field("at_start", &self.at_start)
             .field("started", &self.started)
             .field("running", &self.running.borrow().len())
             .finish_non_exhaustive()
@@ -55,6 +56,7 @@ impl HeadlessOsDrags {
     /// Take over every later drag as it starts, as iOS and a browser do, and keep it running until
     /// [`finish`](Self::finish).
     pub fn start_with_the_drag(&self) {
+        self.end.set(None);
         self.at_start.set(true);
     }
 

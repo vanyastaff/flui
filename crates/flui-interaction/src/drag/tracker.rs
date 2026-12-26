@@ -256,7 +256,7 @@ impl DropTracker {
             .borrow()
             .entered
             .iter()
-            .any(|entered| entered.is_announced())
+            .any(Entered::is_announced)
     }
 
     /// Move the drag to `hits` (innermost first) at `global`. Receivers no longer
@@ -314,7 +314,7 @@ impl DropTracker {
             leaving.extend(
                 previous
                     .into_iter()
-                    .filter(|entered| entered.is_announced())
+                    .filter(Entered::is_announced)
                     .map(|entered| (entered.key, entered.receiver)),
             );
             state.entered = current;
