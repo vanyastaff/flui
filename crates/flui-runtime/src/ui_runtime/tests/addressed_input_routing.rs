@@ -288,6 +288,48 @@ pub(crate) fn focus_loss_drops_a_held_open_contact_before_it_replays() {
     assert_eq!(log.cancels.get(), 0);
 }
 
+/// A mouse move over the content with no button held, and its pointer.
+fn mouse_hover() -> (
+    flui_interaction::events::PointerEvent,
+    flui_platform::input::pointer::PointerSource,
+) {
+    let mut hover = flui_interaction::events::make_move_event_for_id(
+        flui_interaction::ids::PointerId::try_from(3_u64).expect("nonzero"),
+        Offset::new(4.0, 6.0),
+        PointerKind::Mouse,
+    )
+    .expect("finite test position");
+    let flui_interaction::events::PointerEvent::Move(update) = &mut hover else {
+        unreachable!("the move helper builds a move")
+    };
+    update.buttons = flui_interaction::events::pointer::PointerButtons::NONE;
+    let pointer = update.pointer;
+    (hover, pointer)
+}
+
+/// A hover held before the first commit goes with the pointer that leaves the window: the commit
+/// replays none, so nothing stays hovered under a pointer that is elsewhere.
+///
+/// Red-check: leave the queue as it is, and the hover replays.
+pub(crate) fn a_leave_of_the_window_drops_its_held_hover() {
+    let (ui_runtime, id, _log) = listener_ui_runtime(true);
+    let presentation = ui_runtime.presentations.get(id).expect("installed");
+    let (hover, pointer) = mouse_hover();
+    ui_runtime.enter(|ui_runtime| {
+        ui_runtime.handle_input_addressed(id, PlatformInput::Pointer(hover));
+        ui_runtime.handle_window_hover_addressed(id, true);
+    });
+    assert!(
+        !presentation.held_pointer_input().borrow().is_empty(),
+        "the hover waits for the first commit, and an enter leaves it"
+    );
+    ui_runtime.enter(|ui_runtime| ui_runtime.handle_window_hover_addressed(id, false));
+    commit_and_count_open_routes(&ui_runtime, id);
+    presentation.gestures().flush_pending_moves();
+    let tracker = presentation.gestures().mouse_tracker();
+    assert_eq!(tracker.source_position(&pointer), None);
+}
+
 /// A hover an embedded surface reported before the first commit is held,
 /// then replays to that surface: the window's own hover stays untouched.
 pub(crate) fn a_held_embedded_hover_replays_to_its_surface() {
@@ -301,17 +343,7 @@ pub(crate) fn a_held_embedded_hover_replays_to_its_surface() {
     let embedded = ui_runtime
         .embed_surface(id, root)
         .expect("a surface identity");
-    let mut hover = flui_interaction::events::make_move_event_for_id(
-        flui_interaction::ids::PointerId::try_from(3_u64).expect("nonzero"),
-        Offset::new(4.0, 6.0),
-        PointerKind::Mouse,
-    )
-    .expect("finite test position");
-    let flui_interaction::events::PointerEvent::Move(update) = &mut hover else {
-        unreachable!("the move helper builds a move")
-    };
-    update.buttons = flui_interaction::events::pointer::PointerButtons::NONE;
-    let pointer = update.pointer;
+    let (hover, pointer) = mouse_hover();
     ui_runtime.enter(|ui_runtime| {
         ui_runtime.handle_input_on(id, embedded, PlatformInput::Pointer(hover));
     });

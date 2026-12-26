@@ -657,8 +657,7 @@ impl TextInputOwner {
                 .map(|active| Rc::clone(&active.client.store))
         };
         if let Some(store) = outgoing {
-            self.end_composition(&store, &mut calls);
-            calls.retire_parking(&self.gate, store);
+            self.complete_in_place(store, &mut calls);
             // The outgoing store's commit may have closed the owner.
             if let Err(error) = self.ensure_open() {
                 if let Some(payload) = calls.into_failure() {
@@ -984,25 +983,28 @@ impl TextInputOwner {
                 .push_back(HostOp::Complete(store));
             self.apply_host_ops(&mut calls, HostTurn::Own);
         } else {
-            // The platform forgets its preedit first, so its input method
-            // never commits again what the store commits in place. A
-            // platform that panics or reenters still has the store commit.
-            // The call reaches application code whose grants park failures,
-            // and may close this owner: the clone is released inside the
-            // scope, not by the commit's unwind.
-            if let Some(platform) = self.push_platform() {
-                let _ = calls.run_parking(&self.gate, || platform.discard_composition());
-                release_platform(platform, &mut calls);
-            }
-            // The commit settles a grant, which may park an owner failure.
-            // It is queued behind the shut gate inside a frame, and behind
-            // the running grant when asked for from inside one on this store,
-            // gate open or not: the store is then owed its anchor, or the
-            // close, whichever comes first.
-            self.end_composition(&store, &mut calls);
-            calls.retire_parking(&self.gate, store);
+            self.complete_in_place(store, &mut calls);
         }
         calls.resume();
+    }
+
+    /// End the composition of a push or storeless backend's `store`, and release it.
+    ///
+    /// The platform forgets its preedit first, so its input method never commits again what the store
+    /// commits in place, nor sends it to the field that comes next. A platform that panics or reenters
+    /// still has the store commit. The call reaches application code whose grants park failures, and
+    /// may close this owner: the clone is released inside the scope, not by the commit's unwind.
+    fn complete_in_place(&self, store: Rc<dyn TextStore>, calls: &mut OwnerCalls) {
+        if let Some(platform) = self.push_platform() {
+            let _ = calls.run_parking(&self.gate, || platform.discard_composition());
+            release_platform(platform, calls);
+        }
+        // The commit settles a grant, which may park an owner failure. It is queued behind the shut
+        // gate inside a frame, and behind the running grant when asked for from inside one on this
+        // store, gate open or not: the store is then owed its anchor, or the close, whichever comes
+        // first.
+        self.end_composition(&store, calls);
+        calls.retire_parking(&self.gate, store);
     }
 
     /// End the composition of `store` in place, and owe the store a run of what waits in it then: the
@@ -1837,7 +1839,11 @@ mod tests {
             DetachOutcome::Stale
         );
         assert!(owner.is_attached(second));
-        assert_eq!(platform.calls(), [PlatformCall::Allowed(true)]);
+        assert_eq!(
+            platform.calls(),
+            [PlatformCall::Allowed(true), PlatformCall::Discard],
+            "the replaced field's preedit goes, and the input method stays on"
+        );
 
         assert_eq!(
             handle.detach(second).expect("owner open"),
@@ -1845,7 +1851,11 @@ mod tests {
         );
         assert_eq!(
             platform.calls(),
-            [PlatformCall::Allowed(true), PlatformCall::Allowed(false)]
+            [
+                PlatformCall::Allowed(true),
+                PlatformCall::Discard,
+                PlatformCall::Allowed(false)
+            ]
         );
     }
 }
