@@ -165,6 +165,14 @@ fn focus_transition_contracts() {
             a_focused_node_that_moves_tells_both_parents,
         ),
         (
+            "a_close_after_a_failed_focus_listener_keeps_the_failure",
+            a_close_after_a_failed_focus_listener_keeps_the_failure,
+        ),
+        (
+            "a_request_from_the_parent_a_focused_node_left_waits_for_the_move",
+            a_request_from_the_parent_a_focused_node_left_waits_for_the_move,
+        ),
+        (
             "a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up",
             a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up,
         ),
@@ -506,6 +514,57 @@ fn a_focused_node_that_moves_tells_both_parents() {
     heard.borrow_mut().clear();
     let _ = g.beside.request_focus();
     assert_eq!(*heard.borrow(), [("second", false)]);
+}
+
+/// A listener that closes the manager after another node's listener panicked in the same delivery
+/// runs a close that keeps that panic: nobody hears of the close, and the panic is what leaves the
+/// call. The same for a node that moves and for a focus that does.
+///
+/// Red-check: deliver every node under the failure state the round began with, and the close tells
+/// another node: the one that closes it, again, or the one that is still to hear.
+fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
+    let changes: [fn(&Grouped); 2] = [
+        |g| g.attachment.reparent(&g.second).expect("moves"),
+        |g| {
+            let _ = g.beside.request_focus();
+        },
+    ];
+    for (moves, change) in [true, false].into_iter().zip(changes) {
+        let g = grouped();
+        let closer = if moves { &g.second } else { &g.node };
+        let last = if moves { &g.node } else { &g.beside };
+        let (heard, _listening) = hear_focus(&[("closer", closer), ("last", last)]);
+        let _failing = g.first.subscribe(|| panic!("first failed"));
+        let manager = Rc::downgrade(&g.manager);
+        let _closing = closer.subscribe(move || manager.upgrade().expect("alive").close());
+
+        let failure = catch_unwind(AssertUnwindSafe(|| change(&g))).expect_err("resumes");
+        assert_eq!(failure.downcast_ref::<&str>(), Some(&"first failed"));
+        assert!(g.manager.is_closed());
+        assert_eq!(*heard.borrow(), [("closer", moves)]);
+    }
+}
+
+/// A parent that asks for the focus elsewhere as a focused node leaves it is served once both
+/// parents heard of the move, and the parent the node got hears the focus go again.
+///
+/// Red-check: tell the parents outside a notification, and the request is applied before the new
+/// parent hears the focus come.
+fn a_request_from_the_parent_a_focused_node_left_waits_for_the_move() {
+    let g = grouped();
+    let (edges, _edges) = record_edges(&g.manager);
+    let beside = Rc::clone(&g.beside);
+    let _asking = g.first.subscribe(move || {
+        let _ = beside.request_focus();
+    });
+    let (heard, _listening) = hear_focus(&[("first", &g.first), ("second", &g.second)]);
+    g.attachment.reparent(&g.second).expect("moves");
+    assert!(g.beside.has_primary_focus());
+    assert_eq!(
+        *heard.borrow(),
+        [("first", false), ("second", true), ("second", false)]
+    );
+    assert_eq!(*edges.borrow(), [(Some(g.node.id()), Some(g.beside.id()))]);
 }
 
 /// A focused node that moves under a parent whose descendants cannot take focus gives the focus

@@ -23,7 +23,6 @@
 //! navigator, and the app builds on it.
 
 mod edit;
-mod entry_result;
 mod guard;
 mod handle;
 mod level;

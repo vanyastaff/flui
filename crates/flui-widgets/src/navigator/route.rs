@@ -41,6 +41,8 @@ use std::num::NonZeroU64;
 use flui_animation::AnimationRunFuture;
 use flui_foundation::{AtomicIdMint, IdExhausted};
 
+use super::awaited_result::{AwaitedResult, LeavingResult, claimed};
+use super::pop_scope::PopOutcome;
 use super::result::{Completer, ResultType, RouteResult};
 
 /// A pop result, erased — and carrying the name of what was erased.
@@ -67,6 +69,11 @@ impl AnyResult {
     /// The type of the value the caller supplied.
     pub(crate) fn result_type(&self) -> ResultType {
         self.result_type
+    }
+
+    /// The value, for a reader that knows the type it asks for.
+    pub(crate) fn as_any(&self) -> &dyn Any {
+        &*self.value
     }
 
     /// Its `type_name`.
@@ -97,7 +104,7 @@ impl fmt::Debug for AnyResult {
 }
 
 /// A caller-supplied result that reached no route, or reached one that could not
-/// take it — carried out of the history's locked section and reported there.
+/// take it, reported once the history's borrow is released.
 ///
 /// **Why this is a value and not a `tracing` call at the site.** An `AnyResult`
 /// wraps a value the *caller* supplied, so dropping it runs user `Drop`; and a
@@ -229,7 +236,7 @@ impl RouteSettings {
 pub(crate) enum RoutePopDisposition {
     /// Pop the route.
     Pop,
-    /// Refuse, and tell the route (`on_pop_invoked(false)`).
+    /// Refuse, and tell the route (`PopOutcome::Refused`).
     DoNotPop,
     /// Not ours to handle — let an ancestor, or the system, deal with it.
     Bubble,
@@ -353,7 +360,9 @@ pub trait Route: 'static {
     /// The route below this one changed.
     fn did_change_previous(&mut self, previous: Option<RouteId>) {}
 
-    /// A pop was attempted; called with `true` after a real pop.
+    /// A pop was attempted, and `outcome` says how it ended. `result` is the
+    /// value the route left with, lent before it reaches whoever awaits it;
+    /// `None` when it left with none, and when the pop was refused.
     ///
     /// # Runs inside the flush, under the navigator's history borrow
     ///
@@ -363,7 +372,7 @@ pub trait Route: 'static {
     /// pure read such as `can_pop()`. Record what you need and act on it later
     /// (a `PopScope`'s `on_pop_invoked` is delivered *outside* the lock for
     /// exactly this reason, and is the hook user code should prefer).
-    fn on_pop_invoked(&mut self, did_pop: bool) {}
+    fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {}
 
     /// The route left the stack for good; release its resources.
     fn dispose(&mut self) {}
@@ -379,10 +388,6 @@ impl UndeliveredResult {
     }
 }
 
-/// A result's completion, prepared under the history borrow and run after it is
-/// released. Owner-local; it runs no route lifecycle hook.
-pub(crate) type TerminalResultCompletion = Box<dyn FnOnce()>;
-
 /// The framework's view of a route, with `Output` erased.
 ///
 /// Object-safe by construction: no associated type, no generics, and the only
@@ -394,13 +399,14 @@ pub(crate) trait ErasedRoute {
     /// never-installed route outright.
     fn is_installed(&self) -> bool;
 
-    /// Whether the pop completer has fired.
+    /// Whether the route's result was claimed: it left the stack with it, or
+    /// its navigator unmounted.
     fn is_completed(&self) -> bool;
 
-    /// The completion with no value that a still-pending result is owed when its
-    /// navigator unmounts, prepared under the history borrow and run after it is
-    /// released. `None` once the result has completed.
-    fn terminal_result_completion(&mut self) -> Option<TerminalResultCompletion>;
+    /// Claim the result with no value, as a navigator that unmounts owes every
+    /// route still on it. `None` once it was claimed. The caller drops it with
+    /// the history borrow released.
+    fn claim_result(&mut self) -> Option<Box<dyn AwaitedResult>>;
 
     /// The type of the value this route delivers: its `Output`.
     fn result_type(&self) -> ResultType;
@@ -414,24 +420,19 @@ pub(crate) trait ErasedRoute {
     fn did_add(&mut self);
     fn did_replace(&mut self, previous: Option<RouteId>);
 
-    /// `Route.didPop(result)`: completes the future and returns `true`, or
-    /// refuses and returns `false` without completing.
-    ///
-    /// Any mismatched result comes back rather than being reported here — see
-    /// [`UndeliveredResult`].
-    fn did_pop(&mut self, result: Option<AnyResult>) -> (bool, Option<UndeliveredResult>);
+    /// `Route.didPop(result)`: leaves with `result`, or refuses and hands it
+    /// back.
+    fn did_pop(&mut self, result: Option<AnyResult>) -> Result<LeavingResult, Option<AnyResult>>;
 
-    /// `Route.didComplete(result)`: completes the future with
-    /// `result ?? current_result`. Idempotent.
-    ///
-    /// Any mismatched result comes back rather than being reported here — see
-    /// [`UndeliveredResult`].
-    fn did_complete(&mut self, result: Option<AnyResult>) -> Option<UndeliveredResult>;
+    /// `Route.didComplete(result)`: leaves with `result ?? current_result`.
+    /// The caller completes the claimed result once the history borrow is
+    /// released.
+    fn did_complete(&mut self, result: Option<AnyResult>) -> LeavingResult;
 
     fn did_pop_next(&mut self, popped: RouteId);
     fn did_change_next(&mut self, next: Option<RouteId>);
     fn did_change_previous(&mut self, previous: Option<RouteId>);
-    fn on_pop_invoked(&mut self, did_pop: bool);
+    fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>);
     fn dispose(&mut self);
 }
 
@@ -439,16 +440,19 @@ pub(crate) trait ErasedRoute {
 pub(crate) struct RouteRecord<R: Route> {
     id: RouteId,
     route: super::lifecycle::Terminal<R>,
-    completer: super::lifecycle::Terminal<Completer<R::Output>>,
+    /// `None` once the result was claimed.
+    completer: super::lifecycle::Terminal<Option<Completer<R::Output>>>,
     installed: bool,
 }
 
+/// A result still unclaimed, as after a panic in the route's own hook, ends
+/// with no value.
 impl<R: Route> Drop for RouteRecord<R> {
     fn drop(&mut self) {
         let route = self.route.withdraw();
-        let completer = self.completer.withdraw();
+        let awaited = super::lifecycle::Terminal::new(self.claim_result());
         drop(route);
-        drop(completer);
+        drop(awaited);
     }
 }
 
@@ -476,7 +480,7 @@ impl<R: Route> RouteRecord<R> {
         let record = Self {
             id,
             route: super::lifecycle::Terminal::new(route),
-            completer: super::lifecycle::Terminal::new(completer),
+            completer: super::lifecycle::Terminal::new(Some(completer)),
             installed: false,
         };
         (Box::new(record), result)
@@ -493,17 +497,11 @@ impl<R: Route> ErasedRoute for RouteRecord<R> {
     }
 
     fn is_completed(&self) -> bool {
-        self.completer.is_completed()
+        self.completer.is_none()
     }
 
-    fn terminal_result_completion(&mut self) -> Option<TerminalResultCompletion> {
-        if self.completer.is_completed() {
-            return None;
-        }
-        let completer = Completer::clone(&self.completer);
-        Some(Box::new(move || {
-            completer.complete(None);
-        }))
+    fn claim_result(&mut self) -> Option<Box<dyn AwaitedResult>> {
+        self.completer.take().map(claimed)
     }
 
     fn result_type(&self) -> ResultType {
@@ -543,51 +541,33 @@ impl<R: Route> ErasedRoute for RouteRecord<R> {
         self.route.did_replace(previous);
     }
 
-    fn did_pop(&mut self, result: Option<AnyResult>) -> (bool, Option<UndeliveredResult>) {
-        if !self.route.did_pop() {
-            // Refused. The result was never delivered, and it is the caller's
-            // value, so it goes back out rather than being dropped under the lock.
-            return (false, result.map(UndeliveredResult::no_target));
+    fn did_pop(&mut self, result: Option<AnyResult>) -> Result<LeavingResult, Option<AnyResult>> {
+        if self.route.did_pop() {
+            Ok(self.did_complete(result))
+        } else {
+            Err(result)
         }
-        (true, self.did_complete(result))
     }
 
-    fn did_complete(&mut self, result: Option<AnyResult>) -> Option<UndeliveredResult> {
-        if self.completer.is_completed() {
-            return result.map(UndeliveredResult::no_target);
-        }
-
-        // `result ?? current_result`. The fallback applies only when no
-        // result was supplied, never in place of one of another type.
-        let mut undelivered = None;
-        let value = match result {
-            None => self.route.current_result(),
-            Some(erased) => {
-                // The pop-result type-erasure boundary. A heterogeneous route stack
-                // cannot carry each route's `Output`, so `pop` erases and the owning
-                // record downcasts back (ADR-0019).
-                let typed = erased.downcast::<R::Output>();
-                match typed {
-                    Ok(value) => Some(value),
-                    Err(value) => {
-                        // Neither reported nor dropped here: this runs inside the
-                        // flush, under the history borrow, and both a `tracing`
-                        // subscriber and the value's own `Drop` are user code that
-                        // may re-enter the navigator.
-                        undelivered = Some(UndeliveredResult::TypeMismatch {
-                            route: self.id,
-                            expected: self.result_type(),
-                            value,
-                        });
-                        None
-                    }
-                }
-            }
+    fn did_complete(&mut self, result: Option<AnyResult>) -> LeavingResult {
+        // `result ?? current_result`. The fallback applies only when no result
+        // was supplied, never in place of one of another type.
+        let value = if self.is_completed() {
+            result
+        } else {
+            let value = result.or_else(|| self.route.current_result().map(AnyResult::new));
+            let typed = value
+                .as_ref()
+                .and_then(|value| value.as_any().downcast_ref::<R::Output>()); // the pop-result type-erasure boundary (ADR-0019)
+            self.route.did_complete(typed);
+            value
         };
-
-        self.route.did_complete(value.as_ref());
-        self.completer.complete(value);
-        undelivered
+        LeavingResult {
+            route: self.id,
+            expected: self.result_type(),
+            value,
+            awaited: self.claim_result(),
+        }
     }
 
     fn did_pop_next(&mut self, popped: RouteId) {
@@ -602,8 +582,8 @@ impl<R: Route> ErasedRoute for RouteRecord<R> {
         self.route.did_change_previous(previous);
     }
 
-    fn on_pop_invoked(&mut self, did_pop: bool) {
-        self.route.on_pop_invoked(did_pop);
+    fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {
+        self.route.on_pop_invoked(outcome, result);
     }
 
     fn dispose(&mut self) {
@@ -640,6 +620,8 @@ pub(super) fn route_identity_exhaustion_preserves_history_authority() {
         assert_eq!(history.ids(), vec![older, last]);
     }
     assert!(history.remove_route(older, None));
+    // The navigator applies the outcome; the results complete with it.
+    drop(history.take_outcome());
     assert_eq!(older_result.try_take(), Some(None));
     assert_eq!(history.current(), Some(last));
     assert_eq!(

@@ -324,7 +324,8 @@ impl NavigatorHandle {
         mutate: impl FnOnce(&mut RouteHistory) -> V,
         commit: impl FnOnce() -> O,
     ) -> (V, O) {
-        let (value, retired, undelivered) = self.shared.mutate_committing(mutate, commit);
+        let (value, retired, undelivered) =
+            self.shared.mutate_committing(operation, mutate, commit);
         report_undelivered(operation, undelivered);
         (value, retired)
     }

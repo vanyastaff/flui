@@ -253,7 +253,8 @@ hands placement to the system.
 - `flui-platform`: `a_placement_takes_its_preferred_side_when_it_fits`, `a_placement_falls_back_in_order`,
   `a_placement_that_shrinks_fits_on_its_roomiest_side`,
   `a_placement_that_overlaps_reports_that_it_covers_its_anchor` and
-  `a_placement_maps_to_the_positioner_it_means` over every side, alignment and direction, naming each
+  `a_placement_maps_to_the_positioner_it_means` over every side, alignment and direction, and
+  `a_positioner_says_what_may_change_and_drops_the_rest`, naming each
   field a positioner drops.
 - `flui-widgets`, through scenarios over the headless host with a named screen:
   `a_menu_at_the_window_edge_opens_past_it` (the page on a surface, past the edge, in the opening
@@ -284,6 +285,7 @@ hands placement to the system.
 - `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles`.
 - `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
   `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`,
+  `a_press_on_a_popup_chooses_the_item_under_it`,
   `a_menu_is_drawn_on_the_surface_of_its_popup`, `a_page_is_drawn_for_its_own_changes_and_for_its_surface`,
   `a_page_that_was_not_shown_is_drawn_again_at_its_deadline`,
   `a_page_is_drawn_again_on_a_new_device`, `a_popup_follows_its_window`,
@@ -296,7 +298,8 @@ hands placement to the system.
   `a_page_changes_as_a_recording_leaves_its_effect`.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
-- `flui-native`: `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
+- `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
+  `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
   `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs` and
   `a_window_closes_its_popups_before_itself` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the

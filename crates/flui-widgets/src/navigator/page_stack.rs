@@ -7,6 +7,7 @@
 
 use std::rc::{Rc, Weak};
 
+use super::awaited_result::AwaitedResult;
 use super::navigator::NavigatorHandle;
 use super::result::ResultType;
 use super::route::{AnyResult, RouteId};
@@ -31,15 +32,18 @@ pub(crate) trait PageStack {
     /// returns, when `result` holds a value of another type.
     fn pop(&self, route: RouteId, result: &mut Option<AnyResult>) -> Result<bool, ResultType>;
 
-    /// What the top entry `route` stands for returns; `None` for a route that
-    /// is no page of this stack.
+    /// What `route` returns when it leaves: the type of its entry, or, for a
+    /// shell, of the bottom entry, which leaves with it. `None` for a route
+    /// that is no page of this stack.
     fn result_type(&self, route: RouteId) -> Option<ResultType>;
 
-    /// Give the value to the result of the entry that leaves with the page
-    /// `route`, which was popped with it. Leaves it when nobody waits for a
-    /// value of its type. Answers whether `route` is a page of this stack.
-    /// Runs no code of the application.
-    fn give_result(&self, route: RouteId, value: &mut Option<AnyResult>) -> bool;
+    /// Take the result of the entry that leaves with the page `route`; `None`
+    /// when nobody waits for one. Runs no code of the application.
+    fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>>;
+
+    /// The pages inside `route`, innermost first, that leave with it: the ones
+    /// the `Outlet`s of a shell show for its last entry.
+    fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)>;
 
     /// Ask the top entry to leave, honouring the scopes of its pages, while
     /// `route` stands for it. Answers whether the request was handled.
@@ -83,5 +87,5 @@ pub(super) fn stack_of(navigator: &NavigatorHandle, route: RouteId) -> Option<Rc
 
 /// The `Output` of a page of a stack: it has no value, so whatever the page is
 /// popped with goes to the entry it shows, which owns the result
-/// ([`PageStack::give_result`]).
+/// ([`PageStack::claim_result`]).
 pub(crate) enum OfEntry {}

@@ -88,6 +88,16 @@ impl PageHandle {
         self.route
     }
 
+    /// The type of the value this route returns when it leaves; `None` once it
+    /// is gone.
+    pub(super) fn result_type(&self) -> Option<ResultType> {
+        let navigator = self.mounted()?;
+        match stack_of(&navigator, self.route) {
+            Some(stack) => stack.result_type(self.route),
+            None => navigator.result_type(self.route),
+        }
+    }
+
     /// The mounted navigator owning this route, if it is still alive.
     #[must_use]
     pub(super) fn navigator_handle(&self) -> Option<NavigatorHandle> {
