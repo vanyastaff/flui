@@ -241,20 +241,20 @@ pub(super) struct SelectAll {
 }
 
 // =============================================================================
-// Style resolution — widget -> theme -> M3 default, pure and unit-testable
+// Style resolution: widget -> theme -> M3 default, pure and unit-testable
 // (mirrors `crate::divider::resolve_style`).
 // =============================================================================
 
-/// [`DataTable`]'s theme-resolved geometry/color/text-style — see
+/// [`DataTable`]'s theme-resolved geometry/color/text-style: see
 /// [`resolve_style`]'s doc comment for the cascade.
 pub(super) struct ResolvedDataTableStyle {
     pub(super) decoration: Option<BoxDecoration>,
-    /// The widget/theme `dataRowColor` override cascade — `None` when
+    /// The widget/theme `dataRowColor` override cascade: `None` when
     /// neither tier set one (distinct from "resolves to no color for these
     /// states", which is `Some` wrapping a property that itself returns
     /// `None`). Used BOTH for each row's background (with the M3 selected-row
     /// default layered under it) and for the row `InkWell`'s overlay color
-    /// (WITHOUT that default — see [`DataTable`]'s docs' overlay note).
+    /// (WITHOUT that default: see [`DataTable`]'s docs' overlay note).
     pub(super) data_row_color: Option<RowColorProperty>,
     /// The M3 default row-color resolver: `Selected` -> `primary@8%`, else
     /// no color. Always present (unlike `data_row_color`).
@@ -262,7 +262,7 @@ pub(super) struct ResolvedDataTableStyle {
     pub(super) data_row_min_height: f64,
     pub(super) data_row_max_height: f64,
     pub(super) data_text_style: TextStyle,
-    /// The heading row's resolved background color — pre-resolved against
+    /// The heading row's resolved background color: pre-resolved against
     /// the empty state set (a heading row has no per-state variation).
     pub(super) heading_row_color: Option<Color>,
     pub(super) heading_row_height: f64,
@@ -405,7 +405,7 @@ fn default_row_color(primary: Color) -> RowColorProperty {
 
 /// A data row's resolved background color for `states`: the widget/theme
 /// `data_row_color` cascade if it resolves to a color for these states, else
-/// `default_row_color` — this is the value `build` passes as
+/// `default_row_color`: this is the value `build` passes as
 /// [`row_decoration`]'s `color` argument for every data row.
 fn resolve_row_color(
     data_row_color: Option<&RowColorProperty>,
@@ -432,7 +432,7 @@ fn row_states(selected: bool, is_disabled: bool) -> WidgetStates {
 }
 
 // =============================================================================
-// Column-width / layout resolution — pure and unit-testable.
+// Column-width / layout resolution: pure and unit-testable.
 // =============================================================================
 
 /// The index of `columns`' only non-numeric column, or `None` when there
@@ -451,7 +451,7 @@ fn only_text_column(columns: &[DataColumn]) -> Option<usize> {
 }
 
 /// The [`TrackSize`] for `column`: its own override if set, else the
-/// default heuristic — `Intrinsic { flex: Some(1.0) }` for the sole
+/// default heuristic: `Intrinsic { flex: Some(1.0) }` for the sole
 /// non-numeric column, `Intrinsic { flex: None }` otherwise.
 fn column_table_width(
     column: &DataColumn,
@@ -552,7 +552,7 @@ fn row_decoration(
 // =============================================================================
 
 /// Wraps `content` in an [`InkWell`] bound to `on_tap`, applying `overlay`
-/// only when the widget/theme cascade set one — an unset cascade leaves
+/// only when the widget/theme cascade set one: an unset cascade leaves
 /// `InkWell`'s own "paints nothing extra" default in place rather than
 /// forcing a color. See [`ResolvedDataTableStyle::data_row_color`]'s doc
 /// comment.
@@ -612,7 +612,7 @@ fn row_checkbox_cell(
         .boxed();
 
     let wrapped = match on_select_changed {
-        // One control for assistive technology: the padding toggles what the checkbox does.
+        // Merged, or a cell that is a node of its own takes the padding's tap for an action.
         Some(handler) => MergeSemantics::new()
             .child(wrap_selectable(
                 content,
@@ -627,7 +627,7 @@ fn row_checkbox_cell(
 
 /// A heading cell: the column's label, end-aligned when [`DataColumn::numeric`]
 /// and start-aligned otherwise, at the resolved heading text style and row
-/// height (sorting arrow omitted — see [`DataTable`]'s docs).
+/// height (sorting arrow omitted: see [`DataTable`]'s docs).
 fn header_cell(
     label: BoxedView,
     numeric: bool,
