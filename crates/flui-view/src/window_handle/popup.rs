@@ -460,10 +460,13 @@ impl Shared {
         entry.stage.set(Stage::Emptied(last));
         let mut first = FirstPanic::new();
         let closed = first.contain(|| self.close_popup(entry.id)) == Some(true);
-        if closed {
-            entry.window.replace(None);
-        } else if entry.stage.get() == Stage::Emptied(last) {
-            entry.stage.set(Stage::Asked(last));
+        // Unless what ran inside the call showed the popup again or took it away.
+        if entry.stage.get() == Stage::Emptied(last) {
+            if closed {
+                entry.window.replace(None);
+            } else {
+                entry.stage.set(Stage::Asked(last));
+            }
         }
         first.resume();
         closed
@@ -561,6 +564,10 @@ impl WindowSource {
         }
         let mut first = FirstPanic::new();
         for entry in open {
+            // What hears that one was refused may close the window.
+            if self.shared.closed.get() {
+                break;
+            }
             if let Some(corner) = corner(entry.id) {
                 first.contain(|| self.shared.follow_popup(&entry, corner, &state));
             }
