@@ -1757,6 +1757,18 @@ fn gesture_lifecycle_matrix() {
             arena_ownership::a_swept_earlier_generation_keeps_the_next_contacts_successors,
         ),
         (
+            "a_waiting_fallback_wins_once_its_preferred_member_is_gone",
+            arena_ownership::a_waiting_fallback_wins_once_its_preferred_member_is_gone,
+        ),
+        (
+            "a_successor_votes_until_its_contact_is_handed_off",
+            arena_ownership::a_successor_votes_until_its_contact_is_handed_off,
+        ),
+        (
+            "hover_freezes_under_a_drag_a_long_press_handed_over",
+            arena_ownership::hover_freezes_under_a_drag_a_long_press_handed_over,
+        ),
+        (
             "sequenced_successor_fails_with_its_hold",
             arena_ownership::sequenced_successor_fails_with_its_hold,
         ),

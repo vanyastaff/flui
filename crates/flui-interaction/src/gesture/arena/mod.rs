@@ -185,7 +185,10 @@ struct Carried {
     /// The resolved contest that carried it, as observers name it.
     contest: GestureContest,
     member: Weak<dyn GestureArenaMember>,
+    /// Whether it asked for the contact, before the hold won or since.
     requested: bool,
+    /// Whether it moves: it latches the contact it is given.
+    moves: bool,
     feeder: Option<ContactFeeder>,
 }
 
@@ -581,17 +584,44 @@ impl GestureArenaEntry {
         disposition: GestureDisposition,
         recovery: &mut RecoveryScope<'_>,
     ) {
-        let (Some(slot), Some(member)) = (self.slot.upgrade(), self.member.upgrade()) else {
+        self.vote_with_recovery(disposition.into(), None, recovery);
+    }
+
+    /// Cast this member's vote on its contest, or on the contact its hold already won for it.
+    /// `excluded` is told no verdict of its own.
+    fn vote_with_recovery(
+        &self,
+        vote: Vote,
+        excluded: Option<&Weak<dyn GestureArenaMember>>,
+        recovery: &mut RecoveryScope<'_>,
+    ) {
+        let Some(member) = self.member.upgrade() else {
+            return;
+        };
+        if let Some(mut verdicts) = self.arena.vote_carried(vote, |carried| self.names(carried)) {
+            if let Some(excluded) = excluded {
+                verdicts.retain(|(member, ..)| !Weak::ptr_eq(member, excluded));
+            }
+            self.arena
+                .deliver_without_candidate(member, verdicts, recovery);
+            return;
+        }
+        let Some(slot) = self.slot.upgrade() else {
             return;
         };
         self.arena.resolve_entry_notifying(
             self.contest.pointer(),
             &slot,
             member,
-            disposition,
-            None,
+            vote,
+            excluded,
             recovery,
         );
+    }
+
+    /// Whether `carried` is this entry's member, kept admitted from this entry's contest.
+    fn names(&self, carried: &Carried) -> bool {
+        carried.contest == self.contest && Weak::ptr_eq(&carried.member, &self.member)
     }
 
     /// Claim the contact for a moving member that crossed its slop, with the
@@ -612,17 +642,7 @@ impl GestureArenaEntry {
         displacement: Offset<f64>,
         recovery: &mut RecoveryScope<'_>,
     ) {
-        let (Some(slot), Some(member)) = (self.slot.upgrade(), self.member.upgrade()) else {
-            return;
-        };
-        self.arena.resolve_entry_notifying(
-            self.contest.pointer(),
-            &slot,
-            member,
-            Vote::ClaimMotion(displacement),
-            None,
-            recovery,
-        );
+        self.vote_with_recovery(Vote::ClaimMotion(displacement), None, recovery);
     }
 
     /// Withdraw an already locally retired member without rejecting its later contact.
@@ -633,17 +653,7 @@ impl GestureArenaEntry {
     }
 
     pub(crate) fn reject_without_self_with_recovery(&self, recovery: &mut RecoveryScope<'_>) {
-        let (Some(slot), Some(member)) = (self.slot.upgrade(), self.member.upgrade()) else {
-            return;
-        };
-        self.arena.resolve_entry_notifying(
-            self.contest.pointer(),
-            &slot,
-            member,
-            GestureDisposition::Rejected,
-            Some(&self.member),
-            recovery,
-        );
+        self.vote_with_recovery(Vote::Reject, Some(&self.member), recovery);
     }
 
     /// Retire membership without executing user code from an owner's destructor.
@@ -652,6 +662,11 @@ impl GestureArenaEntry {
         if self.arena.shared.owner_closed.get() {
             return;
         }
+        self.arena
+            .shared
+            .carried
+            .borrow_mut()
+            .retain(|carried| !self.names(carried));
         let Some(slot) = self.slot.upgrade() else {
             return;
         };
@@ -1213,6 +1228,14 @@ impl GestureArena {
             .any(|pointer| live(*pointer))
     }
 
+    /// A moving member owns `pointer`'s continuing contact from here on.
+    fn latch_motion(&self, pointer: PointerId) {
+        let mut latches = self.shared.contacts.motion_latches.borrow_mut();
+        if !latches.contains(&pointer) {
+            latches.push(pointer);
+        }
+    }
+
     /// `pointer`'s contact ended: its motion latch, if any, is released.
     pub(crate) fn release_motion_latch(&self, pointer: PointerId) {
         self.shared
@@ -1447,19 +1470,8 @@ impl GestureArena {
             // claim or as the lone member.
             let latches = resolution != Resolution::Terminal
                 && winner.is_some_and(|winner| data.moves(&Rc::downgrade(winner)));
-            if latches
-                && !self
-                    .shared
-                    .contacts
-                    .motion_latches
-                    .borrow()
-                    .contains(&pointer)
-            {
-                self.shared
-                    .contacts
-                    .motion_latches
-                    .borrow_mut()
-                    .push(pointer);
+            if latches {
+                self.latch_motion(pointer);
             }
             let pending = data.resolve(winner, resolution);
             (pending, std::mem::take(&mut data.carried))
@@ -1474,6 +1486,7 @@ impl GestureArena {
                 contest: slot.contest(),
                 member: carried.member,
                 requested: carried.requested,
+                moves: carried.moves,
                 feeder: carried.feeder,
             }));
         pending
@@ -1527,12 +1540,52 @@ impl GestureArena {
             GestureDisposition::Accepted,
             RejectionReason::Defeated,
         );
+        if chosen.moves {
+            self.latch_motion(pointer);
+        }
         if let Some(feeder) = &chosen.feeder {
             feeder.hand_off();
         }
         verdicts.push((chosen.member, GestureDisposition::Accepted, chosen.contest));
         self.deliver(verdicts);
         true
+    }
+
+    /// Take the vote of a successor its hold's win kept admitted, which `named` finds: its contest
+    /// is resolved, and what it says now counts at the hand-off. A refusal ends its membership and
+    /// answers the verdict owed to it. `None` when `named` finds no such successor.
+    fn vote_carried(
+        &self,
+        vote: Vote,
+        named: impl Fn(&Carried) -> bool,
+    ) -> Option<CarriedVerdicts> {
+        let mut carried = self.shared.carried.borrow_mut();
+        let index = carried.iter().position(named)?;
+        if vote != Vote::Reject {
+            carried[index].requested = true;
+            let successor = carried[index].clone();
+            drop(carried);
+            self.shared
+                .observers
+                .record(|| GestureObservation::Claimed {
+                    contest: successor.contest,
+                    member: ObservedMember::new(successor.member),
+                });
+            return Some(CarriedVerdicts::new());
+        }
+        let refused = carried.remove(index);
+        drop(carried);
+        self.record_carried(
+            &refused,
+            GestureDisposition::Rejected,
+            RejectionReason::Withdrew,
+        );
+        let verdict = (
+            refused.member,
+            GestureDisposition::Rejected,
+            refused.contest,
+        );
+        Some(CarriedVerdicts::from_iter([verdict]))
     }
 
     /// Remove the carried successors `ended` selects: their contact reached
@@ -2110,6 +2163,35 @@ impl GestureArena {
         Self::dispatch_pending_with_recovery(context, pending, contest, recovery);
     }
 
+    /// Deliver a carried successor's verdict, its caller's snapshot `candidate` released first as
+    /// [`Self::dispatch_with_recovery`] does.
+    fn deliver_without_candidate(
+        &self,
+        candidate: Rc<dyn GestureArenaMember>,
+        verdicts: CarriedVerdicts,
+        recovery: &mut RecoveryScope<'_>,
+    ) {
+        Self::retire_member_with_recovery(&self.shared.recovery, candidate, recovery);
+        Self::deliver_with_recovery(&self.shared.recovery, verdicts, recovery);
+    }
+
+    /// `member`'s vote on `pointer`'s contact when no contest for it is open: one its hold won for
+    /// it, or nothing.
+    fn vote_after_the_contest(
+        &self,
+        pointer: PointerId,
+        member: Rc<dyn GestureArenaMember>,
+        vote: Vote,
+    ) {
+        let identity = Rc::downgrade(&member);
+        let verdicts = self.vote_carried(vote, |carried| {
+            carried.contest.pointer() == pointer && Weak::ptr_eq(&carried.member, &identity)
+        });
+        self.run_owned_recovery(|scope| {
+            self.deliver_without_candidate(member, verdicts.unwrap_or_default(), scope);
+        });
+    }
+
     /// Accept gesture for a member - the member wants to handle this gesture.
     ///
     /// If arena is open, stores as eager winner (wins when arena closes).
@@ -2128,6 +2210,7 @@ impl GestureArena {
             return;
         }
         let Some(slot) = self.current_slot(pointer) else {
+            self.vote_after_the_contest(pointer, member, Vote::Accept);
             return;
         };
         let follow_up = self.claim(&slot, &mut slot.data.borrow_mut(), &member, None);
@@ -2145,6 +2228,9 @@ impl GestureArena {
     /// Prefer using [`GestureArenaEntry::resolve`] instead of this method.
     pub fn reject(&self, pointer: PointerId, member: &Rc<dyn GestureArenaMember>) {
         let Some(slot) = self.current_slot(pointer) else {
+            if !self.shared.owner_closed.get() {
+                self.vote_after_the_contest(pointer, Rc::clone(member), Vote::Reject);
+            }
             return;
         };
         self.resolve_entry(pointer, &slot, member.clone(), GestureDisposition::Rejected);
@@ -2198,6 +2284,9 @@ impl GestureArena {
             return;
         }
         let Some(slot) = self.current_slot(pointer) else {
+            if let Some(winner) = winner {
+                self.vote_after_the_contest(pointer, winner, Vote::Accept);
+            }
             return;
         };
         if let Some(candidate) = &winner {
@@ -2842,11 +2931,13 @@ impl GestureArena {
                 orphaned.push((slot.contest(), orphans));
             }
             match follow_up {
-                ArenaFollowUp::DeferDefault => self.queue_default_resolution(slot.pointer, &slot),
+                ArenaFollowUp::DeferDefault | ArenaFollowUp::ResolveInFavorOf(_) => {
+                    self.queue_default_resolution(slot.pointer, &slot)
+                }
                 ArenaFollowUp::RemoveEmpty => {
                     self.remove_exact_slot(slot.pointer, &slot);
                 }
-                _ => {}
+                ArenaFollowUp::None => {}
             }
         }
         let queued = std::mem::take(&mut *self.shared.deferred.borrow_mut());
