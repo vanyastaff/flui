@@ -294,7 +294,9 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
-use flui_semantics::{SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, Toggled};
+use flui_semantics::{
+    SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, SetSize, Toggled,
+};
 use live_paint::{
     ELEVATION, FILL, OneValue, SHADOW, SurfacePaint, SurfaceSource, Written, live, one_value, set,
 };
@@ -14645,6 +14647,12 @@ fn harness_table_with_a_row_index_is_a_row_of_nodes() {
     assert_eq!(config.role(), SemanticsRole::Row);
     assert_eq!(config.row_index(), third);
     assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
+
+    assert_eq!(row.set_row_index(None), RenderUpdateImpact::SEMANTICS);
+    let mut config = SemanticsConfiguration::new();
+    RenderBox::describe_semantics_configuration(&row, &mut config);
+    assert_eq!(config.row_index(), None);
+    assert!(!config.is_semantics_boundary());
 }
 
 /// Until something else is declared, the set that a lazy sliver announces is all its items, under
@@ -14671,6 +14679,19 @@ fn harness_sliver_lists_announce_all_their_items() {
             let mut config = SemanticsConfiguration::new();
             sliver.describe_semantics_configuration(&mut config);
             assert_eq!((config.label(), config.collection()), (None, None));
+            // Nobody is told the name of what is no set, until it is one again.
+            let label = std::sync::Arc::from("Invoices");
+            assert_eq!(
+                sliver.set_collection_label(Some(&label)),
+                RenderUpdateImpact::NONE
+            );
+            assert_eq!(
+                sliver.set_semantic_set(Some(SetSize::Known(9))),
+                RenderUpdateImpact::SEMANTICS
+            );
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            assert_eq!(config.label(), Some("Invoices"));
         }};
     }
     use flui_rendering::traits::RenderSliver as _;
