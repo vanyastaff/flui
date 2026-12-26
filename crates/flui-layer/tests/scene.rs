@@ -9,8 +9,8 @@ use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, DamageRegion, FollowerLayer, FullReason, Layer,
-    LayerLink, LeaderLayer, OpacityLayer, Placement, ResyncReason, SceneError, SceneNode,
-    SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey,
+    LayerLink, LeaderLayer, OpacityLayer, Placement, PopupLayer, ResyncReason, SceneError,
+    SceneNode, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey,
 };
 use flui_painting::paint::{BlendMode, FilterLength, FilterQuality, ImageFilter, TextureId};
 use flui_painting::styling::Color;
@@ -105,6 +105,51 @@ pub(crate) fn a_patch_is_empty_until_an_op_is_buffered() {
         owner.writer().is_empty(),
         "an applied patch leaves none behind"
     );
+}
+
+/// A version finds the page of a popup under its root, the later of two that name one popup, and
+/// none once nothing shows it. Fails if a patch leaves a replaced content's popups in the index,
+/// takes out another node's, or a node the root does not reach counts.
+pub(crate) fn a_version_finds_the_page_of_a_popup() {
+    let ids = flui_foundation::IdMint::new();
+    let id = || ids.next().expect("a fresh mint issues");
+    let (menu, submenu): (flui_foundation::PopupId, _) = (id(), id());
+    let page = |popup, width| {
+        let mut content = BoundaryContent::builder();
+        let layer = PopupLayer::new(popup, Rect::from_xywh(0.0, 0.0, width, 10.0));
+        content.push_effect(layer, owner_id(), 0);
+        content.pop_effect();
+        Arc::new(content.finish())
+    };
+    let found = |owner: &SceneOwner, popup| {
+        let version = owner.current();
+        version
+            .popup(popup)
+            .map(|(at, layer)| (at.node, layer.page().width()))
+    };
+    let (mut owner, leaves) = owner_with_leaves(3);
+    assert_eq!(found(&owner, menu), None);
+    let pages = [(leaves[0], menu, 10.0), (leaves[1], submenu, 20.0)];
+    let shown = pages.map(|(leaf, popup, width)| publish(leaf, page(popup, width)));
+    apply(&mut owner, shown).expect("the pages apply");
+    assert_eq!(found(&owner, menu), Some((leaves[0], 10.0)));
+    assert_eq!(found(&owner, submenu), Some((leaves[1], 20.0)));
+
+    // Another node takes the menu's page, then the first gives it up.
+    apply(&mut owner, [publish(leaves[2], page(menu, 30.0))]).expect("a page applies");
+    assert_eq!(found(&owner, menu), Some((leaves[2], 30.0)));
+    apply(&mut owner, [publish(leaves[0], empty())]).expect("an empty content applies");
+    assert_eq!(found(&owner, menu), Some((leaves[2], 30.0)));
+
+    let mut writer = owner.writer();
+    let unattached = writer.mint_node();
+    writer.push(publish(unattached, page(menu, 40.0)));
+    owner.apply(SURFACE).expect("an unattached node applies");
+    assert_eq!(found(&owner, menu), Some((leaves[2], 30.0)));
+
+    apply(&mut owner, [publish(leaves[2], empty())]).expect("an empty content applies");
+    assert_eq!(found(&owner, menu), None);
+    assert_eq!(found(&owner, submenu), Some((leaves[1], 20.0)));
 }
 
 /// A version clears to the background its patch set (ADR-0469 §1): the same

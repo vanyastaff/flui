@@ -322,6 +322,10 @@ fn scene_apply_contract() {
         "scene_apply_contract",
         &[
             (
+                "a_version_finds_the_page_of_a_popup",
+                s::a_version_finds_the_page_of_a_popup,
+            ),
+            (
                 "a_patch_is_empty_until_an_op_is_buffered",
                 s::a_patch_is_empty_until_an_op_is_buffered,
             ),

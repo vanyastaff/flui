@@ -148,7 +148,7 @@ fn the_surface_of_a_popup_shows_its_page_alone() {
         .expect("the frame renders");
     holds(&mut capture, page, BLUE, NOTHING);
 
-    let mut ids = IdMint::new();
+    let ids = IdMint::new();
     ids.next().expect("the id of the popup above");
     let other = PopupView::new(ids.next().expect("a second id"), scale);
     capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
