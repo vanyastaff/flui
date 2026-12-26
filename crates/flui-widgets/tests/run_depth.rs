@@ -1156,3 +1156,19 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     app.settle();
     assert_eq!(router.stack(), [&stack[..2], &[AppRoute::Home]].concat());
 }
+
+#[test]
+fn a_back_that_places_the_page_a_panic_kept_off_the_screen_takes_no_entry() {
+    let below = [AppRoute::Home, shop(1, ShopRoute::Front)];
+    for carts in [1, 2] {
+        let mut stack = below.to_vec();
+        stack.extend((0..carts).map(|_| shop(1, ShopRoute::Cart)));
+        let mut app = App::open(stack);
+        go_cut_short(&mut app, "cart", "/shop/1/item/7");
+        assert!(app.back(), "{carts}: handled");
+        app.settle();
+        let router = handle(&app.seen.app);
+        assert_eq!(router.location().to_string(), "/shop/1/item/7", "{carts}");
+        assert_eq!(app.current(), ["item 7", "overview", "shop 1"], "{carts}");
+    }
+}

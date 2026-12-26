@@ -244,6 +244,7 @@ fn the_runs_bottom_page_can_pop_when_back_would_pop_the_shell() {
     settle(&mut host);
     assert!(button(&seen.shell), "the shell goes back to Index");
     assert!(button(&seen.privacy) && !page(&seen.index).can_pop());
+    assert!(!page(&seen.index).maybe_pop(), "another page is above it");
     assert_eq!(page(&seen.shell).pop(), Ok(true));
     settle(&mut host);
     assert_eq!(seen.stack(), [index()]);
