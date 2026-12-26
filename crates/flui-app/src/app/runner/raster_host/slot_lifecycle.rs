@@ -316,6 +316,8 @@ impl RasterHost {
         placed.slots.insert(
             address,
             HostSlot {
+                config: slot_config,
+                popup_scene: None,
                 slot,
                 surface_target,
                 base,
@@ -447,6 +449,7 @@ impl RasterHost {
                 .map_err(EngineError::surface_creation)?;
                 let handle = Rc::new(handle);
                 *self.link.borrow_mut() = ThreadLink {
+                    popups: Vec::new(),
                     thread: Some((Rc::downgrade(&handle), sender.clone(), redraws.clone())),
                     slots: rustc_hash::FxHashMap::default(),
                 };
@@ -604,6 +607,7 @@ impl RasterHost {
     /// (a target's `Drop` is not ours) is held in `caught` once the slot is
     /// gone.
     pub(super) fn detach_held(&mut self, address: PresentationAddress, caught: &mut FirstPanic) {
+        self.detach_popups_of(address, caught);
         let unreported = self.take_frame_panics(address);
         let Some(placed) = self.placed.as_mut() else {
             return;

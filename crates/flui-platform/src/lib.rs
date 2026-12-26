@@ -161,7 +161,8 @@ pub mod window;
 pub mod popup {
     pub use crate::window::popup::{
         NoFit, Placed, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal,
-        PopupEvent, PopupGeneration, PopupPage, PopupPlacement, PopupShow, ShownPopups, WorkAreas,
+        PopupEvent, PopupGeneration, PopupPage, PopupPlacement, PopupShow, PopupSurface,
+        PopupSurfaceChange, ShownPopups, WorkAreas,
     };
 }
 

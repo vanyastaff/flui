@@ -493,6 +493,12 @@ impl SceneVersion {
         self.0.popups.changed(popup)
     }
 
+    /// Whether the root reaches a layer of any popup.
+    #[must_use]
+    pub fn shows_popups(&self) -> bool {
+        self.0.popups.is_shown()
+    }
+
     /// Whether a track draws anything the surface of `popup` shows otherwise at `to` than at
     /// `from`.
     #[must_use]
