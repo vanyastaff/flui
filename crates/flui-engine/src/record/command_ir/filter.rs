@@ -35,7 +35,7 @@ pub(crate) enum GammaDirection {
 /// before it is composited onto its parent surface.
 ///
 /// The filter is applied during `flush_opacity_layer`, immediately after
-/// `render_layer_to_offscreen` completes, by a full-screen quad pass that reads
+/// `render_items_to_offscreen` completes, by a full-screen quad pass that reads
 /// the layer offscreen and writes into a separate pooled texture (ping-pong
 /// avoiding read/write aliasing). The filtered texture is then forwarded into
 /// both composite arms in place of the raw offscreen.

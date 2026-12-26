@@ -244,13 +244,12 @@ impl DrawSegment {
         place: &mut OpaquePlace,
         mixed: &[PixelBox],
     ) {
-        let in_the_root = self.is_in_the_root();
         let own_mixed: SmallVec<[(usize, PixelBox); 2]> = self.mixing_runs().collect();
         for index in 0..self.runs.len() {
             let recorded = &self.runs[index];
             let (kind, form) = (recorded.kind.clone(), recorded.clip.form());
             match &kind {
-                DrawRun::Rect(range) if in_the_root => {
+                DrawRun::Rect(range) => {
                     // A mask leaves a part of the box that nothing here tells.
                     if form == ClipForm::Mask {
                         continue;
@@ -269,7 +268,7 @@ impl DrawSegment {
                         }
                     }
                 }
-                DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) if in_the_root => {
+                DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => {
                     for (piece, region) in spans_within(&self.glyph_scissors, range.clone()) {
                         for glyph in &mut self.glyph_batch.instances[piece] {
                             let Some(striped) =
@@ -293,41 +292,24 @@ impl DrawSegment {
                     }
                 }
                 _ if self.lowers_alpha(&kind) => {
-                    place.cut(if in_the_root {
-                        self.ink_of(&kind)
-                    } else {
-                        PixelBox::EVERYWHERE
-                    });
+                    place.cut(self.ink_of(&kind));
                 }
                 _ => {}
             }
         }
     }
 
-    /// Whether a box of the segment is where its pixels are: not in a turned attachment.
-    fn is_in_the_root(&self) -> bool {
-        self.attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-    }
-
     /// Each run that makes a channel from all three of what it is drawn on, by its place in the
     /// segment, with the pixels it reads. Images and programs over a shape are the draws of a
     /// segment that can: any other shape in such a mode is a [`DrawItem::AdvancedShape`].
     fn mixing_runs(&self) -> impl Iterator<Item = (usize, PixelBox)> + '_ {
-        let in_the_root = self.is_in_the_root();
         self.runs.iter().enumerate().filter_map(move |(at, run)| {
             let DrawRun::ShaderFill(range) = &run.kind else {
                 return None;
             };
             let mixes =
                 (self.shader_fills[range.clone()].iter()).any(|fill| mixes_channels(fill.blend));
-            mixes.then(|| {
-                let reached = if in_the_root {
-                    self.ink_of(&run.kind)
-                } else {
-                    PixelBox::EVERYWHERE
-                };
-                (at, reached)
-            })
+            mixes.then(|| (at, self.ink_of(&run.kind)))
         })
     }
 

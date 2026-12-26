@@ -2,9 +2,11 @@
 //!
 //! A frame's top-level items and an opacity layer's items are the same
 //! Command IR, so they replay through one loop: a new `DrawItem` variant is
-//! one arm here, and a rule of an arm (what a segment parks, which load an
-//! item takes) holds for the frame and for every layer alike. Items replay in
-//! the order they were recorded; that order is the compositing order.
+//! one arm here, and a rule of an arm (which load an item takes, what draws
+//! onto a target it cannot read) holds for the frame and for every layer
+//! alike. Items replay in the order they were recorded; that order is the
+//! compositing order. A replay reads the items; the painter that recorded
+//! them takes them back afterwards ([`SegmentPool`](crate::record::batches::SegmentPool)).
 
 use flui_painting::paint::BlendMode;
 
@@ -12,7 +14,6 @@ use crate::{
     device::RenderTarget,
     error::Result,
     record::{
-        batches::SegmentPool,
         command_ir::{DrawItem, DrawSegment},
         frame_text::FramePart,
         ink::PixelBox,
@@ -67,9 +68,6 @@ pub(crate) struct ItemRun<'t, 'p> {
     /// run's first segment, or by a pass of its own when an item that is not
     /// a segment draws first; every later pass loads.
     pub(crate) first_load: wgpu::LoadOp<wgpu::Color>,
-    /// Where replayed segments and path shadow buffers go back for the next frame's
-    /// recording; `None` drops them.
-    pub(crate) pool: Option<&'p mut SegmentPool>,
     /// The frame's 3D scenes recorded on the encode worker, keyed by item
     /// index: only the frame's top-level run has them (ADR-0432).
     pub(crate) ahead: Option<&'p mut ScenesAhead>,
@@ -83,57 +81,56 @@ impl GpuReplay {
     /// (ADR-0454 §3, ADR-0464 §4).
     pub(crate) fn replay_partial_rects(
         &mut self,
-        items: &mut Vec<DrawItem>,
+        items: &[DrawItem],
         partial_rects: &[PartialRectRun],
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
-        pool: Option<&mut SegmentPool>,
         ahead: Option<&mut ScenesAhead>,
     ) -> Result<()> {
-        let mut drained = items.drain(..).enumerate();
         let mut run = ItemRun {
             target,
             first_load: wgpu::LoadOp::Load,
-            pool,
             ahead,
         };
-        let mut cursor = 0_usize;
+        let mut replayed = 0;
         for rect_run in partial_rects {
-            // Replay any stray items preceding this rect's range without a
-            // partial rect override (should be empty in practice).
-            while cursor < rect_run.items.start {
-                if let Some((index, item)) = drained.next() {
-                    self.replay_item(index, item, ctx, &mut run)?;
-                }
-                cursor += 1;
-            }
+            // An item before the rect's own belongs to no rect; a painter
+            // records none.
+            self.replay_range(items, replayed..rect_run.items.start, ctx, &mut run)?;
             let mut rect = PartialRectState {
                 rect: rect_run.rect,
                 clear: rect_run.clear,
                 needs_clear: true,
             };
             let mut ctx = ctx.over_rect(&mut rect);
-            while cursor < rect_run.items.end {
-                if let Some((index, item)) = drained.next() {
-                    self.replay_item(index, item, &mut ctx, &mut run)?;
-                }
-                cursor += 1;
-            }
+            self.replay_range(items, rect_run.items.clone(), &mut ctx, &mut run)?;
             ctx.clear_waiting_rect(target);
+            replayed = rect_run.items.end;
         }
-        for (index, item) in drained {
-            self.replay_item(index, item, ctx, &mut run)?;
+        self.replay_range(items, replayed..items.len(), ctx, &mut run)
+    }
+
+    /// Replays the items of `range`, each under its index in `items`.
+    fn replay_range(
+        &mut self,
+        items: &[DrawItem],
+        range: std::ops::Range<usize>,
+        ctx: &mut ReplayContext<'_>,
+        run: &mut ItemRun<'_, '_>,
+    ) -> Result<()> {
+        for (index, item) in items.iter().enumerate().take(range.end).skip(range.start) {
+            self.replay_item(index, item, ctx, run)?;
         }
         Ok(())
     }
 
     /// Replay `items`, then `tail` when it holds draws, onto `run.target`.
     ///
-    /// `items` is drained on every exit. Text is a batch of its segment, so
-    /// it renders wherever the segment does, with no pass of its own.
+    /// Text is a batch of its segment, so it renders wherever the segment
+    /// does, with no pass of its own.
     pub(crate) fn replay_items(
         &mut self,
-        items: &mut Vec<DrawItem>,
+        items: &[DrawItem],
         tail: Option<&DrawSegment>,
         ctx: &mut ReplayContext<'_>,
         mut run: ItemRun<'_, '_>,
@@ -148,9 +145,7 @@ impl GpuReplay {
             );
             run.first_load = wgpu::LoadOp::Load;
         }
-        for (index, item) in items.drain(..).enumerate() {
-            self.replay_item(index, item, ctx, &mut run)?;
-        }
+        self.replay_range(items, 0..items.len(), ctx, &mut run)?;
         if let Some(tail) = tail {
             let load = std::mem::replace(&mut run.first_load, wgpu::LoadOp::Load);
             ctx.in_debug_group(ItemGroup::Segment, |ctx| {
@@ -164,11 +159,11 @@ impl GpuReplay {
     fn replay_item(
         &mut self,
         index: usize,
-        item: DrawItem,
+        item: &DrawItem,
         ctx: &mut ReplayContext<'_>,
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
-        ctx.in_debug_group(ItemGroup::of(&item), |ctx| {
+        ctx.in_debug_group(ItemGroup::of(item), |ctx| {
             self.replay_item_in_group(index, item, ctx, run)
         })
     }
@@ -176,7 +171,7 @@ impl GpuReplay {
     fn replay_item_in_group(
         &mut self,
         index: usize,
-        item: DrawItem,
+        item: &DrawItem,
         ctx: &mut ReplayContext<'_>,
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
@@ -187,23 +182,19 @@ impl GpuReplay {
         match item {
             DrawItem::Segment(segment) => {
                 let load = std::mem::replace(&mut run.first_load, wgpu::LoadOp::Load);
-                self.flush_segment(&segment, ctx, target, load)?;
-                if let Some(pool) = run.pool.as_deref_mut() {
-                    pool.park_segment(segment.into_boxed());
-                }
+                self.flush_segment(segment, ctx, target, load)
             }
-            DrawItem::Backdrop(op) => self.replay_backdrop(&op, ctx, target)?,
-            DrawItem::OpacityLayer(layer) => {
-                self.flush_opacity_layer(layer, ctx, target, run.pool.as_deref_mut())?;
-            }
+            DrawItem::Backdrop(op) => self.replay_backdrop(op, ctx, target),
+            DrawItem::OpacityLayer(layer) => self.flush_opacity_layer(layer, ctx, target),
             DrawItem::AdvancedShape(op) => {
                 if target.texture.is_some() {
-                    self.flush_advanced_shape(&op, ctx, target)?;
+                    self.flush_advanced_shape(op, ctx, target)?;
                     tracing::trace!(
                         mode = ?op.mode,
                         bounds = ?op.device_bounds,
                         "GpuReplay: advanced shape blended onto its target"
                     );
+                    Ok(())
                 } else {
                     // Every pool and frame-graph texture is sampleable, so
                     // only a caller's view-only window target lands here.
@@ -212,30 +203,19 @@ impl GpuReplay {
                         "an advanced shape blend reached a target it cannot read; \
                          drawn as SrcOver"
                     );
-                    self.flush_segment(&op.segment, ctx, target, wgpu::LoadOp::Load)?;
-                }
-                if let Some(pool) = run.pool.as_deref_mut() {
-                    pool.park_segment(op.segment.into_boxed());
+                    self.flush_segment(&op.segment, ctx, target, wgpu::LoadOp::Load)
                 }
             }
-            DrawItem::PathShadow(op) => {
-                self.render_path_shadow(&op, ctx, target)?;
-                if let Some(pool) = run.pool.as_deref_mut() {
-                    pool.park_path_shadow_buffers(op.vertices, op.indices);
-                }
-            }
-            DrawItem::Spatial(mut op) => {
+            DrawItem::PathShadow(op) => self.render_path_shadow(op, ctx, target),
+            DrawItem::Spatial(op) => {
                 let prepared = run
                     .ahead
                     .as_deref_mut()
                     .and_then(|ahead| ahead.take_prepared(index));
-                self.replay_spatial(&mut op, prepared, run.pool.as_deref_mut(), ctx, target)?;
+                self.replay_spatial(op, prepared, ctx, target)
             }
-            DrawItem::Filter(mut op) => {
-                self.replay_filter(&mut op, ctx, target, run.pool.as_deref_mut())?;
-            }
+            DrawItem::Filter(op) => self.replay_filter(op, ctx, target),
         }
-        Ok(())
     }
 }
 

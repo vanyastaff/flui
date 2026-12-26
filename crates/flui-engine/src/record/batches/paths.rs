@@ -340,7 +340,6 @@ impl DrawBatcher {
             clip: (!chain.is_unclipped()).then(|| GroupClip {
                 chain: chain.clone(),
             }),
-            attachment_to_root: target.segment.attachment_to_root,
             record_error,
             stage: None,
         }));

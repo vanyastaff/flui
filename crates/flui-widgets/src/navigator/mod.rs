@@ -26,6 +26,7 @@
 
 // `pub(crate)` only so `crate::__test_access` can re-export the items the
 // integration tests still reach (ADR-0083 §4); nothing here is public.
+mod anchored_page;
 pub(crate) mod back_gesture;
 pub(crate) mod back_root;
 pub(crate) mod binding;

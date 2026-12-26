@@ -36,6 +36,7 @@ mod oversized_levels;
 mod packed_levels;
 mod path_shape;
 mod projective;
+mod recycled_recordings;
 mod rounded_clip;
 mod solid_shader;
 mod textured_vertices;

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder as _};
+use flui_foundation::geometry::Point;
 use flui_painting::paint::{Path, PathCommand};
 
 /// What one frame cost and what it left in its target.
@@ -209,3 +210,20 @@ pub(super) const RAMP: u8 = 25;
 /// inside it: a tessellated pass resolves four samples a pixel
 /// (`Samples::Four`, ADR-0454), so its coverage moves in quarters.
 pub(super) const FOUR_SAMPLES: u8 = 64;
+
+/// A clip no frame takes: its contours are past the work a frame's masks may
+/// take (ADR-0499 §4). Each curve crosses a target of 96 pixels twice, some
+/// 200 pieces of it.
+pub(super) fn past_the_work_of_a_frame() -> Path {
+    let mut scribble = Path::new();
+    scribble.move_to(Point::new(0.0, 0.0));
+    for _ in 0..20_000 {
+        scribble.cubic_to(
+            Point::new(300.0, 90.0),
+            Point::new(-200.0, 90.0),
+            Point::new(90.0, 0.0),
+        );
+        scribble.line_to(Point::new(0.0, 0.0));
+    }
+    scribble
+}

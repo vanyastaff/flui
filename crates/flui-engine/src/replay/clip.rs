@@ -9,7 +9,7 @@
 use super::{GpuReplay, ReplayContext};
 use crate::{
     device::domain::PreparedCost,
-    error::{GeometryError, Result},
+    error::Result,
     pixel_space::AttachmentOrigin,
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
     record::{clip_chain::ClipChain, clip_contour::ClipContours},
@@ -49,7 +49,6 @@ pub(super) fn viewport_uniform(
 struct ClipBindingKey {
     // Strong clip identity prevents allocation-pointer ABA during replay.
     clip: ClipChain,
-    mapping: [u64; 6],
     attachment_size: (u32, u32),
     uniform_size: (u32, u32),
     origin: AttachmentOrigin,
@@ -192,19 +191,19 @@ impl ClipReplayState {
         self.tiles = MaskTiles::default();
     }
 
-    /// The mask of `extent` pixels that `clip` leaves, where `to_mask` takes a
-    /// root point to its pixels: one kept from an earlier draw, or else the
-    /// tiles to draw it with, in [`Self::tiles`].
+    /// The mask of `extent` pixels that `clip` leaves from the root pixel `first`
+    /// on: one kept from an earlier draw, or else the tiles to draw it with, in
+    /// [`Self::tiles`].
     fn work_out(
         &mut self,
         clip: &ClipChain,
-        to_mask: glam::DAffine2,
+        first: glam::DVec2,
         extent: (u32, u32),
         resources: &mut GpuResources,
     ) -> Result<MaskWork> {
         let most = resources.clip_work_left();
         let mask = clip
-            .contours_into(to_mask, extent, most, &mut self.contours)
+            .contours_into(first, extent, most, &mut self.contours)
             .and_then(|()| {
                 let key = MaskKey::of(&self.contours);
                 if let Some(mask) = self.kept.find(key, &self.contours) {
@@ -359,17 +358,16 @@ impl MaskCrop {
 }
 
 /// The crop a mask is resolved over: `root_bounds` (the clip's root-space
-/// bounds; `None` is unbounded) mapped into the attachment through the inverse
-/// of `m` (attachment pixels to root pixels, with `determinant`), rounded out,
-/// then cut to `footprint`, which lies inside the attachment. A `None`
-/// footprint is a clip no draw reads through, which fails closed.
+/// bounds; `None` is unbounded) counted from `attachment`, the root pixel the
+/// attachment's first one is, rounded out, then cut to `footprint`, which lies
+/// inside the attachment. A `None` footprint is a clip no draw reads through,
+/// which fails closed.
 ///
-/// Cutting can only shrink the crop: wherever the mapped bounds round out past
-/// the footprint (a f64 edge a hair past an integer), the footprint wins.
+/// Cutting can only shrink the crop: wherever the bounds round out past the
+/// footprint (a f64 edge a hair past an integer), the footprint wins.
 pub(crate) fn mask_crop(
     root_bounds: Option<Rect<f64>>,
-    m: [f64; 6],
-    determinant: f64,
+    attachment: AttachmentOrigin,
     footprint: Option<MaskFootprint>,
 ) -> MaskCrop {
     let Some(footprint) = footprint else {
@@ -385,32 +383,13 @@ pub(crate) fn mask_crop(
         if bounds.is_empty() {
             return MaskCrop::Empty;
         }
-        let mut mapped = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for x in [bounds.left(), bounds.right()] {
-            for y in [bounds.top(), bounds.bottom()] {
-                let x = x - m[4];
-                let y = y - m[5];
-                let p = [
-                    (m[3] * x - m[2] * y) / determinant,
-                    (-m[1] * x + m[0] * y) / determinant,
-                ];
-                mapped[0] = mapped[0].min(p[0]);
-                mapped[1] = mapped[1].min(p[1]);
-                mapped[2] = mapped[2].max(p[0]);
-                mapped[3] = mapped[3].max(p[1]);
-            }
-        }
-        // `max`/`min` keep the footprint's edge where a mapped edge is NaN.
+        let (x, y) = (attachment.x as f64, attachment.y as f64);
+        // `max`/`min` keep the footprint's edge where a bound is NaN.
         crop = [
-            mapped[0].floor().max(crop[0]),
-            mapped[1].floor().max(crop[1]),
-            mapped[2].ceil().min(crop[2]),
-            mapped[3].ceil().min(crop[3]),
+            (bounds.left() - x).floor().max(crop[0]),
+            (bounds.top() - y).floor().max(crop[1]),
+            (bounds.right() - x).ceil().min(crop[2]),
+            (bounds.bottom() - y).ceil().min(crop[3]),
         ];
     }
     if crop[2] <= crop[0] || crop[3] <= crop[1] {
@@ -520,25 +499,11 @@ impl GpuReplay {
         }))
     }
 
-    /// The binding through which the draws of `segment` under `clip` read
-    /// their coverage on an attachment of `ctx.viewport_size`, resolved over
-    /// `footprint`, the attachment pixels those draws can write (see
-    /// [`MaskFootprint`]).
+    /// The binding through which draws under `clip` read their coverage on an
+    /// attachment of `ctx.viewport_size`, resolved over `footprint`, the
+    /// attachment pixels those draws can write (see [`MaskFootprint`]).
     pub(crate) fn prepare_clip_binding(
         &mut self,
-        segment: &DrawSegment,
-        clip: &ClipChain,
-        footprint: Option<MaskFootprint>,
-        ctx: &mut ReplayContext<'_>,
-    ) -> Result<wgpu::BindGroup> {
-        self.prepare_clip_binding_with_mapping(segment.attachment_to_root, clip, footprint, ctx)
-    }
-
-    /// [`Self::prepare_clip_binding`] for a draw outside any segment, mapped
-    /// to the root by `attachment_to_root`.
-    pub(crate) fn prepare_clip_binding_with_mapping(
-        &mut self,
-        attachment_to_root: [f64; 6],
         clip: &ClipChain,
         footprint: Option<MaskFootprint>,
         ctx: &mut ReplayContext<'_>,
@@ -554,29 +519,11 @@ impl GpuReplay {
         if clip.is_unclipped() {
             return self.prepare_unclipped_binding(device, pipelines, resources);
         }
-        let mut m = attachment_to_root;
-        let AttachmentOrigin { x, y } = self.attachment_origin;
-        m[4] += m[0] * x as f64 + m[2] * y as f64;
-        m[5] += m[1] * x as f64 + m[3] * y as f64;
-        if m.iter().any(|v| !v.is_finite()) {
-            return Err(GeometryError::NonFinite {
-                context: "clip attachment mapping",
-            }
-            .into());
-        }
-        let determinant = m[0] * m[3] - m[1] * m[2];
-        if !determinant.is_finite() || determinant == 0.0 {
-            return Err(GeometryError::Unrepresentable {
-                context: "clip attachment inverse",
-            }
-            .into());
-        }
         // The crop is part of the request: it is known before the cache is
         // consulted, and a cached mask answers only a crop it contains.
-        let crop = mask_crop(clip.root_bounds()?, m, determinant, footprint);
+        let crop = mask_crop(clip.root_bounds()?, self.attachment_origin, footprint);
         let binding_key = ClipBindingKey {
             clip: clip.clone(),
-            mapping: m.map(f64::to_bits),
             attachment_size,
             uniform_size: self.uniform_size,
             origin: self.attachment_origin,
@@ -606,11 +553,12 @@ impl GpuReplay {
             self.clips.tiles.clear();
             None
         } else {
-            let to_mask = glam::DAffine2::from_translation(-glam::dvec2(
-                f64::from(origin.0),
-                f64::from(origin.1),
-            )) * glam::DAffine2::from_cols_array(&m).inverse();
-            Some(self.clips.work_out(clip, to_mask, extent, resources)?)
+            let AttachmentOrigin { x, y } = self.attachment_origin;
+            let first = glam::dvec2(
+                (x + i64::from(origin.0)) as f64,
+                (y + i64::from(origin.1)) as f64,
+            );
+            Some(self.clips.work_out(clip, first, extent, resources)?)
         };
         let whole = match &mask {
             None => false,
@@ -734,8 +682,6 @@ mod tests {
     use crate::replay::clip_mask::tiles::MaskTiles;
     use flui_foundation::geometry::{RRect, Rect};
 
-    const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-
     fn region(origin: (u32, u32), extent: (u32, u32)) -> MaskCrop {
         MaskCrop::Region { origin, extent }
     }
@@ -754,91 +700,83 @@ mod tests {
                 AttachmentOrigin::new(origin_x, origin_y),
             )
         };
-        /// The row, the clip's root bounds, the attachment-to-root mapping,
+        /// The row, the clip's root bounds, the root pixel of the attachment's first,
         /// the footprint and the crop expected.
         type Row = (
             &'static str,
             Option<Rect<f64>>,
-            [f64; 6],
+            AttachmentOrigin,
             Option<MaskFootprint>,
             MaskCrop,
         );
-        let rows: [Row; 10] = [
+        let rows: [Row; 9] = [
             (
                 "identity, the whole attachment reads it",
                 Some(Rect::from_ltrb(10.5, 20.25, 100.5, 50.75)),
-                IDENTITY,
+                AttachmentOrigin::ROOT,
                 full((1024, 1024)),
                 region((10, 20), (91, 31)),
             ),
             (
                 "a partial frame's damage cuts a full-window clip",
                 Some(Rect::from_ltrb(0.0, 0.0, 1024.0, 1024.0)),
-                IDENTITY,
+                AttachmentOrigin::ROOT,
                 damage(980, 980, 44, 44, (1024, 1024), (0, 0)),
                 region((980, 980), (44, 44)),
             ),
             (
                 "a footprint beside the clip",
                 Some(Rect::from_ltrb(10.0, 10.0, 100.0, 100.0)),
-                IDENTITY,
+                AttachmentOrigin::ROOT,
                 damage(980, 980, 44, 44, (1024, 1024), (0, 0)),
                 MaskCrop::Empty,
             ),
             (
                 "no draw reads the mask",
                 Some(Rect::from_ltrb(0.0, 0.0, 1024.0, 1024.0)),
-                IDENTITY,
+                AttachmentOrigin::ROOT,
                 None,
                 MaskCrop::Empty,
             ),
             (
                 "an empty clip",
                 Some(Rect::ZERO),
-                IDENTITY,
+                AttachmentOrigin::ROOT,
                 full((1024, 1024)),
                 MaskCrop::Empty,
             ),
             (
                 "an unbounded clip takes the footprint",
                 None,
-                IDENTITY,
+                AttachmentOrigin::ROOT,
                 damage(-8, 4, 20, 20, (16, 16), (0, 0)),
                 region((0, 4), (12, 12)),
             ),
             (
-                "an attachment at half the pixel scale, translated",
-                Some(Rect::from_ltrb(110.0, 210.0, 130.0, 230.0)),
-                [0.5, 0.0, 0.0, 0.5, 100.0, 200.0],
-                damage(0, 0, 40, 80, (80, 80), (0, 0)),
-                region((20, 20), (20, 40)),
-            ),
-            (
                 "an offscreen attachment whose pixel (0, 0) is root (300, 400)",
                 Some(Rect::from_ltrb(310.0, 420.0, 350.0, 460.0)),
-                [1.0, 0.0, 0.0, 1.0, 300.0, 400.0],
+                AttachmentOrigin::new(300, 400),
                 damage(320, 400, 100, 100, (64, 64), (300, 400)),
                 region((20, 20), (30, 40)),
             ),
             (
                 "a f64 edge a hair past the footprint never grows the crop",
                 Some(Rect::from_ltrb(0.0, 0.0, 1000.00001, 8.0)),
-                IDENTITY,
+                AttachmentOrigin::ROOT,
                 damage(0, 0, 1000, 8, (1024, 1024), (0, 0)),
                 region((0, 0), (1000, 8)),
             ),
             (
                 "a 6K window clip read by one pixel",
                 Some(Rect::from_ltrb(0.0, 0.0, 6016.0, 3384.0)),
-                IDENTITY,
+                AttachmentOrigin::ROOT,
                 damage(3000, 1500, 1, 1, window, (0, 0)),
                 region((3000, 1500), (1, 1)),
             ),
         ];
         let mut failures = Vec::new();
-        for (row, bounds, m, footprint, expected) in rows {
-            let determinant = m[0] * m[3] - m[1] * m[2];
-            let crop = mask_crop(bounds, m, determinant, footprint);
+        for (row, bounds, attachment, footprint, expected) in rows {
+            let crop = mask_crop(bounds, attachment, footprint);
             if crop != expected {
                 failures.push(format!("{row}: {crop:?}, expected {expected:?}"));
             }
@@ -959,13 +897,8 @@ mod tests {
                 )
                 .expect("within budget");
             let mut contours = ClipContours::default();
-            clip.contours_into(
-                glam::DAffine2::IDENTITY,
-                (70, 70),
-                usize::MAX,
-                &mut contours,
-            )
-            .expect("finite");
+            clip.contours_into(glam::DVec2::ZERO, (70, 70), usize::MAX, &mut contours)
+                .expect("finite");
             let mut tiles = MaskTiles::default();
             tiles
                 .resolve(&contours, (70, 70), usize::MAX)

@@ -15,14 +15,13 @@ use crate::{
 ///
 /// Every family sets its draws' scissor and reads their slots; a run that isolates its coverage
 /// ([`run_needs_portable`]) mixes by the mask, but for the fills of shaders,
-/// whose own coverage the slot is folded into. Scissors and slots are in root
-/// pixels, so an attachment mapped to the root takes masks.
+/// whose own coverage the slot is folded into.
 pub(super) fn run_clip(
     device: &wgpu::Device,
     segment: &DrawSegment,
     run: &RecordedRun,
 ) -> ClipForm {
-    let form = run.clip.form_through(segment.attachment_to_root);
+    let form = run.clip.form();
     if form == ClipForm::Slot && run.uncut {
         // The clip holds its draws, whose scissors say the rest of the chain.
         return ClipForm::Scissor;
@@ -65,7 +64,7 @@ impl GpuReplay {
         ctx: &mut ReplayContext<'_>,
     ) -> Result<wgpu::BindGroup> {
         if run_clip(ctx.device, segment, recorded) == ClipForm::Mask {
-            self.prepare_clip_binding(segment, &recorded.clip, footprint, ctx)
+            self.prepare_clip_binding(&recorded.clip, footprint, ctx)
         } else {
             self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
         }
