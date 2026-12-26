@@ -412,7 +412,7 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
         "the frame's end cleared the wake the feed raised"
     );
     assert!(
-        fixture.ui_runtime.has_pending_work(),
+        fixture.ui_runtime.has_pending_tree_work(),
         "the runner's gate still sees the texture frame"
     );
     fixture.ui_runtime.render_frame(&mut sink);

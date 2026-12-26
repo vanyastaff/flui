@@ -4863,7 +4863,7 @@ fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
         "setting debug overlays on an idle window requests a redraw"
     );
     assert!(
-        ui_runtime.has_pending_work(),
+        ui_runtime.has_pending_tree_work(),
         "the presentation owes a republication frame for the overlay change"
     );
 
