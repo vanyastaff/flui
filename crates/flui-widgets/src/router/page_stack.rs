@@ -89,14 +89,23 @@ impl<R: Routable> RouterShared<R> {
             return Ok(PopAnswer::Popped);
         }
         let top = self.top_key();
+        // A page `Branches` shows in a slot above another leaves without the
+        // shells around it, so none of those is asked.
+        let slot = self.depth_of_slot_below();
         let answer = self
-            .top_placements()
+            .placements_inside(slot.unwrap_or(0))
             .iter()
             .map(|inner| inner.ask_to_pop(request))
             .find(|answer| *answer != PopAnswer::Unhandled);
         let answer = match answer {
             Some(answer) => answer,
-            None => outer.ask_to_pop(request),
+            None if slot.is_none() => outer.ask_to_pop(request),
+            // What was asked may have navigated.
+            None if self.top_key() == top => {
+                self.pop_slot(&mut request.value);
+                PopAnswer::Popped
+            }
+            None => PopAnswer::Stayed,
         };
         Ok(match answer {
             // The page a run shows for its last entry stays on its navigator

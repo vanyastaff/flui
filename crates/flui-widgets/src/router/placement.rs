@@ -279,7 +279,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// The content of the shell of `run`: `page` for the run's bottom entry,
     /// under `scope`.
-    fn scoped_shell(
+    pub(super) fn scoped_shell(
         &self,
         run: RunKey,
         shell: &Rc<ShellRoute>,
@@ -380,7 +380,7 @@ impl<R: Routable> RouterShared<R> {
             tracing::error!(
                 variant = scope.variant,
                 child = scope.child_name,
-                "the shell of a Router's run of `{}` mounted no `Outlet<{}>`: the run's pages are \
+                "the shell of a Router's run of `{}` mounted no `Outlet<{}>` or `Branches`: the run's pages are \
                  on the stack and none is shown",
                 scope.variant,
                 scope.child_name,
@@ -388,7 +388,8 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// Whether the shell page of `run` has been laid out.
+    /// Whether the shell of `run` has been laid out: its page, or the shell
+    /// whose `Branches` mounts it.
     fn is_laid_out(&self, run: RunKey) -> bool {
         let page = self
             .pages
@@ -396,14 +397,13 @@ impl<R: Routable> RouterShared<R> {
             .iter()
             .find(|(_, shown)| **shown == Shown::Shell(run))
             .map(|(id, _)| *id);
-        let host = {
-            let stack = self.stack.borrow();
-            let entry = stack.iter().find(|entry| entry.runs.contains(&run));
-            entry.and_then(|entry| {
-                let level = entry.runs.iter().position(|held| *held == run)?;
-                level.checked_sub(1).map(|above| entry.runs[above])
-            })
-        };
+        let host = self.entries_in(run).first().and_then(|entry| {
+            let level = entry.runs.iter().position(|held| *held == run)?;
+            level.checked_sub(1).map(|above| entry.runs[above])
+        });
+        if let Some(host) = host.filter(|host| self.places_slots(*host)) {
+            return self.is_laid_out(host);
+        }
         // The shell is on the navigator of the level above.
         let shows = host.map_or_else(|| self.navigator().ok(), |above| self.outlet_of(above));
         let laid_out = |page, navigator: &NavigatorHandle| {
@@ -455,7 +455,10 @@ impl<R: Routable> RouterShared<R> {
                 None => return Vec::new(),
             },
         };
-        Self::desired_in(&self.stack.borrow(), level, depth)
+        match level {
+            None => Self::desired_in(&self.stack.borrow(), None, depth),
+            Some(run) => Self::desired_in(&self.entries_in(run), level, depth),
+        }
     }
 
     /// The pages of this router present on `navigator`, bottom to top.
@@ -547,16 +550,20 @@ impl<R: Routable> RouterShared<R> {
 
     /// Mark every level as behind the entries until it is synced, so a panic
     /// before that leaves it for the next edit to end. The runs the stack
-    /// holds, bottom to top.
+    /// holds, bottom to top, then those only parked entries are in: a `recheck`
+    /// cuts those too, and their `Outlet`s may be mounted in `Branches`.
     pub(super) fn fall_behind(&self) -> Vec<RunKey> {
         let mut placed: Vec<RunKey> = Vec::new();
-        for entry in self.stack.borrow().iter() {
+        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+        let entries = stack.iter().chain(parked.iter().flat_map(|it| &it.entries));
+        for entry in entries {
             for &run in &entry.runs {
                 if !placed.contains(&run) {
                     placed.push(run);
                 }
             }
         }
+        drop((stack, parked));
         self.set_follows(None, Follows::Behind);
         for &run in &placed {
             self.set_follows(Some(run), Follows::Behind);
@@ -604,8 +611,14 @@ impl<R: Routable> RouterShared<R> {
                 placement.rebuild();
                 false
             }
-            // The `Outlet` that registers builds the run's pages.
-            None => false,
+            // `Branches` mounts slots instead; the `Outlet` that registers
+            // builds the run's pages.
+            None => {
+                if placement.is_some_and(|placement| placement.places_slots()) {
+                    self.sync_slots(run);
+                }
+                false
+            }
         };
         self.set_follows(Some(run), Follows::InStep);
         moved
@@ -682,9 +695,11 @@ impl<R: Routable> RouterShared<R> {
         if !runs.values().any(|record| record.follows.is_behind()) {
             return None;
         }
-        let stack = self.stack.borrow();
+        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+        let parked = parked.iter().flat_map(|it| &it.entries);
         stack
             .iter()
+            .chain(parked)
             .flat_map(|entry| &entry.runs)
             .copied()
             .find(|run| {
@@ -726,17 +741,16 @@ impl<R: Routable> RouterShared<R> {
         })
     }
 
-    /// Whether the page `id` shows an entry of the stack. A popup does not.
+    /// Whether the page `id` shows an entry, a parked one included. A popup
+    /// does not.
     fn stays(&self, id: RouteId) -> bool {
         let pages = self.pages.borrow();
-        pages.get(&id).is_some_and(|shown| {
-            self.stack
-                .borrow()
-                .iter()
-                .any(|entry| shown.stands_for(entry))
-        })
+        let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
+        let mut entries = stack.iter().chain(parked.iter().flat_map(|it| &it.entries));
+        pages
+            .get(&id)
+            .is_some_and(|shown| entries.any(|entry| shown.stands_for(entry)))
     }
-
     /// Show the blank page on the outer `navigator` in place of everything there.
     /// Whether a page or a popup moved.
     fn show_blank(&self, navigator: &NavigatorHandle) -> bool {
@@ -1124,6 +1138,9 @@ impl<R: Routable> RouterShared<R> {
             {
                 return PopTarget::Inner(inner);
             }
+            if self.depth_of_slot_below() == Some(level + 1) {
+                return PopTarget::Slot;
+            }
             if self.is_unplaced(&top, level + 1) {
                 return PopTarget::Unplaced;
             }
@@ -1134,8 +1151,14 @@ impl<R: Routable> RouterShared<R> {
     /// The navigators of the `Outlet`s that show the top entry, innermost
     /// first.
     pub(super) fn top_placements(&self) -> SmallVec<[NavigatorHandle; 3]> {
+        self.placements_inside(0)
+    }
+
+    /// [`top_placements`](Self::top_placements) without those of the `depth`
+    /// outermost runs.
+    pub(super) fn placements_inside(&self, depth: usize) -> SmallVec<[NavigatorHandle; 3]> {
         let top = self.top_entry();
-        let runs = top.as_ref().map_or(&[][..], |top| &top.runs[..]);
+        let runs = top.as_ref().map_or(&[][..], |top| &top.runs[depth..]);
         runs.iter()
             .rev()
             .filter_map(|&run| self.outlet_of(run))
@@ -1143,14 +1166,17 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// Whether the run at `depth` that holds `top`, the top entry, holds
-    /// another below it and its `Outlet` shows no page for `top`.
+    /// another below it and its `Outlet` shows no page for `top`. `Branches`
+    /// shows none for any.
     fn is_unplaced(&self, top: &RouterEntry<R>, depth: usize) -> bool {
         let shares = {
             let stack = self.stack.borrow();
             matches!(&stack[..], [.., below, _] if below.shared_depth(top) >= depth)
         };
         let page = top.page_at(depth);
-        shares && !self.pages.borrow().values().any(|shown| *shown == page)
+        shares
+            && !self.places_slots(top.runs[depth - 1])
+            && !self.pages.borrow().values().any(|shown| *shown == page)
     }
 
     /// Whether no page shows the top entry: an `Outlet` of a run that holds
@@ -1160,16 +1186,11 @@ impl<R: Routable> RouterShared<R> {
             .is_some_and(|top| (1..=top.runs.len()).any(|depth| self.is_unplaced(&top, depth)))
     }
 
-    /// Take the top entry off the stack when no page shows it.
-    pub(super) fn take_unplaced_top(
-        &self,
-    ) -> Option<(Retired<R>, RouterRetiredValues<RouterEntry<R>>)> {
-        if !self.top_is_unplaced() {
-            return None;
-        }
+    /// Take the top entry off the stack.
+    pub(super) fn take_top(&self) -> (Retired<R>, RouterRetiredValues<RouterEntry<R>>) {
         let mut entries = self.stack.borrow().clone();
         entries.pop();
-        Some(self.commit(entries, StartedRuns::new()))
+        self.commit(entries, StartedRuns::new())
     }
 }
 
@@ -1179,6 +1200,8 @@ pub(super) enum PopTarget {
     Inner(NavigatorHandle),
     /// The top entry has no page, and leaves the stack alone.
     Unplaced,
+    /// The top entry leaves the slot `Branches` shows it in.
+    Slot,
     /// The outer navigator's top page.
     Outer,
 }

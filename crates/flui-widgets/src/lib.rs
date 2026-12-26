@@ -282,8 +282,8 @@ pub use reorderable::{
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
 pub use router::{
-    Guard, Navigation, NavigationCause, Nested, Outlet, OutletState, Recheck, Restore, Routable,
-    Router, RouterError, RouterHandle, RouterState,
+    Branches, BranchesState, Guard, Navigation, NavigationCause, Nested, Outlet, OutletState,
+    Recheck, Restore, Routable, Router, RouterError, RouterHandle, RouterState,
 };
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.
@@ -400,10 +400,10 @@ pub mod prelude {
     pub use crate::{
         AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, Align, AspectRatio,
         AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlendGroup, BlockSemantics,
-        ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath,
-        ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox, Column, ConstrainedBox,
-        Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
-        CustomScrollView, CustomSingleChildLayout, DecoratedBox, DecoratedSliver,
+        Branches, ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval,
+        ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox, Column,
+        ConstrainedBox, Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout,
+        CustomPaint, CustomScrollView, CustomSingleChildLayout, DecoratedBox, DecoratedSliver,
         DefaultFocusTraversal, DefaultFocusTraversalState, DefaultSelectionControls,
         DefaultSelectionStyle, DefaultTextStyle, DefaultWidgetsLocalizations, Directionality,
         Disclosure, DisclosureState, DotHandles, DragSlot, Draggable, DropTarget, EditableText,

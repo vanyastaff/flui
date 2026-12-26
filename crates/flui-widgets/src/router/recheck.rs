@@ -46,6 +46,9 @@ impl<R: Routable> RouterShared<R> {
         let _told = self.announce_on_exit();
         let did = self.recheck_stack()?;
         let cut = self.recheck_parked()?;
+        if cut {
+            self.end_cut_syncs();
+        }
         Ok(if cut && did == Recheck::Unchanged {
             Recheck::Cut
         } else {
@@ -141,6 +144,9 @@ impl<R: Routable> RouterShared<R> {
                 drop(parked);
                 self.prune()
             };
+            // The `Outlet`s that `Branches` keeps mounted follow, also when a
+            // later question panics.
+            self.fall_behind();
             drop(left);
         }
         Ok(cut)

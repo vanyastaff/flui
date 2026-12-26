@@ -367,6 +367,7 @@ impl<R: Routable> RouterShared<R> {
         match self.pop_target() {
             PopTarget::Inner(inner) => Ok(inner.pop_erased(result.take())),
             PopTarget::Unplaced => Ok(self.pop_unplaced(result)),
+            PopTarget::Slot => Ok(self.pop_slot(result)),
             PopTarget::Outer if self.stack.borrow().len() <= 1 => Ok(false),
             PopTarget::Outer => {
                 let _told = self.announce_on_exit();
@@ -418,13 +419,11 @@ impl<R: Routable> RouterShared<R> {
     pub(super) fn pop_unplaced(&self, result: &mut Option<AnyResult>) -> bool {
         // Told also when a result the entry held ends in a panic.
         let _told = self.announce_on_exit();
-        if let Some(top) = self.top_key().filter(|_| self.top_is_unplaced()) {
-            *result = result.take().and_then(|value| self.give(top, value));
-        }
-        let Some(left) = self.take_unplaced_top() else {
+        let Some(top) = self.top_key().filter(|_| self.top_is_unplaced()) else {
             return false;
         };
-        drop(left);
+        *result = result.take().and_then(|value| self.give(top, value));
+        drop(self.take_top());
         // What nobody waits for drops with the entry off the stack.
         drop(result.take());
         true

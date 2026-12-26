@@ -21,7 +21,7 @@ use super::handle::RouterError;
 use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};
-use super::run::{EntryKey, RunKey, RunPlacement, RunRecord};
+use super::run::{EntryKey, PageContent, RunKey, RunPlacement, RunRecord, Slot};
 use super::stack_core::StackCore;
 use crate::navigator::NavigatorObserver;
 use crate::navigator::awaited_result::AwaitedResult;
@@ -123,6 +123,13 @@ pub(super) trait RunRouter {
 
     /// See [`RouterShared::seed_run`].
     fn seed_run(&self, run: RunKey);
+
+    /// The slots of `run`, as its `Branches` builds from them: a sync that
+    /// finds the same asks for no build.
+    fn slots_built(&self, run: RunKey) -> Vec<Slot>;
+
+    /// See [`RouterShared::slot_content`].
+    fn slot_content(&self, within: RunKey, run: RunKey) -> Option<PageContent>;
 
     /// See [`RouterShared::release_placement`].
     fn release_placement(&self, placement: &dyn RunPlacement);
@@ -231,6 +238,18 @@ impl<R: Routable> RunRouter for RouterShared<R> {
 
     fn seed_run(&self, run: RunKey) {
         Self::seed_run(self, run);
+    }
+
+    fn slots_built(&self, run: RunKey) -> Vec<Slot> {
+        let slots = self.slots_in(run);
+        if let Some(record) = self.runs.borrow_mut().get_mut(&run) {
+            record.slots.clone_from(&slots);
+        }
+        slots
+    }
+
+    fn slot_content(&self, within: RunKey, run: RunKey) -> Option<PageContent> {
+        Self::slot_content(self, within, run)
     }
 
     fn release_placement(&self, placement: &dyn RunPlacement) {

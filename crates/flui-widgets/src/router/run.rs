@@ -70,6 +70,16 @@ impl Shown {
     }
 }
 
+/// The shell of a run inside a branched one, which `Branches` mounts beside
+/// the others: one is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Slot {
+    pub(super) run: RunKey,
+    /// The entry the shell is built from.
+    pub(super) bottom: EntryKey,
+    pub(super) shown: bool,
+}
+
 /// A Router's mints of entry and run keys (ADR-0313).
 #[derive(Debug, Default)]
 pub(super) struct Keys {
@@ -114,6 +124,8 @@ pub(super) struct RunRecord {
     /// The scope of the shell page that was built and may yet mount no
     /// `Outlet`, until that has been looked for.
     pub(super) awaiting: Option<Rc<RunScopeData>>,
+    /// The slots the run's `Branches` was last built from, or is about to be.
+    pub(super) slots: Vec<Slot>,
 }
 
 impl RunRecord {
@@ -125,6 +137,7 @@ impl RunRecord {
             waiting: Vec::new(),
             follows: Follows::InStep,
             awaiting: None,
+            slots: Vec::new(),
         }
     }
 }
@@ -203,6 +216,10 @@ pub(super) trait RunPlacement {
     /// The `Outlet`'s navigator, while the `Outlet` keeps it.
     fn navigator(&self) -> Option<NavigatorHandle>;
 
+    /// Whether this is `Branches`, which mounts [slots](Slot) and has no
+    /// navigator to place pages on.
+    fn places_slots(&self) -> bool;
+
     /// The observer that keeps the Router's stack in step with the pops
     /// this placement's navigator makes.
     fn observer(&self) -> &Rc<dyn NavigatorObserver>;
@@ -251,10 +268,12 @@ pub(super) type PageContent = Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
 /// Builds the page for one child route value.
 pub(super) type ChildPageBuilder<C> = Rc<dyn Fn(&C, &dyn BuildContext) -> BoxedView>;
 
-/// What an `Outlet` lends the Router whose run it shows: its navigator, its
+/// What an `Outlet` or a `Branches` lends the Router whose run it shows: its navigator, its
 /// page function and its transitions, each read when a page builds.
 pub(super) struct OutletParts<C: Routable> {
-    pub(super) navigator: crate::navigator::WeakNavigatorHandle,
+    /// `None` for `Branches`, which mounts a slot for each run inside its own
+    /// and places no pages.
+    pub(super) navigator: Option<crate::navigator::WeakNavigatorHandle>,
     pub(super) page: Terminal<Rc<RefCell<ChildPageBuilder<C>>>>,
     pub(super) transitions: Terminal<Rc<RefCell<Option<RouteTransitionsBuilder>>>>,
     pub(super) transition_duration: Cell<Option<Duration>>,
@@ -292,7 +311,11 @@ const IN_THE_RUN: &str = "BUG: every entry of a run is the run's `#[nest]` varia
 
 impl<P: Nest<M>, M: 'static> RunPlacement for OutletBinding<P, M> {
     fn navigator(&self) -> Option<NavigatorHandle> {
-        self.parts().navigator.upgrade()
+        self.parts().navigator.as_ref()?.upgrade()
+    }
+
+    fn places_slots(&self) -> bool {
+        self.parts().navigator.is_none()
     }
 
     fn observer(&self) -> &Rc<dyn NavigatorObserver> {
@@ -384,6 +407,13 @@ pub(super) trait RunLevel<C: Routable>: StackCore<C> {
 
     /// Whether the run's pages are placed on `parts.navigator`.
     fn holds(&self, parts: &Rc<OutletParts<C>>) -> bool;
+
+    /// The runs inside this one, for `Branches` to mount the shell of each.
+    /// Those it follows from now on.
+    fn slots(&self) -> Vec<Slot>;
+
+    /// The shell of `run`, a run inside this one that `Branches` mounts.
+    fn slot_content(&self, run: RunKey) -> Option<PageContent>;
 }
 
 /// The run `run` of the `#[nest]` variant of `P` whose marker is `M`, `host`
@@ -434,7 +464,7 @@ impl<P: Nest<M>, M: 'static> NestLevel<P, M> {
         rebuild: RebuildHandle,
     ) {
         let observer = router.observer();
-        let navigator = parts.navigator.upgrade();
+        let navigator = parts.navigator.as_ref().and_then(|it| it.upgrade());
         let erased: Rc<dyn Any> = parts;
         let binding = Rc::new(OutletBinding::<P, M> {
             rebuild,
@@ -586,6 +616,15 @@ impl<P: Nest<M>, M: 'static> RunLevel<P::Child> for NestLevel<P, M> {
                 .as_ref()
                 .is_some_and(|outlet| outlet.is(&erased))
         })
+    }
+
+    fn slots(&self) -> Vec<Slot> {
+        let router = self.host.router().upgrade();
+        router.map_or_default(|router| router.slots_built(self.run))
+    }
+
+    fn slot_content(&self, run: RunKey) -> Option<PageContent> {
+        self.host.router().upgrade()?.slot_content(self.run, run)
     }
 }
 

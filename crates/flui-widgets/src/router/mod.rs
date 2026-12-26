@@ -22,6 +22,7 @@
 //! This module sits above `navigator` and below `app`: it drives the
 //! navigator, and the app builds on it.
 
+mod branches;
 mod edit;
 mod guard;
 mod handle;
@@ -32,6 +33,7 @@ mod page_stack;
 mod parked;
 mod placement;
 mod recheck;
+mod registration;
 mod restore;
 mod routable;
 #[expect(
@@ -40,6 +42,7 @@ mod routable;
 )]
 mod router;
 mod run;
+mod slots;
 mod stack_core;
 
 /// What `#[derive(Routable)]` generates calls to, and the types the hidden
@@ -48,6 +51,7 @@ mod stack_core;
 #[doc(hidden)]
 pub mod __derive;
 
+pub use branches::{Branches, BranchesState};
 /// `#[derive(Routable)]`: `to_path` and `from_path` from one
 /// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
 /// (ADR-0330 §1, ADR-0443 §1).

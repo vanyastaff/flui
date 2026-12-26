@@ -1,0 +1,126 @@
+//! The shells `Branches` mounts for the runs inside a branched one (ADR-0443
+//! §4), as the Router that owns the runs sees them.
+//!
+//! The run of the top entry is shown. The others are those the branched run
+//! parked, and those below the top one in the same branch, whose prefix has
+//! parameters. No page stands for a slot: the Router takes the top entry off
+//! the stack itself when that leaves the slot below it shown.
+
+use std::rc::Rc;
+
+use super::level::RouteValue;
+use super::routable::Routable;
+use super::router::RouterShared;
+use super::run::{PageContent, RunKey, RunPath, ShellRoute, Slot};
+use crate::navigator::route::AnyResult;
+
+impl<R: Routable> RouterShared<R> {
+    /// Whether `Branches` shows `run`.
+    pub(super) fn places_slots(&self, run: RunKey) -> bool {
+        self.runs
+            .borrow()
+            .get(&run)
+            .and_then(|record| record.outlet.as_ref())
+            .is_some_and(|placement| placement.places_slots())
+    }
+
+    /// The runs one level inside `within`, on the stack and parked.
+    pub(super) fn slots_in(&self, within: RunKey) -> Vec<Slot> {
+        let Some(depth) = self.runs.borrow().get(&within).map(|record| record.depth) else {
+            return Vec::new();
+        };
+        let held = self.entries_in(within);
+        let shown = held.last().and_then(|top| top.runs.get(depth).copied());
+        let parked = self.parked.borrow();
+        let parked = parked.iter().filter(|parked| parked.branched == within);
+        let mut slots: Vec<Slot> = Vec::new();
+        for entry in held.iter().chain(parked.flat_map(|it| &it.entries)) {
+            if let Some(&run) = entry.runs.get(depth)
+                && !slots.iter().any(|slot| slot.run == run)
+            {
+                slots.push(Slot {
+                    run,
+                    bottom: entry.key,
+                    shown: Some(run) == shown,
+                });
+            }
+        }
+        slots
+    }
+
+    /// The shell of `run`, for the `Branches` that shows `within`, built from
+    /// the run's bottom entry under the scopes its `Outlet` and the run's
+    /// handles read.
+    pub(super) fn slot_content(&self, within: RunKey, run: RunKey) -> Option<PageContent> {
+        let placement = {
+            let runs = self.runs.borrow();
+            runs.get(&within)?.outlet.clone()?
+        };
+        let bottom = self.entries_in(run).into_iter().next()?.route;
+        let shell = Rc::new(ShellRoute::new(
+            self.this.clone(),
+            run,
+            Rc::clone(&bottom) as RouteValue,
+        ));
+        let scope = placement.nested_scope(run, &*bottom, &shell);
+        Some(Rc::new(self.scoped_shell(
+            run,
+            &shell,
+            scope,
+            placement.page(),
+        )))
+    }
+
+    /// Build the `Branches` that shows `run` again when it was built from
+    /// other slots than those of now.
+    pub(super) fn sync_slots(&self, run: RunKey) {
+        let slots = self.slots_in(run);
+        let moved = {
+            let mut runs = self.runs.borrow_mut();
+            let Some(record) = runs.get_mut(&run).filter(|record| record.slots != slots) else {
+                return;
+            };
+            record.slots = slots;
+            record.outlet.clone()
+        };
+        if let Some(placement) = moved {
+            placement.rebuild();
+        }
+    }
+
+    /// How many runs hold both the top entry and the slot below its own, which
+    /// a pop of the top entry shows: the last of them is one `Branches` shows.
+    /// `None` when the top entry shares its innermost run with the entry below
+    /// it, or leaves a run no `Branches` shows.
+    pub(super) fn depth_of_slot_below(&self) -> Option<usize> {
+        let (shared, runs) = {
+            let stack = self.stack.borrow();
+            let [.., below, top] = &stack[..] else {
+                return None;
+            };
+            let shared = below.shared_depth(top);
+            (shared, RunPath::from_slice(&top.runs[..shared]))
+        };
+        let last = *runs.last()?;
+        self.places_slots(last).then_some(shared)
+    }
+
+    /// Pop the top entry, whose slot has another [below
+    /// it](Self::depth_of_slot_below), with the value taken out of `result`.
+    pub(super) fn pop_slot(&self, result: &mut Option<AnyResult>) -> bool {
+        // Told also when a result the entry held ends in a panic.
+        let _told = self.announce_on_exit();
+        let Some(top) = self.top_entry() else {
+            return false;
+        };
+        *result = result.take().and_then(|value| self.give(top.key, value));
+        let left = self.take_top();
+        for &run in &top.runs {
+            self.sync_run(run);
+        }
+        drop(left);
+        // What nobody waits for drops with the entry off the stack.
+        drop(result.take());
+        true
+    }
+}
