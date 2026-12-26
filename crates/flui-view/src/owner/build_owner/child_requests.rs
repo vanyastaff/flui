@@ -275,6 +275,7 @@ impl BuildOwner {
             partitioned_dirty_count,
             dirty_reasons: &mut self.dirty_reasons,
             inactive_elements: &mut self.inactive_elements,
+            retired: &mut self.retired,
             pending_dependency_changes: &mut self.pending_dependency_changes,
             inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),

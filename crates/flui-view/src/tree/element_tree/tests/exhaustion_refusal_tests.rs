@@ -91,7 +91,6 @@ fn exhausted_generation_refuses_removal(mode: u8) {
     );
     assert!(
         tree.remove(sibling, &mut owner.element_owner_mut())
-            .is_some()
     );
     let replacement = tree.insert(&view.boxed(), root, 1, &mut owner.element_owner_mut());
     assert!(!tree.contains(sibling), "ordinary stale IDs remain refused");

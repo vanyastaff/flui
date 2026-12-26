@@ -204,6 +204,12 @@ impl PipelineOwner {
         laid_out
     }
 
+    /// Has the text context let go of the texts nothing holds, unless it is lent: the next
+    /// frame does it then.
+    pub(super) fn trim_text(&self) {
+        self.text.trim();
+    }
+
     /// The text context this pipeline was built with.
     pub(crate) fn text_handle(&self) -> TextContextHandle {
         self.text.clone()

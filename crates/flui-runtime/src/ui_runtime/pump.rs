@@ -199,6 +199,10 @@ impl UiRuntime {
     /// reachable: `tests/ui/render_frame_is_private.rs` pins the private-method
     /// diagnostic, beside a valid host pump caller (`tests/compiler_guards.rs`).
     ///
+    /// Last, whatever the outcome, the elements and render objects that left the trees are freed
+    /// (ADR-0541): their hooks ran and their states dropped where they left, and the destructors
+    /// of their views and render objects run here, after the scene is handed to `sink`.
+    ///
     /// The clock is read once. That instant is the scheduler's frame
     /// timestamp and the time the UI runtime's `Vsync` controllers tick at
     /// (`raw_frame_time` reads it for the frame's duration), projected through
@@ -211,7 +215,7 @@ impl UiRuntime {
         clock: &mut dyn FrameClockSource,
         sink: &mut dyn FrameSink,
     ) -> FrameOutcome {
-        self.pump_entered(clock, sink)
+        self.then_free_retired(|ui_runtime| ui_runtime.pump_entered(clock, sink))
     }
 
     fn pump_entered(
@@ -306,7 +310,12 @@ impl UiRuntime {
     /// operation. Command application, geometry service and redraw acknowledgment
     /// run after admission and demand consumption, before polling. Preparation
     /// failure preserves ready tasks and retries their wake delivery.
+    /// What the turn took out of a tree is freed at its end, as after a frame.
     pub fn pump_background(&mut self) {
+        self.then_free_retired(|ui_runtime| ui_runtime.run_background_turn());
+    }
+
+    fn run_background_turn(&self) {
         self.begin_recorded_input();
         self.deliver_input_records();
         let mut turn = None;

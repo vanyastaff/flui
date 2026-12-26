@@ -251,7 +251,7 @@ fn a_state_drops_once_its_element_has_left_the_tree() {
     let (mut tree, mut owner, root, log) = mounted(Hooks::Two);
     owner.set_tree_observer(Rc::new(Told(Rc::clone(&log))));
     let removed = tree.remove(root, &mut owner.element_owner_mut());
-    assert!(removed.is_some());
+    assert!(removed);
     let entries = ["dispose", "first", "second", "unmounted", "state"];
     assert_eq!(*log.borrow(), entries);
 }

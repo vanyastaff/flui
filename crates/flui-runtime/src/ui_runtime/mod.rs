@@ -135,6 +135,7 @@ mod embedded_surfaces;
 mod frame;
 mod frame_clock;
 mod frame_wait;
+mod freeing;
 mod input;
 mod late_fault;
 mod navigation;

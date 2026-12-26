@@ -7,7 +7,7 @@ use super::presentation_lifecycle::HostLifecycle;
 use super::{DEFAULT_COMMAND_CAPACITY, UiRuntime, UiRuntimeError};
 use crate::frame_failure::{
     FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
-    FrameFailureReport,
+    FrameFailureReport, PanicText,
 };
 use crate::presentation::{PresentationState, PresentationWindow, RuntimeCapabilities};
 use crate::presentation_forest::PresentationForest;
@@ -439,7 +439,24 @@ impl UiRuntime {
         address: flui_foundation::PresentationAddress,
         payload: &(dyn std::any::Any + Send),
     ) {
+        self.report_contained(address, None, payload);
+    }
+
+    /// [`Self::report_contained_panic`]; `destroyed` names the removed view or render object the
+    /// panic came from, when it is a late destructor's (ADR-0541 §4).
+    pub(super) fn report_contained(
+        &self,
+        address: flui_foundation::PresentationAddress,
+        destroyed: Option<&str>,
+        payload: &(dyn std::any::Any + Send),
+    ) {
         let (message, internal_invariant) = self.frame_failure_detail.get().panic_text(payload);
+        let message = match (destroyed, message) {
+            (Some(owner), PanicText::Verbatim(text)) => PanicText::Verbatim(
+                format!("destroying a removed `{owner}`: {text}").into_boxed_str(),
+            ),
+            (_, message) => message,
+        };
         if address.ui_runtime_id != self.id {
             return;
         }
