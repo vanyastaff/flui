@@ -1325,7 +1325,6 @@ impl RenderBox for RenderParagraph {
     /// [`semantics_regions`](Self::semantics_regions) and the nodes of its inline children: its
     /// links, overridden spans and the text between them, read in order, so no text is read
     /// twice.
-    /// twice.
     ///
     /// Mapping decision (see `crates/flui-objects/ARCHITECTURE.md` "Mapping
     /// decisions"): an EMPTY plain-text span sets neither `label` nor

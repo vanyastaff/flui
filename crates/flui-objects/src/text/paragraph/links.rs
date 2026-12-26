@@ -8,7 +8,6 @@
 //! Links are numbered in document order, the order
 //! [`InlineSpan::links`] lists them in: that index is the identity the
 //! widget's [`TextLinkRoute`]s and the runs share.
-//! widget's [`TextLinkRoute`]s and the runs share.
 
 use std::ops::Range;
 use std::rc::Rc;
