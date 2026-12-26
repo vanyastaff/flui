@@ -37,13 +37,11 @@ impl Shared {
     pub(super) fn pointed(&self, surface: &WlSurface) -> Option<Pointed> {
         self.windows.borrow().iter().find_map(|window| {
             let key = surface_key(window.id);
-            let popups = window.popups.iter();
+            let mut popups = window.popups.iter();
             let on = if window.surface == *surface {
                 key
             } else {
-                (popups.filter(|popup| popup.surface == *surface))
-                    .next()?
-                    .key
+                popups.find(|popup| popup.surface == *surface)?.key
             };
             Some(Pointed {
                 surface: on,

@@ -22,6 +22,9 @@ use crate::cases::{Session, apply};
 const SHADOW: i32 = 32;
 const ANCHOR: Rect = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
 
+/// A pointer event as a case compares it: the popup it was on, what it was, and where a press was.
+type Pointed = (Option<PopupId>, &'static str, Option<Point<f64>>);
+
 fn popup(raw: u64) -> PopupId {
     PopupId::from_wire(NonZeroU64::new(raw).expect("counted from one"))
 }
@@ -307,7 +310,7 @@ pub(crate) fn a_press_on_the_surface_of_a_popup_is_its_input() {
     session
         .compositor
         .play(Step::PointerEnter { x: 5.0, y: 6.0 });
-    let pointer = |session: &Session| -> Vec<(Option<PopupId>, &'static str, Option<Point<f64>>)> {
+    let pointer = |session: &Session| -> Vec<Pointed> {
         (session.handler.calls().into_iter())
             .filter_map(|call| match call {
                 HandlerCall::Input(PlatformInput::Pointer(event)) => Some((None, event)),

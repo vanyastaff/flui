@@ -68,7 +68,7 @@ pub(super) struct Popup {
     number: u32,
     pub(super) surface: WlSurface,
     xdg: XdgSurface,
-    popup: XdgPopup,
+    role: XdgPopup,
     /// The token of the request for another place that the next configure answers.
     token: Option<u32>,
     unacknowledged: Vec<u32>,
@@ -147,7 +147,7 @@ impl Compositor {
             number,
             surface: surface.clone(),
             xdg: xdg.clone(),
-            popup,
+            role: popup,
             token: None,
             unacknowledged: Vec::new(),
             acknowledged: false,
@@ -234,16 +234,16 @@ impl Compositor {
             return;
         };
         if let Some(token) = popup.token.take() {
-            popup.popup.repositioned(token);
+            popup.role.repositioned(token);
         }
-        popup.popup.configure(x, y, width, height);
+        popup.role.configure(x, y, width, height);
         popup.xdg.configure(serial);
         popup.unacknowledged.push(serial);
     }
 
     pub(super) fn dismiss_popup(&self, number: u32) {
         if let Some(popup) = self.popups.iter().find(|popup| popup.number == number) {
-            popup.popup.popup_done();
+            popup.role.popup_done();
         }
     }
 
@@ -267,7 +267,7 @@ impl Dispatch<XdgPopup, WlSurface> for Compositor {
             return;
         };
         let place = positioner.data::<Place>().map(|place| *place.0.lock());
-        let Some(held) = (state.popup_of(surface)).filter(|held| held.popup.id() == popup.id())
+        let Some(held) = (state.popup_of(surface)).filter(|held| held.role.id() == popup.id())
         else {
             return;
         };
@@ -281,7 +281,7 @@ impl Dispatch<XdgPopup, WlSurface> for Compositor {
 
     fn destroyed(state: &mut Self, _: ClientId, popup: &XdgPopup, _: &WlSurface) {
         let mut popups = state.popups.iter();
-        let Some(at) = popups.position(|held| held.popup.id() == popup.id()) else {
+        let Some(at) = popups.position(|held| held.role.id() == popup.id()) else {
             return;
         };
         let number = state.popups.remove(at).number;

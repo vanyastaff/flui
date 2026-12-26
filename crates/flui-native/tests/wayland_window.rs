@@ -14,20 +14,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use flui_foundation::geometry::{Size, WindowMetrics};
+use flui_foundation::PopupId;
+use flui_foundation::geometry::{Rect, Size, WindowMetrics};
 use flui_native::testing::app::{self, AppCall};
 use flui_native::testing::portal::PortalParentRequest;
 use flui_native::testing::wayland::{
     ClientFrameReport, MAX_BUFFER_SCALE, bridge_focus, client_frame_report, compositor_report,
-    fullscreen_on, offers_activation, outputs, present, run_for, suspend,
+    fullscreen_on, offers_activation, outputs, present, present_popup, run_for, suspend,
 };
 use flui_native::{ExitAnswer, HostWindow, Platform as _, WaylandPlatform};
 use flui_platform::PlatformInput;
 use flui_platform::WindowFrame;
 use flui_platform::input::pointer::PointerEvent;
+use flui_platform::popup::{
+    PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupEvent, PopupGeneration,
+    PopupPage, PopupPlacement, PopupShow, PopupSurfaceChange,
+};
 use flui_platform::{
-    IconImage, PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowIcon,
-    WindowOptions,
+    IconImage, PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowExtent,
+    WindowIcon, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
@@ -517,6 +522,88 @@ fn a_hidden_window_leaves_the_screen_and_comes_back() {
             (&before.title, before.content_size, before.mode)
         );
     }
+}
+
+/// A compositor puts a window's popup beside its anchor, with the gap between them, keeps a buffer
+/// on its surface, answers a page of another size with the place of that one, and takes it off
+/// before its window, all without a protocol error. A compositor of an older shell offers none.
+#[test]
+fn the_wayland_popup_conforms() {
+    let Some(platform) = platform("the_wayland_popup_conforms") else {
+        return;
+    };
+    let mut fixture = WaylandFixture::open(platform, "with a popup");
+    let state = fixture.window.state();
+    if !state.capabilities.popups().is_available() {
+        assert_eq!(state.popup_area, PopupArea::Inside);
+        eprintln!("the_wayland_popup_conforms: skipped, the shell is older than version 3");
+        return;
+    }
+    assert!(
+        matches!(state.popup_area, PopupArea::Compositor { .. }),
+        "{:?}",
+        state.popup_area
+    );
+    let id = PopupId::from_wire(std::num::NonZeroU64::MIN);
+    let anchor = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
+    let show = |width: f64, generation| {
+        let size = WindowExtent::try_new(Size::new(width, 80.0)).expect("an extent");
+        let placement = PopupPlacement::new(PlacementSide::Below)
+            .alignment(PlacementAlignment::Start)
+            .fallback(PlacementSide::Above)
+            .gap(4.0);
+        let page = PopupPage::new(size, anchor, placement);
+        let show = PopupShow::new(id, page).generation(generation);
+        let command = WindowCommand::Popup(PopupCommand::Show(Box::new(show)));
+        fixture.window.admit_and_apply(command).expect("admitted");
+    };
+    let placed = |generation| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            run_for(&fixture.platform, Duration::from_millis(25)).expect("the loop turns");
+            fixture.draw_requested_frames();
+            for call in fixture.handler.calls() {
+                match call {
+                    HandlerCall::Popup(_, PopupEvent::Dismissed(why)) => {
+                        panic!("the compositor took the popup away: {why:?}")
+                    }
+                    HandlerCall::Popup(
+                        _,
+                        PopupEvent::Placed {
+                            generation: answered,
+                            rect,
+                            side,
+                        },
+                    ) if answered == generation => return (rect, side),
+                    _ => {}
+                }
+            }
+            assert!(Instant::now() < deadline, "no place for {generation:?}");
+        }
+    };
+    let mut generation = PopupGeneration::FIRST;
+    for width in [160.0, 240.0] {
+        show(width, generation);
+        let (rect, side) = placed(generation);
+        assert_eq!(rect.size(), Size::new(width, 80.0));
+        assert_eq!(rect.left(), anchor.left());
+        let gap = match side {
+            PlacementSide::Above => anchor.top() - rect.bottom(),
+            _ => rect.top() - anchor.bottom(),
+        };
+        assert_eq!(gap, 4.0, "{side:?} {rect:?}");
+        assert!(present_popup(fixture.window.as_ref(), id));
+        generation = generation.next();
+    }
+    fixture.settle();
+    fixture.close();
+    let calls = fixture.handler.calls();
+    let at = |wanted: HandlerCall| calls.iter().position(|call| *call == wanted);
+    let released = at(HandlerCall::PopupSurfaceChanged(
+        id,
+        PopupSurfaceChange::Release,
+    ));
+    assert!(released.is_some() && released < at(HandlerCall::Closed));
 }
 
 /// A window the compositor suspends (occluded) is given no frame, and gives up
