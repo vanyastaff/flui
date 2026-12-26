@@ -3,6 +3,7 @@
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect};
+use flui_painting::parley_text::{InlineBoxSpec, ParagraphSpec};
 use flui_painting::styling::{Color, LinearGradient};
 use flui_painting::testing::{record, text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
@@ -1347,4 +1348,241 @@ fn the_first_glyph_of_a_text_is_the_first_behind_its_boxes() {
         .with_child(measured())
         .with_child(TextSpan::new(icon));
     assert!(near(drop(behind, &[sized(20.0, 10.0)]), alone));
+}
+
+/// A paragraph of `spans` with `boxes` at their U+FFFC, in 16px text, wrapped `width` wide.
+fn spec<'a>(
+    spans: &'a [(String, Option<TextStyle>)],
+    boxes: &'a [InlineBoxSpec],
+    width: f32,
+) -> ParagraphSpec<'a> {
+    ParagraphSpec {
+        spans,
+        inline_boxes: boxes,
+        default_style: None,
+        font_size: 16.0,
+        font_weight_adjustment: 0,
+        max_width: Some(width),
+        min_width: 0.0,
+        text_align: TextAlign::Start,
+        line_height: None,
+        direction: TextDirection::Ltr,
+        max_lines: None,
+        wrap: true,
+        overflow: TextOverflow::Visible,
+        max_height: None,
+    }
+}
+
+/// A box of `width` by `height` at byte `offset`, its bottom on the baseline.
+const fn at_byte(offset: usize, width: f32, height: f32) -> InlineBoxSpec {
+    InlineBoxSpec {
+        offset,
+        width,
+        height,
+        baseline_offset: None,
+        alignment: PlaceholderAlignment::Baseline,
+    }
+}
+
+/// A paragraph built by hand is refused where one of its boxes is none a line can hold.
+#[test]
+fn a_paragraph_spec_with_a_box_no_line_can_hold_is_refused() {
+    let spans = [("a\u{FFFC}".to_owned(), None)];
+    let lower = InlineBoxSpec {
+        baseline_offset: Some(-1.0),
+        ..at_byte(1, 1.0, 1.0)
+    };
+    for bad in [
+        at_byte(1, f32::NAN, 1.0),
+        at_byte(1, 1.0, -1.0),
+        lower,
+        at_byte(0, 1.0, 1.0),
+    ] {
+        let boxes = [bad];
+        let shaped = context().shape(&spec(&spans, &boxes, 100.0));
+        assert!(
+            matches!(
+                shaped,
+                Err(TextLayoutError::InvalidPlaceholderSize { .. }
+                    | TextLayoutError::InvalidPlaceholderBaseline { .. }
+                    | TextLayoutError::InvalidPlaceholderOffset { .. })
+            ),
+            "{bad:?}"
+        );
+    }
+}
+
+/// Boxes that each `f32` holds are refused where together they make a geometry none does:
+/// lines too high in all, a text too wide on one line after it was laid out with other sizes, and
+/// an ellipsis of the paragraph's own style that is too wide though the spans are not.
+#[test]
+fn a_geometry_past_f32_is_refused() {
+    let refused = |result: Result<(), TextMeasurementError>| {
+        matches!(
+            result,
+            Err(TextMeasurementError::Layout(
+                TextLayoutError::NonFiniteGeometry
+            ))
+        )
+    };
+    let two = || painter(root("a ").with_child(measured()).with_child(measured()));
+
+    // Each on a line of its own.
+    let high = [sized(20.0, 3e38); 2];
+    assert!(refused(lay_out(&mut two(), &mut context(), 30.0, &high)));
+
+    // Each on a line of its own that is finite; the widest the text can be is not.
+    let (mut shown, mut context) = (two(), context());
+    lay_out(&mut shown, &mut context, 30.0, &[sized(5.0, 5.0); 2]).expect("lays out");
+    let wide = [sized(3e38, 5.0); 2];
+    assert!(refused(lay_out(&mut shown, &mut context, 30.0, &wide)));
+
+    let style = TextStyle::new().with_letter_spacing(f64::from(f32::MAX));
+    let spans = [(
+        "aaaa bbbb".to_owned(),
+        Some(
+            TextStyle::new()
+                .with_letter_spacing(0.0)
+                .with_font_size(16.0),
+        ),
+    )];
+    let cut = ParagraphSpec {
+        default_style: Some(&style),
+        font_size: 1e38,
+        max_lines: Some(1),
+        overflow: TextOverflow::Ellipsis,
+        ..spec(&spans, &[], 10.0)
+    };
+    let shaped = context.shape(&cut);
+    assert!(
+        matches!(shaped, Err(TextLayoutError::NonFiniteGeometry)),
+        "{:?}",
+        shaped.map(|layout| layout.metrics())
+    );
+}
+
+/// A long text refuses a box no line can hold, when it is laid out and when its size is asked.
+#[test]
+fn a_long_text_refuses_a_box_no_line_can_hold() {
+    let (text, offsets) = with_boxes(&numbered(3), &[0, 1]);
+    let mut long = long_painter();
+    let _ = long.set_text(&text, &offsets);
+    let (mut context, sizing) = (context(), TextSizing::fixed());
+    let bad = [sized(f64::NAN, 1.0), sized(1.0, 1.0)];
+    let laid = long.layout(
+        &mut TextMeasurement::new(&mut context, &sizing).placeholders(&bad),
+        0.0,
+        WIDE,
+    );
+    assert!(
+        matches!(
+            laid,
+            Err(TextMeasurementError::Layout(
+                TextLayoutError::InvalidPlaceholderSize { .. }
+            ))
+        ),
+        "{laid:?}"
+    );
+    lay_out_long(&mut long, &mut context, &[sized(1.0, 1.0); 2]);
+    let huge = [sized(3e38, 3e38); 2];
+    let asked = long.dry_size(
+        &mut TextMeasurement::new(&mut context, &sizing).placeholders(&huge),
+        0.0,
+        WIDE,
+    );
+    assert!(
+        matches!(
+            asked,
+            Err(TextMeasurementError::Layout(
+                TextLayoutError::NonFiniteGeometry
+            ))
+        ),
+        "{asked:?}"
+    );
+}
+
+/// Where the boxes are told follows the lines when another width moves them, in a painter and
+/// in a long text.
+#[test]
+fn a_placeholder_rect_follows_its_line_to_another_width() {
+    let centred = || {
+        painter(
+            root("aa bb ")
+                .with_child(measured())
+                .with_child(root(" cc")),
+        )
+        .with_text_align(TextAlign::Center)
+        // Cut lines that end at hard breaks move in place, without a new layout.
+        .with_wrap(false)
+        .with_overflow(TextOverflow::Ellipsis)
+    };
+    let (mut moved, mut context) = (centred(), context());
+    let boxes = [sized(20.0, 10.0)];
+    for width in [400.0, 300.0, 40.0, 400.0] {
+        lay_out(&mut moved, &mut context, width, &boxes).expect("lays out");
+        let mut fresh = centred();
+        lay_out(&mut fresh, &mut self::context(), width, &boxes).expect("lays out");
+        assert_eq!(only_rect(&moved), only_rect(&fresh), "{width}");
+    }
+
+    let (text, offsets) = with_boxes(&numbered(3), &[1]);
+    let ordinal = ordinals(&spans_of(&text, &offsets))[0];
+    let centred = || {
+        let mut long = long_painter();
+        let _ = long.set_text_align(TextAlign::Center);
+        let _ = long.set_text(&text, &offsets);
+        long
+    };
+    let mut moved = centred();
+    let at = |long: &mut LongTextPainter, context: &mut TextContext, width| {
+        long.layout(
+            &mut TextMeasurement::new(context, &TextSizing::fixed()).placeholders(&boxes),
+            0.0,
+            width,
+        )
+        .expect("lays out");
+        long.placeholder_rect(ordinal).expect("is in the text")
+    };
+    for width in [400.0, 300.0, 400.0] {
+        let fresh = at(&mut centred(), &mut self::context(), width);
+        assert_eq!(at(&mut moved, &mut context, width), fresh, "{width}");
+    }
+}
+
+/// A long text asked for a size with boxes of other sizes, or under another sizing, answers as
+/// one laid out so, and breaks its blocks again from the shaping where the sizing is the same.
+#[test]
+fn a_long_text_answers_for_the_boxes_and_the_sizing_it_is_asked_with() {
+    let (text, offsets) = with_boxes(&numbered(3), &[1]);
+    let long = || {
+        let mut long = long_painter();
+        let _ = long.set_text(&text, &offsets);
+        long
+    };
+    let ask = |long: &LongTextPainter, context: &mut TextContext, sizing: &TextSizing, boxes| {
+        long.dry_size(
+            &mut TextMeasurement::new(context, sizing).placeholders(boxes),
+            0.0,
+            WIDE,
+        )
+        .expect("measures")
+    };
+    let fixed = TextSizing::fixed();
+    let double = TextSizing::linear(2.0).expect("a factor");
+    let (small, large) = ([sized(20.0, 10.0)], [sized(30.0, 100.0)]);
+    let (mut laid, mut context) = (long(), context());
+    lay_out_long(&mut laid, &mut context, &small);
+
+    let mut answer = None;
+    let cost = costs(&mut context, |context| {
+        answer = Some(ask(&laid, context, &fixed, &large));
+    });
+    assert_eq!(cost.0, 0, "shapings");
+    let mut fresh = self::context();
+    assert_eq!(answer, Some(ask(&long(), &mut fresh, &fixed, &large)));
+    assert_eq!(
+        ask(&laid, &mut context, &double, &large),
+        ask(&long(), &mut fresh, &double, &large)
+    );
 }

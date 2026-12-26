@@ -70,6 +70,14 @@ fn a_query_from_its_line_answers_as_the_whole_text_does() {
                 whole.ends_with(&from_line),
                 "{text:?} from {at}: {from_line:?} is not a tail of {whole:?}"
             );
+            let line = text.as_bytes()[..at]
+                .iter()
+                .rposition(|&byte| byte == b'\n');
+            let line = line.map_or(0, |lf| lf + 1);
+            assert!(
+                from_line.first().is_none_or(|word| word.start == line),
+                "{text:?} from {at}: {from_line:?} does not start at its line"
+            );
         }
     }
 }
@@ -181,6 +189,18 @@ fn an_object_replacement_character_is_a_grapheme_and_a_word_of_its_own() {
                 "{name}: {text:?}"
             );
             assert!(word_starts(&text).any(|word| word == start), "{name}");
+            // What followed it in one segment is a segment of its own.
+            if !after.is_empty() {
+                let rest = end..end + after.len();
+                assert!(
+                    graphemes(&text).any(|cluster| cluster == rest),
+                    "{name}: {text:?}"
+                );
+                assert!(
+                    word_segments(&text).any(|word| (word.start..word.end) == rest),
+                    "{name}: {text:?}"
+                );
+            }
             // The segments are cut and nothing is lost of them.
             for pieces in [
                 graphemes(&text).collect::<Vec<_>>(),
@@ -240,4 +260,11 @@ fn a_line_breaks_beside_an_object_replacement_character_as_uax_14_says() {
         );
     }
     assert!(line_break_between(Some('a'), ' ', OBJECT));
+    // Nothing breaks after an opening quotation mark that starts the text, space or no space.
+    for quote in ['\u{AB}', '\u{201C}', '\u{2018}'] {
+        assert!(
+            !line_break_between(Some(quote), ' ', OBJECT),
+            "a line ends between {quote:?}, a space and the object"
+        );
+    }
 }
