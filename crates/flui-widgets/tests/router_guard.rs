@@ -513,47 +513,65 @@ fn an_entry_a_popups_observer_took_out_is_guarded_when_the_go_adds_it_again() {
             }
         }
     }
-    let seen = Rc::new(Seen::default());
-    let page: Rc<RefCell<Option<(PageHandle, NavigatorHandle)>>> = Rc::default();
-    let (pages, sees, asked) = (Rc::clone(&page), Rc::clone(&seen), Rc::clone(&seen));
-    let guarded = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
-        *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-        if *route == Users {
-            *pages.borrow_mut() = PageHandle::of(ctx).zip(NavigatorHandle::maybe_of(ctx));
-        }
-        SizedBox::new(10.0, 10.0).boxed()
-    })
-    .restore(Restore::new(vec![Home, Admin, Users]))
-    .guard(move |navigation| {
-        if navigation.cause() == NavigationCause::Restore {
-            return Guard::Allow;
-        }
-        let to = navigation.to().clone();
-        let refuse = to == Admin;
-        let asks = (navigation.from().cloned(), to, navigation.cause());
-        asked.asked.borrow_mut().push(asks);
-        if refuse { Guard::Refuse } else { Guard::Allow }
-    });
-    let mut app = App::open(None, &guarded);
-    let router = seen.router();
-    let (users, navigator) = page.borrow().clone().expect("the page was built");
-    let popup = users
-        .push_popup(PopupRoute::<()>::new(|_, _, _| {
-            SizedBox::new(5.0, 5.0).boxed()
-        }))
-        .expect("the page is current");
-    app.settle();
-    // `Admin` stays as the edit begins. Dismissing the popup takes it out.
-    let leaving = router.clone();
-    navigator.add_observer(Rc::new(Leaves(RefCell::new(Some(Box::new(move || {
-        assert_eq!(leaving.go("/"), Ok(()));
-    }))))));
+    let page_1 = Page { n: 1 };
+    for (sign_out, location, answer, asked, stack) in [
+        (false, "/admin", Err(refused("/admin")), vec![Admin], Home),
+        // The page is admitted before the popup goes, and not asked about
+        // again when the root it stood on is left out.
+        (
+            true,
+            "/page/1",
+            Ok(()),
+            vec![page_1.clone(), Login, Home],
+            page_1,
+        ),
+    ] {
+        let seen = Rc::new(Seen::default());
+        let page: Rc<RefCell<Option<(PageHandle, NavigatorHandle)>>> = Rc::default();
+        let (pages, sees, asks) = (Rc::clone(&page), Rc::clone(&seen), Rc::clone(&seen));
+        let guarded = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            if *route == Users {
+                *pages.borrow_mut() = PageHandle::of(ctx).zip(NavigatorHandle::maybe_of(ctx));
+            }
+            SizedBox::new(10.0, 10.0).boxed()
+        })
+        .restore(Restore::new(vec![Home, Admin, Users]))
+        .guard(move |navigation| {
+            if navigation.cause() == NavigationCause::Restore {
+                return Guard::Allow;
+            }
+            let to = navigation.to().clone();
+            let refuse = [Home, Admin].contains(&to);
+            let ask = (navigation.from().cloned(), to, navigation.cause());
+            asks.asked.borrow_mut().push(ask);
+            if refuse { Guard::Refuse } else { Guard::Allow }
+        });
+        let mut app = App::open(None, &guarded);
+        let router = seen.router();
+        let (users, navigator) = page.borrow().clone().expect("the page was built");
+        let popup = users
+            .push_popup(PopupRoute::<()>::new(|_, _, _| {
+                SizedBox::new(5.0, 5.0).boxed()
+            }))
+            .expect("the page is current");
+        app.settle();
+        // The entries the edit begins over stay until dismissing the popup
+        // takes them out.
+        let leaving = router.clone();
+        navigator.add_observer(Rc::new(Leaves(RefCell::new(Some(Box::new(move || {
+            assert_eq!(leaving.go("/"), Ok(()));
+            if sign_out {
+                assert_eq!(leaving.replace(Login), Ok(()));
+            }
+        }))))));
 
-    assert_eq!(router.go("/admin"), Err(refused("/admin")));
-    assert_eq!(seen.asked(), [Admin]);
-    app.settle();
-    assert_eq!(seen.stack(), [Home]);
-    drop(popup);
+        assert_eq!(router.go(location), answer);
+        assert_eq!(seen.asked(), asked, "{location}");
+        app.settle();
+        assert_eq!(seen.stack(), [stack], "{location}");
+        drop(popup);
+    }
 }
 
 /// Allocations of a push on `Home`, with `guard` or none.
@@ -687,6 +705,9 @@ fn a_refused_floor_leaves_no_entry_and_is_reported() {
         let guarded = router(Home, &seen, refusing(&[Home, Admin]));
         let (mut app, log) = log_capture::capture(|| App::open(url, &guarded));
         assert_eq!(log.count_containing(VACANT), 1, "{log}");
+        if url.is_none() {
+            assert_eq!(log.count_containing("refuses /"), 1, "{log}");
+        }
         // The floor is asked about once, whatever opened first.
         let link: &[AppRoute] = if url.is_some() { &[Home, Admin] } else { &[] };
         assert_eq!(seen.asked(), [link, &[Home]].concat());
@@ -878,6 +899,55 @@ fn a_root_that_is_refused_leaves_the_pages_above_it_to_the_guard() {
     let root = NavigationRefused::Refused(path("/"));
     assert_eq!(app.navigate(NavigationOp::Go(path("/"))), Err(root));
     assert_eq!(app.navigate(NavigationOp::Go(path("/login"))), Ok(()));
+    assert_eq!(seen.stack(), [Login]);
+}
+
+#[test]
+fn a_root_with_a_query_is_the_root() {
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Tabbed {
+        #[route("/")]
+        Home {
+            #[query]
+            tab: Option<u32>,
+        },
+        #[route("/list")]
+        List,
+    }
+    let app: Rc<RefCell<Option<RouterHandle<Tabbed>>>> = Rc::default();
+    let handle = Rc::clone(&app);
+    let router = Router::new(
+        Tabbed::Home { tab: None },
+        move |_: &Tabbed, ctx: &dyn BuildContext| {
+            *handle.borrow_mut() = Router::<Tabbed>::of(ctx).ok();
+            SizedBox::new(10.0, 10.0).boxed()
+        },
+    )
+    .restore(Restore::new(vec![
+        Tabbed::Home { tab: Some(2) },
+        Tabbed::List,
+    ]))
+    .guard(|navigation| match navigation.to() {
+        Tabbed::Home { .. } => Guard::Refuse,
+        Tabbed::List => Guard::Allow,
+    });
+    let _app = App::open(None, &router);
+    let handle = app.borrow().clone().expect("a page was built");
+    assert_eq!(handle.stack(), [Tabbed::List]);
+}
+
+#[test]
+fn a_redirect_from_a_run_leaves_the_root_out() {
+    let (mut app, seen) = running(
+        vec![shop(ShopRoute::Front)],
+        |navigation| match navigation.to() {
+            Login => Guard::Allow,
+            _ => Guard::Redirect(Login),
+        },
+    );
+    let shop = seen.shop.borrow().clone().expect("the outlet built a page");
+    assert_eq!(shop.go("/vip"), Ok(()));
+    app.settle();
     assert_eq!(seen.stack(), [Login]);
 }
 

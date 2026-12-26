@@ -338,7 +338,7 @@ impl<R: Routable> RouterShared<R> {
                         if matched == 0 && leaves_out_root::<R>(&target.0) =>
                     {
                         drop(target.0.remove(0));
-                        admitted = target.0.len();
+                        admitted -= 1;
                         continue;
                     }
                     Some(Stopped { at, redirect: None }) => {

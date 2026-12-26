@@ -4075,7 +4075,8 @@ out. A redirect restarts the edit at its target, outside the run the edit was
 made within, and `Redirects` ends a chain at a repeat or after five. The page
 at `/`, below every location, is left out when it is not admitted under
 another entry (`leaves_out_root`), so a protected root redirects to a sign-in
-page that opens alone.
+page that opens alone, unless the root is on the stack already: an entry that
+stays is not asked about.
 
 `admit_opening` runs it over what the Router opens with, in `create_state`. What
 it does not admit of a link or a restored stack is cut, or replaced by the

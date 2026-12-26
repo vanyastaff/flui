@@ -344,18 +344,23 @@ impl<R: Routable> Router<R> {
     /// adds none; a [`PopScope`](crate::PopScope) refuses that.
     ///
     /// Entries are asked about bottom to top, so a link to `/admin/users` asks
-    /// about each page it opens, and an entry that stays is not asked about
-    /// again. An edit the guard refuses moves nothing and answers
-    /// [`RouterError::Refused`]; one it redirects more than five times, or back
+    /// about each page it opens. An entry that stays is not asked about again,
+    /// even once the guard would refuse it.
+    ///
+    /// The page at `/` is below every location. Refused or redirected under
+    /// another entry it is left out, and the edit goes on with the rest: a
+    /// signed-out application whose guard sends every page to `/login` opens on
+    /// the sign-in alone. So a guard that sends `/` to a dashboard leaves the
+    /// pages above it with neither below them; a route type that wants the
+    /// dashboard there names it in [`Routable::back_stack`].
+    ///
+    /// An edit any other entry of which is refused moves nothing and answers
+    /// [`RouterError::Refused`]; one redirected more than five times, or back
     /// to a location it was at, answers [`RouterError::RedirectLoop`].
     ///
-    /// The page at `/` is below every location. When it is not admitted, an edit
-    /// to a location above it goes on without it, so a guard may protect the
-    /// root and redirect to a sign-in page, which then opens alone.
-    ///
     /// As the router mounts there is no stack to keep. The stack it opens with
-    /// is cut below the first entry refused; when that is the bottom one, or
-    /// the redirects loop, the router opens on its floor, guarded the same way.
+    /// is cut below the first entry refused; when nothing is left below, or the
+    /// redirects loop, the router opens on its floor, guarded the same way.
     /// A floor that is not admitted leaves the stack empty, over a blank page,
     /// until a navigation is admitted, and is reported.
     ///

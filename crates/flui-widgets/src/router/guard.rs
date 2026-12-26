@@ -86,9 +86,11 @@ pub enum Guard<R> {
     /// adds: a push pushes it, a replacement puts it on top, and any other
     /// edit opens it with the pages below it that its path derives. The redirect
     /// of an edit a run's handle makes leaves the run: it is an edit of the whole
-    /// stack.
+    /// stack. For the page at `/` under another entry it is as
+    /// [`Refuse`](Self::Refuse).
     Redirect(R),
-    /// The edit moves nothing.
+    /// The edit moves nothing. The page at `/` under another entry is left out
+    /// instead: see [`Router::guard`](super::Router::guard).
     Refuse,
 }
 
@@ -156,7 +158,9 @@ pub(super) struct Stopped<R> {
 /// that page below it, so it says nothing of the ones above, and a sign-in
 /// page opens where the root is protected.
 pub(super) fn leaves_out_root<R: Routable>(stack: &[impl Borrow<R>]) -> bool {
-    matches!(stack, [bottom, _, ..] if bottom.borrow().to_path() == RoutePath::root())
+    // Its query is not part of where it is.
+    let is_root = |route: &R| route.to_path().segments().next().is_none();
+    matches!(stack, [bottom, _, ..] if is_root(bottom.borrow()))
 }
 
 /// Marks a guard as running; it ends by an unwind too.
