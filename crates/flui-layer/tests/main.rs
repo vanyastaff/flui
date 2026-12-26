@@ -322,6 +322,10 @@ fn scene_apply_contract() {
         "scene_apply_contract",
         &[
             (
+                "a_popup_view_keeps_a_finite_corner",
+                s::a_popup_view_keeps_a_finite_corner,
+            ),
+            (
                 "a_version_finds_the_page_of_a_popup",
                 s::a_version_finds_the_page_of_a_popup,
             ),

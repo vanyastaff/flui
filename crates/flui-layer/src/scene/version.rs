@@ -470,9 +470,9 @@ impl SceneVersion {
             .any(|user| geometry.is_attached(user.node))
     }
 
-    /// The layer whose subtree the surface of `popup` shows, with where it stands. Two of the
-    /// scene name one popup only while one takes the place of another; the later stands for it.
-    /// `None` when the root reaches none.
+    /// The layer whose subtree the surface of `popup` shows, with where it stands. Two of a
+    /// scene name one popup only while one takes the place of another: the one indexed last is
+    /// answered. `None` when the root reaches none.
     #[must_use]
     pub fn popup(&self, popup: PopupId) -> Option<(EntryAddress, &PopupLayer)> {
         let geometry = Geometry::new(&self.0);
@@ -754,7 +754,7 @@ impl VersionInner {
         }
     }
 
-    /// Puts `node`'s entries in `content` into the three indexes.
+    /// Puts `node`'s entries in `content` into the indexes.
     pub(crate) fn index(&mut self, node: NodeKey, content: &BoundaryContent, cost: &mut TableCost) {
         // Each bucket is unshared once and extended in place, so entries that
         // share a link or a texture cost one copy, not one per entry.

@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, DamageRegion, FollowerLayer, FullReason, Layer,
-    LayerLink, LeaderLayer, OpacityLayer, Placement, PopupLayer, ResyncReason, SceneError,
-    SceneNode, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey,
+    LayerLink, LeaderLayer, OpacityLayer, Placement, PopupLayer, PopupView, ResyncReason,
+    SceneError, SceneNode, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey,
 };
 use flui_painting::paint::{BlendMode, FilterLength, FilterQuality, ImageFilter, TextureId};
 use flui_painting::styling::Color;
@@ -107,6 +107,16 @@ pub(crate) fn a_patch_is_empty_until_an_op_is_buffered() {
     );
 }
 
+/// A corner that is not finite is no place on a surface, and leaves the one before it.
+pub(crate) fn a_popup_view_keeps_a_finite_corner() {
+    let popup = flui_foundation::IdMint::new().next().expect("an id");
+    let view = PopupView::new(popup, DevicePixelRatio::ONE).corner(Point::new(4.0, 2.0));
+    for (x, y) in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+        assert_eq!(view.corner(Point::new(x, y)), view, "{x} {y}");
+    }
+    assert_ne!(view.corner(Point::new(0.0, 0.0)), view);
+}
+
 /// A version finds the page of a popup under its root, the later of two that name one popup, and
 /// none once nothing shows it. Fails if a patch leaves a replaced content's popups in the index,
 /// takes out another node's, or a node the root does not reach counts.
@@ -135,9 +145,15 @@ pub(crate) fn a_version_finds_the_page_of_a_popup() {
     assert_eq!(found(&owner, menu), Some((leaves[0], 10.0)));
     assert_eq!(found(&owner, submenu), Some((leaves[1], 20.0)));
 
-    // Another node takes the menu's page, then the first gives it up.
-    apply(&mut owner, [publish(leaves[2], page(menu, 30.0))]).expect("a page applies");
-    assert_eq!(found(&owner, menu), Some((leaves[2], 30.0)));
+    // Another node takes the menu's page and gives it back, then takes it as the first gives it up.
+    let take = |owner: &mut SceneOwner| {
+        apply(owner, [publish(leaves[2], page(menu, 30.0))]).expect("a page applies");
+        assert_eq!(found(owner, menu), Some((leaves[2], 30.0)));
+    };
+    take(&mut owner);
+    apply(&mut owner, [publish(leaves[2], empty())]).expect("an empty content applies");
+    assert_eq!(found(&owner, menu), Some((leaves[0], 10.0)));
+    take(&mut owner);
     apply(&mut owner, [publish(leaves[0], empty())]).expect("an empty content applies");
     assert_eq!(found(&owner, menu), Some((leaves[2], 30.0)));
 

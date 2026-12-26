@@ -34,9 +34,13 @@ impl PopupView {
 
     /// With the page's corner at `corner` of the surface, in logical pixels: a surface with room
     /// for the page's shadow starts before the page.
+    ///
+    /// One that is not finite is no place, and leaves the corner where it was.
     #[must_use]
     pub const fn corner(mut self, corner: Point<f64>) -> Self {
-        self.corner = corner;
+        if corner.x.is_finite() && corner.y.is_finite() {
+            self.corner = corner;
+        }
         self
     }
 

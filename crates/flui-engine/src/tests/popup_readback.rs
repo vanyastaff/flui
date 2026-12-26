@@ -3,17 +3,19 @@
 //! (ADR-0536 §5).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Point, Rect};
 use flui_foundation::{IdMint, PopupId, RenderId};
 use flui_layer::{
-    BoundaryContent, Chunk, DamageRect, DamageRegion, FullReason, OpacityLayer, PopupLayer,
-    PopupView, Region, Scene, SceneOp, SceneOwner, SceneVersion, SurfaceKey, TransformLayer,
+    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, FullReason,
+    OpacityLayer, PopupLayer, PopupView, Region, Scene, SceneOp, SceneOwner, SceneVersion,
+    SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
-use crate::tests::retained_capture::RetainedCapture;
+use crate::frame::damage::FramePlan;
 
 const SIDE: u32 = 32;
 
@@ -33,6 +35,10 @@ const NOTHING: [u8; 4] = [0; 4];
 struct Window {
     owner: SceneOwner,
     popup: PopupId,
+    /// The green, one recording for every page.
+    ground: Option<Arc<Chunk>>,
+    /// What moves the page in its own space.
+    moves: Option<TransformTrack>,
 }
 
 impl Window {
@@ -40,32 +46,44 @@ impl Window {
         Self {
             owner: SceneOwner::new(),
             popup: IdMint::new().next().expect("a fresh mint issues"),
+            ground: None,
+            moves: None,
         }
     }
 
-    /// Publishes the window with a page of `color`.
-    fn publish(&mut self, color: Color) -> SceneVersion {
+    /// Publishes the window with a page of `color`, and answers what the window owes for it.
+    fn publish(&mut self, color: Color) -> (SceneVersion, DamageRegion) {
         let mut writer = self.owner.writer();
         let root = writer.current().root();
         let mut content = BoundaryContent::builder();
-        let mut fill = |content: &mut flui_layer::ContentBuilder, ordinal, rect, color| {
+        let mut fill = |ordinal, rect, color| {
             let version = writer.next_content_version().expect("a content version");
             let mut canvas = Canvas::new();
             canvas.draw_rect(rect, &Paint::fill(color));
-            content.chunk(Arc::new(Chunk::new(
-                RenderId::new(1),
-                ordinal,
-                version,
-                canvas.finish(),
-            )));
+            let picture = canvas.finish();
+            Arc::new(Chunk::new(RenderId::new(1), ordinal, version, picture))
         };
         let window = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
-        fill(&mut content, 0, window, Color::GREEN);
+        let ground = self
+            .ground
+            .get_or_insert_with(|| fill(0, window, Color::GREEN));
+        content.chunk(Arc::clone(ground));
         let moved = TransformLayer::at_rest(Matrix4::translation(3.0, 2.0, 0.0));
         content.push_effect(moved, RenderId::new(2), 0);
         content.push_effect(OpacityLayer::new(0.5), RenderId::new(3), 0);
         content.push_effect(PopupLayer::new(self.popup, PAGE), RenderId::new(4), 0);
-        fill(&mut content, 1, PAGE, color);
+        let moves = self
+            .moves
+            .clone()
+            .map(|track| TransformLayer::tracked(Matrix4::IDENTITY, track));
+        let on_a_track = moves.is_some();
+        if let Some(moves) = moves {
+            content.push_effect(moves, RenderId::new(5), 0);
+        }
+        content.chunk(fill(1, PAGE, color));
+        if on_a_track {
+            content.pop_effect();
+        }
         content.pop_effect();
         content.pop_effect();
         content.pop_effect();
@@ -79,13 +97,12 @@ impl Window {
                 generation: flui_foundation::SurfaceGeneration::ZERO,
             })
             .expect("the scene applies");
-        self.owner.current().clone()
+        (self.owner.current().clone(), self.owner.patch_damage())
     }
 }
 
-/// Whether each pixel of `capture` is `inside` in `rect` and `outside` out of it.
-fn holds(capture: &RetainedCapture, rect: Rect, inside: [u8; 4], outside: [u8; 4]) {
-    let pixels = capture.read_rgba().expect("readback");
+/// Whether each pixel of `pixels` is `inside` in `rect` and `outside` out of it.
+fn holds(pixels: &[u8], rect: Rect, inside: [u8; 4], outside: [u8; 4]) {
     for (at, pixel) in (0_u32..).zip(pixels.chunks(4)) {
         let (x, y) = (f64::from(at % SIDE) + 0.5, f64::from(at / SIDE) + 0.5);
         let expected = if rect.contains(Point::new(x, y)) {
@@ -106,21 +123,24 @@ fn a_popup_layer_is_left_out_of_the_window() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let version = Window::new().publish(Color::RED);
+    let (version, _) = Window::new().publish(Color::RED);
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
     capture
         .render_scene(&Scene::from_version(version))
         .expect("the frame renders");
-    holds(&capture, Rect::ZERO, RED, GREEN);
+    let pixels = capture.read_rgba().expect("the pixels read back");
+    holds(&pixels, Rect::ZERO, RED, GREEN);
 }
 
 /// The surface of a popup shows its page alone, at the surface's scale and where the surface has
-/// it, and nothing around it; a page that changed is drawn again whole, whatever part of the window
-/// the damage names; a popup the scene has no page of shows nothing.
+/// it, and nothing around it; a popup the scene has no page of shows nothing.
 ///
-/// Red-check: draw the page under its ancestors, clear to the window's background, or cut the
-/// second frame by the window's damage.
+/// A page that changed, whose window owes nothing, is drawn again, as is one shown elsewhere on the
+/// surface; the same page in the same place is not.
+///
+/// Red-check: draw the page under its ancestors, clear to the window's background, or owe a popup
+/// what the window owes.
 #[test]
 fn the_surface_of_a_popup_shows_its_page_alone() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -131,29 +151,78 @@ fn the_surface_of_a_popup_shows_its_page_alone() {
     let view = PopupView::new(window.popup, scale).corner(Point::new(1.0, 3.0));
     let page = Rect::from_xywh(2.0, 6.0, 12.0, 10.0);
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
-    let first = window.publish(Color::RED);
-    capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
-    capture
-        .render_scene(&Scene::of_popup(first, view))
-        .expect("the frame renders");
-    holds(&capture, page, RED, NOTHING);
+    let mut draw = |scene, damage| {
+        capture.apply_damage(damage);
+        capture.render_scene(&scene).expect("the frame renders");
+        (
+            capture.last_plan(),
+            capture.read_rgba().expect("the pixels read back"),
+        )
+    };
+    let (first, damage) = window.publish(Color::RED);
+    let (_, pixels) = draw(Scene::of_popup(first, view), damage);
+    holds(&pixels, page, RED, NOTHING);
 
-    let second = window.publish(Color::BLUE);
+    let (second, damage) = window.publish(Color::BLUE);
+    assert_eq!(damage, DamageRegion::Unchanged, "the window owes nothing");
+    let (_, pixels) = draw(Scene::of_popup(second.clone(), view), damage);
+    holds(&pixels, page, BLUE, NOTHING);
+    let (plan, _) = draw(Scene::of_popup(second.clone(), view), damage);
+    assert_eq!(plan, Some(FramePlan::Skip), "the same page again");
+
     let far = DamageRect::try_covering(Rect::from_xywh(30.0, 30.0, 1.0, 1.0), (SIDE, SIDE))
         .expect("finite")
         .expect("on the surface");
-    capture.apply_damage(DamageRegion::Region(Region::new(far)));
-    capture
-        .render_scene(&Scene::of_popup(second.clone(), view))
-        .expect("the frame renders");
-    holds(&capture, page, BLUE, NOTHING);
+    let elsewhere = DamageRegion::Region(Region::new(far));
+    let (plan, pixels) = draw(Scene::of_popup(second.clone(), view), elsewhere);
+    assert!(
+        !matches!(plan, Some(FramePlan::Skip | FramePlan::RetainedPartial(_))),
+        "a region of the window is no part of the page: {plan:?}"
+    );
+    holds(&pixels, page, BLUE, NOTHING);
+
+    let cornered = view.corner(Point::new(0.0, 0.0));
+    let (_, pixels) = draw(Scene::of_popup(second.clone(), cornered), damage);
+    let at_the_corner = Rect::from_xywh(0.0, 0.0, 12.0, 10.0);
+    holds(&pixels, at_the_corner, BLUE, NOTHING);
 
     let ids = IdMint::new();
     ids.next().expect("the id of the popup above");
     let other = PopupView::new(ids.next().expect("a second id"), scale);
-    capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
-    capture
-        .render_scene(&Scene::of_popup(second, other))
-        .expect("the frame renders");
-    holds(&capture, Rect::ZERO, RED, NOTHING);
+    let (_, pixels) = draw(Scene::of_popup(second.clone(), other), damage);
+    holds(&pixels, Rect::ZERO, RED, NOTHING);
+
+    let (_, pixels) = draw(Scene::from_version(second), damage);
+    holds(&pixels, Rect::ZERO, RED, GREEN);
+}
+
+/// A page that moves by a track is drawn at each time of it, and once more at none after it.
+///
+/// Red-check: owe a popup nothing for the time its last frame was drawn at.
+#[test]
+fn a_page_on_a_track_is_drawn_as_it_moves() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let start = TrackTime::from_nanos(5_000_000);
+    let whole = Duration::from_millis(100);
+    let slide = |to| {
+        CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, start, whole, 0.0, to)
+            .expect("a curve track")
+            .into()
+    };
+    let mut window = Window::new();
+    window.moves = Some(TransformTrack::translation(slide(10.0), slide(0.0)));
+    let (version, damage) = window.publish(Color::RED);
+    let view = PopupView::new(window.popup, DevicePixelRatio::ONE);
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    capture.apply_damage(damage);
+    for (at, x) in [(start, 0.0), (start.saturating_add(whole), 10.0)] {
+        capture.painter_mut().sample_tracks_at(at);
+        capture
+            .render_scene(&Scene::of_popup(version.clone(), view))
+            .expect("the frame renders");
+        let pixels = capture.read_rgba().expect("the pixels read back");
+        holds(&pixels, Rect::from_xywh(x, 0.0, 6.0, 5.0), RED, NOTHING);
+    }
 }

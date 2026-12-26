@@ -1186,7 +1186,7 @@ impl BoundaryContent {
         self.layer_room() > 0 || self.holds_stream()
     }
 
-    /// Whether `other` puts the same entries into the three indexes.
+    /// Whether `other` puts the same entries into the indexes.
     pub(crate) fn same_indexes(&self, other: &Self) -> bool {
         // Chunk and effect textures are compared apart: equal halves are
         // equal lists, and halves that differ only reindex.
