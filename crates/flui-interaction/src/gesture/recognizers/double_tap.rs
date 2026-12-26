@@ -618,11 +618,10 @@ impl GestureArenaMember for DoubleTapGestureRecognizer {
                 || {},
                 |callback| callback(details),
             ),
-            Some(None) => {}
             None if self.contact.tracks_contest(contest) || self.tracks_first(contest) => {
                 self.won.borrow_mut().push(contest);
             }
-            None => {}
+            Some(None) | None => {}
         }
     }
     fn reject_gesture(&self, contest: GestureContest) {
