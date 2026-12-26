@@ -6,6 +6,7 @@ use std::rc::Rc;
 use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::{RouteParseError, RoutePath};
 
+use super::recheck::Recheck;
 use super::routable::Routable;
 use super::run::PushedResult;
 use super::stack_core::StackCore;
@@ -216,6 +217,43 @@ impl<R: Routable> RouterHandle<R> {
     /// [guard](super::Router::guard).
     pub fn go(&self, location: &str) -> Result<(), RouterError> {
         self.core.go(location)
+    }
+
+    /// Ask the router's [guard](super::Router::guard) about every entry of its
+    /// stack again, bottom to top, once what the guard reads has changed: call
+    /// it after a sign-out.
+    ///
+    /// The first entry the guard does not admit leaves with every entry above
+    /// it, whatever comes next, and their results resolve to `Ok(None)`. If the
+    /// guard redirects that entry, the router then goes to the target from what
+    /// is left. If it is the bottom one, the router opens on its floor, the
+    /// value [`Router::new`](super::Router::new) takes, or shows a blank page
+    /// when the guard does not admit that either. A stack the guard admits stays
+    /// as it is, its popups included.
+    ///
+    /// A handle of a run asks about the router's whole stack too, and may do so
+    /// while another entry is above the run.
+    ///
+    /// ```
+    /// # use std::{cell::Cell, rc::Rc};
+    /// # use flui_widgets::{Routable, RouterError, RouterHandle};
+    /// fn sign_out<R: Routable>(
+    ///     signed_in: &Rc<Cell<bool>>,
+    ///     router: &RouterHandle<R>,
+    /// ) -> Result<(), RouterError> {
+    ///     signed_in.set(false);
+    ///     router.recheck().map(drop)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`RouterError::Disposed`] once the router has unmounted or the run has
+    /// left, [`RouterError::DuringBuild`] while its UI runtime builds, and
+    /// [`RouterError::InGuard`] while the guard decides. What the guard answers
+    /// is a [`Recheck`], never an error.
+    pub fn recheck(&self) -> Result<Recheck, RouterError> {
+        self.core.recheck()
     }
 
     /// The current location: the top route's path. `None` while the stack is

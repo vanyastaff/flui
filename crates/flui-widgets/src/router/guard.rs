@@ -35,6 +35,9 @@ pub enum NavigationCause {
     /// The Router's floor, opened with nothing else to open or in place of
     /// what the guard did not admit.
     Floor,
+    /// An entry already on the stack, or one it redirects to:
+    /// [`RouterHandle::recheck`](super::RouterHandle::recheck).
+    Recheck,
 }
 
 /// One entry a guard decides, and where it comes from.
