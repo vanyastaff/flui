@@ -1,12 +1,15 @@
-//! The four-sample colour attachments of the passes that draw tessellated
-//! geometry (ADR-0454 §3), the one owner of multisample attachments.
+//! The attachments one pass alone touches (ADR-0454 §3, ADR-0481 §3,
+//! ADR-0542 §2): the four-sample colour a pass resolves, and the depth a pass
+//! clears, tests against and drops. They serve the passes that draw
+//! tessellated geometry and those of the 3D scenes.
 //!
-//! An attachment never outlives its pass: it loads `Clear`, stores `Discard`
-//! and resolves into its target's image, so it is created with
-//! `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT` and one texture of a size and
-//! format serves every pass of that size in turn. A pass takes an entry when
-//! it opens; passes of one frame run in the order they were encoded, so two
-//! passes of one size share the entry.
+//! An attachment never outlives its pass: it loads `Clear` and stores
+//! `Discard`, and what the pass leaves is in the image it writes or resolves
+//! into. So it is created with `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT`,
+//! which a tile-based GPU backs with no memory, and one texture of a size,
+//! format and sample count serves every pass that asks for it in turn. A pass
+//! takes its entries when it is prepared; the passes of one frame run one after
+//! another whichever encoder records them, so two of them share an entry.
 //!
 //! The cache is a holder of the memory ledger (ADR-0461) with no byte bound
 //! of its own: an entry the open frame's passes took is pinned until the
@@ -29,17 +32,17 @@ pub(crate) use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
 
 /// What an attachment is found by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AttachmentKey {
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-    samples: Samples,
+pub(crate) struct AttachmentKey {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) samples: Samples,
 }
 
 impl AttachmentKey {
     /// The bytes of the attachment, `None` when they overflow or the format
     /// has no per-texel size.
-    fn bytes(self) -> Option<u64> {
+    pub(crate) fn bytes(self) -> Option<u64> {
         let texel = u64::from(self.format.block_copy_size(None)?);
         u64::from(self.width)
             .checked_mul(u64::from(self.height))?
@@ -56,17 +59,17 @@ struct Entry {
     last_taken: DrawTick,
 }
 
-/// Why the cache gave a pass no attachment: the ledger's hard limit refused
+/// Why the cache gave a pass no attachments: the ledger's hard limit refused
 /// its bytes with everything else the engine holds, or its bytes overflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AttachmentRefused {
-    /// The bytes the attachment would hold, `u64::MAX` when they overflow.
+    /// The bytes the missing attachments would hold, `u64::MAX` when they overflow.
     pub(crate) requested: u64,
     /// The ledger's hard limit when it refused.
     pub(crate) limit: u64,
 }
 
-/// The four-sample attachments of the passes that draw tessellated geometry.
+/// The attachments the passes of a painter take in turn.
 pub(crate) struct SampleAttachments {
     device: Arc<wgpu::Device>,
     entries: Vec<Entry>,
@@ -96,141 +99,63 @@ impl SampleAttachments {
         }
     }
 
-    /// The attachment of `width` by `height` in `format` at `samples` for a
-    /// pass opening now, created when the cache holds none and `ledger` admits
-    /// its bytes under its hard limit.
-    pub(crate) fn take(
+    /// The attachments of `width` by `height` at `samples` for the passes
+    /// opening now, one for each of `formats`: what the cache holds, and what
+    /// it creates once `ledger` admits all the missing bytes together under
+    /// its hard limit, so a refusal creates none of them.
+    ///
+    /// A format named twice is one texture, for two passes that run in turn;
+    /// the attachments of one pass differ in format.
+    pub(crate) fn take<const N: usize>(
         &mut self,
         ledger: &mut MemoryLedger,
         width: u32,
         height: u32,
-        format: wgpu::TextureFormat,
+        formats: [wgpu::TextureFormat; N],
         samples: Samples,
-    ) -> Result<wgpu::TextureView, AttachmentRefused> {
-        let key = AttachmentKey {
+    ) -> Result<[wgpu::TextureView; N], AttachmentRefused> {
+        let keys = formats.map(|format| AttachmentKey {
             width: width.max(1),
             height: height.max(1),
             format,
             samples,
-        };
-        let now = self.now;
-        self.holding = Some(now);
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key) {
-            entry.last_taken = now;
-            return Ok(entry.view.clone());
-        }
+        });
         let limit = ledger.hard_limit();
-        let Some(bytes) = key.bytes() else {
-            return Err(AttachmentRefused {
-                requested: u64::MAX,
-                limit,
-            });
-        };
-        if ledger.admit("multisample attachment bytes", bytes).is_err() {
-            return Err(AttachmentRefused {
-                requested: bytes,
-                limit,
-            });
+        let refused = |requested| AttachmentRefused { requested, limit };
+        let mut missing = 0_u64;
+        for (index, key) in keys.iter().enumerate() {
+            if keys[..index].contains(key) || self.entries.iter().any(|entry| entry.key == *key) {
+                continue;
+            }
+            missing = key
+                .bytes()
+                .and_then(|bytes| missing.checked_add(bytes))
+                .ok_or_else(|| refused(u64::MAX))?;
         }
-        Ok(self.create_entry(key, bytes, now))
-    }
-
-    /// Atomically admits and returns `(colour, Depth16Unorm)` attachments of
-    /// `width` by `height` at `samples` (ADR-0481 §3).
-    ///
-    /// Sums the bytes of whichever of the two keys are not already cached and
-    /// checks that sum in one `MemoryLedger::admit` call before creating
-    /// either texture, so a failed depth admission never creates and strands a
-    /// colour texture.
-    pub(crate) fn take_pair(
-        &mut self,
-        ledger: &mut MemoryLedger,
-        width: u32,
-        height: u32,
-        color_format: wgpu::TextureFormat,
-        samples: Samples,
-    ) -> Result<(wgpu::TextureView, wgpu::TextureView), AttachmentRefused> {
-        let w = width.max(1);
-        let h = height.max(1);
-        let color_key = AttachmentKey {
-            width: w,
-            height: h,
-            format: color_format,
-            samples,
-        };
-        let depth_key = AttachmentKey {
-            width: w,
-            height: h,
-            format: wgpu::TextureFormat::Depth16Unorm,
-            samples,
-        };
-        let now = self.now;
-        let color_idx = self.entries.iter().position(|e| e.key == color_key);
-        let depth_idx = self.entries.iter().position(|e| e.key == depth_key);
-
-        let limit = ledger.hard_limit();
-        let color_needed = if color_idx.is_none() {
-            let Some(bytes) = color_key.bytes() else {
-                return Err(AttachmentRefused {
-                    requested: u64::MAX,
-                    limit,
-                });
-            };
-            bytes
-        } else {
-            0
-        };
-        let depth_needed = if depth_idx.is_none() {
-            let Some(bytes) = depth_key.bytes() else {
-                return Err(AttachmentRefused {
-                    requested: u64::MAX,
-                    limit,
-                });
-            };
-            bytes
-        } else {
-            0
-        };
-        let Some(total_needed) = color_needed.checked_add(depth_needed) else {
-            return Err(AttachmentRefused {
-                requested: u64::MAX,
-                limit,
-            });
-        };
-        if total_needed > 0
+        if missing > 0
             && ledger
-                .admit("multisample attachment bytes", total_needed)
+                .admit("multisample attachment bytes", missing)
                 .is_err()
         {
-            return Err(AttachmentRefused {
-                requested: total_needed,
-                limit,
-            });
+            return Err(refused(missing));
         }
-
+        let now = self.now;
         self.holding = Some(now);
-        let color_view = match color_idx {
-            Some(idx) => {
-                let entry = &mut self.entries[idx];
+        Ok(keys.map(|key| {
+            if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key) {
                 entry.last_taken = now;
-                entry.view.clone()
+                return entry.view.clone();
             }
-            None => self.create_entry(color_key, color_needed, now),
-        };
-        let depth_view = match depth_idx {
-            Some(idx) => {
-                let entry = &mut self.entries[idx];
-                entry.last_taken = now;
-                entry.view.clone()
-            }
-            None => self.create_entry(depth_key, depth_needed, now),
-        };
-        Ok((color_view, depth_view))
+            self.create_entry(key, now)
+        }))
     }
 
-    fn create_entry(&mut self, key: AttachmentKey, bytes: u64, now: DrawTick) -> wgpu::TextureView {
-        let label = if key.format == wgpu::TextureFormat::Depth16Unorm {
-            "FLUI Stroke Depth Attachment"
+    fn create_entry(&mut self, key: AttachmentKey, now: DrawTick) -> wgpu::TextureView {
+        let bytes = key
+            .bytes()
+            .expect("BUG: the ledger admitted the bytes of every attachment created");
+        let label = if key.format.is_depth_stencil_format() {
+            "FLUI Pass Depth Attachment"
         } else {
             "FLUI Multisample Attachment"
         };
@@ -304,9 +229,7 @@ impl SampleAttachments {
     pub(crate) fn color_entries(&self, samples: Samples) -> usize {
         self.entries
             .iter()
-            .filter(|e| {
-                e.key.format != wgpu::TextureFormat::Depth16Unorm && e.key.samples == samples
-            })
+            .filter(|e| !e.key.format.is_depth_stencil_format() && e.key.samples == samples)
             .count()
     }
 }
@@ -428,10 +351,10 @@ mod tests {
 
         // Two passes of one size take one texture; another format takes another.
         cache
-            .take(ledger, 64, 32, RGBA, Samples::Four)
+            .take(ledger, 64, 32, [RGBA], Samples::Four)
             .expect("fits");
         cache
-            .take(ledger, 64, 32, RGBA, Samples::Four)
+            .take(ledger, 64, 32, [RGBA], Samples::Four)
             .expect("fits");
         assert_eq!((cache.len(), cache.take_creations()), (1, 1));
         cache
@@ -439,7 +362,7 @@ mod tests {
                 ledger,
                 64,
                 32,
-                wgpu::TextureFormat::Bgra8Unorm,
+                [wgpu::TextureFormat::Bgra8Unorm],
                 Samples::Four,
             )
             .expect("fits");
@@ -466,7 +389,7 @@ mod tests {
         }
         assert_eq!(cache.len(), 2, "kept through its last idle draw");
         cache
-            .take(ledger, 64, 32, RGBA, Samples::Four)
+            .take(ledger, 64, 32, [RGBA], Samples::Four)
             .expect("held");
         next_draw(ledger, &mut cache);
         evict_aged(ledger, &mut [&mut cache]);
@@ -481,7 +404,7 @@ mod tests {
         // The ledger's one order evicts an idle entry for room, and never one
         // the open frame took.
         let held = cache
-            .take(ledger, 128, 128, RGBA, Samples::Four)
+            .take(ledger, 128, 128, [RGBA], Samples::Four)
             .expect("fits");
         drop(held);
         evict_to(ledger, &mut [&mut cache], 0);
@@ -503,7 +426,7 @@ mod tests {
                 ledger,
                 3840,
                 2160,
-                wgpu::TextureFormat::Rgba16Float,
+                [wgpu::TextureFormat::Rgba16Float],
                 Samples::Four,
             )
             .expect_err("265,420,800 B is past the 167,772,160 B limit");
@@ -512,17 +435,23 @@ mod tests {
         // Atomic pair refusal: 4K RGBA8 (132.7 MB) + 4K Depth16Unorm (66.4 MB) = 199.1 MB > 160 MiB.
         // Neither texture is created or stranded.
         let pair_refused = cache
-            .take_pair(ledger, 3840, 2160, RGBA, Samples::Four)
+            .take(
+                ledger,
+                3840,
+                2160,
+                [RGBA, wgpu::TextureFormat::Depth16Unorm],
+                Samples::Four,
+            )
             .expect_err("4K 4x colour + 4x depth exceeds 160 MiB limit");
         assert_eq!(pair_refused.requested, 132_710_400 + 66_355_200);
         assert_eq!(cache.len(), 0, "no stranded colour texture created");
         assert_eq!(cache.take_creations(), 0);
         cache
-            .take(ledger, 3840, 2160, RGBA, Samples::Four)
+            .take(ledger, 3840, 2160, [RGBA], Samples::Four)
             .expect("fits the limit");
         ledger.measure(&mut [&mut cache]);
         cache
-            .take(ledger, 3840, 2160, RGBA, Samples::Four)
+            .take(ledger, 3840, 2160, [RGBA], Samples::Four)
             .expect("held, not admitted again");
 
         // Two windows of different sizes that alternate create nothing after
@@ -537,11 +466,45 @@ mod tests {
                 (1920, 1080)
             };
             cache
-                .take(ledger, size.0, size.1, RGBA, Samples::Four)
+                .take(ledger, size.0, size.1, [RGBA], Samples::Four)
                 .expect("both fit");
             next_draw(ledger, &mut cache);
             evict_aged(ledger, &mut [&mut cache]);
         }
         assert_eq!(cache.take_creations(), 2);
+    }
+
+    /// The colour of a scene's opaque pass and the accumulation target of its
+    /// translucent one are one texture where their formats are the same: the
+    /// passes run in turn, and each clears it.
+    #[test]
+    fn a_format_named_twice_is_one_attachment() {
+        let half = wgpu::TextureFormat::Rgba16Float;
+        let weight = wgpu::TextureFormat::R16Float;
+        let ledger = &mut MemoryLedger::default();
+        let mut cache = SampleAttachments::new(crate::tests::support::noop_device());
+        cache.begin_draw(ledger.tick());
+        let [color, accum, weights] = cache
+            .take(ledger, 64, 32, [half, half, weight], Samples::Four)
+            .expect("fits");
+        assert_eq!(color, accum);
+        assert_ne!(accum, weights);
+        let bytes = 64 * 32 * 4 * (8 + 2);
+        assert_eq!((cache.len(), cache.held_bytes()), (2, bytes));
+
+        // The ledger is asked for the bytes of the two textures, once each: a
+        // limit they fill admits them, and one more row is past it.
+        let ledger = &mut MemoryLedger::default();
+        ledger.set_explicit_budget(Some(bytes / 4));
+        assert_eq!(ledger.hard_limit(), bytes);
+        let mut cache = SampleAttachments::new(crate::tests::support::noop_device());
+        let refused = cache
+            .take(ledger, 64, 33, [half, half, weight], Samples::Four)
+            .expect_err("a row past the limit");
+        assert_eq!(refused.requested, bytes / 32 * 33);
+        assert_eq!(cache.len(), 0, "a refusal creates none of them");
+        cache
+            .take(ledger, 64, 32, [half, half, weight], Samples::Four)
+            .expect("the limit to the byte");
     }
 }

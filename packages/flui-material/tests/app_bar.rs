@@ -11,7 +11,7 @@ use flui_objects::RenderPhysicalModel;
 use flui_protocol::wire::Role;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{PageHandle, Routable, Router, RouterHandle, Text};
+use flui_sdk::widgets::{PageHandle, Restore, Routable, Router, RouterHandle, Text};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 // ── Implied leading: a BackButton synthesized when the route can pop ──
@@ -65,7 +65,7 @@ pub fn tapping_the_implied_back_button_pops_the_route() {
         }
     };
     let mut t = Tester::mount_in(
-        Router::from_stack(vec![Screen::Home, Screen::Details], pages).expect("a non-empty stack"),
+        Router::new(Screen::Home, pages).restore(Restore::new(vec![Screen::Home, Screen::Details])),
         TestWindow::new(WindowSpec::new(400, 800)),
     );
     t.settle();

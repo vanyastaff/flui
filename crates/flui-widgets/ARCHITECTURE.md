@@ -3710,7 +3710,7 @@ platform opens reaches it the same way: `UiRuntime::open_url` hands it an
 admitted URL's path as a `Go`. A URL opened before the first frame is
 held in the slot, and the Router that registers first takes it in
 `create_state` and opens on its `back_stack`; a location no route matches
-keeps the initial stack and reaches `on_unknown` from a post-frame callback,
+keeps the restored stack or the floor's and reaches `on_unknown` from a post-frame callback,
 where the hook may navigate. The first frame that builds a tree drops a
 location nobody took.
 
@@ -4046,6 +4046,24 @@ prefix chain beneath an opened location, across the gap `/note`, and
 does not match in full). `go` reconciling only the diverging tail, adding the
 new back stack beneath the new top, and leaving the stack alone for an unknown
 location: **Unasserted:** no test pins this.
+
+### A Router opens on a link, a restored stack or its floor
+
+**Choice:** a Router keeps the value `Router::new` takes, its floor, apart
+from the stack it opens with (ADR-0443 §5). It opens on the stack of the link
+that launched the application, else on the one `Router::restore` was given,
+else on the floor with the pages below it that `Routable::back_stack` derives
+from its path. The top is the application's own floor value, since it may hold
+what its path does not print; a floor whose path does not parse back to it
+opens alone. No guard cuts these stacks yet, so the pages below a sign-in
+floor are built and Back reaches them: such a page is restored alone,
+and a launch link still replaces it.
+
+**Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
+`a_floor_its_path_does_not_parse_back_to_opens_alone` and
+`an_empty_restore_changes_nothing` (`tests/router.rs`), and
+`a_cold_url_replaces_a_restored_stack` (`tests/url_owner.rs`), of
+`router_and_widgets_app`.
 
 ### Every Router page scopes a semantics route, and a labelled route names it
 

@@ -22,8 +22,8 @@ use flui_view::navigation::RouteParseError;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver, SimpleRoute};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, GestureDetector, PageError, PageHandle, PopupRoute, RouteAnimation, RouteId,
-    RouteResultError, RouterError, Text,
+    ColoredBox, GestureDetector, PageError, PageHandle, PopupRoute, Restore, RouteAnimation,
+    RouteId, RouteResultError, RouterError, Text,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -1086,6 +1086,7 @@ fn terminal_router_construction_matrix(case: &str) {
     impl Clone for CloneRoute {
         fn clone(&self) -> Self {
             assert!(!self.second, "first route clone failure");
+            COPIES_MADE.set(COPIES_MADE.get() + 1);
             Self {
                 second: false,
                 copied: true,
@@ -1098,6 +1099,7 @@ fn terminal_router_construction_matrix(case: &str) {
         }
     }
     thread_local! {
+        static COPIES_MADE: Cell<usize> = const { Cell::new(0) };
         static COPIES_DROPPED: Cell<usize> = const { Cell::new(0) };
     }
     impl Drop for CloneRoute {
@@ -1164,10 +1166,14 @@ fn terminal_router_construction_matrix(case: &str) {
             flui_foundation::panic::payload_text(failure.as_ref()),
             Some("first route clone failure")
         );
+        // The floor the location gave, and the copy made before the failing
+        // one: the restored stack is copied before the floor, which no copy of
+        // the router then holds.
+        assert_eq!(COPIES_MADE.get(), 2);
         assert_eq!(
             COPIES_DROPPED.get(),
-            1,
-            "the copy made before the failing clone is destroyed by its unwind"
+            2,
+            "the floor is destroyed with its router, the copy by the unwind"
         );
     }
     let healthy = Router::new(AppRoute::Home, |_, _| Text::new("recovery").boxed());
@@ -1417,14 +1423,14 @@ fn recording_pages(probe: &Probe) -> impl Fn(&AppRoute, &dyn BuildContext) -> Bo
 
 /// A stack saved as `Home → Note 5 → Tag x` reopens on `Tag x`, and two
 /// Backs lead to `Note 5` and then `Home`.
-pub(crate) fn from_stack_restores_back_order() {
+pub(crate) fn a_restored_stack_keeps_its_back_order() {
     let probe = Probe::default();
     let stack = vec![
         AppRoute::Home,
         AppRoute::Note { id: 5 },
         AppRoute::Tag { name: "x".into() },
     ];
-    let router = Router::from_stack(stack, recording_pages(&probe)).expect("a non-empty stack");
+    let router = Router::new(AppRoute::Home, recording_pages(&probe)).restore(Restore::new(stack));
     let mut laid = mount(router);
     settle(&mut laid);
 
@@ -1475,18 +1481,33 @@ pub(crate) fn stack_reads_every_committed_edit() {
     );
 }
 
-/// A router cannot open on an empty stack, and says so.
-pub(crate) fn empty_stack_is_refused() {
-    let home = Probe::default();
-    assert!(matches!(
-        Router::<AppRoute>::from_stack(Vec::new(), pages(&home)),
-        Err(RouterError::EmptyStack)
-    ));
+/// An empty saved stack restores nothing: the router opens on its floor, with
+/// the pages below it that its path derives.
+pub(crate) fn an_empty_restore_changes_nothing() {
+    let probe = Probe::default();
+    let router = Router::new(AppRoute::Note { id: 5 }, recording_pages(&probe))
+        .restore(Restore::new(Vec::new()));
+    let mut laid = mount(router);
+    settle(&mut laid);
+    assert!(laid_out_text(&laid, "Note 5"), "the floor is shown");
+    assert_eq!(
+        probe.handle().stack(),
+        [AppRoute::Home, AppRoute::Note { id: 5 }]
+    );
+
+    // It leaves the location a router was opened at, too.
+    let probe = Probe::default();
+    let router = Router::from_location("/tag/x", recording_pages(&probe))
+        .expect("a known location")
+        .restore(Restore::new(Vec::new()));
+    let mut laid = mount(router);
+    settle(&mut laid);
+    assert_eq!(probe.handle().location().as_str(), "/tag/x");
 }
 
 /// A restored stack opens on its top with no entrance transition, and the
 /// first frame builds every page on it.
-pub(crate) fn from_stack_opens_without_a_transition() {
+pub(crate) fn a_restored_stack_opens_without_a_transition() {
     let stack = vec![
         AppRoute::Home,
         AppRoute::Note { id: 5 },
@@ -1514,8 +1535,8 @@ pub(crate) fn from_stack_opens_without_a_transition() {
             child
         }
     };
-    let router = Router::from_stack(stack.clone(), pages)
-        .expect("a non-empty stack")
+    let router = Router::new(AppRoute::Home, pages)
+        .restore(Restore::new(stack.clone()))
         .transitions(transitions);
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(
@@ -1588,7 +1609,7 @@ pub(crate) fn debug_prints_the_whole_stack() {
         AppRoute::Tag { name: "x".into() },
     ];
     let printed = r#"["/", "/note/5", "/tag/x"]"#;
-    let router = Router::from_stack(stack, recording_pages(&probe)).expect("a non-empty stack");
+    let router = Router::new(AppRoute::Home, recording_pages(&probe)).restore(Restore::new(stack));
     let view = format!("{router:?}");
     assert!(view.contains(printed), "{view}");
 
@@ -1732,10 +1753,8 @@ fn popping_router() -> PoppingRouter {
     let keeper = HandleKeeper {
         router: Rc::clone(&router),
     };
-    let restored = Router::from_stack(vec![route(0), route(1), route(2)], move |_route, _ctx| {
-        keeper.clone().boxed()
-    })
-    .expect("a non-empty stack");
+    let restored = Router::new(route(0), move |_route, _ctx| keeper.clone().boxed())
+        .restore(Restore::new(vec![route(0), route(1), route(2)]));
     let mut laid = mount(restored);
     settle(&mut laid);
     let handle = router.borrow().clone().expect("the page was mounted");
@@ -2727,4 +2746,83 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
         [2, 1],
         "a new router view builds its page again"
     );
+}
+
+/// The floor opens with the pages below it that its path derives, and a
+/// restored stack stands in place of all of them.
+pub(crate) fn a_floor_opens_with_the_pages_its_path_derives() {
+    let floor = || AppRoute::NoteEdit { id: 5 };
+    let restored = vec![AppRoute::Tag { name: "x".into() }];
+    for (restore, opened) in [
+        (
+            None,
+            vec![AppRoute::Home, AppRoute::Note { id: 5 }, floor()],
+        ),
+        (Some(restored.clone()), restored),
+    ] {
+        let probe = Probe::default();
+        let mut router = Router::new(floor(), recording_pages(&probe));
+        if let Some(stack) = restore {
+            router = router.restore(Restore::new(stack));
+        }
+        let mut laid = mount(router);
+        settle(&mut laid);
+        assert_eq!(probe.handle().stack(), opened);
+    }
+}
+
+/// A route with a name that its path does not print and `==` ignores.
+#[derive(Clone)]
+struct Named {
+    name: &'static str,
+    path: &'static str,
+}
+
+impl PartialEq for Named {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Routable for Named {
+    fn to_path(&self) -> RoutePath {
+        RoutePath::parse(self.path).expect("a path")
+    }
+
+    fn from_path(path: &RoutePath) -> Result<Self, RouteParseError> {
+        let path = match path.as_str() {
+            "/" | "/moved" => "/",
+            "/detail" => "/detail",
+            _ => return Err(RouteParseError::NoMatch { path: path.clone() }),
+        };
+        Ok(Self {
+            name: "parsed",
+            path,
+        })
+    }
+}
+
+/// The names on the stack a Router over `Named { name: "own", path }` opens
+/// with.
+fn names_opened_over(path: &'static str) -> Vec<&'static str> {
+    let handle = Rc::new(RefCell::new(None));
+    let router = Router::new(Named { name: "own", path }, {
+        let handle = Rc::clone(&handle);
+        move |_route: &Named, ctx: &dyn BuildContext| {
+            *handle.borrow_mut() = Router::<Named>::of(ctx).ok();
+            text("page".to_owned())
+        }
+    });
+    let mut laid = mount(router);
+    settle(&mut laid);
+    let handle: RouterHandle<Named> = handle.borrow().clone().expect("a page was built");
+    handle.stack().iter().map(|route| route.name).collect()
+}
+
+/// A floor opens as the application's own value, and alone when its path
+/// parses to another route or to none.
+pub(crate) fn a_floor_its_path_does_not_parse_back_to_opens_alone() {
+    assert_eq!(names_opened_over("/detail"), ["parsed", "own"]);
+    assert_eq!(names_opened_over("/moved"), ["own"], "parses to another");
+    assert_eq!(names_opened_over("/gone"), ["own"], "parses to none");
 }
