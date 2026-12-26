@@ -521,7 +521,7 @@ fn a_focused_node_that_moves_tells_both_parents() {
 /// call. The same for a node that moves and for a focus that does.
 ///
 /// Red-check: deliver every node under the failure state the round began with, and the close tells
-/// the node that is still to hear.
+/// another node: the one that closes it, again, or the one that is still to hear.
 fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
     let changes: [fn(&Grouped); 2] = [
         |g| g.attachment.reparent(&g.second).expect("moves"),
@@ -533,14 +533,15 @@ fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
         let g = grouped();
         let closer = if moves { &g.second } else { &g.node };
         let last = if moves { &g.node } else { &g.beside };
+        let (heard, _listening) = hear_focus(&[("closer", closer), ("last", last)]);
         let _failing = g.first.subscribe(|| panic!("first failed"));
         let manager = Rc::downgrade(&g.manager);
         let _closing = closer.subscribe(move || manager.upgrade().expect("alive").close());
-        let (heard, _listening) = hear_focus(&[("last", last)]);
+
         let failure = catch_unwind(AssertUnwindSafe(|| change(&g))).expect_err("resumes");
         assert_eq!(failure.downcast_ref::<&str>(), Some(&"first failed"));
         assert!(g.manager.is_closed());
-        assert_eq!(*heard.borrow(), [], "moves: {moves}");
+        assert_eq!(*heard.borrow(), [("closer", moves)]);
     }
 }
 
