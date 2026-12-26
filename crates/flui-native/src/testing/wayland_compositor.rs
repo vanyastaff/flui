@@ -464,6 +464,8 @@ impl Configure {
 pub enum Step {
     /// Configure the last toplevel the client made.
     Configure(Configure),
+    /// Ask the client to close the toplevel (`xdg_toplevel.close`).
+    CloseToplevel,
     /// Say where a popup is, in the toplevel's window geometry, answering its last request for
     /// another place. The compositor configures no popup by itself.
     ConfigurePopup {
@@ -1312,6 +1314,11 @@ impl Compositor {
                     }
                 }
             }
+            Step::CloseToplevel => {
+                if let Some(toplevel) = &self.toplevel {
+                    toplevel.xdg_toplevel.close();
+                }
+            }
             Step::ConfigurePopup { popup, placed } => self.place_popup(popup, placed),
             Step::DismissPopup(popup) => self.dismiss_popup(popup),
             Step::PointerEnterPopup { popup, x, y } => {
@@ -1736,10 +1743,9 @@ impl Compositor {
                 }
             }
             Role::Popup => {
-                if new_buffer {
-                    let size = size.map(|size| (size.width, size.height));
-                    self.popup_drawn(surface, size, display);
-                }
+                let size = size.filter(|_| new_buffer);
+                let size = size.map(|size| (size.width, size.height));
+                self.popup_committed(surface, size, destination, display);
             }
             Role::None => {}
         }

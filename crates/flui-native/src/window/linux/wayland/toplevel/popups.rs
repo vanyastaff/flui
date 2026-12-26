@@ -92,6 +92,8 @@ struct Shown {
     show: PopupShow,
     /// The one it has not answered yet, by its token: `None` for the one that opened the popup.
     awaited: Option<(Option<u32>, PopupShow)>,
+    /// The window geometry the newest request was made in: its places count from there.
+    asked_in: client_frame::Rect,
     /// The token of the next.
     next_token: u32,
     /// Where it is, once the compositor said.
@@ -178,6 +180,17 @@ fn anchor_on(geometry: client_frame::Rect, anchor: Rect) -> Placed {
     let (x, width) = along(anchor.left(), anchor.right(), geometry.x, geometry.width);
     let (y, height) = along(anchor.top(), anchor.bottom(), geometry.y, geometry.height);
     (x, y, width, height)
+}
+
+/// Where a popup placed at `placed` of the window geometry `geometry` is, from the corner of the
+/// window's content.
+fn on_content(geometry: client_frame::Rect, (x, y, width, height): Placed) -> Rect {
+    Rect::from_ltwh(
+        f64::from(x) + geometry.x,
+        f64::from(y) + geometry.y,
+        f64::from(width),
+        f64::from(height),
+    )
 }
 
 fn anchor_of(corner: Corner) -> Anchor {
@@ -277,15 +290,10 @@ impl WaylandWindow {
                 continue;
             };
             shown.take(configure, &self.queue, &self.maker);
-            let Some((x, y, width, height)) = shown.placed else {
+            let Some(placed) = shown.placed else {
                 continue;
             };
-            let rect = Rect::from_ltwh(
-                f64::from(x) + geometry.x,
-                f64::from(y) + geometry.y,
-                f64::from(width),
-                f64::from(height),
-            );
+            let rect = on_content(geometry, placed);
             let placed = PopupEvent::Placed {
                 generation: shown.show.generation,
                 rect,
@@ -409,18 +417,23 @@ impl WaylandWindow {
     /// Ask the compositor for each popup it does not have, and to move each that is to be
     /// elsewhere, once it answered the last request about that one.
     fn ask_for_popups(&self) {
+        let geometry = self.window_geometry();
         let asked = self.popups.asked.borrow();
         for show in asked.as_slice() {
             let mut held = self.popups.shown.borrow_mut();
             match held.iter_mut().find(|shown| shown.id() == show.id) {
                 Some(shown) => {
-                    if shown.awaited.is_none() && shown.newest().generation != show.generation {
+                    // A title bar that came or went moved what the places count from.
+                    let moved =
+                        shown.newest().generation != show.generation || shown.asked_in != geometry;
+                    if shown.awaited.is_none() && moved {
                         let token = shown.next_token;
                         shown.next_token = token.wrapping_add(1);
                         let positioner = self.positioner(show);
                         shown.popup.reposition(&positioner, token);
                         positioner.destroy();
                         shown.awaited = Some((Some(token), show.clone()));
+                        shown.asked_in = geometry;
                     }
                 }
                 None => {
@@ -461,6 +474,7 @@ impl WaylandWindow {
             viewport,
             show: show.clone(),
             awaited: Some((None, show.clone())),
+            asked_in: self.window_geometry(),
             next_token: 1,
             placed: None,
             told: None,
@@ -650,5 +664,35 @@ impl Dispatch<WlRegion, ()> for WaylandState {
         _: &QueueHandle<Self>,
     ) {
         // A region has no events.
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A title bar of the window's own starts its geometry above its content: an anchor is told
+    /// from there and a place read back from there. What lies past the geometry is left out of the
+    /// anchor, which keeps a pixel.
+    ///
+    /// Red-check: leave the geometry's origin out of either.
+    #[test]
+    fn places_count_from_the_window_geometry() {
+        let geometry = client_frame::Rect {
+            x: 0.0,
+            y: -32.0,
+            width: 300.0,
+            height: 232.0,
+        };
+        let anchor = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
+        assert_eq!(anchor_on(geometry, anchor), (20, 62, 100, 24));
+        assert_eq!(
+            on_content(geometry, (20, 90, 180, 90)),
+            Rect::from_ltwh(20.0, 58.0, 180.0, 90.0)
+        );
+        let wide = Rect::from_ltrb(-10.0, 190.5, 400.0, 260.0);
+        assert_eq!(anchor_on(geometry, wide), (0, 222, 300, 10));
+        let outside = Rect::from_ltrb(400.0, 300.0, 420.0, 320.0);
+        assert_eq!(anchor_on(geometry, outside), (299, 231, 1, 1));
     }
 }

@@ -50,6 +50,15 @@ impl Shared {
         })
     }
 
+    /// The surface of the window that popup `surface` is of; `None` for any other surface.
+    pub(super) fn window_surface(&self, surface: &WlSurface) -> Option<WlSurface> {
+        let windows = self.windows.borrow();
+        let mut windows = windows.iter();
+        let of =
+            windows.find(|window| (window.popups.iter()).any(|popup| popup.surface == *surface));
+        Some(of?.surface.clone())
+    }
+
     pub(super) fn attach_popup(&self, popup: SeatPopup) {
         let Ok(raw) = self.popup_keys.borrow_mut().next() else {
             tracing::debug!("a popup past the last surface key takes no input");

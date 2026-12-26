@@ -43,10 +43,14 @@ pub struct AskedPopup {
     pub place: AskedPlace,
     /// How often it was asked for another place.
     pub repositions: u32,
-    /// Its last window geometry, once set.
+    /// Its window geometry, once a commit applied one.
     pub geometry: Option<(i32, i32, i32, i32)>,
-    /// The rectangle of its input region, once set.
+    /// The rectangle of its input region, once a commit applied one.
     pub input: Option<(i32, i32, i32, i32)>,
+    /// How many of its commits applied an acknowledged configure.
+    pub applied: u32,
+    /// The size its viewport gives its surface, once set.
+    pub destination: Option<(i32, i32)>,
     /// How many of the configures sent it acknowledged.
     pub acknowledged: u32,
     /// The size of its last buffer, in pixels; `None` before the first.
@@ -73,6 +77,16 @@ pub(super) struct Popup {
     token: Option<u32>,
     unacknowledged: Vec<u32>,
     pub(super) acknowledged: bool,
+    /// What the next commit applies.
+    pending: PendingPopup,
+}
+
+/// The state of a popup that waits for a commit.
+#[derive(Default)]
+struct PendingPopup {
+    geometry: Option<(i32, i32, i32, i32)>,
+    input: Option<(i32, i32, i32, i32)>,
+    acknowledged: bool,
 }
 
 /// A region's data: its rectangle, the last added.
@@ -151,6 +165,7 @@ impl Compositor {
             token: None,
             unacknowledged: Vec::new(),
             acknowledged: false,
+            pending: PendingPopup::default(),
         });
     }
 
@@ -170,6 +185,7 @@ impl Compositor {
                 if popup.unacknowledged.contains(&serial) {
                     popup.unacknowledged.retain(|sent| *sent > serial);
                     popup.acknowledged = true;
+                    popup.pending.acknowledged = true;
                     self.asked_popup(number, |asked| asked.acknowledged += 1);
                 } else {
                     let xdg = popup.xdg.clone();
@@ -186,7 +202,7 @@ impl Compositor {
                 y,
                 width,
                 height,
-            } => self.asked_popup(number, |asked| asked.geometry = Some((x, y, width, height))),
+            } => popup.pending.geometry = Some((x, y, width, height)),
             _ => {}
         }
         true
@@ -197,25 +213,33 @@ impl Compositor {
         let rect = region
             .and_then(|region| region.data::<Region>())
             .and_then(|region| *region.0.lock());
-        if let Some(number) = self.popup_of(surface).map(|popup| popup.number) {
-            self.asked_popup(number, |asked| asked.input = rect);
+        if let Some(popup) = self.popup_of(surface) {
+            popup.pending.input = rect;
         }
     }
 
-    /// `surface`, a popup's, was committed with a new buffer of `size`. The popup draws nothing
-    /// before it acknowledged a configure.
-    pub(super) fn popup_drawn(
+    /// `surface`, a popup's, was committed: with a new buffer of `size`, if one, and its viewport
+    /// giving it `destination`. The popup draws nothing before it acknowledged a configure.
+    pub(super) fn popup_committed(
         &mut self,
         surface: &WlSurface,
         size: Option<(i32, i32)>,
+        destination: Option<(i32, i32)>,
         display: &DisplayHandle,
     ) {
         let Some(popup) = self.popup_of(surface) else {
             return;
         };
         let number = popup.number;
-        if popup.acknowledged {
-            self.asked_popup(number, |asked| asked.buffer = size);
+        if popup.acknowledged || size.is_none() {
+            let pending = std::mem::take(&mut popup.pending);
+            self.asked_popup(number, |asked| {
+                asked.geometry = pending.geometry.or(asked.geometry);
+                asked.input = pending.input.or(asked.input);
+                asked.applied += u32::from(pending.acknowledged);
+                asked.destination = destination;
+                asked.buffer = size.or(asked.buffer);
+            });
             return;
         }
         let xdg = popup.xdg.clone();

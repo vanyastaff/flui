@@ -273,6 +273,14 @@ mod cases {
                 popups::a_popup_is_drawn_at_the_scale_of_its_window,
             ),
             (
+                "a_press_on_a_popup_outlives_it",
+                popups::a_press_on_a_popup_outlives_it,
+            ),
+            (
+                "a_popup_that_panics_keeps_the_request_to_close",
+                popups::a_popup_that_panics_keeps_the_request_to_close,
+            ),
+            (
                 "an_old_shell_keeps_popups_in_the_window",
                 popups::an_old_shell_keeps_popups_in_the_window,
             ),

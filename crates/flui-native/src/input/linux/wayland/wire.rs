@@ -863,7 +863,7 @@ impl SeatAssembly {
 
     fn surface_gone(&mut self, surface: NativeSurface, time: WireTime) {
         let time = self.stamp(time);
-        // The window is gone: what its contacts end with reaches no one.
+        // The window or the popup is gone: what its contacts end with reaches no one.
         let _ended = self
             .contacts
             .cancel_surface(surface, time, NativeCancel::FocusLost);

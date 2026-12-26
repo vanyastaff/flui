@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use flui_foundation::geometry::{DevicePixelRatio, Size};
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::popup::PopupArea;
@@ -1372,7 +1373,7 @@ impl WaylandWindow {
         // run user code. Every step runs whichever one before it panics:
         // `closed` is already set, so nothing later releases what this
         // close skips. The first panic resumes at the end.
-        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let mut failure = FirstPanic::new();
         self.take_popups(&mut failure);
         self.toplevels.remove(self.id);
         failure.contain(|| self.facets.accessibility.detach());
@@ -1389,7 +1390,7 @@ impl WaylandWindow {
         // the drag's detach can resume a panic of user code), so the frame
         // and the role objects always go and the handler is always let go
         // of. The first panic resumes at the end.
-        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let mut failure = FirstPanic::new();
         // Before the window they belong to.
         self.take_popups(&mut failure);
         self.toplevels.remove(self.id);
@@ -1816,16 +1817,17 @@ impl LoopWindow for WaylandWindow {
         let close_requested = self.carry_out_protocol();
         self.refresh_state();
         self.tell_input_scale();
-        self.settle_popups();
+        // A popup's owner that panics leaves the request to close the window to be asked.
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.settle_popups());
+        if close_requested && !self.closed.get() {
+            failure.contain(|| self.ask_close());
+        }
+        failure.resume();
         if self.closed.get() {
             return;
         }
-        if close_requested {
-            self.ask_close();
-        }
-        if !self.closed.get() {
-            self.carry_out_frame();
-        }
+        self.carry_out_frame();
         if self.record.close_granted.swap(false, Ordering::AcqRel) {
             self.close();
         }

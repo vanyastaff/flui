@@ -411,8 +411,12 @@ impl Shared {
     /// `seat` reports a user input, `serial`, that went to `surface`: what
     /// the next activation token names. Called by a dispatch with no cell of
     /// the input borrowed.
+    ///
+    /// An input on a popup is recorded on its window: the popup is gone by the time what the user
+    /// chose there writes a selection or opens a window, and the keyboard is the window's.
     fn record_input(&self, seat: SeatKey, serial: u32, surface: WlSurface) {
         if let Some(seat) = self.seat_of(seat) {
+            let surface = self.window_surface(&surface).unwrap_or(surface);
             self.last_input.record(UserInput {
                 seat,
                 serial,

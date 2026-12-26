@@ -2,6 +2,7 @@
 //! each, and what of the compositor's answers reaches the window's handler.
 
 use std::num::NonZeroU64;
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use flui_foundation::PopupId;
@@ -13,7 +14,9 @@ use flui_platform::popup::{
     NoFit, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent,
     PopupGeneration, PopupPage, PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
-use flui_platform::{PlatformInput, WindowCapability, WindowCommand, WindowExtent, WindowOptions};
+use flui_platform::{
+    CloseDecision, PlatformInput, WindowCapability, WindowCommand, WindowExtent, WindowOptions,
+};
 use flui_testing::window_handler::HandlerCall;
 
 use crate::cases::{Session, apply};
@@ -204,6 +207,14 @@ pub(crate) fn a_reactive_configure_moves_the_page() {
     );
     let newest = asked(&session, 0, |asked| asked.repositions == 2);
     assert_eq!(newest.place.size, (220, 40));
+
+    // One that only moves it is applied with no frame of the renderer.
+    place(&session, 0, (20, 58, 220, 40));
+    session.turn_until("the newest place", |session| events(session).len() == 4);
+    assert!(present_popup(session.window.as_ref(), popup(1)));
+    let applied = asked(&session, 0, |asked| asked.buffer == Some((284, 104))).applied;
+    place(&session, 0, (30, 58, 220, 40));
+    asked(&session, 0, |asked| asked.applied == applied + 1);
     no_errors(&session);
 }
 
@@ -391,6 +402,80 @@ pub(crate) fn a_popup_is_drawn_at_the_scale_of_its_window() {
             (DeviceSize::new(246, 171), 1.5),
         ]
     );
+    assert!(present_popup(session.window.as_ref(), popup(1)));
+    let drawn = asked(&session, 0, |asked| asked.buffer == Some((246, 171)));
+    assert_eq!(
+        drawn.destination,
+        Some((164, 114)),
+        "shown at its logical size"
+    );
+    no_errors(&session);
+}
+
+/// What the user chose on a popup is carried out after it closed: the press is still the input a
+/// request names, here the one to bring a window forward.
+///
+/// Red-check: record an input on a popup under the surface of the popup.
+pub(crate) fn a_press_on_a_popup_outlives_it() {
+    let session = open(Offer::default().seat(5).activation());
+    show(&session, 1, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("the place", |session| events(session).len() == 1);
+    let at = f64::from(SHADOW) + 5.0;
+    session.compositor.play(Step::PointerEnterPopup {
+        popup: 0,
+        x: at,
+        y: at,
+    });
+    session.compositor.play(Step::PointerButton { down: true });
+    session.compositor.play(Step::PointerButton { down: false });
+    session.turn_until("the release", |session| {
+        session.handler.calls().iter().any(|call| {
+            matches!(
+                call,
+                HandlerCall::PopupInput(_, PlatformInput::Pointer(PointerEvent::Up(_)))
+            )
+        })
+    });
+    let close = PopupCommand::Close(popup(1));
+    apply(&session, WindowCommand::Popup(close));
+    session.heard_until("the end of the popup", |heard| {
+        heard.ended == [Ended::Popup(0)]
+    });
+    apply(&session, WindowCommand::Activate);
+    session.heard_until("the request with its input", |heard| {
+        heard.activations == [true]
+    });
+    no_errors(&session);
+}
+
+/// A popup's owner that panics costs the user nothing else they asked for: the window is still
+/// asked whether it closes, in the turn that took the request.
+///
+/// Red-check: let the panic leave the turn before the request is answered.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the case catches what the loop resumes"
+)]
+pub(crate) fn a_popup_that_panics_keeps_the_request_to_close() {
+    let session = open(Offer::default());
+    session
+        .handler
+        .react_to_close_request(|| CloseDecision::KeepOpen);
+    session
+        .handler
+        .react_to_popup(|_, _| panic!("the popup's owner"));
+    show(&session, 1, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    // Both are read in one turn: the loop does not run until both were sent.
+    session.compositor.play(Step::CloseToplevel);
+    place(&session, 0, (20, 58, 100, 50));
+    std::thread::sleep(Duration::from_millis(50));
+    let turns = || run_for(&session.platform, Duration::from_millis(200));
+    std::panic::catch_unwind(AssertUnwindSafe(turns)).expect_err("the panic is raised");
+    let calls = session.handler.calls();
+    assert!(calls.contains(&HandlerCall::CloseRequested), "{calls:?}");
     no_errors(&session);
 }
 
