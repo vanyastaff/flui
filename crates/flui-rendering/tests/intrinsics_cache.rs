@@ -528,9 +528,12 @@ fn an_intrinsic_height_measures_a_child_dry_in_a_query_and_in_a_layout() {
     assert_eq!(dry_runs.load(Ordering::Relaxed), 1);
 }
 
-/// Asks its child's tallest height in its layout, and gives it one tight size whatever it hears.
+/// Asks its child's tallest height in its layout while it `asks`, and gives it one tight size
+/// whatever it hears.
 #[derive(Debug)]
-struct AsksInItsLayout;
+struct AsksInItsLayout {
+    asks: bool,
+}
 
 impl flui_foundation::inspect::Inspect for AsksInItsLayout {
     fn kind(&self) -> &'static str {
@@ -548,12 +551,14 @@ impl RenderBox for AsksInItsLayout {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, Self::ParentData>,
     ) -> flui_rendering::RenderResult<Size> {
-        let _heard = ctx.child_intrinsic(0, IntrinsicDimension::MaxHeight, 30.0);
+        if self.asks {
+            let _heard = ctx.child_intrinsic(0, IntrinsicDimension::MaxHeight, 30.0);
+        }
         ctx.layout_child(0, BoxConstraints::tight(Size::new(30.0, 40.0)))
     }
 }
 
-/// Its dry size is as wide as its child's least width.
+/// Its dry size is as wide and as high as its child is wide at least.
 #[derive(Debug)]
 struct DryByWidth;
 
@@ -583,7 +588,7 @@ impl RenderBox for DryByWidth {
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> flui_rendering::RenderResult<Size> {
         let width = ctx.child_min_intrinsic_width(0, f64::INFINITY)?;
-        Ok(constraints.constrain(Size::new(width, 20.0)))
+        Ok(constraints.constrain(Size::new(width, width)))
     }
 }
 
@@ -644,8 +649,9 @@ fn a_height_a_layout_takes_from_a_stand_in_is_asked_again() {
         fails_layout: false,
         fails_width: false,
     };
-    let measured = box_node(HeightOfADryChild).child(box_node(leaf).label("leaf"));
-    let mut run = RenderTester::mount(box_node(AsksInItsLayout).child(measured.label("measured")))
+    let dry = box_node(DryByWidth).child(box_node(leaf).label("leaf"));
+    let measured = box_node(HeightOfADryChild).child(dry).label("measured");
+    let mut run = RenderTester::mount(box_node(AsksInItsLayout { asks: false }).child(measured))
         .with_constraints(BoxConstraints::new(0.0, 100.0, 0.0, 100.0))
         .run_frame();
     let (asks, measured, leaf) = (run.root(), run.id("measured"), run.id("leaf"));
@@ -654,14 +660,14 @@ fn a_height_a_layout_takes_from_a_stand_in_is_asked_again() {
             .box_intrinsic_dimension(measured, IntrinsicDimension::MaxHeight, 30.0)
             .expect("the child is measured")
     };
-    assert_eq!(height(&mut run), 21.0, "premise");
 
+    // Poisoned before anything asked it, so it has no answer of its own to stand in.
     run.update::<FailingLeaf>(leaf, |leaf| leaf.fails_layout = true);
     let _: Result<_, RenderError> = run.try_pump();
-    run.owner_mut().mark_needs_layout(measured);
-    run.owner_mut().mark_needs_layout(asks);
-    let _: Result<_, RenderError> = run.try_pump();
     assert!(run.owner().is_layout_poisoned(leaf), "premise");
+    run.update::<AsksInItsLayout>(asks, |asks| asks.asks = true);
+    let _: Result<_, RenderError> = run.try_pump();
+    assert_eq!(height(&mut run), 1.0, "premise: a stand-in");
 
     run.update::<FailingLeaf>(leaf, |leaf| leaf.fails_layout = false);
     assert_eq!(height(&mut run), 21.0);
@@ -678,7 +684,7 @@ fn a_child_that_fails_beneath_a_dry_question_of_a_layout_is_poisoned() {
     let loose = BoxConstraints::new(0.0, 100.0, 0.0, 100.0);
     let asked = box_node(RenderConstrainedBox::new(loose)).child(box_node(leaf).label("leaf"));
     let measured = box_node(HeightOfADryChild).child(box_node(DryByWidth).child(asked));
-    let mut run = RenderTester::mount(box_node(AsksInItsLayout).child(measured))
+    let mut run = RenderTester::mount(box_node(AsksInItsLayout { asks: true }).child(measured))
         .with_constraints(loose)
         .run_frame();
     let leaf = run.id("leaf");
