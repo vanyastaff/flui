@@ -1,7 +1,7 @@
 ### Added
 
 - **`flui-foundation`**: `GpuWork::multisample_passes`, `sample_downgrades` and `texture_creations`, which `flui-runtime`'s frame event, `flui-engine`'s frame-submitted trace and `flui-devtools`' timeline and telemetry carry (ADR-0454 §3).
-- **`flui-foundation`**: `MemoryHolderKind::MultisampleAttachments`, the bytes of the four-sample attachments `EngineMemory` reports and `flui-runtime`'s frame event carries as `memory_multisample_attachments_bytes` (ADR-0461 §1).
+- **`flui-foundation`**: `MemoryHolderKind::PassAttachments`, the bytes `EngineMemory` reports for the attachments one pass alone touches, the four-sample ones among them, which `flui-runtime`'s frame event carries as `memory_pass_attachments_bytes` (ADR-0461 §1).
 
 ### Changed
 

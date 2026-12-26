@@ -5,7 +5,7 @@
 
 use crate::{
     device::samples::Samples,
-    resources::{sample_attachments::AttachmentKey, small_lru::SmallLru},
+    resources::{pass_attachments::AttachmentKey, small_lru::SmallLru},
 };
 
 /// The sizes of scenes whose targets are kept at once.

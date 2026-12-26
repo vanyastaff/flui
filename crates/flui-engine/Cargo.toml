@@ -155,6 +155,8 @@ tracy-client = { version = "0.19.1", default-features = false, features = [
 # Drives the browser WebGPU error-scope futures whose late answers correct a
 # settled frame (ADR-0460 §1).
 wasm-bindgen-futures = { workspace = true }
+# Asks the page which texture usages its WebGPU knows (`resources::pass_attachments`).
+js-sys = { workspace = true }
 # fragile-send-sync-non-atomic-wasm: wgpu types are Rc/RefCell-based on the
 # WebGPU backend and therefore !Send; this feature marks them Send+Sync, which
 # is sound only while the wasm build has no threads (no atomics target
