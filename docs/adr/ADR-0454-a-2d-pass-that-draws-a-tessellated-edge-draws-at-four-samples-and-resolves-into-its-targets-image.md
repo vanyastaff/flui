@@ -12,7 +12,7 @@
 - **Revised:** 2026-12-24: the `Four` pipelines are placed in the warm-up's lists (ADR-0513 §4), where a first
   set and a deferred list held them.
 - **Revised:** 2026-12-24: §1 no longer names a shader fill among the composites with a pass of their own (ADR-0524).
-- **Revised:** 2026-12-25: §3's attachment cache serves the 3D scenes as well, an entry has a sample count, and a pass
+- **Revised:** 2026-12-26: §3's attachment cache serves the 3D scenes and early-Z as well, an entry has a sample count, and a pass
   takes the attachments it needs together ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2).
 - **Superseded-by:**
   - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
@@ -25,7 +25,7 @@
     image (seeding from it only on a later `Four` pass after a break).
   - [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
     for double-blended stroke overlaps only: §1's "no other variant" clause gains the `Depth16Unorm`
-    pass pipelines, §3's `RenderTarget::begin_pass`, `CountedPass` and `SampleAttachments` gain the
+    pass pipelines, §3's `RenderTarget::begin_pass`, `CountedPass` and `PassAttachments` gain the
     pass's `StrokeDepth` and `Samples`, and the Consequence on overlapping stroke triangles goes.
   - [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
     for the area a `Four` pass covers only: the rejection of option 10, and §3's attachment of the
@@ -312,12 +312,13 @@ the rect's image, so a reader inside the rect, a backdrop read across its border
 the candidate: committed pixels outside the rect and this frame's inside it. A `One` pass of the
 rect draws into the candidate under the rect's scissor, as today.
 
-**The attachment cache.** `GpuResources` owns a `SampleAttachments` cache
-(`resources/sample_attachments.rs`), the owner of the attachments one pass alone touches: those of the
-2D passes and those of the 3D scenes (ADR-0542 §2); early-Z's depth alone has a cache of its own still. An entry is a
+**The attachment cache.** `GpuResources` owns a `PassAttachments` cache
+(`resources/pass_attachments.rs`), the owner of the attachments one pass alone touches: those of the
+2D passes, early-Z's depth among them, and those of the 3D scenes (ADR-0542 §2). An entry is a
 texture created with the usages `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT`
-on every adapter (wgpu ignores the second where it saves nothing, `wgpu-types/src/texture.rs:200`,
-and validates its load and store everywhere), keyed by width, height, format and sample count. A pass takes an
+on every native adapter (wgpu ignores the second where it saves nothing, `wgpu-types/src/texture.rs:200`,
+and validates its load and store everywhere) and in a browser whose WebGPU has the second (ADR-0542 §2), keyed by width,
+height, format and sample count. A pass takes an
 entry when it opens and gives it back when it ends, so passes of one size share one texture and a
 frame holds one entry per size it draws at `Four`. The cache is a holder of the engine's memory
 ledger
@@ -351,9 +352,9 @@ and the ledger refuses one only past its hard limit of four budgets with everyth
 holds (ADR-0461 §3), 1 GiB at the least, so both draw at `Four`, and a budget
 an application sets low enough that the attachment passes the limit draws its passes at `One`.
 Early-Z admits no segment
-holding tessellated geometry (`replay/flush/early_z.rs:497`, `:647`), so it never runs in a
-`Four` pass, and its depth attachment has one sample, as at `3fbc92e64b`, cached by viewport size
-as now.
+holding tessellated geometry (`is_compact_run`, `replay/flush/early_z.rs`), so it never runs in a
+`Four` pass, and its depth has one sample, as at `3fbc92e64b`. It comes from the cache like any other attachment,
+and a segment whose depth the ledger refuses draws by the ordered route.
 
 `GpuWork` gains `multisample_passes`, the passes drawn at `Four`, and `texture_creations`, the
 textures the pool, the attachment cache and the retained target created for a frame. Both, like
@@ -597,7 +598,7 @@ it stays as it is.
 - `a_format_without_four_samples_draws_at_one_sample`: a working format whose features lack
   `MULTISAMPLE_RESOLVE` draws a path frame at one sample and reports one downgrade per pass that
   holds a path.
-- `sample_attachments_are_shared_aged_and_bounded`, in `resources/sample_attachments.rs`: two
+- `pass_attachments_are_shared_aged_and_bounded`, in `resources/pass_attachments.rs`: two
   passes of one size take one texture; another format takes another; each entry is charged to
   the memory ledger; an entry unused for 120 draw ticks goes; a reclaim at `Moderate` and the
   transient reclaim leave none; two windows of different sizes that alternate create nothing

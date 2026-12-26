@@ -1162,7 +1162,7 @@ fn on_current_page(
     let router = router.clone();
     let route = route.clone();
     TextButton::new(Text::new(label)).on_pressed(move |ctx| {
-        if router.current() == route {
+        if router.current().as_ref() == Some(&route) {
             action(ctx, &router);
         }
     })
