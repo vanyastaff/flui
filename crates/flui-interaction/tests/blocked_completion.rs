@@ -299,24 +299,24 @@ fn a_cancelled_press_leaves_the_one_that_waits() {
     );
 }
 
-/// One contest of a two-contact gesture is not both.
+/// One contest of a two-contact gesture is not both, whichever is won first.
 ///
-/// Red-check: announce on the first win, and the tap is heard with one finger undecided.
+/// Red-check: announce on the first win, or on the second contact's win alone, and the tap is heard
+/// with a finger undecided.
 #[test]
 fn a_gesture_of_two_contests_needs_both() {
-    for (name, build, perform) in COMPLETED
-        .iter()
-        .filter(|row| row.announced == ["tap"])
-        .map(|row| (row.name, row.build, row.perform))
-    {
-        let desk = Desk::new(build);
-        perform(&desk);
-        let last = desk.rivals.borrow_mut().pop().expect("two contacts");
-        desk.decide(GestureDisposition::Rejected);
-        assert_eq!(desk.heard(), [""; 0], "{name}: one contest is won");
-        last.resolve(GestureDisposition::Rejected);
-        last.release();
-        desk.arena.drain_deferred_resolutions();
-        assert_eq!(desk.heard(), ["tap"], "{name}: both are won");
+    for row in COMPLETED.iter().filter(|row| row.announced == ["tap"]) {
+        for held_back in [0, 1] {
+            let desk = Desk::new(row.build);
+            (row.perform)(&desk);
+            let last = desk.rivals.borrow_mut().remove(held_back);
+            desk.decide(GestureDisposition::Rejected);
+            let case = format!("{}, contact {held_back}", row.name);
+            assert_eq!(desk.heard(), [""; 0], "{case}: one contest is won");
+            last.resolve(GestureDisposition::Rejected);
+            last.release();
+            desk.arena.drain_deferred_resolutions();
+            assert_eq!(desk.heard(), ["tap"], "{case}: both are won");
+        }
     }
 }
