@@ -16,6 +16,16 @@ pub(crate) struct IsolatedSurface {
     pub(crate) height: u32,
 }
 
+/// One card of a `CardScene3d` its view shows.
+pub(crate) struct CardDraw {
+    /// The card's place in the group.
+    pub(crate) card: u32,
+    /// The surface its picture is in, or `None` when it samples an `Image`.
+    pub(crate) surface: Option<u16>,
+    /// The scale, then the offset, from the card's `uv` to its texture's.
+    pub(crate) uv: [f32; 4],
+}
+
 /// Prepared `3D-in-2D` or `2D-in-3D` operation stored in `DrawItem::Spatial`.
 pub(crate) enum SpatialPayload {
     Scene3d {
@@ -27,10 +37,10 @@ pub(crate) enum SpatialPayload {
     },
     CardScene3d {
         group: Arc<CardScene3d>,
-        /// Deduplicated live 2D card surfaces referenced by `card_surface_indices`.
+        /// The pictures of the cards shown, one for the cards that share a list.
         card_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]>,
-        /// Per-card index into `card_surfaces` (`None` when sampling a plain `Image`).
-        card_surface_indices: smallvec::SmallVec<[Option<u16>; 16]>,
+        /// The cards the view shows, in the order of the group.
+        cards: smallvec::SmallVec<[CardDraw; 4]>,
     },
 }
 

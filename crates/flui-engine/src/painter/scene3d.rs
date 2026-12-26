@@ -2,19 +2,53 @@
 //! pre-recording live 2D `DisplayList` textures and `Card3d` pictures with
 //! `Arc`-pointer deduplication.
 
+mod cards;
+
 use std::sync::Arc;
 
-use flui_painting::scene3d::{Card3d, SurfaceContent};
-use rustc_hash::FxHashMap;
+use flui_foundation::geometry::{Matrix4, Rect};
+use flui_layer::Motion;
+use flui_painting::{scene3d::SurfaceContent, styling::Color};
 
 use crate::record::spatial::{IsolatedSurface, SpatialOp, SpatialPayload};
 
-/// Key identifying an identical `(DisplayList, width, height, background)` surface
-/// within one `Scene3d` or `CardScene3d` so shared `Arc<DisplayList>`s are recorded
-/// and rasterized once rather than `O(N^depth)` times.
-/// The background is the whole `Color`: an extended colour that clips to the same bytes
-/// as another paints a different surface (ADR-0470 §1).
-type SharedSurfaceKey = (usize, u32, u32, flui_painting::styling::Color);
+/// The largest side, in texels, of an offscreen a picture records into.
+const MAX_SURFACE_TEXELS: u32 = 4096;
+
+/// [`MAX_SURFACE_TEXELS`], or the device's own limit where it is less.
+fn max_surface_side(painter: &crate::painter::FramePainter) -> u32 {
+    painter
+        .device()
+        .limits()
+        .max_texture_dimension_2d
+        .min(MAX_SURFACE_TEXELS)
+}
+
+/// Key of the pictures of one `Scene3d` or `CardScene3d` that hold one list,
+/// so a shared `Arc<DisplayList>` is recorded and rasterized once rather than
+/// `O(N^depth)` times.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SharedSurfaceKey {
+    /// The list's address.
+    list: usize,
+    /// The bits of the picture's width and height in its own units.
+    size: [u64; 2],
+    /// The whole colour: an extended colour that clips to the same bytes as
+    /// another paints a different surface (ADR-0470 §1).
+    background: Color,
+}
+
+/// How a picture lies in the offscreen it is recorded into.
+pub(crate) struct SurfaceMap {
+    /// The offscreen's size.
+    pub(crate) texels: (u32, u32),
+    /// The picture's rectangle in its own units.
+    pub(crate) content: Rect<f64>,
+    /// From the picture's units to texels.
+    pub(crate) to_texels: Matrix4,
+    /// How the picture stands on the texel grid (ADR-0425 §3).
+    pub(crate) motion: Motion,
+}
 
 /// Records `DrawOp::Spatial` on [`crate::painter::FramePainter`], pre-recording
 /// any live 2D `DisplayList` textures or `Card3d` pictures into deduplicated
@@ -35,7 +69,7 @@ pub(crate) fn record_spatial_draw(
         return;
     }
 
-    let max_dim = painter.device().limits().max_texture_dimension_2d.min(4096);
+    let max_dim = max_surface_side(painter);
     let max_dim_f64 = f64::from(max_dim);
     // On the device grid, at rest or sliding by a pure translation, the quad's
     // edges go to whole device pixels, as ADR-0425 fits content edges, and the
@@ -128,20 +162,34 @@ pub(crate) fn record_spatial_draw(
             for inst in scene.instances() {
                 let surface_idx = match &inst.material.base_color_texture {
                     Some(SurfaceContent::Picture { list, background }) => {
-                        let w = inst.material.surface_size.0.clamp(1, max_dim);
-                        let h = inst.material.surface_size.1.clamp(1, max_dim);
-                        let key = (Arc::as_ptr(list.as_arc()) as usize, w, h, *background);
+                        let (want_w, want_h) = inst.material.surface_size;
+                        let (width, height) = (f64::from(want_w), f64::from(want_h));
+                        let key = SharedSurfaceKey {
+                            list: Arc::as_ptr(list.as_arc()) as usize,
+                            size: [width.to_bits(), height.to_bits()],
+                            background: *background,
+                        };
                         if let Some(&existing) = dedup.get(&key) {
                             Some(existing)
                         } else if let Ok(idx) = u16::try_from(live_surfaces.len()) {
                             // A surface past the size limit records smaller and is
                             // magnified onto its mesh: counted once per surface.
-                            let (want_w, want_h) = inst.material.surface_size;
                             if want_w > max_dim || want_h > max_dim {
                                 clamped = clamped.saturating_add(1);
                             }
+                            let texels = (want_w.clamp(1, max_dim), want_h.clamp(1, max_dim));
+                            let map = SurfaceMap {
+                                texels,
+                                content: Rect::from_xywh(0.0, 0.0, width, height),
+                                to_texels: Matrix4::scaling(
+                                    f64::from(texels.0) / width,
+                                    f64::from(texels.1) / height,
+                                    1.0,
+                                ),
+                                motion: Motion::AtRest,
+                            };
                             let recorded =
-                                painter.record_isolated_2d_surface(w, h, *background, None, |p| {
+                                painter.record_isolated_2d_surface(&map, *background, None, |p| {
                                     record_list(p, list);
                                 });
                             live_surfaces.push(recorded);
@@ -185,33 +233,14 @@ pub(crate) fn record_spatial_draw(
             if !group.is_finite() || group.cards().is_empty() {
                 return;
             }
-            let scale_x = (f64::from(px_w) / dst.width()).clamp(0.25, 8.0);
-            let scale_y = (f64::from(px_h) / dst.height()).clamp(0.25, 8.0);
-            let mut dedup = std::mem::take(&mut painter.batcher.spatial_dedup);
-            dedup.clear();
-            let mut card_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]> =
-                smallvec::SmallVec::new();
-            let mut card_surface_indices: smallvec::SmallVec<[Option<u16>; 16]> =
-                smallvec::SmallVec::with_capacity(group.cards().len());
-            for card in group.cards() {
-                let idx = record_card_2d_surface(
-                    painter,
-                    card,
-                    (scale_x, scale_y),
-                    &mut dedup,
-                    &mut card_surfaces,
-                    &mut clamped,
-                    &mut record_list,
-                );
-                card_surface_indices.push(idx);
-            }
-            dedup.clear();
-            painter.batcher.spatial_dedup = dedup;
-            SpatialPayload::CardScene3d {
-                group: Arc::clone(group),
-                card_surfaces,
-                card_surface_indices,
-            }
+            cards::record_cards(
+                painter,
+                group,
+                (dst.width(), dst.height()),
+                (px_w, px_h),
+                &mut clamped,
+                record_list,
+            )
         }
     };
 
@@ -226,89 +255,4 @@ pub(crate) fn record_spatial_draw(
         scissor: None,
         clip: None,
     });
-}
-
-fn record_card_2d_surface(
-    painter: &mut crate::painter::FramePainter,
-    card: &Card3d,
-    (scale_x, scale_y): (f64, f64),
-    dedup: &mut FxHashMap<SharedSurfaceKey, u16>,
-    card_surfaces: &mut smallvec::SmallVec<[IsolatedSurface; 2]>,
-    clamped: &mut u32,
-    record_list: &mut impl FnMut(&mut crate::painter::FramePainter, &flui_painting::DisplayList),
-) -> Option<u16> {
-    let max_dim = painter.device().limits().max_texture_dimension_2d.min(4096);
-    let max_dim_f64 = f64::from(max_dim);
-    let (want_w, want_h) = (
-        (card.width * scale_x).round(),
-        (card.height * scale_y).round(),
-    );
-    let draws_surface = matches!(
-        (&card.content, &card.custom_shader),
-        (SurfaceContent::Picture { .. }, _) | (SurfaceContent::Image(_), Some(_))
-    );
-    if draws_surface && (want_w > max_dim_f64 || want_h > max_dim_f64) {
-        *clamped = clamped.saturating_add(1);
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped positive pixel bounds"
-    )]
-    let cw = want_w.clamp(1.0, max_dim_f64) as u32;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped positive pixel bounds"
-    )]
-    let ch = want_h.clamp(1.0, max_dim_f64) as u32;
-
-    match (&card.content, &card.custom_shader) {
-        (SurfaceContent::Picture { list, background }, None) => {
-            let key = (Arc::as_ptr(list.as_arc()) as usize, cw, ch, *background);
-            if let Some(&existing) = dedup.get(&key) {
-                return Some(existing);
-            }
-            let idx = u16::try_from(card_surfaces.len()).ok()?;
-            card_surfaces.push(painter.record_isolated_2d_surface(
-                cw,
-                ch,
-                *background,
-                None,
-                |p| record_list(p, list),
-            ));
-            dedup.insert(key, idx);
-            Some(idx)
-        }
-        (SurfaceContent::Picture { list, background }, Some(shader)) => {
-            let idx = u16::try_from(card_surfaces.len()).ok()?;
-            card_surfaces.push(painter.record_isolated_2d_surface(
-                cw,
-                ch,
-                *background,
-                Some(shader),
-                |p| record_list(p, list),
-            ));
-            Some(idx)
-        }
-        (SurfaceContent::Image(img), Some(shader)) => {
-            let mut c = flui_painting::Canvas::new();
-            c.draw_image(
-                img.clone(),
-                flui_foundation::geometry::Rect::from_xywh(0.0, 0.0, card.width, card.height),
-                None,
-            );
-            let dl = c.finish();
-            let idx = u16::try_from(card_surfaces.len()).ok()?;
-            card_surfaces.push(painter.record_isolated_2d_surface(
-                cw,
-                ch,
-                flui_painting::styling::Color::TRANSPARENT,
-                Some(shader),
-                |p| record_list(p, &dl),
-            ));
-            Some(idx)
-        }
-        _ => None,
-    }
 }
