@@ -976,9 +976,11 @@ Back key, and, being a pointer press, without changing the modality.
 
 `FocusNode::register_traversal_entry` makes a node a traversal unit: one Tab
 candidate whose descendants are not candidates (`traversal_candidates` prunes
-them for scopes and policy groups alike). Traversal from inside a unit starts
+them for scopes and policy groups alike). An arrow follows the same rule from
+outside a unit; from inside it, the unit itself is no candidate and its rows are
+(`spatial_candidates`). Tab from inside a unit starts
 from the outermost unit below the enclosing scope, scope history records that
-unit, and landing on a unit — by Tab, `set_first_focus` or a deferred first
+unit, and landing on a unit — by Tab, an arrow, `set_first_focus` or a deferred first
 focus — asks its entry. The entry is user code run with no borrow held; a
 target outside the unit, a `Pending` or `Unit` answer, or a panic lands on the
 unit itself, and the panic propagates after focus has moved
