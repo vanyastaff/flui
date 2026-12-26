@@ -4090,10 +4090,12 @@ admitted edit replaces it. `RouterHandle::location` and `current` answer an
 `RouterHandle::recheck` asks about the entries that are on the stack
 (`recheck.rs`). Once the guard has answered it commits the cut before any other
 user code runs: a popup's dismissal, the pages that leave, the go to where the
-guard redirects the entry, or the floor, over the blank page when the bottom
-entry goes. So an entry the guard does not admit has left the stack whatever
-panics or navigates after that, and the next edit or recheck takes a page such
-a panic left off the screen. The state keeps the floor the
+guard redirects the entry, or the floor. Each popup above the pages that leave
+is dismissed by itself, so one that panics or pushes a page does not keep the
+next. An entry the guard does not admit has thus left the stack whatever
+panics or navigates after that, the outer navigator shows the blank page over
+an empty stack at each sync, and the next edit or recheck takes a page such a
+panic left off the screen. The state keeps the floor the
 Router mounted with, which a refused bottom entry opens. It is not an edit of a
 run, so a covered run's handle may ask.
 

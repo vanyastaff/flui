@@ -675,7 +675,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   as a `go`: admitted, it answers `Recheck::Redirected`; refused or looping, the cut stack stays as
   it is (`Recheck::Cut`) and the refusal is logged with its chain. When the first entry not
   admitted is the bottom one, nothing is left to cut to: the floor opens as at mount
-  (`Recheck::Floor`), or the Router goes vacant (`Recheck::Vacant`). So a protected page never
+  (`Recheck::Floor`), or the Router goes vacant (`Recheck::Vacant`); a page the guard admitted
+  while the popups above were dismissed stands instead (`Recheck::Cut`). So a protected page never
   stays on screen after a sign-out, whether its redirect works or not. Each parked run is then
   guarded bottom to top and cut below its first refused or redirected entry (a parked run shows
   nothing to redirect), outer level first, then the runs parked inside what is left of it: the
@@ -940,6 +941,10 @@ pub enum PopOutcome { Popped, Refused }
   `a_popup_that_fails_as_a_recheck_dismisses_it_keeps_no_refused_entry`,
   `a_guard_that_fails_after_a_recheck_cut_leaves_the_cut_stack`,
   `a_page_pushed_as_a_recheck_dismisses_a_popup_stays`,
+  `a_recheck_cut_in_a_run_takes_every_popup_of_the_page`,
+  `a_page_pushed_as_the_whole_stack_leaves_stands_in_for_the_floor`,
+  `a_waker_that_fails_as_the_whole_stack_leaves_keeps_no_page`,
+  `a_recheck_from_the_guard_or_of_a_router_gone_is_an_error`,
   `a_runs_handle_rechecks_the_whole_stack`, `recheck_prunes_parked_runs`,
   `a_recheck_cut_of_a_parked_run_resolves_its_results_to_none`, `guard_map_wraps_a_child_redirect`,
   `a_redirected_push_for_result_resolves_with_the_targets_value`,

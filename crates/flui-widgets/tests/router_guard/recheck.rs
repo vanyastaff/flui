@@ -609,3 +609,22 @@ fn a_waker_that_fails_as_the_whole_stack_leaves_keeps_no_page() {
     assert_eq!(back, Err(NavigationRefused::NothingToPop));
     assert_eq!(router.stack(), [Login]);
 }
+
+#[test]
+fn a_recheck_from_the_guard_or_of_a_router_gone_is_an_error() {
+    let inside: Rc<RefCell<Option<Result<Recheck, RouterError>>>> = Rc::default();
+    let router: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+    let (answers, asks) = (Rc::clone(&inside), Rc::clone(&router));
+    let (app, seen) = running(vec![Home], move |_| {
+        let router = asks.borrow().clone();
+        *answers.borrow_mut() = router.map(|router| router.recheck());
+        Guard::Allow
+    });
+    router.replace(Some(seen.router()));
+    assert_eq!(seen.router().recheck(), Ok(Recheck::Unchanged));
+    assert_eq!(inside.take(), Some(Err(RouterError::InGuard)));
+    let handle = seen.router();
+    drop(router.take());
+    drop(app);
+    assert_eq!(handle.recheck(), Err(RouterError::Disposed));
+}
