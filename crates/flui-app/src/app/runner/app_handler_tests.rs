@@ -303,7 +303,7 @@ mod handler_containment {
         let routed = Routed::open();
         // The capability snapshot held since the window opened is handed over
         // when the route is set, outside any platform call.
-        routed.routes.route_input(|event| {
+        routed.routes.route_input(|_, event| {
             assert!(
                 !matches!(event, flui_platform::PlatformInput::Ime(_)),
                 "{APPLICATION_PANIC}"

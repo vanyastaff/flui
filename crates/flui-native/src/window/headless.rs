@@ -1823,6 +1823,18 @@ impl HeadlessHostWindow {
         self.publish_state();
     }
 
+    /// Inject `event` as popup `id` reports it, at a point that counts from the corner of its
+    /// page: the handler's `popup_input` hears it. A popup the window does not show reports
+    /// nothing, and the answer is that of an input nobody took.
+    pub fn inject_popup_event(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult {
+        let shown = (self.state.borrow().popups.as_slice().iter()).any(|shown| shown.id == id);
+        if shown {
+            self.delivery.dispatch_popup_input(id, event)
+        } else {
+            DispatchEventResult::default()
+        }
+    }
+
     /// Simulate the window system placing popup `id` or taking it away: the
     /// handler hears `event`, and a popup dismissed is on the screen no more.
     /// A popup the window does not show has nothing to report.
@@ -2298,6 +2310,13 @@ mod owner_tests {
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
 
+        fn popup_input(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::PlatformInput,
+        ) -> flui_platform::DispatchEventResult {
+            flui_platform::DispatchEventResult::default()
+        }
         fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
         fn popup_surface_changed(
             &self,

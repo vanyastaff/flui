@@ -1,7 +1,7 @@
 //! A headless window's popups: where its snapshot says they may go, and what
 //! its screen shows of them (ADR-0536 §2, §3).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Rect, Size};
@@ -13,8 +13,8 @@ use flui_platform::popup::{
     PopupPlacement, PopupShow, PopupSurfaceChange,
 };
 use flui_platform::{
-    WindowCapabilities, WindowCapability, WindowCommand, WindowExtent, WindowMode, WindowOptions,
-    WindowPosition,
+    ImeEvent, PlatformInput, WindowCapabilities, WindowCapability, WindowCommand, WindowExtent,
+    WindowMode, WindowOptions, WindowPosition,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::HandlerCall;
@@ -457,4 +457,43 @@ fn a_popup_closed_as_another_gets_its_surface_is_given_none() {
         last.next_back(),
         Some(PopupSurfaceChange::Release)
     ));
+}
+
+/// Input of a popup is heard as the popup's, in order with the window's, until it is taken away.
+///
+/// Red-check: hand it to the handler's `input`, or ask nothing of the popup in
+/// `inject_popup_event`.
+#[test]
+fn a_popup_reports_its_input_while_it_is_shown() {
+    let window = open(&desktop());
+    let id = IdMint::<PopupId>::new().next().expect("an id");
+    let key = || PlatformInput::Ime(ImeEvent::Enabled);
+    mock(&window).inject_popup_event(id, key());
+    show(&window, &popup(id, 120.0));
+    window.handler.take_calls();
+    // Raised from inside the window's own input, it waits behind it.
+    let (opened, again) = (Rc::clone(&window.window), Cell::new(true));
+    window.handler.react_to_input(move |_| {
+        if again.replace(false) {
+            let native = (&*opened as &dyn std::any::Any).downcast_ref::<HeadlessHostWindow>();
+            native.expect("headless").inject_popup_event(id, key());
+        }
+        flui_platform::DispatchEventResult::default()
+    });
+    mock(&window).inject_event(key());
+    let heard: Vec<_> = (window.handler.take_calls().into_iter())
+        .filter(|call| matches!(call, HandlerCall::Input(_) | HandlerCall::PopupInput(..)))
+        .collect();
+    assert_eq!(
+        heard,
+        [
+            HandlerCall::Input(key()),
+            HandlerCall::PopupInput(id, key())
+        ]
+    );
+
+    do_it(&window, WindowCommand::Popup(PopupCommand::Close(id)));
+    window.handler.take_calls();
+    mock(&window).inject_popup_event(id, key());
+    assert_eq!(window.handler.count(&HandlerCall::PopupInput(id, key())), 0);
 }

@@ -35,7 +35,7 @@ fn the_input_route_hears_everything_before_it_in_order() {
     }
     let heard = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&heard);
-    routes.route_input(move |input| {
+    routes.route_input(move |_, input| {
         log.borrow_mut().push(input);
         DispatchEventResult::resolved(false, true)
     });
