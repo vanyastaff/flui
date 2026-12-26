@@ -129,7 +129,7 @@ two targets; where those formats cannot multisample, a scene with translucent in
   `scene3d_readback::translucent_meshes_composite_through_wboit_whatever_their_order`, at 1x and
   4x.
 - `scene3d::batches::tests::interleaved_instances_are_placed_contiguous_per_batch_and_mesh`,
-  `scene3d::resources::tests::evicting_an_idle_shadow_map_or_wboit_target_drops_the_groups_over_it`
+  `scene3d::resources::tests::a_dropped_shadow_map_or_wboit_target_drops_the_groups_over_it`
   and `scene3d::resources::tests::a_replaced_frame_buffer_drops_the_groups_over_it`.
 
 ## Pros and cons of the options

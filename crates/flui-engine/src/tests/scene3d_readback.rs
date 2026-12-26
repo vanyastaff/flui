@@ -221,6 +221,10 @@ fn a_renderer_armed_before_its_first_frame_times_that_frame() {
         !times.is_empty() && times.iter().all(|time| !time.label.is_empty()),
         "the first frame's passes are timed: {times:?}"
     );
+    let scene_passes = times
+        .iter()
+        .filter(|time| time.label.starts_with("Scene3d PBR"));
+    assert_eq!(scene_passes.count(), 1, "the scene's own pass: {times:?}");
     let _hdr = renderer
         .render_scene_rgba16f(&scene, (64, 64))
         .expect("an rgba16f capture renders");

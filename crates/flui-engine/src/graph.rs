@@ -435,8 +435,9 @@ mod tests {
     fn detects_dependency_cycle() {
         let mut graph = RenderGraph::new();
         let a = graph.import_texture("a", true);
-        graph.add_pass("self_loop", PassKind::Filter, |b| {
-            b.read(a).write_color(a, None);
+        let other = graph.import_texture("other", true);
+        graph.add_pass("reads_one_of_two_it_writes", PassKind::Filter, |b| {
+            b.read(a).write_color(other, None).write_color(a, None);
         });
         assert_eq!(graph.compile(), Err(CompileError::CycleDetected));
     }
