@@ -1009,5 +1009,6 @@ fn a_go_takes_a_page_off_however_long_its_own_history() {
         settle(&mut t);
         assert_eq!(handle.stack(), [Asked::Home], "{entries} entries");
         assert_eq!(pops.get(), 2 * heard, "{entries} entries");
+        drop(added);
     }
 }
