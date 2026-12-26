@@ -2015,3 +2015,23 @@ fn words_cut_apart_stay_counted_when_a_box_changes_its_size() {
     });
     assert!(cut > whole, "{cut} bytes against {whole}");
 }
+
+/// A cut text of two spans whose lines are all as high is counted from its shaping at another
+/// width, as a text of one span is.
+#[test]
+fn a_cut_text_of_two_alike_spans_is_counted_as_one_span_is() {
+    let text = root(PROSE).with_child(TextSpan::styled(
+        PROSE,
+        TextStyle::new().with_color(Color::RED),
+    ));
+    let mut painter = painter(text)
+        .with_overflow(TextOverflow::Ellipsis)
+        .with_max_lines(Some(3));
+    let mut context = context();
+    let spent = [WIDE, NARROW, WIDE - 1.0, NARROW + 1.0].map(|width| {
+        costs(&mut context, |context| {
+            lay_out(&mut painter, context, width, &[]).expect("lays out");
+        })
+    });
+    assert_eq!(spent, [(2, 0), (0, 1), (0, 0), (0, 0)]);
+}
