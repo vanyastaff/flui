@@ -54,9 +54,6 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     built: usize,
     /// The keys this service took and did not build, ascending: given back to the demand.
     unbuilt: Vec<K>,
-    /// The child that stood at the region's kept key when the service began. It stays wherever the
-    /// reconcile moves it: the layout that named the key may have run before the data moved.
-    kept: Option<ElementId>,
     /// The children a keep-alive lease holds, ascending by id.
     held: Vec<ElementId>,
     /// The children a pin holds, ascending by id.
@@ -138,7 +135,6 @@ impl<K: LazyKey> LazyChildren<K> {
             declined: Declined::NONE,
             built: 0,
             unbuilt: Vec::new(),
-            kept: None,
             held: Vec::new(),
             pinned: Vec::new(),
             pinned_keys: Vec::new(),
@@ -163,12 +159,6 @@ impl<K: LazyKey> LazyChildren<K> {
             .iter()
             .find(|resident| resident.child == child)
             .map(|resident| resident.key)
-    }
-
-    /// The resident at `key`.
-    fn child_at(&self, key: K) -> Option<ElementId> {
-        let at = self.residents.binary_search_by_key(&key, |held| held.key);
-        at.ok().map(|at| self.residents[at].child)
     }
 
     /// Drops the entry of `child` without touching the tree.
@@ -231,8 +221,8 @@ impl<K: LazyKey> LazyChildren<K> {
         // A layout runs before the delegate changes and the service after it when a layout builder
         // rebuilds the host between them, so the keys may lie past the end of the source.
         self.wanted.retain(|&key| (source.holds)(key));
-        self.kept = region.kept().and_then(|key| self.child_at(key));
         self.resolve_held(scope);
+        let mut judged = true;
         if self.stale {
             let owner = &mut *scope.owner;
             owner.global_key_reservations.note_items_refresh(scope.host);
@@ -240,8 +230,15 @@ impl<K: LazyKey> LazyChildren<K> {
             self.stale = false;
             // An update may have taken a hold or released one.
             self.resolve_held(scope);
+            // The region may be of a layout older than the data, whose kept key is another item's
+            // now. The next one judges what this one would evict.
+            judged = !region.follows_a_child();
         }
-        worked |= self.evict(region, scope);
+        if judged {
+            worked |= self.evict(region, scope);
+        } else {
+            worked |= self.has_leaving(region);
+        }
         worked |= self.build_wanted(region, source, scope);
         self.collect_pinned(region, scope);
         worked
@@ -267,18 +264,21 @@ impl<K: LazyKey> LazyChildren<K> {
         holds.held_children(scope.tree, &mut self.held);
     }
 
-    /// Evicts every resident but those `region` holds, the one that stood at its kept key and those
-    /// a lease holds. Says whether it evicted one.
+    /// Whether an eviction by `region` would take a resident.
+    fn has_leaving(&self, region: K::Region) -> bool {
+        self.residents.iter().any(|resident| {
+            !region.contains(resident.key) && self.held.binary_search(&resident.child).is_err()
+        })
+    }
+
+    /// Evicts every resident but those `region` holds and those a lease holds. Says whether it evicted
+    /// one.
     fn evict(&mut self, region: K::Region, scope: &mut ServiceScope<'_, '_>) -> bool {
-        let kept = self.kept;
         let held = &self.held;
         let mut sweep = Sweep::over(&mut self.residents);
         let mut evicted = false;
         while let Some((_, resident)) = sweep.next() {
-            if region.contains(resident.key)
-                || kept == Some(resident.child)
-                || held.binary_search(&resident.child).is_ok()
-            {
+            if region.contains(resident.key) || held.binary_search(&resident.child).is_ok() {
                 sweep.keep(resident);
             } else {
                 evict_child(resident, scope);

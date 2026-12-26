@@ -367,7 +367,7 @@ joining the field's group in RC15). Whoever lands second rebases.
   `protocol/erased_layout.rs`, `protocol/sliver_protocol.rs`, `protocol/box_protocol.rs`,
   `storage/entry.rs`, `pipeline/owner.rs`, `pipeline/owner/layout.rs`, `subtree_arena.rs`,
   `construction.rs` and the removal of a node, `semantics.rs` and `semantics/kept.rs`,
-  `parent_data/lazy_slot.rs` (new), `parent_data/sliver_variants.rs`, the parent data of a
+  `lazy/slot.rs` (new), `parent_data/sliver_variants.rs`, the parent data of a
   cell, and two paragraphs of `ARCHITECTURE.md`.
 - **Owns:** those, and the file set "What each change builds" of the record lists for the
   first change: in `flui-view`, `element/lazy_children.rs` (new, in place of

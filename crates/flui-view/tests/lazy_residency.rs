@@ -230,30 +230,49 @@ fn a_kept_key_is_built_and_kept_by_the_region_alone() {
 }
 
 /// A page may be laid out before the data moves and served after it, which is what a layout builder
-/// that rebuilds the list does. The kept child is then at a key the region does not hold, and stays
-/// for the layout that names its new key.
+/// that rebuilds the list does. The key the region keeps is then another item's, and the kept child
+/// stays for the layout that names its new key, wherever it stood and however often the data moved.
 #[test]
 fn a_kept_child_whose_item_moved_after_the_layout_stays() {
-    let leases = Leases::default();
-    let list =
-        |kept, data: &[usize]| vec![keyed(LazyWindow::new(4..6).keeping(kept), data, &leases)];
-    let mut page = LazyPage::new(list(1, &[10, 11, 12, 13, 14, 15]));
-    page.frame();
-    let (_, header) = page.residents(0)[0];
-    page.mark_needs_layout(0);
-    page.layout();
+    const DATA: [usize; 8] = [10, 11, 12, 13, 14, 15, 16, 17];
+    let above = |more: &[usize]| [more, &DATA].concat();
+    // The kept row of the first frame, what the layout reads and what the service reads.
+    let cases = [
+        ("outside the run", 1, DATA.to_vec(), above(&[9])),
+        ("at the run's edge", 4, DATA.to_vec(), DATA[1..].to_vec()),
+        ("moved twice", 1, above(&[9]), above(&[8, 9])),
+        ("moved and moved back", 1, above(&[9]), DATA.to_vec()),
+    ];
+    for (case, first, laid, served) in cases {
+        let leases = Leases::default();
+        let header = DATA[first];
+        let list = |data: &[usize]| {
+            let row = data.iter().position(|&datum| datum == header);
+            let window = LazyWindow::new(4..6).keeping(row.expect("the header is in the data"));
+            vec![keyed(window, data, &leases)]
+        };
+        let mut page = LazyPage::new(list(&DATA));
+        page.frame();
+        let element = |page: &LazyPage| {
+            let mut rows = page.residents(0).into_iter();
+            rows.find_map(|(_, row)| (datum_at(page, row) == header).then_some(row))
+        };
+        let kept = element(&page).expect("the header is built");
 
-    page.show(list(2, &[9, 10, 11, 12, 13, 14, 15]));
-    page.service();
-    assert!(
-        page.residents(0).contains(&(2, header)),
-        "the header follows its item"
-    );
+        page.show(list(&laid));
+        page.mark_needs_layout(0);
+        page.layout();
+        page.show(list(&served));
+        page.service();
+        page.frame();
 
-    page.frame();
-    assert_eq!(page.rows(0), [2, 4, 5]);
-    assert_eq!(page.residents(0)[0].1, header);
-    assert_eq!(datum_at(&page, header), 11);
+        assert_eq!(element(&page), Some(kept), "{case}");
+        let mut expected = vec![4, 5];
+        expected.extend(served.iter().position(|&datum| datum == header));
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(page.rows(0), expected, "{case}: the others left");
+    }
 }
 
 /// A host that a `GlobalKey` moved has attached its render object again, and lays out for the end of

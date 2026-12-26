@@ -106,12 +106,13 @@ pub trait KeyRegion<K>: Copy + Default + PartialEq + fmt::Debug {
     /// that was told no shown part shows every key it contains.
     fn shows(&self, key: K) -> bool;
 
-    /// The key the region keeps for the child that stands at it: a service whose data moved that
-    /// child to another key keeps the child, though the region does not hold its new key. A
-    /// layout may have named the key before the data moved. Of a region that holds places and
-    /// not a child, a table's pinned rows among them, it is `None`.
-    fn kept(&self) -> Option<K> {
-        None
+    /// Whether the region keeps a key for the child that stands at it, as a list does for its stuck
+    /// header. The data may have changed since the layout that stated the region, and the child
+    /// stands at another key then, so a service that brought the new data evicts nothing by it and
+    /// waits for the next region. A region that holds places and not a child, a table's pinned rows
+    /// among them, answers `false`.
+    fn follows_a_child(&self) -> bool {
+        false
     }
 }
 
@@ -143,7 +144,8 @@ const fn lies_in(run: (usize, usize), position: usize) -> bool {
     run.0 <= position && position < run.1
 }
 
-/// A half-open run of indices, the part of it the viewport shows, and one index kept outside it.
+/// A half-open run of indices, the part of it the viewport shows, and one index kept in it or
+/// outside it.
 ///
 /// ```
 /// use flui_rendering::lazy::{IndexBand, KeyRegion};
@@ -181,7 +183,7 @@ impl IndexBand {
         self
     }
 
-    /// The same band, which also keeps `index` (a list's stuck header) and shows it.
+    /// The same band, which also keeps `index` and shows it, wherever it lies: a list's stuck header.
     #[must_use]
     pub const fn keeping(mut self, index: Option<usize>) -> Self {
         self.kept = index;
@@ -198,8 +200,8 @@ impl KeyRegion<usize> for IndexBand {
         self.kept == Some(key) || (lies_in(self.shown, key) && lies_in((self.first, self.end), key))
     }
 
-    fn kept(&self) -> Option<usize> {
-        self.kept
+    fn follows_a_child(&self) -> bool {
+        self.kept.is_some()
     }
 }
 

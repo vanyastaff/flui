@@ -269,9 +269,9 @@ pub trait KeyRegion<K>: Copy + Default + PartialEq + fmt::Debug {
     /// Whether the viewport shows `key`, and does not hold it only for its cache extent. A
     /// region that was told no shown part shows every key it contains.
     fn shows(&self, key: K) -> bool;
-    /// The key the region keeps for the child that stands at it, wherever its item has moved
-    /// since the layout (§6); `None` for a region that holds places alone.
-    fn kept(&self) -> Option<K> { None }
+    /// Whether the region keeps a key for the child that stands at it: a service that brought new
+    /// data evicts nothing by it (§6). `false` for a region that holds places alone.
+    fn follows_a_child(&self) -> bool { false }
 }
 
 impl LazyKey for usize     { type Region = IndexBand; }
@@ -286,7 +286,7 @@ impl IndexBand {
     pub fn new(indices: Range<usize>) -> Self;
     /// The same band, of which the viewport shows `indices`.
     pub fn showing(self, indices: Range<usize>) -> Self;
-    /// The same band, which also keeps `index` (a list's stuck header) and shows it.
+    /// The same band, which also keeps `index` and shows it, wherever it lies: a stuck header.
     pub fn keeping(self, index: Option<usize>) -> Self;
 }
 
@@ -529,7 +529,9 @@ and `take_pending_retain_bands` are removed.
 
    No exit drops a request: a key is in the demand, or its child is in the map, or the builder
    declined it, or declined a key before it in a source that ends at its first declined key
-   (item 9); and the node's id is in the set while a key is in the demand.
+   (item 9), or the source no longer holds it when the service begins (§3 step 1), and the update
+   that changed the count asks for the layout that states the window again; and the node's id is in
+   the set while a key is in the demand.
 9. **A key the builder declined is remembered by the object, in the record its layout reads.**
    A host that hears `None` for a key hands the key to the object (`LazyRender::decline`, §3),
    and the object keeps it in one of two records, by what an empty key means to it:
@@ -718,7 +720,8 @@ pub(crate) enum Served {
   builder for no further key: it moves the keys it has not reached into `unbuilt`, gives them
   back with `restore_demand` and answers `Worked`, and its id stays in the set (§2 item 8). So
   a service leaves a key unbuilt only when it built 1,000 children, and a service that built
-  fewer called the builder for every key it took that is absent and not past a declined key
+  fewer called the builder for every key it took that is absent, that its source holds and that is
+  not past a declined key
   that ends its source. The count is in `LazyChildren<K>`, the one
   body every host shares, and the constant is flui-rendering's, so the harness of
   flui-objects, which plays the host, builds by the same number.
@@ -789,9 +792,10 @@ One service of one host, in order:
 3. Reconcile, when the delegate changed (§5). A resident whose key the builder no longer
    answers leaves, and its key joins the declined keys of step 6, where `main` clamps the count
    (`sliver_adaptor.rs:770-772`).
-4. Evict every resident the region does not contain, that did not stand at its kept key when the
-   service began (§6), and no lease holds. The leases are resolved
-   again when the reconcile ran, since its updates may take or release one (`main` does the
+4. Evict every resident the region does not contain and no lease holds, but for a service that
+   reconciled under a region that follows a child: it evicts none and answers `Worked` (§6). The
+   leases are resolved again when the reconcile ran, since its updates may take or release one
+   (`main` does the
    same, `sparse_children.rs:200-208`).
 5. `Build` only: merge the wanted keys in, the shown ones first when they are more than the
    cap. A key outside the region was dropped by `retain`, a key that is resident is skipped, a
@@ -1017,7 +1021,8 @@ pub type FindKey<K> = Rc<dyn Fn(&dyn ViewKey) -> Option<K>>;
 7. **A keyed child whose new key is outside the region keeps its state only under a lease.**
    `find_key` finds the child wherever its item went, and the reconcile moves it there. The
    eviction of the same service then judges it by its new key: inside the region it stays, and
-   outside it stays only while a lease or a pin holds it. Without one it is evicted, and its
+   outside it stays only while a lease or a pin holds it, or until the next service where the list
+   has a stuck header (§6). Without one it is evicted, and its
    state with it, as a row that scrolls out is.
 
 The reconcile runs before the eviction (ADR-0052), so a keyed child that moved into the region
@@ -1089,13 +1094,17 @@ record is written by code that is generic over the key.
   each demand and changes nothing where nothing was released, however many holds ended. The
   table does not know which host a holder sits in, since it resolves that through the tree when
   a service asks (`keep_alive.rs:66-75`), and a `Drop` has no tree to ask.
-- **The kept key is part of the region.** A list whose header is stuck outside the band states
-  `IndexBand::new(band).keeping(header)`. The host builds and keeps a key because the region
-  holds it, and no longer reads `kept_outside_band()` back from the render object. The region may
-  name the key an item had before its data moved, when a layout builder rebuilds the host between
-  the layout and the service. So the child that stood at the kept key when the service began stays
-  through that service at whatever key the reconcile gives it, and the layout that follows names
-  its new one.
+- **The kept key is part of the region.** A list with a stuck header states
+  `IndexBand::new(band).keeping(header)`, whether the header lies in the band or outside it. The
+  host builds and keeps a key because the region holds it, and no longer reads
+  `kept_outside_band()` back from the render object.
+- **A stuck header is kept through data that moves after the layout.** A layout builder may
+  rebuild the host between a layout and its service, and the region then names the key an item had
+  under the older data. So where the region follows a child, a service that reconciled evicts
+  nothing: when it holds a child the region does not, it answers `Worked`, and the service after
+  the next layout judges them all by a region of the current data. That costs a pass where a
+  change of the data moves a child of such a list out of its band. An ordinary row whose item moves
+  out of the band in that window leaves as §5 item 7 says.
 
 ### §7 The offset index is keyed by a dense ordinal and names no key
 

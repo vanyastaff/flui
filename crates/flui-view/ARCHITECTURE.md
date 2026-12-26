@@ -98,8 +98,9 @@ ADR-0265 among them). It resolves the leases when it starts, which the reconcile
 for the eviction after it, since the updates between them may take or release one. A kept keyless
 resident is reconciled like one in the band, so a stuck header shows its data as it changes, and a
 view built for the kept index is mounted in that service when it replaces the resident's. The
-region comes from the last layout, which may have run before or after the data moved: the child that
-stood at the kept key when the service began stays wherever the reconcile moves it. A build
+region comes from the last layout, which may have run before or after the data moved, so a service
+that reconciled a list with a stuck header evicts nothing and leaves that to the one after the next
+layout. A build
 outside the region is admitted for no key. Pinned in this crate by
 `the_kept_index_is_rebuilt_not_carried_over`,
 `the_kept_index_is_mounted_outside_the_band`,

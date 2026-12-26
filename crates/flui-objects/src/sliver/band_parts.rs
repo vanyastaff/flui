@@ -54,8 +54,8 @@ pub(super) struct BandParts<'a> {
 /// What the sticky step leaves for the list's geometry and its element.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Stuck {
-    /// The index the list wants built though it lies outside its band: the stuck header the
-    /// band left, resident or not.
+    /// The stuck header, resident or not, in the band or outside it: the list wants it built
+    /// wherever it lies.
     pub(super) kept: Option<usize>,
     /// The main-axis extent of the stuck header shown, which the list reports as its scroll
     /// obstruction; `0.0` when it shows none.
@@ -109,7 +109,6 @@ impl BandParts<'_> {
             return Ok(Stuck::default());
         };
         let outside = !self.band.contains(&header);
-        let kept = outside.then_some(header);
         let slot = (0..ctx.child_count()).find(|&slot| {
             ctx.child_parent_data(slot)
                 .is_some_and(|data| data.index == header)
@@ -120,7 +119,7 @@ impl BandParts<'_> {
                 let _owed = demand.want(header);
             }
             return Ok(Stuck {
-                kept,
+                kept: Some(header),
                 obstruction: 0.0,
             });
         };
@@ -153,7 +152,7 @@ impl BandParts<'_> {
         );
         pass.show(slot, None);
         Ok(Stuck {
-            kept,
+            kept: Some(header),
             obstruction: extent,
         })
     }
