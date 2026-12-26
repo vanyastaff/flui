@@ -25,7 +25,7 @@ use flui_foundation::RenderId;
 
 use super::{links::NodeLinks, state::RenderState};
 use crate::pipeline::handle::AttachmentEpoch;
-use crate::protocol::{LeafLayoutContext, Protocol, RenderObject};
+use crate::protocol::{LazyHostRecord, LeafLayoutContext, Protocol, RenderObject};
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
@@ -459,6 +459,7 @@ impl<P: Protocol> RenderEntry<P> {
             constraints,
             text,
             has_parent,
+            None,
             &mut dry_cache_invalidated,
             &mut provisional,
         )
@@ -466,11 +467,13 @@ impl<P: Protocol> RenderEntry<P> {
 
     /// Runs leaf layout like [`Self::layout_leaf_only`] and sets
     /// `dry_cache_invalidated` / `provisional` when the node signalled them.
+    /// `lazy_host` is the walk's record of a node that asks for children; `None` outside a walk.
     pub(crate) fn layout_leaf_only_tracking(
         &mut self,
         constraints: P::Constraints,
         text: crate::pipeline::TextSource<'_>,
         has_parent: bool,
+        lazy_host: Option<LazyHostRecord<'_>>,
         dry_cache_invalidated: &mut bool,
         provisional: &mut bool,
     ) -> crate::error::RenderResult<P::Geometry>
@@ -494,7 +497,7 @@ impl<P: Protocol> RenderEntry<P> {
             .render_object
             .as_deref_mut()
             .expect("BUG: a live render entry owns its render object");
-        let mut leaf = LeafLayoutContext::<P>::new(constraints.clone(), text);
+        let mut leaf = LeafLayoutContext::<P>::new(constraints.clone(), text, lazy_host);
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0287: a leaf's perform_layout runs contained; a panic poisons the node"

@@ -72,7 +72,7 @@ use smallvec::SmallVec;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId};
 
-use super::element_tree::{ElementTree, ProvisionalOrder};
+use super::element_tree::{ChildPlace, ElementTree, ProvisionalOrder};
 use super::reconcile_event::{self, ReconcileEvent, emit as emit_event};
 use crate::RebuildReason;
 use crate::key::hash_index::KeyHashIndex;
@@ -324,7 +324,7 @@ impl Pass {
                 let mounted = tree.mount_or_substitute(
                     new_view,
                     parent_id,
-                    new_slot,
+                    ChildPlace::Dense(new_slot),
                     owner,
                     ProvisionalOrder::during_reconcile(&self.placed, &self.unclaimed),
                     "mounting child during reconcile",
@@ -378,8 +378,13 @@ impl Pass {
             (resident.element().view_type_id(), resident.key_hash())
         });
 
-        let now =
-            tree.update_or_substitute(id, new, new_slot, owner, "updating child during reconcile");
+        let now = tree.update_or_substitute(
+            id,
+            new,
+            ChildPlace::Dense(new_slot),
+            owner,
+            "updating child during reconcile",
+        );
         self.unclaimed[old_slot] = None;
         if now != id {
             // The substitute emitted its own `Mount`, and has no prior
