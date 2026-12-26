@@ -9,8 +9,13 @@ use crate::{pixel_space::AttachmentOrigin, record::command_ir::PathShadowOp};
 /// Maximum number of consecutive `LayerFilter`s fused into one `ColorChain` pass.
 pub(crate) const MAX_FUSED_COLOR_FILTERS: usize = 8;
 
-/// Maximum blur sigma in texels for a path-shadow tile before downscaling.
+/// The deviation in texels past which a path shadow's tile takes a coarser texel, along an axis the
+/// blur does not lean across. A leaning blur's is that of its shorter way through the axis.
 pub(crate) const MAX_SIGMA_TEXELS: f32 = 8.0;
+
+/// The longest deviation in texels of a pass along a leaning blur's line. A texel is then at most
+/// that share of the blur's length, which is all it can soften the blur by across the line.
+pub(crate) const MAX_LINE_SIGMA_TEXELS: f64 = 24.0;
 
 /// Number of render passes `layer_chain` / `fold_layer_filter_chain` emits for
 /// `filter_count` consecutive `LayerFilter`s.
@@ -51,7 +56,7 @@ impl BlurPass {
         let along = usize::from(correlation == 0.0 || sigma[1] >= sigma[0]);
         let beside = 1 - along;
         let unit = |axis: usize| [0, 1].map(|at| if at == axis { 1.0 } else { 0.0 });
-        let alone = ((1.0 - correlation) * (1.0 + correlation)).max(0.0).sqrt();
+        let alone = beside_the_line(correlation);
         let mut line = unit(along);
         line[beside] = correlation * sigma[beside] / sigma[along];
         [
@@ -71,10 +76,17 @@ impl BlurPass {
     }
 }
 
+/// The share of an axis's deviation that is left at one place of the other axis, for a blur of
+/// `correlation` between them.
+fn beside_the_line(correlation: f64) -> f64 {
+    ((1.0 - correlation) * (1.0 + correlation)).max(0.0).sqrt()
+}
+
 /// Where a path shadow's passes run and where its tile lands, in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShadowTile {
-    /// The tile's top-left corner.
+    /// Where its top-left corner lies on the silhouette, which is drawn at the shadow's offset from
+    /// there: a whole texel of the tile is then a whole pixel of the target.
     pub(crate) origin: [f64; 2],
     /// Device pixels per texel along each axis, a whole number of at least one.
     pub(crate) texel: [f64; 2],
@@ -129,14 +141,15 @@ impl ShadowTile {
         let output = grown(moved(silhouette, dx, dy), reach_x, reach_y)
             .intersect(&visible)
             .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)?;
-        let source = moved(output, -dx, -dy);
-        let padded = grown(source, reach_x, reach_y);
+        let padded = grown(output, reach_x, reach_y);
         let left = padded.left().floor();
         let top = padded.top().floor();
         let size = [padded.right().ceil() - left, padded.bottom().ceil() - top];
         let limit = f64::from(max_extent.max(1));
+        let alone = beside_the_line(blur.correlation());
         let texel = [0, 1].map(|axis| {
-            (sigma[axis] / f64::from(MAX_SIGMA_TEXELS))
+            (sigma[axis] * alone / f64::from(MAX_SIGMA_TEXELS))
+                .max(sigma[axis] / MAX_LINE_SIGMA_TEXELS)
                 .ceil()
                 .max((size[axis] / limit).ceil())
                 .max(1.0)
@@ -145,15 +158,15 @@ impl ShadowTile {
         let span = [0, 1].map(|axis| count[axis] * texel[axis]);
         let sigma_texels = [0, 1].map(|axis| sigma[axis] / texel[axis]);
         Some(Self {
-            origin: [left, top],
+            origin: [left - dx, top - dy],
             texel,
             extent: (count[0] as u32, count[1] as u32),
             output,
             uv: [
-                ((source.left() - left) / span[0]) as f32,
-                ((source.top() - top) / span[1]) as f32,
-                ((source.right() - left) / span[0]) as f32,
-                ((source.bottom() - top) / span[1]) as f32,
+                ((output.left() - left) / span[0]) as f32,
+                ((output.top() - top) / span[1]) as f32,
+                ((output.right() - left) / span[0]) as f32,
+                ((output.bottom() - top) / span[1]) as f32,
             ],
             passes: BlurPass::pair(sigma_texels, blur.correlation()),
         })

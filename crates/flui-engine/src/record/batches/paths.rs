@@ -347,7 +347,11 @@ impl DrawBatcher {
         };
         let (outer_radii_x, outer_radii_y) = Self::shadow_radii(&fitted);
         let shadow_color = color.with_opacity(f64::from(color.opacity()) * 0.32);
-        let params = crate::record::effects::ShadowParams::new(dev_offset, elevation, shadow_color);
+        let params = crate::record::effects::ShadowParams::new(
+            dev_offset,
+            instance_sigma(elevation, blur),
+            shadow_color,
+        );
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
@@ -412,8 +416,11 @@ impl DrawBatcher {
             BlurStyle::Outer => SHADOW_FLAG_MASK_OUTER,
             BlurStyle::Inner => SHADOW_FLAG_MASK_INNER,
         };
-        let params =
-            crate::record::effects::ShadowParams::new(glam::Vec2::ZERO, sigma as f32, color);
+        let params = crate::record::effects::ShadowParams::new(
+            glam::Vec2::ZERO,
+            instance_sigma(sigma as f32, blur),
+            color,
+        );
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
@@ -619,7 +626,9 @@ impl DrawBatcher {
         };
         // An inset shadow may have no blur; its hole then has a sharp edge.
         let blurred = state.carried_blur(f64::from(sigma.get()));
-        let (sigma, reach) = blurred.map_or((0.0, [0.0; 2]), |blur| (sigma.get(), blur.lengths()));
+        let (sigma, reach) = blurred.map_or((0.0, [0.0; 2]), |blur| {
+            (instance_sigma(sigma.get(), blur), blur.lengths())
+        });
         let dev_offset_x = matrix.x_axis.x * offset.dx + matrix.y_axis.x * offset.dy;
         let dev_offset_y = matrix.x_axis.y * offset.dx + matrix.y_axis.y * offset.dy;
         let dev_offset = glam::Vec2::new(dev_offset_x as f32, dev_offset_y as f32);
@@ -1344,6 +1353,22 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
         [l.min(x), t.min(y), r.max(x), b.max(y)]
     });
     Rect::from_ltrb(left, top, right, bottom)
+}
+
+/// The least deviation of a blur a shape's instance draws, in device pixels. The edge of a
+/// narrower one is the shape's own, with its anti-aliasing; the shader's rows would lie closer
+/// together than its coordinates can tell apart.
+const LEAST_SHAPE_BLUR: f64 = 1.0 / 64.0;
+
+/// The deviation in the shape's own units that its instance draws for a stated `sigma`, which the
+/// map carries as `blur`: none, and so a sharp edge, below [`LEAST_SHAPE_BLUR`].
+fn instance_sigma(sigma: f32, blur: DeviceKernel) -> f32 {
+    let [across, down] = blur.lengths();
+    if across.max(down) < LEAST_SHAPE_BLUR {
+        0.0
+    } else {
+        sigma
+    }
 }
 
 /// Where the shadow of an elevation lands beside its path, in device pixels: half an elevation

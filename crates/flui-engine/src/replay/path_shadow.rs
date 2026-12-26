@@ -378,7 +378,7 @@ impl GpuReplay {
 #[cfg(test)]
 mod tests {
     use super::{BlurPass, ShadowTile};
-    use crate::record::stage_geometry::MAX_SIGMA_TEXELS;
+    use crate::record::stage_geometry::{MAX_LINE_SIGMA_TEXELS, MAX_SIGMA_TEXELS};
     use flui_foundation::geometry::{Matrix4, Rect};
     use flui_painting::paint::{DeviceKernel, FilterLength, ImageFilter};
 
@@ -537,6 +537,52 @@ mod tests {
             assert!(
                 stated[2].abs() > 1.0,
                 "precondition: the blur leans, {stated:?}"
+            );
+        }
+    }
+
+    /// A leaning blur's texel is fine enough for its shorter way across the line: a blur of 34
+    /// pixels along both axes that is five across its line takes texels of two pixels, where the
+    /// same deviations upright take five.
+    #[test]
+    fn a_leaning_blur_takes_the_texel_of_its_shorter_way() {
+        let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
+        let turned =
+            Matrix4::rotation_z(std::f64::consts::FRAC_PI_4) * Matrix4::scaling(2.0, 0.2, 1.0);
+        let leaning = carried([24.0; 2], &turned);
+        for (blur, texel) in [(leaning, 2.0), (on_device(leaning.lengths()), 5.0)] {
+            let tile = ShadowTile::plan(silhouette, blur, [0.0, 0.0], VISIBLE, 8192)
+                .expect("a visible shadow has a tile");
+            assert_eq!(tile.texel, [texel; 2], "{blur:?}");
+            for pass in tile.passes {
+                assert!(f64::from(pass.sigma) <= MAX_LINE_SIGMA_TEXELS, "{pass:?}");
+            }
+        }
+    }
+
+    /// The tile lies on the pixels it is composited to, whatever part of a pixel the shadow is
+    /// moved by: a pixel's centre reads a texel's, so the composite blurs nothing, and nothing
+    /// is drawn past the reach of the blur.
+    #[test]
+    fn a_tile_lies_on_the_pixels_of_its_target() {
+        let silhouette = Rect::from_ltrb(50.25, 60.4, 90.1, 100.51);
+        let offset = [0.3_f32, 0.05];
+        let tile = ShadowTile::plan(silhouette, on_device([0.1, 0.1]), offset, VISIBLE, 8192)
+            .expect("a visible shadow has a tile");
+        let extent = [f64::from(tile.extent.0), f64::from(tile.extent.1)];
+        for (axis, output) in [tile.output.left(), tile.output.top()]
+            .into_iter()
+            .enumerate()
+        {
+            let first = output - f64::from(tile.uv[axis]) * extent[axis];
+            assert!(
+                (first - first.round()).abs() < 1.0e-4,
+                "{first} of {tile:?}"
+            );
+            let moved = tile.origin[axis] + f64::from(offset[axis]);
+            assert!(
+                (moved - first).abs() < 1.0e-4,
+                "{moved} for {first} of {tile:?}"
             );
         }
     }

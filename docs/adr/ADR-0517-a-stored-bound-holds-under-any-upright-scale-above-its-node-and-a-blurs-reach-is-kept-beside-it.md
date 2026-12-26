@@ -35,7 +35,7 @@ draws depend on the chain above it, which the node does not know:
 | Fact | Evidence |
 |---|---|
 | The strip kept of a clip was measured with the scale above taken as 1, so under a scale of 0.5 content between one and two units short of the clip fell outside it: the cull dropped the node, and moving it left the pixel stale | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, `crates/flui-layer/tests/scene_damage.rs`, which pinned the miss before |
-| A blur was grown in its own space and mapped after, so under a scale of `(1, 0.1)` the bound held a tenth of it along the second axis | `a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box`, the same file |
+| A blur was grown in its own space and mapped after, so under a scale of `(1, 0.1)` the bound held a tenth of it along the second axis, where the renderer of the time drew all of it (since ADR-0545 it draws that tenth) | `a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box`, the same file |
 | A turn inside a content grew the box under it by what a pixel no wider than a unit of the node reaches, so under a scale of 0.1 above it the cull left out a pixel six units from the corner | the first case of `a_pixel_that_shows_ink_through_a_clip_is_never_lost`, `crates/flui-layer/tests/clipped_ink.rs`, which fails without the distance |
 
 What does a node keep, so that its bound holds whatever stands above it, and nothing is measured again

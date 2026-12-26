@@ -90,11 +90,17 @@ would leave §3 without a rule for it.
   solid `SrcOver` fill alike. The instance holds the sigma in the shape's units, and the shader
   evaluates the routes of ADR-0479 §2 in the shape's space at the pixel's place there. What that record
   measures of them holds under every map, since both the shape and the Gaussian are the ones measured.
+  A blur below a sixty-fourth of a pixel along both axes is drawn as the shape's own anti-aliased edge.
 - **A path** keeps the two passes of ADR-0428 §2. Where the blur leans across the device axes the first
   runs along the axis of the smaller deviation, by what the second does not carry, and the second along
   the line `(ρ·σ_beside / σ_along, 1)` with the larger one (`BlurPass::pair`). The two hold the stated
   covariance. The line's taps lie on a texel along one axis and at most a texel apart along the other,
   between two texels of which they read a share of both.
+  A leaning blur is drawn in texels fine enough for its shorter way across the line, `σ·√(1-ρ²)`, but no
+  finer than a twenty-fourth of its length along an axis, and every tile lies on the pixels it is composited to.
+  `BlurKernel` (ADR-0447 §5) splits the same covariance for an image filter, over an input that exists and is
+  halved. Here the silhouette is drawn straight into the tile's texels, so there is no halving to take the
+  variance of, and two passes are the frame graph's fixed chain for a path.
 - **Text** opens the layer filter an image filter's blur is, with the correlation, each deviation at most
   64 device pixels (ADR-0309 §3).
 
@@ -116,15 +122,17 @@ child begins to blur, or draws a blur in, is refitted as for any other change of
 
 - Good, because a mask filter of a shape under an uneven map or a shear is one instance where it was three
   passes and a composite.
-- Good, because a shear and a stretch are as exact as an upright shape: within 6 levels at every pixel.
+- Good, because a shear and a stretch are as exact as an upright shape, with the errors ADR-0479 measures for
+  each kind of corner.
 - Good, because the shader loses its frame, and the engine the check for a conformal map and two readings
   of its scale.
 - Good, because a stored bound, a scope and a chunk lose a number, and a bound under a scale of the axes apart
   is as tight as the picture where it was the longer axis's on both.
 - Neutral, because a shadow squeezed along one axis is squeezed with its box. An application that wants a
   shadow of one width around a stretched card draws the card at its size and does not stretch it.
-- Bad, because a tap of the line reads two texels: a path's blur that leans costs up to a half more reads
-  than an upright one. No device has timed it.
+- Bad, because a tap of the line reads two texels, and the texels of a thin leaning blur are finer: a wide one takes
+  up to three and a half times the reads for each texel of an upright one, over up to nine times the texels. No
+  device has timed it.
 - Bad, because a blur squeezed to less than a pixel along one axis has an edge there with no
   anti-aliasing, as a blur of so small a sigma has upright.
 
@@ -134,10 +142,12 @@ child begins to blur, or draws a blur in, is refitted as for any other change of
   through a mask filter and as an elevation, under a stretch, a shear of 1, a turned stretch and a
   mirrored shear, against the convolution computed in the test.
 - `shape_shadow_readback::shapes_and_paths_blur_alike_under_any_map`: the shape's instance and the path's
-  passes within 6 levels under a stretch, a shear and a turned stretch.
+  passes within 6 levels under a stretch, a shear, a turned stretch and a turned thin one.
 - `shape_shadow_readback::a_box_shadow_is_the_convolution_of_its_silhouette`: a box's shadow, under a
   turned stretch too.
-- `replay::path_shadow::two_passes_hold_the_covariance_of_a_leaning_blur`: the two passes' sums.
+- `replay::path_shadow::two_passes_hold_the_covariance_of_a_leaning_blur`: the two passes'
+  sums. `a_leaning_blur_takes_the_texel_of_its_shorter_way` and `a_tile_lies_on_the_pixels_of_its_target`, the same
+  file: the tile.
 - `paragraph_readback::text_shadows_read_back`, its row `a_text_shadows_blur_is_carried_by_its_map`: a text's shadow is the picture of its
   glyphs under an image filter of that sigma, under a turned stretch.
 - `a_pixel_that_shows_ink_through_a_clip_is_never_lost` (`crates/flui-layer/tests/clipped_ink.rs`): every pixel

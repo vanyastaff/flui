@@ -785,7 +785,7 @@ fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
 /// with a spread of 3 and sigma 4 is the convolution of the hole (the card
 /// shrunk by the spread, its radii by the spread, moved by the offset) at
 /// every pixel more than 1.5 pixels inside the card, within [`TOLERANCE`],
-/// upright and turned 30 degrees.
+/// upright, turned 30 degrees, and turned under a stretch.
 ///
 /// Red-check: the hole's radii not shrunk by the spread, or its offset
 /// dropped, fails the upright card.
@@ -816,7 +816,11 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
         turn: 30.0_f64.to_radians(),
         ..UPRIGHT
     };
-    for placement in [UPRIGHT, turned_30] {
+    let stretched = Placement {
+        scale: (1.4, 0.6),
+        ..turned_30
+    };
+    for placement in [UPRIGHT, turned_30, stretched] {
         let mut canvas = white_canvas();
         placement.apply(&mut canvas);
         canvas.draw_rrect(card.rrect(), &Paint::fill(Color::WHITE));
@@ -829,7 +833,7 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
         );
         let red = red_channel(&renderer, canvas);
         let far = departures(&red, TOLERANCE, |x, y| {
-            let (qx, qy) = placement.unturned(x as f64, y as f64);
+            let (qx, qy) = placement.local(x as f64, y as f64);
             card.contains_by(1.5, qx, qy)
                 .then(|| 255.0 * hole.blurred_coverage(sigma, qx - offset.0, qy - offset.1))
         });
@@ -1208,7 +1212,7 @@ fn rgba(renderer: &crate::HeadlessRenderer, canvas: Canvas) -> Vec<[u8; 4]> {
 ///
 /// Red-check: return `false` from `FramePainter::draw_mask_blurred_shader`
 /// and each shape's shader fill draws with a hard edge, past the tolerance
-/// on its fringe; the layer's extent grown by two sigma cuts the blur.
+/// on its fringe.
 #[test]
 fn a_shaded_shape_keeps_its_mask_blur() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1860,12 +1864,12 @@ fn a_shaded_blur_of_a_negative_stroke_is_a_hairline() {
 /// Every shape draw (`draw_rect`, `draw_rrect`, `draw_rsuperellipse`, `draw_circle`, `draw_oval`,
 /// and a hinted `Path::rectangle`) blurs through `MaskFilter::blur(Normal, sigma)` as the same
 /// outline drawn as a path of segments does, whose coverage two passes blur: under a stretch of
-/// 2 by 0.5, a shear of 0.35 and a stretch turned under another, where the blur leans across the
-/// device's axes. The one is within [`TOLERANCE`] of the convolution by its eight rows, the oval farthest, and
-/// the other by its passes, so they are held to that.
-///
+/// 2 by 0.5, a shear of 0.35, a stretch turned under another, where the blur leans across the
+/// device's axes, and a wide blur squeezed thin and turned. The one is within [`TOLERANCE`] of the
+/// convolution by its eight rows, the oval farthest, and the other by its passes, so they are held
+/// to that.
 /// Red-check: the path's second pass kept on its axis is past the tolerance under the shear and
-/// the turned stretch.
+/// the turned stretch; its texel taken from the deviations of the axes is past it for the thin blur.
 #[test]
 fn shapes_and_paths_blur_alike_under_any_map() {
     use flui_foundation::geometry::Point;
@@ -1875,7 +1879,7 @@ fn shapes_and_paths_blur_alike_under_any_map() {
         return;
     };
     let sigma = 4.0;
-    let paint = Paint::fill(Color::RED).with_mask_filter(blur(sigma));
+    let paint = |sigma| Paint::fill(Color::RED).with_mask_filter(blur(sigma));
     let squashed = Placement {
         scale: (2.0, 0.5),
         ..UPRIGHT
@@ -1916,7 +1920,7 @@ fn shapes_and_paths_blur_alike_under_any_map() {
     // 1. Exact oracle check for `draw_rect` at `scale(2.0, 0.5)`: 8 device px
     //    across and 2 down (`box_coverage`).
     let mut rect_canvas = black_canvas(squashed);
-    rect_canvas.draw_rect(box_rect, &paint);
+    rect_canvas.draw_rect(box_rect, &paint(sigma));
     let rect_red = rgba(&renderer, rect_canvas)
         .iter()
         .map(|pixel| pixel[0])
@@ -1964,11 +1968,18 @@ fn shapes_and_paths_blur_alike_under_any_map() {
         scale: (1.4, 0.5),
         shear: 0.0,
     };
-    for (placement_name, placement) in [
-        ("2 by 0.5", squashed),
-        ("shear 0.35", sheared),
-        ("a turned stretch", turned),
+    let thin = Placement {
+        turn: std::f64::consts::FRAC_PI_4,
+        scale: (4.0, 0.25),
+        shear: 0.0,
+    };
+    for (placement_name, placement, sigma) in [
+        ("2 by 0.5", squashed, sigma),
+        ("shear 0.35", sheared, sigma),
+        ("a turned stretch", turned, sigma),
+        ("a turned thin stretch", thin, 8.0),
     ] {
+        let paint = paint(sigma);
         for (shape_name, draw_shape, path) in shapes {
             let mut shape_canvas = black_canvas(placement);
             draw_shape(&mut shape_canvas, &paint);
