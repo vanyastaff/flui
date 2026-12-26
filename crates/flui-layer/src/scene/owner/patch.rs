@@ -476,8 +476,8 @@ impl<'a> Patch<'a> {
         Ok(())
     }
 
-    /// Moves every touched node's entries in the three indexes from its old
-    /// content to its new one, skipping a content whose link, texture and
+    /// Moves every touched node's entries in the indexes from its old
+    /// content to its new one, skipping a content whose link, popup, texture and
     /// filter entries are the old ones. Removals are batched: each bucket a
     /// removed entry sat in is filtered once per patch.
     fn reindex(&mut self, order: &[NodeKey]) {

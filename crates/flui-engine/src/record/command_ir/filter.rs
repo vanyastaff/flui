@@ -348,10 +348,15 @@ impl ImageFilterPass {
     /// that carries them on, repeats its input or mirrors it.
     #[must_use]
     pub(crate) fn tiles_its_input(&self) -> bool {
-        matches!(
-            self,
-            Self::Blur { tile_mode, .. } if *tile_mode != flui_painting::paint::TileMode::Decal
-        )
+        match self {
+            Self::Blur { tile_mode, .. } => *tile_mode != flui_painting::paint::TileMode::Decal,
+            Self::Morph { .. }
+            | Self::ColorMatrix(_)
+            | Self::Lut(_)
+            | Self::Resample { .. }
+            | Self::Projective(_)
+            | Self::Program(_) => false,
+        }
     }
 
     /// Whether the pass draws over all of its output, wherever its input holds anything.
@@ -363,7 +368,14 @@ impl ImageFilterPass {
     /// Whether the pass shows its input at another place: a map, whose input has a frame of its own.
     #[must_use]
     pub(crate) fn moves_its_input(&self) -> bool {
-        matches!(self, Self::Resample { .. } | Self::Projective(_))
+        match self {
+            Self::Resample { .. } | Self::Projective(_) => true,
+            Self::Morph { .. }
+            | Self::Blur { .. }
+            | Self::ColorMatrix(_)
+            | Self::Lut(_)
+            | Self::Program(_) => false,
+        }
     }
 }
 

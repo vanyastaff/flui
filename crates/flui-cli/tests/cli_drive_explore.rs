@@ -9,11 +9,15 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::cli_live_agent::{Edits, connect, count, counter_project, flui, launch, on_the_desktop};
+use super::cli_live_agent::{
+    CounterTarget, Edits, connect, count, counter_project, flui, launch, on_the_desktop,
+};
 
-fn explore(project: &Path, args: &[&str]) -> Output {
+/// `flui drive explore` of `project`, built into `target_dir`.
+fn explore(project: &Path, target_dir: &Path, args: &[&str]) -> Output {
     flui()
         .current_dir(project)
+        .env("CARGO_TARGET_DIR", target_dir)
         .args(["drive", "explore"])
         .args(args)
         .output()
@@ -46,16 +50,16 @@ fn what_cannot_be_kept_is_refused_before_the_build() {
         (&["--example", "shop", "--package", "shop"], "--package"),
     ];
     for (args, why) in rows {
-        let refused = explore(dir.path(), args);
+        let refused = explore(dir.path(), dir.path(), args);
         let said = String::from_utf8_lossy(&refused.stderr);
         assert_eq!(refused.status.code(), Some(2), "{args:?}: {said}");
         assert!(said.contains(why), "{args:?}: {said}");
     }
     std::fs::write(dir.path().join("notes.txt"), "").expect("write a file");
-    let nowhere = explore(dir.path(), &["-o", "notes.txt/basket.rs"]);
+    let nowhere = explore(dir.path(), dir.path(), &["-o", "notes.txt/basket.rs"]);
     let said = String::from_utf8_lossy(&nowhere.stderr);
     assert!(said.contains("could not make notes.txt"), "{said}");
-    let nothing = explore(dir.path(), &["-o", "ui/tests/basket.rs"]);
+    let nothing = explore(dir.path(), dir.path(), &["-o", "ui/tests/basket.rs"]);
     let said = String::from_utf8_lossy(&nothing.stderr);
     assert!(said.contains("not a FLUI project"), "{said}");
     let is_left = dir.path().join("ui").exists();
@@ -71,6 +75,7 @@ fn a_counter_that_fails_at_three_is_found() {
     if !on_the_desktop(TEST) {
         return;
     }
+    let target = CounterTarget::hold();
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), "flui_explored");
     let lib = project.join("src/lib.rs");
@@ -83,7 +88,7 @@ fn a_counter_that_fails_at_three_is_found() {
     assert_ne!(failing, counter, "the counter counts");
     std::fs::write(&lib, failing).expect("save the counter");
 
-    let found = explore(&project, &["--json", "-o", "tests/three.rs"]);
+    let found = explore(&project, target.dir(), &["--json", "-o", "tests/three.rs"]);
     let said = String::from_utf8_lossy(&found.stderr);
     assert_eq!(found.status.code(), Some(1), "{said}");
     let events: Vec<Value> = String::from_utf8_lossy(&found.stdout)
@@ -105,6 +110,7 @@ fn a_counter_that_fails_at_three_is_found() {
 
     let clean = explore(
         &project,
+        target.dir(),
         &["--steps", "20", "--avoid", "role=button,name=Increment"],
     );
     let said = String::from_utf8_lossy(&clean.stdout);
@@ -112,9 +118,9 @@ fn a_counter_that_fails_at_three_is_found() {
     assert!(said.contains("seed 0"), "{said}");
 
     // A run with an agent explores the same sources for its client, and answers the same.
-    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
+    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[target.env()]);
     started.unwrap_or_else(|message| panic!("{message}"));
-    let mut mcp = connect(&project, None, &received);
+    let mut mcp = connect(&project, Some(target.dir()), &received);
     let mut asked = |params: Value| {
         mcp.call("app_explore", params.clone())
             .unwrap_or_else(|error| panic!("{params}: {error}"))
