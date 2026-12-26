@@ -80,7 +80,12 @@ impl ClipboardTextAction {
 
 impl Action<CopySelectionTextIntent> for ClipboardTextAction {
     fn is_enabled(&self, intent: &CopySelectionTextIntent) -> bool {
-        self.admits_copy_or_cut(*intent) && self.controller.borrow().has_selection()
+        let controller = self.controller.borrow();
+        self.admits_copy_or_cut(*intent)
+            && match intent {
+                CopySelectionTextIntent::Copy => controller.selects_text(),
+                CopySelectionTextIntent::Cut => controller.has_selection(),
+            }
     }
 
     fn invoke(
@@ -101,7 +106,10 @@ impl ClipboardTextAction {
 
     /// Copy the selection, and for a cut delete what the clipboard took: what
     /// the copy and cut chords, the field's menu and the platform's edit menu
-    /// do alike.
+    /// do alike. The clipboard holds text, so placeholders are left out of
+    /// what is written and are deleted by a cut; a selection of placeholders
+    /// alone has nothing to write, so a copy of it is not performed and a cut
+    /// deletes it at once.
     pub(super) fn copy(&self, intent: CopySelectionTextIntent) -> ActionOutcome {
         if !self.admits_copy_or_cut(intent) {
             return ActionOutcome::NotPerformed;
@@ -112,6 +120,10 @@ impl ClipboardTextAction {
         let controller = self.controller();
         let selected = controller.selected_text();
         if selected.is_empty() {
+            if intent == CopySelectionTextIntent::Cut && controller.has_selection() {
+                self.edits.around(|| controller.insert_str(""));
+                return ActionOutcome::Performed;
+            }
             return ActionOutcome::NotPerformed;
         }
         let written = clipboard.write_text(selected);
@@ -129,7 +141,7 @@ impl ClipboardTextAction {
     /// What a cut does once the clipboard answers its write: deletes the
     /// selection it wrote, if the clipboard took it (or the application alone
     /// kept it, which a paste returns), the field still edits
-    /// (mounted, focused, enabled, on the same controller) and its text and
+    /// (mounted, focused, enabled, on the same controller) and its value and
     /// selection are the ones the cut wrote. A refused or abandoned write
     /// deletes nothing, so a cut the clipboard could not take loses no text.
     fn cut_answer(
@@ -138,7 +150,7 @@ impl ClipboardTextAction {
     ) -> impl FnMut(Result<ClipboardWritten, Abandoned>) + 'static {
         let authority = self.clone();
         let edits = self.edits.clone();
-        let text = controller.shared_text();
+        let value = controller.value();
         let selection = controller.selection();
         move |written| {
             // Taken, or kept by the application alone: a paste in it returns
@@ -148,7 +160,7 @@ impl ClipboardTextAction {
             }
             let unchanged = authority.still_edits(&controller)
                 && controller.selection() == selection
-                && controller.shared_text() == text;
+                && controller.value() == value;
             if unchanged {
                 // Replacing the selection with nothing deletes it and leaves
                 // the caret at its start.
@@ -250,7 +262,8 @@ impl ClipboardTextAction {
 }
 
 /// Claim the primary selection for the field's selection, or let it go
-/// when the selection is empty or the field obscured. The claim reads the
+/// when the selection holds no text (a selection of placeholders alone has none
+/// to claim it for) or the field is obscured. The claim reads the
 /// selection when asked, so an obscured field answers nothing even for a
 /// claim made before it was obscured.
 pub(super) fn claim_primary(
@@ -261,7 +274,7 @@ pub(super) fn claim_primary(
     let selected = !obscure.get()
         && controller
             .upgrade()
-            .is_some_and(|controller| controller.borrow().has_selection());
+            .is_some_and(|controller| controller.borrow().selects_text());
     primary.selection_changed(selected, || {
         let controller = Weak::clone(controller);
         let obscure = Rc::clone(obscure);

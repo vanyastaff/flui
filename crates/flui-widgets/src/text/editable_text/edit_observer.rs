@@ -12,9 +12,10 @@ use flui_view::prelude::*;
 
 use super::TextChanged;
 use crate::text::controller::TextEditingController;
+use crate::text::editing_text::Orphans;
 
 /// Reports a user edit through [`EditableText::on_changed`]: compares the
-/// committed text (the text without the IME composition) before and after
+/// committed value (the value without the IME composition) before and after
 /// the edit, and calls the callback with the new committed text, with no
 /// borrow held, when they differ, inside a write `writer` opens.
 #[derive(Clone)]
@@ -48,8 +49,11 @@ impl EditObserver {
         if after == before {
             calls.retire(on_changed);
         } else {
-            self.deliver(on_changed, &after, &mut calls);
+            self.deliver(on_changed, after.as_str(), &mut calls);
         }
+        // Either may be the last to hold a placeholder's content.
+        Orphans::retire_value(before, &mut calls);
+        Orphans::retire_value(after, &mut calls);
         calls.resume();
         result.expect("BUG: an edit that failed resumed its failure above")
     }

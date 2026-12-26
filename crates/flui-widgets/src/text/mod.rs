@@ -4,6 +4,7 @@
 mod animated_default_text_style;
 mod default_text_style;
 mod edit_history;
+mod editing_text;
 mod inline_content;
 mod linked_text;
 mod primary_selection;
@@ -11,7 +12,6 @@ mod rich_text;
 mod selection_area;
 mod selection_menu;
 mod selection_style;
-mod shared_text;
 mod text;
 
 mod controller;
@@ -25,6 +25,10 @@ pub(crate) use default_text_style::AmbientText;
 pub use default_text_style::DefaultTextStyle;
 pub use editable_text::{
     CaretHandle, EditableText, EditableTextState, LongPressSelection, SubmitCallback,
+};
+pub use editing_text::{
+    EditRangeError, EditingPlaceholder, EditingSegment, EditingSnapshot, EditingText,
+    InsertPlaceholderError, PlaceholderContent, PlaceholderHandle, PlaceholderId,
 };
 pub use flui_objects::FieldLines;
 pub use inline_content::{InlineContent, InlineContentBuilder};

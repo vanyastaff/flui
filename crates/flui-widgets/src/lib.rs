@@ -358,8 +358,10 @@ pub use swipe::{
 };
 pub use text::{
     AnimatedDefaultTextStyle, CaretHandle, DefaultSelectionControls, DefaultSelectionStyle,
-    DefaultTextStyle, DotHandles, EditableText, EditableTextState, FieldLines, HandleInfo,
-    HandleSide, InlineContent, InlineContentBuilder, LinkedText, LongPressSelection, MagnifierInfo,
+    DefaultTextStyle, DotHandles, EditRangeError, EditableText, EditableTextState,
+    EditingPlaceholder, EditingSegment, EditingSnapshot, EditingText, FieldLines, HandleInfo,
+    HandleSide, InlineContent, InlineContentBuilder, InsertPlaceholderError, LinkedText,
+    LongPressSelection, MagnifierInfo, PlaceholderContent, PlaceholderHandle, PlaceholderId,
     PlainMagnifier, PopupOrigin, RawTextField, RawTextFieldState, RichText, SelectError,
     SelectedText, SelectionArea, SelectionChange, SelectionChangeCause, SelectionContainer,
     SelectionController, SelectionHandles, SelectionInput, SelectionMagnifier, SelectionMenu,

@@ -74,7 +74,10 @@ use flui_rendering::pipeline::PipelineCell;
 
 use super::controller::{self, ComposingState, SessionWrite, TextEditingController};
 use super::editable_text::{EditObserver, FieldCommands, TextChanged, bounds_from_rect, obscure};
-use super::shared_text::SharedText;
+use super::editing_text::{EditingSnapshot, Orphans};
+use replaced::Replaced;
+
+mod replaced;
 
 /// The committed `RenderEditable` under `inner_anchor` and its transform to
 /// the render root, handed to `f`; `None` when the field is not mounted or
@@ -106,10 +109,10 @@ pub(super) fn with_editable_global<R>(
 }
 
 /// The field's document as one session sees it: the controller's fields,
-/// in its own UTF-8 bytes.
+/// whose value holds the placeholders of the text, in UTF-8 bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Doc {
-    text: SharedText,
+    text: EditingSnapshot,
     anchor: usize,
     caret: usize,
     composing: Option<(Range<usize>, bool)>,
@@ -147,7 +150,7 @@ impl Doc {
     }
 
     /// The text with the composing range replaced by its origin.
-    fn committed(&self) -> SharedText {
+    fn committed(&self) -> EditingSnapshot {
         self.text.committed(
             self.composing
                 .as_ref()
@@ -158,7 +161,7 @@ impl Doc {
     /// A ledger for a session opening on this document.
     fn ledger(&self) -> CompositionLedger {
         CompositionLedger::open(
-            &self.text,
+            self.text.as_str(),
             self.composing
                 .as_ref()
                 .map(|(range, _)| (range.clone(), self.origin.clone())),
@@ -166,11 +169,12 @@ impl Doc {
     }
 
     fn units(&self, byte: usize) -> Utf16Offset {
-        utf16::utf16_offset(&self.text, byte).unwrap_or_else(|_| utf16::utf16_len(&self.text))
+        utf16::utf16_offset(self.text.as_str(), byte)
+            .unwrap_or_else(|_| utf16::utf16_len(self.text.as_str()))
     }
 
     fn byte(&self, offset: Utf16Offset) -> Result<usize, TextStoreError> {
-        Ok(utf16::byte_offset(&self.text, offset)?)
+        Ok(utf16::byte_offset(self.text.as_str(), offset)?)
     }
 
     fn selection(&self) -> Selection {
@@ -190,9 +194,18 @@ impl Doc {
             })
     }
 
-    fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
-        let bytes = utf16::byte_range(&self.text, range)?;
-        self.text.replace(bytes.clone(), text);
+    /// Replaces `range` with `text` and notes the place in `replaced`. The
+    /// copy written to is text alone; [`Replaced::apply`] settles its
+    /// placeholders when the lock is released.
+    fn replace(
+        &mut self,
+        range: Utf16Range,
+        text: &str,
+        replaced: &mut Replaced,
+    ) -> Result<TextChange, TextStoreError> {
+        let bytes = utf16::byte_range(self.text.as_str(), range)?;
+        self.text.replace_text(bytes.clone(), text);
+        replaced.record(&bytes, text.len());
         let end = bytes.start + text.len();
         self.anchor = end;
         self.caret = end;
@@ -285,7 +298,18 @@ impl Drop for EditableTextStore {
         let mut calls = OwnerCalls::new();
         calls.retire(commands);
         calls.retire(observer);
-        calls.retire(owed);
+        for Owed {
+            controller,
+            change,
+            orphans,
+        } in owed
+        {
+            calls.retire(controller);
+            calls.retire(change);
+            orphans.retire(&mut calls);
+        }
+        let told = std::mem::take(&mut self.reported.get_mut().text);
+        Orphans::retire_value(told, &mut calls);
         self.edits.retire(&mut calls);
         calls.retire(controller);
         if !std::thread::panicking() {
@@ -501,6 +525,22 @@ impl EditableTextStore {
         (controller, doc, generation)
     }
 
+    /// What the observer is told from now on, the publication before it let go
+    /// inside `calls`.
+    fn publish_as(&self, publication: Publication, calls: &mut OwnerCalls) {
+        let before = self.publication.replace(publication);
+        if let Publication::Snapshot(doc) = before {
+            Orphans::retire_value(doc.text, calls);
+        }
+    }
+
+    /// `doc` is what the platform was told of last, the document before it
+    /// let go inside `calls`.
+    fn report(&self, doc: Doc, calls: &mut OwnerCalls) {
+        let before = self.reported.replace(doc);
+        Orphans::retire_value(before.text, calls);
+    }
+
     /// Diff the controller against what was last reported and tell the
     /// observer.
     fn report_app_changes(&self, calls: &mut OwnerCalls) {
@@ -508,7 +548,9 @@ impl EditableTextStore {
         let observer = self.observer.borrow().clone();
         let (changed, moved, composition_changed) = {
             let old = self.reported.borrow();
-            let changed = old.text != doc.text;
+            // The platform's document holds the characters: another placeholder at
+            // the same character is no change of it.
+            let changed = !old.text.is_same_text(&doc.text);
             let moved = changed || (old.anchor, old.caret) != (doc.anchor, doc.caret);
             let composition_changed = old.composing != doc.composing || old.origin != doc.origin;
             (changed, moved, composition_changed)
@@ -518,21 +560,21 @@ impl EditableTextStore {
         {
             let old = self.reported.borrow().clone();
             let change = if changed {
-                TextStoreChange::Text(TextChange::between(&old.text, &doc.text))
+                TextStoreChange::Text(TextChange::between(old.text.as_str(), doc.text.as_str()))
             } else if composition_changed {
                 TextStoreChange::Composition
             } else {
                 TextStoreChange::Selection
             };
-            *self.publication.borrow_mut() = Publication::Snapshot(old);
+            self.publish_as(Publication::Snapshot(old), calls);
             let mut published = false;
             let mut publish = |calls: &mut OwnerCalls| {
                 if published {
                     return;
                 }
                 published = true;
-                *self.reported.borrow_mut() = doc.clone();
-                *self.publication.borrow_mut() = Publication::Snapshot(doc.clone());
+                self.report(doc.clone(), calls);
+                self.publish_as(Publication::Snapshot(doc.clone()), calls);
                 if let TextStoreChange::Text(change) = change {
                     calls.run(|| observer.text_changed(change));
                 }
@@ -543,11 +585,11 @@ impl EditableTextStore {
                 // App edits made by either notification precede platform
                 // writes queued by them. Publish those edits before a
                 // write can update the reported snapshot and hide them.
-                *self.publication.borrow_mut() = Publication::Idle;
+                self.publish_as(Publication::Idle, calls);
                 if self.arbiter.pending() > 0 && self.may_notify() {
                     self.report_app_changes(calls);
                 }
-                *self.publication.borrow_mut() = Publication::Settling;
+                self.publish_as(Publication::Settling, calls);
                 self.arbiter.run_deferred_contained(
                     calls,
                     &mut |calls| {
@@ -571,9 +613,10 @@ impl EditableTextStore {
                 calls.keep(payload.into_payload());
             }
             publish(calls);
-            *self.publication.borrow_mut() = Publication::Idle;
+            self.publish_as(Publication::Idle, calls);
+            Orphans::retire_value(doc.text, calls);
         } else {
-            *self.reported.borrow_mut() = doc;
+            self.report(doc, calls);
         }
         calls.run(|| drop(observer));
     }
@@ -590,6 +633,7 @@ impl EditableTextStore {
                     store: self,
                     doc,
                     ledger,
+                    replaced: Replaced::default(),
                 });
             }
             LockGrant::ReadWrite(body) => {
@@ -598,11 +642,19 @@ impl EditableTextStore {
                     store: self,
                     doc: original.clone(),
                     ledger: original.ledger(),
+                    replaced: Replaced::default(),
                 };
                 body(&mut session);
-                session.doc.origin = session.ledger.origin(&session.doc.text).unwrap_or_default();
-                if session.doc != original {
-                    self.write_back(&controller, generation, session.doc, &original);
+                let Session {
+                    mut doc,
+                    ledger,
+                    replaced,
+                    ..
+                } = session;
+                doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
+                doc.text = replaced.apply(&original.text, doc.text);
+                if doc != original {
+                    self.write_back(&controller, generation, doc, original);
                 }
             }
         }
@@ -621,7 +673,7 @@ impl EditableTextStore {
         controller: &TextEditingController,
         generation: EditGeneration,
         doc: Doc,
-        original: &Doc,
+        original: Doc,
     ) {
         // A grant that unmounted the field (its owner code detached the
         // store) is dropped: a detached store writes nothing.
@@ -653,19 +705,22 @@ impl EditableTextStore {
                 origin,
             }),
         };
-        if !controller.write_session(generation, write) {
+        let Some(mut orphans) = controller.write_session(generation, write) else {
             return;
-        }
-        *self.reported.borrow_mut() = reported;
+        };
+        let told = self.reported.replace(reported);
+        orphans.let_go(told.text);
         // The `on_changed` owed is the one installed now, when the session is
         // accepted, as for a key edit: owner code that runs before settle
         // (an earlier obligation's listeners) may rebuild the field.
         let change = committed_after
             .filter(|after| *after != original.committed())
             .and_then(|after| self.edits.accept().map(|on_changed| (after, on_changed)));
+        orphans.let_go(original.text);
         self.owed.borrow_mut().push(Owed {
             controller: controller.clone(),
             change,
+            orphans,
         });
     }
 
@@ -683,15 +738,22 @@ impl EditableTextStore {
     /// resumed for the arbiter to park.
     fn settle(&self, calls: &mut OwnerCalls) {
         let owed = std::mem::take(&mut *self.owed.borrow_mut());
-        for Owed { controller, change } in owed {
+        for owed in owed {
+            let Owed {
+                controller,
+                change,
+                orphans,
+            } = owed;
             if let Some((committed, on_changed)) = change {
                 if self.alive.get() {
-                    self.edits.deliver(on_changed, &committed, calls);
+                    self.edits.deliver(on_changed, committed.as_str(), calls);
                 } else {
                     calls.retire(on_changed);
                 }
+                Orphans::retire_value(committed, calls);
             }
             calls.run(|| controller.notify_changed());
+            orphans.retire(calls);
             calls.retire(controller);
         }
         self.flush_notifications(calls);
@@ -748,7 +810,7 @@ impl EditableTextStore {
         f: impl FnOnce(&RenderEditable, &Matrix4) -> Result<R, TextStoreError>,
     ) -> Result<R, TextStoreError> {
         let pipeline = self.pipeline.as_ref().ok_or(TextStoreError::NoLayout)?;
-        let rendered = self.rendered(&doc.text);
+        let rendered = self.rendered(doc.text.as_str());
         let answer = with_editable_global(pipeline, &self.inner_anchor, |editable, to_root| {
             (editable.plain_text() == rendered).then(|| f(editable, to_root))
         })
@@ -788,7 +850,10 @@ impl EditableTextStore {
 /// receives it.
 struct Owed {
     controller: TextEditingController,
-    change: Option<(SharedText, TextChanged)>,
+    change: Option<(EditingSnapshot, TextChanged)>,
+    /// The contents whose last holder the session replaced, dropped after the
+    /// owner heard of the change.
+    orphans: Orphans,
 }
 
 impl TextStore for EditableTextStore {
@@ -942,6 +1007,8 @@ struct Session<'a> {
     doc: Doc,
     /// What the composition stands for as the session edits it.
     ledger: CompositionLedger,
+    /// What the session wrote, by place, for the value it leaves.
+    replaced: Replaced,
 }
 
 impl Session<'_> {
@@ -950,8 +1017,8 @@ impl Session<'_> {
         editable: &RenderEditable,
         range: Utf16Range,
     ) -> Result<Rect, TextStoreError> {
-        let bytes = utf16::byte_range(&self.doc.text, range)?;
-        let rendered = self.store.rendered_range(&self.doc.text, bytes);
+        let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
+        let rendered = self.store.rendered_range(self.doc.text.as_str(), bytes);
         local_rect(editable, rendered).ok_or(TextStoreError::NoLayout)
     }
 }
@@ -1004,15 +1071,15 @@ fn local_rect(editable: &RenderEditable, rendered: Range<usize>) -> Option<Rect>
 
 impl TextStoreRead for Session<'_> {
     fn document_len(&self) -> Utf16Offset {
-        utf16::utf16_len(&self.doc.text)
+        utf16::utf16_len(self.doc.text.as_str())
     }
 
     fn text(&self, range: Utf16Range) -> Result<String, TextStoreError> {
-        let bytes = utf16::byte_range(&self.doc.text, range)?;
+        let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
         if self.store.obscure.get() {
             return Err(TextStoreError::Protected);
         }
-        Ok(self.doc.text[bytes].to_owned())
+        Ok(self.doc.text.as_str()[bytes].to_owned())
     }
 
     fn selection(&self) -> Selection {
@@ -1024,7 +1091,7 @@ impl TextStoreRead for Session<'_> {
     }
 
     fn rect_for_range(&self, range: Utf16Range) -> Result<RangeRect, TextStoreError> {
-        utf16::byte_range(&self.doc.text, range)?;
+        utf16::byte_range(self.doc.text.as_str(), range)?;
         let viewport = self.store.viewport()?;
         self.store.with_layout(&self.doc, |editable, to_root| {
             let local = self.local_rect(editable, range)?;
@@ -1063,7 +1130,7 @@ impl TextStoreRead for Session<'_> {
             let visible = viewport.contains(Point::new(x, y));
             rendered_offset_at(editable, Offset::new(x, y), visible, mode)
         })?;
-        let source = self.store.source_offset(&self.doc.text, rendered);
+        let source = self.store.source_offset(self.doc.text.as_str(), rendered);
         Ok(self.doc.units(source))
     }
 
@@ -1276,9 +1343,9 @@ fn rendered_offset_at(
 
 impl TextStoreEdit for Session<'_> {
     fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
-        let bytes = utf16::byte_range(&self.doc.text, range)?;
-        self.ledger.replace(&self.doc.text, bytes, text);
-        self.doc.replace(range, text)
+        let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
+        self.ledger.replace(self.doc.text.as_str(), bytes, text);
+        self.doc.replace(range, text, &mut self.replaced)
     }
 
     fn insert_at_selection(&mut self, text: &str) -> Result<TextChange, TextStoreError> {
@@ -1297,7 +1364,7 @@ impl TextStoreEdit for Session<'_> {
     fn set_composition(&mut self, composition: Option<Composition>) -> Result<(), TextStoreError> {
         self.doc.composing = match composition {
             Some(composition) => {
-                let range = utf16::byte_range(&self.doc.text, composition.range)?;
+                let range = utf16::byte_range(self.doc.text.as_str(), composition.range)?;
                 Some((range, composition.hides_caret))
             }
             None => None,

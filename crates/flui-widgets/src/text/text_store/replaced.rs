@@ -1,0 +1,134 @@
+//! What one lock of a field's text store wrote, by place.
+
+use std::ops::Range;
+
+use crate::text::editing_text::EditingSnapshot;
+
+/// One stretch of the value a lock opened with, and what stands in its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stretch {
+    /// Its bytes in the value the lock opened with.
+    original: Range<usize>,
+    /// The bytes of the working copy that replace them.
+    written: Range<usize>,
+}
+
+/// The stretches a session replaced, in the order of the text and no two touching.
+///
+/// Writes that touch are one stretch, so what an input method deletes and writes again under one
+/// lock is one replace of the value when the lock is released, and a placeholder whose character
+/// comes back stays. Which placeholders a single write covered says nothing: a Wayland `done` and
+/// two `SetText` calls each write one edit in several.
+#[derive(Debug, Default)]
+pub(super) struct Replaced(Vec<Stretch>);
+
+impl Replaced {
+    /// The working copy's bytes `range` gave way to `len` bytes.
+    pub(super) fn record(&mut self, range: &Range<usize>, len: usize) {
+        if range.is_empty() && len == 0 {
+            return;
+        }
+        let first = self
+            .0
+            .partition_point(|stretch| stretch.written.end < range.start);
+        let past = self
+            .0
+            .partition_point(|stretch| stretch.written.start <= range.end);
+        let touched = &self.0[first..past];
+        let start = touched.first().map_or(range.start, |stretch| {
+            stretch.written.start.min(range.start)
+        });
+        let end = touched
+            .last()
+            .map_or(range.end, |stretch| stretch.written.end.max(range.end));
+        // Between two stretches the working copy is the original, moved by what stands before.
+        let origin = |byte: usize, before: Option<&Stretch>| {
+            before.map_or(byte, |stretch| {
+                stretch.original.end + (byte - stretch.written.end)
+            })
+        };
+        let before = first.checked_sub(1).map(|index| &self.0[index]);
+        let original = origin(start, before)..origin(end, touched.last().or(before));
+        let moved = |byte: usize| byte - range.len() + len;
+        for later in &mut self.0[past..] {
+            later.written = moved(later.written.start)..moved(later.written.end);
+        }
+        let stretch = Stretch {
+            original,
+            written: start..moved(end),
+        };
+        self.0.splice(first..past, [stretch]);
+    }
+
+    /// `original`, the value the lock opened with, once each stretch replaced its place in it by
+    /// what `written`, the working copy, holds there.
+    pub(super) fn apply(
+        self,
+        original: &EditingSnapshot,
+        written: EditingSnapshot,
+    ) -> EditingSnapshot {
+        if self.0.is_empty() {
+            return written;
+        }
+        let writes = self.0.into_iter();
+        original.rewritten(
+            written,
+            writes.map(|stretch| (stretch.original, stretch.written)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Applies `writes` to a working copy of `original` as a session does, and answers the
+    /// recorded stretches, which put together again must give the working copy.
+    fn recorded(original: &str, writes: &[(Range<usize>, &str)]) -> Vec<(Range<usize>, String)> {
+        let mut working = original.to_owned();
+        let mut replaced = Replaced::default();
+        for (range, text) in writes {
+            replaced.record(range, text.len());
+            working.replace_range(range.clone(), text);
+        }
+        let mut rebuilt = original.to_owned();
+        for stretch in replaced.0.iter().rev() {
+            rebuilt.replace_range(stretch.original.clone(), &working[stretch.written.clone()]);
+        }
+        assert_eq!(rebuilt, working, "{writes:?}");
+        let parts = replaced.0.into_iter();
+        parts
+            .map(|stretch| (stretch.original, working[stretch.written].to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn writes_that_touch_are_one_stretch() {
+        type Case = (
+            &'static [(Range<usize>, &'static str)],
+            &'static [(Range<usize>, &'static str)],
+        );
+        let cases: &[Case] = &[
+            (&[(2..4, "")], &[(2..4, "")]),
+            // Written again where it was deleted, and once more over that.
+            (&[(2..4, ""), (2..2, "xyz"), (3..5, "w")], &[(2..4, "xw")]),
+            // Two places, the later one first: the first write moves the second place.
+            (&[(6..7, "x"), (1..3, "")], &[(1..3, ""), (6..7, "x")]),
+            (&[(1..3, ""), (6..7, "x")], &[(1..3, ""), (8..9, "x")]),
+            // A third write that reaches from one to the other joins them.
+            (&[(1..2, "aa"), (6..7, "b"), (2..7, "c")], &[(1..6, "ac")]),
+            // Beside a stretch, on each side.
+            (&[(4..5, "x"), (3..4, "")], &[(3..5, "x")]),
+            (&[(4..5, "x"), (5..6, "")], &[(4..6, "x")]),
+            // Nothing for nothing is no write.
+            (&[(1..2, "a"), (4..4, "")], &[(1..2, "a")]),
+        ];
+        for (writes, stretches) in cases {
+            let expected: Vec<(Range<usize>, String)> = stretches
+                .iter()
+                .map(|(range, text)| (range.clone(), (*text).to_owned()))
+                .collect();
+            assert_eq!(recorded("0123456789", writes), expected, "{writes:?}");
+        }
+    }
+}

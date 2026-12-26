@@ -926,16 +926,16 @@ impl FieldHandles {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
         let obscuring = parts.obscure.get().then(|| parts.obscuring_character.get());
-        let source = obscuring.map(|_| parts.controller.borrow().shared_text());
+        let source = obscuring.map(|_| parts.controller.borrow().value());
         let word = source_word_range_at_global(
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
             global,
             obscuring,
-            source.as_deref().unwrap_or(""),
+            source.as_ref().map_or("", |value| value.as_str()),
         )?;
         Some(if let Some(source) = source {
-            0..source.len()
+            0..source.as_str().len()
         } else {
             word
         })
@@ -1064,13 +1064,13 @@ impl FieldHandles {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
         let obscuring = parts.obscure.get().then(|| parts.obscuring_character.get());
-        let source = obscuring.map(|_| parts.controller.borrow().shared_text());
+        let source = obscuring.map(|_| parts.controller.borrow().value());
         source_position_at_global(
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
             global,
             obscuring,
-            source.as_deref().unwrap_or(""),
+            source.as_ref().map_or("", |value| value.as_str()),
         )
     }
 

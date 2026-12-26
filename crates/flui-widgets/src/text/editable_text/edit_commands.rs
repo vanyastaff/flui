@@ -158,7 +158,8 @@ impl FieldCommands {
             return None;
         }
         let caret = controller.caret_byte_offset();
-        let text = controller.shared_text();
+        let value = controller.value();
+        let text = value.as_str();
         let is_word = |segment: &WordSegment| {
             !segment.whitespace
                 && text[segment.start..segment.end]
@@ -171,7 +172,7 @@ impl FieldCommands {
         // feed, and a break before the caret that is not a line feed (a carriage
         // return, a paragraph separator) starts the line again.
         let mut before: Option<WordSegment> = None;
-        for segment in word_segments_from(&text, caret) {
+        for segment in word_segments_from(text, caret) {
             if text[segment.start..segment.end].contains(is_line_break) {
                 if segment.end > caret {
                     break;

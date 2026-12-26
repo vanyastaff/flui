@@ -24,12 +24,12 @@ use super::field_semantics::{FieldSemantics, FieldSemanticsActions};
 use super::obscuring::obscure;
 use crate::semantics::Semantics;
 use crate::text::controller::TextEditingController;
+use crate::text::editing_text::{EditingSnapshot, EditingText};
 use crate::text::selection_style::SelectionStyle;
-use crate::text::shared_text::SharedText;
 
 #[derive(Clone, Debug)]
 pub(super) struct EditableTextRenderView {
-    pub(super) text: SharedText,
+    pub(super) text: EditingSnapshot,
     pub(super) text_sizing: Option<flui_painting::TextSizing>,
     pub(super) font_weight_adjustment: i32,
     pub(super) caret: TextPosition,
@@ -76,7 +76,7 @@ pub(super) struct FieldMount {
 impl EditableTextRenderView {
     pub(super) fn build_render_object(&self, direction: TextDirection) -> RenderEditable {
         let style = self.text_style.clone();
-        let mut editable = RenderEditable::new(&*self.text, style, direction)
+        let mut editable = RenderEditable::new(self.text.as_str(), style, direction)
             .with_text_sizing(self.text_sizing.clone())
             .with_font_weight_adjustment(self.font_weight_adjustment)
             .with_caret_byte_offset(self.caret.offset)
@@ -113,7 +113,7 @@ impl RenderView for EditableTextRenderView {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         *self.press_probe.borrow_mut() = ctx.press_probe();
-        let mut impact = render_object.set_text(&self.text, &self.text_style);
+        let mut impact = render_object.set_text(self.text.as_str(), &self.text_style);
         impact |= render_object.set_text_direction(crate::Directionality::of_render_object(ctx));
         impact |= render_object.set_text_sizing(self.text_sizing.clone());
         impact |= render_object.set_font_weight_adjustment(self.font_weight_adjustment);
@@ -185,7 +185,7 @@ pub(super) fn build_field_view(
     // the render object never receives the real characters — the selection
     // included. Mapping it here, beside the caret it has to stay consistent
     // with, is what keeps the two from being masked in different places.
-    let source = controller.shared_text();
+    let source = controller.value();
     let source_selection = controller.selection();
     let (text, caret, selection) = if appearance.obscure_text {
         // Caret and both selection ends mapped in the one walk the mask needs
@@ -195,9 +195,17 @@ pub(super) fn build_field_view(
             source_selection.start,
             source_selection.end,
         ];
-        let masked = obscure(&source, &mut offsets, appearance.obscuring_character);
+        let masked = obscure(
+            source.as_str(),
+            &mut offsets,
+            appearance.obscuring_character,
+        );
         let [caret, start, end] = offsets;
-        (masked.into(), TextPosition::downstream(caret), start..end)
+        (
+            EditingText::from(masked).into(),
+            TextPosition::downstream(caret),
+            start..end,
+        )
     } else {
         (source, controller.caret_position(), source_selection)
     };
@@ -231,7 +239,7 @@ pub(super) fn build_field_view(
         ))
         .required(appearance.semantics.required)
         .identifier_if(appearance.semantics.identifier.as_ref())
-        .value(&*text);
+        .value(text.as_str());
     if let Some(label) = &appearance.semantics.label {
         semantics = semantics.label(label.as_str());
     }

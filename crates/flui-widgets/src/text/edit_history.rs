@@ -1,29 +1,32 @@
 //! What a field's undo and redo put back.
 //!
-//! The history follows the committed text. The controller tells it of a write at the two places a
+//! The history follows the committed value. The controller tells it of a write at the two places a
 //! write is stored, so a key, a paste, an input method and assistive technology are undone alike
 //! and none of them records anything itself. While an input method composes, nothing is told: what
 //! the composition leaves when it ends is one step.
+//!
+//! A step holds the placeholders of the text it took out and put in, with their ids and their
+//! contents, so an undo brings back the placeholder that was removed and not one like it.
 
 use std::collections::VecDeque;
 
 use flui_painting::text_boundaries::next_grapheme_boundary;
 
 use super::controller::Selection;
-use super::shared_text::SharedText;
+use super::editing_text::{EditingSnapshot, EditingText, Orphans};
 
 /// How many steps are kept; the oldest go first.
 const MOST_STEPS: usize = 1000;
 
-/// How many bytes of text the steps keep, the newest one aside: a step that took out a long text
-/// can still be undone.
+/// How many bytes the values of the steps keep ([`EditingText::bytes`]), the newest step aside: a
+/// step that took out a long text can still be undone.
 const MOST_BYTES: usize = 1 << 20;
 
-/// One change of the text: `inserted` stands where `removed` stood.
+/// One change of the value: `inserted` stands where `removed` stood.
 struct Step {
     at: usize,
-    removed: String,
-    inserted: String,
+    removed: EditingText,
+    inserted: EditingText,
     before: Selection,
     after: Selection,
     /// Whether a further edit may still join this step.
@@ -32,8 +35,8 @@ struct Step {
 
 /// The steps a field can undo and redo.
 pub(super) struct EditHistory {
-    /// The committed text the newest step left.
-    text: SharedText,
+    /// The committed value the newest step left.
+    text: EditingSnapshot,
     /// What is selected in `text`, or was when a composition began.
     selection: Selection,
     undo: VecDeque<Step>,
@@ -44,7 +47,7 @@ pub(super) struct EditHistory {
 
 impl EditHistory {
     /// A history that begins with `text`, `selection` selected.
-    pub(super) fn of(text: SharedText, selection: Selection) -> Self {
+    pub(super) fn of(text: EditingSnapshot, selection: Selection) -> Self {
         Self {
             text,
             selection,
@@ -54,8 +57,8 @@ impl EditHistory {
         }
     }
 
-    /// The committed text as the history knows it.
-    pub(super) fn text(&self) -> SharedText {
+    /// The committed value as the history knows it.
+    pub(super) fn text(&self) -> EditingSnapshot {
         self.text.clone()
     }
 
@@ -72,15 +75,22 @@ impl EditHistory {
         self.selection = selection;
     }
 
-    /// The committed text is `text` now, with `after` selected.
-    pub(super) fn committed(&mut self, text: &SharedText, after: Selection) {
+    /// The committed value is `text` now, with `after` selected.
+    pub(super) fn committed(
+        &mut self,
+        text: &EditingSnapshot,
+        after: Selection,
+        orphans: &mut Orphans,
+    ) {
         let before = std::mem::replace(&mut self.selection, after);
         if self.text == *text {
             return;
         }
         let step = Step::between(&self.text, text, before, after);
-        self.text = text.clone();
-        self.redo.clear();
+        orphans.let_go(std::mem::replace(&mut self.text, text.clone()));
+        for step in self.redo.drain(..) {
+            step.let_go(orphans);
+        }
         self.bytes += step.bytes();
         if self
             .undo
@@ -95,15 +105,16 @@ impl EditHistory {
                 break;
             };
             self.bytes -= oldest.bytes();
+            oldest.let_go(orphans);
         }
     }
 
     /// Takes the newest step back; what is selected then, or `None` with nothing to undo.
-    pub(super) fn undo(&mut self) -> Option<Selection> {
+    pub(super) fn undo(&mut self, orphans: &mut Orphans) -> Option<Selection> {
         let step = self.undo.pop_back()?;
         self.bytes -= step.bytes();
-        let written = step.at..step.at + step.inserted.len();
-        self.text.replace(written, &step.removed);
+        let written = step.at..step.at + step.inserted.as_str().len();
+        self.text.put_back(written, &step.removed, orphans);
         self.selection = step.before;
         self.redo.push(step);
         // What is typed next begins a step of its own.
@@ -114,29 +125,43 @@ impl EditHistory {
     }
 
     /// Makes the step taken back last again; what is selected then, or `None` with nothing to redo.
-    pub(super) fn redo(&mut self) -> Option<Selection> {
+    pub(super) fn redo(&mut self, orphans: &mut Orphans) -> Option<Selection> {
         let mut step = self.redo.pop()?;
         step.grows = false;
         self.bytes += step.bytes();
-        let written = step.at..step.at + step.removed.len();
-        self.text.replace(written, &step.inserted);
+        let written = step.at..step.at + step.removed.as_str().len();
+        self.text.put_back(written, &step.inserted, orphans);
         self.selection = step.after;
         self.undo.push_back(step);
         Some(self.selection)
+    }
+
+    /// Ends the history: another value is in the field.
+    pub(super) fn let_go(self, orphans: &mut Orphans) {
+        orphans.let_go(self.text);
+        for step in self.undo.into_iter().chain(self.redo) {
+            step.let_go(orphans);
+        }
     }
 }
 
 impl Step {
     /// The change from `old` to `new`, as short as it can be written. One that could stand at
     /// several places, as the second of two equal letters could, stands where the selections are.
-    fn between(old: &str, new: &str, before: Selection, after: Selection) -> Self {
+    /// Two placeholders are not alike: the one that is gone is the one in the step.
+    fn between(
+        old_value: &EditingText,
+        new_value: &EditingText,
+        before: Selection,
+        after: Selection,
+    ) -> Self {
+        let (old, new) = (old_value.as_str(), new_value.as_str());
         let selected = before.range().start.min(after.range().start);
         let shorter = old.len().min(new.len());
-        let tail = common_suffix(old.as_bytes(), new.as_bytes());
+        let (head, tail) = old_value.alike(new_value);
         // What is equal from the start may go on into what is equal from the end: the change
         // begins anywhere in the overlap.
-        let mut at =
-            common_prefix(old.as_bytes(), new.as_bytes()).min(selected.max(shorter - tail));
+        let mut at = head.min(selected.max(shorter - tail));
         while !(old.is_char_boundary(at) && new.is_char_boundary(at)) {
             at -= 1;
         }
@@ -144,14 +169,15 @@ impl Step {
         while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
             tail -= 1;
         }
-        let removed = &old[at..old.len() - tail];
-        let inserted = &new[at..new.len() - tail];
-        let typed = removed.is_empty() && is_one_character(inserted) && inserted != "\n";
-        let deleted = inserted.is_empty() && is_one_character(removed);
+        let removed = old_value.part(at..old.len() - tail);
+        let inserted = new_value.part(at..new.len() - tail);
+        let typed =
+            removed.as_str().is_empty() && is_one_character(&inserted) && inserted.as_str() != "\n";
+        let deleted = inserted.as_str().is_empty() && is_one_character(&removed);
         Self {
             at,
-            removed: removed.to_owned(),
-            inserted: inserted.to_owned(),
+            removed,
+            inserted,
             before,
             after,
             grows: typed || deleted,
@@ -159,7 +185,12 @@ impl Step {
     }
 
     fn bytes(&self) -> usize {
-        self.removed.len() + self.inserted.len()
+        self.removed.bytes() + self.inserted.bytes()
+    }
+
+    fn let_go(self, orphans: &mut Orphans) {
+        orphans.take_apart(self.removed);
+        orphans.take_apart(self.inserted);
     }
 
     /// Joins `next` to this step where both are one run at one caret: letters typed one after
@@ -177,18 +208,23 @@ impl Step {
             };
             character.is_some_and(char::is_whitespace)
         };
-        if self.removed.is_empty() && next.removed.is_empty() {
-            let begins_a_word = is_space(&self.inserted, true) && !is_space(&next.inserted, false);
-            if next.at != self.at + self.inserted.len() || begins_a_word {
+        let (removed, inserted) = (self.removed.as_str(), self.inserted.as_str());
+        if removed.is_empty() && next.removed.as_str().is_empty() {
+            let typed = next.inserted.as_str();
+            let begins_a_word = is_space(inserted, true) && !is_space(typed, false);
+            if next.at != self.at + inserted.len() || begins_a_word {
                 return None;
             }
-            self.inserted.push_str(&next.inserted);
-        } else if self.inserted.is_empty() && next.inserted.is_empty() {
-            if next.at + next.removed.len() == self.at {
-                self.removed.insert_str(0, &next.removed);
+            let end = inserted.len();
+            put(&mut self.inserted, end, typed);
+        } else if inserted.is_empty() && next.inserted.as_str().is_empty() {
+            let deleted = next.removed.as_str();
+            if next.at + deleted.len() == self.at {
+                put(&mut self.removed, 0, deleted);
                 self.at = next.at;
             } else if next.at == self.at {
-                self.removed.push_str(&next.removed);
+                let end = removed.len();
+                put(&mut self.removed, end, deleted);
             } else {
                 return None;
             }
@@ -200,36 +236,19 @@ impl Step {
     }
 }
 
-fn is_one_character(text: &str) -> bool {
-    !text.is_empty() && next_grapheme_boundary(text, 0) == text.len()
+/// Puts `text` at an end of a run a step holds.
+fn put(run: &mut EditingText, at: usize, text: &str) {
+    run.replace(at..at, text)
+        .expect("BUG: a run joins at one of its ends");
 }
 
-/// The bytes compared at once: a whole block is one `memcmp`, so a key in a long text does not
-/// walk it byte by byte.
-const BLOCK: usize = 4096;
-
-fn common_prefix(a: &[u8], b: &[u8]) -> usize {
-    let blocks = a
-        .as_chunks::<BLOCK>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<BLOCK>().0);
-    let same = BLOCK * blocks.take_while(|(a, b)| a == b).count();
-    same + std::iter::zip(&a[same..], &b[same..])
-        .take_while(|(a, b)| a == b)
-        .count()
-}
-
-fn common_suffix(a: &[u8], b: &[u8]) -> usize {
-    let blocks = std::iter::zip(
-        a.as_rchunks::<BLOCK>().1.iter().rev(),
-        b.as_rchunks::<BLOCK>().1.iter().rev(),
-    );
-    let same = BLOCK * blocks.take_while(|(a, b)| a == b).count();
-    let (a, b) = (&a[..a.len() - same], &b[..b.len() - same]);
-    same + std::iter::zip(a.iter().rev(), b.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count()
+/// Whether `text` is one user-perceived character. A placeholder is none: it is no letter of a
+/// word, so a step that holds one joins no other.
+fn is_one_character(text: &EditingText) -> bool {
+    let (characters, placeholders) = (text.as_str(), text.placeholders().len());
+    placeholders == 0
+        && !characters.is_empty()
+        && next_grapheme_boundary(characters, 0) == characters.len()
 }
 
 #[cfg(test)]
@@ -240,15 +259,16 @@ mod tests {
     /// that held the text from the caret on would push out the steps before it.
     #[test]
     fn a_change_away_from_the_caret_is_as_long_as_itself() {
-        let mut text = SharedText::from("é".repeat(400 << 10));
+        let mut text = EditingSnapshot::from(EditingText::from("é".repeat(400 << 10)));
         let mut history = EditHistory::of(text.clone(), Selection::collapsed(0));
-        for at in [0, text.len() / 2, text.len()] {
-            text.replace(at..at, "pasted");
+        let orphans = &mut Orphans::default();
+        for at in [0, text.as_str().len() / 2, text.as_str().len()] {
+            text.replace(at..at, "pasted", orphans);
             history.selected(Selection::collapsed(0));
-            history.committed(&text, Selection::collapsed(at + "pasted".len()));
+            history.committed(&text, Selection::collapsed(at + "pasted".len()), orphans);
         }
         assert_eq!(history.bytes, 3 * "pasted".len());
-        while history.undo().is_some() {}
-        assert_eq!(*history.text, *"é".repeat(400 << 10));
+        while history.undo(orphans).is_some() {}
+        assert_eq!(history.text.as_str(), "é".repeat(400 << 10));
     }
 }

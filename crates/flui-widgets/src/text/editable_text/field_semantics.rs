@@ -47,7 +47,7 @@ pub(super) struct FieldSemanticsActions {
     pub(super) lines: Rc<Cell<FieldLines>>,
     pub(super) edits: EditObserver,
     pub(super) store: Option<Rc<EditableTextStore>>,
-    /// A selection set or replaced from assistive technology commits the
+    /// An edit or a selection from assistive technology commits the
     /// composition first.
     pub(super) commit: CompositionCommit,
 }
@@ -69,9 +69,12 @@ impl FieldSemanticsActions {
             .map_or(ActionOutcome::NotPerformed, |node| focus_as_asked(&node))
     }
 
+    /// Makes the whole text `text`, as the user would by typing it: one step of the history, which
+    /// takes out only the placeholders whose characters `text` leaves out. A text the field holds
+    /// already changes nothing.
     pub(super) fn set_text(&self, ctx: &EventContext<'_>, text: &str) -> ActionOutcome {
         let text = admitted(text, self.lines.get());
-        self.edit(ctx, false, |controller| controller.set_text(text))
+        self.edit(ctx, |controller| controller.rewrite(&text))
     }
 
     /// The selection a platform set, in bytes of the published value: the
@@ -83,10 +86,10 @@ impl FieldSemanticsActions {
         selection: TextSelection,
         obscuring: Option<char>,
     ) -> ActionOutcome {
-        self.edit(ctx, true, |controller| {
+        self.edit(ctx, |controller| {
             let source = |offset: usize| match obscuring {
                 Some(mask) => {
-                    source_offset_for_masked_offset(&controller.shared_text(), offset, mask)
+                    source_offset_for_masked_offset(controller.value().as_str(), offset, mask)
                 }
                 None => offset,
             };
@@ -102,11 +105,11 @@ impl FieldSemanticsActions {
         text: &str,
     ) -> ActionOutcome {
         let text = admitted(text, self.lines.get());
-        self.edit(ctx, true, |controller| controller.insert_str(&text))
+        self.edit(ctx, |controller| controller.insert_str(&text))
     }
 
     /// Runs `edit` on the current controller through the keyboard's edit
-    /// path: the composition committed first when `commit` asks for it,
+    /// path: the composition committed first, then
     /// accepted platform grants before the edit, `on_changed` around it and
     /// the text store told after it. Each step runs though an earlier one
     /// failed: the platform hears of the edit before the first failure is
@@ -115,7 +118,6 @@ impl FieldSemanticsActions {
     pub(super) fn edit(
         &self,
         ctx: &EventContext<'_>,
-        commit: bool,
         f: impl FnOnce(&TextEditingController),
     ) -> ActionOutcome {
         if self.edits.writer.check_context(ctx).is_err() || self.live_node().is_none() {
@@ -125,9 +127,7 @@ impl FieldSemanticsActions {
         let mut calls = OwnerCalls::new();
         // The composition keeps its text and ends before the selection moves
         // from under it, as on a pointer-down or a paste (ADR-0142 item 4).
-        if commit {
-            self.commit.run(&mut calls);
-        }
+        self.commit.run(&mut calls);
         // Accepted platform grants precede app edits, just as they precede a
         // key edit. A grant can re-enter and replace or detach the field.
         if let Some(store) = &self.store {

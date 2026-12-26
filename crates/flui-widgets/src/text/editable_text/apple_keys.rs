@@ -77,7 +77,7 @@ impl AppleTextKeys {
             },
             AppleTextKey::ParagraphEnd { forward } => {
                 let caret = controller.caret_byte_offset();
-                let to = paragraph_end(&controller.shared_text(), caret, forward);
+                let to = paragraph_end(controller.value().as_str(), caret, forward);
                 controller.move_caret_to(TextPosition::downstream(to), extend);
             }
             AppleTextKey::Kill => self.kill(controller),
@@ -103,13 +103,13 @@ impl AppleTextKeys {
     /// at its end when the caret stands there. A protected field's text is
     /// not kept.
     fn kill(&self, controller: &TextEditingController) {
-        let text = controller.shared_text();
+        let text = controller.value();
         let selection = controller.selection();
         let taken = if selection.is_empty() {
             let caret = selection.start;
-            let end = paragraph_end(&text, caret, true);
+            let end = paragraph_end(text.as_str(), caret, true);
             caret..if end == caret {
-                next_grapheme_boundary(&text, caret)
+                next_grapheme_boundary(text.as_str(), caret)
             } else {
                 end
             }
@@ -128,7 +128,10 @@ impl AppleTextKeys {
                 killed.text.clear();
             }
             if !self.obscure.get() {
-                killed.text.push_str(&text[taken.clone()]);
+                let kept = text
+                    .text_without_placeholders(taken.clone())
+                    .expect("BUG: what a kill takes out is on characters of the text");
+                killed.text.push_str(&kept);
             }
             killed.revision = Some(revision.wrapping_add(1));
         }
@@ -142,19 +145,19 @@ fn transpose(controller: &TextEditingController) {
     if controller.has_selection() {
         return;
     }
-    let text = controller.shared_text();
+    let text = controller.value();
     let caret = controller.caret_byte_offset();
-    let at_end = paragraph_end(&text, caret, true) == caret;
+    let at_end = paragraph_end(text.as_str(), caret, true) == caret;
     let middle = if at_end {
-        previous_grapheme_boundary(&text, caret)
+        previous_grapheme_boundary(text.as_str(), caret)
     } else {
         caret
     };
-    let start = previous_grapheme_boundary(&text, middle);
-    let end = next_grapheme_boundary(&text, middle);
+    let start = previous_grapheme_boundary(text.as_str(), middle);
+    let end = next_grapheme_boundary(text.as_str(), middle);
     if middle == 0 {
         return;
     }
-    let swapped = [&text[middle..end], &text[start..middle]].concat();
+    let swapped = [&text.as_str()[middle..end], &text.as_str()[start..middle]].concat();
     controller.replace(start..end, &swapped);
 }

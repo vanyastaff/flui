@@ -233,7 +233,7 @@ impl KeyRules {
 /// platforms stop at each and go to the start of the next word. A selection the key does not
 /// extend is left from its near end.
 fn move_by_lettered_word(controller: &TextEditingController, forward: bool, extend: bool) {
-    let text = controller.shared_text();
+    let text = controller.value();
     let selection = controller.selection();
     let from = if extend || selection.is_empty() {
         controller.caret_byte_offset()
@@ -243,9 +243,9 @@ fn move_by_lettered_word(controller: &TextEditingController, forward: bool, exte
         selection.start
     };
     let to = if forward {
-        next_lettered_word_end(&text, from)
+        next_lettered_word_end(text.as_str(), from)
     } else {
-        previous_lettered_word_start(&text, from)
+        previous_lettered_word_start(text.as_str(), from)
     };
     controller.move_caret_to(TextPosition::downstream(to), extend);
 }
@@ -364,9 +364,9 @@ pub(super) fn build_key_handler(
                     return KeyEventResult::Handled;
                 }
                 if let Some(callback) = callback {
-                    let text = controller.shared_text();
+                    let text = controller.value();
                     drop(controller);
-                    writer.write(|ctx| callback(ctx, &text));
+                    writer.write(|ctx| callback(ctx, text.as_str()));
                 }
                 // A callback that moved the focus itself, or let the field
                 // go, decided where it is: the label moves it only from here.
