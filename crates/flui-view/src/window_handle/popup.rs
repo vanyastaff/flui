@@ -361,7 +361,10 @@ impl Shared {
                     entry.asked.set(asked_before);
                 }
             })?;
-        entry.window.replace(Some(standing));
+        // Unless the window took the popup away, or was asked again, inside the call.
+        if entry.stage.get() == Stage::Asked(generation) {
+            entry.window.replace(Some(standing));
+        }
         Ok(())
     }
 
@@ -467,10 +470,15 @@ impl Shared {
     }
 
     /// Take away the popups the last published states displaced, every one
-    /// though what shows one fails to hear.
+    /// though what shows one fails to hear. None is told once the window closed.
     pub(super) fn take_displaced_popups(&self, first: &mut FirstPanic) {
         for entry in self.popups.displaced.take() {
-            first.contain(|| self.dismiss_popup(&entry, PopupDismissal::WindowChanged));
+            first.contain(|| {
+                // What hears of one may close the window.
+                if !self.closed.get() {
+                    self.dismiss_popup(&entry, PopupDismissal::WindowChanged);
+                }
+            });
         }
     }
 }

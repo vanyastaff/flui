@@ -142,6 +142,54 @@ fn every_popup_a_window_left_behind_is_told_of() {
     );
 }
 
+/// A window whose observer of its state fails still tells of its popups, and the failure of the
+/// window before it is the one raised.
+///
+/// Red-check: deliver the state outside the containment.
+#[test]
+fn a_failed_state_observer_costs_no_popup_its_report() {
+    let area = PopupArea::Screen(
+        WorkAreas::try_new([Rect::from_ltrb(-100.0, -100.0, 900.0, 700.0)]).expect("an area"),
+    );
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40).with_popups(area.clone()));
+    let other = host.open_window(HeadlessWindow::new(40, 40).with_popups(area));
+    let windows = [host.primary_window(), other].map(|id| {
+        let window = Rc::new(RefCell::new(None::<WindowHandle>));
+        host.attach_to(id, &Root(Rc::clone(&window)))
+            .expect("a new window has no root");
+        window
+    });
+    let _ = host.pump(TICK);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let left = windows.map(|window| {
+        let handle = window.borrow().clone().expect("the root has a window");
+        handle.set_mode(WindowMode::Minimized).expect("minimizes");
+        let log = Rc::clone(&heard);
+        let popup = handle.open_popup(move |event| {
+            log.borrow_mut().push(event);
+            std::panic::panic_any("a popup");
+        });
+        let popup = popup.expect("the window shows popups");
+        let extent = WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent");
+        let anchor = Rect::from_ltrb(10.0, 10.0, 30.0, 30.0);
+        let below = PopupPlacement::new(PlacementSide::Below);
+        popup
+            .show(PopupPage::new(extent, anchor, below))
+            .expect("the window takes the request");
+        (handle, popup)
+    });
+    let (_, observer) = left[1]
+        .0
+        .subscribe(|_| std::panic::panic_any("a state"))
+        .expect("the window is open");
+    let pump = std::panic::AssertUnwindSafe(|| host.pump(TICK));
+    let raised = std::panic::catch_unwind(pump).expect_err("it is raised");
+    drop(observer);
+    assert_eq!(raised.downcast_ref(), Some(&"a popup"));
+    let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+    assert_eq!(*heard.borrow(), [gone, gone]);
+}
+
 /// A press in one window tells every popup of another, the last opened first, though one fails to
 /// hear, and still reaches what it was made on. A popup opened as another goes stays.
 ///

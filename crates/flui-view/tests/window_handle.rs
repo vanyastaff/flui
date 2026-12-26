@@ -1114,6 +1114,45 @@ fn a_window_that_changed_under_its_popup_takes_it_away() {
     }
 }
 
+/// A popup displaced by a state the window published is told nothing once the window closed, before
+/// the turn that would tell it or by what hears of another.
+///
+/// Red-check: take the displaced popups away whether the window closed or not.
+#[test]
+fn a_closed_window_tells_no_popup_it_displaced() {
+    let displays = DisplayRegistry::new();
+    let display = displays.mint(&DisplayKey::Injected(1)).expect("a display");
+    for by_a_listener in [false, true] {
+        let control = StubControl::default();
+        let (submitted, stands) = (Rc::clone(&control.submitted), Rc::clone(&control.stands));
+        let before = on_a_screen(&control, display, Point::new(5.0, 5.0));
+        let after = on_a_screen(&control, display, Point::new(6.0, 5.0));
+        let (source, handle) = mount(Some(control));
+        let (source, handle) = (Rc::new(source.expect("source")), handle.expect("window"));
+        stands.replace(Some(before));
+        let window = Rc::downgrade(&source);
+        let closer = handle.open_popup(move |_| window.upgrade().expect("held").close());
+        let closer = closer.expect("the window shows popups");
+        if by_a_listener {
+            closer.show(laid_out()).expect("shown");
+        }
+        let (popup, heard) = listened(&handle);
+        popup.show(laid_out()).expect("shown");
+        source.publish(after);
+        if by_a_listener {
+            source.drain();
+        } else {
+            source.close();
+        }
+        assert_eq!(*heard.borrow(), [], "{by_a_listener}");
+        let closed = (popup.id(), None);
+        assert!(
+            !popup_commands(&submitted).contains(&closed),
+            "{by_a_listener}"
+        );
+    }
+}
+
 /// A position learnt late or measured on another display, and a dock that takes room, are no move,
 /// one after another as each alone; a move after them is one.
 ///
