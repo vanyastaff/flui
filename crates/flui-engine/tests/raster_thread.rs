@@ -14,15 +14,16 @@ use flui_engine::{
     Error, ExecutorHandle, RasterExecutor, RasterSender,
     device::DeviceHealth,
     executor::{
-        ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, RasterCommand, RasterSendError,
-        SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotTarget, WEDGED_AFTER,
+        ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, PresentOutcome, RasterCommand,
+        RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotTarget,
+        WEDGED_AFTER,
     },
     surface::SurfaceState,
     testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
 };
 use flui_foundation::{
-    FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, SurfaceGeneration,
-    UiRuntimeId, geometry::DeviceSize, memory::MemoryPressureLevel,
+    FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, RasterCounters,
+    SurfaceGeneration, UiRuntimeId, geometry::DeviceSize, memory::MemoryPressureLevel,
 };
 use flui_layer::{DamageRegion, Layer, LayerTree, Scene, SceneSnapshot};
 
@@ -550,6 +551,200 @@ fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
             .all(|call| matches!(call, SlotCall::Detach(_))),
         "after the call it died during, the executor only takes its slots down: {calls:?}"
     );
+}
+
+/// An executor that dies while a render holds its slot asks the backend for nothing more once the
+/// render returns, whatever it answers: not what the frame left out or was presented with, not for
+/// a GPU time, and not to tell a window the owner gave up that nothing was presented (ADR-0305 §9).
+/// The frame settles all the same.
+///
+/// Red-check: contain the calls after the draw without asking whether the executor lives, and the
+/// first of them panics into the settlement.
+#[test]
+fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
+    type Answer = fn() -> ScriptedAnswer;
+    let rows: [(Answer, FrameStatus); 4] = [
+        (
+            || ScriptedAnswer::Answer(PresentOutcome::Presented),
+            FrameStatus::Presented,
+        ),
+        (
+            || ScriptedAnswer::Answer(PresentOutcome::NoDamage),
+            FrameStatus::NoPresent,
+        ),
+        (
+            || ScriptedAnswer::Fail(Error::DeviceLost),
+            FrameStatus::DeviceLost,
+        ),
+        (|| ScriptedAnswer::Panic, FrameStatus::Retry),
+    ];
+    for (answer, status) in rows {
+        let thread = spawn();
+        let wedged = attach(&thread.sender);
+        let other = attach(&thread.sender);
+        // Each call after the render would leave a panic or an answer behind.
+        thread.backend.script_render(answer());
+        thread.backend.panic_in_next_owes_redraw();
+        thread.backend.panic_in_next_lose_device();
+        thread.backend.panic_in_next_present_grant();
+        thread.backend.panic_taking_gpu_time(wedged.slot);
+        thread.backend.leave_an_entry_out("an entry was left out");
+        thread
+            .backend
+            .report_counters(Some(RasterCounters::default()));
+        let hold = thread.backend.hold_next_render();
+        thread.sender.send(frame(wedged, 1)).expect("accepted");
+        assert!(
+            hold.has_begun_within(PATIENCE),
+            "the thread starts the render"
+        );
+        let waited = Duration::from_millis(50);
+        assert_eq!(
+            thread.handle.detach(&thread.sender, other.slot, waited),
+            Err(ExecutorFailure::Wedged { waited })
+        );
+        hold.release();
+        let mut settled = Vec::new();
+        eventually("settled the wedged frame", || {
+            thread.sender.drain_outcomes(wedged.slot, &mut settled);
+            !settled.is_empty()
+        });
+        let [settled] = settled[..] else {
+            panic!("one frame was sent: {settled:?}");
+        };
+        assert_eq!(settled.status, status);
+        assert_eq!(
+            settled.panicked,
+            status == FrameStatus::Retry,
+            "{status:?}: only the render itself may panic"
+        );
+        assert_eq!(settled.counters, None, "{status:?}");
+        assert!(
+            thread.sender.take_left_out_panic(wedged.slot).is_none(),
+            "{status:?}: the backend was asked what the frame left out"
+        );
+        // The stop's detach of the other slot ends what the executor does.
+        eventually("detached the other slot", || {
+            thread
+                .sender
+                .slot_status(other.slot)
+                .is_none_or(|record| record.phase == SlotPhase::Detached)
+        });
+        let calls = thread.backend.calls();
+        let render_at = calls
+            .iter()
+            .position(|call| matches!(call, SlotCall::Render(..)))
+            .expect("the render ran");
+        assert!(
+            calls[render_at + 1..]
+                .iter()
+                .all(|call| matches!(call, SlotCall::Detach(_))),
+            "{status:?}: after the call it died during, the executor only takes its slots down: \
+             {calls:?}"
+        );
+    }
+}
+
+/// An executor that dies while a memory budget holds it reclaims nothing once the budget is set,
+/// though a trim was asked for meanwhile (ADR-0305 §9).
+///
+/// Red-check: contain the reclaim without asking whether the executor lives.
+#[test]
+fn an_executor_that_died_on_a_memory_budget_reclaims_nothing() {
+    let thread = spawn();
+    let at = attach(&thread.sender);
+    let hold = thread.backend.hold_next_memory_budget();
+    thread
+        .sender
+        .send(RasterCommand::SetMemoryBudget(Some(1)))
+        .expect("accepted");
+    assert!(hold.has_begun_within(PATIENCE), "the budget is being set");
+    thread
+        .sender
+        .send(RasterCommand::Trim(MemoryPressureLevel::Critical))
+        .expect("accepted");
+    let waited = Duration::from_millis(50);
+    assert_eq!(
+        thread.handle.detach(&thread.sender, at.slot, waited),
+        Err(ExecutorFailure::Wedged { waited })
+    );
+    hold.release();
+    eventually("stopped", || {
+        thread
+            .sender
+            .slot_status(at.slot)
+            .is_none_or(|record| record.phase == SlotPhase::Detached)
+    });
+    let calls = thread.backend.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, SlotCall::Reclaim(_))),
+        "a dead executor reclaims nothing: {calls:?}"
+    );
+}
+
+/// The owner's clock, whose reads wait while the test holds it.
+#[derive(Debug, Default)]
+struct HeldClock {
+    time: ManualClock,
+    held: AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl flui_foundation::MonotonicClock for HeldClock {
+    fn now(&self) -> web_time::Instant {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        while self.held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.time.now()
+    }
+
+    fn epoch(&self) -> web_time::Instant {
+        self.time.epoch()
+    }
+}
+
+/// An executor that dies while the owner's clock holds it, between finding its device lost and
+/// asking for another, asks for none (ADR-0305 §9).
+///
+/// Red-check: ask for the device whenever one is due.
+#[test]
+fn an_executor_that_died_at_the_clock_asks_for_no_device() {
+    let clock = Arc::new(HeldClock::default());
+    let backend = ScriptedSlots::new();
+    let (handle, sender) =
+        RasterExecutor::spawn(backend.clone(), Arc::clone(&clock) as _, || {}, None)
+            .expect("the raster thread starts");
+    let at = attach(&sender);
+    eventually("attached the slot", || {
+        sender
+            .slot_status(at.slot)
+            .is_some_and(|record| record.phase == SlotPhase::Attached)
+    });
+    // The attach's turn may still be reading the clock.
+    std::thread::sleep(Duration::from_millis(50));
+    backend.hold_device_requests();
+    backend.lose_device();
+    clock.held.store(true, Ordering::SeqCst);
+    let reads = clock.reads.load(Ordering::SeqCst);
+    sender.send(frame(at, 1)).expect("accepted");
+    eventually("read the clock", || {
+        clock.reads.load(Ordering::SeqCst) > reads
+    });
+    let waited = Duration::from_millis(50);
+    assert_eq!(
+        handle.detach(&sender, at.slot, waited),
+        Err(ExecutorFailure::Wedged { waited })
+    );
+    clock.held.store(false, Ordering::SeqCst);
+    eventually("detached the slot", || {
+        sender
+            .slot_status(at.slot)
+            .is_none_or(|record| record.phase == SlotPhase::Detached)
+    });
+    assert_eq!(backend.held_device_requests(), 0);
 }
 
 /// A turn's panic outside a slot's command (here the host's wake) is

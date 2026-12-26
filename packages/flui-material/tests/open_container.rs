@@ -25,8 +25,8 @@ use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::navigation::{RouteParseError, RoutePath};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    ActionOutcome, ColoredBox, Column, Padding, PageHandle, Routable, RouteResultError, Router,
-    ScrollController, ScrollView, Semantics, SingleChildScrollView, SizedBox, Transform,
+    ActionOutcome, ColoredBox, Column, Padding, PageHandle, Routable, Router, ScrollController,
+    ScrollView, Semantics, SingleChildScrollView, SizedBox, Transform,
 };
 use flui_testing::a11y::{Action, ActionRequest, TreeId};
 
@@ -51,7 +51,7 @@ const CLOSED_LABEL: &str = "Open details";
 const PAGE_LABEL: &str = "Details page";
 
 /// What `on_closed` received for one closing.
-type Closed = Result<Option<i32>, RouteResultError>;
+type Closed = Option<i32>;
 
 struct Rig {
     home: Rc<RefCell<Option<PageHandle>>>,
@@ -469,7 +469,7 @@ fn the_transitions_fade_content_on_their_own_schedules() {
 }
 
 /// Closing with a value resolves `on_closed` with it, closing with none
-/// resolves `Ok(None)`, and the source comes back each time.
+/// resolves to `None`, and the source comes back each time.
 fn pop_with_a_result_resolves_on_closed() {
     let mut rig = rig(ContainerTransition::Fade);
     rig.open();
@@ -492,11 +492,7 @@ fn pop_with_a_result_resolves_on_closed() {
     );
     rig.app.pump_for(ms(150));
     rig.finish_exit();
-    assert_eq!(
-        *rig.results.borrow(),
-        vec![Ok(Some(7))],
-        "the result arrives"
-    );
+    assert_eq!(*rig.results.borrow(), vec![Some(7)], "the result arrives");
     assert_closed_again(&rig);
     assert_eq!(rig.routes(), 1, "the page left the navigator");
 
@@ -504,7 +500,7 @@ fn pop_with_a_result_resolves_on_closed() {
     rig.settle();
     rig.dismiss();
     rig.finish_exit();
-    assert_eq!(*rig.results.borrow(), vec![Ok(Some(7)), Ok(None)]);
+    assert_eq!(*rig.results.borrow(), vec![Some(7), None]);
     assert_closed_again(&rig);
 }
 
@@ -589,7 +585,7 @@ fn reduced_motion_settles_on_the_first_frame() {
     assert!(sample_of(&rig.app, PAGE).is_none(), "the page is gone");
     rig.finish_exit();
     assert_closed_again(&rig);
-    assert_eq!(*rig.results.borrow(), vec![Ok(None)]);
+    assert_eq!(*rig.results.borrow(), vec![None]);
 }
 
 /// The closed container is one button; while the page flies neither the frozen
@@ -775,7 +771,7 @@ fn a_zero_duration_opens_at_once() {
     rig.dismiss();
     rig.finish_exit();
     assert_closed_again(&rig);
-    assert_eq!(*rig.results.borrow(), vec![Ok(None)]);
+    assert_eq!(*rig.results.borrow(), vec![None]);
 }
 
 /// Under a `Router`, the container opens its page as a popup over the
@@ -804,7 +800,7 @@ fn it_opens_under_a_router() {
     assert!(close_action.close_with(3));
     rig.app.pump_for(Duration::ZERO);
     rig.finish_exit();
-    assert_eq!(*rig.results.borrow(), vec![Ok(Some(3))]);
+    assert_eq!(*rig.results.borrow(), vec![Some(3)]);
     assert_closed_again(&rig);
 }
 

@@ -657,6 +657,8 @@ struct Script {
     slow_renders: (usize, Duration),
     /// What the next resize waits on before it answers.
     resize_hold: Option<HeldCall>,
+    /// The hold of the next memory budget ([`ScriptedSlots::hold_next_memory_budget`]).
+    budget_hold: Option<HeldCall>,
     /// What each presented render reports as its raster counters.
     counters: Option<crate::frame::protocol::RasterCounters>,
     /// The fault the last render that panicked raised before it unwound.
@@ -728,6 +730,22 @@ impl Script {
     }
 }
 
+/// The two ends of a held call: the backend's and the test's.
+fn hold_call() -> (HeldCall, CallHold) {
+    let (release, held) = std::sync::mpsc::channel();
+    let (began, started) = std::sync::mpsc::channel();
+    (
+        HeldCall {
+            began,
+            release: held,
+        },
+        CallHold {
+            _release: release,
+            started,
+        },
+    )
+}
+
 /// Wait out `hold`, if the call was held.
 fn wait_out(hold: Option<HeldCall>) {
     if let Some(HeldCall { began, release }) = hold {
@@ -738,7 +756,7 @@ fn wait_out(hold: Option<HeldCall>) {
     }
 }
 
-/// A call a [`ScriptedSlots`] backend holds (a render or a resize): it
+/// A call a [`ScriptedSlots`] backend holds (a render, a resize or a memory budget): it
 /// answers once this is released or dropped, so a raster thread stands for
 /// one that does not answer.
 #[derive(Debug)]
@@ -786,31 +804,25 @@ impl ScriptedSlots {
     /// Hold the next resize until the answer is released or dropped.
     #[must_use = "dropping the hold releases the resize at once"]
     pub fn hold_next_resize(&self) -> CallHold {
-        let (release, held) = std::sync::mpsc::channel();
-        let (began, started) = std::sync::mpsc::channel();
-        self.script.lock().resize_hold = Some(HeldCall {
-            began,
-            release: held,
-        });
-        CallHold {
-            _release: release,
-            started,
-        }
+        let (held, hold) = hold_call();
+        self.script.lock().resize_hold = Some(held);
+        hold
     }
 
     /// Hold the next render until the answer is released or dropped.
     #[must_use = "dropping the hold releases the render at once"]
     pub fn hold_next_render(&self) -> CallHold {
-        let (release, held) = std::sync::mpsc::channel();
-        let (began, started) = std::sync::mpsc::channel();
-        self.script.lock().render_hold = Some(HeldCall {
-            began,
-            release: held,
-        });
-        CallHold {
-            _release: release,
-            started,
-        }
+        let (held, hold) = hold_call();
+        self.script.lock().render_hold = Some(held);
+        hold
+    }
+
+    /// Hold the next memory budget until the answer is released or dropped.
+    #[must_use = "dropping the hold releases the call at once"]
+    pub fn hold_next_memory_budget(&self) -> CallHold {
+        let (held, hold) = hold_call();
+        self.script.lock().budget_hold = Some(held);
+        hold
     }
 
     /// Have each of the next `renders` renders take `time`, as a frame that
@@ -1574,6 +1586,8 @@ impl RasterBackend for ScriptedSlots {
     }
 
     fn set_memory_budget(&mut self, budget: Option<u64>) {
+        let hold = self.script.lock().budget_hold.take();
+        wait_out(hold);
         self.script.lock().memory_budgets.push(budget);
     }
 

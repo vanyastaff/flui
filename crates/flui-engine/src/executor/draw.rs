@@ -51,7 +51,8 @@ pub(super) enum Drawn {
         owes_redraw: Option<RedrawOwed>,
     },
     /// The slot is shown and nobody saw a frame of it: its surface had no image to draw into (an
-    /// occluded window), or the window refused the layer the frame was presented on (ADR-0500 §4).
+    /// occluded window), the window refused the layer the frame was presented on (ADR-0500 §4), or
+    /// the executor died before the draw was asked for (ADR-0305 §9).
     NotShown,
     /// The backend refused: the error, the verdict a frame settles with, and what the refusal
     /// did to the slot's surface, which the caller commits.
@@ -112,6 +113,9 @@ impl Drawn {
 /// The backend calls made after `call` (what a shown draw left out, the fault an unwound
 /// frame left, the loss of the device) run contained too; the first of their panics is answered
 /// beside the draw for the caller to hold as the slot's, after the draw's own.
+///
+/// None of these calls is made once the executor died, `call` included: a draw that was not asked
+/// for was not shown (ADR-0305 §9).
 pub(super) fn draw<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
@@ -122,10 +126,12 @@ pub(super) fn draw<B: RasterBackend>(
     let id = slot.id;
     let mut caught = FirstPanic::new();
     let mut after = FirstPanic::new();
-    let drawn = match caught.contain(|| call(backend, id)) {
+    let drawn = match shared.ask_backend(&mut caught, || call(backend, id)) {
         Some(Ok((outcome @ (PresentOutcome::Presented | PresentOutcome::NoDamage), counters))) => {
             let owes_redraw = if outcome == PresentOutcome::Presented {
-                after.contain(|| backend.owes_redraw(id)).flatten()
+                shared
+                    .ask_backend(&mut after, || backend.owes_redraw(id))
+                    .flatten()
             } else {
                 None
             };
@@ -151,22 +157,25 @@ pub(super) fn draw<B: RasterBackend>(
                 loss,
             }
         }
-        None => {
-            shared.note_painter_reset();
-            let payload = caught
-                .into_payload()
-                .expect("BUG: a contained call that did not return holds its panic");
-            let fault = after.contain(|| backend.take_unwound_fault()).flatten();
-            let verdict = match fault {
-                Some(fault) => escalate(slot, rebuilds, fault),
-                None => FrameStatus::Retry,
-            };
-            Drawn::Panicked {
-                payload,
-                verdict,
-                fault,
+        None => match caught.into_payload() {
+            // The executor died before the call.
+            None => Drawn::NotShown,
+            Some(payload) => {
+                shared.note_painter_reset();
+                let fault = shared
+                    .ask_backend(&mut after, || backend.take_unwound_fault())
+                    .flatten();
+                let verdict = match fault {
+                    Some(fault) => escalate(slot, rebuilds, fault),
+                    None => FrameStatus::Retry,
+                };
+                Drawn::Panicked {
+                    payload,
+                    verdict,
+                    fault,
+                }
             }
-        }
+        },
     };
     let verdict = match &drawn {
         Drawn::Shown {
@@ -177,8 +186,8 @@ pub(super) fn draw<B: RasterBackend>(
             // ADR-0460 §1), an optimistic present has not cleared validation on
             // the GPU yet: `ScopeEvent::CleanPresented` resets the streak once
             // all scopes of the draw resolve `None`.
-            let pending_scopes = after
-                .contain(|| backend.has_pending_frame_errors(id))
+            let pending_scopes = shared
+                .ask_backend(&mut after, || backend.has_pending_frame_errors(id))
                 .unwrap_or(false);
             if !pending_scopes {
                 slot.faults.reset();
@@ -190,9 +199,12 @@ pub(super) fn draw<B: RasterBackend>(
         Drawn::Shown { .. } | Drawn::NotShown => None,
     };
     if verdict == Some(FrameStatus::DeviceLost) {
-        after.contain(|| backend.lose_device());
+        shared.ask_backend(&mut after, || backend.lose_device());
     }
-    if let Some(payload) = after.contain(|| backend.take_left_out_panic(id)).flatten() {
+    if let Some(payload) = shared
+        .ask_backend(&mut after, || backend.take_left_out_panic(id))
+        .flatten()
+    {
         let extra = slot.inbox.lock().left_out.hold(payload);
         if let Some(extra) = extra {
             discard_payload(extra);

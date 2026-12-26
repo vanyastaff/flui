@@ -440,10 +440,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut refused_inboxes: smallvec::SmallVec<[Arc<SlotInbox>; 2]> =
             smallvec::SmallVec::new();
         if let shared::PendingMemoryBudget::Set(budget) = self.shared.take_memory_budget() {
-            first.contain(|| self.backend.set_memory_budget(budget));
+            self.shared
+                .ask_backend(&mut first, || self.backend.set_memory_budget(budget));
         }
         if let Some(level) = self.shared.take_trim() {
-            first.contain(|| self.backend.reclaim(level));
+            self.shared
+                .ask_backend(&mut first, || self.backend.reclaim(level));
         }
         while self.shared.work_goes_on()
             && let Some(message) = self
@@ -538,7 +540,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // concurrently during the poll re-marks the obligation for the next
         // turn rather than being cleared unseen.
         self.shared.clear_late_answers();
-        first.contain(|| self.backend.begin_turn());
+        self.shared
+            .ask_backend(&mut first, || self.backend.begin_turn());
         for index in 0..self.slots.len() {
             // An executor that died while a render held a slot renders nothing
             // more once that render returns: the owner gave its windows up, and
@@ -556,7 +559,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
             told |= ticked.told;
             drew |= serviced.rendered || ticked.rendered;
         }
-        first.contain(|| self.backend.end_turn());
+        self.shared
+            .ask_backend(&mut first, || self.backend.end_turn());
         if self.shared.work_goes_on() {
             self.follow_idle(drew, &mut first);
         }
@@ -723,7 +727,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 shared.note_late_answer();
                 woken.wake();
             }));
-            first.contain(|| self.backend.set_slot_waker(slot, waker));
+            self.shared
+                .ask_backend(first, || self.backend.set_slot_waker(slot, waker));
             inbox.lock().phase = SlotPhase::Attached;
             let index = slot.index() as usize;
             if self.slots.len() <= index {
@@ -844,7 +849,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut failure = None;
         let mut failed = None;
         let mut now = self.now(first);
-        if self.rebuilds.is_due(now) {
+        // An executor that died while it read the device or the clock asks for no device.
+        if self.shared.work_goes_on() && self.rebuilds.is_due(now) {
             if !self.backend.can_request_devices() {
                 // No request can be answered here: give up at once instead of
                 // walking the backoff (the web, ADR-0305 §8).
@@ -886,7 +892,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
         }
         // A request answered at once (a backend that asks on this thread) is
         // installed in the turn that started it.
-        if let Some(ticket) = self.rebuilds.requested() {
+        if self.shared.work_goes_on()
+            && let Some(ticket) = self.rebuilds.requested()
+        {
             match first.contain(|| self.backend.install_requested_device(ticket)) {
                 Some(None) if self.rebuilds.is_request_overdue(now) => {
                     // The driver hangs inside the request: the attempt fails,
@@ -915,7 +923,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     failed = Some(self.rebuilds.record_failure(now));
                 }
             }
-            if failed.is_some() && !self.backend.is_device_lost() {
+            if failed.is_some() && self.shared.work_goes_on() && !self.backend.is_device_lost() {
                 // The install failed with its new device in place: the slots
                 // are restamped before this turn serves them, as after an
                 // install that succeeded.
@@ -980,7 +988,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
             if lost {
                 None
             } else {
-                first.contain(|| self.backend.device_report()).flatten()
+                self.shared
+                    .ask_backend(first, || self.backend.device_report())
+                    .flatten()
             }
         });
         let replaced = {
@@ -1117,7 +1127,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
     fn poll_snapshots(&mut self, first: &mut FirstPanic) -> usize {
         let now = self.now(first);
         let mut ready = Vec::new();
-        let _still_pending = first.contain(|| self.backend.poll_snapshots(now, &mut ready));
+        let _still_pending = self
+            .shared
+            .ask_backend(first, || self.backend.poll_snapshots(now, &mut ready));
         let mut written = 0;
         for (slot, outcome) in ready {
             if let Some(held) = self.attached(slot) {
@@ -1279,11 +1291,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         let mut told = false;
         for _ in 0..SCOPE_EVENTS_PER_TURN {
-            if !shared.work_goes_on() {
-                break;
-            }
             let mut caught = FirstPanic::new();
-            let Some(polled) = caught.contain(|| backend.poll_scope_event(slot.id)) else {
+            let Some(polled) =
+                shared.ask_backend(&mut caught, || backend.poll_scope_event(slot.id))
+            else {
                 hold_panic(&slot.inbox, caught, first);
                 break;
             };
@@ -1301,8 +1312,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     message,
                 } => {
                     let mut caught = FirstPanic::new();
-                    if caught
-                        .contain(|| backend.apply_late_fault(slot.id, fault))
+                    if shared
+                        .ask_backend(&mut caught, || backend.apply_late_fault(slot.id, fault))
                         .is_none()
                     {
                         hold_panic(&slot.inbox, caught, first);
@@ -1315,7 +1326,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     let verdict = draw::escalate(slot, fault_rebuilds, fault);
                     if verdict == FrameStatus::DeviceLost {
                         let mut caught = FirstPanic::new();
-                        if caught.contain(|| backend.lose_device()).is_none() {
+                        if shared
+                            .ask_backend(&mut caught, || backend.lose_device())
+                            .is_none()
+                        {
                             hold_panic(&slot.inbox, caught, first);
                         }
                     }
