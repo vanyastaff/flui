@@ -10,8 +10,8 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::{PopupId, TextDirection};
 use flui_objects::RenderPopup;
-use flui_platform::popup::{PlacementSide, PopupArea, PopupEvent, PopupPlacement};
-use flui_platform::{WindowExtent, WindowMode, WindowState};
+use flui_platform::popup::{PopupArea, PopupEvent, PopupPlacement};
+use flui_platform::{WindowMode, WindowState};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
 use flui_view::{
@@ -20,7 +20,7 @@ use flui_view::{
 };
 
 use super::page_handle::PageHandle;
-use crate::overlay::{PlacedPage, PopupRoom};
+use crate::overlay::PopupRoom;
 use crate::{AnchoredLayout, CustomSingleChildLayout, PlacementArea, PlacementMemory};
 
 /// Where a popup route's page hangs from.
@@ -53,17 +53,9 @@ pub(crate) struct AnchoredPageState {
 /// A page's popup, with what its window says of the room around it.
 struct OnPopup {
     popup: Rc<WindowPopup>,
-    around: Rc<Around>,
+    /// `Screen` or `Compositor`, as the window last reported it, kept current by the subscription.
+    area: Rc<RefCell<PopupArea>>,
     _subscription: WindowSubscription,
-}
-
-/// What a page on a popup is laid out by, kept current by what the window reports.
-struct Around {
-    /// `Screen` or `Compositor`, as the window last reported it.
-    area: RefCell<PopupArea>,
-    /// Where the window system put the page last, in the window's coordinates, where it is the one
-    /// to place it.
-    placed: Cell<Option<(Rect, PlacementSide)>>,
 }
 
 impl OnPopup {
@@ -78,30 +70,21 @@ impl OnPopup {
             return None;
         }
         let route = PageHandle::get_of(ctx)?;
-        let around = Rc::new(Around {
-            area: RefCell::new(state.popup_area.clone()),
-            placed: Cell::new(None),
-        });
+        let area = Rc::new(RefCell::new(state.popup_area.clone()));
         let rebuild = ctx.rebuild_handle();
-        let (placed_in, placed) = (Rc::downgrade(&around), rebuild.clone());
+        let placed = rebuild.clone();
         let popup = window
             .open_popup(move |event| match event {
                 PopupEvent::Dismissed(_) => route.remove(),
-                PopupEvent::Placed { rect, side, .. } => {
-                    let Some(around) = placed_in.upgrade() else {
-                        return;
-                    };
-                    // The same place says something new of a page that asked for more since.
-                    around.placed.set(Some((rect, side)));
-                    placed.schedule(RebuildReason::StateChange);
-                }
+                // The same place says something new of a page that asked for more since.
+                PopupEvent::Placed { .. } => placed.schedule(RebuildReason::StateChange),
                 _ => {}
             })
             .inspect_err(|error| {
                 tracing::debug!(%error, "a popup route's page stays inside its window");
             })
             .ok()?;
-        let known = Rc::downgrade(&around);
+        let known = Rc::downgrade(&area);
         // A window off the screen is asked for nothing, so the page asks for a
         // frame as the window comes back.
         let was_seen = Cell::new(on_screen(&state));
@@ -113,15 +96,15 @@ impl OnPopup {
                 let seen = on_screen(state);
                 let back = seen && !was_seen.get();
                 was_seen.set(seen);
-                if back || *known.area.borrow() != state.popup_area {
-                    known.area.replace(state.popup_area.clone());
+                if back || *known.borrow() != state.popup_area {
+                    known.replace(state.popup_area.clone());
                     rebuild.schedule(RebuildReason::StateChange);
                 }
             })
             .ok()?;
         Some(Self {
             popup: Rc::new(popup),
-            around,
+            area,
             _subscription: subscription,
         })
     }
@@ -188,19 +171,17 @@ impl OnPopup {
     /// overlay above `ctx`.
     fn room_in_overlay(&self, anchor: Rect, ctx: &dyn BuildContext) -> Option<PopupRoom> {
         let overlay = overlay_corner(ctx).unwrap_or(Point::ZERO) - Point::ZERO;
-        match &*self.around.area.borrow() {
+        match &*self.area.borrow() {
             PopupArea::Screen(monitors) => {
                 let monitor = monitors.holding(anchor.translate(overlay));
                 Some(PopupRoom::Monitor(monitor.translate(-overlay)))
             }
             PopupArea::Compositor { output } => Some(PopupRoom::Output {
                 size: output.get(),
-                placed: self.around.placed.get().map(|(page, side)| {
-                    let asked = self
-                        .popup
-                        .asked_size()
-                        .map_or(page.size(), WindowExtent::get);
-                    PlacedPage::new(page.translate(-overlay), side, asked)
+                placed: self.popup.placed().map(|place| {
+                    let mut placed = place;
+                    placed.rect = place.rect.translate(-overlay);
+                    placed
                 }),
             }),
             _ => None,

@@ -494,7 +494,7 @@ fn counted(height: &SharedSignal<f64>) -> (Opener, Rc<Cell<u32>>) {
     (opener, pressed)
 }
 
-/// A page with less room than it asked for fills what it was given and asks
+/// A page with less room than it asked for ends where its rectangle does and asks
 /// for the same still, so that it has its size once there is room; then it asks
 /// as it changes, and one whose growth is refused is cut again.
 ///
@@ -521,14 +521,10 @@ fn a_page_fills_the_rectangle_the_compositor_gives_it() {
     let below = |width, height| Rect::from_ltwh(10.0, 100.0, width, height);
     place(&mut host, &first, below(90.0, 250.0), PlacementSide::Below);
     assert_eq!(shown(&host), first, "it does not ask for less");
-    ends_at(&mut host, 85.0, 250.0);
+    ends_at(&mut host, 75.0, 250.0);
     height.set(300.0);
     settle(&mut host);
-    assert_eq!(
-        shown(&host),
-        first,
-        "a page that is cut asks for no other size"
-    );
+    assert_eq!(shown(&host), first, "what does not show asks for nothing");
 
     place(&mut host, &first, below(80.0, 400.0), PlacementSide::Below);
     let second = shown(&host);
@@ -549,15 +545,100 @@ fn a_page_fills_the_rectangle_the_compositor_gives_it() {
     ends_at(&mut host, 75.0, 299.5);
 }
 
+/// A page that was cut and whose content then fits, or is gone, says so.
+///
+/// Red-check: ask for what was asked before while the page is cut.
+#[test]
+fn a_cut_page_that_shrinks_asks_for_its_new_size() {
+    let height = SharedSignal::new(400.0);
+    let (opener, _) = counted(&height);
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let cut = Rect::from_ltwh(10.0, 100.0, 80.0, 250.0);
+    let first = shown(&host);
+    place(&mut host, &first, cut, PlacementSide::Below);
+    let size_at = |host: &mut HeadlessHost, tall: f64| {
+        height.set(tall);
+        settle(host);
+        shown(host).page.size.get()
+    };
+    assert_eq!(size_at(&mut host, 60.0), Size::new(80.0, 60.0));
+    assert_eq!(size_at(&mut host, 400.0), Size::new(80.0, 400.0));
+    height.set(0.0);
+    settle(&mut host);
+    assert!(shows_none(&host), "nothing to show");
+    assert!(!opener.is_on_top(), "and the route stays");
+    assert_eq!(size_at(&mut host, 60.0), Size::new(80.0, 60.0));
+}
+
+/// A page of whole rows takes less than it is given, which is no reason to ask again.
+///
+/// Red-check: ask for the size of the rows that fit.
+#[test]
+fn a_cut_page_of_whole_rows_asks_once() {
+    let opener = Opener::new(|| {
+        below(|_| {
+            let rows = |_: &dyn BuildContext, room: flui_rendering::constraints::BoxConstraints| {
+                let whole = (room.max_height.min(400.0) / 40.0).floor() * 40.0;
+                SizedBox::new(80.0, whole).boxed()
+            };
+            LayoutBuilder::new(rows).boxed()
+        })
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let asked = shown(&host);
+    assert_eq!(asked.page.size.get(), Size::new(80.0, 400.0));
+    let cut = Rect::from_ltwh(10.0, 100.0, 80.0, 250.0);
+    place(&mut host, &asked, cut, PlacementSide::Below);
+    assert_eq!(shown(&host), asked);
+}
+
+/// A page takes and asks for no more than the output it is on, also one that is cut as the output
+/// changes.
+///
+/// Red-check: lay the page out without the output's limit, or ask for what an earlier output held.
+#[test]
+fn a_page_asks_for_no_more_than_its_output() {
+    let opener = Opener::new(|| {
+        PopupRoute::new(|_, _, _| SizedBox::new(5000.0, 5000.0).boxed())
+            .anchored(
+                BUTTON,
+                PopupPlacement::new(PlacementSide::Below).no_fit(flui_widgets::NoFit::Overlap),
+                TextDirection::Ltr,
+            )
+            .transition_duration(Duration::ZERO)
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let asked = shown(&host);
+    assert_eq!(asked.page.size.get(), Size::new(1000.0, 800.0));
+    let cut = Rect::from_ltwh(0.0, 0.0, 700.0, 500.0);
+    place(&mut host, &asked, cut, PlacementSide::Below);
+    let smaller = WindowExtent::try_new(Size::new(900.0, 600.0)).expect("an extent");
+    let window = host.primary_window();
+    host.set_popup_area(window, PopupArea::Compositor { output: smaller });
+    settle(&mut host);
+    assert_eq!(shown(&host).page.size.get(), smaller.get());
+}
+
 /// A page that builds for the room it has is asked for as its layout says, and keeps that size
 /// once it is placed.
 ///
 /// Red-check: ask for the page's dry size, which such a page does not have.
 #[test]
 fn a_page_that_builds_in_layout_keeps_its_size_once_placed() {
-    let opener = Opener::new(|| {
-        below(|_| {
-            let page = LayoutBuilder::new(|_, room| {
+    let built_for = Rc::new(Cell::new(0.0));
+    let room_seen = Rc::clone(&built_for);
+    let opener = Opener::new(move || {
+        let room_seen = Rc::clone(&room_seen);
+        below(move |_| {
+            let room_seen = Rc::clone(&room_seen);
+            let page = LayoutBuilder::new(move |_, room| {
+                room_seen.set(room.max_height);
                 SizedBox::new(120.0, room.max_height.min(90.0)).boxed()
             });
             Padding::all(5.0).child(page).boxed()
@@ -568,10 +649,12 @@ fn a_page_that_builds_in_layout_keeps_its_size_once_placed() {
     settle(&mut host);
     let asked = shown(&host);
     assert_eq!(asked.page.size.get(), Size::new(130.0, 100.0));
-    for tall in [100.0, 60.0] {
+    // Whole on the output, then with the 60 it was given less its padding.
+    for (tall, room) in [(100.0, 790.0), (60.0, 50.0)] {
         let rect = Rect::from_ltwh(10.0, 100.0, 130.0, tall);
         place(&mut host, &asked, rect, PlacementSide::Below);
         assert_eq!(shown(&host), asked, "{tall}");
+        assert_eq!(built_for.get(), room, "{tall}");
     }
 }
 

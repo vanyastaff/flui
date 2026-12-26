@@ -20,9 +20,9 @@ use flui_platform::WindowExtent;
 use flui_platform::popup::{Placed, PlacementSide, PopupPage, PopupPlacement};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::SingleChildLayoutDelegate;
-use flui_view::WindowPopup;
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::BuildContext;
+use flui_view::{PopupPlace, WindowPopup};
 
 /// An inset that takes room and never gives any: negative or not finite is
 /// none.
@@ -186,33 +186,6 @@ struct OnPopup {
     room: PopupRoom,
 }
 
-/// Where the window system put a page.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PlacedPage {
-    /// In the delegate's own coordinates.
-    pub(crate) rect: Rect,
-    pub(crate) side: PlacementSide,
-    /// The size the window was asked for, where the rectangle has no room for it.
-    pub(crate) cut_from: Option<Size>,
-}
-
-impl PlacedPage {
-    /// How much smaller than what was asked for a rectangle may be and still hold it: a window
-    /// system counts in whole pixels.
-    const ROUNDING: f64 = 1.0;
-
-    /// A page the window system put at `rect` on `side`, `asked` to show one of that size.
-    pub(crate) fn new(rect: Rect, side: PlacementSide, asked: Size) -> Self {
-        let cut = |asked: f64, given: f64| asked - given >= Self::ROUNDING;
-        let is_cut = cut(asked.width, rect.width()) || cut(asked.height, rect.height());
-        Self {
-            rect,
-            side,
-            cut_from: is_cut.then_some(asked),
-        }
-    }
-}
-
 /// The room around a popup, and who places it there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum PopupRoom {
@@ -221,8 +194,9 @@ pub(crate) enum PopupRoom {
     /// The window system places it, on an output of this size.
     Output {
         size: Size,
-        /// Where the window system put it last. The page is not shown before.
-        placed: Option<PlacedPage>,
+        /// Where the window system put it last, in the delegate's own coordinates. The page is not
+        /// shown before.
+        placed: Option<PopupPlace>,
     },
 }
 
@@ -242,7 +216,7 @@ impl PopupRoom {
     }
 
     /// Where the window system put the popup.
-    fn placed(self) -> Option<PlacedPage> {
+    fn placed(self) -> Option<PopupPlace> {
         match self {
             Self::Monitor(_) => None,
             Self::Output { placed, .. } => placed,
@@ -274,7 +248,8 @@ impl AnchoredLayout {
 
     /// As the layout of a child shown on `popup`: in `room`, past the edge of
     /// whatever holds the delegate, and each place told to `popup`. A child the window system gave
-    /// less than it was asked for is laid out at what it was given, and asks for the same still.
+    /// less than it was asked for is laid out inside what it was given, and asks for the same still
+    /// until its content changes, which `taken` tells.
     pub(crate) fn on_popup(mut self, popup: &Rc<WindowPopup>, room: PopupRoom) -> Self {
         self.popup = Some(OnPopup {
             popup: Rc::downgrade(popup),
@@ -316,7 +291,7 @@ impl AnchoredLayout {
     }
 
     /// Where the window system put the child, if it is the one to place it and did.
-    fn placed_page(&self) -> Option<PlacedPage> {
+    fn placed_page(&self) -> Option<PopupPlace> {
         self.room()?.placed()
     }
 
@@ -332,6 +307,20 @@ impl AnchoredLayout {
         }
     }
 
+    /// The most the child may take in a delegate of `size`. A child on a popup is held by its
+    /// room alone: on an output, by no more than the output's own size.
+    fn limit_in(&self, size: Size) -> Size {
+        let limit = self
+            .placement
+            .limit(self.anchor, self.area_of(size), self.direction);
+        match self.room() {
+            Some(PopupRoom::Output { size, .. }) => {
+                Size::new(limit.width.min(size.width), limit.height.min(size.height))
+            }
+            _ => limit,
+        }
+    }
+
     fn area_of(&self, size: Size) -> Rect {
         if let Some(on) = &self.popup {
             return on.room.around(self.anchor);
@@ -343,39 +332,27 @@ impl AnchoredLayout {
 
 impl SingleChildLayoutDelegate for AnchoredLayout {
     fn constraints_for_child(&self, constraints: BoxConstraints) -> BoxConstraints {
-        if let Some(PlacedPage {
-            rect,
-            cut_from: Some(_),
-            ..
-        }) = self.placed_page()
-        {
-            return BoxConstraints::tight(rect.size());
+        let mut limit = self.limit_in(self.size(constraints));
+        if self.popup.is_none() {
+            let loose = constraints.loosen();
+            limit.width = limit.width.min(loose.max_width);
+            limit.height = limit.height.min(loose.max_height);
         }
-        // A child on a popup is held by its room alone.
-        let loose = match self.room() {
-            Some(PopupRoom::Monitor(_)) => BoxConstraints::UNCONSTRAINED,
-            Some(PopupRoom::Output { size, .. }) => BoxConstraints::loose(size),
-            None => constraints.loosen(),
-        };
-        let limit = self.placement.limit(
-            self.anchor,
-            self.area_of(self.size(constraints)),
-            self.direction,
-        );
-        BoxConstraints::new(
-            0.0,
-            limit.width.min(loose.max_width),
-            0.0,
-            limit.height.min(loose.max_height),
-        )
+        if let Some(page) = self.placed_page() {
+            limit = page.limit(limit);
+        }
+        BoxConstraints::loose(limit)
     }
 
     fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
         let Some(page) = self.placed_page() else {
             return self.place_child(size, child_size).offset;
         };
-        let wanted = page.cut_from.unwrap_or(child_size);
-        self.tell_popup(wanted, page.rect.min, self.placement.starting_on(page.side));
+        self.tell_popup(
+            child_size,
+            page.rect.min,
+            self.placement.starting_on(page.side),
+        );
         Offset::new(page.rect.left(), page.rect.top())
     }
 
