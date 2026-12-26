@@ -32,6 +32,10 @@ pub enum PopupDismissal {
     /// The user pressed outside every window of the application, or on the
     /// system's frame of the popup's window.
     PressOutside,
-    /// The window system took it away for a reason of its own.
+    /// The window moved, was resized, was hidden or minimized, or the monitor
+    /// under the popup is gone.
+    WindowChanged,
+    /// The window system took it away for a reason of its own, or refused to
+    /// show it.
     System,
 }

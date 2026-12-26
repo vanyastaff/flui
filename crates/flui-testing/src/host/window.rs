@@ -91,7 +91,7 @@ pub struct HeadlessWindow {
     /// Whether the host closed the window: its commands answer `Closed`.
     pub(super) closed: Cell<bool>,
     /// Where a popup of the window may go ([`HeadlessWindow::with_popups`]).
-    popup_area: flui_platform::popup::PopupArea,
+    pub(super) popup_area: RefCell<flui_platform::popup::PopupArea>,
     /// The popups on the window's simulated screen.
     pub(super) popups: RefCell<flui_platform::popup::ShownPopups>,
     /// How the window is named to a portal, when it plays an exported
@@ -233,7 +233,7 @@ impl HeadlessWindow {
             flui_platform::WindowCommand::SetMode(mode) => {
                 chrome.mode = mode;
                 if mode == flui_platform::WindowMode::Minimized {
-                    self.popups.borrow_mut().clear();
+                    self.popups.borrow_mut().leave();
                 }
             }
             // No fact of the snapshot, so the window is where it was.
@@ -367,7 +367,7 @@ impl HeadlessWindow {
             capabilities: Self::published_capabilities(),
             chrome: RefCell::default(),
             closed: Cell::new(false),
-            popup_area: flui_platform::popup::PopupArea::Inside,
+            popup_area: RefCell::default(),
             popups: RefCell::default(),
             portal_exports: None,
             fails_cursor_images: false,
@@ -583,7 +583,7 @@ impl HeadlessWindow {
         let mut parts = self.capabilities.into_parts();
         parts.popups = flui_platform::WindowCapability::Native;
         self.capabilities = Self::publish(parts);
-        self.popup_area = area;
+        self.popup_area = RefCell::new(area);
         self
     }
 
@@ -827,7 +827,7 @@ impl PlatformWindow for HeadlessWindow {
         );
         state = state
             .with_capabilities(self.capabilities())
-            .with_popup_area(self.popup_area.clone());
+            .with_popup_area(self.popup_area.borrow().clone());
         let chrome = self.chrome.borrow();
         state.frame = chrome.frame;
         state.mode = chrome.mode;

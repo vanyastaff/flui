@@ -17,7 +17,9 @@ use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, Point, Rect, Size, device_size, snap};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
-use flui_platform::popup::{PopupArea, PopupEvent, PopupShow, ShownPopups, WorkAreas};
+use flui_platform::popup::{
+    PopupArea, PopupDismissal, PopupEvent, PopupShow, ShownPopups, WorkAreas,
+};
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, Cursor, CursorError, CursorGrab, DispatchEventResult,
@@ -997,7 +999,7 @@ impl HeadlessHostWindowState {
                 self.remember_normal();
                 self.mode = WindowMode::Minimized;
                 self.focused = false;
-                self.popups.clear();
+                self.popups.leave();
             }
             WindowMode::Maximized if limits.refuses_maximize => {}
             WindowMode::Maximized | WindowMode::Fullscreen => {
@@ -1341,6 +1343,18 @@ impl HeadlessHostWindow {
             .cell
             .publish_report(&self.delivery, sample_of(&self.source, &self.delivery));
         self.frames.deliver_owed();
+        // After the state that says why.
+        self.report_left_popups();
+    }
+
+    /// Report the popups the window took away, or did not show, while it was off
+    /// the screen.
+    fn report_left_popups(&self) {
+        let left = self.state.borrow_mut().popups.take_left();
+        for popup in left {
+            let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+            self.delivery.dispatch_popup(popup, gone);
+        }
     }
 
     /// The whole close teardown, in the order both production backends run it:
@@ -1746,7 +1760,7 @@ impl HeadlessHostWindow {
             }
             state.capabilities = capabilities;
             if !capabilities.popups().is_available() {
-                state.popups.clear();
+                state.popups.leave();
             }
         }
         self.publish_state();
@@ -1940,7 +1954,7 @@ impl PlatformWindow for HeadlessHostWindow {
                 // so its grab ends with it, and points the user at nothing.
                 WindowCommand::Hide => {
                     state.visible = false;
-                    state.popups.clear();
+                    state.popups.leave();
                     state.cursor_grab = CursorGrab::None;
                     state.attention = None;
                 }
@@ -1978,6 +1992,8 @@ impl PlatformWindow for HeadlessHostWindow {
                     // No fact of the snapshot.
                     let on_screen = state.visible && state.mode != WindowMode::Minimized;
                     state.popups.take(command, on_screen);
+                    drop(state);
+                    self.report_left_popups();
                     return Ok(());
                 }
                 // `Close` returned above; a command the contract gained
