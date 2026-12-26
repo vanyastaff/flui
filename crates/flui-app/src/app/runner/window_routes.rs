@@ -336,6 +336,10 @@ impl WindowRoutes {
 
     /// Route the surfaces of the window's popups. None is there before the route: a popup is shown
     /// by what the presentation mounts.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page shows no popup past its canvas")
+    )]
     pub(crate) fn route_popup_surface(
         &self,
         route: impl Fn(PopupId, PopupSurfaceChange) + 'static,

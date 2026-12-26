@@ -504,6 +504,10 @@ impl SharedRasterHost {
     /// Popup `popup` of `address`'s window has the surface `change` names, or is about to lose it
     /// ([`RasterHost::change_popup_held`]), now, or when the turn that holds the host ends. A
     /// raster thread lets go of a surface released before this returns either way.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a page shows no popup past its canvas")
+    )]
     pub(crate) fn change_popup(
         &self,
         address: PresentationAddress,
