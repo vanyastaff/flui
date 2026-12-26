@@ -862,8 +862,23 @@ fn a_changed_placeholder_size_lays_out_its_block_alone() {
         lay_out_long(&mut long, context, &boxes);
     });
     assert_eq!(same, (0, 0), "nothing has changed");
-}
 
+    // Centred lines are set in the width of the widest, which the box now makes. A block without a
+    // box moves there by the ends of its lines, and one that holds a box breaks once more.
+    for (at, breakings) in [(&[300][..], 2), (&[2, 300, 599], 4)] {
+        let (text, offsets) = with_boxes(&lines, at);
+        let mut centred = long_painter();
+        let _ = centred.set_text_align(TextAlign::Center);
+        let _ = centred.set_text(&text, &offsets);
+        let mut boxes = vec![sized(20.0, 10.0); at.len()];
+        lay_out_long(&mut centred, &mut context, &boxes);
+        boxes[at.len() / 2] = sized(300.0, 100.0);
+        let cost = costs(&mut context, |context| {
+            lay_out_long(&mut centred, context, &boxes);
+        });
+        assert_eq!(cost, (0, breakings), "boxes at {at:?}");
+    }
+}
 /// `text` with a measured placeholder at each of `offsets`, as the spans of one paragraph.
 fn spans_of(text: &str, offsets: &[usize]) -> InlineSpan {
     let mut spans = root("");
@@ -1199,11 +1214,25 @@ fn a_box_below_the_baseline_leaves_the_ideographic_baseline_at_the_foot_of_the_t
         long.dry_baseline(&mut measurement, 0.0, WIDE, baseline)
             .expect("measures")
     };
-    let mut foot = |at: &[usize], boxes: &[PlaceholderDimensions]| {
+    let mut long_foot = |at: &[usize], boxes: &[PlaceholderDimensions]| {
         first_baseline(at, boxes, TextBaseline::Ideographic)
             - first_baseline(at, boxes, TextBaseline::Alphabetic)
     };
-    assert!(near(foot(&[0], &[hanging(60.0)]), foot(&[], &[])));
+    assert!(near(long_foot(&[0], &[hanging(60.0)]), long_foot(&[], &[])));
+
+    // Nor does the break that ends the line, however large its span is and low the box hangs.
+    for overflow in [TextOverflow::Visible, TextOverflow::Ellipsis] {
+        let broken = styled("ag ", 12.0)
+            .with_child(measured())
+            .with_child(TextSpan::new(" and words that go on past the line"))
+            .with_child(styled("\nmore", 40.0));
+        let mut painter = painter(broken).with_wrap(false).with_overflow(overflow);
+        for under in [1.0, 60.0] {
+            lay_out(&mut painter, &mut context(), 100.0, &[hanging(under)]).expect("lays out");
+            let foot = foot(&painter);
+            assert!(near(foot, small), "{overflow:?}, {under} under: {foot}");
+        }
+    }
 }
 
 /// A line an ellipsis cuts is as tall as the span of a box it shows, also where that span holds

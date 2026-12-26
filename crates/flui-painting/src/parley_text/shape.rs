@@ -269,8 +269,8 @@ impl KeptLines {
         kept
     }
 
-    /// These with the first line's ideographic baseline at the foot of its text, where a box that
-    /// `layout` has on the line hangs as low as the line or lower. `boxes` are the ones that make
+    /// These with the first line's ideographic baseline at the foot of its text, where `layout` has
+    /// a box on the line: how low the box hangs says nothing of it. `boxes` are the ones that make
     /// its lines high, asked for there alone.
     fn at_the_foot_of_the_text(
         self,
@@ -278,10 +278,7 @@ impl KeptLines {
         cuts: &[CutLine],
         boxes: impl FnOnce() -> Option<LineBoxes>,
     ) -> Self {
-        let under = self.ideographic_baseline - self.alphabetic_baseline;
-        let line = layout
-            .get(0)
-            .filter(|line| line_boxes::has_box_as_low_as(line, under));
+        let line = layout.get(0).filter(line_boxes::has_box);
         let Some((line, boxes)) = line.and_then(|line| Some((line, boxes()?))) else {
             return self;
         };
