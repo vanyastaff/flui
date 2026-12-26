@@ -840,7 +840,8 @@ the regions for one label at each such width and take assistive focus with them.
   link, read by the name, and the piece with the avatar is none beside it. Words that are cut name
   nothing: where every piece with words is left out, stands behind the ellipsis or is clipped away,
   each piece that shows is a link, so the avatar that is left is reached as it is tapped, by the
-  name its author gives it (§8). The link's own key goes to the first piece that is a link, and
+  name its author gives it (§8). A space of the words that hangs on the last line shown is one that
+  shows, as it is for the focus. The link's own key goes to the first piece that is a link, and
   where none shows to the first with words.
 - **In a control.** The paragraph is a boundary with children of its own, as one that routes links
   is on `main`. A control that merges what is below it (`MergeSemantics`, a tab) takes its

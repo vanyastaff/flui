@@ -626,32 +626,10 @@ fn a_selection_inside_a_hidden_chip_holds_nothing() {
 /// text that is there, whether the paragraph is a text of the area or a [`RichText`].
 #[test]
 fn a_pointer_over_a_clipped_chip_hits_what_is_seen_there() {
-    let content = || {
-        InlineContentBuilder::new()
-            .text("One line and ")
-            .widget(Text::new(NAME))
-            .build()
-    };
-    let hosts: [(&str, BoxedView); 2] = [
-        (
-            "Text",
-            Text::rich(content()).overflow(TextOverflow::Clip).boxed(),
-        ),
-        (
-            "RichText",
-            RichText::new(content())
-                .overflow(TextOverflow::Clip)
-                .boxed(),
-        ),
-    ];
-    for (name, host) in hosts {
-        let host = SizedBox::new(90.0, 16.0).child(host);
-        let below = Text::new("What stands below it");
-        let mut scene = Scene::over(
-            Column::new((host, below))
-                .cross_axis_alignment(CrossAxisAlignment::Start)
-                .boxed(),
-        );
+    fn hits_below<S>(name: &str, mut scene: Scene<S>)
+    where
+        Headless<S>: Target,
+    {
         let (chip, below) = (scene.index_of(NAME), scene.index_of("What"));
         let over = scene.at(chip, 0.5);
         let under = scene.paragraphs()[below].rect;
@@ -661,15 +639,37 @@ fn a_pointer_over_a_clipped_chip_hits_what_is_seen_there() {
         );
         scene.clicks(over, 2);
         assert_eq!(scene.painted(chip), None, "{name}");
-        let word = scene
-            .painted(below)
-            .expect("a word of the text below is selected");
-        assert_eq!(
-            scene.selected().as_deref(),
-            Some(&"What stands below it"[word]),
-            "{name}"
-        );
+        let word = scene.painted(below).expect("a word below is selected");
+        let word = &"What stands below it"[word];
+        assert_eq!(scene.selected().as_deref(), Some(word), "{name}");
         scene.t.finish();
+    }
+    // The box ends above the chip's line, and in the middle of it.
+    let content = |is_text: bool, height: f64| {
+        let content = InlineContentBuilder::new()
+            .text("One line and ")
+            .widget(Text::new(NAME))
+            .build();
+        let host = if is_text {
+            Text::rich(content).overflow(TextOverflow::Clip).boxed()
+        } else {
+            RichText::new(content).overflow(TextOverflow::Clip).boxed()
+        };
+        let host = SizedBox::new(90.0, height).child(host);
+        Column::new((host, Text::new("What stands below it")))
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .boxed()
+    };
+    for (is_text, height) in [(true, 16.0), (true, 25.0), (false, 16.0), (false, 25.0)] {
+        let name = format!("text {is_text}, {height} high");
+        hits_below(
+            &format!("{name}, observed"),
+            Scene::over(content(is_text, height)),
+        );
+        hits_below(
+            &format!("{name}, unobserved"),
+            Scene::without_semantics(content(is_text, height)),
+        );
     }
 }
 
