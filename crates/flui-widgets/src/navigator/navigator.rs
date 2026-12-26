@@ -1420,7 +1420,7 @@ impl NavigatorHandle {
     /// popped or removed, whether it is on top or beneath a popup: this, and
     /// [`pop_with`](Self::pop_with), [`maybe_pop`](Self::maybe_pop) and
     /// [`remove_route`](Self::remove_route) of that page, return `false` and
-    /// change nothing, because a Router always has a location.
+    /// change nothing, because a Router with a location keeps one.
     pub fn pop(&self) -> bool {
         self.pop_erased(None)
     }

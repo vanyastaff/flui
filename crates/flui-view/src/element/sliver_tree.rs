@@ -5,6 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_objects::{RenderTreeSliver, TreeIndentation, TreeReveal, TreeRowDelegate};
+use flui_semantics::SetSize;
 
 use super::lazy_render::{ItemBuilder, LazyMultiBoxRender};
 use super::sliver_adaptor::SliverMultiBoxAdaptor;
@@ -71,11 +72,8 @@ impl LazyMultiBoxRender for RenderTreeSliver {
         RenderTreeSliver::set_item_count(self, item_count)
     }
 
-    fn set_semantic_set_size(
-        &mut self,
-        count: Option<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderTreeSliver::set_semantic_set_size(self, count)
+    fn set_semantic_set(&mut self, set: Option<SetSize>) -> flui_rendering::RenderUpdateImpact {
+        RenderTreeSliver::set_semantic_set(self, set)
     }
 
     fn set_collection_label(

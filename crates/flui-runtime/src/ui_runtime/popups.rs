@@ -41,7 +41,8 @@ impl UiRuntime {
                 continue;
             }
             if let Some(window) = &*presentation.window_control.borrow() {
-                window.each_popup(|popup| open.push((presentation.id(), popup)));
+                let popups = window.open_popups().into_iter();
+                open.extend(popups.map(|popup| (presentation.id(), popup)));
             }
         }
         open

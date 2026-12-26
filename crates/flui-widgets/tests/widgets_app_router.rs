@@ -159,17 +159,21 @@ pub(crate) fn widgets_app_router_navigates_by_handle_and_the_url_follows() {
     let mut laid = mount(WidgetsApp::router(router(&probe, 1, "/")), &vsync);
     settle(&mut laid);
     let handle = probe.handle();
-    assert_eq!(handle.location().as_str(), "/");
+    assert_eq!(handle.location().expect("an entry").as_str(), "/");
 
     tap(&mut laid);
-    assert_eq!(handle.location().as_str(), "/note/1");
+    assert_eq!(handle.location().expect("an entry").as_str(), "/note/1");
     assert!(laid_out_text(&laid, "v1 Note 1"));
 
     // Home is covered: a second tap at the same point pushes nothing.
     tap(&mut laid);
     assert_eq!(handle.pop(), Ok(true));
     settle(&mut laid);
-    assert_eq!(handle.location().as_str(), "/", "one Note page was pushed");
+    assert_eq!(
+        handle.location().expect("an entry").as_str(),
+        "/",
+        "one Note page was pushed"
+    );
     assert!(!handle.can_pop());
     assert!(laid.find_text("v1 Note 1").is_none());
     assert_eq!(probe.inits.get(), 1, "Home kept its state under the Note");
@@ -215,7 +219,10 @@ fn first_focus_of_pushed_page() -> Option<String> {
     let mut laid = mount(WidgetsApp::router(controls_router(&probe)), &vsync);
     settle(&mut laid);
     tap(&mut laid);
-    assert_eq!(probe.handle().location().as_str(), "/note/1");
+    assert_eq!(
+        probe.handle().location().expect("an entry").as_str(),
+        "/note/1"
+    );
     laid.focus_manager()
         .primary_focus()
         .and_then(|node| node.debug_label().map(str::to_owned))
@@ -270,7 +277,7 @@ pub(crate) fn switching_widgets_app_from_home_to_router_releases_the_navigator()
     settle(&mut laid);
     assert!(!handle.is_mounted(), "the shell's navigator left the tree");
     assert_eq!(
-        probe.handle().location().as_str(),
+        probe.handle().location().expect("an entry").as_str(),
         "/",
         "the Router mounted"
     );

@@ -3,11 +3,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, PopupId};
 use flui_platform::popup::{
-    PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage, PopupShow,
+    PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
+    PopupShow,
 };
 use flui_platform::{
     AdmissionError, SubmitError, Unsupported, WindowCapability, WindowCommand, WindowExtent,
@@ -74,10 +75,20 @@ impl WindowPopup {
         }
     }
 
+    /// Where the window system put the popup last, where it is the one to place it. `None` before
+    /// its first answer.
+    #[must_use]
+    pub fn placed(&self) -> Option<PopupPlace> {
+        self.entry.placed.get()
+    }
+
     /// Layout placed the popup's page: `page` in the coordinates of whatever
-    /// lays it out, with its corner. The window is asked to show it once the
+    /// lays it out, with its corner and the size it took. A page that takes less than it asked for
+    /// because the window system gave it no more ([`placed`](Self::placed)) is asked for at the
+    /// same size still, until its content changes.
+    /// The window is asked to show it once the
     /// frame's layout is done, where the tree then puts the page, and again
-    /// only as one of the two changes. A page with no area is shown nowhere: the
+    /// only as what it is asked for changes. A page with no area is shown nowhere: the
     /// popup leaves the screen until one that has some. For a layout to call: it runs no code
     /// it does not own.
     pub fn follow_layout(&self, page: PopupPage) {
@@ -96,6 +107,61 @@ impl Drop for WindowPopup {
         if !shared.closed.get() && matches!(before, Stage::Asked(_)) {
             shared.close_popup(self.entry.id);
         }
+    }
+}
+
+/// Where the window system put a popup, and what it answered with that
+/// ([`WindowPopup::placed`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct PopupPlace {
+    /// The popup's rectangle in the window, in logical pixels.
+    pub rect: Rect,
+    /// The side of its anchor it is on.
+    pub side: PlacementSide,
+    /// The size the window was asked for.
+    pub asked: Size,
+}
+
+impl PopupPlace {
+    /// How much smaller than what was asked for a rectangle may be and still hold it: a window
+    /// system counts in whole pixels.
+    const ROUNDING: f64 = 1.0;
+
+    /// Whether the rectangle has less width, and less height, than was asked for.
+    fn cuts(&self) -> (bool, bool) {
+        let cut = |asked: f64, given: f64| asked - given >= Self::ROUNDING;
+        (
+            cut(self.asked.width, self.rect.width()),
+            cut(self.asked.height, self.rect.height()),
+        )
+    }
+
+    /// The most the page may take of `limit`: what the popup was given, where that is less than
+    /// was asked for.
+    #[must_use]
+    pub fn limit(&self, limit: Size) -> Size {
+        let (width, height) = self.cuts();
+        let bound = |cut: bool, given: f64, limit: f64| if cut { given.min(limit) } else { limit };
+        Size::new(
+            bound(width, self.rect.width(), limit.width),
+            bound(height, self.rect.height(), limit.height),
+        )
+    }
+
+    /// The size to ask for on `output` of a page that takes `taken`, and took `first` in the frame
+    /// after it was put here. While a page that was cut keeps that size, its content is the one
+    /// that was asked for, whose size it has no room to show; any other size is its new one.
+    fn wanted(&self, taken: Size, first: Size, output: Size) -> Size {
+        let (width, height) = self.cuts();
+        let mut wanted = taken;
+        if width && taken.width == first.width {
+            wanted.width = self.asked.width.min(output.width);
+        }
+        if height && taken.height == first.height {
+            wanted.height = self.asked.height.min(output.height);
+        }
+        wanted
     }
 }
 
@@ -120,9 +186,16 @@ struct Entry {
     /// The page as layout placed it last, in the coordinates of what lays it
     /// out.
     laid_out: RefCell<Option<PopupPage>>,
-    /// The laid-out page the window was asked for last, and the window point
-    /// its corner was at.
-    followed: RefCell<Option<(PopupPage, Point<f64>)>>,
+    /// The size the window was asked for last.
+    asked: Cell<Option<WindowExtent>>,
+    /// The window system's last answer.
+    placed: Cell<Option<PopupPlace>>,
+    /// The size the page took in the first frame after that answer. The size of a later frame that
+    /// differs is a change of the page's content. It is read once a frame, since a page that builds
+    /// for its room takes another size in the passes of one layout.
+    taken: Cell<Option<Size>>,
+    /// The page the frames' layout asked the window for last, in the window.
+    followed: RefCell<Option<PopupPage>>,
     /// How the window stood as it was asked last.
     window: RefCell<Option<Standing>>,
     /// The owner's code, run and dropped with no borrow held. It goes with the
@@ -193,6 +266,13 @@ impl Standing {
             _ => true,
         }
     }
+}
+
+/// Whether a page can be laid out at `rect`.
+fn has_area(rect: Rect) -> bool {
+    let (width, height) = (rect.width(), rect.height());
+    let at = [rect.left(), rect.top(), width, height];
+    at.into_iter().all(f64::is_finite) && width > 0.0 && height > 0.0
 }
 
 /// Whether the window can have a popup on the screen: one that is hidden or
@@ -271,12 +351,14 @@ impl Shared {
         let show = PopupShow::new(entry.id, page).generation(generation);
         // Before the window is asked: it may answer inside the call.
         entry.stage.set(Stage::Asked(generation));
+        let asked_before = entry.asked.replace(Some(show.page.size));
         self.control
             .submit(WindowCommand::Popup(PopupCommand::Show(Box::new(show))))
             .inspect_err(|_| {
                 // Unless the popup was taken away inside the call.
                 if entry.stage.get() == Stage::Asked(generation) {
                     entry.stage.set(before);
+                    entry.asked.set(asked_before);
                 }
             })?;
         entry.window.replace(Some(standing));
@@ -319,32 +401,38 @@ impl Shared {
     /// corner at `corner` of the window, unless it was asked for that already.
     fn follow_popup(&self, entry: &Entry, corner: Point<f64>, state: &WindowState) {
         let laid_out = entry.laid_out.borrow().clone();
-        let Some(laid_out) = laid_out else {
+        let Some(mut page) = laid_out else {
             return;
         };
-        let asked = Some((laid_out, corner));
-        if *entry.followed.borrow() == asked {
-            return;
-        }
-        let Some((laid_out, _)) = &asked else {
-            return;
-        };
-        let mut page = laid_out.clone();
         let size = page.size.get();
         if size.width <= 0.0 || size.height <= 0.0 {
-            if !self.empty_popup(entry) {
-                return;
+            // Whatever comes back is not the content that was cut.
+            entry.taken.set(entry.taken.get().or(Some(size)));
+            // One that is still to be closed is closed after the next layout.
+            if self.empty_popup(entry) {
+                entry.followed.replace(None);
             }
-            entry.followed.replace(asked);
             return;
+        }
+        if let (PopupArea::Compositor { output }, Some(place)) =
+            (&state.popup_area, entry.placed.get())
+        {
+            let first = entry.taken.get().unwrap_or(size);
+            entry.taken.set(Some(first));
+            let wanted = place.wanted(size, first, output.get());
+            page.size = WindowExtent::try_new(wanted).unwrap_or(page.size);
         }
         if let Some(at) = page.at {
             page.anchor = page.anchor.translate(corner - at);
         }
+        // Where the window system places the popup, the place it chose is no part of the request.
         page.at = matches!(state.popup_area, PopupArea::Screen(_)).then_some(corner);
-        match self.show_popup(entry, page, state) {
+        if entry.followed.borrow().as_ref() == Some(&page) {
+            return;
+        }
+        match self.show_popup(entry, page.clone(), state) {
             Ok(()) => {
-                entry.followed.replace(asked);
+                entry.followed.replace(Some(page));
             }
             Err(ShowPopupError::Dismissed) => {}
             Err(ShowPopupError::Submit(error)) => {
@@ -422,6 +510,9 @@ impl WindowHandle {
                 .expect("BUG: a window opens fewer than u64::MAX popups"),
             stage: Cell::new(Stage::Opened),
             laid_out: RefCell::default(),
+            asked: Cell::default(),
+            placed: Cell::default(),
+            taken: Cell::default(),
             followed: RefCell::default(),
             window: RefCell::default(),
             heard: RefCell::new(Some(Rc::new(heard))),
@@ -469,14 +560,16 @@ impl WindowSource {
         first.resume();
     }
 
-    /// Run `found` for each popup that is open, the last opened first. It must
-    /// open and drop none.
-    pub fn each_popup(&self, mut found: impl FnMut(PopupId)) {
-        for entry in self.shared.popups.open.borrow().iter().rev() {
-            if entry.stage.get() != Stage::Dismissed {
-                found(entry.id);
-            }
-        }
+    /// The popups that are open, the last opened first. Allocates nothing where
+    /// none is.
+    #[must_use]
+    pub fn open_popups(&self) -> Vec<PopupId> {
+        let open = self.shared.popups.open.borrow();
+        let standing = open.iter().rev();
+        standing
+            .filter(|entry| entry.stage.get() != Stage::Dismissed)
+            .map(|entry| entry.id)
+            .collect()
     }
 
     /// Take popup `id` away, whether the window shows it yet or not, and tell
@@ -492,7 +585,7 @@ impl WindowSource {
 
     /// The window reported `event` of popup `id`: tell the popup's owner. A
     /// report of a popup closed or dismissed since, and a placement that
-    /// answers a request older than the last, reach nobody.
+    /// answers a request older than the last or that gives the page no area, reach nobody.
     ///
     /// # Panics
     /// With the owner's code, once the popup's own state is settled.
@@ -507,9 +600,16 @@ impl WindowSource {
             return;
         };
         match event {
-            PopupEvent::Placed { generation, .. } if generation != last => {}
+            PopupEvent::Placed {
+                generation, rect, ..
+            } if generation != last || !has_area(rect) => {}
             PopupEvent::Dismissed(dismissal) => self.shared.dismiss_popup(&entry, dismissal),
             _ => {
+                if let PopupEvent::Placed { rect, side, .. } = event {
+                    let asked = entry.asked.get().map_or(rect.size(), WindowExtent::get);
+                    entry.placed.set(Some(PopupPlace { rect, side, asked }));
+                    entry.taken.set(None);
+                }
                 let heard = entry.heard.borrow().clone();
                 if let Some(heard) = heard {
                     heard(event);

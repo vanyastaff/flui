@@ -3,7 +3,7 @@
 //! `Outlet` one page per entry of the run in no run inside it and one shell
 //! per run inside it (ADR-0443 §2).
 //!
-//! An edit builds the pages it adds ([`RouterShared::prepare`]), commits the
+//! An edit builds the pages it adds ([`RouterShared, blank_route::prepare`]), commits the
 //! entries, then brings each navigator to what the entries say it shows
 //! ([`RouterShared::sync`]): the pages both share
 //! from the bottom stay, a page added on top is pushed, a top page replaced
@@ -24,7 +24,7 @@ use smallvec::SmallVec;
 
 use super::level::{LevelHost, NestedValue, RootLevel, RouteValue};
 use super::routable::Routable;
-use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
+use super::router::{RouterEntry, RouterRetiredValues, RouterShared, blank_route};
 use super::run::{
     LeaveResult, LevelPage, PageContent, PushedPage, RunKey, RunPath, RunPlacement, RunRecord,
     RunScopeData, ShellContent, ShellRoute, Shown,
@@ -223,6 +223,7 @@ impl<R: Routable> RouterShared<R> {
         match (placement, shown) {
             (_, Shown::Shell(run)) => self.shell_page(placement, run, route),
             (None, Shown::Entry(_)) => self.page(route),
+            (_, Shown::Blank) => unreachable!("BUG: no entry is shown by the blank page"),
             (Some(placement), Shown::Entry(_)) => {
                 let page = Terminal::new(placement.page());
                 let label = placement.label(&**route);
@@ -478,6 +479,13 @@ impl<R: Routable> RouterShared<R> {
             .collect()
     }
 
+    /// The blank page the outer navigator shows while the stack is empty.
+    pub(super) fn blank_page(&self) -> Option<RouteId> {
+        let pages = self.pages.borrow();
+        let blank = pages.iter().find(|(_, shown)| **shown == Shown::Blank);
+        blank.map(|(id, _)| *id)
+    }
+
     /// Build every page the navigators lack to show `entries`, before they
     /// are committed: on each navigator, the pages above the part it shares
     /// with them from the bottom. A run's `Outlet` registered later builds
@@ -541,6 +549,18 @@ impl<R: Routable> RouterShared<R> {
     /// `prepared` holds.
     pub(super) fn sync(&self, prepared: &mut PreparedPages) -> Result<(), super::RouterError> {
         self.navigator()?;
+        let placed = self.fall_behind();
+        self.sync_outer_with(prepared);
+        for run in placed {
+            self.sync_run_with(run, prepared);
+        }
+        Ok(())
+    }
+
+    /// Mark every level as behind the entries until it is synced, so a panic
+    /// before that leaves it for the next edit to end. The runs the stack
+    /// holds, bottom to top.
+    pub(super) fn fall_behind(&self) -> Vec<RunKey> {
         let mut placed: Vec<RunKey> = Vec::new();
         for entry in self.stack.borrow().iter() {
             for &run in &entry.runs {
@@ -549,17 +569,11 @@ impl<R: Routable> RouterShared<R> {
                 }
             }
         }
-        // All are behind until each is synced: a panic in one leaves those
-        // after it for the next edit to end.
         self.set_follows(None, Follows::Behind);
         for &run in &placed {
             self.set_follows(Some(run), Follows::Behind);
         }
-        self.sync_outer_with(prepared);
-        for run in placed {
-            self.sync_run_with(run, prepared);
-        }
-        Ok(())
+        placed
     }
 
     /// Bring the outer navigator to the entries, placing the pages `prepared`
@@ -738,6 +752,23 @@ impl<R: Routable> RouterShared<R> {
         })
     }
 
+    /// Show the blank page on the outer `navigator` in place of everything there.
+    /// Whether a page or a popup moved.
+    fn show_blank(&self, navigator: &NavigatorHandle) -> bool {
+        let leaving = navigator.present_route_ids();
+        if self.blank_page().is_some_and(|blank| leaving == [blank]) {
+            return false;
+        }
+        navigator.replace_tail(None, Vec::new(), blank_route(), |ids| {
+            let mut pages = self.pages.borrow_mut();
+            for id in &leaving {
+                pages.remove(id);
+            }
+            pages.extend(ids.into_iter().map(|id| (id, Shown::Blank)));
+        });
+        true
+    }
+
     /// Bring `navigator`, mounted, the outer one or the one `level` placed,
     /// to what the entries say it shows, taking each page from `prepared` and
     /// building one it lacks there: a page observers asked for after the edit
@@ -763,7 +794,7 @@ impl<R: Routable> RouterShared<R> {
             }
             let desired = self.desired(key);
             if desired.is_empty() {
-                return moved;
+                return moved || (key.is_none() && self.show_blank(navigator));
             }
             let current = self.shown_on(navigator);
             let common = current
@@ -826,11 +857,12 @@ impl<R: Routable> RouterShared<R> {
             if current.len() == common + 1 && added.len() == 1 {
                 let target = current[common].0;
                 let shown = added[0].0;
-                navigator.push_replacement_page(target, page(shown), |id| {
+                let ((), result) = navigator.push_replacement_page(target, page(shown), |id| {
                     let mut pages = self.pages.borrow_mut();
                     pages.remove(&target);
                     pages.insert(id, shown);
                 });
+                drop(result);
                 return true;
             }
             let keep = common.checked_sub(1).map(|index| current[index].0);
@@ -961,7 +993,7 @@ impl<R: Routable> RouterShared<R> {
                 return Err(entry);
             }
             let mut entry = Some(entry);
-            pushed.push(&navigator, page, &mut |id| {
+            pushed.push(&navigator, page, None, &mut |id| {
                 self.pages.borrow_mut().insert(id, shown);
                 self.stack.borrow_mut().extend(entry.take());
                 self.runs.borrow_mut().extend(started.drain(..));

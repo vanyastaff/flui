@@ -7,12 +7,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size, Vec2};
 use flui_foundation::{PopupId, TextDirection};
 use flui_interaction::events::{
     PointerKind, make_down_event_for_id, make_move_event, make_up_event_for_id,
 };
 use flui_interaction::ids::{InputSurface, PointerId};
+use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::input::keyboard::{Code, Key, NamedKey};
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
@@ -23,8 +24,8 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, DefaultTextStyle, Directionality, GestureCommand, Intent,
-    MenuAnchor, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton, SizedBox, Text,
-    WidgetsApp,
+    LayoutBuilder, Listener, MenuAnchor, Padding, PageHandle, PlacementSide, PopupPlacement,
+    PopupRoute, RawButton, SizedBox, Text, WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -160,18 +161,15 @@ fn a_menu_at_the_window_edge_opens_past_it() {
 /// Red-check: open the popup without asking the window for its area.
 #[test]
 fn a_menu_falls_back_into_the_overlay_where_no_surface_is_offered() {
-    let output = WindowExtent::try_new(Size::new(1000.0, 800.0)).expect("an extent");
-    for area in [None, Some(PopupArea::Compositor { output })] {
-        let (page, exports) = menu();
-        let mut host = open(page, area.clone());
-        press_button(&mut host);
-        settle(&mut host);
-        assert!(shows_none(&host), "{area:?}");
-        // The menu, too tall for the window, hangs over the button.
-        tap(&mut host, None, 20.0, 50.0);
-        settle(&mut host);
-        assert_eq!(exports.get(), 1, "{area:?}: an item inside the window");
-    }
+    let (page, exports) = menu();
+    let mut host = open(page, None);
+    press_button(&mut host);
+    settle(&mut host);
+    assert!(shows_none(&host));
+    // The menu, too tall for the window, hangs over the button.
+    tap(&mut host, None, 20.0, 50.0);
+    settle(&mut host);
+    assert_eq!(exports.get(), 1, "an item inside the window");
 }
 
 /// The window's page: what it opens and where it says so.
@@ -427,6 +425,303 @@ impl ViewState<Grows> for GrowsState {
     fn build(&self, _: &Grows, ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::new(80.0, self.0.get(ctx))
     }
+}
+
+/// An output of 1000 by 800, on which the window system places a popup and
+/// does not say where the window is.
+fn output() -> PopupArea {
+    let output = WindowExtent::try_new(Size::new(1000.0, 800.0)).expect("an extent");
+    PopupArea::Compositor { output }
+}
+
+/// The window system puts what `asked` for at `rect`, on `side` of its anchor.
+fn place(host: &mut HeadlessHost, asked: &PopupShow, rect: Rect, side: PlacementSide) {
+    let placed = PopupEvent::Placed {
+        generation: asked.generation,
+        rect,
+        side,
+    };
+    host.report_popup(host.primary_window(), asked.id, placed);
+    settle(host);
+}
+
+/// Red-check: show the page before it has its place, or ask again for where it was put.
+#[test]
+fn a_menu_the_compositor_places_waits_for_its_place() {
+    let (page, exports) = menu();
+    let mut host = open(page, Some(output()));
+    press_button(&mut host);
+    settle(&mut host);
+    let asked = shown(&host);
+    let size = asked.page.size.get();
+    assert_eq!((asked.page.at, asked.page.anchor), (None, BUTTON));
+    assert!(size.height >= 96.0, "both items whole: {size:?}");
+    let last_item = size.height - 20.0;
+    tap(&mut host, Some(asked.id), 20.0, last_item);
+    settle(&mut host);
+    assert_eq!(exports.get(), 0, "nothing is there yet");
+
+    let below = Rect::from_ltwh(30.0, 100.0, size.width, size.height);
+    place(&mut host, &asked, below, PlacementSide::Below);
+    assert_eq!(shown(&host), asked, "it has what it asked for");
+    tap(&mut host, Some(asked.id), 20.0, last_item);
+    settle(&mut host);
+    assert_eq!(exports.get(), 1);
+    assert!(shows_none(&host), "choosing closes the menu");
+}
+
+/// A page `height` tall that fills what it is given, and what counts the
+/// presses on it.
+fn counted(height: &SharedSignal<f64>) -> (Opener, Rc<Cell<u32>>) {
+    let pressed = Rc::new(Cell::new(0));
+    let (height, count) = (height.clone(), Rc::clone(&pressed));
+    let opener = Opener::new(move || {
+        let (height, count) = (height.clone(), Rc::clone(&count));
+        below(move |_| {
+            let (page, count) = (
+                Grows {
+                    height: height.clone(),
+                },
+                Rc::clone(&count),
+            );
+            Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_pointer_down(move |_, _| count.set(count.get() + 1))
+                .child(page)
+                .boxed()
+        })
+    });
+    (opener, pressed)
+}
+
+/// A page with less room than it asked for ends where its rectangle does and asks
+/// for the same still, so that it has its size once there is room; then it asks
+/// as it changes, and one whose growth is refused is cut again.
+///
+/// Red-check: lay the page out at its own size, ask for the size it was given, or miss an
+/// answer that leaves the page where it was.
+#[test]
+fn a_page_fills_the_rectangle_the_compositor_gives_it() {
+    let height = SharedSignal::new(400.0);
+    let (opener, pressed) = counted(&height);
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let first = shown(&host);
+    assert_eq!(first.page.size.get(), Size::new(80.0, 400.0));
+
+    // Presses at the foot of a page `tall` and past it hit it once.
+    let ends_at = |host: &mut HeadlessHost, x: f64, tall: f64| {
+        let before = pressed.get();
+        for y in [tall - 1.0, tall + 1.0] {
+            tap(host, Some(first.id), x, y);
+        }
+        assert_eq!(pressed.get(), before + 1, "it is {tall} tall");
+    };
+    let below = |width, height| Rect::from_ltwh(10.0, 100.0, width, height);
+    place(&mut host, &first, below(90.0, 250.0), PlacementSide::Below);
+    assert_eq!(shown(&host), first, "it does not ask for less");
+    ends_at(&mut host, 75.0, 250.0);
+    height.set(300.0);
+    settle(&mut host);
+    assert_eq!(shown(&host), first, "what does not show asks for nothing");
+
+    place(&mut host, &first, below(80.0, 400.0), PlacementSide::Below);
+    let second = shown(&host);
+    assert_eq!(second.page.size.get(), Size::new(80.0, 300.0));
+    assert_eq!(second.generation, first.generation.next(), "asked once");
+    // An answer to the first request says nothing of the second.
+    place(&mut host, &first, below(80.0, 20.0), PlacementSide::Below);
+    ends_at(&mut host, 75.0, 300.0);
+    // The window system counts in whole pixels: this is all the room.
+    place(&mut host, &second, below(80.0, 299.5), PlacementSide::Below);
+
+    height.set(500.0);
+    settle(&mut host);
+    let third = shown(&host);
+    assert_eq!(third.page.size.get(), Size::new(80.0, 500.0));
+    place(&mut host, &third, below(80.0, 299.5), PlacementSide::Below);
+    assert_eq!(shown(&host), third);
+    ends_at(&mut host, 75.0, 299.5);
+}
+
+/// A page that was cut and whose content then fits, or is gone, says so.
+///
+/// Red-check: ask for what was asked before while the page is cut.
+#[test]
+fn a_cut_page_that_shrinks_asks_for_its_new_size() {
+    let height = SharedSignal::new(400.0);
+    let (opener, _) = counted(&height);
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let cut = Rect::from_ltwh(10.0, 100.0, 80.0, 250.0);
+    let first = shown(&host);
+    place(&mut host, &first, cut, PlacementSide::Below);
+    let size_at = |host: &mut HeadlessHost, tall: f64| {
+        height.set(tall);
+        settle(host);
+        shown(host).page.size.get()
+    };
+    assert_eq!(size_at(&mut host, 60.0), Size::new(80.0, 60.0));
+    assert_eq!(size_at(&mut host, 400.0), Size::new(80.0, 400.0));
+    height.set(0.0);
+    settle(&mut host);
+    assert!(shows_none(&host), "nothing to show");
+    assert!(!opener.is_on_top(), "and the route stays");
+    assert_eq!(size_at(&mut host, 60.0), Size::new(80.0, 60.0));
+
+    // Its content goes in the frame that learns of the cut.
+    assert_eq!(size_at(&mut host, 400.0), Size::new(80.0, 400.0));
+    let grown = shown(&host);
+    height.set(0.0);
+    place(&mut host, &grown, cut, PlacementSide::Below);
+    assert!(shows_none(&host), "nothing to show");
+    assert_eq!(size_at(&mut host, 60.0), Size::new(80.0, 60.0));
+}
+
+/// A page of whole rows takes less than it is given, which is no reason to ask again.
+///
+/// Red-check: ask for the size of the rows that fit.
+#[test]
+fn a_cut_page_of_whole_rows_asks_once() {
+    let opener = Opener::new(|| {
+        below(|_| {
+            let rows = |_: &dyn BuildContext, room: flui_rendering::constraints::BoxConstraints| {
+                let whole = (room.max_height.min(400.0) / 40.0).floor() * 40.0;
+                SizedBox::new(80.0, whole).boxed()
+            };
+            LayoutBuilder::new(rows).boxed()
+        })
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let asked = shown(&host);
+    assert_eq!(asked.page.size.get(), Size::new(80.0, 400.0));
+    let cut = Rect::from_ltwh(10.0, 100.0, 80.0, 250.0);
+    place(&mut host, &asked, cut, PlacementSide::Below);
+    assert_eq!(shown(&host), asked);
+}
+
+/// A page takes and asks for no more than the output it is on, also one that is cut as the output
+/// changes.
+///
+/// Red-check: lay the page out without the output's limit, or ask for what an earlier output held.
+#[test]
+fn a_page_asks_for_no_more_than_its_output() {
+    let opener = Opener::new(|| {
+        PopupRoute::new(|_, _, _| SizedBox::new(5000.0, 5000.0).boxed())
+            .anchored(
+                BUTTON,
+                PopupPlacement::new(PlacementSide::Below).no_fit(flui_widgets::NoFit::Overlap),
+                TextDirection::Ltr,
+            )
+            .transition_duration(Duration::ZERO)
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let asked = shown(&host);
+    assert_eq!(asked.page.size.get(), Size::new(1000.0, 800.0));
+    let cut = Rect::from_ltwh(0.0, 0.0, 700.0, 500.0);
+    place(&mut host, &asked, cut, PlacementSide::Below);
+    let smaller = WindowExtent::try_new(Size::new(900.0, 600.0)).expect("an extent");
+    let window = host.primary_window();
+    host.set_popup_area(window, PopupArea::Compositor { output: smaller });
+    settle(&mut host);
+    assert_eq!(shown(&host).page.size.get(), smaller.get());
+}
+
+/// A page that builds for the room it has is asked for as its layout says, and keeps that size
+/// once it is placed.
+///
+/// Red-check: ask for the page's dry size, which such a page does not have.
+#[test]
+fn a_page_that_builds_in_layout_keeps_its_size_once_placed() {
+    let built_for = Rc::new(Cell::new(0.0));
+    let room_seen = Rc::clone(&built_for);
+    let opener = Opener::new(move || {
+        let room_seen = Rc::clone(&room_seen);
+        below(move |_| {
+            let room_seen = Rc::clone(&room_seen);
+            let page = LayoutBuilder::new(move |_, room| {
+                room_seen.set(room.max_height);
+                SizedBox::new(120.0, room.max_height.min(90.0)).boxed()
+            });
+            Padding::all(5.0).child(page).boxed()
+        })
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let asked = shown(&host);
+    assert_eq!(asked.page.size.get(), Size::new(130.0, 100.0));
+    // Whole on the output, then with the 60 it was given less its padding.
+    for (tall, room) in [(100.0, 790.0), (60.0, 50.0)] {
+        let rect = Rect::from_ltwh(10.0, 100.0, 130.0, tall);
+        place(&mut host, &asked, rect, PlacementSide::Below);
+        assert_eq!(shown(&host), asked, "{tall}");
+        assert_eq!(built_for.get(), room, "{tall}");
+    }
+}
+
+/// A navigator that does not start at the window's corner puts its page where the window system
+/// said, in the window, and asks no more for being put there.
+///
+/// Red-check: read the rectangle in the navigator's own coordinates.
+#[test]
+fn a_placed_page_of_an_inset_navigator_stands_where_it_was_put() {
+    let opener = Opener::new(|| {
+        below(|_| {
+            let button = RawButton::new(Text::new("Save")).on_pressed(|_| {});
+            SizedBox::new(50.0, 50.0).child(button).boxed()
+        })
+    });
+    let window = HeadlessWindow::new(WINDOW.0, WINDOW.1).with_popups(output());
+    let mut host = HeadlessHost::new(window);
+    let inset = Padding::new(EdgeInsets::new(20.0, 0.0, 0.0, 30.0));
+    let app = Directionality::new(
+        TextDirection::Ltr,
+        inset.child(WidgetsApp::new(opener.clone())),
+    );
+    host.enable_semantics();
+    host.attach(&app).expect("a fresh host has no root");
+    settle(&mut host);
+    opener.push();
+    settle(&mut host);
+    let asked = shown(&host);
+    assert_eq!(asked.page.anchor, BUTTON.translate(Vec2::new(30.0, 20.0)));
+    let rect = Rect::from_ltwh(55.0, 120.0, 50.0, 50.0);
+    place(&mut host, &asked, rect, PlacementSide::Below);
+    assert_eq!(shown(&host), asked, "the anchor stands where it stood");
+    let page = host.find_center(host.primary_window(), accesskit::Role::Button, "Save");
+    assert_eq!(page.expect("one page"), Offset::new(80.0, 145.0));
+}
+
+/// A page the compositor put on its other side asks to stay there.
+///
+/// Red-check: ask with the sides in the order the route lists them.
+#[test]
+fn a_page_the_compositor_flipped_asks_to_stay_on_its_side() {
+    let placement = PopupPlacement::new(PlacementSide::Below).fallback(PlacementSide::Above);
+    let opener = Opener::new(move || {
+        PopupRoute::new(|_, _, _| SizedBox::new(50.0, 50.0).boxed())
+            .anchored(BUTTON, placement, TextDirection::Ltr)
+            .transition_duration(Duration::ZERO)
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let first = shown(&host);
+    assert_eq!(first.page.placement, placement);
+    let above = Rect::from_ltwh(25.0, 10.0, 50.0, 50.0);
+    place(&mut host, &first, above, PlacementSide::Above);
+    let second = shown(&host);
+    let stays = PopupPlacement::new(PlacementSide::Above).fallback(PlacementSide::Below);
+    assert_eq!(second.page.placement, stays);
+    place(&mut host, &second, above, PlacementSide::Above);
+    assert_eq!(shown(&host), second, "and asks no more");
 }
 
 /// Red-check: close the popup as its route pops, or keep it past its page.

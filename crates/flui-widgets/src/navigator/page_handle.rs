@@ -151,7 +151,7 @@ impl PageHandle {
     /// [`PageError::Gone`] once the route has left its navigator.
     ///
     /// `Ok(false)` when the route is present but not current, or is a Router's
-    /// last page; nothing is popped.
+    /// last page, or the Router's guard is deciding an edit; nothing is popped.
     pub fn pop(&self) -> Result<bool, PageError> {
         Ok(self
             .current()?

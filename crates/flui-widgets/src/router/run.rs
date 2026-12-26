@@ -56,6 +56,8 @@ pub(super) enum Shown {
     Entry(EntryKey),
     /// The shell of a run, whose `Outlet` shows the run's entries.
     Shell(RunKey),
+    /// No entry: the page a Router whose stack is empty shows.
+    Blank,
 }
 
 impl Shown {
@@ -64,6 +66,7 @@ impl Shown {
         match self {
             Self::Entry(key) => entry.key == key,
             Self::Shell(run) => entry.runs.contains(&run),
+            Self::Blank => false,
         }
     }
 }
@@ -202,12 +205,13 @@ impl View for ShellContent {
 /// Where a push puts the result of the page it places: the core of a
 /// [`RouterHandle`](super::RouterHandle) does not know the result's type.
 pub(super) trait PushedPage {
-    /// Push `page` on `navigator`, calling `commit` once with its id before
-    /// any observer hears of it.
+    /// Push `page` on `navigator`, in place of the page `over` when it names
+    /// one, calling `commit` once with its id before any observer hears of it.
     fn push(
         &mut self,
         navigator: &NavigatorHandle,
         page: RoutedPage,
+        over: Option<RouteId>,
         commit: &mut dyn FnMut(RouteId),
     );
 
@@ -235,9 +239,14 @@ impl<T: 'static> PushedPage for PushedResult<T> {
         &mut self,
         navigator: &NavigatorHandle,
         page: RoutedPage,
+        over: Option<RouteId>,
         commit: &mut dyn FnMut(RouteId),
     ) {
-        let ((), result) = navigator.push_page(page.into_route::<T>(), commit);
+        let page = page.into_route::<T>();
+        let ((), result) = match over {
+            Some(blank) => navigator.push_replacement_page(blank, page, commit),
+            None => navigator.push_page(page, commit),
+        };
         self.0 = Some(result);
     }
 

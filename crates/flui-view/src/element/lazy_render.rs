@@ -13,6 +13,7 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::lazy::LazyKey;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::traits::RenderSliver;
+use flui_semantics::SetSize;
 
 use crate::BoxedView;
 
@@ -104,9 +105,11 @@ pub trait LazyMultiBoxRender:
     /// Update the known item count. Call when the data-source length changes.
     fn set_item_count(&mut self, item_count: usize) -> RenderUpdateImpact;
 
-    /// Installs the effective semantic mapping's declared member count.
+    /// Installs the size of the set the effective semantic mapping declares, or, with `None`, that
+    /// the children are of no set of this sliver's
+    /// ([`SemanticSetMapping::none`](super::SemanticSetMapping::none)).
     /// Unknown totals remain unknown even when layout probes a finite length.
-    fn set_semantic_set_size(&mut self, count: Option<usize>) -> RenderUpdateImpact;
+    fn set_semantic_set(&mut self, set: Option<SetSize>) -> RenderUpdateImpact;
 
     /// Names the collection for assistive technology: the label of the list
     /// or grid node the render object publishes. `None` publishes no name.

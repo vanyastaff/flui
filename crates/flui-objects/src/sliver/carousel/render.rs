@@ -24,6 +24,7 @@ use flui_rendering::{
 use super::geometry::{CarouselGeometry, mask_rect};
 use super::layout::CarouselLayout;
 use crate::shown::{PartsBuilder, SliverParts};
+use crate::sliver::announced_set::AnnouncedSet;
 use crate::sliver::key_slots::KeySlots;
 use crate::sliver::pinned::{PinnedChildren, PinnedPlace};
 
@@ -166,10 +167,8 @@ pub struct RenderSliverCarousel {
     shown: SliverParts,
     axis: Axis,
     warned_unbounded: bool,
-    /// The accessible set the items announce, when it differs from the item count.
-    collection: Option<flui_semantics::SemanticsCollection>,
-    /// The collection's accessible name (`set_collection_label`).
-    collection_label: Option<std::sync::Arc<str>>,
+    /// What the children are announced as.
+    announced: AnnouncedSet,
     /// The pinned residents outside the window (`set_pinned`).
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
@@ -187,8 +186,7 @@ impl Clone for RenderSliverCarousel {
             shown: self.shown.clone(),
             axis: self.axis,
             warned_unbounded: self.warned_unbounded,
-            collection: self.collection,
-            collection_label: self.collection_label.clone(),
+            announced: self.announced.clone(),
             pinned: self.pinned.clone(),
             demand: LazyDemand::new(), // transient: stated by each pass
         }
@@ -209,8 +207,7 @@ impl RenderSliverCarousel {
             shown: SliverParts::new(),
             axis: Axis::Horizontal,
             warned_unbounded: false,
-            collection: None,
-            collection_label: None,
+            announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::List),
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
         }
@@ -247,19 +244,14 @@ impl RenderSliverCarousel {
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
-    /// Overrides the accessible set size rather than deriving it from the item count. `None`
-    /// declares an unknown total.
-    pub fn set_semantic_set_size(
+    /// Declares how many members the set of this sliver's children has, in place of the count of its
+    /// items. `None` declares no set: the sliver has no node, and one above it says what the
+    /// children are.
+    pub fn set_semantic_set(
         &mut self,
-        count: Option<usize>,
+        set: Option<flui_semantics::SetSize>,
     ) -> flui_rendering::RenderUpdateImpact {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::List, count);
-        if self.collection == Some(collection) {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection = Some(collection);
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.declare(set)
     }
 
     /// Names the collection for assistive technology: the label of the list
@@ -268,11 +260,7 @@ impl RenderSliverCarousel {
         &mut self,
         label: Option<&std::sync::Arc<str>>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.collection_label.as_ref() == label {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection_label = label.cloned();
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.set_label(label)
     }
 
     /// The indices of the pinned residents outside the window, ascending. Each is
@@ -523,13 +511,7 @@ impl RenderSliver for RenderSliverCarousel {
         &self,
         config: &mut flui_semantics::SemanticsConfiguration,
     ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
+        self.announced.describe(self.item_count, config);
     }
 
     fn perform_layout(

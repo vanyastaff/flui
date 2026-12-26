@@ -833,7 +833,10 @@ fn a_go_whose_page_fails_to_build_changes_nothing() {
     LIT.set(false);
     assert!(failed.is_err(), "the page's `to_path` panics");
     assert_eq!(router.stack(), stack, "the stack is as it was");
-    assert_eq!(router.location().as_str(), "/settings/privacy");
+    assert_eq!(
+        router.location().expect("an entry").as_str(),
+        "/settings/privacy"
+    );
     settle(&mut t);
     assert_eq!(seen.outer_pages(), 2);
     assert_eq!(seen.inner_pages(), 2);

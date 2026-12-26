@@ -16,7 +16,9 @@ use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::RoutePath;
 use rustc_hash::FxHashMap;
 
+use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
+use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};
 use super::run::{EntryKey, PushedPage, RunKey, RunPlacement, RunRecord};
@@ -104,6 +106,9 @@ pub(super) trait RunRouter {
         target: RouterRetiredValues<RouteValue>,
         path: &RoutePath,
     ) -> Result<(), RouterError>;
+
+    /// See [`RouterShared::recheck`].
+    fn recheck(&self) -> Result<Recheck, RouterError>;
 
     fn listen(&self, listener: ListenerCallback) -> Subscription;
 
@@ -196,7 +201,17 @@ impl<R: Routable> RunRouter for RouterShared<R> {
         path: &RoutePath,
     ) -> Result<(), RouterError> {
         let target = std::mem::take(&mut target.0).into_iter().map(own).collect();
-        self.go_to(RouterRetiredValues(target), path, Some(run))
+        self.go_to(
+            RouterRetiredValues(target),
+            path,
+            Some(run),
+            NavigationCause::Go,
+            Redirects::default(),
+        )
+    }
+
+    fn recheck(&self) -> Result<Recheck, RouterError> {
+        Self::recheck(self)
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {

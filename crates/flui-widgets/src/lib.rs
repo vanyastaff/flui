@@ -281,7 +281,8 @@ pub use reorderable::{
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
 pub use router::{
-    Nested, Outlet, OutletState, Restore, Routable, Router, RouterError, RouterHandle, RouterState,
+    Guard, Navigation, NavigationCause, Nested, Outlet, OutletState, Recheck, Restore, Routable,
+    Router, RouterError, RouterHandle, RouterState,
 };
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.

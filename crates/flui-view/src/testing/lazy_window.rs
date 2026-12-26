@@ -13,6 +13,7 @@ use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::traits::RenderSliver;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
+use flui_semantics::SetSize;
 
 use crate::element::{ItemBuilder, LazyMultiBoxRender, LazyRender, SliverMultiBoxAdaptor};
 
@@ -236,7 +237,7 @@ impl LazyMultiBoxRender for RenderLazyWindow {
         layout_if(changed)
     }
 
-    fn set_semantic_set_size(&mut self, _count: Option<usize>) -> RenderUpdateImpact {
+    fn set_semantic_set(&mut self, _set: Option<SetSize>) -> RenderUpdateImpact {
         RenderUpdateImpact::NONE
     }
 
