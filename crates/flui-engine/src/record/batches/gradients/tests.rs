@@ -1,10 +1,11 @@
-use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_painting::paint::{Paint, Shader, TileMode};
 use flui_painting::styling::{Color, ColorRamp};
 
 use super::{
     GRADIENT_STOP_TABLE_ROWS, GRADIENT_STOPS_PER_SEGMENT, MAX_GRADIENT_STOPS, ShaderGeometry,
 };
+use crate::error::GeometryError;
 use crate::record::batches::{DrawBatcher, RecordTarget, SegmentPool};
 use crate::record::budget::RecordingBudget;
 use crate::record::command_ir::{DrawItem, DrawSegment};
@@ -139,4 +140,125 @@ fn a_gradient_over_the_stop_limit_is_refused_on_an_empty_mesh() {
         target.segment.recording_result(),
         Err(crate::Error::PreparedResourceLimit { .. })
     ));
+}
+
+/// A gradient or a colour whose numbers a shader could not read faults the segment with what
+/// failed, records nothing, and leaves no colour in its place.
+#[test]
+fn a_gradient_no_shader_could_read_is_refused_by_what_fails() {
+    let ramp = || ColorRamp::try_even([Color::RED, Color::BLUE]).expect("two colours");
+    let linear = |to: f64| {
+        Shader::linear_gradient(Offset::ZERO, Offset::new(to, 0.0), ramp(), TileMode::Clamp)
+    };
+    let radial = |center: f64, radius: f64| Shader::RadialGradient {
+        center: Offset::new(center, 0.0),
+        radius,
+        ramp: ramp(),
+        tile_mode: TileMode::Clamp,
+        focal: None,
+        focal_radius: None,
+    };
+    let sweep = |center: f64, end_angle: f64| Shader::SweepGradient {
+        center: Offset::new(center, 0.0),
+        start_angle: 0.0,
+        end_angle,
+        ramp: ramp(),
+        tile_mode: TileMode::Clamp,
+    };
+    let solid = || Shader::Solid { color: Color::RED };
+    let non_finite = |context| GeometryError::NonFinite { context };
+    let unrepresentable = |context| GeometryError::Unrepresentable { context };
+    let small = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+    let wide = Rect::from_xywh(0.0, 0.0, 1e300, 16.0);
+    let far = Rect::from_xywh(1e30, 0.0, 1e30, 16.0);
+
+    for (shader, bounds, scale, refusal) in [
+        (
+            linear(f64::INFINITY),
+            small,
+            1.0,
+            non_finite("gradient projection"),
+        ),
+        (
+            linear(1e46),
+            small,
+            1.0,
+            unrepresentable("gradient projection"),
+        ),
+        (linear(16.0), wide, 1.0, unrepresentable("gradient payload")),
+        (
+            radial(0.0, f64::NAN),
+            small,
+            1.0,
+            non_finite("radial circles"),
+        ),
+        (radial(0.0, -1.0), small, 1.0, GeometryError::InvalidRadius),
+        (
+            radial(1e30, 1.0),
+            small,
+            1.0,
+            unrepresentable("radial fragment coordinates"),
+        ),
+        (
+            sweep(0.0, f64::NAN),
+            small,
+            1.0,
+            non_finite("gradient angle"),
+        ),
+        (
+            sweep(1e300, 1.0),
+            small,
+            1.0,
+            unrepresentable("gradient payload"),
+        ),
+        (
+            solid(),
+            small,
+            1e50,
+            unrepresentable("gradient affine coefficient"),
+        ),
+        (
+            solid(),
+            far,
+            1e20,
+            unrepresentable("gradient rebased origin"),
+        ),
+    ] {
+        let mut segment = Box::new(DrawSegment::new());
+        let mut order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut order,
+            pool: &mut pool,
+            ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
+        };
+        let mut state = GpuStateStack::new();
+        state.concat(
+            &Matrix4::scaling(scale, scale, 1.0),
+            flui_layer::Motion::AtRest,
+        );
+        let name = format!("{shader:?} over {bounds:?}");
+        let paint = Paint::fill(Color::WHITE).with_shader(shader);
+        assert!(
+            DrawBatcher::dispatch_shader(
+                &mut target,
+                &state,
+                bounds,
+                &paint,
+                ShaderGeometry::circular([0.0; 4]),
+            ),
+            "{name}: the caller would fill with the paint's colour"
+        );
+        match target.segment.recording_result() {
+            Err(crate::Error::InvalidGeometry(error)) => {
+                assert_eq!(error.to_string(), refusal.to_string(), "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(target.segment.current_gradient_stops.is_empty(), "{name}");
+        assert!(target.order.is_empty(), "{name}");
+    }
 }
