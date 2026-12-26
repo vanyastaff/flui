@@ -87,8 +87,7 @@ impl StatefulView for RouteKeys {
 impl RouteKeysState {
     fn bindings(&self, navigator: NavigatorHandle, dismissible: bool) -> Bindings {
         let held = self.bound.borrow().as_ref().and_then(|bound| {
-            let same =
-                bound.dismissible == dismissible && bound.navigator.same_navigator(&navigator);
+            let same = bound.dismissible == dismissible && bound.navigator.is_same(&navigator);
             same.then(|| Rc::clone(&bound.bindings))
         });
         if let Some(held) = held {
