@@ -535,7 +535,7 @@ pub fn a_selected_row_is_tinted_and_the_rows_are_divided() {
         t.pump();
         let list = t.frame().draw_list();
         let (mut tinted, mut divided) = (Vec::new(), Vec::new());
-        for command in list.iter() {
+        for command in &list {
             match &command.op {
                 DrawOp::Rect { rect, paint } if paint.color == tint => tinted.push(rect.top()),
                 DrawOp::Rect { rect, paint } if paint.color == divider => divided.push(rect.top()),
