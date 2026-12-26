@@ -508,7 +508,7 @@ fn frame_over(read: Rect<f64>, limit: u32) -> Result<FilterFrame, RecordError> {
     let (right, bottom) = (read.right().ceil(), read.bottom().ceil());
     if [left, top, right, bottom]
         .iter()
-        .any(|edge| !edge.is_finite() || edge.abs() > 16_777_216.0)
+        .any(|edge| !edge.is_finite() || edge.abs() > crate::record::backdrop_plan::MAX_FRAME_EDGE)
     {
         return Err(RecordError::Geometry(GeometryError::Unrepresentable {
             context: "filter framebuffer origin",

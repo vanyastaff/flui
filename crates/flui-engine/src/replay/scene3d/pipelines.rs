@@ -34,7 +34,10 @@ impl Scene3dPipelines {
         color_format: wgpu::TextureFormat,
     ) -> Option<Self> {
         let features = color_format.guaranteed_format_features(gpu.device().features());
-        if !(features.flags).contains(wgpu::TextureFormatFeatureFlags::BLENDABLE) {
+        if !features
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
+        {
             return None;
         }
         Some(Self {
@@ -109,7 +112,7 @@ impl ShadowPipeline {
                         slope_scale: 2.0,
                         clamp: 0.0,
                     },
-                    ..Phase::Opaque.depth()
+                    ..depth(true)
                 }),
                 multisample: wgpu::MultisampleState::default(),
             },
@@ -312,7 +315,7 @@ impl CompositePipeline {
                 buffers: &[],
                 fragment: Some((
                     Stage::new(&shader, "fs_main"),
-                    &Phase::Opaque.targets(color_format),
+                    &[Some(premultiplied(color_format))],
                 )),
                 primitive: triangles(None),
                 depth_stencil: None,
@@ -338,33 +341,41 @@ impl Phase {
         self,
         color_format: wgpu::TextureFormat,
     ) -> SmallVec<[Option<wgpu::ColorTargetState>; 2]> {
-        let target = |format, blend| {
-            Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(blend),
-                write_mask: wgpu::ColorWrites::ALL,
-            })
-        };
         match self {
-            Self::Opaque => smallvec![target(
-                color_format,
-                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
-            )],
+            Self::Opaque => smallvec![Some(premultiplied(color_format))],
             Self::Translucent => smallvec![
-                target(WBOIT_ACCUM_FORMAT, WBOIT_BLEND),
-                target(WBOIT_WEIGHT_FORMAT, WBOIT_BLEND),
+                Some(target(WBOIT_ACCUM_FORMAT, WBOIT_BLEND)),
+                Some(target(WBOIT_WEIGHT_FORMAT, WBOIT_BLEND)),
             ],
         }
     }
 
     fn depth(self) -> wgpu::DepthStencilState {
-        wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(matches!(self, Self::Opaque)),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }
+        depth(matches!(self, Self::Opaque))
+    }
+}
+
+/// The scene's depth, tested for the nearest and written if `writes`.
+fn depth(writes: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(writes),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    }
+}
+
+/// A target that premultiplied colour is drawn over.
+fn premultiplied(format: wgpu::TextureFormat) -> wgpu::ColorTargetState {
+    target(format, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
+}
+
+fn target(format: wgpu::TextureFormat, blend: wgpu::BlendState) -> wgpu::ColorTargetState {
+    wgpu::ColorTargetState {
+        format,
+        blend: Some(blend),
+        write_mask: wgpu::ColorWrites::ALL,
     }
 }
 
