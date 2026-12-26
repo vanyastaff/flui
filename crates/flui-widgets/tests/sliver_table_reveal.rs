@@ -18,9 +18,9 @@ use flui_view::KeepAliveLease;
 use flui_view::prelude::*;
 use flui_widgets::{
     Column, CustomScrollView, Expanded, Focus, PinnedHeaderSliver, RevealAlignment, RevealRowError,
-    RowExtent, ScrollController, ScrollView, SizedBox, SliverCrossAxisGroup, SliverMainAxisGroup,
-    SliverPadding, SliverTable, SliverTableController, SliverToBoxAdapter, SliverVariedExtentList,
-    StickyRows, TableRow, Text, Viewport,
+    RowExtent, ScrollController, ScrollView, ShrinkWrappingViewport, SizedBox,
+    SliverCrossAxisGroup, SliverMainAxisGroup, SliverPadding, SliverTable, SliverTableController,
+    SliverToBoxAdapter, SliverVariedExtentList, StickyRows, TableRow, Text, Viewport,
 };
 
 use super::sticky_rows::Uniform;
@@ -579,16 +579,21 @@ fn each_refusal_of_reveal_is_answered() {
     t.finish();
 
     // Nor does the one around the viewport.
-    let inner = Viewport::new(ScrollPosition::fixed(0.0), (fixed(&controller),));
-    let page = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 1_000.0).child(inner));
-    let scroll = ScrollController::new();
-    let t = mounted(CustomScrollView::new((page,)).controller(scroll.clone()));
-    assert_eq!(
-        controller.reveal(500, leading),
-        Err(RevealRowError::NotLaidOut)
-    );
-    assert_eq!(scroll.pixels(), 0.0);
-    t.finish();
+    let (still, rows) = (|| ScrollPosition::fixed(0.0), || (fixed(&controller),));
+    for inner in [
+        Viewport::new(still(), rows()).boxed(),
+        ShrinkWrappingViewport::new(still(), rows()).boxed(),
+    ] {
+        let page = SliverToBoxAdapter::new().child(SizedBox::new(400.0, 1_000.0).child(inner));
+        let scroll = ScrollController::new();
+        let t = mounted(CustomScrollView::new((page,)).controller(scroll.clone()));
+        assert_eq!(
+            controller.reveal(500, leading),
+            Err(RevealRowError::NotLaidOut)
+        );
+        assert_eq!(scroll.pixels(), 0.0);
+        t.finish();
+    }
 }
 
 /// Two tables that take turns with one controller, by the number shown.
