@@ -1,0 +1,385 @@
+//! What a frame takes out of the trees is freed once the frame is out (ADR-0541 §2 to §5).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use flui_foundation::ViewKey;
+use flui_foundation::observe::{ElementUnmounted, TreeObserver};
+use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
+use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::ScriptedSink;
+use flui_runtime::ui_runtime::UiRuntime;
+use flui_view::{
+    BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, LifecycleContext, RebuildHandle,
+    RebuildReason, StatefulView, StatelessView, UnmountHook, View, ViewExt, ViewState,
+};
+use flui_widgets::{Column, SizedBox};
+
+type Log = Rc<RefCell<Vec<&'static str>>>;
+
+/// Runs a closure when it drops.
+struct OnDrop(Box<dyn Fn()>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+fn logging(log: &Log, entry: &'static str) -> OnDrop {
+    let log = Rc::clone(log);
+    OnDrop(Box::new(move || log.borrow_mut().push(entry)))
+}
+
+/// What the root shows and its handle to build again.
+#[derive(Clone)]
+struct Shown {
+    rows: Rc<RefCell<Vec<BoxedView>>>,
+    handle: Rc<RefCell<Option<RebuildHandle>>>,
+    key: GlobalKey<Root>,
+    builds: Rc<Cell<u32>>,
+}
+
+impl Shown {
+    fn new(rows: Vec<BoxedView>) -> Self {
+        Self {
+            rows: Rc::new(RefCell::new(rows)),
+            handle: Rc::default(),
+            key: GlobalKey::new(),
+            builds: Rc::default(),
+        }
+    }
+
+    /// Takes every row away in the next frame.
+    fn clear(&self) {
+        self.rows.borrow_mut().clear();
+        self.build_again();
+    }
+
+    fn build_again(&self) {
+        let handle = self.handle.borrow();
+        let handle = handle.as_ref().expect("the root is mounted");
+        handle.schedule(RebuildReason::StateChange);
+    }
+}
+
+#[derive(Clone)]
+struct Root(Shown);
+
+struct RootState;
+
+impl View for Root {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.0.key)
+    }
+}
+
+impl StatefulView for Root {
+    type State = RootState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> RootState {
+        *self.0.handle.borrow_mut() = Some(ctx.rebuild_handle());
+        RootState
+    }
+}
+
+impl ViewState<Root> for RootState {
+    fn build(&self, view: &Root, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.0.builds.set(view.0.builds.get() + 1);
+        Column::new(view.0.rows.borrow().clone())
+    }
+}
+
+/// A row that tells of each step of its way out.
+#[derive(Clone, StatefulView)]
+struct Row {
+    log: Log,
+    _late: Rc<OnDrop>,
+}
+
+struct RowState {
+    log: Log,
+    // Registers the hook for as long as the state is there.
+    _hook: UnmountHook,
+    _drop: OnDrop,
+}
+
+impl StatefulView for Row {
+    type State = RowState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> RowState {
+        let log = Rc::clone(&self.log);
+        RowState {
+            log: Rc::clone(&self.log),
+            _hook: ctx.on_unmount(Box::new(move || log.borrow_mut().push("hook"))),
+            _drop: logging(&self.log, "state"),
+        }
+    }
+}
+
+impl ViewState<Row> for RowState {
+    fn build(&self, _view: &Row, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+
+    fn dispose(&mut self) {
+        self.log.borrow_mut().push("dispose");
+    }
+}
+
+/// A row whose view runs `late` when it is destroyed.
+fn row(log: &Log, late: OnDrop) -> BoxedView {
+    Row {
+        log: Rc::clone(log),
+        _late: Rc::new(late),
+    }
+    .boxed()
+}
+
+struct Unmounts(Log);
+
+impl TreeObserver for Unmounts {
+    fn element_unmounted(&self, _: &ElementUnmounted) {
+        self.0.borrow_mut().push("unmounted");
+    }
+}
+
+/// A runtime that shows `shown` after its first frame.
+fn runtime(shown: &Shown) -> UiRuntime {
+    let mut runtime = crate::owner_publication::runtime_with_wake(Arc::new(|| {}));
+    runtime
+        .attach_root_widget(&Root(shown.clone()))
+        .expect("mount the root");
+    assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
+    runtime
+}
+
+/// Runs the next frame and answers whether it was shown.
+fn pump(runtime: &mut UiRuntime, sink: &mut ScriptedSink) -> bool {
+    let now = web_time::Instant::now();
+    runtime
+        .pump(&mut flui_runtime::pump::SampledClock(now), sink)
+        .presented()
+}
+
+/// A sink that logs each scene it is handed and answers `verdict`.
+fn sink(log: &Log, verdict: SubmitVerdict) -> ScriptedSink {
+    let log = Rc::clone(log);
+    ScriptedSink::new(move |_, _| {
+        log.borrow_mut().push("scene");
+        verdict
+    })
+}
+
+/// Everything an application can time its code by comes in the build, the destructor of the view
+/// once the sink has the scene, whatever the sink makes of it.
+#[test]
+fn a_removed_view_is_destroyed_after_the_scene_is_handed_over() {
+    for verdict in [
+        SubmitVerdict::Presented,
+        SubmitVerdict::Retry,
+        SubmitVerdict::Failed,
+    ] {
+        let log = Log::default();
+        let shown = Shown::new(vec![row(&log, logging(&log, "view"))]);
+        let mut runtime = runtime(&shown);
+        runtime
+            .widgets()
+            .install_tree_observer(Rc::new(Unmounts(Rc::clone(&log))));
+
+        shown.clear();
+        let _ = pump(&mut runtime, &mut sink(&log, verdict));
+        assert_eq!(
+            *log.borrow(),
+            [
+                "unmounted",
+                "dispose",
+                "hook",
+                "unmounted",
+                "state",
+                "scene",
+                "view"
+            ],
+            "{verdict:?}"
+        );
+    }
+}
+
+/// A destructor that panics leaves the others to run, is told of once with the view it came from,
+/// and fails neither the frame it follows nor the next one.
+#[test]
+fn a_late_destructor_that_panics_fails_no_frame() {
+    let log = Log::default();
+    let failing = || {
+        let log = Rc::clone(&log);
+        OnDrop(Box::new(move || {
+            log.borrow_mut().push("failing");
+            panic!("the view's destructor fails");
+        }))
+    };
+    let shown = Shown::new(vec![
+        row(&Log::default(), logging(&log, "first")),
+        row(&Log::default(), failing()),
+        row(&Log::default(), failing()),
+        row(&Log::default(), logging(&log, "last")),
+    ]);
+    let mut runtime = runtime(&shown);
+    let reports: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = Rc::clone(&reports);
+    runtime.set_frame_failure_detail(flui_runtime::frame_failure::FrameFailureDetail::Verbatim);
+    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+        assert_eq!(report.disposition, FailureDisposition::Contained);
+        let FrameFailureKind::CallbackPanic { message, .. } = &report.kind else {
+            panic!("not a callback's: {report:?}");
+        };
+        seen.borrow_mut().push(message.to_string());
+    })));
+
+    shown.clear();
+    let mut sink = ScriptedSink::always_presents();
+    assert!(pump(&mut runtime, &mut sink), "the frame is shown");
+    assert_eq!(*log.borrow(), ["last", "failing", "failing", "first"]);
+    assert_eq!(
+        *reports.borrow(),
+        [format!(
+            "destroying a removed `{}`: the view's destructor fails",
+            std::any::type_name::<Row>()
+        )]
+    );
+
+    shown
+        .rows
+        .borrow_mut()
+        .push(SizedBox::new(10.0, 10.0).boxed());
+    shown.build_again();
+    assert!(pump(&mut runtime, &mut sink), "and so is the next");
+}
+
+/// A late destructor finds neither tree borrowed: it reads the element tree through a key and
+/// schedules a build, which the next frame runs.
+#[test]
+fn a_late_destructor_may_come_back_to_the_tree() {
+    let shown = Shown::new(Vec::new());
+    let found: Rc<Cell<Option<KeyLookup>>> = Rc::default();
+    let late = {
+        let (shown, found) = (shown.clone(), Rc::clone(&found));
+        OnDrop(Box::new(move || {
+            found.set(Some(shown.key.current_element()));
+            shown.build_again();
+        }))
+    };
+    shown.rows.borrow_mut().push(row(&Log::default(), late));
+    let mut runtime = runtime(&shown);
+
+    shown.clear();
+    let mut sink = ScriptedSink::always_presents();
+    let _ = pump(&mut runtime, &mut sink);
+    assert!(
+        matches!(found.get(), Some(KeyLookup::Mounted(_))),
+        "the root is found by its key: {:?}",
+        found.get()
+    );
+    let builds = shown.builds.get();
+    let _ = pump(&mut runtime, &mut sink);
+    assert_eq!(shown.builds.get(), builds + 1, "the build it asked for ran");
+}
+
+/// A close destroys the views it removes before the presentation's owners are gone.
+#[test]
+fn a_close_destroys_what_it_removes_while_its_trees_stand() {
+    let log = Log::default();
+    let shown = Shown::new(Vec::new());
+    let late = {
+        let (log, shown) = (Rc::clone(&log), shown.clone());
+        OnDrop(Box::new(move || {
+            // Its owner is there to take the request; there is no element left to build.
+            shown.build_again();
+            log.borrow_mut().push("view");
+        }))
+    };
+    shown.rows.borrow_mut().push(row(&log, late));
+    let mut runtime = runtime(&shown);
+    // The view the test built holds nothing the elements share.
+    shown.rows.borrow_mut().clear();
+
+    assert!(runtime.close_presentation_entered(runtime.presentation_id()));
+    assert_eq!(*log.borrow(), ["dispose", "hook", "state", "view"]);
+}
+
+/// How deep the destructors of [`Nested`] views run inside one another.
+#[derive(Default)]
+struct Depth {
+    now: Cell<u32>,
+    most: Cell<u32>,
+    destroyed: Cell<u32>,
+}
+
+/// Wraps a view it was given inline. Its fields drop in order, so what destroying the child
+/// destroys comes between the first and the last.
+#[derive(Clone)]
+struct Nested {
+    _start: Rc<OnDrop>,
+    child: BoxedView,
+    _end: Rc<OnDrop>,
+    key: Option<GlobalKey<Nested>>,
+}
+
+impl Nested {
+    fn new(depth: &Rc<Depth>, child: BoxedView, key: Option<GlobalKey<Self>>) -> Self {
+        let (start, end) = (Rc::clone(depth), Rc::clone(depth));
+        Self {
+            _start: Rc::new(OnDrop(Box::new(move || {
+                start.now.set(start.now.get() + 1);
+                start.most.set(start.most.get().max(start.now.get()));
+                start.destroyed.set(start.destroyed.get() + 1);
+            }))),
+            child,
+            _end: Rc::new(OnDrop(Box::new(move || end.now.set(end.now.get() - 1)))),
+            key,
+        }
+    }
+}
+
+impl View for Nested {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        self.key.as_ref().map(|key| key as &dyn ViewKey)
+    }
+}
+
+impl StatelessView for Nested {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+}
+
+/// A view that owns all the views under it lets go of each while the element of that one still
+/// holds it, one under a global key included, which the frame unmounts after the rest: no
+/// destructor runs inside another's.
+#[test]
+fn a_nested_view_is_destroyed_one_level_at_a_time() {
+    const LEVELS: u32 = 100;
+    let depth = Rc::new(Depth::default());
+    let shown = Shown::new(Vec::new());
+    let mut nested = SizedBox::new(10.0, 10.0).boxed();
+    for level in 0..LEVELS {
+        let key = (level == LEVELS / 2).then(GlobalKey::new);
+        nested = Nested::new(&depth, nested, key).boxed();
+    }
+    shown.rows.borrow_mut().push(nested);
+    let mut runtime = runtime(&shown);
+    assert_eq!(depth.destroyed.get(), 0);
+
+    shown.clear();
+    let _ = pump(&mut runtime, &mut ScriptedSink::always_presents());
+    assert_eq!(depth.destroyed.get(), LEVELS);
+    assert_eq!(depth.most.get(), 1);
+}
