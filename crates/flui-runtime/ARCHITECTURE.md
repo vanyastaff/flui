@@ -679,8 +679,9 @@ that its own handlers open (ADR-0536 §9). Those of the same UI runtime go insid
 where an agent's press passes too, before the press is routed. Those of the other runtimes go once the
 pressed runtime is back with its owner, ahead of everything the queue already holds: `RuntimeWork::run`
 reads them before the press and `OwnerCore::dismiss_next` puts them first
-(`a_press_elsewhere_closes_a_popup_before_the_input_that_follows`). A press its window refuses, one that
-is closing for example, takes away nothing.
+(`a_press_elsewhere_closes_a_popup_before_the_input_that_follows`). An agent's press plays inside a frame,
+and for the other runtimes takes away the popups that were open as that frame began. A press its window
+refuses as it arrives, one that is closing for example, takes away nothing.
 The refresh is told the presentation's hit revision at the time its hit tests read tracks
 (`PipelineOwner::hit_revision`), so after a frame that changed nothing a resting pointer is not
 probed. A surface's binding is not part of that revision, since a rebind or a release already

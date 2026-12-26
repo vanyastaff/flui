@@ -143,7 +143,7 @@ fn every_popup_a_window_left_behind_is_told_of() {
 }
 
 /// A press in one window tells every popup of another, the last opened first, though one fails to
-/// hear, and still reaches what it was made on.
+/// hear, and still reaches what it was made on. A popup opened as another goes stays.
 ///
 /// Red-check: stop at the first failure, walk the popups as they opened, or let the failure end the
 /// press.
@@ -167,10 +167,18 @@ fn a_press_elsewhere_survives_a_popup_that_fails_to_hear() {
     host.attach(&pressed).expect("a fresh host has no root");
     let _ = host.pump(TICK);
     let handle = window.borrow().clone().expect("the root has a window");
+    let later = Rc::new(RefCell::new(None));
     let open = |name: &'static str| {
-        let log = Rc::clone(&heard);
+        let (log, later, opener) = (Rc::clone(&heard), Rc::clone(&later), handle.clone());
         let popup = handle.open_popup(move |_| {
             log.borrow_mut().push(name);
+            if name == "under" {
+                later.replace(
+                    opener
+                        .open_popup(|event| panic!("the press was before it: {event:?}"))
+                        .ok(),
+                );
+            }
             assert_ne!(name, "top", "no luck");
         });
         popup.expect("the window shows popups")
@@ -185,6 +193,7 @@ fn a_press_elsewhere_survives_a_popup_that_fails_to_hear() {
     assert!(std::panic::catch_unwind(press).is_err(), "it is raised");
     host.dispatch(PlatformInput::Pointer(up));
     assert_eq!(*heard.borrow(), ["top", "under", "press"]);
+    assert!(later.borrow().is_some(), "opened as another went");
 }
 
 /// The page of a popup, over `child`.

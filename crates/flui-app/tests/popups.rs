@@ -1,11 +1,11 @@
 //! What a running application's window reports of a popup reaches what opened
 //! it (ADR-0536 §4).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_app::Application;
-use flui_app::testing::{HeadlessPlatform, HeadlessRun, HeadlessRunHandle};
+use flui_app::testing::{AppRun, HeadlessPlatform, HeadlessRun, HeadlessRunHandle};
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_interaction::events::{PointerKind, make_down_event};
 use flui_interaction::pointer::HitTestBehavior;
@@ -14,9 +14,10 @@ use flui_platform::popup::{
     PlacementSide, PopupDismissal, PopupEvent, PopupGeneration, PopupPage, PopupPlacement,
 };
 use flui_platform::{PlatformInput, PlatformWindow as _};
+use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_view::{NewWindow, OpenWindow, WindowHandle, WindowPopup};
-use flui_widgets::{Listener, SizedBox};
+use flui_widgets::{Listener, RawButton, SizedBox, Text};
 
 /// A root that hands its window out.
 #[derive(Clone, StatefulView)]
@@ -247,4 +248,39 @@ fn a_press_elsewhere_closes_a_popup_before_the_input_that_follows() {
         *windows.log.borrow(),
         ["other pressed", "main's gone", "main pressed"]
     );
+}
+
+/// A press the development agent makes, which plays inside a frame of the pressed window and not as
+/// input of its own, takes away the popups of the other windows as the user's does.
+///
+/// Red-check: let `RuntimeWork::may_press` answer for input alone.
+#[test]
+fn a_press_of_the_agent_dismisses_the_popups_of_the_others() {
+    let (window, second) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(None)));
+    let (keep, root) = (Rc::clone(&second), Root(Rc::clone(&window)));
+    let application = Application::new().on_ready(move |_, windows| {
+        let windows = windows.expect("the desktop runner opens windows");
+        let window = windows.open(NewWindow::new().title("Other"), root.clone());
+        keep.replace(Some(window.expect("the runner admits the open")));
+    });
+    let taps = Rc::new(Cell::new(0));
+    let count = Rc::clone(&taps);
+    let button = RawButton::new(Text::new("Press")).on_pressed(move |_| count.set(count.get() + 1));
+    let platform = HeadlessPlatform::new().with_window_placement();
+    let run = AppRun::try_start(application, button, platform).expect("it starts");
+    let mut t = Tester::attach_any(run);
+    let other = t.connection_mut().next_window().expect("the second window");
+
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let handle = window.borrow().clone().expect("the root has a window");
+    let _popup = handle
+        .open_popup(move |event| log.borrow_mut().push(event))
+        .expect("the window shows popups");
+    t.tap(&find::button("Press"));
+    assert_eq!(taps.get(), 1);
+    let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+    assert_eq!(*heard.borrow(), [gone]);
+    drop(other);
+    t.finish();
 }
