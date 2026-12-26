@@ -23,6 +23,7 @@
 //! navigator, and the app builds on it.
 
 mod edit;
+mod guard;
 mod handle;
 mod level;
 mod nested;
@@ -49,6 +50,7 @@ pub mod __derive;
 /// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
 /// (ADR-0330 §1, ADR-0443 §1).
 pub use flui_macros::Routable;
+pub use guard::{Guard, Navigation, NavigationCause};
 pub use handle::{RouterError, RouterHandle};
 pub use nested::Nested;
 pub use outlet::{Outlet, OutletState};
