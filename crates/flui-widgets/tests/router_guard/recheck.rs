@@ -445,18 +445,28 @@ fn a_guard_that_fails_after_a_recheck_cut_leaves_the_cut_stack() {
     assert!(scoped.page(&Home).is_current());
 
     // It refuses the bottom entry, then fails on the floor.
-    let asked = Rc::new(Cell::new(0));
-    let counts = Rc::clone(&asked);
-    let (mut app, seen) = running(vec![Home, Admin], move |navigation| {
-        counts.set(counts.get() + 1);
+    let mut scoped = Scoped::open(None, |to| match to {
+        Home => panic!("the guard fails"),
+        _ => Guard::Allow,
+    });
+    scoped.recheck_fails();
+    assert_eq!(
+        scoped.seen.stack(),
+        [Home, Admin, Users],
+        "nothing was decided"
+    );
+
+    let (mut app, seen) = running(vec![shop(ShopRoute::Front)], |navigation| {
         assert!(navigation.cause() != NavigationCause::Floor, "it fails");
         Guard::Refuse
     });
     let router = seen.router();
+    let front = seen.shop_pages.borrow()[0].1.clone();
+    assert!(front.is_current());
     assert!(catch_unwind(AssertUnwindSafe(|| router.recheck())).is_err());
     app.settle();
-    assert_eq!(asked.get(), 2, "the bottom entry, and the floor");
-    assert_eq!(router.stack(), [], "the blank page is shown");
+    assert_eq!(router.stack(), []);
+    assert!(!front.is_current(), "the blank page is shown");
 }
 
 #[test]
@@ -486,4 +496,116 @@ fn a_page_pushed_as_a_recheck_dismisses_a_popup_stays() {
     assert_eq!(scoped.seen.stack(), [Home, Login]);
     assert!(scoped.page(&Login).is_current());
     drop(popup);
+}
+
+/// A popup whose code runs `popped` as it is popped, or nothing.
+fn popup_that(popped: Option<Rc<dyn Fn()>>) -> PopupRoute<u32> {
+    PopupRoute::new(move |_, _, _| {
+        let square = SizedBox::new(5.0, 5.0);
+        let Some(popped) = popped.clone() else {
+            return square.boxed();
+        };
+        PopScope::new(square)
+            .on_pop_invoked(move |_ctx, _did_pop| popped())
+            .boxed()
+    })
+}
+
+#[test]
+fn a_recheck_cut_in_a_run_takes_every_popup_of_the_page() {
+    let (front, vip) = (shop(ShopRoute::Front), shop(ShopRoute::Vip));
+    for pushes in [false, true] {
+        let (mut app, seen, signed_out) =
+            rechecked(&[Home, front.clone(), vip.clone()], |to| match to {
+                AppRoute::Shop(shop) if **shop == ShopRoute::Vip => Guard::Refuse,
+                _ => Guard::Allow,
+            });
+        let router = seen.router();
+        let page = |of: ShopRoute| {
+            let pages = seen.shop_pages.borrow();
+            let page = pages.iter().rfind(|(route, _)| *route == of);
+            page.expect("the page was built").1.clone()
+        };
+        let vip_page = page(ShopRoute::Vip);
+        // Both open above the shell. The one on top goes first, and fails, or
+        // pushes a page over the other.
+        let below = vip_page.push_popup(popup_that(None)).expect("current");
+        app.settle();
+        let pushed = router.clone();
+        let popped: Rc<dyn Fn()> = Rc::new(move || {
+            if pushes {
+                assert_eq!(pushed.push(Login), Ok(()));
+            } else {
+                fails();
+            }
+        });
+        let above = vip_page.push_popup(popup_that(Some(popped)));
+        let above = above.expect("current");
+        app.settle();
+        signed_out.set(true);
+        let answered = catch_unwind(AssertUnwindSafe(|| router.recheck()));
+        app.settle();
+        assert_eq!(resolved(above), Poll::Ready(None));
+        assert_eq!(resolved(below), Poll::Ready(None), "it goes too");
+        if pushes {
+            assert_eq!(answered.expect("nothing fails"), Ok(Recheck::Cut));
+            assert_eq!(seen.stack(), [Home, front.clone(), Login]);
+            assert_eq!(router.pop(), Ok(true));
+            app.settle();
+        } else {
+            assert!(answered.is_err());
+        }
+        assert_eq!(seen.stack(), [Home, front.clone()]);
+        assert!(page(ShopRoute::Front).is_current());
+    }
+}
+
+#[test]
+fn a_page_pushed_as_the_whole_stack_leaves_stands_in_for_the_floor() {
+    let mut scoped = Scoped::open(None, to_login);
+    let router = scoped.seen.router();
+    let pushes = router.clone();
+    let popped: Rc<dyn Fn()> = Rc::new(move || assert_eq!(pushes.push(Page { n: 1 }), Ok(())));
+    let popup = scoped.page(&Users).push_popup(popup_that(Some(popped)));
+    let popup = popup.expect("current");
+    scoped.app.settle();
+    scoped.signed_out.set(true);
+    // The guard sends the pushed page to `Login`, which stays the one page.
+    assert_eq!(router.recheck(), Ok(Recheck::Cut));
+    scoped.app.settle();
+    assert_eq!(resolved(popup), Poll::Ready(None));
+    assert_eq!(router.stack(), [Login]);
+    assert!(scoped.page(&Login).is_current());
+    assert_eq!(router.pop(), Ok(false));
+}
+
+#[test]
+fn a_waker_that_fails_as_the_whole_stack_leaves_keeps_no_page() {
+    struct Fails;
+    impl std::task::Wake for Fails {
+        fn wake(self: std::sync::Arc<Self>) {
+            panic!("the waker fails");
+        }
+    }
+    let mut scoped = Scoped::open(None, |to| match to {
+        Login => Guard::Allow,
+        _ => Guard::Refuse,
+    });
+    let router = scoped.seen.router();
+    let result = router.push_for_result::<u32>(Page { n: 1 });
+    scoped.app.settle();
+    let mut result = std::pin::pin!(result.expect("admitted"));
+    let waker = Waker::from(std::sync::Arc::new(Fails));
+    let mut context = Context::from_waker(&waker);
+    assert!(result.as_mut().poll(&mut context).is_pending());
+
+    scoped.recheck_fails();
+    assert_eq!(router.stack(), []);
+    assert_eq!(router.push(Login), Ok(()));
+    scoped.app.settle();
+    assert_eq!(router.stack(), [Login]);
+    assert!(scoped.page(&Login).is_current());
+    let back = scoped.app.navigate(NavigationOp::Pop);
+    assert_eq!(back, Err(NavigationRefused::NothingToPop));
+    assert_eq!(router.stack(), [Login]);
 }

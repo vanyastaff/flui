@@ -73,7 +73,7 @@ impl<R: Routable> RouterShared<R> {
     /// Pop the popups that cover the `Outlet` of the innermost of `runs`:
     /// those above the top page of the outer navigator and of the `Outlet` of
     /// each run above it, outermost first. Whether there was one.
-    pub(super) fn dismiss_above(&self, outer: &NavigatorHandle, runs: &[RunKey]) -> bool {
+    fn dismiss_above(&self, outer: &NavigatorHandle, runs: &[RunKey]) -> bool {
         let above = runs.split_last().map_or(&[][..], |(_, above)| above);
         let mut dismissed = false;
         let mut dismiss = |navigator: &NavigatorHandle| {

@@ -3,7 +3,7 @@
 //! `Outlet` one page per entry of the run in no run inside it and one shell
 //! per run inside it (ADR-0443 §2).
 //!
-//! An edit builds the pages it adds ([`RouterShared::prepare`]), commits the
+//! An edit builds the pages it adds ([`RouterShared, blank_route::prepare`]), commits the
 //! entries, then brings each navigator to what the entries say it shows
 //! ([`RouterShared::sync`]): the pages both share
 //! from the bottom stay, a page added on top is pushed, a top page replaced
@@ -24,7 +24,7 @@ use smallvec::SmallVec;
 
 use super::level::{LevelHost, NestedValue, RootLevel, RouteValue};
 use super::routable::Routable;
-use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
+use super::router::{RouterEntry, RouterRetiredValues, RouterShared, blank_route};
 use super::run::{
     LeaveResult, LevelPage, PageContent, PushedPage, RunKey, RunPath, RunPlacement, RunRecord,
     RunScopeData, ShellContent, ShellRoute, Shown,
@@ -752,6 +752,23 @@ impl<R: Routable> RouterShared<R> {
         })
     }
 
+    /// Show the blank page on the outer `navigator` in place of everything there.
+    /// Whether a page or a popup moved.
+    fn show_blank(&self, navigator: &NavigatorHandle) -> bool {
+        let leaving = navigator.present_route_ids();
+        if self.blank_page().is_some_and(|blank| leaving == [blank]) {
+            return false;
+        }
+        navigator.replace_tail(None, Vec::new(), blank_route(), |ids| {
+            let mut pages = self.pages.borrow_mut();
+            for id in &leaving {
+                pages.remove(id);
+            }
+            pages.extend(ids.into_iter().map(|id| (id, Shown::Blank)));
+        });
+        true
+    }
+
     /// Bring `navigator`, mounted, the outer one or the one `level` placed,
     /// to what the entries say it shows, taking each page from `prepared` and
     /// building one it lacks there: a page observers asked for after the edit
@@ -777,7 +794,7 @@ impl<R: Routable> RouterShared<R> {
             }
             let desired = self.desired(key);
             if desired.is_empty() {
-                return moved;
+                return moved || (key.is_none() && self.show_blank(navigator));
             }
             let current = self.shown_on(navigator);
             let common = current
