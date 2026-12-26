@@ -51,6 +51,7 @@ use super::super::wire::{
 };
 use super::cursors::show_cursor;
 use super::grab::let_go_on_leave;
+use super::popups::Pointed;
 use super::{
     MAX_TABLETS, MAX_TOOLS, POINTER_FRAMES, PointerObjects, Shared, Wire, arrival, frame_event,
     gesture_objects, release_keyboard, release_pointer, shared_of, surface_key,
@@ -260,14 +261,18 @@ impl Dispatch<WlPointer, PointerData> for WaylandState {
                 surface_x,
                 surface_y,
             } => {
-                let Some(key) = shared.surface_of(&surface) else {
+                let Some(Pointed {
+                    surface: key,
+                    window: shown_by,
+                }) = shared.pointed(&surface)
+                else {
                     return;
                 };
                 let (cursor, scale) = shared
                     .windows
                     .borrow()
                     .iter()
-                    .find(|window| surface_key(window.id) == key)
+                    .find(|window| surface_key(window.id) == shown_by)
                     .map_or((Cursor::Icon(CursorIcon::Default), 1.0), |window| {
                         (window.cursor.clone(), (window.scale)())
                     });
@@ -279,11 +284,11 @@ impl Dispatch<WlPointer, PointerData> for WaylandState {
                         .filter_map(|seat| seat.pointer.as_mut())
                     {
                         if held.pointer == *pointer {
-                            held.focus = Some((key, serial));
+                            held.focus = Some((shown_by, serial));
                             held.focus_surface = Some(surface.clone());
                         }
                     }
-                    show_cursor(shared, &mut objects, key, &cursor, scale);
+                    show_cursor(shared, &mut objects, shown_by, &cursor, scale);
                 }
                 if let Some((frame, seat)) = shared.content_frame(pointer) {
                     frame.content_moved(&seat, surface_x, surface_y);
@@ -583,7 +588,7 @@ impl Dispatch<WlTouch, TouchData> for WaylandState {
                 x,
                 y,
             } => {
-                let Some(key) = shared.surface_of(&surface) else {
+                let Some(Pointed { surface: key, .. }) = shared.pointed(&surface) else {
                     return;
                 };
                 shared.record_input(data.seat, serial, surface);
@@ -632,7 +637,7 @@ impl Dispatch<ZwpPointerGesturePinchV1, GestureData> for WaylandState {
         };
         let (time, wire) = match event {
             zwp_pointer_gesture_pinch_v1::Event::Begin { time, surface, .. } => {
-                let Some(surface) = shared.surface_of(&surface) else {
+                let Some(Pointed { surface, .. }) = shared.pointed(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), PinchWire::Begin { surface })
@@ -692,7 +697,7 @@ impl Dispatch<ZwpPointerGestureSwipeV1, GestureData> for WaylandState {
                 fingers,
                 ..
             } => {
-                let Some(surface) = shared.surface_of(&surface) else {
+                let Some(Pointed { surface, .. }) = shared.pointed(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), SwipeWire::Begin { surface, fingers })
@@ -735,7 +740,7 @@ impl Dispatch<ZwpPointerGestureHoldV1, GestureData> for WaylandState {
         };
         let (time, wire) = match event {
             zwp_pointer_gesture_hold_v1::Event::Begin { time, surface, .. } => {
-                let Some(surface) = shared.surface_of(&surface) else {
+                let Some(Pointed { surface, .. }) = shared.pointed(&surface) else {
                     return;
                 };
                 (arrival(Some(time)), HoldWire::Begin { surface })
@@ -891,7 +896,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
                 return;
             }
             zwp_tablet_tool_v2::Event::ProximityIn { surface, .. } => {
-                let Some(surface) = shared.surface_of(&surface) else {
+                let Some(Pointed { surface, .. }) = shared.pointed(&surface) else {
                     return;
                 };
                 ToolWire::ProximityIn { surface }

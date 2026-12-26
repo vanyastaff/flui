@@ -40,6 +40,9 @@ const WM_BASE_VERSION: u32 = 6;
 /// compositor says when it suspends a toplevel: one it does not show,
 /// covered by other windows among the reasons xdg-shell names.
 pub(crate) const SUSPENSION_VERSION: u32 = 6;
+/// The `xdg_wm_base` version from which a popup is placed again, by its window or as the
+/// compositor moves what is under it.
+pub(crate) const POPUP_VERSION: u32 = 3;
 /// The newest `wl_output`; the loop binds every output only so that a
 /// surface's `enter` and `leave` name one.
 const OUTPUT_VERSION: u32 = 4;

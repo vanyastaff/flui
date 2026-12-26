@@ -681,6 +681,9 @@ pub struct SeatAssembly {
     pinches: Vec<PinchState>,
     swipes: Vec<SwipeState>,
     holds: Vec<RestingState>,
+    /// Where on a surface the page it shows starts, for one that starts past the corner: a
+    /// popup, whose surface has room for its shadow.
+    corners: Vec<(NativeSurface, (f64, f64))>,
 }
 
 /// The output of one wire event.
@@ -702,7 +705,24 @@ impl SeatAssembly {
             pinches: Vec::new(),
             swipes: Vec::new(),
             holds: Vec::new(),
+            corners: Vec::new(),
         }
+    }
+
+    /// Points on `surface` count from `corner` of it, in its logical pixels, until it goes.
+    pub fn starts_at(&mut self, surface: NativeSurface, corner: (f64, f64)) {
+        self.corners.retain(|(held, _)| *held != surface);
+        self.corners.push((surface, corner));
+    }
+
+    /// `reading` at the point `(x, y)` of its surface.
+    fn at(&self, reading: NativeReading, (x, y): (f64, f64)) -> NativeReading {
+        let corner = self
+            .corners
+            .iter()
+            .find(|(held, _)| *held == reading.surface);
+        let (left, top) = corner.map_or((0.0, 0.0), |(_, corner)| *corner);
+        reading.at_logical(x - left, y - top)
     }
 
     /// The kinds of the devices present.
@@ -866,6 +886,7 @@ impl SeatAssembly {
         self.pinches.retain(|pinch| pinch.surface != surface);
         self.swipes.retain(|swipe| swipe.resting.surface != surface);
         self.holds.retain(|hold| hold.surface != surface);
+        self.corners.retain(|(held, _)| *held != surface);
     }
 
     // ---- Pointers -------------------------------------------------------
@@ -906,9 +927,8 @@ impl SeatAssembly {
                 state.surface = Some(surface);
                 state.position = (x, y);
                 state.fingers = false;
-                let reading = self
-                    .mouse_reading(device, surface, ReadingAction::Enter, time)
-                    .at_logical(x, y);
+                let reading = self.mouse_reading(device, surface, ReadingAction::Enter, time);
+                let reading = self.at(reading, (x, y));
                 self.decode(&reading, &mut out);
             }
             PointerWire::Leave => {
@@ -951,9 +971,8 @@ impl SeatAssembly {
                 let Some(surface) = state.surface else {
                     return out;
                 };
-                let reading = self
-                    .mouse_reading(device, surface, ReadingAction::Move, time)
-                    .at_logical(x, y);
+                let reading = self.mouse_reading(device, surface, ReadingAction::Move, time);
+                let reading = self.at(reading, (x, y));
                 self.decode(&reading, &mut out);
             }
             PointerWire::Button { code, pressed } => {
@@ -1214,7 +1233,7 @@ impl SeatAssembly {
             let mut reading = touch_reading(device, surface, step.id, step.action, step.time)
                 .with_modifiers(self.modifiers_of(device));
             if let Some((x, y)) = step.position {
-                reading = reading.at_logical(x, y);
+                reading = self.at(reading, (x, y));
             }
             if let Some((_, size)) = shapes.iter().find(|(id, _)| *id == step.id) {
                 reading = reading.with_sensors(RawSensors {
@@ -1333,12 +1352,15 @@ impl SeatAssembly {
         };
         let mut readings: SmallVec<[NativeReading; 6]> = SmallVec::new();
         if frame.entered.is_some() {
-            readings.push(reading(ReadingAction::Enter).at_logical(x, y));
+            readings.push(self.at(reading(ReadingAction::Enter), (x, y)));
         }
         if frame.down {
-            readings.push(reading(ReadingAction::Press(PointerButton::PRIMARY)).at_logical(x, y));
+            readings.push(self.at(
+                reading(ReadingAction::Press(PointerButton::PRIMARY)),
+                (x, y),
+            ));
         } else if frame.moved {
-            readings.push(reading(ReadingAction::Move).at_logical(x, y));
+            readings.push(self.at(reading(ReadingAction::Move), (x, y)));
         }
         for (code, pressed) in frame.buttons {
             let button = button_of(code);
@@ -1390,12 +1412,13 @@ impl SeatAssembly {
         action: ReadingAction,
         time: WireTime,
     ) -> NativeReading {
-        NativeReading::new(contact, PointerKind::Trackpad, action, time.reading_time())
-            .on(state.surface)
-            .from_device(state.device)
-            .with_primary(true)
-            .with_modifiers(self.modifiers_of(pointer))
-            .at_logical(state.at.0, state.at.1)
+        let reading =
+            NativeReading::new(contact, PointerKind::Trackpad, action, time.reading_time())
+                .on(state.surface)
+                .from_device(state.device)
+                .with_primary(true)
+                .with_modifiers(self.modifiers_of(pointer));
+        self.at(reading, state.at)
     }
 
     /// A swipe: its steps go on the fingers' travel, while the cursor stays
@@ -1629,8 +1652,8 @@ impl SeatAssembly {
             .on(pinch.surface)
             .from_device(device)
             .with_primary(true)
-            .with_modifiers(self.modifiers_of(pointer))
-            .at_logical(pinch.focal.0, pinch.focal.1);
+            .with_modifiers(self.modifiers_of(pointer));
+            let reading = self.at(reading, pinch.focal);
             self.decode(&reading, &mut out);
         }
         out
