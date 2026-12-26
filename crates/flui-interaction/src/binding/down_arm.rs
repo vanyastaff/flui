@@ -57,6 +57,7 @@ impl GestureBinding {
                     .expect("BUG: a Down hit-tests its position once");
                 match catch(|| hit_test_fn(position)) {
                     Ok(DownHit::Unanswered) => (HitTestResult::new(), None),
+                    Ok(DownHit::ScrollFed(path)) => (path, None),
                     Ok(DownHit::Answered {
                         path,
                         enclosing,

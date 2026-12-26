@@ -364,6 +364,34 @@ fn a_page_out_of_the_tree_is_no_popup_root() {
     assert_eq!(shown(&run), [(menu, first), (submenu, second)]);
 }
 
+/// A surface starts where the page it shows does, in the page's scale: the window's at the root,
+/// and a popup's at its page. A node out of the tree is on neither.
+///
+/// Red-check: answer the identity for a node whatever it stands under, and the detached content
+/// and the window without a root are placed.
+#[test]
+fn a_surface_is_placed_by_the_page_it_shows() {
+    let mut run = run();
+    let ids = ["content", "popup", "ink"].map(|label| run.id(label));
+    let placed = |run: &FrameRun| {
+        ids.map(|node| {
+            let to_root = run.owner().surface_to_root(node)?;
+            Some(to_root.transform_point(10.0, 20.0))
+        })
+    };
+    let on_page = Some((PAGE.left() + 5.0, PAGE.top() + 10.0));
+    assert_eq!(placed(&run), [Some((10.0, 20.0)), on_page, on_page]);
+
+    let root = run.owner().root_id();
+    run.owner_mut().set_root_id(None);
+    assert_eq!(placed(&run), [None; 3], "without a root");
+    run.owner_mut().set_root_id(root);
+
+    run.owner_mut()
+        .set_render_children(root.expect("the window has a root"), &[]);
+    assert_eq!(placed(&run), [None; 3], "out of the tree");
+}
+
 /// A page with no place yet is laid out, and is on no surface, under no pointer and before no
 /// screen reader.
 #[test]

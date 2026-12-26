@@ -38,6 +38,7 @@ use crate::interaction::{
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
 use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
+use crate::surface_point::surface_point_in_root;
 use crate::{
     Align, ColoredBox, Column, ConstrainedBox, DecoratedBox, ExcludeSemantics, IntrinsicWidth,
     NoFit, Padding, PlacementAlignment, PlacementSide, PopupOrigin, PopupPlacement, SelectionMenu,
@@ -220,7 +221,10 @@ impl Presenter {
         let overlay = navigator.overlay().render_id();
         let owner = self.owner.as_ref();
         let in_root = match pointer {
-            Some(at) => Some(Rect::from_ltwh(at.dx, at.dy, 0.0, 0.0)),
+            Some(at) => owner
+                .and_then(|owner| surface_point_in_root(owner, &self.anchor, at))
+                .or(Some(at))
+                .map(|at| Rect::from_ltwh(at.dx, at.dy, 0.0, 0.0)),
             None => owner.and_then(|owner| {
                 let area = self.anchor.get()?;
                 owner

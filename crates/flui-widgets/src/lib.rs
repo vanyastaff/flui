@@ -134,6 +134,7 @@ mod scene3d_view;
 mod scroll;
 mod semantics;
 mod stack;
+mod surface_point;
 mod swipe;
 mod text;
 mod transitions;

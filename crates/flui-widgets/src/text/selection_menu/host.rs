@@ -236,7 +236,7 @@ impl MenuHost {
     }
 
     /// Opens the popup with the items offered now, raised by `cause` at
-    /// `position` in root coordinates. Returns whether it opened.
+    /// `position` on the surface that shows the owner. Returns whether it opened.
     pub(crate) fn open(
         &self,
         ctx: &mut EventContext<'_>,

@@ -319,8 +319,9 @@ fn demands(chain: &[ImageFilterPass], output: Rect<f64>) -> Result<SmallVec<[Rec
     Ok(demands)
 }
 
-/// The largest root coordinate a backdrop frame's edge may take.
-const MAX_FRAME_EDGE: f64 = 16_777_216.0;
+/// The largest root coordinate the edge of a filter's frame may take: the last at which `f32` holds
+/// every whole pixel.
+pub(crate) const MAX_FRAME_EDGE: f64 = 16_777_216.0;
 
 /// Where `step` carries content that lies in `support`, inside its output
 /// `demand`.
