@@ -969,3 +969,46 @@ fn a_page_asked_its_type_over_its_own_history_keeps_what_its_route_moved() {
     ));
     assert_eq!(router.stack().len(), 2, "with no history, the page stays");
 }
+
+#[test]
+fn a_go_takes_a_page_off_however_long_its_own_history() {
+    // 64 entries are popped one by one and the page after them; a page with
+    // more is removed, which its scope does not hear as a pop.
+    for (entries, heard) in [(64, 1), (65, 0), (100, 0)] {
+        let pops = Rc::new(Cell::new(0));
+        let sink = Rc::new(RefCell::new(None));
+        let handles = Rc::new(RefCell::new(None));
+        let router = Router::new(Asked::Home, {
+            let (pops, sink) = (Rc::clone(&pops), Rc::clone(&sink));
+            let handles = Rc::clone(&handles);
+            move |route: &Asked, ctx: &dyn BuildContext| {
+                if *route == Asked::Home {
+                    *handles.borrow_mut() = Router::<Asked>::of(ctx).ok();
+                    return SizedBox::new(10.0, 10.0).boxed();
+                }
+                let pops = Rc::clone(&pops);
+                PopScope::new(HandleProbe {
+                    sink: Rc::clone(&sink),
+                })
+                .on_pop_invoked(move |_ctx, _| pops.set(pops.get() + 1))
+                .boxed()
+            }
+        });
+        let mut t = Tester::mount(router);
+        settle(&mut t);
+        let handle = handles.borrow().clone().expect("the root was built");
+        // Two of them, one over the other: each has the whole bound.
+        let mut added = Vec::new();
+        for page in [Asked::First, Asked::Second] {
+            assert_eq!(handle.push(page), Ok(()));
+            settle(&mut t);
+            let local = sink.borrow().clone().expect("the page has a history");
+            added.extend((0..entries).map(|_| local.add(LocalHistoryEntry::new())));
+        }
+        assert_eq!(handle.go("/"), Ok(()));
+        settle(&mut t);
+        assert_eq!(handle.stack(), [Asked::Home], "{entries} entries");
+        assert_eq!(pops.get(), 2 * heard, "{entries} entries");
+        drop(added);
+    }
+}
