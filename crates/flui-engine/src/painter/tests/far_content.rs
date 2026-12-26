@@ -46,7 +46,7 @@ fn filtered(passes: &[ImageFilterPass], clip: Option<Rect<f64>>, [x, y]: [f64; 2
 /// however far the content goes on: beside the viewport, above it and past its corner, inside a
 /// clip, and under the steps after the blur.
 ///
-/// Red-check: leave out the frame of its own `queue_image_filter` gives the input of a clamped
+/// Red-check: leave out the frame of its own `FilterPlan` gives the input of a clamped
 /// blur, and the layer is dropped once its content is a viewport away; give it to a chain of one
 /// tiled blur alone, and the chain of two is.
 #[test]
