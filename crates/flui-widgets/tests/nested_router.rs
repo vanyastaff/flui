@@ -969,3 +969,19 @@ fn a_page_asked_its_type_over_its_own_history_keeps_what_its_route_moved() {
     ));
     assert_eq!(router.stack().len(), 2, "with no history, the page stays");
 }
+
+#[test]
+fn a_go_takes_a_page_off_however_long_its_own_history() {
+    let (mut t, router, page, local) = open_asked();
+    let _entries: Vec<_> = (0..100)
+        .map(|_| local.add(LocalHistoryEntry::new()))
+        .collect();
+    assert_eq!(router.go("/"), Ok(()));
+    settle(&mut t);
+    assert_eq!(router.stack(), [Asked::Home]);
+    assert_eq!(
+        page.pop(),
+        Err(PageError::Gone),
+        "the page left with its entry"
+    );
+}
