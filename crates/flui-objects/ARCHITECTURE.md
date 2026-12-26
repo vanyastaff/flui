@@ -139,6 +139,30 @@ when the painter keeps its existing glyph layout. The mounted widget row
 published labels, nested overrides, empty labels, replacement identity and
 unchanged text geometry.
 
+A placeholder speaks nothing. What the child at it reads is the child's own node, read where the
+placeholder stands (below), and a paragraph whose spans hold a measured one publishes its text in
+regions rather than as one label, also at a width whose ellipsis hides the child, so a resize
+retires no node.
+
+### A paragraph shows the children its layout has room for
+
+The n-th measured `PlaceholderSpan` of the spans is the box of the n-th child (ADR-0452 §2, §5).
+Layout measures each child once under the paragraph's own width, breaks the lines around the sizes
+and places the children where the painter answers their boxes are; intrinsics and the dry layout ask
+the children the same way without laying them out. `InlineParts` (`src/shown.rs`) records which of
+them have a place. Paint, the hit test and the semantics visit read it, so a child that `max_lines`
+or an ellipsis takes is in none of the three, and the ones after it are untouched. A count of
+children other than that of the placeholders fails the layout with both numbers, and a layout that
+fails shows no child.
+
+**Read among the text.** The text is cut after each measured placeholder's character, and each piece
+is a region of `SemanticsRegions::among_children` read before the child whose character it ends with.
+Every region of a paragraph is in that list, with children or without, so the first child a text
+gains moves no node before it to another identity. The highlight of a selection is painted once more
+over a selected child, which would cover the one behind the glyphs.
+
+**Tests:** `harness/inline_children.rs`, and in `flui-widgets` `inline_content.rs`.
+
 ### A paragraph's links are parts of its hit and nodes of their own
 
 A paragraph keeps its links and its selection in one `Interaction`, made by the first setter
@@ -176,7 +200,10 @@ tells its `ShownLinksListener` which links have a glyph that is shown, so a link
 the links change, even where the glyphs do not, since the listener is told by
 a link's place in the text. A link whose children all set their own links covers no content
 (`TextSpan::link_covers_content`): it is no link at all, neither numbered nor
-routed. A textless span's semantics label has no glyphs of its own, so its
+routed. A link that holds only a placeholder is one: it is tapped, hovered, focused and ringed over
+the placeholder's box, except where the child there takes the tap, and is named by its span's label.
+Placeholders cut a link too, and of a link that has words only the parts with words are links to
+read (`harness_paragraph_reads_a_link_by_its_words`). A textless span's semantics label has no glyphs of its own, so its
 node is bounded by the paragraph and still read in its place. The widget rows
 `a_tap_on_a_link_reaches_on_link_at_the_current_text_scale`,
 `a_link_shows_a_pointing_hand_and_a_span_its_own_cursor` and

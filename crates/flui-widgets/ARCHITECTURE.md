@@ -4481,6 +4481,21 @@ intrinsics measure the same resolved sizes as its layout.
 `the_system_text_scale_grows_each_span_once` pins this under the runtime's root
 policy, with no provider of the test's own.
 
+A `Text` or a `RichText` holds a span tree and the widgets of its measured placeholders as one
+`InlineContent`, which only an `InlineContentBuilder` fills, so no caller pairs the two (ADR-0452 §8).
+The widgets are the children of the paragraph's own element: `Text` answers them from
+`RenderViewState::children`. Each reads the ambient sizing itself, so its text is scaled once
+(`text_inside_an_inline_widget_is_scaled_once`). A widget has no equality, so two texts are equal only
+where they hold the same list of widgets, and one whose widgets were built anew is rebuilt
+(`a_text_with_inline_children_is_rebuilt_when_its_children_are_built_anew`).
+
+Under a `SelectionArea` a `Text` puts a scope around each of its widgets that names the text and the
+widget's ordinal, and a `Text` inside registers with it. `ReadingOrder` (`text/selection_area/order.rs`)
+is the one owner of where two positions fall: a nested text stands in its placeholder's character, and
+what is covered, highlighted, copied, and stepped to by a key is read from that order (ADR-0452 §6;
+`tests/selection_area_nested.rs`). A text that a `GlobalKey` moves into an area or out of one gains or
+loses those scopes, so the widgets among its words are built anew.
+
 `Icon` resolves its square and glyph from one logical size. Its default stays
 fixed; `IconThemeData::apply_text_scaling` opts both into the nearest inherited
 policy, including an explicit icon-size override. `RenderIcon` resolves during

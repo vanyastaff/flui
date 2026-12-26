@@ -1648,6 +1648,10 @@ path. `RenderIntrinsicWidth`/`RenderIntrinsicHeight` build child constraints in 
 parameterized by an intrinsic closure and call it from all three passes:
 IntrinsicWidth forces width to the intrinsic whenever
 width is not tight, queries with the raw cross-axis maximum, and steps before clamping.
+`BoxIntrinsicsContext` answers the other way round as well: `child_dry_layout` and `child_dry_baseline`
+measure a child dry inside an intrinsic computation, for a height that depends on how a line breaks
+around the child, as a paragraph's with widgets among its words does (ADR-0452 §5;
+`an_intrinsic_height_measures_a_child_dry_in_a_query_and_in_a_layout`).
 
 **Why.** Approximating the intrinsic with a loose dry layout gives the wrong answer for exactly
 the width-filling children these proxies exist for, breaking dry == committed.

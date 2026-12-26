@@ -13,6 +13,11 @@
 //! [`RichText`](crate::RichText) reads no area, as Flutter's reads none
 //! (`flutter/flutter@3.50.1`, `packages/flutter/lib/src/widgets/text.dart`).
 //!
+//! A text in a widget among another's words names that text and the widget's
+//! place in it ([`InlineHost`](order::InlineHost)), read from the scope the
+//! outer `Text` puts around the widget, and stands there in the one order the
+//! area reads its texts in (`order`, ADR-0452 §6).
+//!
 //! [anchor]: SemanticsAnchor
 
 mod controller;
@@ -70,7 +75,8 @@ use flui_view::handler::ref_callback;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SelectedText {
-    /// The selected text, with the texts it spans joined by `'\n'`.
+    /// The selected text: a `'\n'` between two texts, and a text inside a widget among another's
+    /// words in its place there, with nothing for the widget itself.
     pub text: String,
 }
 
@@ -123,6 +129,12 @@ type SelectionCallback = Rc<dyn Fn(&mut EventContext<'_>, &SelectionChange)>;
 /// out. A selection runs from one text to another in the order the published
 /// document reads them, and every text between its two ends is selected
 /// whole.
+///
+/// A text inside a widget that stands among another text's words
+/// ([`InlineContentBuilder::widget`](crate::InlineContentBuilder::widget)) is
+/// selected, copied and stepped through where the widget stands in the
+/// sentence; a widget with no text is one character to the keys and leaves
+/// nothing in the copy.
 ///
 /// Assistive technology reads the texts by character and word and moves the
 /// selection (ADR-0214): the area is a `Document` node that publishes the

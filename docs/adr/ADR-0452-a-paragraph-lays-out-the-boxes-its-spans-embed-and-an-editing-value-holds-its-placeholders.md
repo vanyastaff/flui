@@ -869,7 +869,7 @@ A nested text is selected, highlighted and copied where it stands in its paragra
 line break on either side of it.
 
 ```rust
-// crates/flui-widgets/src/text/selection_area/mod.rs
+// crates/flui-widgets/src/text/selection_area/order.rs, and ScopeData in mod.rs
 /// The text an inline child stands in, and the child's ordinal among that text's measured
 /// placeholders.
 #[derive(Clone, PartialEq)]
@@ -1003,7 +1003,7 @@ one font size is not built until an application asks for it.
 ```rust
 // crates/flui-widgets/src/text/inline_content.rs
 /// A span tree with the child of each of its measured placeholders, in ordinal order.
-pub struct InlineContent { /* span: InlineSpan, children: Rc<[BoxedView]>: private */ }
+pub struct InlineContent { /* span: InlineSpan, children: Option<Rc<[BoxedView]>>: private */ }
 
 impl From<TextSpan> for InlineContent { /* no children */ }
 impl From<InlineSpan> for InlineContent { /* no children */ }
