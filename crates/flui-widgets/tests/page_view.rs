@@ -1750,7 +1750,11 @@ fn a_held_pager_settles_whatever_changes_above_it() {
             .expect("mounted")
             .schedule(RebuildReason::StateChange);
         t.pump_for(Duration::from_millis(16));
-        if above != Above::Arena {
+        if above == Above::Arena {
+            t.settle();
+            let page = view.controller.page();
+            assert_eq!(page, Some(0.0), "the replaced hold let it go");
+        } else {
             let page = view.controller.page();
             assert_eq!(page, Some(held), "{above:?}: the press still holds it");
         }
