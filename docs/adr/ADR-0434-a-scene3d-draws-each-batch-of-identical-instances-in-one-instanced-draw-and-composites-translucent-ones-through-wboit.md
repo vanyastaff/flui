@@ -104,7 +104,7 @@ adds, alpha multiplies by one minus the source's), since GLES 3.0 and WebGL2 hav
 for all of a pass's targets. The cards' resolve pipeline composites them over the resolved colour.
 A multisampled scene accumulates at 4x and resolves the
 two targets; where those formats cannot multisample, a scene with translucent instances draws at
-1x. `PbrPipelineSet { cull, twosided, wboit }` replaces the blend pipelines, one for one.
+1x. One set of pipelines per sample count (opaque, culled or not, and translucent) replaces the blend pipelines, one for one.
 
 ### Consequences
 
