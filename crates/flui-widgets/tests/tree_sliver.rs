@@ -618,6 +618,56 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
     t.finish();
 }
 
+/// A tree told which rows are selected publishes it on each row's tree item: the selected
+/// row is announced as selected and every other row as not, and a new rule moves it. A tree
+/// told nothing publishes no selection.
+///
+/// Red-check: leave the rule off the tree item (no row is selected), or put it only on the
+/// rows the rule picks (the others carry no state).
+#[test]
+fn a_tree_row_publishes_whether_it_is_selected() {
+    let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
+    let controller = TreeSliverController::new();
+    let scroll = ScrollController::new();
+    let app = |selected: &'static str| {
+        scrolled(
+            tree(&source, &controller)
+                .duration(Duration::ZERO)
+                .selected(move |node: &String| node == selected),
+            &scroll,
+        )
+    };
+    let mut t = Tester::mount(app("A1"));
+    t.pump();
+    let selected =
+        |t: &mut Tester| ["A", "A1", "A2", "B"].map(|name| t.read(&find::text(name)).selected);
+    assert_eq!(
+        selected(&mut t),
+        [Some(false), Some(true), Some(false), Some(false)],
+        "A1 is the selected row"
+    );
+
+    t.replace_root(app("B"));
+    t.pump();
+    assert_eq!(
+        selected(&mut t),
+        [Some(false), Some(false), Some(false), Some(true)],
+        "the selection moves to B"
+    );
+
+    t.replace_root(scrolled(
+        tree(&source, &controller).duration(Duration::ZERO),
+        &scroll,
+    ));
+    t.pump();
+    assert_eq!(
+        selected(&mut t),
+        [None; 4],
+        "a tree with no rule publishes no selection"
+    );
+    t.finish();
+}
+
 /// A1 expands inside A, then A and B collapse in one frame, and A1 is turned back before its
 /// reveal ends, so it ends after theirs: A's and B's settle on one tick, A's rows leave with
 /// A1's reveal, and B's rows leave too, though A1's reveal, older than both, was dropped while

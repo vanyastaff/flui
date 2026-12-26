@@ -15,7 +15,8 @@
 //!
 //! Each row carries its node's key, so its element and state follow the node when rows are
 //! inserted or removed above it, and publishes the semantics of a tree item: its level, its
-//! position among its siblings and, when it has children, whether it is expanded. A row of a
+//! position among its siblings, when it has children whether it is expanded, and, under a
+//! [`selected`](TreeSliver::selected) rule, whether it is selected. A row of a
 //! block that is revealing or hiding takes no focus until the block settles: the reveal may
 //! hide it whole, and a row nobody sees is no place for the focus.
 
@@ -797,6 +798,9 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
 /// Builds the view of one row.
 type RowBuilder<N> = Rc<dyn Fn(&TreeRow<N>) -> BoxedView>;
 
+/// Whether a node's row is a selected one.
+type SelectedRule<N> = Rc<dyn Fn(&N) -> bool>;
+
 /// A lazy list of a tree's visible rows (see the module documentation).
 ///
 /// ```
@@ -830,6 +834,7 @@ pub struct TreeSliver<S: TreeNodeSource> {
     source: Rc<S>,
     extent: TreeRowExtent<S::Node>,
     row_builder: RowBuilder<S::Node>,
+    selected: Option<SelectedRule<S::Node>>,
     indentation: TreeIndentation,
     duration: Duration,
     controller: Option<TreeSliverController<S::Node>>,
@@ -845,6 +850,7 @@ impl<S: TreeNodeSource> Clone for TreeSliver<S> {
             source: Rc::clone(&self.source),
             extent: self.extent.clone(),
             row_builder: Rc::clone(&self.row_builder),
+            selected: self.selected.clone(),
             indentation: self.indentation,
             duration: self.duration,
             controller: self.controller.clone(),
@@ -882,6 +888,7 @@ impl<S: TreeNodeSource> TreeSliver<S> {
             source,
             extent,
             row_builder: Rc::new(row_builder),
+            selected: None,
             indentation: TreeIndentation::STANDARD,
             duration: DEFAULT_TREE_TOGGLE_DURATION,
             controller: None,
@@ -898,6 +905,20 @@ impl<S: TreeNodeSource> TreeSliver<S> {
 
     pub(crate) fn with_empty_label(mut self, label: Option<Arc<str>>) -> Self {
         self.empty_label = label;
+        self
+    }
+
+    /// Which rows are selected: the row of each node `is_selected` answers `true` for is
+    /// announced as the selected tree item, and every other row as one that is not. Asked of a
+    /// row each time it is built. A tree with no rule announces no selection, so a selection
+    /// shown by colour alone is not one a screen reader hears.
+    ///
+    /// A row that can be selected is one a reader can pick, so its tree item needs a name: a
+    /// row whose content is text gives it that text, but a row whose content is a control of
+    /// its own, such as a button, keeps its name on the control.
+    #[must_use]
+    pub fn selected(mut self, is_selected: impl Fn(&S::Node) -> bool + 'static) -> Self {
+        self.selected = Some(Rc::new(is_selected));
         self
     }
 
@@ -1048,6 +1069,7 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
         };
         let rows = Rc::clone(&revision);
         let row_builder = Rc::clone(&view.row_builder);
+        let selected = view.selected.clone();
         let controller = self.controller.clone();
         let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = Rc::new(move |index| {
             let row = rows.row(index)?;
@@ -1072,6 +1094,9 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
                 .size_of_set(SetSize::Known(row.sibling_count));
             if row.has_children {
                 semantics = semantics.expanded(tree_row.is_expanded);
+            }
+            if let Some(is_selected) = &selected {
+                semantics = semantics.selected(is_selected(&row.node));
             }
             let inner = ExcludeFocus::new(row_builder(&tree_row)).excluding(hidden_by_a_reveal);
             let content = if focusable {
