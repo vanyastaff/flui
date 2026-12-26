@@ -293,7 +293,7 @@ impl DragObserver for Observer {
 
 struct Fixture {
     dispatch: InteractionDispatchHandle,
-    owner: DragOwner,
+    owner: Rc<DragOwner>,
     handle: DragHandle,
     log: Log,
     source: Rc<RecordingSource>,
@@ -327,14 +327,14 @@ impl Fixture {
         let source = Rc::new(RecordingSource::default());
         let wakes = Arc::new(AtomicUsize::new(0));
         let wake = Arc::clone(&wakes);
-        let owner = DragOwner::new(
+        let owner = Rc::new(DragOwner::new(
             nonce,
             UiRuntimeId::new(runtime),
             source.clone(),
             Arc::new(move || {
                 wake.fetch_add(1, Ordering::SeqCst);
             }),
-        );
+        ));
         let probe = Rc::new(Probe {
             spots: RefCell::new(Vec::new()),
         });
@@ -4401,7 +4401,7 @@ fn a_cancel_inside_the_drop_does_not_take_the_item_back() {
         in_lane(|f| {
             let spot = f.spot("R", 0.0, 100.0, Some(MOVE));
             let session = Rc::new(f.start(desktop(), AllowedActions::within(MOVE)));
-            let (again, owner, source) = (Rc::clone(&session), f.owner.clone(), f.presentation);
+            let (again, owner, source) = (Rc::clone(&session), Rc::clone(&f.owner), f.presentation);
             *spot.on_drop.borrow_mut() = Some(Box::new(move || {
                 if escape {
                     assert!(!owner.cancel_on_escape(source), "nothing is left to cancel");
