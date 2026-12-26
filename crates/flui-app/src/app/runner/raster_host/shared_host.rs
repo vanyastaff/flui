@@ -404,6 +404,31 @@ impl SharedRasterHost {
     pub(crate) fn detach(&self, address: PresentationAddress) {
         if self.try_with(|host| host.detach(address)).is_none() {
             self.deferred.detach.borrow_mut().push(address);
+            // A surface a popup of it was to have goes with it, before the host took it.
+            let popups = std::mem::take(&mut *self.deferred.popups.borrow_mut());
+            let (kept, gone) = (popups.into_iter()).partition::<Vec<_>, _>(|(of, _, change)| {
+                *of != address || matches!(change, PopupSurfaceChange::Release)
+            });
+            self.deferred.popups.replace(kept);
+            let mut caught = FirstPanic::new();
+            caught.contain(|| drop(gone));
+            self.hold_deferred(caught);
+            // Its popups first, the last opened before the others.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut caught = FirstPanic::new();
+                while let Some(wait) = self
+                    .link
+                    .try_borrow_mut()
+                    .ok()
+                    .and_then(|mut link| link.leave_last_popup(address))
+                {
+                    if !wait.wait(&mut caught) {
+                        self.keep_every_window(&mut caught);
+                    }
+                }
+                self.hold_deferred(caught);
+            }
             // A raster thread draws on concurrently, and the window goes when
             // this returns: its slot comes down first, and the host forgets it
             // when the turn that holds it ends.
@@ -503,7 +528,9 @@ impl SharedRasterHost {
 
     /// Popup `popup` of `address`'s window has the surface `change` names, or is about to lose it
     /// ([`RasterHost::change_popup_held`]), now, or when the turn that holds the host ends. A
-    /// raster thread lets go of a surface released before this returns either way.
+    /// raster thread lets go of a surface released before this returns either way; an inline
+    /// executor that met the host turning does when the turn ends, as for a window's surface
+    /// ([`Self::set_surface`]).
     #[cfg_attr(
         target_arch = "wasm32",
         expect(dead_code, reason = "a page shows no popup past its canvas")

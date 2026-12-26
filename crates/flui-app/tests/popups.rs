@@ -289,8 +289,8 @@ fn a_press_of_the_agent_dismisses_the_popups_of_the_others() {
     t.finish();
 }
 
-/// The page of a menu is drawn on the surface its window gave the popup, in a frame the window
-/// itself is not redrawn for, and the renderer lets go of the surface as the popup is taken away.
+/// The page of a menu is drawn on the surface its window gave the popup, and the renderer lets go
+/// of the surface as the popup is taken away.
 ///
 /// Red-check: leave `route_popup_surface` out of `follow_surface`, or `draw_popups` out of
 /// `RasterSlot::pump`.

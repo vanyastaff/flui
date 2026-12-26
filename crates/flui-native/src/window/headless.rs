@@ -1389,6 +1389,11 @@ impl HeadlessHostWindow {
             first.contain(|| self.delivery.dispatch_popup_surface(popup, release));
         }
         for (popup, size, scale) in shown {
+            // A handler that heard of another may have closed this one, or changed it again.
+            let key = (popup, size, scale);
+            if !self.state.borrow().popup_surfaces.contains(&key) {
+                continue;
+            }
             let target = Arc::new(HeadlessSurface {
                 presents: None,
                 retirement: self.delivery.retirement(),
@@ -1438,8 +1443,6 @@ impl HeadlessHostWindow {
         // before it panics: `closed` is already set, so nothing later
         // releases what this close skips. The first panic resumes at the end.
         let mut failure = FirstPanic::new();
-        // Before the window whose popups they are.
-        self.follow_popup_surfaces(&mut failure);
         // Hidden and detached, in one revision, before the window is gone.
         failure.contain(|| self.publish_state());
         failure.contain(|| self.delivery.dispatch_close());

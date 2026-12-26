@@ -456,6 +456,14 @@ impl RestorePace {
         self.attempts = self.attempts.saturating_add(1);
         self.next = Some(now.checked_add(wait).unwrap_or(now));
     }
+
+    /// The next attempt is due at `now`, as the first.
+    fn at_once(now: Instant) -> Self {
+        Self {
+            attempts: 0,
+            next: Some(now),
+        }
+    }
 }
 
 /// How many frames of one window an executor placed as `placement` may hold

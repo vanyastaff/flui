@@ -236,6 +236,7 @@ impl RasterHost {
             slot: slot.slot,
             change: SlotChange::Visibility(visibility),
         };
+        Self::follow_window(placed, address, caught);
         // A configuration is folded into the slot's inbox, never queued, so
         // no full queue refuses it; an executor that stopped, or a slot it
         // no longer holds, draws nothing whatever the window's visibility.
@@ -544,7 +545,7 @@ impl RasterHost {
         self.service(address);
         let painter_reset = self.follow_painter(address);
         if painter_reset {
-            self.forget_popup_scene(address);
+            self.redraw_popups(address);
         }
         BeforeFrame {
             repaint: changed | restored | painter_reset,

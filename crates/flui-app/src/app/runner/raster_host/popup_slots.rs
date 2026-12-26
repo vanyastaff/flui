@@ -18,18 +18,21 @@ use flui_engine::{
     Error as EngineError, RasterSender, SwapMode,
     executor::{
         ExecutorHealth, FrameStatus, RasterCommand, RasterSendError, SlotChange, SlotConfig,
-        SlotFailure, SlotId, SlotSize, SlotTarget, SlotVisibility, Ticks,
+        SlotFailure, SlotId, SlotPhase, SlotSize, SlotTarget, SlotVisibility, Ticks,
     },
     surface::SurfaceState,
 };
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{FrameEpoch, FrameStamp, PopupId, PresentationAddress, SurfaceGeneration};
+use flui_foundation::{
+    DebugOverlays, FrameEpoch, FrameLatency, FrameStamp, PopupId, PresentationAddress,
+    SurfaceGeneration,
+};
 use flui_layer::{
     DamageRegion, PopupView, Scene, SceneSnapshot, SceneVersion, SceneVersionId, TrackCadence,
     TrackTime,
 };
-use flui_platform::SurfaceTarget;
 use flui_platform::popup::{PopupSurface, PopupSurfaceChange};
+use flui_platform::{DisplayColor, SurfaceTarget};
 
 /// The scene a window last sent, kept while it shows a popup.
 #[derive(Clone)]
@@ -39,6 +42,45 @@ pub(super) struct PopupScene {
     pub(super) cadence: Option<TrackCadence>,
 }
 
+/// The page of a popup by the version that changed it last, and how its surface views it.
+type Page = (SceneVersionId, PopupView);
+
+/// What a popup's slot takes from its window's, as it was last told.
+#[derive(Clone, Copy, PartialEq)]
+struct Followed {
+    display: Option<DisplayColor>,
+    frame_latency: FrameLatency,
+    debug_overlays: DebugOverlays,
+    visibility: SlotVisibility,
+}
+
+impl Followed {
+    fn of(window: &HostSlot) -> Self {
+        Self {
+            display: window.display,
+            frame_latency: window.frame_latency,
+            debug_overlays: window.debug_overlays,
+            visibility: window.visibility,
+        }
+    }
+
+    /// What takes a slot from `self` to `next`.
+    fn changes(self, next: Self) -> impl Iterator<Item = SlotChange> {
+        let display = next.display.filter(|_| self.display != next.display);
+        let latency = (self.frame_latency != next.frame_latency).then_some(next.frame_latency);
+        let overlays = (self.debug_overlays != next.debug_overlays).then_some(next.debug_overlays);
+        let visibility = (self.visibility != next.visibility).then_some(next.visibility);
+        [
+            display.map(SlotChange::DisplayColor),
+            latency.map(SlotChange::FrameLatency),
+            overlays.map(SlotChange::DebugOverlays),
+            visibility.map(SlotChange::Visibility),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 /// One popup of a window, from the time its host gave it a surface until it takes it back.
 pub(super) struct PopupSlot {
     address: PresentationAddress,
@@ -46,9 +88,15 @@ pub(super) struct PopupSlot {
     surface: PopupSurface,
     /// `None` until the executor was sent a slot over the surface.
     slot: Option<SlotId>,
-    /// The page last sent, by the version that changed it last, and how: what the surface shows
-    /// once the frame settles. `None` while a frame is owed.
-    sent: Option<(SceneVersionId, PopupView)>,
+    followed: Followed,
+    /// The executor could not attach a slot over the surface: another device, or word of the
+    /// surface from its host, is what may change that.
+    refused: bool,
+    /// The page last sent: what the surface shows once the frame settles. `None` while a frame is
+    /// owed.
+    sent: Option<Page>,
+    /// The page whose drawing panicked, which it does again: its next change is drawn.
+    panicked: Option<Page>,
     /// When a page that was not shown is drawn next.
     pace: RestorePace,
 }
@@ -59,17 +107,19 @@ impl PopupSlot {
     }
 
     /// The page the popup is owed a frame of, with whether its surface must be made first: `None`
-    /// where it shows it, the window's scene holds none, or the device refused the surface's size.
-    fn owed(
-        &self,
-        window: &HostSlot,
-        sender: &RasterSender,
-    ) -> Option<((SceneVersionId, PopupView), bool)> {
+    /// where it shows it, the window's scene holds none, or none can be shown.
+    fn owed(&self, window: &HostSlot, sender: &RasterSender) -> Option<(Page, bool)> {
+        if self.refused || !window.visibility.is_shown() {
+            return None;
+        }
         let scene = window.popup_scene.as_ref()?;
-        let page = scene.version.popup_changed(self.popup)?;
         let view = PopupView::new(self.popup, self.surface.scale).corner(self.surface.corner);
+        let page = (scene.version.popup_changed(self.popup)?, view);
+        if self.panicked == Some(page) {
+            return None;
+        }
         let Some(slot) = self.slot else {
-            return Some(((page, view), false));
+            return Some((page, false));
         };
         let surface = sender.slot_status(slot)?.surface;
         if surface.size == SlotSize::Refused(self.size()) {
@@ -79,12 +129,36 @@ impl PopupSlot {
             surface.state,
             SurfaceState::Attached | SurfaceState::Restoring
         );
-        (lost || self.sent != Some((page, view))).then_some(((page, view), lost))
+        (lost || self.sent != Some(page)).then_some((page, lost))
     }
 
     fn not_shown(&mut self, now: Instant) {
         self.sent = None;
         self.pace.attempted(now);
+    }
+
+    /// The surface shows nothing of the page, or what no longer holds: whatever it was sent.
+    fn redraw(&mut self) {
+        self.sent = None;
+        self.refused = false;
+        self.pace = RestorePace::default();
+    }
+
+    /// Bring the slot to what the window's has. Another colour or latency sets the surface up
+    /// again, so the page is drawn on it again.
+    fn follow(&mut self, window: &HostSlot, sender: &RasterSender) -> Result<(), RasterSendError> {
+        let next = Followed::of(window);
+        let last = std::mem::replace(&mut self.followed, next);
+        let Some(slot) = self.slot else {
+            return Ok(());
+        };
+        if (last.display, last.frame_latency) != (next.display, next.frame_latency) {
+            self.redraw();
+        }
+        for change in last.changes(next) {
+            sender.send(RasterCommand::Configure { slot, change })?;
+        }
+        Ok(())
     }
 }
 
@@ -116,26 +190,36 @@ impl RasterHost {
                 }
             }
             PopupSurfaceChange::Shown(surface) => {
-                if !placed.slots.contains_key(&address) {
-                    tracing::warn!(?popup, "raster host: a popup of a window with no slot");
-                    return;
-                }
-                if let Some(held) = placed.popups.iter_mut().find(|slot| found(slot)) {
+                let window = placed.slots.get(&address).map(Followed::of);
+                let held = placed.popups.iter_mut().find(|slot| found(slot));
+                if let Some(held) = held {
                     // The same native surface, at another size or scale.
                     if held.surface.size != surface.size {
-                        held.sent = None;
+                        held.panicked = None;
+                        held.redraw();
                     }
-                    held.surface = surface;
+                    held.refused = false;
                     held.pace = RestorePace::default();
-                } else {
+                    let replaced = std::mem::replace(&mut held.surface, surface);
+                    caught.contain(|| drop(replaced));
+                } else if let Some(followed) = window {
                     placed.popups.push(PopupSlot {
                         address,
                         popup,
                         surface,
                         slot: None,
+                        followed,
+                        refused: false,
                         sent: None,
+                        panicked: None,
                         pace: RestorePace::default(),
                     });
+                } else {
+                    let _logged = caught.contain(move || {
+                        tracing::warn!(?popup, "raster host: a popup of a window with no slot");
+                        drop(surface);
+                    });
+                    return;
                 }
                 self.draw_popups_held(address, crate::app::runner::run_now(), caught);
                 // An inline executor moves the tracks of the page in the window's frames alone.
@@ -168,36 +252,37 @@ impl RasterHost {
             return;
         };
         let popup = placed.popups.remove(at);
-        let Some(slot) = popup.slot else {
-            return;
-        };
-        let sent = Self::send_with_room(
-            placed,
-            popup.address,
-            RasterCommand::Detach { slot },
-            caught,
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        let taken_down = {
-            let mut link = self.link.borrow_mut();
-            let wait = link.leave_popup(popup.address, popup.popup);
-            let gone = wait.is_none();
-            self.leaving.extend(wait);
-            gone
-        };
-        #[cfg(target_arch = "wasm32")]
-        let taken_down = false;
-        match sent {
-            Ok(_) => {}
-            // The wait of a release that met the host busy took it down.
-            Err(RasterSendError::StaleSlot(_)) if taken_down => {}
-            Err(error) => {
-                let _logged = caught.contain(|| {
-                    tracing::warn!(%error, "raster host: a popup's detach was refused");
-                });
+        if let Some(slot) = popup.slot {
+            let sent = Self::send_with_room(
+                placed,
+                popup.address,
+                RasterCommand::Detach { slot },
+                caught,
+            );
+            #[cfg(not(target_arch = "wasm32"))]
+            let taken_down = {
+                let mut link = self.link.borrow_mut();
+                let wait = link.leave_popup(popup.address, popup.popup);
+                let gone = wait.is_none();
+                self.leaving.extend(wait);
+                gone
+            };
+            #[cfg(target_arch = "wasm32")]
+            let taken_down = false;
+            match sent {
+                Ok(_) => {}
+                // The wait of a release that met the host busy took it down.
+                Err(RasterSendError::StaleSlot(_)) if taken_down => {}
+                Err(error) => {
+                    let _logged = caught.contain(|| {
+                        tracing::warn!(%error, "raster host: a popup's detach was refused");
+                    });
+                }
             }
+            let _turned = caught.contain(|| placed.turn_executor());
         }
-        let _turned = caught.contain(|| placed.turn_executor());
+        // It may hold the last of what its host made the surface over.
+        caught.contain(|| drop(popup));
     }
 
     /// Draw the page of each popup of `address`'s window that is owed a frame due by `now`, and
@@ -220,6 +305,7 @@ impl RasterHost {
         if placed.popups.is_empty() || placed.sender.health() == ExecutorHealth::Died {
             return;
         }
+        Self::follow_window(placed, address, caught);
         let mut sent = false;
         for at in 0..placed.popups.len() {
             if placed.popups[at].address != address {
@@ -245,11 +331,31 @@ impl RasterHost {
                 }
             }
         }
-        if sent && placed.executor.inline().is_some() {
-            let _turned = caught.contain(|| placed.turn_executor());
-        }
         if placed.executor.inline().is_some() {
-            Self::settle_popups_held(placed, address, now);
+            if sent {
+                let _turned = caught.contain(|| placed.turn_executor());
+            }
+            self.settle_popups(address, now);
+        }
+    }
+
+    /// Bring the slots of `address`'s popups to what the window's was told: its display's colour,
+    /// its latency, the overlays, and whether it can be seen.
+    pub(super) fn follow_window(
+        placed: &mut Placed,
+        address: PresentationAddress,
+        caught: &mut FirstPanic,
+    ) {
+        let Some(window) = placed.slots.get(&address) else {
+            return;
+        };
+        let popups = placed.popups.iter_mut();
+        for popup in popups.filter(|popup| popup.address == address) {
+            if let Err(error) = popup.follow(window, &placed.sender) {
+                let _logged = caught.contain(|| {
+                    tracing::warn!(%error, "raster host: a popup's slot took no change");
+                });
+            }
         }
     }
 
@@ -341,14 +447,12 @@ impl RasterHost {
         Ok(true)
     }
 
-    /// Take what became of the frames of `address`'s popups: one that was not shown is owed again.
+    /// Take what became of the frames of `address`'s popups and of the ticks of their tracks: a
+    /// page that was not shown is owed again, and so is one shown short of what the next draw has.
     pub(super) fn settle_popups(&mut self, address: PresentationAddress, now: Instant) {
-        if let Some(placed) = self.placed.as_mut() {
-            Self::settle_popups_held(placed, address, now);
-        }
-    }
-
-    fn settle_popups_held(placed: &mut Placed, address: PresentationAddress, now: Instant) {
+        let Some(placed) = self.placed.as_mut() else {
+            return;
+        };
         let Placed {
             sender,
             slots,
@@ -356,6 +460,9 @@ impl RasterHost {
             settlements,
             ..
         } = placed;
+        let Some(window) = slots.get_mut(&address) else {
+            return;
+        };
         for popup in popups.iter_mut().filter(|popup| popup.address == address) {
             let Some(slot) = popup.slot else {
                 continue;
@@ -364,27 +471,36 @@ impl RasterHost {
             let failure = sender.drain_outcomes_and_failure(slot, settlements);
             let drawn = popup.sent;
             // The last says what the surface shows; what the earlier ones drew is under it.
-            match settlements.last().map(|settlement| settlement.status) {
-                Some(FrameStatus::Presented | FrameStatus::NoPresent) => {
-                    popup.pace = RestorePace::default();
-                }
-                // No retry of the page fixes it: its next change draws it.
-                None | Some(FrameStatus::Failed) => {}
-                Some(_) => popup.not_shown(now),
+            let last = settlements.last().map(|settlement| settlement.status);
+            let shown = matches!(last, Some(FrameStatus::Presented | FrameStatus::NoPresent));
+            if shown {
+                popup.pace = RestorePace::default();
             }
-            if sender.take_redraw_owed(slot) {
+            // No retry of a page that failed fixes it: its next change draws it.
+            let missed = !shown && !matches!(last, None | Some(FrameStatus::Failed));
+            // Asked whatever the frame became: the report is of the tick that was cut.
+            if sender.take_tracks_cut(slot) || missed {
+                popup.not_shown(now);
+            }
+            if sender.take_redraw_owed(slot) && !missed {
                 popup.sent = None;
+                popup.pace = RestorePace::at_once(now);
             }
-            let Some(window) = slots.get_mut(&address) else {
-                continue;
-            };
+            if matches!(failure, Some(SlotFailure::Panicked(_))) && !shown {
+                popup.panicked = drawn;
+            }
+            let phase = sender.slot_status(slot).map(|record| record.phase);
+            if phase == Some(SlotPhase::Refused) {
+                popup.refused = true;
+                popup.slot = None;
+                popup.sent = None;
+                // Its id goes; the executor holds no surface of it.
+                let _freed = sender.send(RasterCommand::Detach { slot });
+                #[cfg(not(target_arch = "wasm32"))]
+                drop(self.link.borrow_mut().leave_popup(address, popup.popup));
+            }
             match failure {
-                Some(SlotFailure::Panicked(payload)) => {
-                    // A renderer that panics on this page panics on it again: its next change
-                    // draws it.
-                    popup.sent = drawn;
-                    window.panic.record(payload);
-                }
+                Some(SlotFailure::Panicked(payload)) => window.panic.record(payload),
                 Some(failure) => {
                     let _logged = window.panic.contain(move || {
                         tracing::warn!(?failure, "raster host: a popup's slot failed");
@@ -396,29 +512,54 @@ impl RasterHost {
         }
     }
 
-    /// When a popup of `address`'s window that was not shown is drawn again.
+    /// The first panic a frame of a popup of `address`'s window shown all the same left a display
+    /// list or an effect layer out for, taken with those after it (ADR-0540 §5).
+    pub(super) fn take_popups_left_out(
+        &mut self,
+        address: PresentationAddress,
+    ) -> Option<Box<dyn std::any::Any + Send>> {
+        let placed = self.placed.as_ref()?;
+        let mut first = FirstPanic::new();
+        for popup in placed
+            .popups
+            .iter()
+            .filter(|popup| popup.address == address)
+        {
+            let left_out = popup
+                .slot
+                .and_then(|slot| placed.sender.take_left_out_panic(slot));
+            if let Some(payload) = left_out {
+                first.record(payload);
+            }
+        }
+        first.into_payload()
+    }
+
+    /// When a popup of `address`'s window is drawn again.
     pub(super) fn popup_retry_at(&self, address: PresentationAddress) -> Option<Instant> {
         let placed = self.placed.as_ref()?;
         let window = placed.slots.get(&address)?;
-        if window.visibility != SlotVisibility::Shown {
-            return None;
-        }
-        let popups = placed
-            .popups
-            .iter()
-            .filter(|popup| popup.address == address);
+        let popups = placed.popups.iter();
         popups
+            .filter(|popup| popup.address == address)
             .filter(|popup| popup.owed(window, &placed.sender).is_some())
             .filter_map(|popup| popup.pace.next)
             .min()
     }
 
-    /// The painter the window's scene was recorded with went: its popups wait for the next scene.
-    pub(super) fn forget_popup_scene(&mut self, address: PresentationAddress) {
-        let slots = self.placed.as_mut().map(|placed| &mut placed.slots);
-        if let Some(window) = slots.and_then(|slots| slots.get_mut(&address)) {
+    /// The painter the window's scene was recorded with went, and with it a device or what a
+    /// panic left: its popups wait for the next scene, which draws each of them again.
+    pub(super) fn redraw_popups(&mut self, address: PresentationAddress) {
+        let Some(placed) = self.placed.as_mut() else {
+            return;
+        };
+        if let Some(window) = placed.slots.get_mut(&address) {
             window.popup_scene = None;
         }
+        let popups = placed.popups.iter_mut();
+        popups
+            .filter(|popup| popup.address == address)
+            .for_each(PopupSlot::redraw);
     }
 
     /// Whether an inline executor moves tracks on the page of a popup of `address`'s window.
@@ -492,6 +633,16 @@ fn popup_config(window: &HostSlot) -> SlotConfig {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ThreadLink {
+    /// The wait for the thread to take down the popup of `address`'s window that opened last,
+    /// which is forgotten here; `None` once none is left.
+    pub(super) fn leave_last_popup(&mut self, address: PresentationAddress) -> Option<SlotWait> {
+        let mut popups = self.popups.iter().rev();
+        let popup = popups
+            .find(|(of, ..)| *of == address)
+            .map(|(_, id, ..)| *id)?;
+        self.leave_popup(address, popup)
+    }
+
     /// Forget the slot of `popup` of `address`'s window, and answer the wait for the thread to
     /// take it down; `None` where no thread holds it.
     pub(super) fn leave_popup(

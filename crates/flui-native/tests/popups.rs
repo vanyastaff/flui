@@ -352,8 +352,7 @@ fn a_handler_that_fails_still_hears_of_every_popup_taken_away() {
 /// or scale, and is taken back, the last shown first, before the popup is reported gone and before
 /// the window is.
 ///
-/// Red-check: leave `follow_popup_surfaces` out of `report_left_popups`, of `simulate_popup` or of
-/// `complete_close`.
+/// Red-check: leave `follow_popup_surfaces` out of `report_left_popups` or of `simulate_popup`.
 #[test]
 fn a_popup_has_a_surface_for_as_long_as_it_is_shown() {
     let platform = desktop();
@@ -376,6 +375,7 @@ fn a_popup_has_a_surface_for_as_long_as_it_is_shown() {
                 Some((id, Said::Loses))
             }
             HandlerCall::Popup(id, PopupEvent::Dismissed(_)) => Some((id, Said::Gone)),
+            HandlerCall::Closed => Some((first, Said::Closed)),
             _ => None,
         });
         said.collect::<Vec<_>>()
@@ -407,16 +407,51 @@ fn a_popup_has_a_surface_for_as_long_as_it_is_shown() {
         let mut expected = vec![(second, Said::Loses), (first, Said::Loses)];
         if told {
             expected.extend([(first, Said::Gone), (second, Said::Gone)]);
+        } else {
+            expected.push((first, Said::Closed));
         }
         assert_eq!(said(&window), expected);
     }
 }
 
-/// What a handler heard of a popup: its surface's size and scale, that it loses it, or that the
-/// popup is gone.
+/// What a handler heard of a popup: its surface's size and scale, that it loses it, that the
+/// popup is gone, or that the window is closed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Said {
     Has(i32, i32, f64),
     Loses,
     Gone,
+    Closed,
+}
+
+/// A popup that the handler closes while it hears of the surface of another is given none, so
+/// every surface handed out is taken back.
+///
+/// Red-check: hand out the surfaces listed before the handler ran, whatever it did since.
+#[test]
+fn a_popup_closed_as_another_gets_its_surface_is_given_none() {
+    let platform = desktop();
+    let window = open(&platform);
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    show(&window, &popup(first, 100.0));
+    show(&window, &popup(second, 50.0));
+    window.handler.take_calls();
+    let host = Rc::downgrade(&window.window);
+    window.handler.react_to_popup_surface(move |id, change| {
+        let shown = matches!(change, PopupSurfaceChange::Shown(_));
+        if let Some(host) = host.upgrade().filter(|_| id == first && shown) {
+            let close = WindowCommand::Popup(PopupCommand::Close(second));
+            host.admit_and_apply(close).expect("the window takes it");
+        }
+    });
+
+    // Both get another surface at another scale.
+    mock(&window).simulate_scale_factor_change(2.0);
+    let calls = window.handler.take_calls().into_iter();
+    let last = calls.filter_map(|call| match call {
+        HandlerCall::PopupSurfaceChanged(id, change) if id == second => Some(change),
+        _ => None,
+    });
+    assert!(matches!(last.last(), Some(PopupSurfaceChange::Release)));
 }

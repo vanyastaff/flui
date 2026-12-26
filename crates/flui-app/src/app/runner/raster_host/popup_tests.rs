@@ -6,20 +6,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use flui_engine::RasterPlacement;
-use flui_engine::executor::{PresentOutcome, SlotId};
+use flui_engine::executor::{PresentOutcome, SlotId, SlotVisibility};
 use flui_engine::testing::{FakeWindow, ScriptedAnswer, ScriptedSlots, SlotCall};
-use flui_foundation::geometry::{DevicePixelRatio, DeviceSize, Rect};
-use flui_foundation::panic::discard_payload;
-use flui_foundation::{FrameEpoch, IdMint, PopupId, RenderId, SurfaceGeneration};
-use flui_layer::{
-    BoundaryContent, Chunk, ContentBuilder, PopupLayer, SceneOp, SceneOwner, SurfaceKey,
+use flui_foundation::geometry::{DevicePixelRatio, DeviceSize, Matrix4, Rect};
+use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_foundation::{
+    FrameEpoch, IdMint, MonotonicClock as _, PopupId, RenderId, SurfaceGeneration,
 };
+use flui_layer::{
+    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, MotionTrack, PopupLayer, SceneOp,
+    SceneOwner, SurfaceKey, TrackCadence, TrackTime, TransformLayer, TransformTrack,
+};
+use flui_platform::DisplayColor;
 use flui_platform::popup::{PopupSurface, PopupSurfaceChange};
 use flui_runtime::sink::SubmitVerdict;
 use web_time::Instant;
 
+use super::slot_surface::SurfaceWants;
 use super::tests::{SIZE, THREAD_WAIT, address, attach_window, threaded_host};
 use super::{RasterFactory, SharedRasterHost};
+
+/// One refresh of a 60 Hz display.
+const REFRESH: Duration = Duration::from_millis(16);
 
 /// A window that shows a menu, over an executor whose calls a test reads.
 struct Menu {
@@ -29,8 +37,11 @@ struct Menu {
     owner: SceneOwner,
     popup: PopupId,
     epoch: FrameEpoch,
-    /// What the window and the page record: their widths.
-    widths: [f64; 2],
+    /// What the page records.
+    page: Option<Arc<Chunk>>,
+    /// Whether a track slides the page.
+    slides: bool,
+    wants: SurfaceWants,
     now: Instant,
 }
 
@@ -55,28 +66,58 @@ impl Menu {
             owner: SceneOwner::new(),
             popup: IdMint::new().next().expect("a fresh mint issues"),
             epoch: FrameEpoch::ZERO,
-            widths: [40.0, 20.0],
+            page: None,
+            slides: false,
+            wants: SurfaceWants::default(),
             now: Instant::now(),
         }
     }
 
-    /// The window's frame, drawn as its slot does, and what it settled.
+    /// A recording `width` wide.
+    fn recorded(&mut self, of: usize, width: f64) -> Arc<Chunk> {
+        let mut canvas = flui_painting::Canvas::new();
+        let paint = flui_painting::paint::Paint::fill(flui_painting::styling::Color::RED);
+        canvas.draw_rect(Rect::from_xywh(0.0, 0.0, width, 10.0), &paint);
+        let version = self.owner.writer().next_content_version();
+        let version = version.expect("a version");
+        Arc::new(Chunk::new(RenderId::new(of), 0, version, canvas.finish()))
+    }
+
+    /// Record the page anew, for the window's next frame.
+    fn change_page(&mut self) {
+        self.page = Some(self.recorded(3, 30.0));
+    }
+
+    /// The window's frame, its own content recorded anew, drawn as its slot does, and what it
+    /// settled.
     fn frame(&mut self) -> SubmitVerdict {
+        let window = self.recorded(1, 40.0);
+        if self.page.is_none() {
+            self.change_page();
+        }
+        let page = self.page.clone().expect("recorded");
+        let start = TrackTime::since_epoch(self.now - flui_foundation::SystemClock.epoch());
         {
             let mut writer = self.owner.writer();
             let mut content = BoundaryContent::builder();
-            let mut record = |content: &mut ContentBuilder, of: usize, width: f64| {
-                let mut canvas = flui_painting::Canvas::new();
-                let paint = flui_painting::paint::Paint::fill(flui_painting::styling::Color::RED);
-                canvas.draw_rect(Rect::from_xywh(0.0, 0.0, width, 10.0), &paint);
-                let version = writer.next_content_version().expect("a version");
-                let owner = RenderId::new(of);
-                content.chunk(Arc::new(Chunk::new(owner, 0, version, canvas.finish())));
-            };
-            record(&mut content, 1, self.widths[0]);
-            let page = Rect::from_xywh(0.0, 0.0, 60.0, 30.0);
-            content.push_effect(PopupLayer::new(self.popup, page), RenderId::new(2), 0);
-            record(&mut content, 3, self.widths[1]);
+            content.chunk(window);
+            let area = Rect::from_xywh(0.0, 0.0, 60.0, 30.0);
+            content.push_effect(PopupLayer::new(self.popup, area), RenderId::new(2), 0);
+            if self.slides {
+                let slide = || -> MotionTrack {
+                    let whole = Duration::from_secs(60);
+                    CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, start, whole, 0.0, 9.0)
+                        .expect("a curve track")
+                        .into()
+                };
+                let moved = TransformTrack::translation(slide(), slide());
+                let moved = TransformLayer::tracked(Matrix4::IDENTITY, moved);
+                content.push_effect(moved, RenderId::new(4), 0);
+                content.chunk(page);
+                content.pop_effect();
+            } else {
+                content.chunk(page);
+            }
             content.pop_effect();
             let root = writer.current().root();
             writer.push(SceneOp::Publish {
@@ -90,9 +131,14 @@ impl Menu {
         };
         self.owner.apply(surface).expect("the scene applies");
         self.epoch = self.epoch.next();
-        let (epoch, publication, now) = (self.epoch, self.owner.publication(), self.now);
+        let (epoch, mut publication, now) = (self.epoch, self.owner.publication(), self.now);
+        if self.slides {
+            publication.cadence = TrackCadence::try_new(start, REFRESH);
+        }
+        let wants = self.wants;
         let shared = self.shared.clone();
         let submit = |host: &mut super::RasterHost| {
+            let _ = host.before_frame(address(), now, wants, false);
             let verdict = host.submit(address(), SIZE, epoch, publication);
             host.draw_popups(address(), now);
             verdict
@@ -100,11 +146,16 @@ impl Menu {
         shared.try_with(submit).expect("the host is idle")
     }
 
-    /// A frame the window has nothing new for, `after` the last.
+    /// A frame the window has nothing new for, `after` the last, its tracks drawn.
     fn wake(&mut self, after: Duration) {
         self.now += after;
-        let now = self.now;
-        let draw = |host: &mut super::RasterHost| host.draw_popups(address(), now);
+        let (now, wants) = (self.now, self.wants);
+        let at = TrackTime::since_epoch(now - flui_foundation::SystemClock.epoch());
+        let draw = |host: &mut super::RasterHost| {
+            let _ = host.before_frame(address(), now, wants, false);
+            let _ = host.draw_tracks(address(), at);
+            host.draw_popups(address(), now);
+        };
         self.shared.try_with(draw).expect("the host is idle");
     }
 
@@ -173,9 +224,15 @@ fn a_page_is_drawn_for_its_own_changes_and_for_its_surface() {
     assert_eq!(resizes.collect::<Vec<_>>(), [60, 90]);
     let drawn = menu.drawn().len();
 
-    menu.widths[1] = 30.0;
+    menu.change_page();
     menu.frame();
     assert_eq!(menu.drawn()[drawn..], [false, true], "the page changed");
+    menu.frame();
+    assert_eq!(
+        menu.drawn()[drawn..],
+        [false, true, false],
+        "the window alone"
+    );
 }
 
 /// A page of a surface of another scale is drawn again though the scene did not change.
@@ -244,7 +301,7 @@ fn a_page_that_panics_waits_for_its_next_change() {
     });
     discard_payload(held.flatten().expect("the window reports it"));
 
-    menu.widths[1] = 30.0;
+    menu.change_page();
     menu.frame();
     assert_eq!(menu.drawn(), [false, true, false, true]);
 }
@@ -261,7 +318,7 @@ fn a_released_surface_is_let_go_of_before_the_windows() {
     let first = menu.slots.attach_configs()[1].0;
     menu.change(PopupSurfaceChange::Release);
     assert_eq!(menu.detached(), [first]);
-    menu.widths[1] = 30.0;
+    menu.change_page();
     menu.frame();
     assert_eq!(menu.drawn(), [false, true, false]);
 
@@ -341,4 +398,228 @@ fn a_release_waits_for_the_raster_thread() {
         releaser.join().expect("the releaser ends");
         menu.shared.detach(address());
     }
+}
+
+/// A device that was lost took the picture of the page with it: the page is drawn again once
+/// another is there, though it did not change.
+///
+/// Red-check: leave the pages sent as they are in `redraw_popups`.
+#[test]
+fn a_page_is_drawn_again_on_a_new_device() {
+    let mut menu = Menu::open();
+    menu.frame();
+    menu.change(Menu::surface(60));
+    menu.slots.lose_device();
+    let drawn = menu.drawn().len();
+    assert_eq!(menu.frame(), SubmitVerdict::Presented, "it rebuilds first");
+    assert_eq!(menu.drawn()[drawn..], [false, true]);
+    assert_eq!(menu.retry(), None);
+}
+
+/// A page shown short of glyphs the next draw has is drawn once more, by a deadline of its own.
+///
+/// Red-check: take `redraw_owed` with no time to draw at.
+#[test]
+fn a_page_shown_without_its_glyphs_is_drawn_once_more() {
+    let mut menu = Menu::open();
+    menu.frame();
+    menu.slots.leave_glyphs_out([true]);
+    menu.change(Menu::surface(60));
+    assert_eq!(menu.drawn(), [false, true]);
+    menu.now = Instant::now();
+    assert_eq!(menu.retry(), Some(Duration::ZERO));
+    menu.wake(Duration::ZERO);
+    assert_eq!(menu.drawn(), [false, true, true]);
+    assert_eq!(menu.retry(), None);
+}
+
+/// A panic a page was shown without a display list for is reported with its window's frames.
+///
+/// Red-check: leave `take_popups_left_out` out of `RasterHost::take_frame_panics`.
+#[test]
+fn a_panic_a_page_was_shown_without_reaches_the_windows_report() {
+    let mut menu = Menu::open();
+    menu.frame();
+    menu.slots.leave_an_entry_out("a painter");
+    menu.change(Menu::surface(60));
+    let taken = || {
+        let taken = menu
+            .shared
+            .try_with(|host| host.take_frame_panics(address()));
+        let [failed, left_out] = taken.expect("the host is idle");
+        assert!(failed.is_none());
+        left_out
+    };
+    let left_out = taken().expect("the page left it out");
+    assert_eq!(left_out.downcast_ref(), Some(&"a painter"));
+    assert!(taken().is_none(), "once");
+}
+
+/// A tick of a sliding page that is not shown stops its tracks: the page is drawn again, and
+/// slides on from there.
+///
+/// Red-check: take no `tracks_cut` of a popup's slot.
+#[test]
+fn a_page_whose_tick_was_cut_slides_on() {
+    let mut menu = Menu::open();
+    menu.slides = true;
+    menu.frame();
+    menu.change(Menu::surface(60));
+    menu.now = Instant::now();
+    let drawn = menu.drawn().len();
+    menu.wake(REFRESH);
+    assert_eq!(menu.drawn()[drawn..], [false, true], "both slide");
+    let shown = ScriptedAnswer::Answer(PresentOutcome::Presented);
+    menu.slots.script_render(shown);
+    menu.slots
+        .script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
+    menu.wake(REFRESH);
+    let due = menu.retry().expect("the page is owed");
+    menu.wake(due);
+    assert_eq!(menu.retry(), None);
+    let drawn = menu.drawn().len();
+    menu.wake(REFRESH);
+    assert_eq!(menu.drawn()[drawn..], [false, true], "it slides on");
+}
+
+/// A popup of a window nobody sees is not drawn and wakes nobody, and is drawn as the window is
+/// seen again; its slot follows the colour of the window's display, on which it is drawn anew.
+///
+/// Red-check: leave `follow_window` out of the frames, or the visibility out of `PopupSlot::owed`.
+#[test]
+fn a_popup_follows_its_window() {
+    let mut menu = Menu::open();
+    menu.frame();
+    menu.change(Menu::surface(60));
+    let popup = menu.slots.attach_configs()[1].0;
+    let see = |menu: &Menu, visibility: SlotVisibility| {
+        menu.shared.set_visibility(address(), visibility);
+    };
+    see(&menu, SlotVisibility::Hidden);
+    menu.change_page();
+    menu.frame();
+    let drawn = menu.drawn().len();
+    menu.wake(Duration::from_secs(1));
+    assert_eq!((menu.drawn().len(), menu.retry()), (drawn, None));
+    see(&menu, SlotVisibility::Shown);
+    menu.wake(Duration::ZERO);
+    assert_eq!(menu.drawn()[drawn..], [true]);
+
+    let color = DisplayColor::Standard(flui_platform::ColorGamut::DisplayP3);
+    menu.wants.display = Some(color);
+    menu.wake(Duration::ZERO);
+    let calls = menu.slots.calls();
+    let told = calls.contains(&SlotCall::DisplayColor(popup, color));
+    assert!(told, "{calls:?}");
+    assert_eq!(menu.drawn()[drawn..], [true, true]);
+}
+
+/// The tracks of a page rest while nobody sees its window, as those of the window do, and move on
+/// once it is seen.
+///
+/// Red-check: leave `follow_window` out of `set_visibility_held`.
+#[test]
+fn a_sliding_page_of_a_hidden_window_rests() {
+    let mut menu = Menu::open();
+    menu.slides = true;
+    menu.frame();
+    menu.change(Menu::surface(60));
+    let moves = |menu: &Menu| {
+        let read = |host: &super::RasterHost| host.popup_tracks_move(address());
+        menu.shared.try_read(read).expect("the host is idle")
+    };
+    assert!(moves(&menu));
+    menu.shared
+        .set_visibility(address(), SlotVisibility::Hidden);
+    assert!(!moves(&menu));
+    menu.shared.set_visibility(address(), SlotVisibility::Shown);
+    menu.now = Instant::now();
+    menu.wake(REFRESH);
+    menu.wake(REFRESH);
+    assert!(moves(&menu));
+}
+
+/// A surface no slot can be made over is given up, with no wake for it, until its host has word of
+/// it again.
+///
+/// Red-check: read no phase of a popup's slot, and each change of the page is refused in turn.
+#[test]
+fn a_refused_surface_waits_for_its_host() {
+    let mut menu = Menu::open();
+    menu.frame();
+    menu.slots.script_attach(ScriptedAnswer::Fail(
+        flui_engine::Error::IncompatibleSurface,
+    ));
+    menu.change(Menu::surface(60));
+    menu.change_page();
+    menu.frame();
+    assert_eq!(menu.slots.attach_configs().len(), 2, "one attempt");
+    assert_eq!((menu.drawn(), menu.retry()), (vec![false, false], None));
+    menu.change(Menu::surface(60));
+    assert_eq!(menu.drawn(), [false, false, true]);
+}
+
+/// What a host made a surface over, whose last reference panics as it goes.
+struct PanicsAsItGoes(FakeWindow);
+
+impl Drop for PanicsAsItGoes {
+    fn drop(&mut self) {
+        std::panic::panic_any("a target");
+    }
+}
+
+impl raw_window_handle::HasWindowHandle for PanicsAsItGoes {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        self.0.window_handle()
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for PanicsAsItGoes {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        self.0.display_handle()
+    }
+}
+
+impl flui_platform::SurfaceTarget for PanicsAsItGoes {
+    fn pre_present_notify(
+        &self,
+        _: Option<flui_foundation::FrameStamp>,
+        _: flui_platform::SwapChainStatistics,
+    ) {
+    }
+
+    fn keep_past_close(&self) {}
+}
+
+/// A surface whose host's own code panics as the last of it goes keeps neither the other popups
+/// nor the window from being let go of, and the panic is raised after them.
+///
+/// Red-check: drop the popup outside the containment of `detach_popup`.
+#[test]
+fn a_target_that_panics_as_it_goes_keeps_no_slot() {
+    let mut menu = Menu::open();
+    menu.frame();
+    let other = IdMint::<PopupId>::new();
+    let _first = other.next().expect("the menu's own number");
+    menu.shared.change_popup(
+        address(),
+        other.next().expect("a second"),
+        Menu::surface(50),
+    );
+    menu.change(PopupSurfaceChange::Shown(PopupSurface::new(
+        Arc::new(PanicsAsItGoes(FakeWindow::new(1))),
+        DeviceSize::new(60, 30),
+        DevicePixelRatio::ONE,
+    )));
+    let slots = menu.slots.attach_configs();
+    let mut caught = FirstPanic::new();
+    let _raised = caught.contain(|| menu.shared.detach(address()));
+    let raised = caught.into_payload().expect("it is raised");
+    assert_eq!(raised.downcast_ref(), Some(&"a target"));
+    assert!(menu.detached().contains(&menu.window), "{slots:?}");
+    assert_eq!(menu.detached().len(), slots.len());
 }
