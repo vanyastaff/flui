@@ -209,9 +209,10 @@ measures nothing, and reads nothing of what the cells are laid out by.
   ellipsis. An application that knows its widest values passes them to `widest`, one cell per column,
   each from the row where it is widest. Those are views made to be measured, in a sliver of no extent
   at the head of the group, under `Offstage` and `ExcludeFocus`: laid out, not painted, hit, focused
-  or announced.
-- **The record belongs to what was measured.** With a content column, the state reads the columns, the `widest`
-  cells, the text scaler, the font weight adjustment, the default text style, the locale and the text
+  or announced. They are views, which nothing compares, so `measured_by` names the version of the data
+  they come from.
+- **The record belongs to what was measured.** With a content column, the state reads the columns,
+  the text scaler, the font weight adjustment, the default text style, the locale and the text
   direction, and a change of any starts a new open record, which the rows of the band measure. What
   the cells carry themselves the table cannot see, so it takes it as a value:
   `measured_by(impl PartialEq + 'static)`. `SliverDataTable` passes its resolved text styles and
@@ -326,12 +327,15 @@ The tree is a `Table`, its rows, their cells, and nothing between them:
   there is one, by a checked addition whose overflow is `SetSize::Unknown`.
 - The header is a `Row` of `ColumnHeader`s. Each lazy child is a `Row` with its `row_index`, and each
   cell carries its `CellPosition`: the first data row is row 2 under a header and row 1 without one.
-- The list declares no collection of its own. Today both lists always declare one, role `List`
-  (`RenderSliverFixedExtentList::describe_semantics_configuration`), which would stand between the
-  table and its rows; they gain a way to declare none, and only this table uses it.
+  The row's builder gives each cell its node, inside the cell's `TableCell` where it has one, since
+  the table's layout reads that one's alignment: a `TableCell` that another view of the cell builds
+  is not seen.
+- The list declares no collection of its own. A lazy sliver declares one, role `List`, by default
+  (`crates/flui-objects/src/sliver/announced_set.rs`), which would stand between the table and its
+  rows; `SemanticSetMapping::none()` declares none, and only this table uses it.
 
 `TableShape` and `CellPosition` are documented for a table that is not all built
-(`crates/flui-semantics/src/collection.rs:62-140`), and no widget sets them today. A row outside the
+(`crates/flui-semantics/src/collection.rs`). A row outside the
 band is not in the tree: a reader reaches it by scrolling the page's node or by the arrow keys of §6.
 
 ### Consequences

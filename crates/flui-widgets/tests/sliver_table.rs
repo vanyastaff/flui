@@ -1,12 +1,14 @@
 //! `SliverTable` in a page: the columns of its rows line up, close once a window of rows measured
 //! them, and stay where they are after that (ADR-0538).
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
+use flui_foundation::{TextDirection, ValueKey};
+use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderTable, TrackSize};
 use flui_painting::DrawOp;
@@ -17,17 +19,19 @@ use flui_painting::typography::{TextBaseline, TextStyle};
 use flui_platform::{Locale, SystemPreferences};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
+use flui_testing::a11y::{A11yNode, A11yTree, Role};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
+use flui_testing::widgets::{lay_out, tight};
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
 use flui_view::{RebuildHandle, RebuildReason};
 use flui_widgets::{
-    BoxedLocalizationsDelegate, CustomScrollView, DefaultTextStyle,
-    DefaultWidgetsLocalizationsDelegate, Directionality, GestureDetector, Localizations, Padding,
-    RowExtent, ScrollController, ScrollView, SizedBox, SliverTable, SliverToBoxAdapter, TableRow,
-    Text,
+    BoxedLocalizationsDelegate, ColoredBox, CustomScrollView, DefaultTextStyle,
+    DefaultWidgetsLocalizationsDelegate, Directionality, Focus, GestureDetector, Localizations,
+    Padding, RowExtent, ScrollController, ScrollView, SizedBox, SliverTable, SliverToBoxAdapter,
+    TableCell, TableRow, Text,
 };
 
 const CONTENT: TrackSize = TrackSize::Intrinsic { flex: None };
@@ -507,7 +511,7 @@ fn a_tap_on_the_header_reaches_no_row_under_it() {
                 GestureDetector::new()
                     .behavior(HitTestBehavior::Opaque)
                     .on_tap(move |_| rows.borrow_mut().push(index))
-                    .child(SizedBox::new(400.0, 40.0))
+                    .child(SizedBox::new(400.0, 40.0).child(Text::new(format!("Row {index}"))))
                     .boxed(),
             ])
         }
@@ -738,5 +742,196 @@ fn a_decoration_fills_the_row() {
         .map(|(rect, color)| (rect.min.y, rect.max.y, color))
         .collect();
     assert_eq!(rows, [(0.0, 40.0, Color::RED), (40.0, 80.0, Color::BLUE)]);
+    t.finish();
+}
+
+/// The children of `node` in `tree`, in the order of the tree.
+fn children<'a>(tree: &'a A11yTree, node: &A11yNode<'_>) -> Vec<A11yNode<'a>> {
+    let ids = node.child_ids();
+    let child = |id| tree.nodes().find(|node| node.id() == id);
+    ids.iter().map(|&id| child(id).expect("a child")).collect()
+}
+
+/// A screen reader is told the table, its rows and their cells with nothing between them, and how
+/// many rows there are, whatever part of them is built.
+#[test]
+fn the_semantics_tree_is_a_table_of_rows_of_cells() {
+    for header in [true, false] {
+        let mut table = SliverTable::new(
+            [CONTENT, TrackSize::Flex(1.0)],
+            RowExtent::fixed(40.0),
+            1_000,
+            |index| {
+                let name = TableCell::new(
+                    TableCellVerticalAlignment::Bottom,
+                    Text::new(format!("Name {index}")),
+                );
+                TableRow::new(vec![name.boxed(), SizedBox::new(10.0, 10.0).boxed()])
+            },
+        )
+        .semantics_label("Orders");
+        if header {
+            table = table.header(cells(20.0, "State"));
+        }
+        let controller = ScrollController::new();
+        let page = CustomScrollView::new((table,)).controller(controller.clone());
+        let mut laid = lay_out(page, tight(400.0, 400.0));
+        laid.enable_semantics();
+        controller.jump_to(20_000.0).expect("no build is running");
+        laid.tick();
+        laid.tick();
+        let tree = laid.a11y_tree().expect("semantics are enabled");
+        let described = tree.describe();
+        assert!(tree.find_all(Role::List).is_empty(), "{described}");
+        let table = tree
+            .find_by_role_and_label(Role::Table, "Orders")
+            .expect("one table");
+        let above = usize::from(header);
+        assert_eq!(
+            (table.row_count(), table.column_count()),
+            (Some(1_000 + above), Some(2)),
+            "{described}"
+        );
+
+        let rows = children(&tree, &table);
+        assert!((11..40).contains(&rows.len()), "{described}");
+        for (at, row) in rows.iter().enumerate() {
+            let of_header = header && at == 0;
+            let role = if of_header {
+                Role::ColumnHeader
+            } else {
+                Role::Cell
+            };
+            let index = row.row_index().expect("each row says which it is");
+            assert_eq!(
+                (row.role(), index == 0),
+                (Role::Row, of_header),
+                "{described}"
+            );
+            let row_cells = children(&tree, row);
+            let places: Vec<_> = row_cells
+                .iter()
+                .map(|cell| (cell.role(), cell.row_index(), cell.column_index()))
+                .collect();
+            let expected = [0, 1].map(|column| (role, Some(index), Some(column)));
+            assert_eq!(places, expected, "{described}");
+            if !of_header {
+                // Counted from zero, the index of the data and the header above it.
+                let name = format!("Name {}", index - above);
+                assert_eq!(row_cells[0].label(), Some(&*name), "{described}");
+            }
+        }
+    }
+}
+
+/// A cell of `TableCell` is a cell of the tree too, and keeps its alignment.
+#[test]
+fn an_aligned_cell_keeps_its_alignment() {
+    let table = SliverTable::new([CONTENT], RowExtent::fixed(40.0), 1, |_| {
+        let cell = SizedBox::new(10.0, 10.0).child(ColoredBox::new(Color::RED));
+        TableRow::new(vec![
+            TableCell::new(TableCellVerticalAlignment::Bottom, cell).boxed(),
+        ])
+    });
+    let mut t = Tester::mount(CustomScrollView::new((table,)));
+    t.pump();
+    let drawn = t.frame().draw_list().rects_of(Color::RED);
+    let tops: Vec<_> = drawn.iter().map(|rect| rect.min.y).collect();
+    assert_eq!(tops, [30.0]);
+    t.finish();
+}
+
+#[test]
+fn widest_cells_are_not_painted_hit_focused_or_announced() {
+    let node = FocusNode::new();
+    let tapped = Rc::new(Cell::new(false));
+    let taps = Rc::clone(&tapped);
+    let page = Page::long(100);
+    let focus = Rc::clone(&node);
+    page.given.replace(Some(Box::new(move |table| {
+        let taps = Rc::clone(&taps);
+        let cell = GestureDetector::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_tap(move |_| taps.set(true))
+            .child(SizedBox::new(150.0, 400.0).child(ColoredBox::new(Color::RED)));
+        let cell = Focus::new(cell).focus_node(Rc::clone(&focus));
+        table.widest(TableRow::new(vec![
+            cell.boxed(),
+            Text::new("Widest").boxed(),
+        ]))
+    })));
+    let (mut t, _, _) = shown(page);
+    assert_eq!(column(&mut t, "Header"), 150.0);
+    assert_eq!(column(&mut t, "Row 0"), 150.0);
+    assert_eq!(t.rect(&find::text("Header")).y, 0.0, "they take no room");
+
+    assert_eq!(t.frame().draw_list().rects_of(Color::RED).len(), 0);
+    assert_eq!(t.find_all(&find::text("Widest").all()).len(), 0);
+    t.perform(&tap_at(LogicalPoint::new(75.0, 200.0)));
+    assert!(!tapped.get());
+    let _ = node.request_focus();
+    t.pump();
+    assert!(!node.has_focus());
+    t.finish();
+}
+
+/// A cell that says which row it was created for.
+#[derive(Clone, StatefulView)]
+struct Born {
+    row: usize,
+}
+
+struct BornState {
+    row: usize,
+}
+
+impl StatefulView for Born {
+    type State = BornState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> BornState {
+        BornState { row: self.row }
+    }
+}
+
+impl ViewState<Born> for BornState {
+    fn build(&self, view: &Born, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(format!("Row {} born {}", view.row, self.row))
+    }
+}
+
+/// A row that the data moved to another index, in and out of what is shown, keeps its state.
+#[test]
+fn a_keyed_row_keeps_its_state_where_the_data_moves_it() {
+    let order: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new((0..100).collect()));
+    let created = Rc::new(Cell::new(0));
+    let page = Page::long(1);
+    let data = Rc::clone(&order);
+    let births = Rc::clone(&created);
+    page.given.replace(Some(Box::new(move |_| {
+        let rows = data.borrow().clone();
+        let now = rows.clone();
+        let births = Rc::clone(&births);
+        SliverTable::new(
+            [CONTENT],
+            RowExtent::fixed(40.0),
+            rows.len(),
+            move |index| {
+                births.set(births.get() + 1);
+                let row = rows[index];
+                TableRow::new(vec![Born { row }.boxed()]).key(ValueKey::new(row))
+            },
+        )
+        .find_index_by_key(move |key| {
+            let key = (key as &dyn Any).downcast_ref::<ValueKey<usize>>()?;
+            now.iter().position(|row| row == key.value())
+        })
+    })));
+    let (mut t, page, _) = shown(page);
+    assert!(created.get() > 0);
+    order.borrow_mut().swap(0, 5);
+    page.change();
+    t.pump();
+    assert_eq!(t.rect(&find::text("Row 0 born 0")).y, 200.0);
+    assert_eq!(t.rect(&find::text("Row 5 born 5")).y, 0.0);
     t.finish();
 }

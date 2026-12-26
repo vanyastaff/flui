@@ -55,7 +55,8 @@ type FindIndex = Rc<dyn Fn(&dyn ViewKey) -> Option<usize>>;
 ///
 /// # Rows
 ///
-/// A row that carries a [`key`](TableRow::key) keeps its state while it stays near the window. A row
+/// A row that carries a [`key`](TableRow::key) keeps its state while it stays near the window, and
+/// where the data moves it once [`find_index_by_key`](Self::find_index_by_key) is given. A row
 /// whose cells do not match the columns in number is squared up, with a warning in the log.
 ///
 /// # Examples
