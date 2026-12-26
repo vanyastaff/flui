@@ -292,6 +292,14 @@ mod cases {
                 "the_keys_of_a_menu_that_grabs_are_its_windows",
                 popups::the_keys_of_a_menu_that_grabs_are_its_windows,
             ),
+            (
+                "a_popup_that_went_has_no_place",
+                popups::a_popup_that_went_has_no_place,
+            ),
+            (
+                "a_hidden_window_keeps_no_popup_asked_for_meanwhile",
+                popups::a_hidden_window_keeps_no_popup_asked_for_meanwhile,
+            ),
         ]
         .into_iter()
         .map(|(name, case)| {

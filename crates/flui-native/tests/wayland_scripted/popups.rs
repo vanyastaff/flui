@@ -3,6 +3,7 @@
 
 use std::num::NonZeroU64;
 use std::panic::AssertUnwindSafe;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{DeviceSize, Point, Rect, Size};
@@ -18,6 +19,7 @@ use flui_platform::popup::{
 use flui_platform::{
     CloseDecision, PlatformInput, WindowCapability, WindowCommand, WindowExtent, WindowOptions,
 };
+use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::HandlerCall;
 
 use crate::cases::{Session, apply};
@@ -575,5 +577,81 @@ pub(crate) fn the_keys_of_a_menu_that_grabs_are_its_windows() {
         session.keys(),
         [KeyState::Down(KeyPress::First), KeyState::Up]
     );
+    no_errors(&session);
+}
+
+/// What takes a popup away ends what is said of it: a popup the compositor made larger than a
+/// surface can be is dismissed and has no place, nor has one that the report of another closed.
+///
+/// Red-check: report each place that came whether or not its popup is still there.
+pub(crate) fn a_popup_that_went_has_no_place() {
+    let session = open(Offer::default());
+    show(&session, 1, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 1_000_000, 50));
+    session.turn_until("the end of the popup", |session| {
+        !events(session).is_empty()
+    });
+    no_errors(&session);
+    let dismissed = PopupEvent::Dismissed(PopupDismissal::System);
+    assert_eq!(events(&session), [(popup(1), dismissed)]);
+
+    let window = Rc::downgrade(&session.window);
+    session.handler.react_to_popup(move |id, _| {
+        if id == popup(3) {
+            let window = window.upgrade().expect("the window is open");
+            let close = PopupCommand::Close(popup(2));
+            window
+                .admit_and_apply(WindowCommand::Popup(close))
+                .expect("taken by the window");
+        }
+    });
+    show(&session, 2, 1, menu(100.0, 50.0));
+    show(&session, 3, 1, menu(100.0, 50.0));
+    asked(&session, 2, |_| true);
+    // Both are read in one turn: the loop does not run until both were sent.
+    place(&session, 1, (20, 58, 100, 50));
+    place(&session, 2, (20, 58, 100, 50));
+    std::thread::sleep(Duration::from_millis(50));
+    session.heard_until("the end of the one below", |heard| heard.ended.len() == 2);
+    no_errors(&session);
+    let of: Vec<_> = events(&session).iter().map(|(id, _)| *id).collect();
+    assert_eq!(of, [popup(1), popup(3)]);
+}
+
+/// A window that leaves the screen takes every popup before its own role, one it is asked for
+/// again, with the window itself, as another lets go of its surface included.
+///
+/// Red-check: stop at the first popup the window is asked for.
+pub(crate) fn a_hidden_window_keeps_no_popup_asked_for_meanwhile() {
+    let session = open(Offer::default());
+    for id in [1, 2] {
+        show(&session, id, 1, menu(100.0, 50.0));
+    }
+    asked(&session, 1, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    place(&session, 1, (20, 58, 100, 50));
+    session.turn_until("both surfaces", |session| surfaces(session).len() == 2);
+    let window = Rc::downgrade(&session.window);
+    session.handler.react_to_popup_surface(move |id, change| {
+        if id == popup(2) && matches!(change, PopupSurfaceChange::Release) {
+            let window = window.upgrade().expect("the window is open");
+            let commands = [
+                WindowCommand::Show,
+                WindowCommand::Popup(PopupCommand::Show(Box::new(
+                    PopupShow::new(popup(1), menu(90.0, 50.0)).generation(generation(2)),
+                ))),
+            ];
+            for command in commands {
+                window
+                    .admit_and_apply(command)
+                    .expect("taken by the window");
+            }
+        }
+    });
+    apply(&session, WindowCommand::Hide);
+    session.heard_until("the end of all", |heard| heard.ended.len() == 3);
+    let ended = session.compositor.heard().ended;
+    assert_eq!(ended, [Ended::Popup(1), Ended::Popup(0), Ended::Toplevel]);
     no_errors(&session);
 }

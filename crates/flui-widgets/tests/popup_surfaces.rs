@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size, Vec2};
-use flui_foundation::{PopupId, TextDirection};
+use flui_foundation::{IdMint, PopupId, PressId, TextDirection};
 use flui_interaction::events::{
     PointerButton, PointerEvent, PointerKind, make_down_event_for_id,
     make_down_event_for_id_with_button, make_move_event, make_up_event_for_id,
@@ -945,4 +945,73 @@ fn a_menu_a_popups_page_opens_hangs_from_the_click() {
     let menu = popups.last().expect("the page and the menu");
     assert_ne!(Some(menu.id), surface, "a menu of its own");
     assert_eq!(menu.page.anchor, Rect::from_ltwh(30.0, 105.0, 0.0, 0.0));
+}
+
+/// A press of `pointer` at (`x`, `y`) of the window, as a host that names it `press` reports it:
+/// `down`, or up again.
+fn named(
+    host: &mut HeadlessHost,
+    press: PressId,
+    pointer: u64,
+    (x, y): (f64, f64),
+    (kind, button): (PointerKind, PointerButton),
+    down: bool,
+) {
+    let id = PointerId::try_from(pointer).expect("nonzero pointer");
+    let at = Offset::new(x, y);
+    let event = if down {
+        make_down_event_for_id_with_button(id, at, kind, button)
+    } else {
+        make_up_event_for_id_with_button(id, at, kind, button)
+    };
+    let event = match event.expect("finite") {
+        PointerEvent::Down(event) => PointerEvent::Down(event.with_press(press)),
+        PointerEvent::Up(event) => PointerEvent::Up(event.with_press(press)),
+        other => other,
+    };
+    host.dispatch(PlatformInput::Pointer(event));
+}
+
+/// A menu tells its window the press that opened it: a button's, a secondary click's, and a long
+/// press's, whose timer opens it while a newer press is held elsewhere. One no press opened names
+/// none, a press before it or not.
+///
+/// Red-check: name the newest press the window saw, or none.
+#[test]
+fn a_menu_names_the_press_that_opened_it() {
+    const CLICK: (PointerKind, PointerButton) = (PointerKind::Mouse, PointerButton::SECONDARY);
+    const MOUSE: (PointerKind, PointerButton) = (PointerKind::Mouse, PointerButton::PRIMARY);
+    let mint = IdMint::<PressId>::new();
+    let area = || {
+        ContextMenuArea::try_new(GestureCommand::new("Export CSV", Export), [])
+            .expect("an item")
+            .child(SizedBox::new(BUTTON.width(), BUTTON.height()))
+    };
+    let on_the_button = (50.0, 80.0);
+    let long = Duration::from_millis(700);
+    let cases: [(&str, BoxedView, _, Duration); 3] = [
+        ("a button", menu().0.into_view().boxed(), MOUSE, TICK),
+        ("a click", in_the_corner(area()), CLICK, TICK),
+        ("a long press", in_the_corner(area()), FINGER, long),
+    ];
+    for (name, page, by, held) in cases {
+        let mut host = open(page, Some(screen()));
+        let [first, second] = [(); 2].map(|()| mint.next().expect("fresh mint"));
+        named(&mut host, first, 4, on_the_button, by, true);
+        named(&mut host, second, 5, (150.0, 20.0), FINGER, true);
+        let _ = host.pump(held);
+        named(&mut host, first, 4, on_the_button, by, false);
+        settle(&mut host);
+        assert_eq!(shown(&host).opened_by, Some(first), "{name}");
+    }
+
+    let opener = Opener::new(|| sized(50.0, 50.0));
+    let mut host = open(opener.clone(), Some(screen()));
+    let press = mint.next().expect("fresh mint");
+    for down in [true, false] {
+        named(&mut host, press, 4, on_the_button, MOUSE, down);
+    }
+    opener.push();
+    settle(&mut host);
+    assert_eq!(shown(&host).opened_by, None, "no press opened it");
 }
