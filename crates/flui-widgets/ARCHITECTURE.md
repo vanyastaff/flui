@@ -2131,6 +2131,34 @@ before the focused one would move the focused node to another element. **Tests:*
 `a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.
 
+### What a selection area shows of a text, and what its selection covers of it, are derived
+
+A `SelectionArea` holds one selection, two ends that name a text and a byte, and the texts beneath
+it, a text inside a widget of another text among them (ADR-0452 §6). All else is derived from those
+and from the render tree, by one module for each question:
+
+- **What is shown, and where** (`text/selection_area/shown.rs`). The area's content shows a text
+  where no render object between the two leaves its subtree out of semantics and each shows the
+  child the text is in (`PipelineOwner::presents_to_semantics`), so a widget that an ellipsis hides
+  takes its texts with it under a `RichText` as under a `Text`, with semantics on or off. While
+  semantics is on the last publication answers, which is formed by the same tests. The place of a
+  text is its lines within the clip of each paragraph around it.
+- **The order** (`order.rs`). The texts of the area's own stand in reading order, and each nested one
+  after its host at the byte of its placeholder. A nested text that is not shown keeps its place, so
+  an end of the selection in it is a place of its host, and is in no copy, under no pointer and
+  stepped into by no key.
+- **The covered part of a text** (`covered_part.rs`), which its paragraph highlights. The entry of a
+  text keeps what bounds the part, not bytes alone: the text's own edge, the byte an end stands at,
+  or the place beside the nested text that holds the end. The bytes are derived again in the build
+  that rewords the text or moves the nested one, before the paragraph reads them. After a frame
+  that let a text in, moved one or reworded one with widgets, the parts are given anew from the
+  order of that frame.
+
+A change that is one of these adds its case to the module that owns the question. A test for "is it
+hidden" in the pointer, the copy or a key, or a byte range kept beside the part, is a second owner.
+
+**Tests:** `selection_area_nested.rs`, `selection_area_input.rs` and `selection_area.rs`.
+
 ## Forms
 
 ### A form field validates at the event, not in `build`

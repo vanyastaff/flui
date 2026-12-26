@@ -11,7 +11,7 @@
 //! `RenderSliverGrid`, `RenderSliverCarousel`, `RenderSliverResizingHeader`). [`InlineParts`] is
 //! the answer of a text that places the children its spans embed on its lines
 //! (`RenderParagraph`, ADR-0452 §5): shown whole or absent. The sliver clips
-//! keep a fourth shown record, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`):
+//! keep a shown record of their own, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`):
 //! one child under one shape, read in a [`SliverFrame`].
 //!
 //! # The overflow clip
@@ -126,8 +126,9 @@
 //!   until the object lays out again, in the frame the child recovers in.
 //! - **Readers delegate.** Paint, hit testing and `visits_child_for_semantics` read
 //!   [`InlineParts::shows`].
-//! - **No rectangle.** A child's place is its parent data's committed offset, which the same pass
-//!   writes.
+//! - **No rectangle.** A shown child's place is its parent data's committed offset, which the same pass
+//!   writes. What a child that is not shown holds there means nothing, and the transform to it answers
+//!   it all the same: whoever reads one asks first whether the child is shown.
 
 use std::ops::Range;
 

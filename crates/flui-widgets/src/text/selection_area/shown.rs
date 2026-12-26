@@ -120,7 +120,7 @@ impl<'a> ShownContent<'a> {
         let around = std::iter::successors(content, |&at| tree.parent(at));
         let is_excluded = around
             .filter_map(|id| tree.get(id))
-            .any(|node| node.excludes_semantics_subtree());
+            .any(flui_rendering::storage::RenderNode::excludes_semantics_subtree);
         Self {
             owner,
             content,

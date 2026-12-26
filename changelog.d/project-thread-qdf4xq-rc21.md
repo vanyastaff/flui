@@ -15,7 +15,10 @@
   children. By default it answers the one of `child`. `ChildViews` converts from a `Child` and from a `BoxedView`.
 - **`flui-semantics`**: `SemanticsRegions::among_children`, regions read between a host's children, each an
   `InterleavedRegion` that names the child it is read before.
-- **`flui-rendering`**: `BoxIntrinsicsContext::child_dry_layout` and `child_dry_baseline`.
+- **`flui-rendering`**: `BoxIntrinsicsContext::child_dry_layout` and `child_dry_baseline`, and
+  `PipelineOwner::presents_to_semantics`, whether the nodes between two of the tree present the lower one to
+  assistive technology.
+- **`flui-objects`**: `RenderParagraph::clip`, the box a paragraph clips its text and its children by.
 - **`flui-painting`**: `InlineSpan::placeholders` and `PlaceholderOrdinal::index`.
 
 ### Changed
@@ -27,4 +30,6 @@
 - **`flui-objects`**: breaking: `RenderParagraph` takes any number of children (`Arity` is `Variable`), and fails its
   layout when they are not as many as its measured placeholders.
 - **`flui-semantics`**: breaking: `SemanticsRegions` has a field more, `among_children`.
+- **`flui-semantics`**: `SemanticsOwner::document_texts` lists a text nested in another text, after that one. It listed
+  the outer one alone.
 - **`flui-painting`**: `InlineSpan::to_semantics_text` leaves a placeholder out. It read as a U+FFFC.

@@ -161,6 +161,11 @@ Every region of a paragraph is in that list, with children or without, so the fi
 gains moves no node before it to another identity. The highlight of a selection is painted once more
 over a selected child, which would cover the one behind the glyphs.
 
+A selectable paragraph whose words every span silences publishes no runs, and its children are read
+(`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
+clips the text, so `set_overflow` asks for semantics again when there are any
+(`harness_paragraph_reads_its_children_by_the_box_that_clips_them`).
+
 **Tests:** `harness/inline_children.rs`, and in `flui-widgets` `inline_content.rs`.
 
 ### A paragraph's links are parts of its hit and nodes of their own
@@ -202,8 +207,10 @@ a link's place in the text. A link whose children all set their own links covers
 (`TextSpan::link_covers_content`): it is no link at all, neither numbered nor
 routed. A link that holds only a placeholder is one: it is tapped, hovered, focused and ringed over
 the placeholder's box, except where the child there takes the tap, and is named by its span's label.
-Placeholders cut a link too, and of a link that has words only the parts with words are links to
-read (`harness_paragraph_reads_a_link_by_its_words`). A textless span's semantics label has no glyphs of its own, so its
+Placeholders cut a link too. While a part of it with words shows, the parts with words are the links
+to read (`harness_paragraph_reads_a_link_by_its_words`); where every such part is cut, each part
+that shows is one, so an avatar whose name does not fit is still a link
+(`harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut`). A textless span's semantics label has no glyphs of its own, so its
 node is bounded by the paragraph and still read in its place. The widget rows
 `a_tap_on_a_link_reaches_on_link_at_the_current_text_scale`,
 `a_link_shows_a_pointing_hand_and_a_span_its_own_cursor` and
@@ -1401,9 +1408,9 @@ sealed trait of the sliver module, which builds, moves and contains the shape an
 paint clip, so `sliver` imports nothing of the box clips in `proxy`, which import `sliver`.
 The shape and the frame a hit is read in are one record, `ShownClip` beside the render object,
 emptied when a layout starts and written once the child's geometry is in hand, so paint, the
-hit test, the semantics visit and the reported clip read one answer. It is the third shown
-record beside `OverflowClip` and `SliverParts`: `every_keeper_of_a_shown_record_runs_the_shared_row`
-names all three, and the clip runs the shared row under a pinned header
+hit test, the semantics visit and the reported clip read one answer. It is a shown record as
+those of `src/shown.rs` are: `every_keeper_of_a_shown_record_runs_the_shared_row`
+names it with them, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
 stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
