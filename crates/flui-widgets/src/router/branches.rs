@@ -6,17 +6,17 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::{CreationSite, ValueKey};
+use flui_foundation::CreationSite;
 use flui_objects::StackFit;
 use flui_painting::paint::Clip;
-use flui_view::BoxedView;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
+use flui_view::{BoxedView, ObjectKey};
 
 use super::__derive::Branched;
 use super::registration::Registration;
 use super::routable::Routable;
-use super::run::{ChildPageBuilder, EntryKey, OutletParts, PageContent, RunKey, RunLevel, Slot};
+use super::run::{ChildPageBuilder, EntryKey, OutletParts, PageContent, RecordId, RunLevel, Slot};
 use crate::Stack;
 use crate::interaction::Visibility;
 use crate::layout::SizedBox;
@@ -182,7 +182,8 @@ impl<C: Routable> Drop for BranchesState<C> {
 
 /// One branch's shell, kept for as long as its run stands.
 struct MountedSlot {
-    run: RunKey,
+    /// The record of the branch's run.
+    record: RecordId,
     /// Holds the scope the shell's `Outlet` finds its run through, so the
     /// shell keeps one scope for its life.
     content: PageContent,
@@ -210,22 +211,28 @@ impl<C: Routable> BranchesState<C> {
         let slots = level.slots();
         let mut mounted = RetiredValues(self.mounted.take());
         let mut left = RetiredValues(Vec::new());
-        let stands = |held: &mut MountedSlot| slots.iter().any(|slot| slot.run == held.run);
+        let stands = |held: &mut MountedSlot| slots.iter().any(|slot| slot.record == held.record);
         left.0
             .extend(mounted.0.extract_if(.., |held| !stands(held)));
-        for Slot { run, bottom, shown } in slots {
+        for slot in slots {
+            let Slot {
+                run,
+                record,
+                bottom,
+                shown,
+            } = slot;
             let built_from = BuiltFrom {
                 generation: Rc::clone(&self.generation),
                 bottom,
             };
-            if let Some(held) = mounted.0.iter_mut().find(|held| held.run == run) {
+            if let Some(held) = mounted.0.iter_mut().find(|held| held.record == record) {
                 held.shown = shown;
                 if shown {
                     held.built_from = built_from;
                 }
             } else if let Some(content) = level.slot_content(run) {
                 mounted.0.push(MountedSlot {
-                    run,
+                    record,
                     content,
                     shown,
                     built_from,
@@ -263,7 +270,7 @@ impl<C: Routable> ViewState<Branches<C>> for BranchesState<C> {
                     built_from: slot.built_from.clone(),
                 };
                 BranchSlot {
-                    key: ValueKey::new(slot.run),
+                    key: slot.record.key(),
                     child: Visibility::new(shell)
                         .visible(slot.shown)
                         .maintain_state(true)
@@ -296,7 +303,7 @@ impl<C: Routable> ViewState<Branches<C>> for BranchesState<C> {
 #[derive(Clone, StatelessView)]
 struct BranchSlot {
     #[view(key)]
-    key: ValueKey<RunKey>,
+    key: ObjectKey,
     child: BoxedView,
 }
 

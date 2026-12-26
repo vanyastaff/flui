@@ -33,13 +33,16 @@ impl<R: Routable> RouterShared<R> {
         let shown = held.last().and_then(|top| top.runs.get(depth).copied());
         let parked = self.parked.borrow();
         let parked = parked.iter().filter(|parked| parked.branched == within);
+        let runs = self.runs.borrow();
         let mut slots: Vec<Slot> = Vec::new();
         for entry in held.iter().chain(parked.flat_map(|it| &it.entries)) {
             if let Some(&run) = entry.runs.get(depth)
                 && !slots.iter().any(|slot| slot.run == run)
+                && let Some(record) = runs.get(&run)
             {
                 slots.push(Slot {
                     run,
+                    record: record.id.clone(),
                     bottom: entry.key,
                     shown: Some(run) == shown,
                 });

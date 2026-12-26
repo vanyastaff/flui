@@ -21,7 +21,7 @@ use std::time::Duration;
 use flui_foundation::IdMint;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, RebuildHandle, RebuildReason};
+use flui_view::{BoxedView, ObjectKey, RebuildHandle, RebuildReason};
 use smallvec::SmallVec;
 
 use super::__derive::Nest;
@@ -70,11 +70,31 @@ impl Shown {
     }
 }
 
+/// Which record of a run this is. Route code that navigates can drop a run
+/// that the edit it ran for then keeps: the run has a new record, that the
+/// `Outlet` registered with the old one is not in.
+#[derive(Debug, Clone)]
+pub(super) struct RecordId(Rc<()>);
+
+impl RecordId {
+    /// What tells the shell of this record from its siblings.
+    pub(super) fn key(&self) -> ObjectKey {
+        ObjectKey::new(&self.0)
+    }
+}
+
+impl PartialEq for RecordId {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// The shell of a run inside a branched one, which `Branches` mounts beside
 /// the others: one is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Slot {
     pub(super) run: RunKey,
+    pub(super) record: RecordId,
     /// The entry the shell is built from.
     pub(super) bottom: EntryKey,
     pub(super) shown: bool,
@@ -126,6 +146,7 @@ pub(super) struct RunRecord {
     pub(super) awaiting: Option<Rc<RunScopeData>>,
     /// The slots the run's `Branches` was last built from, or is about to be.
     pub(super) slots: Vec<Slot>,
+    pub(super) id: RecordId,
 }
 
 impl RunRecord {
@@ -138,6 +159,7 @@ impl RunRecord {
             follows: Follows::InStep,
             awaiting: None,
             slots: Vec::new(),
+            id: RecordId(Rc::new(())),
         }
     }
 }
