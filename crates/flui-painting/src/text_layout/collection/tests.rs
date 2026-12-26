@@ -560,6 +560,136 @@ fn a_host_face_joins_the_bundled_roboto_in_its_style_and_once() {
     );
 }
 
+/// A TrueType collection (`ttcf`, version 1.0) of `fonts`, each a single
+/// TrueType face: their tables follow the header in order, each moved to a
+/// four-byte boundary, and every table record points at its table's new place.
+fn collection_file(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let be16 = |data: &[u8], at: usize| usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
+    let be32 = |data: &[u8], at: usize| {
+        u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize
+    };
+    let count = u32::try_from(fonts.len()).expect("a few faces");
+    let header = 12 + 4 * fonts.len();
+    let directories: Vec<usize> = fonts.iter().map(|font| 12 + 16 * be16(font, 4)).collect();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+    out.extend_from_slice(&count.to_be_bytes());
+    let mut at = header;
+    for directory in &directories {
+        out.extend_from_slice(&u32::try_from(at).expect("a small file").to_be_bytes());
+        at += directory;
+    }
+    for (font, directory) in fonts.iter().zip(&directories) {
+        out.extend_from_slice(&font[..*directory]);
+    }
+    for (index, font) in fonts.iter().enumerate() {
+        let start = header + directories[..index].iter().sum::<usize>();
+        for table in 0..be16(font, 4) {
+            let record = 12 + table * 16;
+            let (offset, length) = (be32(font, record + 8), be32(font, record + 12));
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            let moved = u32::try_from(out.len()).expect("a small file");
+            out[start + record + 8..start + record + 12].copy_from_slice(&moved.to_be_bytes());
+            out.extend_from_slice(&font[offset..offset + length]);
+        }
+    }
+    out
+}
+
+/// What [`a_host_face_joins_the_bundled_roboto_in_its_style_and_once`] asks of
+/// a face alone, asked of the feed: a collection file holding two Bold faces,
+/// and a host Bold Italic, each named Roboto, join neither collection
+/// registration builds. "Roboto" measures "ABoo" at 700 as the bundled
+/// Regular emboldened, and italic at 400 as on a bundled-only collection.
+/// Fails if the feed judges a face against no earlier face of its source
+/// (the file's first Bold then joins, and 700 measures in it), or if a Bold
+/// Italic joins (fontique matches the style first, and italic 400 measures
+/// in it).
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn a_host_file_of_two_bolds_and_a_bold_italic_join_no_bundled_family() {
+    use crate::typography::{FontStyle, FontWeight};
+
+    let two_bolds = collection_file(&[
+        renamed(PROBE_SANS, "Roboto", Some(700)),
+        renamed(PROBE_MONO, "Roboto", Some(700)),
+    ]);
+    assert_eq!(
+        read_faces(&HostData::Blob(Arc::new(two_bolds.clone())))
+            .expect("the collection file reads")
+            .len(),
+        2,
+        "fontique reads both faces of the collection file"
+    );
+    let source = |bytes: Vec<u8>| HostSource {
+        data: HostData::Blob(Arc::new(bytes)),
+        families: vec!["Roboto".to_owned()],
+    };
+    let host = HostFaces {
+        sources: vec![
+            source(two_bolds),
+            source(italicized(renamed(PROBE_SANS, "Roboto", Some(700)))),
+        ],
+        sans_serif: "Roboto".to_owned(),
+        serif: "Roboto".to_owned(),
+        monospace: "Roboto".to_owned(),
+        cursive: "Roboto".to_owned(),
+        fantasy: "Roboto".to_owned(),
+        chain: FallbackChain::from_lists(&["Roboto"], &[]),
+        system: crate::SystemFallback::none("en-US"),
+    };
+    let bundled = FontCollection::new();
+    let width = |fonts: &FontCollection, weight: FontWeight, style: FontStyle| {
+        let style = TextStyle::new()
+            .with_font_family_or_inherit(Some("Roboto".into()))
+            .with_font_weight(weight)
+            .with_font_style(style);
+        let spans: Vec<(String, Option<TextStyle>)> = vec![("ABoo".to_owned(), Some(style))];
+        TextContext::new(fonts)
+            .shape(&ParagraphSpec {
+                font_weight_adjustment: 0,
+                spans: &spans,
+                inline_boxes: &[],
+                default_style: None,
+                font_size: 20.0,
+                max_width: None,
+                min_width: 0.0,
+                text_align: crate::typography::TextAlign::Start,
+                line_height: None,
+                direction: TextDirection::Ltr,
+                max_lines: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
+            })
+            .expect("valid fixture shapes")
+            .metrics()
+            .width
+    };
+    let mut failures = Vec::new();
+    for registration in [Registration::Direct, Registration::TrialRead] {
+        let fed = FontCollection(Arc::new(FontCollectionInner::build(
+            Some(&host),
+            registration,
+        )));
+        for (weight, style) in [
+            (FontWeight::W700, FontStyle::Normal),
+            (FontWeight::W400, FontStyle::Italic),
+        ] {
+            let (got, want) = (width(&fed, weight, style), width(&bundled, weight, style));
+            if (got - want).abs() > 1e-6 {
+                failures.push(format!(
+                    "{registration:?} {style:?} at {weight:?}: {got} wide, bundled {want}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// A host face joins the bundled Roboto only at SemiBold or heavier with
 /// a weight the bundle lacks, and only once per weight: a host whose
 /// "Roboto" is another face at 300, 400, 500, 700 (twice, from two
