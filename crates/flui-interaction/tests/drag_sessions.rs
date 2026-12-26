@@ -4314,3 +4314,129 @@ fn resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback() {
         assert!(logged(&f.log).contains(&"B:dropped MOVE".to_owned()));
     });
 }
+
+/// An OS drag that the backend refuses once its source let go of the session has nobody to go on
+/// in the window for: it ends.
+///
+/// Red-check: bring it back to its window, and its source never hears the end.
+#[test]
+fn a_refusal_of_a_released_session_ends_it() {
+    in_lane(|f| {
+        let session = escalated(f);
+        let pending = the_one_pending(f);
+        let key = pending.key();
+        drop(session);
+        f.owner.os_drag_refused(key, NO_OS_DRAG);
+        assert_eq!(count(&f.log, ENDED_CANCELLED), 1, "{:?}", logged(&f.log));
+    });
+}
+
+/// A receiver that moves the drag from its own leave does not have the next one moved before it is
+/// entered, or entered twice.
+///
+/// Red-check: let the newer move treat the receiver as entered, and its first call is a move.
+#[test]
+fn a_reentrant_move_from_a_leave_does_not_move_before_the_enter() {
+    in_lane(|f| {
+        let a = f.spot("A", 0.0, 50.0, Some(COPY));
+        let _b = f.spot("B", 50.0, 100.0, Some(COPY));
+        let session = Rc::new(f.start(desktop(), AllowedActions::within(COPY)));
+        let again = Rc::clone(&session);
+        *a.on_leave.borrow_mut() = Some(Box::new(move || {
+            let _ = again.pointer_moved(at(60.0), None);
+        }));
+        moved(&session, 10.0);
+        moved(&session, 60.0);
+        let log = logged(&f.log);
+        let first_of_b = log.iter().find(|line| line.starts_with("B:"));
+        assert_eq!(first_of_b.map(String::as_str), Some("B:enter"), "{log:?}");
+        assert_eq!(count(&f.log, "B:enter"), 1, "{log:?}");
+        assert_eq!(
+            session.pointer_released(at(60.0), None),
+            Ok(Some(DragOutcome::Dropped { action: COPY })),
+            "the newer move's answer stands"
+        );
+    });
+}
+
+/// A receiver the drag left while a move was being delivered hears nothing more of that move.
+///
+/// Red-check: deliver the rest of a move a callback overtook, and the receiver is moved after its
+/// leave.
+#[test]
+fn a_receiver_that_left_reentrantly_is_not_moved() {
+    for inner_first in [true, false] {
+        in_lane(|f| {
+            let (c, _a) = if inner_first {
+                let c = f.spot("C", 50.0, 90.0, Some(COPY));
+                (c, f.spot("A", 0.0, 90.0, Some(COPY)))
+            } else {
+                let a = f.spot("A", 0.0, 90.0, Some(COPY));
+                (f.spot("C", 50.0, 90.0, Some(COPY)), a)
+            };
+            let session = Rc::new(f.start(desktop(), AllowedActions::within(COPY)));
+            let again = Rc::clone(&session);
+            *c.on_enter.borrow_mut() = Some(Box::new(move || {
+                let _ = again.pointer_moved(at(95.0), None);
+            }));
+            moved(&session, 10.0);
+            moved(&session, 60.0);
+            let log = logged(&f.log);
+            let left = log.iter().position(|l| l == "A:left").expect("left");
+            assert!(
+                !log[left..].iter().any(|l| l == "A:move"),
+                "inner_first {inner_first}: {log:?}"
+            );
+        });
+    }
+}
+
+/// Neither a cancel nor an Escape made while a receiver takes the drop turns it into a cancelled
+/// drag: the receiver has the item, and its source hears so.
+///
+/// Red-check: cancel a session whatever its drop is doing, and its source hears `Cancelled`.
+#[test]
+fn a_cancel_inside_the_drop_does_not_take_the_item_back() {
+    for escape in [false, true] {
+        in_lane(|f| {
+            let spot = f.spot("R", 0.0, 100.0, Some(MOVE));
+            let session = Rc::new(f.start(desktop(), AllowedActions::within(MOVE)));
+            let (again, owner, source) = (Rc::clone(&session), f.owner.clone(), f.presentation);
+            *spot.on_drop.borrow_mut() = Some(Box::new(move || {
+                if escape {
+                    assert!(!owner.cancel_on_escape(source), "nothing is left to cancel");
+                } else {
+                    let _ = again.cancel();
+                }
+            }));
+            moved(&session, 10.0);
+            assert_eq!(
+                session.pointer_released(at(10.0), None),
+                Ok(Some(DragOutcome::Dropped { action: MOVE }))
+            );
+            let log = logged(&f.log);
+            assert_eq!(count(&f.log, "R:dropped MOVE"), 1, "{log:?}");
+            assert_eq!(count(&f.log, ENDED_CANCELLED), 0, "{log:?}");
+        });
+    }
+}
+
+/// Escape cancels a drag the host has not handed to the OS yet.
+///
+/// Red-check: cancel only the drags that run in their window, and the OS is still asked to start it.
+#[test]
+fn escape_cancels_a_drag_waiting_for_the_os() {
+    in_lane(|f| {
+        let ios = window(Some(OsDragStart::AtStart { eager_data: false }));
+        let session = f.start_with(
+            ios,
+            AllowedActions::new(COPY, COPY),
+            None,
+            vec![DragItem::new().with_text("x")],
+        );
+        assert_eq!(session.stage(), Ok(DragStage::EscalationPending));
+        assert!(f.owner.cancel_on_escape(f.presentation));
+        assert_eq!(session.outcome(), Some(DragOutcome::Cancelled));
+        assert!(f.owner.take_pending_os_drags().is_empty());
+    });
+}
