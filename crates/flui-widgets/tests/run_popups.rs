@@ -180,7 +180,7 @@ fn a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell() {
     settle(&mut t);
     assert_eq!(seen.bar_taps.get(), 1, "the barrier takes the tap");
     assert_eq!(seen.routes(), (2, 2), "which closes the popup");
-    assert_eq!(result.try_take(), Some(Ok(None)));
+    assert_eq!(result.try_take(), Some(None));
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn each_way_back_takes_the_popup_and_leaves_the_stack() {
         assert!(back(&seen, &mut host), "{name}");
         settle(&mut host);
         assert_eq!(seen.routes(), (2, 2), "{name}: the popup went");
-        assert_eq!(result.try_take(), Some(Ok(None)), "{name}");
+        assert_eq!(result.try_take(), Some(None), "{name}");
         assert_eq!(seen.router().stack(), stack, "{name}");
         assert!(page.is_current(), "{name}");
         assert_eq!(page.pop(), Ok(true), "{name}: then the page pops");
@@ -282,7 +282,7 @@ fn an_edit_that_moves_an_entry_takes_the_popup_with_it() {
         settle(&mut t);
         assert_eq!(seen.router().stack(), left, "{name}");
         assert_eq!(seen.routes().0, 2, "{name}: no popup is left");
-        assert_eq!(result.try_take(), Some(Ok(None)), "{name}");
+        assert_eq!(result.try_take(), Some(None), "{name}");
     }
 }
 
@@ -305,7 +305,7 @@ fn the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes() {
     let popup = handle.borrow().clone().expect("the popup was built");
     assert_eq!(popup.pop_with(7), Ok(true));
     settle(&mut t);
-    assert_eq!(result.try_take(), Some(Ok(Some(7))));
+    assert_eq!(result.try_take(), Some(Some(7)));
     assert!(seen.field.has_primary_focus());
 }
 
