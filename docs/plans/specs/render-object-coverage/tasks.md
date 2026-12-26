@@ -422,9 +422,9 @@ joining the field's group in RC15). Whoever lands second rebases.
   hook (§1), makes the wheel one sliver whose magnified item is drawn once (§2), loops it over a run of
   2^31 slots, since the reverse group's arithmetic does not close (§3), and gives `SnapPolicy` the step
   of a notch with the table of packets per host (§4). Item effects need nothing beyond it (§5).
-- **Left to the owner:** the decision itself; the magnifier drawn once against R15's item "drawn in
-  both parts"; an item without a trapezoid; the settle 150 ms after a quiet stream; the two provided
-  methods of `SnapPolicy`.
+- **Left to the owner:** the decision itself and the record's "Questions for the owner": the magnifier drawn
+  once against R15's item "drawn in both parts"; an item without a trapezoid; the two provided methods of
+  `SnapPolicy`; a wheel's position told in items, a looping one's without a scroll range.
 - **On acceptance:** its bullets in `docs/gaps.md`, which RC31, RC27, RC28 and RC39 remove, and the
   rewrites of this spec that its "What acceptance writes" lists. Until then RC31, RC27 and RC28 below
   describe the design of [design.md](design.md).
