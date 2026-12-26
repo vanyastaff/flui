@@ -309,7 +309,7 @@ impl PipelineCell {
     }
 
     /// [`update_render_object`](Self::update_render_object) by the type's id: `update`
-    /// takes the object as [`Any`](std::any::Any), of the type `type_id` names.
+    /// takes the object as [`Any`], of the type `type_id` names.
     ///
     /// It is compiled once: a caller that serves many render object types pays for no
     /// copy of the checkout, the lending and the restore for each (ADR-0405).
