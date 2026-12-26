@@ -453,6 +453,13 @@ impl SpanRuns {
         let mut spans = Vec::new();
         let (mut text_ordinal, mut continued_ordinal) = (0, 0);
         let mut keyed = vec![false; routes.len()];
+        let speaks = |label: &str| !label.trim().is_empty();
+        let mut named = vec![false; routes.len()];
+        for run in self.runs.iter().filter(|run| speaks(&run.label)) {
+            if let Some(named) = run.link.and_then(|link| named.get_mut(link)) {
+                *named = true;
+            }
+        }
         // Hosting runs, each overridden span outside a link is a region of
         // its own: its override is its reading, its runs its authored text.
         let hosting = !run_ranges.is_empty();
@@ -470,10 +477,12 @@ impl SpanRuns {
                 label.push_str(&next.label);
             }
             let routed = first.link.and_then(|link| Some((link, routes.get(link)?)));
-            // A link keeps its router's key; a link that encloses another one
-            // is cut in two by it, and its later part is counted instead.
+            // Only the parts of a link with words to read stand for it, where it has some.
+            let wordless = routed.is_some_and(|(link, _)| named[link]) && !speaks(&label);
+            // A link keeps its router's key on its first such part; a link it encloses or a widget in it
+            // cuts it, and its later parts are counted instead.
             let key = match routed {
-                Some((link, route)) if !std::mem::replace(&mut keyed[link], true) => {
+                Some((link, route)) if !wordless && !std::mem::replace(&mut keyed[link], true) => {
                     RegionIdentity::Link(route.key())
                 }
                 Some(_) => {
@@ -488,6 +497,7 @@ impl SpanRuns {
             .key();
             // A link is found by its glyphs that are shown. Where none is, it is read as the text
             // it is: there is nothing to see it by.
+            let routed = routed.filter(|_| !wordless);
             let found = routed
                 .map(|_| shown.boxes(&range))
                 .filter(|boxes| range.is_empty() || !boxes.is_empty());

@@ -821,7 +821,7 @@ the regions for one label at each such width and take assistive focus with them.
   or without: one that only routes links writes `before_child` 0 for each, where it fills
   `before_children` today (`paragraph.rs:1196`). The first child a paragraph gains so moves no
   region into another namespace, and no node changes its identity for it.
-- **A region's key is ADR-0282's:** a text stretch, a link's first piece or a later piece, each
+- **A region's key is ADR-0282's:** a text stretch, a link's first piece (with words, below) or a later one, each
   counted in text order (`RegionIdentity`, `paragraph/links.rs:505`, the stretch's count at
   `:439`). The cut after a placeholder ends a stretch, so a child inserted into the text
   renumbers the stretches after it, as a link inserted there does on `main`: the nodes of
@@ -832,7 +832,9 @@ the regions for one label at each such width and take assistive focus with them.
 - A region's label is its spoken text. `InlineSpan::to_semantics_text` yields nothing for a
   placeholder, where it yields U+FFFC today (`text_spans.rs:163`), so no label holds the
   replacement character. A piece with no spoken text and no link publishes no region; a link
-  that holds only a placeholder publishes its region, named by its span's label (§8).
+  that holds only a placeholder publishes its region, named by its span's label (§8). In a
+  link with words the pieces without any are not links: an avatar beside a name is one link,
+  read by the name, and the link's own key goes to its first piece with words.
 - A child's nodes are attached by its slot, so a child that publishes none moves nobody, and a
   hidden child is not visited (§5).
 - An inline child that carries a sort key of its own is ordered by it, as any keyed sibling is

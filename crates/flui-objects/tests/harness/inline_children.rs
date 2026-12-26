@@ -5,9 +5,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, TextDirection};
+use flui_interaction::pointer::InteractionLane;
 use flui_objects::RenderParagraph;
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
@@ -26,8 +27,9 @@ use flui_rendering::testing::{
 };
 use flui_rendering::traits::{RenderBox, TextBaseline};
 use flui_rendering::{RenderError, RenderResult};
-use flui_semantics::SemanticsConfiguration;
+use flui_semantics::{SemanticsConfiguration, SemanticsRole};
 
+use super::paragraph_overflow::routes;
 use super::records_a_clip;
 
 /// The labels of the children a row mounts, in slot order.
@@ -723,5 +725,53 @@ pub(super) fn harness_paragraph_highlights_a_selected_inline_child_over_it() {
             behind.right() <= over.left() + 0.01 || behind.left() >= over.right() - 0.01,
             "nothing is highlighted twice: {behind:?} {over:?}"
         );
+    }
+}
+
+/// The widgets in a link cut it, and it is one link to read where it has words in one part: the
+/// parts with none are no links beside it. A link with no words at all is a link in each part.
+pub(super) fn harness_paragraph_reads_a_link_by_its_words() {
+    let lane = InteractionLane::try_new().expect("interaction lane");
+    /// Its name, what the link holds, and the name of each link node read.
+    type Case = (&'static str, Vec<InlineSpan>, Vec<Option<&'static str>>);
+    let cases: [Case; 4] = [
+        (
+            "words, two widgets",
+            vec![words("Ada"), widget(), widget()],
+            vec![Some("Ada")],
+        ),
+        (
+            "a widget, words",
+            vec![widget(), words("Ada")],
+            vec![Some("Ada")],
+        ),
+        (
+            "words on each side",
+            vec![words("Ada "), widget(), words("Lovelace")],
+            vec![Some("Ada "), Some("Lovelace")],
+        ),
+        ("a widget alone", vec![widget()], vec![None]),
+    ];
+    for (name, link, expected) in cases {
+        let chips = link
+            .iter()
+            .filter(|part| matches!(part, InlineSpan::Placeholder(_)))
+            .map(|_| Chip::new(20.0, 10.0))
+            .collect();
+        let text = paragraph(vec![
+            words("ask "),
+            TextSpan::with_children(link).with_link("app://ada").into(),
+        ])
+        .with_link_routes(routes(&lane, [7]));
+        let run = shown(text, chips, 1000.0);
+        let owner = run.owner().semantics_owner().expect("semantics is on");
+        let links: Vec<Option<String>> = owner
+            .tree()
+            .iter()
+            .filter(|(_, node)| node.config().role() == SemanticsRole::Link)
+            .map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        let links: Vec<Option<&str>> = links.iter().map(Option::as_deref).collect();
+        assert_eq!(links, expected, "{name}");
     }
 }

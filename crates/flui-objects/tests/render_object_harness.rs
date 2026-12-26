@@ -20162,6 +20162,7 @@ fn family_inline_children() {
                 "paragraph_highlights_a_selected_inline_child_over_it",
                 inline_children::harness_paragraph_highlights_a_selected_inline_child_over_it,
             ),
+("paragraph_reads_a_link_by_its_words", inline_children::harness_paragraph_reads_a_link_by_its_words),
         ],
     );
 }

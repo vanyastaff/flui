@@ -6,10 +6,12 @@ use std::rc::Rc;
 
 use flui_objects::SubtreeAnchor;
 use flui_painting::styling::Color;
+use flui_painting::typography::PlaceholderOrdinal;
 use flui_semantics::SemanticsAnchor;
-use flui_view::LifecycleContext;
+use flui_view::{BoxedView, LifecycleContext, ViewExt};
 
-use super::{Highlight, SelectableEntry, SelectionRegistry, SelectionScope};
+use super::order::InlineHost;
+use super::{Highlight, ScopeData, SelectableEntry, SelectionRegistry, SelectionScope};
 
 /// A text's entry in the registry of the area it belongs to. The text's
 /// state holds it while an area is above the text, and gives it up with
@@ -23,7 +25,8 @@ pub(in crate::text) struct SelectionMembership {
 
 impl SelectionMembership {
     /// Brings `held` to the area around `ctx`, and depends on it: joins the
-    /// area, moves over from another with the same entry, or leaves where
+    /// area, moves over from another with the same entry, takes its place in the text around it, or
+    /// leaves where
     /// there is none. A text that joins publishes its paragraph's id in
     /// `anchor` when it has one, and in an anchor of its own otherwise.
     pub(in crate::text) fn follow(
@@ -31,7 +34,7 @@ impl SelectionMembership {
         anchor: Option<&SubtreeAnchor>,
         ctx: &dyn LifecycleContext,
     ) {
-        let Some((registry, color)) = SelectionScope::registry_of(ctx) else {
+        let Some((registry, color, host)) = SelectionScope::registry_of(ctx) else {
             if let Some(left) = held.take() {
                 left.leave();
             }
@@ -39,6 +42,7 @@ impl SelectionMembership {
         };
         if let Some(membership) = held {
             membership.color = color;
+            membership.entry.host.replace(host);
             if !Rc::ptr_eq(&membership.registry, &registry) {
                 let left = std::mem::replace(&mut membership.registry, registry);
                 left.unregister(&membership.entry);
@@ -49,6 +53,8 @@ impl SelectionMembership {
         let entry = Rc::new(SelectableEntry {
             anchor: SemanticsAnchor::new(),
             text: RefCell::new(Rc::from("")),
+            placeholders: RefCell::default(),
+            host: RefCell::new(host),
             subtree: anchor.cloned().unwrap_or_default(),
             highlight: RefCell::new(None),
             handles: Cell::new((None, None)),
@@ -69,9 +75,32 @@ impl SelectionMembership {
         self.registry.unregister(&self.entry);
     }
 
-    /// Tells the area the text its paragraph displays now.
-    pub(in crate::text) fn set_text(&self, text: Rc<str>) {
+    /// Tells the area the text its paragraph displays now, with the byte of each placeholder in
+    /// it and the ordinal of each one a widget fills.
+    pub(in crate::text) fn set_text(
+        &self,
+        text: Rc<str>,
+        placeholders: Vec<(usize, Option<PlaceholderOrdinal>)>,
+    ) {
         self.entry.text.replace(text);
+        self.entry.placeholders.replace(placeholders);
+    }
+
+    /// `child`, the widget at `ordinal` among this text's words, with the texts in it told that
+    /// they stand there.
+    pub(in crate::text) fn host(&self, ordinal: PlaceholderOrdinal, child: BoxedView) -> BoxedView {
+        SelectionScope {
+            data: ScopeData {
+                registry: Some(Rc::clone(&self.registry)),
+                color: self.color,
+                host: Some(InlineHost {
+                    text: self.entry.anchor.clone(),
+                    ordinal,
+                }),
+            },
+            child,
+        }
+        .boxed()
     }
 
     /// The part of the text the selection covers, `None` where it covers

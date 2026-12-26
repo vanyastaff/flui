@@ -31,6 +31,7 @@ mod creation_site;
 mod frame_partitions;
 mod gesture_alternatives;
 mod gesture_settings;
+mod inline_content;
 mod interactive_viewer;
 mod keep_screen_on;
 mod keyboard_focus;
@@ -303,6 +304,8 @@ mod selection_area_input;
 )]
 #[path = "selection_area_menu.rs"]
 mod selection_area_menu;
+#[path = "selection_area_nested.rs"]
+mod selection_area_nested;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

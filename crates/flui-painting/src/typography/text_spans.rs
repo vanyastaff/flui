@@ -629,7 +629,8 @@ impl PlaceholderOrdinal {
     }
 
     /// Its place in a list with one entry for each measured placeholder.
-    pub(crate) fn index(self) -> usize {
+    #[must_use]
+    pub fn index(self) -> usize {
         usize::try_from(self.0).unwrap_or(usize::MAX)
     }
 }

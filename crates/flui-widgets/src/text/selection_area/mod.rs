@@ -20,24 +20,25 @@ pub(crate) mod handles;
 mod input;
 mod membership;
 mod menu;
+mod order;
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
-use flui_foundation::geometry::Rect;
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{CreationSite, RenderId, TextDirection};
+use flui_foundation::{CreationSite, TextDirection, ViewKey};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::{
     focus::KeyEventResult,
     text_input::{ClipboardCapability, ClipboardHandle},
 };
 use flui_layer::LayerLink;
-use flui_objects::{RenderParagraph, SubtreeAnchor};
+use flui_objects::SubtreeAnchor;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
-use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+use flui_painting::typography::PlaceholderOrdinal;
+use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::PostFrameHandle;
 use flui_semantics::{
     ActionOutcome, DocumentPosition, DocumentSelection, SemanticsAnchor, SemanticsRole,
@@ -46,7 +47,7 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{
     BoxedView, EventContext, EventOutcome, InheritedView, LifecycleContext, RebuildHandle,
-    RebuildReason, StatefulView, View, ViewExt, ViewState, WriterSource, impl_inherited_view,
+    RebuildReason, StatefulView, View, ViewExt, ViewState, WriterSource,
 };
 
 pub use self::controller::{SelectError, SelectionController};
@@ -55,6 +56,7 @@ use self::handles::{HandleState, Look};
 use self::input::{CaretMemory, PointerState, SelectionGestures};
 pub(super) use self::membership::SelectionMembership;
 use self::menu::AreaChain;
+use self::order::{Coverage, InlineHost};
 use super::primary_selection::PrimarySelectionOwner;
 use super::selection_style::{DefaultSelectionStyle, SelectionStyle};
 use crate::anchored_box::AnchoredBox;
@@ -454,6 +456,7 @@ impl ViewState<SelectionArea> for SelectionAreaState {
                     } else {
                         style.inactive
                     },
+                    host: None,
                 },
                 child: view.child.clone(),
             }
@@ -623,13 +626,12 @@ impl SelectionModel {
             }
             return true;
         }
-        let coverage = selection
+        let covered = selection
             .as_ref()
             .and_then(|selection| self.covered(selection));
-        if let Some((_, backward)) = &coverage {
-            self.backward.set(*backward);
+        if let Some(covered) = &covered {
+            self.backward.set(covered.backward);
         }
-        let covered = coverage.map(|(parts, _)| parts);
         let has_selection = covered.is_some();
         let take_focus = matches!(cause, SelectionChangeCause::User(_)) && selection.is_some();
         let selected_any = selection.is_some();
@@ -637,7 +639,9 @@ impl SelectionModel {
         let rebuild = self.rebuild.borrow().clone();
         let listener = self.on_selection_changed.borrow().clone();
         let selected = if listener.is_some() {
-            covered.as_ref().map(|covered| self.joined(covered))
+            covered.as_ref().map(|covered| SelectedText {
+                text: covered.text(),
+            })
         } else {
             None
         };
@@ -663,7 +667,7 @@ impl SelectionModel {
                 let _outcome = self.focus.request_focus();
             });
         }
-        self.highlight(covered.as_deref().unwrap_or_default(), &mut failure);
+        self.highlight(covered.as_ref(), &mut failure);
         // The claim reads the selection when another client asks, so it
         // answers with what the area holds selected then.
         failure.contain(|| {
@@ -707,10 +711,8 @@ impl SelectionModel {
     /// handles were shown or hidden; the selection itself is unchanged.
     fn republish_ends(&self, failure: &mut FirstPanic) {
         let selection = self.selection.borrow().clone();
-        let covered = selection
-            .and_then(|selection| self.covered(&selection))
-            .map(|(parts, _)| parts);
-        self.highlight(covered.as_deref().unwrap_or_default(), failure);
+        let covered = selection.and_then(|selection| self.covered(&selection));
+        self.highlight(covered.as_ref(), failure);
     }
 
     /// The direction the area reads in.
@@ -784,8 +786,7 @@ impl SelectionModel {
             return;
         };
         let ordered = self.ordered();
-        let held =
-            |at: &DocumentPosition| ordered.iter().any(|text| text.entry.anchor == *at.text());
+        let held = |at: &DocumentPosition| ordered.rank_of(at).is_some();
         let (anchor_held, focus_held) = (held(selection.anchor()), held(selection.focus()));
         if anchor_held && focus_held {
             return;
@@ -795,16 +796,14 @@ impl SelectionModel {
             .filter_map(|text| {
                 let range = text.entry.highlight.borrow().clone()?;
                 let range = range.start.min(text.text.len())..range.end.min(text.text.len());
-                Some([
-                    DocumentPosition::new(text.entry.anchor.clone(), range.start),
-                    DocumentPosition::new(text.entry.anchor.clone(), range.end),
-                ])
+                Some([text.at(range.start), text.at(range.end)])
             })
             .flatten()
             .collect();
         let next = highlighted
-            .first()
-            .zip(highlighted.last())
+            .iter()
+            .min_by(|a, b| ordered.compare(a, b))
+            .zip(highlighted.iter().max_by(|a, b| ordered.compare(a, b)))
             .map(|(first, last)| {
                 let kept = if anchor_held {
                     selection.anchor()
@@ -820,8 +819,11 @@ impl SelectionModel {
                 };
                 // The kept end bounds the highlight on one side; the departed
                 // end takes the other.
-                let kept_earlier = kept.text() == first.text()
-                    && (kept.text() != last.text() || kept.byte() <= first.byte());
+                let length = ordered
+                    .rank_of(kept)
+                    .map_or(0, |rank| ordered[rank].text.len());
+                let kept_at = DocumentPosition::new(kept.text().clone(), kept.byte().min(length));
+                let kept_earlier = ordered.compare(&kept_at, first).is_le();
                 let moved = if kept_earlier { last } else { first };
                 if anchor_held {
                     DocumentSelection::new(kept.clone(), moved.clone())
@@ -840,80 +842,13 @@ impl SelectionModel {
         });
     }
 
-    /// The parts of the texts `selection` covers, in reading order, each as
-    /// its entry's index and a byte range of its text; `None` when it covers
-    /// none, with whether the anchor reads after the focus. Each text
-    /// contributes only what its layout shows: the lines a
-    /// line limit cuts are not in its runs, so they are neither reported nor
-    /// highlighted.
-    fn covered(&self, selection: &DocumentSelection) -> Option<(Vec<Covered>, bool)> {
-        let entries = self.registry.entries.borrow();
-        let order = self.reading_order(&entries);
-        let place = |at: &DocumentPosition| {
-            let index = entries
-                .iter()
-                .position(|entry| entry.anchor == *at.text())?;
-            Some((order.iter().position(|&(i, _)| i == index)?, at.byte()))
-        };
-        let (from, to, backward) = {
-            let (a, b) = (place(selection.anchor())?, place(selection.focus())?);
-            if a <= b { (a, b, false) } else { (b, a, true) }
-        };
-        if from == to {
-            return None;
-        }
-        Some((
-            order
-                .iter()
-                .enumerate()
-                .take(to.0 + 1)
-                .skip(from.0)
-                .map(|(rank, &(index, shown))| {
-                    let length = entries[index].text.borrow().len();
-                    let shown = shown.unwrap_or(length).min(length);
-                    let start = if rank == from.0 { from.1 } else { 0 }.min(shown);
-                    let end = if rank == to.0 { to.1 } else { shown }.min(shown);
-                    Covered {
-                        index,
-                        range: start..end.max(start),
-                        to_end: rank != to.0,
-                    }
-                })
-                .collect(),
-            backward,
-        ))
-    }
-
     /// The text the area holds selected now; `None` when it covers none.
     /// The stored ends are snapped against the texts as they are now, as a
     /// paint does: a text rebuilt since may no longer have a boundary there.
     fn selected_text(&self) -> Option<String> {
         let selection = self.selection.borrow().clone()?;
         let selection = self.registry.snap(&selection)?;
-        let (covered, _) = self.covered(&selection)?;
-        Some(self.joined(&covered).text)
-    }
-
-    /// The covered parts' text, joined by `'\n'`.
-    fn joined(&self, covered: &[Covered]) -> SelectedText {
-        let entries = self.registry.entries.borrow();
-        let total_bytes: usize = covered
-            .iter()
-            .fold(0usize, |acc, part| acc.saturating_add(part.range.len()))
-            .saturating_add(covered.len().saturating_sub(1));
-        let mut text = String::with_capacity(total_bytes);
-        for (i, Covered { index, range, .. }) in covered.iter().enumerate() {
-            if i > 0 {
-                text.push('\n');
-            }
-            if let Some(entry) = entries.get(*index) {
-                let entry_text = entry.text.borrow();
-                if let Some(slice) = entry_text.get(range.clone()) {
-                    text.push_str(slice);
-                }
-            }
-        }
-        SelectedText { text }
+        Some(self.covered(&selection)?.text())
     }
 
     /// Gives each registered text its part of `covered` to highlight, and
@@ -924,39 +859,36 @@ impl SelectionModel {
     /// stops neither the others nor the caller's listener: its failure is
     /// held in `failure`. While the handles are shown, the first text with
     /// a part publishes the start for its handle and the last the end.
-    fn highlight(&self, covered: &[Covered], failure: &mut FirstPanic) {
-        let parts: Vec<&Covered> = covered
-            .iter()
-            .filter(|part| !part.range.is_empty())
-            .collect();
+    fn highlight(&self, covered: Option<&Coverage>, failure: &mut FirstPanic) {
         let shown = self.handles.shown.get();
-        let holds = |index: usize, part: Option<&&Covered>, side: HandleSide| {
-            (shown && part.is_some_and(|part| part.index == index)).then(|| self.handles.link(side))
-        };
         let changed: Vec<Rc<SelectableEntry>> = {
             let entries = self.registry.entries.borrow();
-            let mut by_entry: Vec<Option<&Covered>> = vec![None; entries.len()];
-            for &part in &parts {
-                if let Some(slot) = by_entry.get_mut(part.index) {
-                    slot.get_or_insert(part);
-                }
-            }
-            entries
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| {
-                    let part = by_entry[index].map(|part| {
+            let mut by_entry: Vec<(Option<Range<usize>>, HandleEnds)> =
+                vec![(None, (None, None)); entries.len()];
+            if let Some(covered) = covered {
+                for part in covered.highlighted() {
+                    if let Some((highlight, _)) = by_entry.get_mut(covered.order[part.rank].index) {
                         let end = if part.to_end {
                             usize::MAX
                         } else {
                             part.range.end
                         };
-                        part.range.start..end
-                    });
-                    let ends = (
-                        holds(index, parts.first(), HandleSide::Start),
-                        holds(index, parts.last(), HandleSide::End),
-                    );
+                        *highlight = Some(part.range.start..end);
+                    }
+                }
+                if let (true, Some(((start, _), (end, _)))) = (shown, covered.bounds()) {
+                    if let Some((_, ends)) = by_entry.get_mut(covered.order[start].index) {
+                        ends.0 = Some(self.handles.link(HandleSide::Start));
+                    }
+                    if let Some((_, ends)) = by_entry.get_mut(covered.order[end].index) {
+                        ends.1 = Some(self.handles.link(HandleSide::End));
+                    }
+                }
+            }
+            entries
+                .iter()
+                .zip(by_entry)
+                .filter_map(|(entry, (part, ends))| {
                     let moved = entry.handles.replace(ends) != ends;
                     (entry.highlight.replace(part.clone()) != part || moved)
                         .then(|| Rc::clone(entry))
@@ -971,178 +903,6 @@ impl SelectionModel {
                 }
             });
         }
-    }
-
-    /// The presented texts in the order a reader takes them, each as its
-    /// index and the byte where its laid-out text ends (`None` when no layout
-    /// says), so the text reported for a selection is the text an adapter
-    /// selected and the text the pointer selects. While semantics is on, that
-    /// is the last publication's order: the assembly orders a document's
-    /// texts by [`reading_order`](flui_semantics::reading_order) after any sort keys, and a
-    /// text it does not publish (offstage, excluded, silenced) is left out.
-    /// Without it, the same function orders the texts' laid-out boxes, and
-    /// texts beneath an ancestor that leaves its subtree out of semantics are
-    /// left out; texts not laid out yet read last, in registration order.
-    fn reading_order(&self, entries: &[Rc<SelectableEntry>]) -> Vec<(usize, Option<usize>)> {
-        let pipeline = self.pipeline.borrow().clone();
-        let direction = self.direction.get();
-        pipeline
-            .and_then(|pipeline| {
-                pipeline.try_with_layout(|owner| {
-                    let shown = |index: usize| {
-                        paragraph_of(owner, &entries[index].subtree)
-                            .and_then(|(_, paragraph)| shown_end(paragraph))
-                    };
-                    if let Some(published) = owner.semantics_owner().and_then(|semantics| {
-                        entries
-                            .iter()
-                            .find_map(|entry| semantics.document_texts(&entry.anchor))
-                    }) {
-                        let mut ordered: Vec<usize> = if entries.len() > 8 {
-                            let mut index_by_anchor: rustc_hash::FxHashMap<
-                                &SemanticsAnchor,
-                                usize,
-                            > = rustc_hash::FxHashMap::with_capacity_and_hasher(
-                                entries.len(),
-                                rustc_hash::FxBuildHasher,
-                            );
-                            for (index, entry) in entries.iter().enumerate() {
-                                index_by_anchor.entry(&entry.anchor).or_insert(index);
-                            }
-                            published
-                                .iter()
-                                .filter_map(|anchor| index_by_anchor.get(anchor).copied())
-                                .collect()
-                        } else {
-                            published
-                                .iter()
-                                .filter_map(|anchor| {
-                                    entries.iter().position(|entry| entry.anchor == *anchor)
-                                })
-                                .collect()
-                        };
-                        // Empty paragraphs intentionally emit no semantics node,
-                        // so `document_texts` omits them. Re-insert visible empty
-                        // entries in layout reading order so multi-line copy
-                        // preserves blank lines regardless of semantics state.
-                        let empty_visible: Vec<usize> = (0..entries.len())
-                            .filter(|&index| {
-                                !ordered.contains(&index)
-                                    && !hidden(owner, &entries[index].subtree)
-                                    && entries[index].text.borrow().is_empty()
-                            })
-                            .collect();
-                        if !empty_visible.is_empty() {
-                            for empty_idx in empty_visible {
-                                let empty_box = laid_out_box(owner, &entries[empty_idx].subtree)
-                                    .unwrap_or(UNPLACED);
-                                let insert_at = ordered
-                                    .iter()
-                                    .position(|&pub_idx| {
-                                        let pub_box =
-                                            laid_out_box(owner, &entries[pub_idx].subtree)
-                                                .unwrap_or(UNPLACED);
-                                        let pair = flui_semantics::reading_order(
-                                            &[empty_box, pub_box],
-                                            direction,
-                                        );
-                                        pair.first() == Some(&0)
-                                    })
-                                    .unwrap_or(ordered.len());
-                                ordered.insert(insert_at, empty_idx);
-                            }
-                        }
-                        return ordered
-                            .into_iter()
-                            .map(|index| (index, shown(index)))
-                            .collect();
-                    }
-                    let presented: Vec<usize> = (0..entries.len())
-                        .filter(|&index| !hidden(owner, &entries[index].subtree))
-                        .collect();
-                    let boxes: Vec<Rect> = presented
-                        .iter()
-                        .map(|&index| {
-                            laid_out_box(owner, &entries[index].subtree).unwrap_or(UNPLACED)
-                        })
-                        .collect();
-                    flui_semantics::reading_order(&boxes, direction)
-                        .into_iter()
-                        .map(|at| presented[at])
-                        .map(|index| (index, shown(index)))
-                        .collect()
-                })
-            })
-            .unwrap_or_else(|| (0..entries.len()).map(|index| (index, None)).collect())
-    }
-}
-
-/// The box of a text not laid out yet: no edge is finite, so it reads after
-/// the laid-out ones.
-const UNPLACED: Rect = Rect::from_ltrb(f64::NAN, f64::NAN, f64::NAN, f64::NAN);
-
-/// The paragraph of a registered text and its render node, which it
-/// publishes in `subtree` while it is mounted.
-fn paragraph_of<'a>(
-    owner: &'a PipelineOwner,
-    subtree: &SubtreeAnchor,
-) -> Option<(RenderId, &'a RenderParagraph)> {
-    let id = subtree.get()?;
-    let paragraph = owner
-        .render_tree()
-        .get(id)?
-        .as_box()?
-        .render_object()
-        .downcast_ref::<RenderParagraph>()?;
-    Some((id, paragraph))
-}
-
-/// Where `paragraph`'s laid-out text ends: its last shown line's end, which
-/// a line limit puts before the authored text's end.
-fn shown_end(paragraph: &RenderParagraph) -> Option<usize> {
-    let painter = paragraph.painter();
-    if !painter.has_layout() {
-        return None;
-    }
-    painter
-        .line_layouts()
-        .iter()
-        .map(|line| line.runs.last().map_or(line.start, |run| run.range().end))
-        .max()
-}
-
-/// The box in which the paragraph published in `subtree` shows its text, in the
-/// render root's space; `None` before its layout.
-fn laid_out_box(owner: &PipelineOwner, subtree: &SubtreeAnchor) -> Option<Rect> {
-    let (node, paragraph) = paragraph_of(owner, subtree)?;
-    if !paragraph.painter().has_layout() {
-        return None;
-    }
-    let to_root = owner.transform_to(node, owner.root_id()?)?;
-    let shown = paragraph.shown_bounds(owner.box_size(node)?);
-    let rect = to_root.transform_rect(&shown);
-    rect.is_finite().then_some(rect)
-}
-
-/// Whether the paragraph published in `subtree` is mounted beneath an
-/// ancestor that leaves its subtree out of semantics. A text not in the render tree yet is
-/// not hidden: it reads after the laid-out ones.
-fn hidden(owner: &PipelineOwner, subtree: &SubtreeAnchor) -> bool {
-    let tree = owner.render_tree();
-    let Some(mut at) = subtree.get() else {
-        return false;
-    };
-    loop {
-        let Some(node) = tree.get(at) else {
-            return false;
-        };
-        if node.excludes_semantics_subtree() {
-            return true;
-        }
-        let Some(parent) = tree.parent(at) else {
-            return false;
-        };
-        at = parent;
     }
 }
 
@@ -1209,6 +969,10 @@ struct SelectableEntry {
     anchor: SemanticsAnchor,
     /// The paragraph's own flattened text, shared with it.
     text: RefCell<Rc<str>>,
+    /// The byte of each placeholder in the text, with the ordinal of each one a widget fills.
+    placeholders: RefCell<Vec<(usize, Option<PlaceholderOrdinal>)>>,
+    /// The text the widget around this one stands in; `None` for a text of the area'"'"'s own.
+    host: RefCell<Option<InlineHost>>,
     /// Holds the paragraph's id while it is mounted.
     subtree: SubtreeAnchor,
     highlight: RefCell<Option<Range<usize>>>,
@@ -1223,15 +987,6 @@ struct SelectableEntry {
 /// The links a text publishes the selection's start and end under.
 type HandleEnds = (Option<LayerLink>, Option<LayerLink>);
 
-/// One text's part of a selection: its entry's index, the bytes its layout
-/// shows of that part, and whether the part runs on to the text's end
-/// rather than stopping at the selection's later end.
-struct Covered {
-    index: usize,
-    range: Range<usize>,
-    to_end: bool,
-}
-
 /// The selected bytes of one text, the colour that highlights them and the
 /// links it publishes the selection's ends under.
 #[derive(Clone, Debug, PartialEq)]
@@ -1241,7 +996,8 @@ pub(super) struct Highlight {
     pub(super) handles: HandleEnds,
 }
 
-/// Hands the area's registry and highlight colour to the texts beneath it; a
+/// Hands the area's registry and highlight colour to the texts beneath it, and to those in a
+/// widget among a text's words that text; a
 /// disabled container hands no registry.
 #[derive(Clone)]
 pub(super) struct SelectionScope {
@@ -1254,6 +1010,8 @@ pub(super) struct SelectionScope {
 pub(super) struct ScopeData {
     registry: Option<Rc<SelectionRegistry>>,
     color: Color,
+    /// The text the widget this is set around stands in; `None` around the area's own content.
+    host: Option<InlineHost>,
 }
 
 impl std::fmt::Debug for SelectionScope {
@@ -1266,15 +1024,17 @@ impl std::fmt::Debug for SelectionScope {
 }
 
 impl SelectionScope {
-    /// The registry of the area the text at `ctx` belongs to and the colour
-    /// it highlights with, registering a dependency on both.
-    pub(super) fn registry_of(ctx: &dyn BuildContext) -> Option<(Rc<SelectionRegistry>, Color)> {
+    /// The registry of the area the text at `ctx` belongs to, the colour
+    /// it highlights with and the text it is nested in, registering a dependency on them.
+    fn registry_of(
+        ctx: &dyn BuildContext,
+    ) -> Option<(Rc<SelectionRegistry>, Color, Option<InlineHost>)> {
         ctx.depend_on::<Self, _>(|scope| {
             scope
                 .data
                 .registry
                 .clone()
-                .map(|registry| (registry, scope.data.color))
+                .map(|registry| (registry, scope.data.color, scope.data.host.clone()))
         })
         .flatten()
     }
@@ -1297,11 +1057,22 @@ impl InheritedView for SelectionScope {
             (None, None) => false,
             _ => true,
         };
-        registry_changed || self.data.color != old.data.color
+        registry_changed || self.data.color != old.data.color || self.data.host != old.data.host
     }
 }
 
-impl_inherited_view!(SelectionScope);
+impl View for SelectionScope {
+    fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
+        ElementKind::inherited(self)
+    }
+
+    // The scope stands where its child stood among a text's widgets, so they reconcile by the
+    // child's local key. A global key stays on the child alone: the registry holds one element
+    // per global key.
+    fn key(&self) -> Option<&dyn ViewKey> {
+        self.child.key().filter(|key| !key.is_global_key())
+    }
+}
 
 /// Takes a subtree out of the enclosing [`SelectionArea`]: its text is plain
 /// static text again, as on a button's label.
@@ -1338,6 +1109,7 @@ impl StatelessView for SelectionContainer {
             data: ScopeData {
                 registry: None,
                 color: Color::TRANSPARENT,
+                host: None,
             },
             child: self.child.clone(),
         }

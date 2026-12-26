@@ -4,6 +4,7 @@
 mod animated_default_text_style;
 mod default_text_style;
 mod edit_history;
+mod inline_content;
 mod linked_text;
 mod primary_selection;
 mod rich_text;
@@ -25,6 +26,7 @@ pub use editable_text::{
     CaretHandle, EditableText, EditableTextState, LongPressSelection, SubmitCallback,
 };
 pub use flui_objects::FieldLines;
+pub use inline_content::{InlineContent, InlineContentBuilder};
 pub use linked_text::LinkedText;
 pub use rich_text::RichText;
 pub use selection_area::{
