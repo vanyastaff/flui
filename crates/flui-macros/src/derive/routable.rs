@@ -1419,7 +1419,7 @@ mod tests {
 
     #[test]
     fn every_refusal_of_a_nest_variant_is_reported_once() {
-        let cases: [(&str, DeriveInput, &[&str]); 19] = [
+        let cases: [(&str, DeriveInput, &[&str]); 20] = [
             (
                 "nest on the type",
                 parse_quote! { #[nest("/a")] enum R { #[route("/")] Home } },

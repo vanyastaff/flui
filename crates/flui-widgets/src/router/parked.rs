@@ -30,7 +30,7 @@ pub(super) struct Parked<R> {
 impl<R> Parked<R> {
     /// Whether `run` is a run these entries are in below the branched one: the
     /// runs above it, and it, hold the entries of the branch shown too.
-    fn holds(&self, run: RunKey) -> bool {
+    pub(super) fn holds(&self, run: RunKey) -> bool {
         self.entries.iter().any(|entry| {
             let place = |of: RunKey| entry.runs.iter().position(|held| *held == of);
             place(run) > place(self.branched)
@@ -288,7 +288,8 @@ impl<R: Routable> RouterShared<R> {
                     .find(|entry| entry.runs.contains(&run.branched))
                     .or_else(|| {
                         let holds = parked.iter().find(|outer| outer.holds(run.branched))?;
-                        holds.entries.last()
+                        let mut entries = holds.entries.iter().rev();
+                        entries.find(|entry| entry.runs.contains(&run.branched))
                     });
                 match shown.map(|entry| entry.branch_in(run.branched)) {
                     Some(branch) if branch == Some(run.branch) => left.extend(run.entries),

@@ -18,11 +18,14 @@ use crate::navigator::{NavigatorHandle, RouteId};
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recheck {
-    /// The guard admits every entry; none moved.
+    /// The guard admits every entry, those of the branches not shown included;
+    /// none moved.
     Unchanged,
     /// The first entry the guard does not admit has left with those above it.
     /// It refused that entry, or where it redirects it is refused or loops, or
     /// a popup's code navigated as it was dismissed, which stands.
+    /// Or it refused or redirected an entry of a branch the stack does not show,
+    /// which has left that branch with those above it.
     Cut,
     /// They left, and the stack is what the guard redirected to.
     Redirected,
@@ -35,13 +38,25 @@ pub enum Recheck {
 }
 
 impl<R: Routable> RouterShared<R> {
+    /// Ask the guard about every entry of the stack, then about those of each
+    /// parked branch. See [`RouterHandle::recheck`](super::RouterHandle::recheck).
+    pub(super) fn recheck(&self) -> Result<Recheck, RouterError> {
+        let _editing = self.editable()?;
+        let _told = self.announce_on_exit();
+        let did = self.recheck_stack()?;
+        let cut = self.recheck_parked()?;
+        Ok(if cut && did == Recheck::Unchanged {
+            Recheck::Cut
+        } else {
+            did
+        })
+    }
+
     /// Ask the guard about every entry, bottom to top, and take the first it
     /// does not admit off the stack with those above it. That is committed
     /// before any other user code runs, a popup's or the floor's included:
     /// whatever fails or navigates after it, they have left.
-    pub(super) fn recheck(&self) -> Result<Recheck, RouterError> {
-        let _editing = self.editable()?;
-        let _told = self.announce_on_exit();
+    fn recheck_stack(&self) -> Result<Recheck, RouterError> {
         let navigator = self.navigator()?;
         let entries = self.entries();
         let guard = self.guard();
@@ -79,6 +94,55 @@ impl<R: Routable> RouterShared<R> {
             }
         }
         Ok(Recheck::Cut)
+    }
+
+    /// Ask the guard about the entries of each parked branch, an outer one
+    /// before those inside it, and take the first it does not admit out of it
+    /// with those above. Whether one was. Each cut is committed before the
+    /// next question, so a guard that panics keeps those made.
+    fn recheck_parked(&self) -> Result<bool, RouterError> {
+        let mut cut = false;
+        let mut asked: Vec<(RunKey, usize)> = Vec::new();
+        while let Some(guard) = self.guard() {
+            let next = {
+                let parked = self.parked.borrow();
+                let next = parked.iter().find(|it| {
+                    let inside_unasked = parked.iter().any(|outer| {
+                        outer.holds(it.branched) && !asked.contains(&(outer.branched, outer.branch))
+                    });
+                    !inside_unasked && !asked.contains(&(it.branched, it.branch))
+                });
+                next.map(|it| {
+                    let entries = RouterRetiredValues(it.entries.clone());
+                    ((it.branched, it.branch), entries)
+                })
+            };
+            let Some((place, entries)) = next else {
+                break;
+            };
+            asked.push(place);
+            let from = self.top_entry().map(|top| top.route);
+            let routes = entries.0.iter().map(|entry| &*entry.route);
+            let stopped = self.decide(&guard, from.as_deref(), routes, NavigationCause::Recheck);
+            self.require_current(None)?;
+            let Some(stopped) = stopped else {
+                continue;
+            };
+            cut = true;
+            let left = {
+                let left = &entries.0[stopped.at..];
+                let mut parked = self.parked.borrow_mut();
+                for it in parked.iter_mut() {
+                    it.entries
+                        .retain(|entry| !left.iter().any(|left| left.key == entry.key));
+                }
+                parked.retain(|it| !it.entries.is_empty());
+                drop(parked);
+                self.prune()
+            };
+            drop(left);
+        }
+        Ok(cut)
     }
 
     /// Go where the guard redirects the entry at `from`, which has left.
