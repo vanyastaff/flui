@@ -494,6 +494,7 @@ impl NavigatorShared {
             failure.retire(modals);
         }
 
+        // 0b. The new top route takes the keyboard: its scope becomes active and
         //     the focus it remembers is restored.
         //     Also outside the borrow — moving the focus fires user focus-change
         //     listeners, and one that calls back into this navigator would
