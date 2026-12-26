@@ -1423,7 +1423,8 @@ The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
 and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
 window, on the monitor the anchor is on, where the window reports its screen, the route then going
-as the window moves, is resized or leaves the screen, or as that monitor goes (ADR-0536 §9);
+as the window moves, is resized or leaves the screen, as that monitor goes, or as the user presses in
+another window (ADR-0536 §9);
 elsewhere inside the overlay
 less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
 trailing edge where it would run past the area, over the anchor where there

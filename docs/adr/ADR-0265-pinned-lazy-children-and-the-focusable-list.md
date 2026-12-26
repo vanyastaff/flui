@@ -5,6 +5,8 @@
 - **Supersedes:** [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md), "A parked child is
   not moved", for a pinned child only: a pinned child outside the band is laid out, where a held
   child is not.
+- **Superseded-by:** [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §6, for §1 (the pinned set
+  by index, its watch and its marks) only.
 - **Related:** [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md) (the band
   eviction a pin exempts a child from), [ADR-0026](ADR-0026-focus-traversal-seam.md) (the
   traversal entry a focusable list registers), [ADR-0054](ADR-0054-the-viewport-commits-one-result.md)
