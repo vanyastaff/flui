@@ -3729,8 +3729,7 @@ prefix, so two equal values are two entries and two equal runs are two runs.
 A prefix without parameters is compared by its variant alone, with nothing
 printed. An entry added next to a run of its variant and prefix takes that
 run's key; one that starts a run mints a key and a `RunRecord` (its depth,
-the `Outlet` that shows it, the `Outlet`s waiting for it, and the results of
-pushes made before an `Outlet` registered), recorded when the edit commits.
+the `Outlet` that shows it and the `Outlet`s waiting for it), recorded when the edit commits.
 The Router's state owns the one map of what each page shows,
 `pages: RouteId -> Shown` (`Entry(EntryKey)` or `Shell(RunKey)`), for its own
 navigator and every `Outlet`'s; an `Outlet` holds its navigator, its page
@@ -3957,7 +3956,7 @@ seed (`push_replacement[_with]`, `push_and_remove_until`, `seed_initial`)
 refuse every route, a popup included, because what they remove or place
 beneath belongs to the Router. They cannot return a `Result` without a public
 signature change, so a refusal disposes the route unpushed, returns a
-`RouteResult` already complete with `Ok(None)`, logs `tracing::error!` with the
+`RouteResult` already complete with `None`, logs `tracing::error!` with the
 reason, and fails a `debug_assert!`. Every pop the navigator makes — a
 `PageHandle`'s, a back gesture's, a barrier's — reaches the Router's stack
 through an internal `NavigatorObserver`, so the location follows it.
@@ -4111,26 +4110,40 @@ route change on every navigation, with no app bar required.
 
 **Unasserted:** no test pins this.
 
-### A Router page's result is typed, owner-local and always delivered
+### A Router page's result is typed by its route, and its entry owns it
 
-**Choice:** `RouterHandle::push_for_result::<T>` returns the page's
-`RouteResult<T>`, a future of `Result<Option<T>, RouteResultError>` over an
-`Rc`/`RefCell` channel, and `RouterHandle::pop_with` delivers the value as a
-`Box<dyn Any>`: neither `T`, the value nor the result is `Send` (ADR-0330 §3).
-A value of another type pops the page and resolves to
-`RouteResultError::TypeMismatch`; the value is dropped and reported outside the
-history borrow. Every exit resolves the result: a value, `Ok(None)` for a page
-that leaves without one (a pop, a replace, a `go` that drops it), and
-`Ok(None)` for every result still pending when the navigator unmounts. Those
-last completions are prepared under the history borrow and run, waking their
-tasks, after it is released, each contained so that a panicking waker or
-observer leaves the rest to complete. Completion does not pop a route: a pop
+**Choice:** a route declares the type its page returns
+(`Routable::result_type`, from `#[route("/x", returns = T)]`, `()` without
+it), and a push or a pop of another type is refused before it moves anything:
+`RouterHandle::push_for_result::<T>` reads the route's type before the guard
+runs, and `pop_with` on a `RouterHandle` or a `PageHandle` reads what is on
+top, a popup's own type included (ADR-0443 §6). `push_for_result` returns a
+`RouteResult<T>`, a future of `Option<T>` over an `Rc`/`RefCell` channel:
+neither `T`, the value nor the result is `Send` (ADR-0330 §3).
+
+The Router holds each awaited result beside its stack, by `EntryKey`
+(`src/router/entry_result.rs`), not in the page: every page of a Router is an
+`EntryPage` that takes no value, so the value it is popped with comes out of
+the history's flush, before `PopInvoked` is heard and with the history
+released, and `PageStack::give_result` hands it to the entry the page shows. An
+entry whose `Outlet` has not placed it yet, and one another `Outlet` takes
+over, thus deliver their value, and a run handle's replacement of its bottom entry,
+which keeps its shell page, ends the replaced entry's result. A value nobody
+awaits is reported and dropped.
+
+Every exit resolves the result: a value, or `None` for an entry that leaves
+without one (a pop, a replace, a `go` that drops it, an unmount), and for a
+push the guard redirected to a route of another type. A popup's result stays
+in its route, and an unmounted navigator completes each still pending after the
+history borrow is released, each contained so that a panicking waker or observer
+leaves the rest to complete. Completion does not pop a route: a pop
 through a handle that outlived the navigator still runs the route's `did_pop`,
 so local history severs what it owes, and a value it carries comes back as
 undelivered.
 
 **Pinned by:** `push_for_result_resolves_to_the_value_the_page_is_popped_with`,
-`a_router_result_of_another_type_is_a_type_mismatch`,
+`push_for_result_of_another_type_is_refused_before_the_push`,
+`pop_with_a_value_of_another_type_keeps_the_page`,
 `a_page_left_without_a_value_resolves_to_none`,
 `an_unmounted_router_resolves_its_pending_results_to_none` and the
 `terminal-result-waker` row of `router_observer_failure_and_terminal_retirement`

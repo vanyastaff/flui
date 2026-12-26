@@ -485,6 +485,11 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// after the prefix, `returns` included: it has no page of its own. Its prefix
 /// has no trailing `/` unless it is `/`.
 ///
+/// `#[route("/colour", returns = Colour)]` declares the type of the value the
+/// page returns to whoever pushed it with `push_for_result`; without it the
+/// page returns `()`. `result_type` answers it, a `#[nest]` variant with its
+/// child's.
+///
 /// A pattern starts with `/` (`/` alone is the root) and has no empty
 /// segment, no trailing `/`, and no `?`, `#` or `%`. A `:name` segment fills
 /// the field `name` (`:type` fills `r#type`), which prints through `Display`
@@ -500,7 +505,8 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// a variant; a tuple variant that is not `#[nest]`; `#[route]` or `#[nest]`
 /// on the type or on a field, `#[query]` on the type or on a variant, and any
 /// of them inside a field's type; a variant with no `#[route]`, two, both
-/// `#[route]` and `#[nest]`, or one with anything after the pattern; a
+/// `#[route]` and `#[nest]`, or one with anything but `returns = Type` after
+/// the pattern; a
 /// `#[nest]` variant without exactly one `Nested<_>` field, with `#[query]` on
 /// a field or anything after the prefix, or whose prefix ends in `/`; a
 /// `Nested<_>` field in a `#[route]` variant; a `Nested<C>` whose `C` is not

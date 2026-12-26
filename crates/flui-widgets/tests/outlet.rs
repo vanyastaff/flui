@@ -63,11 +63,11 @@ enum AppRoute {
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum SettingsRoute {
-    #[route("/")]
+    #[route("/", returns = i32)]
     Index,
-    #[route("/privacy")]
+    #[route("/privacy", returns = i32)]
     Privacy,
-    #[route("/security")]
+    #[route("/security", returns = i32)]
     Security,
     #[route("/note/:fuse")]
     Note { fuse: Fuse },
@@ -971,6 +971,71 @@ fn an_outlet_replaced_in_one_build_keeps_its_run_shown() {
     settle(&mut t);
     assert!(!seen.inner().is_same(&old), "the new Outlet");
     assert_eq!(seen.inner_pages(), 2, "the new Outlet shows the run");
+}
+
+#[test]
+fn a_result_outlives_the_outlet_that_showed_its_page() {
+    let (mut t, seen, rebuild) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let result = seen
+        .router()
+        .push_for_result::<i32>(settings(SettingsRoute::Privacy))
+        .expect("the Router takes the push");
+    settle(&mut t);
+    let old = seen.inner();
+    seen.inner.borrow_mut().clear();
+    seen.shell_layout.set(3);
+    rebuild.notify();
+    settle(&mut t);
+    assert!(!seen.inner().is_same(&old), "the new Outlet");
+    assert_eq!(result.try_take(), None, "its entry is on the stack");
+    assert_eq!(seen.router().pop_with(42_i32), Ok(true));
+    settle(&mut t);
+    assert_eq!(result.try_take(), Some(Some(42)));
+}
+
+#[test]
+fn a_waker_of_a_pages_result_may_navigate() {
+    use std::future::Future as _;
+
+    thread_local! {
+        static ROUTER: RefCell<Option<RouterHandle<AppRoute>>> = const { RefCell::new(None) };
+    }
+    struct GoesToSecurity;
+    impl std::task::Wake for GoesToSecurity {
+        fn wake(self: std::sync::Arc<Self>) {
+            let router = ROUTER.take().expect("woken once");
+            router
+                .push(settings(SettingsRoute::Security))
+                .expect("a waker may navigate");
+        }
+    }
+    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = seen.router();
+    let result = router
+        .push_for_result::<i32>(settings(SettingsRoute::Privacy))
+        .expect("the Router takes the push");
+    settle(&mut t);
+    ROUTER.set(Some(router.clone()));
+    let mut result = std::pin::pin!(result);
+    let waker = std::task::Waker::from(std::sync::Arc::new(GoesToSecurity));
+    let mut context = std::task::Context::from_waker(&waker);
+    assert!(result.as_mut().poll(&mut context).is_pending());
+
+    assert_eq!(router.pop_with(42_i32), Ok(true));
+    assert_eq!(
+        result.as_mut().poll(&mut context),
+        std::task::Poll::Ready(Some(42))
+    );
+    settle(&mut t);
+    assert_eq!(
+        seen.stack(),
+        [
+            AppRoute::Home,
+            settings(SettingsRoute::Index),
+            settings(SettingsRoute::Security)
+        ]
+    );
+    assert_eq!(seen.inner_pages(), 2, "the page the waker pushed is shown");
 }
 
 #[test]

@@ -220,9 +220,8 @@ type ClosedCallback<T> = Rc<dyn Fn(Option<T>)>;
 ///
 /// The open page closes with [`CloseAction::close_with`], which pops the route
 /// with a typed value. [`OpenContainer::on_closed`] receives the route's
-/// result: `Some(value)` for that value, `None` when the page was
-/// dismissed without one, and [`RouteResultError::TypeMismatch`] when something
-/// else popped it with a value of another type. The callback runs once the exit morph has left the tree and the source is back
+/// result: `Some(value)` for that value, `None` when the page was dismissed
+/// without one. The callback runs once the exit morph has left the tree and the source is back
 /// in its seat, never under the closing transform, so it may change or remove
 /// the source freely. A page the navigator accepted reports its result even if
 /// the container unmounted meanwhile.

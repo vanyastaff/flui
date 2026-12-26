@@ -198,15 +198,13 @@ impl<R: Routable> RouterHandle<R> {
 }
 pub struct RouteResult<T> { /* Rc<RefCell<_>>: !Send */ }
 impl<T: 'static> Future for RouteResult<T> {
-    type Output = Result<Option<T>, RouteResultError>; // `Ok(None)`: left without a value
+    type Output = Option<T>; // `None`: left without a value
 }
-#[non_exhaustive]
-pub enum RouteResultError { TypeMismatch { expected: &'static str } }
 ```
 
 The value crosses the stack as `Box<dyn Any>` in the result's `Rc`/`RefCell` channel, and a
-value of another type is `RouteResultError::TypeMismatch`, not a silent `None`. A page removed
-without a value (replaced, swept, its Router unmounted) completes `Ok(None)`, so no awaiting
+value of another type than the route declares is refused before the pop (ADR-0443 §6). A page removed
+without a value (replaced, swept, its Router unmounted) completes with `None`, so no awaiting
 caller hangs. System back goes to the URL-owning Router's `maybe_pop`.
 
 A widget that pops its own page without knowing `R` (Material's back button, a close button)

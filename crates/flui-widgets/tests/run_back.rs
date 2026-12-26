@@ -47,9 +47,9 @@ enum AppRoute {
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum PaneRoute {
-    #[route("/")]
+    #[route("/", returns = i32)]
     Index,
-    #[route("/privacy")]
+    #[route("/privacy", returns = i32)]
     Privacy,
 }
 

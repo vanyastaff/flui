@@ -5,10 +5,10 @@
 - **Superseded-by:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) for §2 (a
   navigation handle is a `RouterHandle` or `PageHandle` resolved from the build context, not a
   `NavigatorHandle`, and the Navigator is the Router's internal page stack) and for
-  §3 only where the result crosses as `Box<dyn Any + Send>`, a mismatched type completes with
-  `None` and `RouteResult<T>` is a `Future<Output = Option<T>>` (it crosses as `Box<dyn Any>`
-  in an owner-thread channel that is not `Send`, `RouteResult<T>` resolves to
-  `Result<Option<T>, RouteResultError>`, and a mismatch is `RouteResultError::TypeMismatch`);
+  §3 only where the result crosses as `Box<dyn Any + Send>` and a mismatched type completes with
+  `None` (it crosses as `Box<dyn Any>`
+  in an owner-thread channel that is not `Send`, and a mismatched type is refused before the pop,
+  ADR-0443 §6);
   §1's pure-data history flush stays
 
 ## Context

@@ -712,8 +712,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   answers `()` by default. A `PopupRoute<T>`'s type is its `T`.
 
 ```rust
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ResultType { /* id: TypeId, name: &'static str */ }
+#[derive(Clone, Copy, Eq)] // and Debug, Display: its name
+pub struct ResultType { /* id: TypeId, name: &'static str; equal by id */ }
 impl ResultType {
     pub fn of<T: 'static>() -> Self;
     pub fn name(&self) -> &'static str;
@@ -728,6 +728,11 @@ PageError::ResultType { declared: ResultType, asked: ResultType }
   `RouterHandle::pop_with::<T>` and `PageHandle::pop_with::<T>` refuse a `T` other than the top
   page's type with `ResultType` and pop nothing. Since a mismatch can no longer reach a
   `RouteResult`, `RouteResultError` is deleted and `RouteResult<T>` resolves to `Option<T>`.
+- **Owned by the entry.** The Router holds an awaited result with its entry, not with the page that
+  shows it, and completes it with `None` when the entry leaves without a value. An entry no `Outlet`
+  has placed yet, and one whose `Outlet` another replaces, therefore deliver their value, and a
+  replacement of a run's bottom entry by the run's own handle, which keeps the shell page, ends the result of the entry it
+  replaced. The waker runs after the navigator's history is released.
 - **A pop that may be refused hands its value back.**
 
 ```rust
@@ -951,7 +956,7 @@ pub enum PopOutcome { Popped, Refused }
   `a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone`,
   `a_root_with_a_query_is_the_root`,
   `a_redirect_out_of_a_run_leaves_the_run`, `an_intent_the_guard_refuses_is_refused`;
-  `a_redirected_push_for_result_of_another_type_resolves_to_none` comes with §6.
+  `a_redirected_push_for_result_of_another_type_resolves_to_none`.
 - §6, `crates/flui-widgets/tests/router.rs`: `push_for_result_of_another_type_is_refused_before_the_push`,
   `pop_with_a_value_of_another_type_keeps_the_page`, `a_pop_scope_hears_the_value_the_page_pops_with`,
   `maybe_pop_with_hands_the_value_back_when_refused`,
