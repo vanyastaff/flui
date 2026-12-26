@@ -445,11 +445,11 @@ struct Grouped {
 fn grouped() -> Grouped {
     let manager = FocusManager::new();
     let [first, second, node, beside] =
-        ["first", "second", "node", "beside"].map(|label| FocusNode::with_debug_label(label));
+        ["first", "second", "node", "beside"].map(FocusNode::with_debug_label);
     for group in [&first, &second] {
         group.set_skip_traversal(true);
     }
-    let _others = [&first, &second, &beside]
+    let others = [&first, &second, &beside]
         .map(|node| manager.root_scope().attach_node(node).expect("attach"));
     let attachment = first.attach_node(&node).expect("node");
     let _ = node.request_focus();
@@ -461,7 +461,7 @@ fn grouped() -> Grouped {
         node,
         beside,
         attachment,
-        _others,
+        _others: others,
     }
 }
 
