@@ -31,7 +31,8 @@ use crate::navigator::{ResultType, RouteResult};
 /// and no other: a push stays in the run whatever the outer route type is. An
 /// edit the router's [guard](super::Router::guard) redirects is the whole
 /// stack's, and may leave the run.
-/// While another entry is above the run, every edit answers
+/// While another entry is above the run, or the run is of a branch its shell
+/// does not show, every edit answers
 /// [`RouterError::NotCurrent`] and moves nothing; once the run has left the
 /// stack, [`RouterError::Disposed`], and the reads answer the value its shell
 /// was last built from.
@@ -157,7 +158,8 @@ impl<R: Routable> RouterHandle<R> {
     /// The value continues the run of the entry below the one it replaces,
     /// as a [`push`](Self::push) continues the top run. A replaced entry
     /// that was its run's bottom takes its shell with it: the value starts a
-    /// run of its own, whose shell is built from it. A handle of a run stays in
+    /// run of its own, whose shell is built from it, unless both are of one
+    /// `branches` nest, whose shell stays. A handle of a run stays in
     /// it instead: the shell keeps its page and its state, and is built again
     /// from the new bottom entry.
     ///
@@ -252,6 +254,12 @@ impl<R: Routable> RouterHandle<R> {
     /// value [`Router::new`](super::Router::new) took as it mounted, or shows a blank page
     /// when the guard does not admit that either. A stack the guard admits stays
     /// as it is, its popups included.
+    ///
+    /// The entries of the branches that a `#[nest("/", branches)]` variant does
+    /// not show are asked about next. The first of a branch the guard does not
+    /// admit, or redirects, leaves it with those above it. The router goes
+    /// nowhere for it, and answers [`Recheck::Cut`] when the stack itself was
+    /// left as it is.
     ///
     /// A handle of a run asks about the router's whole stack too, and may do so
     /// while another entry is above the run.
@@ -352,7 +360,8 @@ pub enum RouterError {
     /// callback.
     #[error("a Router was edited during build")]
     DuringBuild,
-    /// The handle is one of a run, and another entry is above the run: the
+    /// The handle is one of a run, and another entry is above the run, or its
+    /// shell shows another branch: the
     /// edit would move entries the user does not see. Nothing moved.
     #[error("the run this handle names is not on top of the Router's stack")]
     NotCurrent,

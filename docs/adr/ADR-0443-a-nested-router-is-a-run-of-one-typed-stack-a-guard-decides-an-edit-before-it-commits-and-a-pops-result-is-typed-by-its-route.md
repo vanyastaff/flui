@@ -73,7 +73,7 @@ left to a record of its own: "Scope" below gives the reason and what this record
 | Back and the back button agree | on every page of a run, `PageHandle::can_pop` is `true` exactly when a Back would pop an entry, and the page's `pop` pops the entry a Back pops | `the_runs_bottom_page_can_pop_when_back_would_pop_the_shell` |
 | A nested handle edits its run | `push`, `replace` and `pop` on a `RouterHandle<C>` move entries of its own run only; while another entry is above the run or the run is parked, 0 entries move and the edit answers `RouterError::NotCurrent` | `a_nested_handle_edits_its_own_run`, `a_nested_handle_under_another_entry_is_not_current`, `a_parked_runs_handle_is_not_current` |
 | Browser Back on the web | a browser Back reaches the same descent as the Back key: the innermost entry of a run first, a local Router's page before its page | `web_browser_back_pops_the_innermost_entry_of_a_run`, `web_browser_back_pops_a_local_routers_page_first` (`crates/flui-native/tests/wasm32/history_back.rs`) |
-| Parked runs | a branched run, active or parked, keeps at most one parked run per other branch (`N − 1` for a child type of `N` branches) and none once its shell leaves; a parked branch keeps the runs parked inside it and brings them back with it; a restore holds the same bound at every level and refuses, with a typed error and before any page is built, a parked run that names no branched run, the active branch, a branch already parked, mixed variants or no entry, whether the restored stack or another parked run holds it | `a_branched_run_parks_at_most_one_run_per_other_branch`, `parked_runs_leave_with_their_shell`, `a_parked_branch_keeps_the_runs_parked_inside_it`, `a_restored_parked_run_is_refused_by_kind` (a table of the five refusals, at the top level and inside a parked run) |
+| Parked runs | a branched run, active or parked, keeps at most one parked run per other branch (`N − 1` for a child type of `N` branches) and none once its shell leaves; a parked branch keeps the runs parked inside it and brings them back with it; a restore holds the same bound at every level and refuses, with a typed error and before any page is built, a parked run that names no branched run, the active branch, a branch already parked, mixed variants or no entry, whether the restored stack or another parked run holds it | `a_prefix_that_navigates_leaves_each_branch_once`, `parked_runs_leave_with_their_shell`, `a_parked_branch_keeps_the_runs_parked_inside_it`, `a_restored_parked_run_is_refused_by_kind` (a table of the five refusals, at the top level and inside a parked run) |
 | Typed results | a value of the wrong type is refused before any edit: 0 pages pushed or popped; a scope that panics during a refusal loses neither the value nor the panic; a `maybe_pop_with` re-entered from its own refusal answers `Busy` with its value, and one whose scope pops the page answers `PoppedByScope` with the value undelivered | `push_for_result_of_another_type_is_refused_before_the_push`, `pop_with_a_value_of_another_type_keeps_the_page`, `a_panicking_scope_in_a_refused_maybe_pop_with_hands_back_the_value_and_the_panic`, `maybe_pop_with_from_its_own_refusal_is_busy`, `a_scope_that_pops_during_a_refusal_answers_popped_by_scope` |
 | The API an application writes | a nested level is one `#[nest]` attribute, one `Nested<C>` field and one `Outlet::new(pages)`, which takes no route value: its child type is its page function's parameter; no string location outside the attributes, no navigator key; an `Outlet` mounted under a run of another child type is reported | trybuild `routable_ui/fail/outlet_of_a_type_that_is_not_routable.rs`; `an_outlet_of_another_child_type_shows_nothing` (`crates/flui-widgets/tests/outlet.rs`); `examples/navigation.rs` |
 | One Back root | each presentation answers Back through one root: its URL owner, or with none the root navigator of `WidgetsApp::new(home)`; a second root waits, warned, until the first leaves | `a_home_app_takes_back_through_its_root_navigator`, `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`) |
@@ -312,8 +312,8 @@ impl<C: Routable> Outlet<C> {
   `pages: FxHashMap<RouteId, Shown>`, with `enum Shown { Entry(EntryKey), Shell(RunKey) }`, and
   `runs: FxHashMap<RunKey, RunRecord>`, where a `RunRecord` holds the run's depth, the `Outlet`
   that shows it, the `Outlet`s waiting for it, and the results of pushes made into it before an
-  `Outlet` registered; a branched run's parked runs come
-  with §4. An edit records the runs it starts when it commits.
+  `Outlet` registered. A branched run's parked runs
+  are the Router's own state (§4). An edit records the runs it starts when it commits.
   `RouteId`s are process-unique, so one map serves every level and every navigator. A page leaves
   the map when its navigator disposes it; a run's record leaves when none of its entries is on the
   stack or in a parked run, at any depth (§4).
@@ -473,9 +473,8 @@ enum TabRoute {
 ```
 
 - `branches` requires every variant of the child type to be a `#[nest]`: the child's derive
-  implements `__derive::Branched` only then, with `const BRANCHES: usize` and
-  `branch(&self) -> usize`, and the parent's derive bounds the field on it, so a branch that is not
-  a nest does not compile.
+  implements `__derive::Branched` only then, with `branch(&self) -> usize`, and the parent's derive
+  bounds the field on it, so a branch that is not a nest does not compile.
 - Inside a branched run one branch is active: the branched run's entries on the flat stack are all
   of that branch, and they form the branch's run one level down. An edit that puts an entry of
   another branch on top of the run switches: the leaving branch's run, its `RunKey` and its
@@ -483,10 +482,25 @@ enum TabRoute {
   parked run comes back when the edit's target is the branch root (a tab tap: `go("/search")`), or
   is replaced by the edit's stack when it names a deeper location (a link into the branch). This
   is go_router's `StatefulShellRoute.goBranch` with `initialLocation: false`. The entries of a
-  parked run that comes back are entries the edit adds, so the guard (§5) runs on each of them.
-- **Owner and bound.** A branched run's parked runs are held by its `RunRecord` (§2), keyed by its
-  `RunKey`, which a switch keeps since the shell stays, in a slot per branch (`BRANCHES` slots): a
-  branched run holds at most `BRANCHES − 1` parked runs, each no longer than when it was parked.
+  parked run that comes back are entries the edit adds, so the guard (§5) runs on each of them. A
+  `push_for_result` of a branch root adds an entry of its own, which answers the caller, and
+  replaces what is parked. A replacement takes the entry it replaces and parks the ones below it. A
+  branch whose prefix has parameters comes back for the values its top entry has. A stack an edit
+  goes to, or the Router opens on, is of one branch: the entries under its top one that are of
+  another, a page at `/` in a back stack for one, are left out.
+- **Which run an entry goes on with.** An entry an edit adds continues the runs of the entry below
+  it, as in §2. A branched run of its variant and prefix that the edit takes off the stack and no
+  entry below holds is its next choice, the topmost of several: its shell, the one on the screen,
+  stays with what is parked in it, whatever else
+  the edit takes away. So `go("/search")` over `[/about, /]` and a replacement of a page over the
+  tabs both switch the tabs that were there. The entry's own branch comes back only when the edit
+  names its root last: a location with the page at `/` under it, `/about` say, shows that page
+  alone, and what was parked for its branch gives way.
+- **Owner and bound.** The Router's state holds the parked runs, `parked: Vec<Parked<R>>`, each
+  under the `RunKey` of its branched run, which a switch keeps since the shell stays, and the index
+  of its branch. Of `BRANCHES` branches, the variants of the child type, one is active, and an
+  active branch has no parked run, so a branched run holds at most `BRANCHES − 1`, each no longer
+  than when it was parked.
   They leave with the shell: when the run's last entry leaves the flat stack (a pop, a `go`
   elsewhere, a `recheck` cut), its parked runs are dropped, their pages unmount and their pending
   results resolve to `None`.
@@ -923,16 +937,25 @@ pub enum PopOutcome { Popped, Refused }
   `web_browser_back_pops_a_local_routers_page_first`,
   `web_a_vetoed_browser_back_lets_each_scope_hear_refused_once`. The deletion of
   `register_back` is held by the compiler.
-- §4: `a_branch_switch_parks_the_leaving_run_and_restores_it`,
-  `a_link_into_a_parked_branch_replaces_its_run`, `a_parked_branch_keeps_its_page_state`,
-  `a_branch_outlet_registers_under_its_branch_run`, `a_parked_runs_handle_is_not_current`,
-  `back_never_reaches_a_parked_run`, `a_branched_run_parks_at_most_one_run_per_other_branch`,
+- §4, `crates/flui-widgets/tests/branches.rs`:
+  `a_branch_switch_parks_the_leaving_run_and_restores_it`,
+  `a_link_into_a_parked_branch_replaces_its_run`, `a_parked_entry_keeps_its_result`,
+  `a_page_that_switches_the_branch_answers_with_its_value`,
+  `a_push_for_result_of_a_branch_root_adds_its_own_page`, `a_parked_runs_handle_is_not_current`,
+  `a_go_from_a_branch_to_another_nest_starts_its_run`,
+  `a_replace_of_a_page_over_the_shell_brings_a_branch_back`,
+  `a_go_takes_the_branches_from_over_a_page`, `a_run_under_a_page_keeps_its_branch`,
+  `a_branch_that_a_popup_brings_back_comes_back_once`,
+  `a_prefix_that_navigates_leaves_each_branch_once` (the bound on parked runs),
   `parked_runs_leave_with_their_shell`, `a_parked_branch_keeps_the_runs_parked_inside_it`,
-  `runs_parked_inside_a_parked_run_leave_with_the_outer_shell`, `parked_runs_restore`,
-  `parked_runs_inside_a_parked_run_restore`,
+  `runs_parked_inside_a_parked_run_leave_with_the_outer_shell`,
+  `a_returning_branch_is_guarded_entry_by_entry` and `a_recheck_cuts_what_is_parked` (the results
+  and the runs inside it included). With `Branches`: `a_parked_branch_keeps_its_page_state`,
+  `a_branch_outlet_registers_under_its_branch_run` and `back_never_reaches_a_parked_run`. With
+  `Restore::park`: `parked_runs_restore`, `parked_runs_inside_a_parked_run_restore` and
   `a_restored_parked_run_is_refused_by_kind` (rows: no branched run at `at`, no entry, mixed
   variants, the active branch, a branch parked twice; each attached by `Restore::park` and by
-  `ParkedRun::park`), `recheck_prunes_runs_parked_inside_a_parked_run`.
+  `ParkedRun::park`).
 - §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,
   `a_go_redirect_guards_each_entry_its_target_adds`,
@@ -959,8 +982,7 @@ pub enum PopOutcome { Popped, Refused }
   `a_page_pushed_as_the_whole_stack_leaves_stands_in_for_the_floor`,
   `a_waker_that_fails_as_the_whole_stack_leaves_keeps_no_page`,
   `a_recheck_from_the_guard_or_of_a_router_gone_is_an_error`,
-  `a_runs_handle_rechecks_the_whole_stack`, `recheck_prunes_parked_runs`,
-  `a_recheck_cut_of_a_parked_run_resolves_its_results_to_none`, `guard_map_wraps_a_child_redirect`,
+  `a_runs_handle_rechecks_the_whole_stack`, `guard_map_wraps_a_child_redirect`,
   `a_redirected_push_for_result_resolves_with_the_targets_value`,
   `a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone`,
   `a_root_with_a_query_is_the_root`,

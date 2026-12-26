@@ -1,7 +1,8 @@
 //! The items `#[derive(Routable)]` generates for its `#[nest]` variants
 //! (ADR-0443 §1): one marker type and one `Nest<Marker>` impl per variant,
-//! `__nest_site`, and `From<Child>` for a variant with no prefix parameter
-//! whose child type no other variant nests (see [`only_nest_of_its_child`]).
+//! `__nest_site`, `Branched` for a type of nests alone (§4), and
+//! `From<Child>` for a variant with no prefix parameter whose child type no
+//! other variant nests (see [`only_nest_of_its_child`]).
 //!
 //! The `Nest` trait is keyed by the variant's marker, not by the child type,
 //! so two variants that nest one child type give two impls rather than one
@@ -56,6 +57,7 @@ pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Ge
         .iter()
         .filter(|route| route.fields.is_empty() && only_nest_of_its_child(route, &nests))
         .map(|route| from_impl(name, route, widgets));
+    let branched = (routes.len() == nests.len()).then(|| branched_impl(name, &nests, widgets));
     Generated {
         nest_site: quote! {
             fn __nest_site(&self) -> ::core::option::Option<#widgets::__derive::NestSite<Self>> {
@@ -68,6 +70,7 @@ pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Ge
         impls: quote! {
             #(#nest_impls)*
             #(#from_impls)*
+            #branched
         },
     }
 }
@@ -117,6 +120,16 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
     );
     let fallback = fallback.then(|| quote!(_ => ::core::option::Option::None,));
     let literal = route.fields.is_empty();
+    // The child type is spelled here, so one with a branch that is no nest is
+    // reported on the field.
+    let branch = route.branches.then(|| {
+        quote_spanned! {ty.span()=>
+            fn branch(&self) -> ::core::option::Option<usize> {
+                <Self as #widgets::__derive::Nest<#marker>>::child(self)
+                    .map(<#ty as #widgets::__derive::Branched>::branch)
+            }
+        }
+    });
     quote! {
         #[doc(hidden)]
         enum #marker {}
@@ -150,6 +163,8 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
                     #fallback
                 }
             }
+
+            #branch
         }
     }
 }
@@ -207,6 +222,25 @@ fn from_impl(name: &Ident, route: &Route<'_>, widgets: &Path) -> TokenStream {
         impl ::core::convert::From<#ty> for #name {
             fn from(#value: #ty) -> Self {
                 #built
+            }
+        }
+    }
+}
+
+/// `impl Branched for Name`, for a type of `#[nest]` variants alone: what
+/// `#[nest("…", branches)]` over it asks for (ADR-0443 §4).
+fn branched_impl(name: &Ident, nests: &[&Route<'_>], widgets: &Path) -> TokenStream {
+    let arms = nests.iter().enumerate().map(|(branch, route)| {
+        let variant = &route.variant.ident;
+        quote!(Self::#variant { .. } => #branch,)
+    });
+    quote! {
+        #[automatically_derived]
+        impl #widgets::__derive::Branched for #name {
+            fn branch(&self) -> usize {
+                match self {
+                    #(#arms)*
+                }
             }
         }
     }

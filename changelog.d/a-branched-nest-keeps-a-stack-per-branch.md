@@ -1,0 +1,3 @@
+### Added
+
+- `#[nest("/prefix", branches)]` on a `Routable` variant keeps a stack for each branch of its child, a type whose variants are all `#[nest]`: the tabs of an application. An edit that goes to another branch keeps the shell page and the stack it leaves, with the results its pages owe; a `go`, `push` or `replace` to a branch's own root brings its stack back, and one to a location inside it, or a `push_for_result`, replaces that stack. The guard is asked about each entry that comes back, and `RouterHandle::recheck` about the entries of the branches not shown (ADR-0443 §4). A tab's pages are built again as it comes back, so their state is not kept yet.

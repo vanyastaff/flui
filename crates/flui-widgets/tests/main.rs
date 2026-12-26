@@ -84,6 +84,8 @@ mod binding_animation;
 mod blend_group;
 #[path = "block_semantics.rs"]
 mod block_semantics;
+#[path = "branches.rs"]
+mod branches;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
