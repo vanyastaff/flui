@@ -1,0 +1,408 @@
+//! A window's popups on surfaces of their own (ADR-0536): what the host asks of the compositor for
+//! each, and what of the compositor's answers reaches the window's handler.
+
+use std::num::NonZeroU64;
+use std::time::Duration;
+
+use flui_foundation::PopupId;
+use flui_foundation::geometry::{DeviceSize, Point, Rect, Size};
+use flui_native::testing::wayland::{present_popup, run_for};
+use flui_native::testing::wayland_compositor::{AskedPopup, Ended, Offer, Step};
+use flui_platform::input::pointer::PointerEvent;
+use flui_platform::popup::{
+    NoFit, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent,
+    PopupGeneration, PopupPage, PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
+};
+use flui_platform::{PlatformInput, WindowCapability, WindowCommand, WindowExtent, WindowOptions};
+use flui_testing::window_handler::HandlerCall;
+
+use crate::cases::{Session, apply};
+
+/// The room around a page on its surface for its shadow.
+const SHADOW: i32 = 32;
+const ANCHOR: Rect = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
+
+fn popup(raw: u64) -> PopupId {
+    PopupId::from_wire(NonZeroU64::new(raw).expect("counted from one"))
+}
+
+/// A menu below [`ANCHOR`], or above it.
+fn menu(width: f64, height: f64) -> PopupPage {
+    let placement = PopupPlacement::new(PlacementSide::Below)
+        .alignment(PlacementAlignment::Start)
+        .fallback(PlacementSide::Above)
+        .no_fit(NoFit::Shrink)
+        .gap(4.0);
+    let size = WindowExtent::try_new(Size::new(width, height)).expect("an extent");
+    PopupPage::new(size, ANCHOR, placement)
+}
+
+fn generation(count: u32) -> PopupGeneration {
+    (1..count).fold(PopupGeneration::FIRST, |last, _| last.next())
+}
+
+fn show(session: &Session, id: u64, count: u32, page: PopupPage) {
+    let show = PopupShow::new(popup(id), page).generation(generation(count));
+    let command = PopupCommand::Show(Box::new(show));
+    apply(session, WindowCommand::Popup(command));
+}
+
+/// A window the compositor shows on its output.
+fn open(offer: Offer) -> Session {
+    let session = Session::open(offer, WindowOptions::default().title("with popups"));
+    session.compositor.play(Step::Enter(0));
+    session.turn_until("the window on the screen", |session| {
+        session.compositor.heard().frames > 0
+            && matches!(
+                session.window.state().popup_area,
+                PopupArea::Compositor { .. }
+            )
+    });
+    session
+}
+
+/// The popup of this number, once `ready`.
+fn asked(session: &Session, number: u32, ready: impl Fn(&AskedPopup) -> bool) -> AskedPopup {
+    let of = |heard: &flui_native::testing::wayland_compositor::Heard| {
+        let mut popups = heard.popups.iter();
+        popups.find(|asked| asked.number == number).cloned()
+    };
+    let heard = session.heard_until("the popup", |heard| of(heard).is_some_and(|it| ready(&it)));
+    of(&heard).expect("just heard")
+}
+
+/// What the handler heard of the popups, in order.
+fn heard_of_popups(session: &Session) -> Vec<HandlerCall> {
+    let of_popups = |call: &HandlerCall| {
+        matches!(
+            call,
+            HandlerCall::Popup(..) | HandlerCall::PopupSurfaceChanged(..) | HandlerCall::Closed
+        )
+    };
+    session
+        .handler
+        .calls()
+        .into_iter()
+        .filter(of_popups)
+        .collect()
+}
+
+fn events(session: &Session) -> Vec<(PopupId, PopupEvent)> {
+    (heard_of_popups(session).into_iter())
+        .filter_map(|call| match call {
+            HandlerCall::Popup(id, event) => Some((id, event)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The surfaces the handler was given for popups, in order.
+fn surfaces(session: &Session) -> Vec<PopupSurface> {
+    (heard_of_popups(session).into_iter())
+        .filter_map(|call| match call {
+            HandlerCall::PopupSurfaceChanged(_, PopupSurfaceChange::Shown(surface)) => {
+                Some(surface)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn place(session: &Session, number: u32, placed: (i32, i32, i32, i32)) {
+    session.compositor.play(Step::ConfigurePopup {
+        popup: number,
+        placed,
+    });
+}
+
+fn no_errors(session: &Session) {
+    run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+    assert_eq!(session.compositor.heard().errors, []);
+}
+
+/// The compositor is asked to place the page by its anchor, side, gap and what may give; where it
+/// puts it, and each time it moves it, reaches the handler, which was given a surface with room for
+/// the shadow first. A page that asks for another place while the compositor owes an answer is
+/// asked for once that came, and an answer names the request it is to.
+///
+/// Red-check: answer every configure with the newest request asked for, or send a request while
+/// one is on its way.
+pub(crate) fn a_reactive_configure_moves_the_page() {
+    let session = open(Offer::default());
+    show(&session, 1, 1, menu(180.0, 90.5));
+    let first = asked(&session, 0, |_| true);
+    let place_asked = first.place;
+    assert_eq!(place_asked.size, (180, 91), "whole pixels, none cut off");
+    assert_eq!(
+        place_asked.anchor_rect,
+        (20, 26, 100, 32),
+        "the gap on both sides, which a flip keeps"
+    );
+    // Bottom left and bottom right of the anchor; flip and resize up and down, slide along.
+    assert_eq!((place_asked.anchor, place_asked.gravity), (6, 8));
+    assert_eq!(place_asked.adjustment, 1 | 8 | 16 | 32);
+    assert_eq!(place_asked.offset, (0, 0));
+    assert!(place_asked.reactive);
+    assert_eq!(events(&session), [], "the compositor did not answer yet");
+
+    place(&session, 0, (20, 58, 180, 91));
+    session.turn_until("the place", |session| events(session).len() == 1);
+    let placed = |count, rect, side| {
+        let event = PopupEvent::Placed {
+            generation: generation(count),
+            rect,
+            side,
+        };
+        (popup(1), event)
+    };
+    let below = Rect::from_ltwh(20.0, 58.0, 180.0, 91.0);
+    assert_eq!(events(&session), [placed(1, below, PlacementSide::Below)]);
+    let given = surfaces(&session);
+    assert_eq!(given.len(), 1);
+    assert_eq!(given[0].size, with_shadow(180, 91));
+    let corner = f64::from(SHADOW);
+    assert_eq!(given[0].corner, Point::new(corner, corner));
+    assert!(
+        matches!(
+            heard_of_popups(&session)[0],
+            HandlerCall::PopupSurfaceChanged(..)
+        ),
+        "the surface is there before the page is shown on it"
+    );
+    assert!(present_popup(session.window.as_ref(), popup(1)));
+    let page = Some((SHADOW, SHADOW, 180, 91));
+    let drawn = asked(&session, 0, |asked| asked.buffer.is_some());
+    assert_eq!((drawn.geometry, drawn.input), (page, page));
+    assert_eq!(drawn.buffer, Some((180 + 2 * SHADOW, 91 + 2 * SHADOW)));
+
+    // The compositor moves it by itself, across the anchor and with less room.
+    place(&session, 0, (20, 0, 180, 26));
+    session.turn_until("the move", |session| events(session).len() == 2);
+    let above = Rect::from_ltwh(20.0, 0.0, 180.0, 26.0);
+    assert_eq!(
+        events(&session)[1],
+        placed(1, above, PlacementSide::Above),
+        "it answers no request"
+    );
+    assert_eq!(surfaces(&session)[1].size, with_shadow(180, 26));
+
+    show(&session, 1, 2, menu(200.0, 40.0));
+    asked(&session, 0, |asked| asked.repositions == 1);
+    show(&session, 1, 3, menu(220.0, 40.0));
+    run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+    let waiting = asked(&session, 0, |_| true);
+    assert_eq!((waiting.repositions, waiting.place.size), (1, (200, 40)));
+    place(&session, 0, (20, 58, 200, 40));
+    session.turn_until("the answer", |session| events(session).len() == 3);
+    let answered = Rect::from_ltwh(20.0, 58.0, 200.0, 40.0);
+    assert_eq!(
+        events(&session)[2],
+        placed(2, answered, PlacementSide::Below)
+    );
+    let newest = asked(&session, 0, |asked| asked.repositions == 2);
+    assert_eq!(newest.place.size, (220, 40));
+    no_errors(&session);
+}
+
+fn with_shadow(width: i32, height: i32) -> DeviceSize {
+    DeviceSize::new(width + 2 * SHADOW, height + 2 * SHADOW)
+}
+
+/// The compositor took a popup away: the renderer lets go of its surface, then its owner hears why,
+/// and nothing of it is left at the compositor. Its owner may show it again.
+///
+/// Red-check: report the popup dismissed before its surface went, or keep its objects.
+pub(crate) fn popup_done_reaches_the_route() {
+    let session = open(Offer::default());
+    show(&session, 1, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("the place", |session| events(session).len() == 1);
+    session.compositor.play(Step::DismissPopup(0));
+    session.heard_until("the end of the popup", |heard| {
+        heard.ended == [Ended::Popup(0)]
+    });
+    let gone = PopupEvent::Dismissed(PopupDismissal::System);
+    assert_eq!(
+        heard_of_popups(&session)[2..],
+        [
+            HandlerCall::PopupSurfaceChanged(popup(1), PopupSurfaceChange::Release),
+            HandlerCall::Popup(popup(1), gone),
+        ]
+    );
+    show(&session, 1, 2, menu(100.0, 50.0));
+    asked(&session, 1, |_| true);
+    no_errors(&session);
+}
+
+/// A window takes its popups with it as it hides and as it closes, the one on top first and each
+/// before the window's own toplevel. The owner of a popup hears that the window took it, unless the
+/// window closed.
+///
+/// Red-check: take the popups after the toplevel, or in the order they opened.
+pub(crate) fn a_window_closes_its_popups_before_itself() {
+    let two = |session: &Session, count: u32, numbers: [u32; 2]| {
+        for (id, number) in [1, 2].into_iter().zip(numbers) {
+            show(session, id, count, menu(100.0, 50.0));
+            asked(session, number, |_| true);
+            place(session, number, (20, 58, 100, 50));
+            asked(session, number, |asked| asked.acknowledged == 1);
+        }
+    };
+    let release = |id| HandlerCall::PopupSurfaceChanged(popup(id), PopupSurfaceChange::Release);
+    let session = open(Offer::default());
+    two(&session, 1, [0, 1]);
+    let before = heard_of_popups(&session).len();
+    apply(&session, WindowCommand::Hide);
+    session.heard_until("the hidden toplevel's end", |heard| {
+        heard.ended == [Ended::Popup(1), Ended::Popup(0), Ended::Toplevel]
+    });
+    let left = |id| {
+        let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+        HandlerCall::Popup(popup(id), gone)
+    };
+    assert_eq!(
+        heard_of_popups(&session)[before..],
+        [release(2), release(1), left(1), left(2)]
+    );
+    // Asked for on a window off the screen, a popup is refused rather than kept for later.
+    show(&session, 1, 2, menu(100.0, 50.0));
+    session.turn_until("the refusal", |session| {
+        events(session).last()
+            == Some(&(
+                popup(1),
+                PopupEvent::Dismissed(PopupDismissal::WindowChanged),
+            ))
+            && events(session).len() == 5
+    });
+
+    apply(&session, WindowCommand::Show);
+    let frames = session.compositor.heard().frames;
+    session.turn_until("the window shown again", |session| {
+        session.compositor.heard().frames > frames + 1
+    });
+    two(&session, 3, [2, 3]);
+    let before = heard_of_popups(&session).len();
+    apply(&session, WindowCommand::Close);
+    session.heard_until("the closed toplevel's end", |heard| {
+        heard.ended[3..] == [Ended::Popup(3), Ended::Popup(2), Ended::Toplevel]
+    });
+    assert_eq!(
+        heard_of_popups(&session)[before..],
+        [release(2), release(1), HandlerCall::Closed]
+    );
+    no_errors(&session);
+}
+
+/// What the pointer does on the surface of a popup is the popup's input, at the point of its page,
+/// and none of the window's; once the popup is gone its surface reports nothing.
+///
+/// Red-check: count from the corner of the surface, or deliver it to the window.
+pub(crate) fn a_press_on_the_surface_of_a_popup_is_its_input() {
+    let session = open(Offer::default().seat(5));
+    show(&session, 7, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("the place", |session| events(session).len() == 1);
+    session
+        .compositor
+        .play(Step::PointerEnter { x: 5.0, y: 6.0 });
+    let pointer = |session: &Session| -> Vec<(Option<PopupId>, &'static str, Option<Point<f64>>)> {
+        (session.handler.calls().into_iter())
+            .filter_map(|call| match call {
+                HandlerCall::Input(PlatformInput::Pointer(event)) => Some((None, event)),
+                HandlerCall::PopupInput(id, PlatformInput::Pointer(event)) => {
+                    Some((Some(id), event))
+                }
+                _ => None,
+            })
+            .filter_map(|(on, event)| match event {
+                PointerEvent::Enter(_) => Some((on, "enter", None)),
+                PointerEvent::Leave(_) => Some((on, "leave", None)),
+                PointerEvent::Down(down) => {
+                    let at = down.sample.position.get();
+                    Some((on, "down", Some(at)))
+                }
+                PointerEvent::Up(_) => Some((on, "up", None)),
+                _ => None,
+            })
+            .collect()
+    };
+    session.turn_until("the pointer on the window", |session| {
+        pointer(session).len() == 1
+    });
+    let corner = f64::from(SHADOW);
+    session.compositor.play(Step::PointerEnterPopup {
+        popup: 0,
+        x: corner + 10.0,
+        y: corner + 5.0,
+    });
+    session.compositor.play(Step::PointerButton { down: true });
+    session.compositor.play(Step::PointerButton { down: false });
+    session.turn_until("the press on the popup", |session| {
+        pointer(session).len() == 5
+    });
+    let on = Some(popup(7));
+    assert_eq!(
+        pointer(&session),
+        [
+            (None, "enter", None),
+            (None, "leave", None),
+            (on, "enter", None),
+            (on, "down", Some(Point::new(10.0, 5.0))),
+            (on, "up", None),
+        ]
+    );
+    apply(
+        &session,
+        WindowCommand::Popup(PopupCommand::Close(popup(7))),
+    );
+    session.heard_until("the end of the popup", |heard| {
+        heard.ended == [Ended::Popup(0)]
+    });
+    session.compositor.play(Step::PointerButton { down: true });
+    no_errors(&session);
+    assert_eq!(pointer(&session).len(), 5, "it is gone");
+}
+
+/// A popup is drawn at its window's scale, and again as that changes.
+///
+/// Red-check: draw it at one, or tell the renderer of a surface once alone.
+pub(crate) fn a_popup_is_drawn_at_the_scale_of_its_window() {
+    let session = open(Offer::default().fractional_scale());
+    show(&session, 1, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("the surface", |session| surfaces(session).len() == 1);
+    session.compositor.play(Step::PreferFractionalScale(180));
+    session.turn_until("the surface at another scale", |session| {
+        surfaces(session).len() == 2
+    });
+    let given: Vec<_> = (surfaces(&session).iter())
+        .map(|surface| (surface.size, surface.scale.get()))
+        .collect();
+    assert_eq!(
+        given,
+        [
+            (DeviceSize::new(164, 114), 1.0),
+            (DeviceSize::new(246, 171), 1.5),
+        ]
+    );
+    no_errors(&session);
+}
+
+/// On a shell too old to place a popup again, a window's popups stay inside it, and it says so.
+pub(crate) fn an_old_shell_keeps_popups_in_the_window() {
+    let session = Session::open(Offer::default().shell(2), WindowOptions::default());
+    session.compositor.play(Step::Enter(0));
+    session.turn_until("the window on its display", |session| {
+        session.window.state().display.is_some()
+    });
+    let state = session.window.state();
+    assert_eq!(state.popup_area, PopupArea::Inside);
+    assert!(matches!(
+        state.capabilities.popups(),
+        WindowCapability::Absent(_)
+    ));
+    no_errors(&session);
+}

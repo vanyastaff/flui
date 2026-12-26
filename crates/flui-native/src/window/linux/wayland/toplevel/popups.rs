@@ -473,18 +473,31 @@ impl WaylandWindow {
         let positioner = self.maker.wm_base.create_positioner(&self.queue, ());
         let whole = |side: f64| client_frame::rounded(side.ceil()).max(1);
         positioner.set_size(whole(asked.size.width), whole(asked.size.height));
-        let (x, y, width, height) = anchor_on(self.window_geometry(), asked.anchor_rect);
+        let geometry = self.window_geometry();
+        let bounds = Rect::from_ltwh(geometry.x, geometry.y, geometry.width, geometry.height);
+        let (anchor, offset) = asked.anchor_within(bounds);
+        let (x, y, width, height) = anchor_on(geometry, anchor);
         positioner.set_anchor_rect(x, y, width, height);
         positioner.set_anchor(anchor_of(asked.anchor));
         positioner.set_gravity(gravity_of(asked.gravity));
         positioner.set_offset(
-            client_frame::rounded(asked.offset.dx),
-            client_frame::rounded(asked.offset.dy),
+            client_frame::rounded(offset.dx),
+            client_frame::rounded(offset.dy),
         );
         positioner.set_constraint_adjustment(adjustment_of(&asked));
         // Placed again as what it stands by changes.
         positioner.set_reactive();
         positioner
+    }
+
+    /// Draw a blank frame on the surface of popup `id`, as a renderer told of it would; `false`
+    /// before it is told of one.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn present_blank_popup(&self, id: PopupId) -> bool {
+        let shown = self.popups.shown.borrow();
+        let told = (shown.iter().find(|shown| shown.id() == id))
+            .and_then(|shown| Some((shown, shown.told?)));
+        told.is_some_and(|(shown, told)| self.attach_blank(&shown.surface.0, told.physical()))
     }
 
     /// What the compositor takes for the window, from the corner of its content: a title bar the

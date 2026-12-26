@@ -25,6 +25,9 @@ fn main() {
 #[path = "support/desktop_session.rs"]
 mod desktop_session;
 #[cfg(target_os = "linux")]
+#[path = "wayland_scripted/popups.rs"]
+mod popups;
+#[cfg(target_os = "linux")]
 #[path = "support/private_bus.rs"]
 mod private_bus;
 
@@ -62,6 +65,7 @@ mod cases {
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
     use crate::desktop_session::SessionSaver;
+    use crate::popups;
     use crate::private_bus::PrivateBus;
 
     /// The cursor theme the harness writes and names.
@@ -248,6 +252,30 @@ mod cases {
                 "a_window_keeps_its_output_from_idling",
                 a_window_keeps_its_output_from_idling,
             ),
+            (
+                "a_reactive_configure_moves_the_page",
+                popups::a_reactive_configure_moves_the_page,
+            ),
+            (
+                "popup_done_reaches_the_route",
+                popups::popup_done_reaches_the_route,
+            ),
+            (
+                "a_window_closes_its_popups_before_itself",
+                popups::a_window_closes_its_popups_before_itself,
+            ),
+            (
+                "a_press_on_the_surface_of_a_popup_is_its_input",
+                popups::a_press_on_the_surface_of_a_popup_is_its_input,
+            ),
+            (
+                "a_popup_is_drawn_at_the_scale_of_its_window",
+                popups::a_popup_is_drawn_at_the_scale_of_its_window,
+            ),
+            (
+                "an_old_shell_keeps_popups_in_the_window",
+                popups::an_old_shell_keeps_popups_in_the_window,
+            ),
         ]
         .into_iter()
         .map(|(name, case)| {
@@ -359,17 +387,17 @@ mod cases {
     }
 
     /// A compositor, the host on it, and one window.
-    struct Session {
-        window: Rc<dyn HostWindow>,
-        handler: Rc<RecordingWindowHandler>,
-        platform: WaylandPlatform,
-        compositor: ScriptedCompositor,
+    pub(crate) struct Session {
+        pub(crate) window: Rc<dyn HostWindow>,
+        pub(crate) handler: Rc<RecordingWindowHandler>,
+        pub(crate) platform: WaylandPlatform,
+        pub(crate) compositor: ScriptedCompositor,
     }
 
     impl Session {
         /// A compositor offering `offer`, the host on it, and a window of
         /// `options` on that.
-        fn open(offer: Offer, options: WindowOptions) -> Self {
+        pub(crate) fn open(offer: Offer, options: WindowOptions) -> Self {
             let compositor = ScriptedCompositor::start(offer).expect("the compositor starts");
             let platform = {
                 let _bound = Watchdog::arm("the host connecting to the compositor");
@@ -394,7 +422,7 @@ mod cases {
         /// Turn the loop until what the compositor heard satisfies `done`,
         /// bounded at [`PATIENCE`]: the compositor records a request when its
         /// thread reads it, which may be after the host's turn returns.
-        fn heard_until(&self, what: &str, done: impl Fn(&Heard) -> bool) -> Heard {
+        pub(crate) fn heard_until(&self, what: &str, done: impl Fn(&Heard) -> bool) -> Heard {
             let deadline = Instant::now() + PATIENCE;
             loop {
                 let heard = self.compositor.heard();
@@ -413,7 +441,7 @@ mod cases {
 
         /// Turn the loop, presenting a frame on each turn as a renderer
         /// would, until `done` holds, bounded at [`PATIENCE`].
-        fn turn_until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        pub(crate) fn turn_until(&self, what: &str, done: impl Fn(&Self) -> bool) {
             let deadline = Instant::now() + PATIENCE;
             loop {
                 run_for(&self.platform, Duration::from_millis(5)).expect("the loop turns");
@@ -586,7 +614,7 @@ mod cases {
             .collect()
     }
 
-    fn apply(session: &Session, command: WindowCommand) {
+    pub(crate) fn apply(session: &Session, command: WindowCommand) {
         let said = format!("{command:?}");
         (session.window.admit_and_apply(command))
             .unwrap_or_else(|refused| panic!("{said} was refused: {refused:?}"));
