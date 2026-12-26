@@ -938,7 +938,7 @@ fn an_unmounted_router_lets_go_of_its_guard() {
     let shown = Rc::new(Cell::new(true));
     let rebuild = Rc::new(ValueNotifier::new(()));
     let guarded = RefCell::new(Some(router(Home, &seen, move |_| {
-        let _held = &held;
+        assert_eq!(*held, (), "captured");
         Guard::Allow
     })));
     let shows = Rc::clone(&shown);
