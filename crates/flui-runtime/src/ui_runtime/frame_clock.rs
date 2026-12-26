@@ -676,7 +676,8 @@ impl UiRuntime {
     }
 
     fn owes_frame(presentation: &PresentationState) -> bool {
-        !presentation.clock().is_hidden()
+        !presentation.closing_requested.get()
+            && !presentation.clock().is_hidden()
             && presentation.failure_retry_at().is_none()
             && !presentation.frames_in_flight().is_saturated()
             && !presentation.device_abandoned()
@@ -690,12 +691,15 @@ impl UiRuntime {
     /// tap's window) still armed and not yet come. Each frame serves it, but
     /// none is owed before the display's next period (ADR-0353 decision 4).
     pub fn has_pending_input_work(&self) -> bool {
-        self.presentations.iter().any(|presentation| {
-            presentation.gestures().has_pending_motion()
-                || (flui_interaction::__runtime::has_pending_deadlines_snapshot(
-                    presentation.gestures(),
-                ) && !Self::gesture_deadline_due(presentation))
-        })
+        self.presentations
+            .iter()
+            .filter(|presentation| !presentation.closing_requested.get())
+            .any(|presentation| {
+                presentation.gestures().has_pending_motion()
+                    || (flui_interaction::__runtime::has_pending_deadlines_snapshot(
+                        presentation.gestures(),
+                    ) && !Self::gesture_deadline_due(presentation))
+            })
     }
 
     /// Whether work is due now, at an instant of its own: any deadline a turn
@@ -711,22 +715,26 @@ impl UiRuntime {
         let now = flui_foundation::MonotonicClock::now(&self.clock);
         let mut due = false;
         self.visit_turn_deadlines(&mut |_, at| due = due || now >= at);
-        due || self.presentations.iter().any(|presentation| {
-            // A sink at its in-flight limit or a given-up device asks for
-            // no frame until a settlement or a new rebuild does, and an
-            // unseen window retries its dropped frame once it is seen.
-            let retry_due = !presentation.frames_in_flight().is_saturated()
-                && !presentation.device_abandoned()
-                && !presentation.clock().is_hidden()
-                && presentation
-                    .failure_retry_at()
-                    .is_some_and(|at| presentation.clock().now() >= at);
-            retry_due
-                || presentation.haptics().has_pending_delivery()
-                || presentation
-                    .frame_rate_hold()
-                    .is_some_and(|due| presentation.clock().now() >= due)
-        })
+        due || self
+            .presentations
+            .iter()
+            .filter(|presentation| !presentation.closing_requested.get())
+            .any(|presentation| {
+                // A sink at its in-flight limit or a given-up device asks for
+                // no frame until a settlement or a new rebuild does, and an
+                // unseen window retries its dropped frame once it is seen.
+                let retry_due = !presentation.frames_in_flight().is_saturated()
+                    && !presentation.device_abandoned()
+                    && !presentation.clock().is_hidden()
+                    && presentation
+                        .failure_retry_at()
+                        .is_some_and(|at| presentation.clock().now() >= at);
+                retry_due
+                    || presentation.haptics().has_pending_delivery()
+                    || presentation
+                        .frame_rate_hold()
+                        .is_some_and(|due| presentation.clock().now() >= due)
+            })
     }
 
     /// Whether a wake of this runtime runs a frame rather than a background
@@ -1085,4 +1093,142 @@ impl UiRuntime {
 /// The earlier of the instant `kept` and `at`, in `kept`.
 fn keep_earlier(kept: &mut Option<web_time::Instant>, at: web_time::Instant) {
     *kept = Some(kept.map_or(at, |known| known.min(at)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_platform::HapticFeedback;
+    use flui_platform::haptics::{HapticOutcome, HapticRequest, HapticTiming};
+
+    #[test]
+    fn has_pending_due_work_ignores_closing_presentations_with_pending_haptics() {
+        let ui_runtime = UiRuntime::for_test();
+        let handle = ui_runtime.haptics();
+        let _obs = handle.observe(|_, _| {});
+        let outcome = handle.perform(
+            HapticFeedback::LightImpact,
+            HapticRequest::new(HapticTiming::FramePresented),
+        );
+        assert!(matches!(outcome, HapticOutcome::Queued(_)));
+        let presentation = ui_runtime.presentations.primary();
+        let cut = presentation.haptics().frame_cut();
+        presentation.haptics().frame_presented(cut);
+        assert!(
+            presentation.haptics().has_pending_delivery(),
+            "setup: outcome waits in mailbox for observer"
+        );
+        ui_runtime.redraw_primary_scene();
+        assert!(
+            ui_runtime.has_pending_due_work(),
+            "while open, pending haptic delivery is due work"
+        );
+        assert!(
+            ui_runtime.has_pending_tree_work(),
+            "while open, redraw_primary_scene arms pending tree work"
+        );
+        assert!(
+            presentation.has_frame_work_for_next_frame(),
+            "while open, redraw_primary_scene arms frame work for the next frame"
+        );
+
+        presentation.closing_requested.set(true);
+        assert!(
+            !ui_runtime.has_pending_due_work(),
+            "closing presentations are skipped by sampling and must not report due work"
+        );
+        assert!(
+            !ui_runtime.has_pending_tree_work(),
+            "closing presentations must not report pending tree work"
+        );
+        assert!(
+            !ui_runtime.has_pending_input_work(),
+            "closing presentations must not report pending input work"
+        );
+        assert!(
+            !presentation.has_frame_work_for_next_frame(),
+            "closing presentations must not report frame work for the next frame"
+        );
+    }
+
+    #[test]
+    fn has_pending_input_work_and_unsettled_motion_ignore_closing_presentations() {
+        use flui_foundation::geometry::Point;
+        use flui_interaction::events::{
+            PointerButton, PointerButtons, PointerEvent, PointerKind, PointerMove, PointerPosition,
+            PointerPress, PointerSample, PointerSource,
+        };
+        use flui_interaction::ids::InputSurface;
+        use flui_interaction::pointer::HitTestResult;
+
+        let ui_runtime = UiRuntime::for_test();
+        let presentation = ui_runtime.presentations.primary();
+        let info = PointerSource::new(
+            flui_interaction::ids::PointerId::try_from(1).expect("pointer"),
+            PointerKind::Touch,
+        );
+        let buttons = PointerButtons::NONE.with(PointerButton::PRIMARY);
+        let down = PointerEvent::Down(PointerPress::new(
+            info,
+            PointerButton::PRIMARY,
+            buttons,
+            PointerSample::new(
+                flui_platform::EventTime::from_nanos(1_000_000),
+                PointerPosition::try_new(Point::new(10.0, 10.0)).expect("position"),
+            ),
+        ));
+        let moved = PointerEvent::Move(PointerMove::new(
+            info,
+            buttons,
+            PointerSample::new(
+                flui_platform::EventTime::from_nanos(2_000_000),
+                PointerPosition::try_new(Point::new(20.0, 20.0)).expect("position"),
+            ),
+        ));
+        let _ = presentation
+            .gestures()
+            .dispatch_pointer_on(InputSurface::Window, &down, |_| HitTestResult::new());
+        let _ = presentation
+            .gestures()
+            .dispatch_pointer_on(InputSurface::Window, &moved, |_| HitTestResult::new());
+
+        assert!(
+            presentation.gestures().has_pending_motion(),
+            "setup: queued Move arms pending pointer motion"
+        );
+        assert!(
+            !ui_runtime.has_pending_due_work(),
+            "setup: no due work, isolating the input/motion predicates"
+        );
+        assert!(
+            !ui_runtime.has_pending_tree_work(),
+            "setup: no tree work, isolating the input/motion predicates"
+        );
+        assert!(
+            ui_runtime.has_pending_input_work(),
+            "while open, queued motion must report pending input work"
+        );
+
+        let now = flui_foundation::MonotonicClock::now(&ui_runtime.clock);
+        let mut before = crate::settledness::Unsettled::new(now);
+        ui_runtime.unsettled(&mut before);
+        assert!(
+            before
+                .causes()
+                .any(|c| c.reason == flui_protocol::wait::UnsettledReason::PendingWork),
+            "while open, queued motion must list PendingWork in unsettled"
+        );
+
+        presentation.closing_requested.set(true);
+        assert!(
+            !ui_runtime.has_pending_input_work(),
+            "closing presentations must not report pending input work"
+        );
+        let mut after = crate::settledness::Unsettled::new(now);
+        ui_runtime.unsettled(&mut after);
+        assert!(
+            after.is_empty(),
+            "closing presentations must not list motion in unsettled: {after:?}"
+        );
+    }
 }
