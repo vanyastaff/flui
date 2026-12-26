@@ -324,19 +324,10 @@ impl SwipeGestureRecognizer {
             // while avoiding underflow on subnormal local deltas and ignoring
             // zero-displacement overflow along the perpendicular axis.
             let signed_dir = {
-                let local_raw = component(position, axis) - component(snapshot.local, axis);
-                let local_dir = if local_raw.is_finite() {
-                    local_raw
-                } else {
-                    component(position, axis) * 0.5 - component(snapshot.local, axis) * 0.5
-                };
+                let local_dir =
+                    finite_diff(component(position, axis), component(snapshot.local, axis));
                 if local_dir == 0.0 {
-                    let global_raw = component(global, axis) - component(snapshot.global, axis);
-                    if global_raw.is_finite() {
-                        global_raw
-                    } else {
-                        component(global, axis) * 0.5 - component(snapshot.global, axis) * 0.5
-                    }
+                    finite_diff(component(global, axis), component(snapshot.global, axis))
                 } else {
                     local_dir
                 }
@@ -353,15 +344,10 @@ impl SwipeGestureRecognizer {
         match claim {
             // The ownership table decides on the displacement since Down.
             Some(true) => {
-                let delta = global - snapshot.global;
-                let displacement = if delta.is_finite() {
-                    delta
-                } else {
-                    Offset::new(
-                        global.dx * 0.5 - snapshot.global.dx * 0.5,
-                        global.dy * 0.5 - snapshot.global.dy * 0.5,
-                    )
-                };
+                let displacement = Offset::new(
+                    finite_diff(global.dx, snapshot.global.dx),
+                    finite_diff(global.dy, snapshot.global.dy),
+                );
                 self.contact.claim_motion(displacement);
             }
             // Heading back into its edge: not this swipe.
@@ -622,6 +608,17 @@ impl Drop for SwipeGestureRecognizer {
         if let Some(SwipeState::Released { entry, .. }) = self.state.get_mut().take() {
             entry.withdraw_deferred();
         }
+    }
+}
+
+/// Finite difference preserving sign under `f64` subtraction overflow while
+/// avoiding underflow on subnormal deltas.
+fn finite_diff(a: f64, b: f64) -> f64 {
+    let raw = a - b;
+    if raw.is_finite() {
+        raw
+    } else {
+        a * 0.5 - b * 0.5
     }
 }
 

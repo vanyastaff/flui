@@ -301,25 +301,40 @@ fn contact_tracing_panics_do_not_drop_held_out_or_replace_first_failure() {
         assert_eq!(payload_text(failure.as_ref()), Some("outer-unwind"));
     }
 
-    // Subcase D: `PrimaryContact::begin` directly delivers HeldOut rejections before emitting
-    // `recognizer.start_tracking`, and propagates the first panic.
+    // Subcase D: `PrimaryContact::begin` directly delivers `HeldOut` rejections before emitting
+    // `recognizer.start_tracking`, and preserves the first `HeldOut` panic.
     {
         let arena = GestureArena::new();
         let owner = ArenaRival::new();
-        let contact = PrimaryContact::new(ArenaMembership::new(
-            arena,
-            Rc::downgrade(&owner) as std::rc::Weak<dyn GestureArenaMember>,
-        ));
+        let rival1 = ArenaRival::new();
+        *rival1.on_reject.borrow_mut() = Some(Box::new(|| panic!("begin-held-out-first")));
+        let rival2 = ArenaRival::new();
+        let _e1 = arena.add(pid(1), &rival1);
+        let _e2 = arena.add(pid(1), &rival2);
+        let contact = PrimaryContact::new(
+            ArenaMembership::new(
+                arena,
+                Rc::downgrade(&owner) as std::rc::Weak<dyn GestureArenaMember>,
+            )
+            .holding_contact(),
+        );
         let d = down(1, Offset::new(5.0, 5.0));
         let failure = catch_unwind(AssertUnwindSafe(|| {
             tracing::dispatcher::with_default(&start_dispatch, || {
                 let _ = contact.begin(PointerDispatch::at_root(&d), &GestureSettings::default());
             });
         }))
-        .expect_err("start_tracking panic must propagate from PrimaryContact::begin");
-        assert!(
-            payload_text(failure.as_ref())
-                .is_some_and(|m| m.contains("tracing debug subscriber panicked"))
+        .expect_err("first HeldOut panic must propagate from PrimaryContact::begin");
+        assert_eq!(
+            payload_text(failure.as_ref()),
+            Some("begin-held-out-first"),
+            "start_tracking panic must not drop or replace HeldOut panic in PrimaryContact::begin"
+        );
+        assert_eq!(rival1.rejected.get(), 1);
+        assert_eq!(
+            rival2.rejected.get(),
+            1,
+            "all HeldOut rejections must be delivered before start_tracking in PrimaryContact::begin"
         );
         assert!(
             contact.current().is_some(),
@@ -598,9 +613,11 @@ fn long_press_self_driven_up_in_claiming_delivers_pending_and_does_not_leak() {
         );
     }
 
-    // Subcase C: `Up` in `Claiming` calls `stop_tracking()` before `entry.sweep()`, so when the
-    // pending contest resolves (`on_long_press_end`), `cancel()` returns `Idle` and
-    // `add_pointer(down2)` succeeds cleanly.
+    // Subcase C: synchronous `SelfDriven` sweep inside `Up` in `Claiming` (when the blocking
+    // `preferred` member departed before `Up`, so `entry.sweep()` prunes it and resolves the
+    // fallback synchronously while `Up` is still on the stack) must deliver `on_long_press_start`
+    // and `on_long_press_end` from `pending_ups` AFTER `stop_tracking()`, so `cancel()` returns
+    // `Idle` and `add_pointer(down2)` succeeds inside `on_long_press_end`.
     {
         let clock = ManualClock::new();
         let arena = GestureArena::with_clock(Rc::new(clock.clone()));
@@ -610,12 +627,15 @@ fn long_press_self_driven_up_in_claiming_delivers_pending_and_does_not_leak() {
             .into_branches();
         let lp_slot: Rc<RefCell<Option<Rc<LongPressGestureRecognizer>>>> = Rc::default();
         let cancel_outcome = Rc::new(Cell::new(None));
+        let started = Rc::new(Cell::new(0_u32));
         let ended = Rc::new(Cell::new(0_u32));
         let slot_cb = Rc::clone(&lp_slot);
         let outcome_cb = Rc::clone(&cancel_outcome);
+        let started_cb = Rc::clone(&started);
         let ended_cb = Rc::clone(&ended);
         let arena_cb = arena.clone();
         let long_press = LongPressGestureRecognizer::builder(fallback_arena)
+            .on_long_press_start(move |_| started_cb.set(started_cb.get() + 1))
             .on_long_press_end(move |_| {
                 ended_cb.set(ended_cb.get() + 1);
                 if ended_cb.get() == 1
@@ -639,24 +659,87 @@ fn long_press_self_driven_up_in_claiming_delivers_pending_and_does_not_leak() {
         // Deadline moves LongPress into `Claiming` (blocked on `preferred`).
         clock.advance(Duration::from_secs(1));
         arena.poll_deadlines();
-        assert_eq!(ended.get(), 0, "still in Claiming awaiting Up");
+        assert_eq!((started.get(), ended.get()), (0, 0), "still in Claiming");
 
-        // Up pushes PendingLongPressUp and calls stop_tracking() before entry.sweep().
+        // Drop `preferred` without resolving it: `Up`'s own `entry.sweep()` prunes the departed
+        // blocker and resolves `long_press` synchronously while `Up` is still on the stack.
+        drop(pref_entry);
+        drop(preferred);
         let u1 = up(1, Offset::new(10.0, 10.0));
         long_press.handle_event(PointerDispatch::at_root(&u1));
-        pref_entry.resolve(GestureDisposition::Rejected);
-        arena.drain_deferred_resolutions();
 
-        assert_eq!(ended.get(), 1);
+        assert_eq!(
+            (started.get(), ended.get()),
+            (1, 1),
+            "synchronous SelfDriven sweep inside Claiming Up must resolve pending_ups"
+        );
         assert_eq!(
             cancel_outcome.get(),
             Some(CancelOutcome::Idle),
-            "Claiming Up must clear contact before on_long_press_end runs"
+            "SelfDriven Claiming Up must call stop_tracking() before entry.sweep()"
         );
         assert_eq!(
             long_press.cancel(),
             CancelOutcome::Cancelled,
-            "add_pointer(down2) inside on_long_press_end must succeed"
+            "add_pointer(down2) inside synchronous SelfDriven on_long_press_end must succeed"
+        );
+    }
+
+    // Subcase D: `Move` slop excursion in `Possible` bows out without abandoning a competing
+    // `Drag` in a `SelfDriven` arena; and diagnostic panic inside `begin_with_recovery` still
+    // initializes `LongPressState` and arms the deadline.
+    {
+        let clock = ManualClock::new();
+        let arena = GestureArena::with_clock(Rc::new(clock));
+        let lp = LongPressGestureRecognizer::builder(arena.clone())
+            .on_long_press_start(|_| {})
+            .build();
+        let drag_starts = Rc::new(Cell::new(0_u32));
+        let ds_cb = Rc::clone(&drag_starts);
+        let drag = DragGestureRecognizer::builder(arena.clone(), DragAxis::Horizontal)
+            .on_start(move |_| ds_cb.set(ds_cb.get() + 1))
+            .build();
+
+        let d = down(1, Offset::new(0.0, 0.0));
+        lp.add_pointer(PointerDispatch::at_root(&d));
+        drag.add_pointer(PointerDispatch::at_root(&d));
+        arena.close(pid(1));
+        let m = moved(1, Offset::new(40.0, 0.0));
+        lp.handle_event(PointerDispatch::at_root(&m));
+        drag.handle_event(PointerDispatch::at_root(&m));
+        assert_eq!(
+            drag_starts.get(),
+            1,
+            "LongPress slop excursion must bow out without abandoning competing Drag"
+        );
+    }
+    {
+        flui_testing::log_capture::disarm_interest_cache();
+        let start_dispatch =
+            tracing::Dispatch::new(PanickingNamedDebugSubscriber("recognizer.start_tracking"));
+        let clock = ManualClock::new();
+        let arena = GestureArena::with_clock(Rc::new(clock.clone()));
+        let starts = Rc::new(Cell::new(0_u32));
+        let starts_cb = Rc::clone(&starts);
+        let lp = LongPressGestureRecognizer::builder(arena.clone())
+            .on_long_press_start(move |_| starts_cb.set(starts_cb.get() + 1))
+            .build();
+
+        let d = down(1, Offset::new(10.0, 10.0));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            tracing::dispatcher::with_default(&start_dispatch, || {
+                lp.add_pointer(PointerDispatch::at_root(&d));
+            });
+        }))
+        .expect_err("start_tracking panic must propagate");
+        arena.close(pid(1));
+        arena.drain_deferred_resolutions();
+        clock.advance(Duration::from_secs(1));
+        arena.poll_deadlines();
+        assert_eq!(
+            starts.get(),
+            1,
+            "LongPress must stay synchronized and arm deadline after diagnostic panic in begin_with_recovery"
         );
     }
 }
@@ -1614,6 +1697,36 @@ fn force_press_up_in_claiming_withdraws_and_sample_now_reentry_guards_current() 
             "reentrant C2 admitted during sample_now() must not be withdrawn by stale C1 sample"
         );
     }
+
+    // Subcase C: diagnostic panic inside `begin_with_recovery` during `add_pointer` still
+    // initializes `ForcePressState` so subsequent pressure starts the gesture instead of wedging.
+    {
+        flui_testing::log_capture::disarm_interest_cache();
+        let start_dispatch =
+            tracing::Dispatch::new(PanickingNamedDebugSubscriber("recognizer.start_tracking"));
+        let arena = GestureArena::new();
+        let fp_starts = Rc::new(Cell::new(0_u32));
+        let fp_cb = Rc::clone(&fp_starts);
+        let fp = ForcePressGestureRecognizer::builder(arena.clone())
+            .on_start(move |_| fp_cb.set(fp_cb.get() + 1))
+            .build();
+
+        let d = with_pressure(down(1, Offset::new(10.0, 10.0)), 0.2);
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            tracing::dispatcher::with_default(&start_dispatch, || {
+                fp.add_pointer(PointerDispatch::at_root(&d));
+            });
+        }))
+        .expect_err("start_tracking panic must propagate");
+        arena.close(pid(1));
+        let m = with_pressure(moved(1, Offset::new(10.0, 10.0)), 0.7);
+        fp.handle_event(PointerDispatch::at_root(&m));
+        assert_eq!(
+            fp_starts.get(),
+            1,
+            "ForcePress must stay synchronized after diagnostic panic in begin_with_recovery"
+        );
+    }
 }
 
 #[test]
@@ -1920,11 +2033,16 @@ fn swipe_failed_admit_preserves_released_and_overflow_preserves_edge_direction()
         assert_eq!(rival.accepted.get(), 0);
     }
 
-    // Subcase G: `SwipeState::Released` `Up` in `SelfDriven` clears contact before sweeping so
+    // Subcase G: synchronous `SelfDriven` sweep inside `Up` in `SwipeState::Released` (when the
+    // blocking `preferred` member departed before `Up`) clears contact before `entry.sweep()` so
     // `on_swipe` sees `Idle` and can admit a follow-up contact; replacing `Released` on a new
     // `Down` bows out without abandoning its rival.
     {
         let arena = GestureArena::new();
+        let (preferred_arena, fallback_arena) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("valid composition")
+            .into_branches();
         let swipe_slot: Rc<RefCell<Option<Rc<SwipeGestureRecognizer>>>> = Rc::default();
         let cancel_outcome = Rc::new(Cell::new(None));
         let swipes = Rc::new(Cell::new(0_u32));
@@ -1933,7 +2051,7 @@ fn swipe_failed_admit_preserves_released_and_overflow_preserves_edge_direction()
         let swipes_cb = Rc::clone(&swipes);
         let arena_cb = arena.clone();
         let swipe =
-            SwipeGestureRecognizer::builder(arena.clone(), SwipeStart::Anywhere(Axis::Horizontal))
+            SwipeGestureRecognizer::builder(fallback_arena, SwipeStart::Anywhere(Axis::Horizontal))
                 .on_swipe(move |_| {
                     swipes_cb.set(swipes_cb.get() + 1);
                     if swipes_cb.get() == 1
@@ -1947,12 +2065,11 @@ fn swipe_failed_admit_preserves_released_and_overflow_preserves_edge_direction()
                 })
                 .build();
         *swipe_slot.borrow_mut() = Some(Rc::clone(&swipe));
-        let rival = ArenaRival::new();
+        let preferred = ArenaRival::new();
 
         let d1 = stamped(down(1, Offset::new(0.0, 10.0)), 100_000_000);
+        let pref_entry = preferred_arena.add(pid(1), &preferred);
         swipe.add_pointer(PointerDispatch::at_root(&d1));
-        let rival_entry = arena.add(pid(1), &rival);
-        rival_entry.hold();
         arena.close(pid(1));
         for i in 1..=5_u64 {
             let m = stamped(
@@ -1961,8 +2078,10 @@ fn swipe_failed_admit_preserves_released_and_overflow_preserves_edge_direction()
             );
             swipe.handle_event(PointerDispatch::at_root(&m));
         }
-        // Release the hold before Up so Up's SelfDriven sweep settles synchronously.
-        rival_entry.release();
+        // Drop `preferred` without resolving so `Up` enters `SwipeState::Released` and `Up`'s own
+        // `entry.sweep()` settles synchronously while `Up` is still on the stack.
+        drop(pref_entry);
+        drop(preferred);
         let u1 = stamped(up(1, Offset::new(100.0, 10.0)), 196_000_000);
         swipe.handle_event(PointerDispatch::at_root(&u1));
         assert_eq!(swipes.get(), 1);
@@ -2046,6 +2165,55 @@ fn swipe_failed_admit_preserves_released_and_overflow_preserves_edge_direction()
             rival.accepted.get(),
             0,
             "zero horizontal displacement with vertical overflow must not withdraw horizontal swipe"
+        );
+    }
+
+    // Subcase I: diagnostic panic inside `begin_with_recovery` still initializes `SwipeState` and
+    // diagnostic panic inside `contact.finish` on accepted `Up` still delivers `on_swipe`.
+    {
+        flui_testing::log_capture::disarm_interest_cache();
+        let start_dispatch =
+            tracing::Dispatch::new(PanickingNamedDebugSubscriber("recognizer.start_tracking"));
+        let stop_dispatch =
+            tracing::Dispatch::new(PanickingNamedDebugSubscriber("recognizer.stop_tracking"));
+        let arena = GestureArena::new();
+        let swipes = Rc::new(Cell::new(0_u32));
+        let swipes_cb = Rc::clone(&swipes);
+        let swipe =
+            SwipeGestureRecognizer::builder(arena.clone(), SwipeStart::Anywhere(Axis::Horizontal))
+                .on_swipe(move |_| swipes_cb.set(swipes_cb.get() + 1))
+                .build();
+
+        let d = stamped(down(1, Offset::new(0.0, 10.0)), 100_000_000);
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            tracing::dispatcher::with_default(&start_dispatch, || {
+                swipe.add_pointer(PointerDispatch::at_root(&d));
+            });
+        }))
+        .expect_err("start_tracking panic must propagate");
+        arena.close(pid(1));
+        for i in 1..=5_u64 {
+            let m = stamped(
+                moved(1, Offset::new((i as f64) * 20.0, 10.0)),
+                100_000_000 + i * 16_000_000,
+            );
+            swipe.handle_event(PointerDispatch::at_root(&m));
+        }
+        let u = stamped(up(1, Offset::new(100.0, 10.0)), 196_000_000);
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            tracing::dispatcher::with_default(&stop_dispatch, || {
+                swipe.handle_event(PointerDispatch::at_root(&u));
+            });
+        }))
+        .expect_err("stop_tracking panic must propagate");
+        assert!(
+            payload_text(failure.as_ref())
+                .is_some_and(|m| m.contains("tracing debug subscriber panicked"))
+        );
+        assert_eq!(
+            swipes.get(),
+            1,
+            "Swipe must stay synchronized after begin_with_recovery panic and deliver on_swipe after finish panic"
         );
     }
 }
