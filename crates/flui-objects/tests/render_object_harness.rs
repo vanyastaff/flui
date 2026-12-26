@@ -20497,6 +20497,9 @@ fn family_viewport() {
             (
                 "viewport_stacks_two_slivers",
                 harness_viewport_stacks_two_slivers,
+            ),
+            (
+                "viewport_names_the_slivers_laid_out_before_one",
                 harness_viewport_names_the_slivers_laid_out_before_one,
             ),
             (
