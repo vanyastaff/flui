@@ -19,6 +19,7 @@ use crate::interaction::actions::ActionChain;
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
 use crate::interaction::{DragSlot, GestureDetector, Listener};
 use crate::overlay::{InsertPosition, OverlayEntry, OverlayHandle};
+use crate::surface_point::surface_point_in_root;
 use crate::text::controller::TextEditingController;
 use crate::text::selection_area::handles::{LinkFollower, Look, play_step, run_direction_at};
 use crate::text::text_store::with_editable_global;
@@ -770,7 +771,7 @@ impl FieldHandles {
         }
     }
 
-    /// A touch long press at `global` selects what
+    /// A touch long press at `pointer`, a point of the surface that shows the field, selects what
     /// [`LongPressSelection`] says: the word under it (the whole text of an
     /// obscured field), or a caret there. Returns whether it selected; the
     /// magnifier then shows over the end the press moves.
@@ -778,9 +779,12 @@ impl FieldHandles {
     /// press still selected, so the caller still claims the contact.
     pub(super) fn long_pressed(
         self: &Rc<Self>,
-        global: Offset<f64>,
+        pointer: Offset<f64>,
         failure: &mut FirstPanic,
     ) -> bool {
+        let Some(global) = self.pointer_in_root(pointer) else {
+            return false;
+        };
         let (press, side) = match self.press_selects.get() {
             LongPressSelection::Caret => {
                 let Some(at) = self.source_position_at(global) else {
@@ -812,12 +816,15 @@ impl FieldHandles {
         true
     }
 
-    /// The long-pressing touch moved to `global`: the caret goes there, or
+    /// The long-pressing touch moved to `pointer`, on the same surface: the caret goes there, or
     /// the selection runs from the pressed word to the word there, keeping
     /// the pressed word. The magnifier follows the finger over the end that
     /// moves.
-    pub(super) fn long_press_moved(&self, global: Offset<f64>) {
+    pub(super) fn long_press_moved(&self, pointer: Offset<f64>) {
         let Some(press) = self.press.borrow().clone() else {
+            return;
+        };
+        let Some(global) = self.pointer_in_root(pointer) else {
             return;
         };
         let side = match press {
@@ -905,6 +912,13 @@ impl FieldHandles {
                 self.refresh(failure);
             }
         }
+    }
+
+    /// `pointer`, a point of the surface that shows the field, in the render root's coordinates.
+    fn pointer_in_root(&self, pointer: Offset<f64>) -> Option<Offset<f64>> {
+        let parts = self.parts.borrow();
+        let parts = parts.as_ref()?;
+        surface_point_in_root(parts.pipeline.as_ref()?, &parts.inner_anchor, pointer)
     }
 
     /// The word under `global`, or the whole text of an obscured field.

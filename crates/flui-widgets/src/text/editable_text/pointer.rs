@@ -15,6 +15,7 @@ use flui_view::prelude::*;
 
 use super::obscuring::{source_position_at_global, source_word_range_at_global};
 use super::{ContactMotion, EditableText, EditableTextState, KeyboardRequest, SelectionDrag};
+use crate::surface_point::surface_point_in_root;
 
 impl EditableTextState {
     /// Attach the pointer handlers that turn a tap into a caret and a drag
@@ -54,7 +55,8 @@ impl EditableTextState {
 
         let resolve = {
             let controller = Rc::clone(&controller);
-            move |global: Offset<f64>| -> Option<TextPosition> {
+            move |pointer: Offset<f64>| -> Option<TextPosition> {
+                let global = surface_point_in_root(owner.as_ref()?, &anchor, pointer)?;
                 // Owned, not borrowed across the call: `source_text` must be
                 // the CONTROLLER's source string, not `RenderEditable::
                 // plain_text()` (masked on an obscured field) — see
@@ -364,11 +366,15 @@ impl EditableTextState {
                 let Some(owner) = owner.as_ref() else {
                     return;
                 };
+                let Some(pressed) = surface_point_in_root(owner, &anchor, details.global_position)
+                else {
+                    return;
+                };
                 let source_text = obscuring.map(|_| controller.borrow().shared_text());
                 let Some(range) = source_word_range_at_global(
                     owner,
                     &anchor,
-                    details.global_position,
+                    pressed,
                     obscuring,
                     source_text.as_deref().unwrap_or(""),
                 ) else {
