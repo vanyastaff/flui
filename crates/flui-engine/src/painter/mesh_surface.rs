@@ -7,13 +7,9 @@ use flui_layer::MeshSurfaceLayer;
 use flui_painting::scene3d::{MAX_SURFACE_DEPTH, MeshSurfaceId};
 use rustc_hash::FxHashMap;
 
-use super::{FramePainter, GpuStateStack, LayerCompositor};
+use super::{FramePainter, GpuStateStack, LayerCompositor, scene3d::max_surface_side};
 use crate::record::command_ir::{DrawItem, DrawSegment};
 use crate::record::spatial::IsolatedSurface;
-
-/// The largest side, in texels, of an offscreen a surface records into, as a captured
-/// picture's is clamped (`painter::scene3d`).
-const MAX_SURFACE_TEXELS: f64 = 4096.0;
 
 /// What a recording apart from the frame replaced, which closing it puts back.
 pub(crate) struct OpenIsolation {
@@ -149,9 +145,10 @@ impl FramePainter {
         // The device length of a logical unit along each axis of the layer's space.
         let scale_x = ctm[0].hypot(ctm[1]);
         let scale_y = ctm[4].hypot(ctm[5]);
+        let max_side = f64::from(max_surface_side(self));
         let texels = |logical: f64, scale: f64| {
             let texels = (logical * scale).round();
-            (texels.is_finite() && texels >= 1.0).then(|| texels.min(MAX_SURFACE_TEXELS))
+            (texels.is_finite() && texels >= 1.0).then(|| texels.min(max_side))
         };
         let (Some(width), Some(height)) = (
             texels(bounds.width(), scale_x),

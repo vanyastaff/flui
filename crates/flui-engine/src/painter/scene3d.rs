@@ -8,34 +8,20 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::Motion;
-use flui_painting::{scene3d::SurfaceContent, styling::Color};
+use flui_painting::scene3d::SurfaceContent;
 
-use crate::record::spatial::{IsolatedSurface, SpatialOp, SpatialPayload};
+use crate::record::spatial::{IsolatedSurface, SharedSurfaceKey, SpatialOp, SpatialPayload};
 
 /// The largest side, in texels, of an offscreen a picture records into.
 const MAX_SURFACE_TEXELS: u32 = 4096;
 
 /// [`MAX_SURFACE_TEXELS`], or the device's own limit where it is less.
-fn max_surface_side(painter: &crate::painter::FramePainter) -> u32 {
+pub(super) fn max_surface_side(painter: &crate::painter::FramePainter) -> u32 {
     painter
         .device()
         .limits()
         .max_texture_dimension_2d
         .min(MAX_SURFACE_TEXELS)
-}
-
-/// Key of the pictures of one `Scene3d` or `CardScene3d` that hold one list,
-/// so a shared `Arc<DisplayList>` is recorded and rasterized once rather than
-/// `O(N^depth)` times.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct SharedSurfaceKey {
-    /// The list's address.
-    list: usize,
-    /// The bits of the picture's width and height in its own units.
-    size: [u64; 2],
-    /// The whole colour: an extended colour that clips to the same bytes as
-    /// another paints a different surface (ADR-0470 §1).
-    background: Color,
 }
 
 /// How a picture lies in the offscreen it is recorded into.

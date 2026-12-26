@@ -199,6 +199,59 @@ fn a_side_at_the_limit_keeps_what_fits() {
     assert!(!window.clamped);
 }
 
+/// What the bound on texels allows is all given, down to no step: four for each
+/// pixel of the box, or the scene's own scale where that is more.
+#[test]
+fn a_part_has_the_texels_its_bound_allows() {
+    let view = view(800, 600, 1);
+    let shown = |size: (f64, f64), transform: Matrix4| {
+        let window = window(size, &transform, &view).expect("shown");
+        let part = ShownPart::of(DVec2::new(size.0, size.1), &transform, &view).expect("shown");
+        let density = density(&window, size);
+        let texels = ((part.max - part.min) * density).element_product();
+        (
+            window,
+            texels / view.px.element_product(),
+            density / part.density,
+        )
+    };
+    let turned = Matrix4::rotation_y(45.0_f64.to_radians());
+    let (window, texels, share) = shown((1200.0, 800.0), turned);
+    assert!((texels - 4.0).abs() < 0.01, "{texels}");
+    assert!((share - 0.865).abs().max_element() < 0.02, "{share}");
+    assert!(window.clamped);
+
+    let floor = Matrix4::translation(0.0, -20.0, 0.0) * Matrix4::rotation_x(-1.5);
+    let (window, texels, _) = shown((2000.0, 3000.0), floor);
+    assert!(texels > 4.5, "{texels}");
+    let density = density(&window, (2000.0, 3000.0));
+    assert!((density - 1.0).abs().max_element() < 1e-9, "{density}");
+}
+
+/// At the scene's own scale a card rests on the device's grid only as it lies in
+/// the layer: rolled in its plane, turned upside down or mirrored it does not.
+#[test]
+fn a_card_rolled_in_its_plane_does_not_rest() {
+    let view = view(400, 300, 1);
+    let motion = |transform: Matrix4| {
+        let window = window((200.0, 100.0), &transform, &view).expect("shown");
+        assert_eq!(density(&window, (200.0, 100.0)), DVec2::ONE);
+        window.motion()
+    };
+    assert_eq!(
+        motion(Matrix4::translation(30.0, -20.0, 0.0)),
+        Motion::AtRest
+    );
+    for (name, transform) in [
+        ("rolled", Matrix4::rotation_z(0.3)),
+        ("a quarter", Matrix4::rotation_z(90.0_f64.to_radians())),
+        ("upside down", Matrix4::rotation_z(180.0_f64.to_radians())),
+        ("mirrored", Matrix4::scaling(-1.0, 1.0, 1.0)),
+    ] {
+        assert_eq!(motion(transform), Motion::Moving, "{name}");
+    }
+}
+
 /// What two cards show of one picture is one part at the greater density.
 #[test]
 fn a_union_holds_both_parts() {
@@ -225,11 +278,10 @@ fn a_card_seen_edge_on_has_a_whole_texel() {
         Matrix4::scaling(1e-9, 1.0, 1.0),
         Matrix4::scaling(0.0, 1.0, 1.0),
     ] {
-        if let Some(window) = window((200.0, 100.0), &transform, &view) {
-            let (width, height) = window.texels();
-            assert!(width >= 1 && height >= 100, "{width} x {height}");
-            assert!(window.uv().iter().all(|value| value.is_finite()));
-        }
+        let window = window((200.0, 100.0), &transform, &view).expect("shown");
+        let (width, height) = window.texels();
+        assert!(width >= 1 && height >= 100, "{width} x {height}");
+        assert!(window.uv().iter().all(|value| value.is_finite()));
     }
 }
 

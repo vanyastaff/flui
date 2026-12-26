@@ -78,12 +78,7 @@ pub(super) struct SpatialViewport {
 impl SpatialViewport {
     /// The width over the height the camera projects onto.
     pub(super) fn aspect(&self) -> f64 {
-        let (width, height) = self.logical;
-        if height > 1e-4 {
-            width / height
-        } else {
-            f64::from(self.px.0) / f64::from(self.px.1)
-        }
+        crate::record::spatial::camera_aspect(self.logical, self.px)
     }
 }
 

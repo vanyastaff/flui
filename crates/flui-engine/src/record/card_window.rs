@@ -7,7 +7,10 @@ use flui_layer::Motion;
 use flui_painting::scene3d::CardScene3d;
 use glam::{DVec2, DVec3};
 
-use super::homography::{Polygon, clip};
+use super::{
+    homography::{Polygon, clip},
+    spatial::camera_aspect,
+};
 
 /// The steps a density takes between a scale and its double: the least of them
 /// that is enough fills under 1.19 times the texels a side needs.
@@ -19,21 +22,21 @@ const SAME_SCALE: f64 = 0.01;
 /// The texels a window's edges lie on multiples of, or at the card's own edge.
 const EDGE_STEP: f64 = 64.0;
 
-/// The room on a side for the whole card's rounding, for a texel of filtering past each edge and for the
-/// rounding of both to [`EDGE_STEP`].
+/// The room on a side for the whole card's rounding, for a texel of filtering
+/// past each edge and for the rounding of both to [`EDGE_STEP`].
 const EDGE_ROOM: f64 = 2.0 * (EDGE_STEP + 1.0) + 1.0;
 
-/// The most texels the shown part has for one device pixel of the scene's box.
+/// The most texels the shown part has for one device pixel of the scene's box,
+/// unless the scene's own scale gives it more.
 const TEXELS_A_PIXEL: f64 = 4.0;
 
 /// The most texels a whole card has on a side at its density: up to here the
 /// quad's `f32` coordinates tell a hundredth of a texel.
 const MAX_CARD_TEXELS: f64 = 65_536.0;
 
-/// The points between two corners an edge's density is read at. Between two of
-/// them it changes too little to matter: only a card turned about two axes
-/// peaks off a corner at all.
-const EDGE_READS: u32 = 8;
+/// The most a unit of a card that lies along the device's axes leans off them for
+/// each of its length: the rounding of an `f64` product, not a turn.
+const UPRIGHT_SLOPE: f64 = 1e-6;
 
 /// The scene's box, as its cards are seen in it.
 #[derive(Clone, Copy, Debug)]
@@ -50,12 +53,8 @@ impl CardView {
     /// `group` seen in a box of `logical` units drawn at `px` device pixels.
     pub(crate) fn of(group: &CardScene3d, logical: (f64, f64), px: (u32, u32)) -> Self {
         let (width, height) = logical;
+        let aspect = camera_aspect(logical, px);
         let px = DVec2::new(f64::from(px.0), f64::from(px.1));
-        let aspect = if height > 1e-4 {
-            width / height
-        } else {
-            px.x / px.y
-        };
         Self {
             clip_from_world: group
                 .effective_camera(height.max(1.0))
@@ -64,6 +63,35 @@ impl CardView {
             scale: (px.element_product() / (width * height)).sqrt(),
         }
     }
+}
+
+/// The function of a card's point whose value, over the square of the point's
+/// depth `w`, is how fast the clip coordinate `clip` over `w` changes along the
+/// card's `axis`.
+fn along(clip: DVec3, w: DVec3, axis: usize) -> DVec3 {
+    w * clip[axis] - clip * w[axis]
+}
+
+/// The most device pixels a unit covers along an edge, from `unit`, its image
+/// at the edge's two ends times the square of the `depth` there.
+///
+/// Both are linear along the edge, `a + b·t` and `c + d·t`, so the length
+/// `|a + b·t| / (c + d·t)²` peaks at an end or where its derivative is zero:
+/// `-d·b²·t² + (c·b² - 3d·ab)·t + (c·ab - 2d·a²) = 0`.
+fn longest(unit: (DVec2, DVec2), depth: (f64, f64)) -> f64 {
+    let (a, b) = (unit.0, unit.1 - unit.0);
+    let (c, d) = (depth.0, depth.1 - depth.0);
+    let square = -d * b.length_squared();
+    let linear = c * b.length_squared() - 3.0 * d * a.dot(b);
+    let constant = c * a.dot(b) - 2.0 * d * a.length_squared();
+    let root = (linear * linear - 4.0 * square * constant).max(0.0).sqrt();
+    // The form that loses no digits to a difference of near equals.
+    let sum = -(linear + root.copysign(linear)) / 2.0;
+    [0.0, 1.0, sum / square, constant / sum]
+        .into_iter()
+        .filter(|t| (0.0..=1.0).contains(t))
+        .map(|t| (a + b * t).length() / (c + d * t).powi(2))
+        .fold(0.0, f64::max)
 }
 
 /// The part of a card a view shows.
@@ -75,6 +103,8 @@ pub(crate) struct ShownPart {
     max: DVec2,
     /// The most device pixels a unit along each of the card's axes covers.
     density: DVec2,
+    /// Whether the card's axes lie along the device's, neither turned nor mirrored.
+    upright: bool,
 }
 
 impl ShownPart {
@@ -111,22 +141,27 @@ impl ShownPart {
             min: DVec2::INFINITY,
             max: DVec2::NEG_INFINITY,
             density: DVec2::ZERO,
+            upright: true,
         };
         for (index, &corner) in shown.iter().enumerate() {
             part.min = part.min.min(corner.truncate());
             part.max = part.max.max(corner.truncate());
             let next = shown[(index + 1) % shown.len()];
-            for read in 0..EDGE_READS {
-                let point = corner.lerp(next, f64::from(read) / f64::from(EDGE_READS));
-                let depth = w.dot(point);
-                let column = |axis: fn(DVec3) -> f64| {
-                    let along =
-                        |clip: DVec3| (axis(clip) - clip.dot(point) / depth * axis(w)) / depth;
-                    (DVec2::new(along(x), along(y)) * view.px / 2.0).length()
+            let depth = (w.dot(corner), w.dot(next));
+            for axis in 0..2 {
+                let (along_x, along_y) = (along(x, w, axis), along(y, w, axis));
+                let at = |point: DVec3| {
+                    DVec2::new(along_x.dot(point), along_y.dot(point)) * view.px / 2.0
                 };
-                part.density = part
-                    .density
-                    .max(DVec2::new(column(|a| a.x), column(|a| a.y)));
+                let unit = (at(corner), at(next));
+                part.density[axis] = part.density[axis].max(longest(unit, depth));
+                // The device's y runs down as the card's does, clip space's up.
+                let (own, across) = if axis == 0 {
+                    (unit.0.x, unit.0.y)
+                } else {
+                    (-unit.0.y, unit.0.x)
+                };
+                part.upright &= across.abs() <= own * UPRIGHT_SLOPE;
             }
         }
         let extent = part.max - part.min;
@@ -140,7 +175,13 @@ impl ShownPart {
             min: self.min.min(other.min),
             max: self.max.max(other.max),
             density: self.density.max(other.density),
+            upright: self.upright && other.upright,
         }
+    }
+
+    /// The texels that give each pixel of the part its own.
+    fn texels(self) -> f64 {
+        ((self.max - self.min) * self.density).element_product()
     }
 }
 
@@ -174,13 +215,15 @@ impl CardWindow {
         };
         let wanted = DVec2::new(step(shown.density.x), step(shown.density.y));
         let extent = shown.max - shown.min;
-        // Both axes together down to the pixels' share, and neither past the
-        // scene's own scale on the way.
-        let texels = (wanted * extent).element_product();
-        let share = (TEXELS_A_PIXEL * view.px.element_product() / texels)
-            .sqrt()
-            .min(1.0);
-        let shared = (wanted * share).max(wanted.min(DVec2::splat(view.scale)));
+        // Both axes together down to the texels allowed, from what is needed
+        // and not from its step, and neither past the scene's own scale on the
+        // way.
+        let texels = shown.texels();
+        let allowed = TEXELS_A_PIXEL * view.px.element_product();
+        let share = (allowed / texels).sqrt().min(2.0);
+        let shared = (shown.density * share)
+            .min(wanted)
+            .max(wanted.min(DVec2::splat(view.scale)));
         let side = (DVec2::splat(max_side) / size)
             .max(DVec2::splat((max_side - EDGE_ROOM).max(1.0)) / extent)
             .min(DVec2::splat(MAX_CARD_TEXELS) / size);
@@ -200,9 +243,25 @@ impl CardWindow {
             card,
             origin,
             size: (end - origin).clamp(DVec2::ONE, DVec2::splat(max_side)),
-            flat: wanted == DVec2::splat(view.scale) && density == wanted,
+            flat: shown.upright && wanted == DVec2::splat(view.scale) && density == wanted,
             clamped: (density * (1.0 + SAME_SCALE)).cmplt(shown.density).any(),
         }
+    }
+
+    /// Whether one window over the union of `one` and `two`, parts of cards of
+    /// `size`, serves both as well as a window each: it holds no more texels
+    /// than the two, and no bound leaves it a density one of them has alone.
+    pub(crate) fn serves_both(
+        one: ShownPart,
+        two: ShownPart,
+        size: DVec2,
+        view: &CardView,
+        max_side: f64,
+    ) -> bool {
+        let both = one.union(two);
+        let card = |part| Self::over(part, size, view, max_side).card;
+        both.texels() <= one.texels() + two.texels()
+            && card(both).cmpge(card(one).max(card(two))).all()
     }
 
     /// The offscreen's size in texels.

@@ -241,10 +241,10 @@ fn cells(width: f64, height: f64) -> Arc<flui_painting::DisplayList> {
     while y < height {
         let mut x = 0.0;
         while x < width {
-            let [r, g, b, _] = cell_color(x + 1.0, y + 1.0);
+            let [red, green, blue, _] = cell_color(x + 1.0, y + 1.0);
             canvas.draw_rect(
                 Rect::from_xywh(x, y, CELL, CELL),
-                &Paint::fill(Color::rgb(r, g, b)),
+                &Paint::fill(Color::rgb(red, green, blue)),
             );
             x += CELL;
         }
@@ -283,7 +283,7 @@ fn each_hit(
     let mut hits = 0;
     for y in (1..2 * BOX.1).step_by(3) {
         for x in (1..2 * BOX.0).step_by(3) {
-            let at = Point::new((f64::from(x) + 0.5) / 2.0, (f64::from(y) + 0.5) / 2.0);
+            let at = Point::new((f64::from(x) + 0.5) * 0.5, (f64::from(y) + 0.5) * 0.5);
             if let Some(hit) = cards.raycast(at, whole) {
                 hits += 1;
                 let shown = pixel_at(pixels, 2 * BOX.0, x, y);
@@ -413,7 +413,7 @@ fn text_on_a_near_tilted_card_is_as_sharp_as_flat_text() {
             Card3d::try_from_picture(list, 160.0, 120.0, transform).expect("a shallow picture");
         let pixels = boxed(&renderer, &CardScene3d::new().with_card(card));
         let (mut ink, mut grey) = (0.0, 0.0);
-        for pixel in pixels.chunks_exact(4) {
+        for pixel in pixels.as_chunks::<4>().0 {
             match pixel[0] {
                 0..=40 if pixel[3] == 255 => ink += 1.0,
                 41..=214 => grey += 1.0,

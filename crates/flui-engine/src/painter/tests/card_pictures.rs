@@ -47,7 +47,7 @@ fn cards_of_one_list_record_it_once() {
     let at = |x: f64, z: f64| Matrix4::translation(x, 0.0, z);
     let shared = vec![
         card(32.0, at(0.0, 0.0)),
-        card(32.0, at(8.0, 300.0)),
+        card(32.0, at(0.0, 300.0)),
         card(32.0, at(-8.0, 0.0) * Matrix4::rotation_y(0.5)),
         card(32.0, at(0.0, -90.0)),
         card(32.0, at(400.0, 0.0)),
@@ -56,7 +56,45 @@ fn cards_of_one_list_record_it_once() {
     let mut two_sizes = shared;
     two_sizes.push(card(16.0, at(0.0, 0.0)));
     assert_eq!(record(two_sizes), [2.0, 1.0]);
-    assert!(record(vec![card(32.0, at(400.0, 0.0))]).is_empty());
+    assert_eq!(record(vec![card(32.0, at(400.0, 0.0))]), [0.0; 0]);
+}
+
+/// A card far off shows all of a picture and one at the camera a small part of
+/// it: under one bound the near one would lose its density to the far one, so
+/// each has a recording. A picture that holds a scene is recorded once all the
+/// same, or a picture nested in itself would double at each depth.
+#[test]
+fn a_far_card_takes_nothing_from_a_near_one() {
+    let leaf = Arc::new(Canvas::new().finish());
+    let scene = {
+        let card = Card3d::try_from_picture(Arc::clone(&leaf), 8.0, 8.0, Matrix4::IDENTITY)
+            .expect("a shallow picture");
+        let mut canvas = Canvas::new();
+        canvas.draw_card_scene3d(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            CardScene3d::new().with_card(card),
+        );
+        Arc::new(canvas.finish())
+    };
+    let record = |list: &Arc<flui_painting::DisplayList>, distances: [f64; 2]| {
+        let group = distances.into_iter().fold(CardScene3d::new(), |group, z| {
+            let at = Matrix4::translation(0.0, 0.0, z);
+            group.with_card(
+                Card3d::try_from_picture(Arc::clone(list), 160.0, 128.0, at)
+                    .expect("a shallow picture"),
+            )
+        });
+        recorded(&SpatialPlacement::CardScene3d(Arc::new(group)))
+    };
+    // 600 / (600 - z): shown at 6 times and at a third.
+    for (distances, near) in [([500.0, -1200.0], 0), ([-1200.0, 500.0], 1)] {
+        let scales = record(&leaf, distances);
+        assert_eq!(scales.len(), 2, "{scales:?}");
+        let (near, far) = (scales[near], scales[1 - near]);
+        assert!((6.0..7.2).contains(&near), "{near}");
+        assert!((0.33..0.4).contains(&far), "{far}");
+    }
+    assert_eq!(record(&scene, [500.0, -1200.0]), [1.0]);
 }
 
 /// A material's live picture wider than a texture may be is recorded under the

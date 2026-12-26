@@ -13,12 +13,12 @@ use flui_painting::{
 use glam::DVec2;
 use smallvec::SmallVec;
 
-use super::{SharedSurfaceKey, SurfaceMap, max_surface_side};
+use super::{SurfaceMap, max_surface_side};
 use crate::{
     painter::FramePainter,
     record::{
         card_window::{CardView, CardWindow, ShownPart},
-        spatial::{CardDraw, IsolatedSurface, SpatialPayload},
+        spatial::{CardDraw, IsolatedSurface, SharedSurfaceKey, SpatialPayload},
     },
 };
 
@@ -41,9 +41,10 @@ enum PictureContent<'a> {
 /// `px` device pixels, and counts in `clamped` the pictures a bound left with
 /// fewer texels than pixels.
 ///
-/// Cards that hold one list share one recording, over the part any of them
-/// shows: a list nested in itself through several cards is then recorded once
-/// at each depth.
+/// Cards that hold one list share a recording over the part any of them shows,
+/// where it serves them as well as one each ([`CardWindow::serves_both`]). A list
+/// that holds a scene is always shared: nested in itself through several cards, it
+/// is then recorded once at each depth.
 pub(super) fn record_cards(
     painter: &mut FramePainter,
     group: &Arc<CardScene3d>,
@@ -53,10 +54,11 @@ pub(super) fn record_cards(
     mut record_list: impl FnMut(&mut FramePainter, &DisplayList),
 ) -> SpatialPayload {
     let view = CardView::of(group, logical, px);
+    let max_side = f64::from(max_surface_side(painter));
     let mut shared = std::mem::take(&mut painter.batcher.spatial_dedup);
     shared.clear();
     let mut pictures: SmallVec<[Picture<'_>; 2]> = SmallVec::new();
-    let mut cards: SmallVec<[CardDraw; 4]> = SmallVec::new();
+    let mut cards: SmallVec<[CardDraw; 8]> = SmallVec::with_capacity(group.cards().len());
     for (card, value) in (0_u32..).zip(group.cards()) {
         let size = DVec2::new(value.width, value.height);
         let Some(shown) = ShownPart::of(size, &value.transform, &view) else {
@@ -81,7 +83,13 @@ pub(super) fn record_cards(
             _ => None,
         };
         let held = key.as_ref().and_then(|key| shared.get(key)).copied();
-        let surface = if let Some(index) = held {
+        let joined = held.filter(|&index| {
+            let nested = matches!(&value.content, SurfaceContent::Picture { list, .. }
+                if list.surface_depth() > 0);
+            let held = pictures[usize::from(index)].shown;
+            nested || CardWindow::serves_both(held, shown, size, &view, max_side)
+        });
+        let surface = if let Some(index) = joined {
             let picture = &mut pictures[usize::from(index)];
             picture.shown = picture.shown.union(shown);
             Some(index)
@@ -110,7 +118,6 @@ pub(super) fn record_cards(
     shared.clear();
     painter.batcher.spatial_dedup = shared;
 
-    let max_side = f64::from(max_surface_side(painter));
     let mut card_surfaces: SmallVec<[IsolatedSurface; 2]> = SmallVec::new();
     let mut windows: SmallVec<[[f32; 4]; 2]> = SmallVec::new();
     for picture in &pictures {

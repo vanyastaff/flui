@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
-use flui_painting::scene3d::{CardScene3d, Scene3d};
+use flui_painting::{
+    scene3d::{CardScene3d, Scene3d},
+    styling::Color,
+};
 
 use crate::record::command_ir::{DrawItem, GroupClip, ScissorRect, SealedSegment};
 
@@ -40,7 +43,7 @@ pub(crate) enum SpatialPayload {
         /// The pictures of the cards shown, one for the cards that share a list.
         card_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]>,
         /// The cards the view shows, in the order of the group.
-        cards: smallvec::SmallVec<[CardDraw; 4]>,
+        cards: smallvec::SmallVec<[CardDraw; 8]>,
     },
 }
 
@@ -97,4 +100,29 @@ impl SpatialOp {
         let (vp_w, vp_h) = self.viewport_px;
         vp_w != 0 && vp_h != 0
     }
+}
+
+/// The width over the height a camera projects a box onto: that of its
+/// `logical` size, or of its `px` where the box has next to no height.
+pub(crate) fn camera_aspect(logical: (f64, f64), px: (u32, u32)) -> f64 {
+    let (width, height) = logical;
+    if height > 1e-4 {
+        width / height
+    } else {
+        f64::from(px.0) / f64::from(px.1)
+    }
+}
+
+/// Key of the pictures of one `Scene3d` or `CardScene3d` that hold one list, so a
+/// shared `Arc<DisplayList>` is recorded and rasterized once for each depth rather
+/// than `O(N^depth)` times.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SharedSurfaceKey {
+    /// The list's address.
+    pub(crate) list: usize,
+    /// The bits of the picture's width and height in its own units.
+    pub(crate) size: [u64; 2],
+    /// The whole colour: an extended colour that clips to the same bytes as
+    /// another paints a different surface (ADR-0470 §1).
+    pub(crate) background: Color,
 }
