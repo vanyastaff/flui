@@ -227,7 +227,7 @@ pub fn a_long_streak_takes_few_fetches() {
         let fetches = |taps: u32| f64::from(2 * taps + 1);
         let axes: f64 = kernel
             .axes()
-            .map(|axis| axis.radius())
+            .map(BlurAxis::radius)
             .into_iter()
             .filter(|&radius| radius > 0)
             .map(|radius| fetches(radius.div_ceil(2)))
