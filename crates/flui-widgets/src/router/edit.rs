@@ -98,7 +98,7 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// The key of the top entry.
-    fn top_key(&self) -> Option<EntryKey> {
+    pub(super) fn top_key(&self) -> Option<EntryKey> {
         self.stack.borrow().last().map(|top| top.key)
     }
 
@@ -251,37 +251,15 @@ impl<R: Routable> RouterShared<R> {
         // It may end a sync a panic cut short, which builds pages.
         self.catch_up_top();
         self.require_current(within)?;
-        if let Some(value) = result.as_ref() {
-            let asked = value.result_type();
-            let read = self.on_top(&navigator);
-            let declared = self.top_result_type(&navigator);
-            // The route's own code ran.
-            self.require_current(within)?;
-            if self.on_top(&navigator) != read {
-                return Ok(false);
-            }
-            if let Some(declared) = declared
-                && declared != asked
-            {
-                return Err(RouterError::ResultType { declared, asked });
-            }
+        if !self.top_returns(&navigator, within, result.as_ref())? {
+            return Ok(false);
         }
         if self.popup_on_top(&navigator) {
             return Ok(navigator.pop_erased(result.take()));
         }
         match self.pop_target() {
             PopTarget::Inner(inner) => Ok(inner.pop_erased(result.take())),
-            PopTarget::Unplaced => {
-                // Told also when a result the entry held ends in a panic.
-                let _told = self.announce_on_exit();
-                if let Some(top) = self.top_key() {
-                    *result = result.take().and_then(|value| self.give(top, value));
-                }
-                let popped = self.take_unplaced_top().is_some();
-                // What nobody waits for drops with the entry off the stack.
-                drop(result.take());
-                Ok(popped)
-            }
+            PopTarget::Unplaced => Ok(self.pop_unplaced(result)),
             PopTarget::Outer if self.stack.borrow().len() <= 1 => Ok(false),
             PopTarget::Outer => {
                 let _told = self.announce_on_exit();
@@ -300,6 +278,49 @@ impl<R: Routable> RouterShared<R> {
         };
         let popup = holds.current()?;
         Some((holds, popup))
+    }
+
+    /// Whether what is on top still is once it has said that it returns a value
+    /// of `value`'s type: the route's own `result_type` may navigate. The error
+    /// is the type it returns instead. No value fits every page.
+    pub(super) fn top_returns(
+        &self,
+        navigator: &NavigatorHandle,
+        within: Option<RunKey>,
+        value: Option<&AnyResult>,
+    ) -> Result<bool, RouterError> {
+        let Some(value) = value else {
+            return Ok(true);
+        };
+        let asked = value.result_type();
+        let read = self.on_top(navigator);
+        let declared = self.top_result_type(navigator);
+        self.require_current(within)?;
+        if self.on_top(navigator) != read {
+            return Ok(false);
+        }
+        match declared {
+            Some(declared) if declared != asked => Err(RouterError::ResultType { declared, asked }),
+            _ => Ok(true),
+        }
+    }
+
+    /// Pop the top entry, which no page shows, with the value taken out of
+    /// `result`. Answers `false`, and gives the value to nobody, when a page
+    /// shows it.
+    pub(super) fn pop_unplaced(&self, result: &mut Option<AnyResult>) -> bool {
+        // Told also when a result the entry held ends in a panic.
+        let _told = self.announce_on_exit();
+        if let Some(top) = self.top_key().filter(|_| self.top_is_unplaced()) {
+            *result = result.take().and_then(|value| self.give(top, value));
+        }
+        let Some(left) = self.take_unplaced_top() else {
+            return false;
+        };
+        drop(left);
+        // What nobody waits for drops with the entry off the stack.
+        drop(result.take());
+        true
     }
 
     /// What a pop would take off: the popup, if there is one, and the top

@@ -4,8 +4,8 @@
 //! programmatic `pop()` still pops — `can_pop` guards
 //! the routes the *user* can leave, not the ones code can. Either way, every
 //! registered scope hears the outcome through
-//! [`on_pop_invoked`](PopScope::on_pop_invoked), with the value the route left
-//! with lent to a scope of its type (ADR-0443 §6).
+//! [`on_pop_invoked`](PopScope::on_pop_invoked), with the value the pop carries
+//! lent to a scope of its type (ADR-0443 §6).
 //!
 //! # Scope of the surface
 //!
@@ -16,6 +16,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use flui_foundation::CreationSite;
@@ -54,8 +55,10 @@ impl<'a, T> PopInvoked<'a, T> {
         self.outcome
     }
 
-    /// The value the route left with. `None` when it left with none, as a page on a
-    /// system Back, and when the pop was refused.
+    /// The value the route left with, or, when the pop was refused, the one it
+    /// would have ([`PageHandle::maybe_pop_with`] hands that one back). `None`
+    /// on a system Back and a back button, which carry none, and in a scope of
+    /// another type than the page returns.
     #[must_use]
     pub fn result(&self) -> Option<&'a T> {
         self.result
@@ -99,6 +102,28 @@ struct PopEntry {
 #[derive(Clone, Default)]
 pub(crate) struct PopEntryRegistry {
     entries: Rc<super::lifecycle::TerminalVec<Rc<PopEntry>>>,
+    hearing: Rc<Hearing>,
+}
+
+/// Whether the scopes of a route are hearing of a pop, and what they hear once
+/// they have: a scope is not called from inside its own callback, or from
+/// inside another's of its page.
+#[derive(Default)]
+struct Hearing {
+    now: Cell<bool>,
+    owed: RefCell<VecDeque<OwedPop>>,
+}
+
+/// A pop to tell after the one the scopes are hearing.
+type OwedPop = Box<dyn FnOnce(&mut FirstPanic)>;
+
+/// While it lives, the scopes of a route are hearing of a pop.
+pub(super) struct HearingMark(Rc<Hearing>);
+
+impl Drop for HearingMark {
+    fn drop(&mut self) {
+        self.0.now.set(false);
+    }
 }
 
 impl PopEntryRegistry {
@@ -114,6 +139,28 @@ impl PopEntryRegistry {
         let mut entries = std::mem::take(&mut *self.entries.borrow_mut());
         entries.retain(|held| !Rc::ptr_eq(held, entry));
         let _prev = std::mem::replace(&mut *self.entries.borrow_mut(), entries);
+    }
+
+    /// Mark the scopes as hearing of a pop until the mark drops.
+    pub(super) fn hear(&self) -> HearingMark {
+        let nested = self.hearing.now.replace(true);
+        debug_assert!(!nested, "BUG: a page's scopes hear one pop at a time");
+        HearingMark(Rc::clone(&self.hearing))
+    }
+
+    /// Whether the scopes are hearing of a pop.
+    pub(super) fn is_hearing(&self) -> bool {
+        self.hearing.now.get()
+    }
+
+    /// Run `owed` once the scopes have heard of the pop they are hearing of.
+    pub(super) fn owe(&self, owed: OwedPop) {
+        self.hearing.owed.borrow_mut().push_back(owed);
+    }
+
+    /// The first of what is owed.
+    pub(super) fn take_owed(&self) -> Option<OwedPop> {
+        self.hearing.owed.borrow_mut().pop_front()
     }
 
     /// The veto half of a pop: any entry with `can_pop = false`.
@@ -149,6 +196,7 @@ impl std::fmt::Debug for PopEntryRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PopEntryRegistry")
             .field("entries", &self.entries.borrow().len())
+            .field("hearing", &self.is_hearing())
             .finish()
     }
 }
@@ -226,7 +274,7 @@ impl_inherited_view!(PopEntryScope);
 /// [`on_pop_invoked`](Self::on_pop_invoked) hears the outcome.
 ///
 /// `T` is the type the page returns. [`PopScope::new`] reads no value;
-/// [`PopScope::returning`] hears the one the page left with.
+/// [`PopScope::returning`] hears the one a pop carries.
 ///
 /// Outside any route, a `PopScope` is inert — there is nothing to veto.
 ///
@@ -288,8 +336,8 @@ impl PopScope {
 }
 
 impl<T: 'static> PopScope<T> {
-    /// A scope on a page that returns a `T`: its callback hears the value the
-    /// page left with. It allows popping, as [`new`](PopScope::new) does.
+    /// A scope on a page that returns a `T`: its callback hears the value a pop
+    /// carries. It allows popping, as [`new`](PopScope::new) does.
     ///
     /// On a page that returns another type the scope still vetoes and still
     /// hears each outcome, with no value; that is logged as an error when it

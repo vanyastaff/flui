@@ -874,6 +874,10 @@ fn keyboard_focus_contracts() {
                 crate::keyboard_focus::routes::a_page_pushed_as_another_leaves_takes_the_focus,
             ),
             (
+                "keyboard_focus::routes::a_back_during_a_refusal_goes_no_further",
+                crate::keyboard_focus::routes::a_back_during_a_refusal_goes_no_further,
+            ),
+            (
                 "raw_button::raw_button_activates_from_the_keyboard",
                 crate::raw_button::raw_button_activates_from_the_keyboard,
             ),

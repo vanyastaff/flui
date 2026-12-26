@@ -12,12 +12,15 @@ use std::time::Duration;
 use flui_foundation::panic::payload_text;
 use flui_testing::log_capture;
 use flui_testing::scenario::Tester;
-use flui_widgets::__test_access::NavigatorHandle;
+use flui_widgets::__test_access::{LocalHistoryHandle, NavigatorHandle};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Outlet, PageHandle, PopOutcome, PopScope, PopupRoute, Restore, RouteResult,
     RouterError, SizedBox,
 };
+
+#[path = "pop_scope/maybe_pop_with.rs"]
+mod maybe_pop_with;
 
 use Site::{Home, Login, Picker};
 
@@ -75,9 +78,15 @@ const fn refused(scope: &'static str) -> Heard {
 #[derive(Default)]
 struct App {
     router: RefCell<Option<RouterHandle<Site>>>,
+    /// The page built last on the outer navigator, `Home` only when alone.
     page: RefCell<Option<PageHandle>>,
     navigator: RefCell<Option<NavigatorHandle>>,
     result: RefCell<Option<RouteResult<u32>>>,
+    /// The page an `Outlet` built last, and the popup built last.
+    inner: RefCell<Option<PageHandle>>,
+    popup: RefCell<Option<PageHandle>>,
+    /// The history of `page`.
+    own: RefCell<Option<LocalHistoryHandle>>,
     heard: RefCell<Vec<Heard>>,
     /// Runs once, in the first scope that hears a pop.
     on_pop: RefCell<Option<Box<dyn FnOnce()>>>,
@@ -137,7 +146,11 @@ fn open(app: &Rc<App>, stack: Vec<Site>) -> Tester {
     let pages = Rc::clone(app);
     let router = Router::new(Home, move |route: &Site, ctx: &dyn BuildContext| {
         *pages.router.borrow_mut() = Router::<Site>::of(ctx).ok();
-        *pages.page.borrow_mut() = PageHandle::of(ctx);
+        // `Home` builds again when it is covered.
+        if *route != Home || pages.page.borrow().is_none() {
+            *pages.page.borrow_mut() = PageHandle::of(ctx);
+            *pages.own.borrow_mut() = LocalHistoryHandle::maybe_of(ctx);
+        }
         *pages.navigator.borrow_mut() = NavigatorHandle::maybe_of(ctx);
         let square = SizedBox::new(10.0, 10.0);
         match route {
@@ -145,13 +158,15 @@ fn open(app: &Rc<App>, stack: Vec<Site>) -> Tester {
             Login | Picker => pages.hears("outer", pages.hears("inner", square)).boxed(),
             Site::Shop(_) => {
                 let shelves = Rc::clone(&pages);
-                let run = Outlet::new(move |route: &Shop, _: &dyn BuildContext| {
+                let run = Outlet::new(move |route: &Shop, ctx: &dyn BuildContext| {
+                    *shelves.inner.borrow_mut() = PageHandle::of(ctx);
                     let square = SizedBox::new(10.0, 10.0);
                     if !matches!(route, Shop::Shelf(_)) {
                         return shelves.hears("inner", square).boxed();
                     }
                     let page = Rc::clone(&shelves);
-                    let run = Outlet::new(move |_: &Shelf, _: &dyn BuildContext| {
+                    let run = Outlet::new(move |_: &Shelf, ctx: &dyn BuildContext| {
+                        *page.inner.borrow_mut() = PageHandle::of(ctx);
                         page.hears("inner", SizedBox::new(10.0, 10.0)).boxed()
                     });
                     shelves.hears("shelf", run).boxed()
@@ -190,7 +205,8 @@ fn open_popup() -> (Tester, Rc<App>) {
 
 fn push_popup(t: &mut Tester, app: &Rc<App>) {
     let scopes = Rc::clone(app);
-    let popup = PopupRoute::<u32>::new(move |_, _, _| {
+    let popup = PopupRoute::<u32>::new(move |ctx, _, _| {
+        *scopes.popup.borrow_mut() = PageHandle::of(ctx);
         scopes
             .hears("outer", scopes.hears("inner", SizedBox::new(10.0, 10.0)))
             .boxed()

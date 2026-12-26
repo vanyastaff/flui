@@ -41,6 +41,7 @@ mod hero_tags;
 mod history;
 pub(crate) mod lifecycle;
 pub(crate) mod local_history;
+pub(crate) mod maybe_pop;
 pub(crate) mod modal_route;
 #[expect(
     clippy::module_inception,
@@ -65,6 +66,7 @@ pub use binding::RouteBindingSlot;
 pub use hero::{Hero, HeroMode};
 pub use hero_controller::{FlightDirection, HeroController};
 pub use hero_controller_scope::HeroControllerScope;
+pub use maybe_pop::{MaybePopped, RefusedPop};
 pub(crate) use navigator::{Navigator, NavigatorHandle, WeakNavigatorHandle};
 pub(crate) use observer::NavigatorObserver;
 pub use overlay_route::{
