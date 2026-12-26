@@ -335,8 +335,8 @@ The tree is a `Table`, its rows, their cells, and nothing between them:
   rows; `SemanticSetMapping::none()` declares none, and only this table uses it.
 
 `TableShape` and `CellPosition` are documented for a table that is not all built
-(`crates/flui-semantics/src/collection.rs`). A row outside the
-band is not in the tree: a reader reaches it by scrolling the page's node or by the arrow keys of §6.
+(`crates/flui-semantics/src/collection.rs`). A row outside the band is not in the tree: a reader
+reaches it by scrolling the page's node or by the arrow keys of §6.
 
 ### Consequences
 
