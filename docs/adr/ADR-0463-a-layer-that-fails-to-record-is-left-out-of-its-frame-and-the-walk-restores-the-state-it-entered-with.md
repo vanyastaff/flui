@@ -151,7 +151,7 @@ slot records (`ExternalTextureRegistry::note_missing_texture` and `drain_owed_da
 ### §4. Report
 
 `RasterCounters::chunks_left_out` counts the lists and effect layers left out in the frame, each
-once however many damage rects of a partial frame reach it (`layers::walk::LeftOutTally`, which
+once however many damage rects of a partial frame reach it (`layers::recorder::LeftOutTally`, which
 the frame's region passes share), and `RasterCounters::first_left_out` keeps the first one's
 `LeftOut { kind: LayerFault, bounds }`, `LayerFault` a `flui-foundation` enum of the four
 layer-local kinds and `bounds` the whole device pixels of the frame left undrawn: the list's
@@ -163,7 +163,7 @@ with a perspective row, a projective group (its content stands in the pixels bef
 the clip is the one in force where the group opened), and a mesh surface (in the surface's own
 texels; the clip is the frame's where the outermost surface opened). Summing two frames' counters
 keeps the earlier first. A `tracing` warning carries the count and the first one once per frame that has
-any (`layers::walk::report_left_out`); no state is kept across frames for it.
+any (`layers::recorder::report_left_out`); no state is kept across frames for it.
 
 ### §5. One stack of open scopes
 

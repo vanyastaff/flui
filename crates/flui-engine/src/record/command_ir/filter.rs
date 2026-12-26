@@ -411,7 +411,9 @@ impl ProjectivePass {
                     at(frame.left(), frame.width(), part % PARTS),
                     at(frame.top(), frame.height(), part / PARTS),
                 );
-                (self.map.footprint(point)).map_or(1, |steps| self.filter.samples(steps))
+                self.map
+                    .footprint(point)
+                    .map_or(1, |steps| self.filter.samples(steps))
             })
             .sum();
         let mean = taken as f64 / f64::from(PARTS * PARTS);
