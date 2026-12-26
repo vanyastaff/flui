@@ -19094,6 +19094,7 @@ fn family_layout_geometry() {
             ("constrained_overflow_box_fits_and_aligns_for_each_fit", layout_geometry::harness_constrained_overflow_box_fits_and_aligns_for_each_fit),
             ("baseline_moves_its_child_baseline_to_the_offset", layout_geometry::harness_baseline_moves_its_child_baseline_to_the_offset),
             ("custom_single_child_layout_feeds_its_delegate_what_it_measured", layout_geometry::harness_custom_single_child_layout_feeds_its_delegate_what_it_measured),
+            ("custom_single_child_layout_gives_its_child_a_fixed_size", layout_geometry::harness_custom_single_child_layout_gives_its_child_a_fixed_size),
             ("custom_multi_child_layout_reaches_children_by_id_in_any_order", layout_geometry::harness_custom_multi_child_layout_reaches_children_by_id_in_any_order),
         ],
     );

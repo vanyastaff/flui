@@ -13,6 +13,7 @@ use flui_interaction::events::{
     PointerKind, make_down_event_for_id, make_move_event, make_up_event_for_id,
 };
 use flui_interaction::ids::{InputSurface, PointerId};
+use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::input::keyboard::{Code, Key, NamedKey};
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
@@ -23,8 +24,8 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, DefaultTextStyle, Directionality, GestureCommand, Intent,
-    MenuAnchor, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton, SizedBox, Text,
-    WidgetsApp,
+    Listener, MenuAnchor, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
+    SizedBox, Text, WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -160,18 +161,15 @@ fn a_menu_at_the_window_edge_opens_past_it() {
 /// Red-check: open the popup without asking the window for its area.
 #[test]
 fn a_menu_falls_back_into_the_overlay_where_no_surface_is_offered() {
-    let output = WindowExtent::try_new(Size::new(1000.0, 800.0)).expect("an extent");
-    for area in [None, Some(PopupArea::Compositor { output })] {
-        let (page, exports) = menu();
-        let mut host = open(page, area.clone());
-        press_button(&mut host);
-        settle(&mut host);
-        assert!(shows_none(&host), "{area:?}");
-        // The menu, too tall for the window, hangs over the button.
-        tap(&mut host, None, 20.0, 50.0);
-        settle(&mut host);
-        assert_eq!(exports.get(), 1, "{area:?}: an item inside the window");
-    }
+    let (page, exports) = menu();
+    let mut host = open(page, None);
+    press_button(&mut host);
+    settle(&mut host);
+    assert!(shows_none(&host));
+    // The menu, too tall for the window, hangs over the button.
+    tap(&mut host, None, 20.0, 50.0);
+    settle(&mut host);
+    assert_eq!(exports.get(), 1, "an item inside the window");
 }
 
 /// The window's page: what it opens and where it says so.
@@ -427,6 +425,129 @@ impl ViewState<Grows> for GrowsState {
     fn build(&self, _: &Grows, ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::new(80.0, self.0.get(ctx))
     }
+}
+
+/// An output of 1000 by 800, on which the window system places a popup and
+/// does not say where the window is.
+fn output() -> PopupArea {
+    let output = WindowExtent::try_new(Size::new(1000.0, 800.0)).expect("an extent");
+    PopupArea::Compositor { output }
+}
+
+/// The window system puts what `asked` for at `rect`, on `side` of its anchor.
+fn place(host: &mut HeadlessHost, asked: &PopupShow, rect: Rect, side: PlacementSide) {
+    let placed = PopupEvent::Placed {
+        generation: asked.generation,
+        rect,
+        side,
+    };
+    host.report_popup(host.primary_window(), asked.id, placed);
+    settle(host);
+}
+
+/// Red-check: show the page before it has its place, or ask again for where it was put.
+#[test]
+fn a_menu_the_compositor_places_waits_for_its_place() {
+    let (page, exports) = menu();
+    let mut host = open(page, Some(output()));
+    press_button(&mut host);
+    settle(&mut host);
+    let asked = shown(&host);
+    let size = asked.page.size.get();
+    assert_eq!((asked.page.at, asked.page.anchor), (None, BUTTON));
+    assert!(size.height >= 96.0, "both items whole: {size:?}");
+    let last_item = size.height - 20.0;
+    tap(&mut host, Some(asked.id), 20.0, last_item);
+    settle(&mut host);
+    assert_eq!(exports.get(), 0, "nothing is there yet");
+
+    let below = Rect::from_ltwh(30.0, 100.0, size.width, size.height);
+    place(&mut host, &asked, below, PlacementSide::Below);
+    assert_eq!(shown(&host), asked, "it has what it asked for");
+    tap(&mut host, Some(asked.id), 20.0, last_item);
+    settle(&mut host);
+    assert_eq!(exports.get(), 1);
+    assert!(shows_none(&host), "choosing closes the menu");
+}
+
+/// A page the compositor gave less, or more, than it would take fills the rectangle it was
+/// given, and still asks as what it would take changes.
+///
+/// Red-check: lay the page out at its own size, ask for the size it was given, or leave
+/// `child_dry_layout` out of the page's layout, so that a page of a fixed size asks no more.
+#[test]
+fn a_page_fills_the_rectangle_the_compositor_gives_it() {
+    let height = SharedSignal::new(400.0);
+    let pressed = Rc::new(Cell::new(0));
+    let (page, log) = (
+        Grows {
+            height: height.clone(),
+        },
+        Rc::clone(&pressed),
+    );
+    let opener = Opener::new(move || {
+        let (page, log) = (page.clone(), Rc::clone(&log));
+        below(move |_| {
+            let log = Rc::clone(&log);
+            Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_pointer_down(move |_, _| log.set(log.get() + 1))
+                .child(page.clone())
+                .boxed()
+        })
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let first = shown(&host);
+    assert_eq!(first.page.size.get(), Size::new(80.0, 400.0));
+
+    let given = Rect::from_ltwh(10.0, 100.0, 90.0, 250.0);
+    place(&mut host, &first, given, PlacementSide::Below);
+    assert_eq!(shown(&host), first, "given less, it does not ask for less");
+    for y in [249.0, 251.0] {
+        tap(&mut host, Some(first.id), 85.0, y);
+    }
+    assert_eq!(pressed.get(), 1, "it is where it was put");
+
+    height.set(300.0);
+    settle(&mut host);
+    let second = shown(&host);
+    assert_eq!(second.page.size.get(), Size::new(80.0, 300.0));
+    assert_eq!(
+        second.generation,
+        first.generation.next(),
+        "asked once more"
+    );
+    // An answer to the first request says nothing of the second.
+    place(&mut host, &first, BUTTON, PlacementSide::Below);
+    tap(&mut host, Some(first.id), 85.0, 200.0);
+    assert_eq!(pressed.get(), 2, "still where it was");
+}
+
+/// A page the compositor put on its other side asks to stay there.
+///
+/// Red-check: ask with the sides in the order the route lists them.
+#[test]
+fn a_page_the_compositor_flipped_asks_to_stay_on_its_side() {
+    let placement = PopupPlacement::new(PlacementSide::Below).fallback(PlacementSide::Above);
+    let opener = Opener::new(move || {
+        PopupRoute::new(|_, _, _| SizedBox::new(50.0, 50.0).boxed())
+            .anchored(BUTTON, placement, TextDirection::Ltr)
+            .transition_duration(Duration::ZERO)
+    });
+    let mut host = open(opener.clone(), Some(output()));
+    opener.push();
+    settle(&mut host);
+    let first = shown(&host);
+    assert_eq!(first.page.placement, placement);
+    let above = Rect::from_ltwh(25.0, 10.0, 50.0, 50.0);
+    place(&mut host, &first, above, PlacementSide::Above);
+    let second = shown(&host);
+    let stays = PopupPlacement::new(PlacementSide::Above).fallback(PlacementSide::Below);
+    assert_eq!(second.page.placement, stays);
+    place(&mut host, &second, above, PlacementSide::Above);
+    assert_eq!(shown(&host), second, "and asks no more");
 }
 
 /// Red-check: close the popup as its route pops, or keep it past its page.

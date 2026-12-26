@@ -743,7 +743,7 @@ fn a_popup_is_shown_under_its_own_id_until_it_is_dropped() {
     );
 }
 
-/// Red-check: hear a placement of any generation, or of any popup.
+/// Red-check: hear a placement of any generation, of any popup, or with no area.
 #[test]
 fn a_placed_answer_of_an_older_generation_is_dropped() {
     let (source, handle) = mount(Some(StubControl::default()));
@@ -761,6 +761,20 @@ fn a_placed_answer_of_an_older_generation_is_dropped() {
     source.popup(popup.id(), placed(first.next()));
     assert_eq!(*heard.borrow(), [placed(first.next())]);
     assert_eq!(*unheard.borrow(), []);
+    for (width, height) in [
+        (0.0, 80.0),
+        (120.0, -1.0),
+        (f64::NAN, 80.0),
+        (120.0, f64::INFINITY),
+    ] {
+        let nowhere = PopupEvent::Placed {
+            generation: first.next(),
+            rect: Rect::from_ltwh(10.0, 30.0, width, height),
+            side: PlacementSide::Below,
+        };
+        source.popup(popup.id(), nowhere);
+        assert_eq!(heard.borrow().len(), 1, "{width} by {height}");
+    }
     let id = popup.id();
     drop(popup);
     source.popup(id, placed(first.next()));

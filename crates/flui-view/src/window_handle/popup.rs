@@ -75,9 +75,10 @@ impl WindowPopup {
     }
 
     /// Layout placed the popup's page: `page` in the coordinates of whatever
-    /// lays it out, with its corner. The window is asked to show it once the
+    /// lays it out, with its corner; its size is the one the page would take, though it is laid out at
+    /// another a compositor gave it. The window is asked to show it once the
     /// frame's layout is done, where the tree then puts the page, and again
-    /// only as one of the two changes. A page with no area is shown nowhere: the
+    /// only as what it is asked for changes. A page with no area is shown nowhere: the
     /// popup leaves the screen until one that has some. For a layout to call: it runs no code
     /// it does not own.
     pub fn follow_layout(&self, page: PopupPage) {
@@ -120,9 +121,8 @@ struct Entry {
     /// The page as layout placed it last, in the coordinates of what lays it
     /// out.
     laid_out: RefCell<Option<PopupPage>>,
-    /// The laid-out page the window was asked for last, and the window point
-    /// its corner was at.
-    followed: RefCell<Option<(PopupPage, Point<f64>)>>,
+    /// The page the frames' layout asked the window for last, in the window.
+    followed: RefCell<Option<PopupPage>>,
     /// How the window stood as it was asked last.
     window: RefCell<Option<Standing>>,
     /// The owner's code, run and dropped with no borrow held. It goes with the
@@ -193,6 +193,13 @@ impl Standing {
             _ => true,
         }
     }
+}
+
+/// Whether a page can be laid out at `rect`.
+fn has_area(rect: Rect) -> bool {
+    let (width, height) = (rect.width(), rect.height());
+    let at = [rect.left(), rect.top(), width, height];
+    at.into_iter().all(f64::is_finite) && width > 0.0 && height > 0.0
 }
 
 /// Whether the window can have a popup on the screen: one that is hidden or
@@ -319,32 +326,28 @@ impl Shared {
     /// corner at `corner` of the window, unless it was asked for that already.
     fn follow_popup(&self, entry: &Entry, corner: Point<f64>, state: &WindowState) {
         let laid_out = entry.laid_out.borrow().clone();
-        let Some(laid_out) = laid_out else {
+        let Some(mut page) = laid_out else {
             return;
         };
-        let asked = Some((laid_out, corner));
-        if *entry.followed.borrow() == asked {
-            return;
-        }
-        let Some((laid_out, _)) = &asked else {
-            return;
-        };
-        let mut page = laid_out.clone();
         let size = page.size.get();
         if size.width <= 0.0 || size.height <= 0.0 {
-            if !self.empty_popup(entry) {
-                return;
+            // One that is still to be closed is closed after the next layout.
+            if self.empty_popup(entry) {
+                entry.followed.replace(None);
             }
-            entry.followed.replace(asked);
             return;
         }
         if let Some(at) = page.at {
             page.anchor = page.anchor.translate(corner - at);
         }
+        // Where the window system places the popup, the place it chose is no part of the request.
         page.at = matches!(state.popup_area, PopupArea::Screen(_)).then_some(corner);
-        match self.show_popup(entry, page, state) {
+        if entry.followed.borrow().as_ref() == Some(&page) {
+            return;
+        }
+        match self.show_popup(entry, page.clone(), state) {
             Ok(()) => {
-                entry.followed.replace(asked);
+                entry.followed.replace(Some(page));
             }
             Err(ShowPopupError::Dismissed) => {}
             Err(ShowPopupError::Submit(error)) => {
@@ -469,14 +472,16 @@ impl WindowSource {
         first.resume();
     }
 
-    /// Run `found` for each popup that is open, the last opened first. It must
-    /// open and drop none.
-    pub fn each_popup(&self, mut found: impl FnMut(PopupId)) {
-        for entry in self.shared.popups.open.borrow().iter().rev() {
-            if entry.stage.get() != Stage::Dismissed {
-                found(entry.id);
-            }
-        }
+    /// The popups that are open, the last opened first. Allocates nothing where
+    /// none is.
+    #[must_use]
+    pub fn open_popups(&self) -> Vec<PopupId> {
+        let open = self.shared.popups.open.borrow();
+        let standing = open.iter().rev();
+        standing
+            .filter(|entry| entry.stage.get() != Stage::Dismissed)
+            .map(|entry| entry.id)
+            .collect()
     }
 
     /// Take popup `id` away, whether the window shows it yet or not, and tell
@@ -492,7 +497,7 @@ impl WindowSource {
 
     /// The window reported `event` of popup `id`: tell the popup's owner. A
     /// report of a popup closed or dismissed since, and a placement that
-    /// answers a request older than the last, reach nobody.
+    /// answers a request older than the last or that gives the page no area, reach nobody.
     ///
     /// # Panics
     /// With the owner's code, once the popup's own state is settled.
@@ -507,7 +512,9 @@ impl WindowSource {
             return;
         };
         match event {
-            PopupEvent::Placed { generation, .. } if generation != last => {}
+            PopupEvent::Placed {
+                generation, rect, ..
+            } if generation != last || !has_area(rect) => {}
             PopupEvent::Dismissed(dismissal) => self.shared.dismiss_popup(&entry, dismissal),
             _ => {
                 let heard = entry.heard.borrow().clone();

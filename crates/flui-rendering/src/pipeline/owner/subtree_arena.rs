@@ -791,15 +791,13 @@ pub(super) fn distance_to_actual_baseline(
 
 /// The memoizing query walks' lease on the render tree. Like [`SubtreeArena`] it enters a node
 /// when the walk reaches it, so a query costs the nodes it visits and not the subtree it sits on.
-pub(super) struct QueryWalk<'tree> {
-    lease: TreeLease<'tree>,
+pub(super) struct QueryWalk<'lease, 'tree> {
+    lease: &'lease TreeLease<'tree>,
 }
 
-impl<'tree> QueryWalk<'tree> {
-    pub(super) fn new(render_tree: &'tree mut RenderTree) -> Self {
-        Self {
-            lease: render_tree.lease(),
-        }
+impl<'lease, 'tree> QueryWalk<'lease, 'tree> {
+    pub(super) fn new(lease: &'lease TreeLease<'tree>) -> Self {
+        Self { lease }
     }
 
     /// Enters `id`: sets its in-flight bit and lends its node until the entry drops.
@@ -1302,6 +1300,22 @@ fn layout_subtree_borrowed_impl(
             )
         };
 
+        // Invoked when the Box parent calls `ctx.child_dry_layout(index, constraints)` from
+        // within `perform_layout`.
+        let box_dry_layout = move |child_id: RenderId, child_constraints: BoxConstraints| {
+            let (size, on_stand_in) = super::query::dry_layout_in_layout(
+                &arena.lease,
+                arena.layout_poison,
+                arena.text,
+                child_id,
+                child_constraints,
+            );
+            if on_stand_in {
+                arena.note_degradation();
+            }
+            size
+        };
+
         let mut ctx = crate::protocol::DriverBoxLayoutContext {
             constraints,
             children: &mut child_states,
@@ -1312,6 +1326,7 @@ fn layout_subtree_borrowed_impl(
             layout_sliver_child: &lay_out_sliver,
             settled_sliver: &settled_sliver,
             child_intrinsic: &box_intrinsic,
+            child_dry_layout: &box_dry_layout,
             text: arena.text.source(id),
             dry_cache_invalidated: false,
         };
@@ -1827,7 +1842,8 @@ mod tests {
             let stale = tree.insert_box(Box::new(LeafStub));
             tree.remove_shallow(stale);
 
-            let walk = QueryWalk::new(&mut tree);
+            let lease = tree.lease();
+            let walk = QueryWalk::new(&lease);
             let held = walk.enter(root).expect("BUG: first entry of a live node");
             assert!(held.node().children().contains(&child));
             assert!(matches!(walk.enter(root), Err(EnterRefusal::InFlight)));

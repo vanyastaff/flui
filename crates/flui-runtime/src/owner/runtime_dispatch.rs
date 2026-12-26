@@ -311,9 +311,7 @@ impl RuntimeWork {
                 runtime.enter(|runtime| runtime.apply_preferences(snapshot));
             }
             Self::PressedElsewhere(_, popups) => {
-                runtime
-                    .enter(|runtime| runtime.dismiss_popups_for_a_press(popups))
-                    .resume();
+                runtime.dismiss_popups_for_a_press(popups).resume();
             }
             #[cfg(feature = "testing")]
             Self::TestCallback(_, run) => runtime.enter(run),

@@ -1422,7 +1422,8 @@ panic reaches the caller. Unmounting the area removes its route.
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
 and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
-window, on the monitor the anchor is on, where the window reports its screen, the route then going
+window, on the monitor the anchor is on, where the window reports its screen, or where the compositor
+puts it, where one does and the window reports its output, the route then going
 as the window moves, is resized or leaves the screen, as that monitor goes, or as the user presses in
 another window (ADR-0536 §9);
 elsewhere inside the overlay

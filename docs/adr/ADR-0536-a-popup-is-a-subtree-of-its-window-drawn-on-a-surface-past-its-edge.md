@@ -126,7 +126,7 @@ hands placement to the system.
    is what the area said it may be.
 4. **On Wayland the compositor places it.** The host maps the placement to an `xdg_positioner`, the
    reading direction applied first: the first side is the anchor edge with the gravity away from it
-   (the runtime lists the side the popup is on first, so the remembered side is kept), the alignment is
+   (the frame lists the side the popup is on first, so the remembered side is kept), the alignment is
    the anchor's corner along that edge with a slide, a fallback on the opposite side of the same axis is
    a flip, and `NoFit::Shrink` is a resize. A fallback on the other axis, the margin and the slack before
    flipping back (`FLIP_BACK_SLACK`) have no positioner field: the host drops them, and the parity row
@@ -136,7 +136,8 @@ hands placement to the system.
    `WindowHandler::popup(PopupId, PopupEvent::Placed { generation, rect, side })`, on the next turn, the
    generation being the newest `Show` the compositor answered (`repositioned` names its token); an answer
    to an older generation is dropped. The page is not painted or hit before its first `Placed`, and is
-   laid out tight at the rectangle last placed, so the user sees, presses and hears one rectangle. The
+   laid out tight at the rectangle last placed, so the user sees, presses and hears one rectangle. A page
+   whose dry layout has no area, as one that builds during layout, keeps the size it asked for first. The
    host sets the surface's window geometry (`xdg_surface.set_window_geometry`) to the page, so the
    compositor places the page and not its shadow.
 5. **The popup is a scene node with a surface of its own.** The route puts a `RenderPopup` boundary around
@@ -261,13 +262,17 @@ hands placement to the system.
   `a_context_menu_grabs_with_the_stamp_of_its_press`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
-- `flui-view`: `a_laid_out_popup_is_asked_for_as_it_changes`,
+- `flui-widgets`, over a headless host that places as a compositor does:
+  `a_menu_the_compositor_places_waits_for_its_place`,
+  `a_page_fills_the_rectangle_the_compositor_gives_it` and
+  `a_page_the_compositor_flipped_asks_to_stay_on_its_side`; `flui-objects`:
+  `a_popup_that_is_not_shown_is_laid_out_alone`.
+- `flui-view`: `a_placed_answer_of_an_older_generation_is_dropped`, `a_laid_out_popup_is_asked_for_as_it_changes`,
   `a_laid_out_popup_the_window_refuses_is_dismissed`, `a_popup_dropped_by_what_hears_of_another_stays_closed`,
   `a_failed_request_is_made_again_and_costs_no_other_popup` and
   `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
   position measured on another display, which dismisses nothing.
-- `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`,
-  `a_queued_page_takes_input_once_its_frame_settles`.
+- `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles`.
 - `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
   `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,

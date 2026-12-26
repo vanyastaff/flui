@@ -373,6 +373,23 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, BoxProtocol, A, PD> {
         self.walk.child_distance_to_actual_baseline(index, baseline)
     }
 
+    /// The size box child `index` would take under `constraints`, without laying it out, for a
+    /// parent that gives the child another size than it would take and still has to know it. The
+    /// parent is laid out again as the answer may change, though the child's own constraints are
+    /// tight. A child that cannot answer without a layout (`RenderLayoutBuilder`) says zero, as
+    /// does an index with no child.
+    ///
+    /// # Errors
+    ///
+    /// What the child's own dry layout returns.
+    pub fn child_dry_layout(
+        &mut self,
+        index: usize,
+        constraints: BoxConstraints,
+    ) -> crate::error::RenderResult<Size> {
+        self.walk.child_dry_layout(index, constraints)
+    }
+
     /// Queries a child's intrinsic dimension from within `perform_layout`.
     ///
     /// The child answers from its own cache where it has the answer.

@@ -81,6 +81,18 @@ pub trait SingleChildLayoutDelegate: Any + Debug {
         constraints
     }
 
+    /// The size the child is laid out at, whatever it would take, for a child whose size something
+    /// outside the layout chose, as a compositor does for a popup. `None`, the default, lets the
+    /// child take its own size under [`Self::constraints_for_child`].
+    fn fixed_child_size(&self) -> Option<Size> {
+        None
+    }
+
+    /// Told in a layout that gives the child its [`Self::fixed_child_size`], before the child is
+    /// laid out: the size it would take under [`Self::constraints_for_child`]. Zero for a child
+    /// that cannot say so without a layout.
+    fn child_would_take(&self, _size: Size) {}
+
     /// Get the position of the child within the parent.
     ///
     /// Called after the child has been laid out to determine where
