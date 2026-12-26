@@ -521,6 +521,10 @@ impl SharedRasterHost {
         });
         if let Some(change) = change {
             let mut deferred = self.deferred.popups.borrow_mut();
+            // One it was to have, and is gone before the host took it, is never drawn on.
+            if matches!(change, PopupSurfaceChange::Release) {
+                deferred.retain(|(of, id, _)| (*of, *id) != (address, popup));
+            }
             deferred.push((address, popup, change));
         }
         #[cfg(not(target_arch = "wasm32"))]

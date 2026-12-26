@@ -122,6 +122,9 @@ impl RasterHost {
                 }
                 if let Some(held) = placed.popups.iter_mut().find(|slot| found(slot)) {
                     // The same native surface, at another size or scale.
+                    if held.surface.size != surface.size {
+                        held.sent = None;
+                    }
                     held.surface = surface;
                     held.pace = RestorePace::default();
                 } else {
@@ -360,13 +363,14 @@ impl RasterHost {
             settlements.clear();
             let failure = sender.drain_outcomes_and_failure(slot, settlements);
             let drawn = popup.sent;
-            for settlement in settlements.iter() {
-                match settlement.status {
-                    FrameStatus::Presented | FrameStatus::NoPresent => {
-                        popup.pace = RestorePace::default();
-                    }
-                    _ => popup.not_shown(now),
+            // The last says what the surface shows; what the earlier ones drew is under it.
+            match settlements.last().map(|settlement| settlement.status) {
+                Some(FrameStatus::Presented | FrameStatus::NoPresent) => {
+                    popup.pace = RestorePace::default();
                 }
+                // No retry of the page fixes it: its next change draws it.
+                None | Some(FrameStatus::Failed) => {}
+                Some(_) => popup.not_shown(now),
             }
             if sender.take_redraw_owed(slot) {
                 popup.sent = None;
