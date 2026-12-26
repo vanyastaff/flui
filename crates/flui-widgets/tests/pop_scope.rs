@@ -251,13 +251,14 @@ type Goes = fn(&RouterHandle<Site>, Site) -> Result<(), RouterError>;
 
 #[test]
 fn a_scope_that_navigates_keeps_the_value_of_the_page_it_is_on() {
-    let ways: [Goes; 3] = [
-        |router, route| router.push(route),
-        |router, route| router.replace(route),
-        |router, route| router.go(route.to_path().as_str()),
+    // Whether the way also builds the pages the route's path is under.
+    let ways: [(Goes, bool); 3] = [
+        (|router, route| router.push(route), false),
+        (|router, route| router.replace(route), false),
+        (|router, route| router.go(route.to_path().as_str()), true),
     ];
     for route in [Picker, shop(), shelf()] {
-        for goes in ways {
+        for (goes, builds_below) in ways {
             // Back to a route equal to the one that leaves, or to another.
             for target in [route.clone(), Login] {
                 let (mut t, app) = open_over(route.clone());
@@ -268,12 +269,19 @@ fn a_scope_that_navigates_keeps_the_value_of_the_page_it_is_on() {
                 assert_eq!(app.router().pop_with(7_u32), Ok(true));
                 settle(&mut t);
                 assert_eq!(app.value(), Poll::Ready(Some(7)));
-                assert_eq!(app.router().stack(), [Home, target.clone()], "{route:?}");
+                let mut stack = vec![Home, target.clone()];
+                let mut heard = scopes_of(&target, None);
+                if builds_below && target == shelf() {
+                    // The shop's shell stays with its first page.
+                    stack.insert(1, shop());
+                    heard.pop();
+                }
+                assert_eq!(app.router().stack(), stack, "{route:?}");
 
                 app.take_heard();
                 *app.result.borrow_mut() = None;
                 assert_eq!(app.router().pop(), Ok(true));
-                assert_eq!(app.take_heard(), scopes_of(&target, None), "it is shown");
+                assert_eq!(app.take_heard(), heard, "it is shown");
             }
         }
     }
