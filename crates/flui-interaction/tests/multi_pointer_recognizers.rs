@@ -2,7 +2,9 @@
 //! production `GestureBinding`: the binding closes each arena after Down,
 //! sweeps it after Up, and the frame drains lone-member default wins, exactly
 //! as a presentation drives them.
-use flui_interaction::gesture::{GestureArenaMember, GestureContest, GestureDisposition};
+use flui_interaction::gesture::{
+    GestureArenaEntry, GestureArenaMember, GestureContest, GestureDisposition,
+};
 use std::{
     cell::{Cell, RefCell},
     f64::consts::PI,
@@ -580,17 +582,28 @@ fn scale_ended_from_its_start_publishes_no_update() {
     );
 }
 
-/// A member that claims each contact in the arena the moment it goes down.
+/// A member that claims each contact in the arena the moment it goes down, or keeps its entries for
+/// the test to resolve.
 struct Claimant {
     arena: GestureArena,
     this: Weak<Claimant>,
+    kept: Option<RefCell<Vec<GestureArenaEntry>>>,
 }
 
 impl Claimant {
     fn new(arena: GestureArena) -> Rc<Self> {
+        Self::with(arena, None)
+    }
+
+    fn waiting(arena: GestureArena) -> Rc<Self> {
+        Self::with(arena, Some(RefCell::default()))
+    }
+
+    fn with(arena: GestureArena, kept: Option<RefCell<Vec<GestureArenaEntry>>>) -> Rc<Self> {
         Rc::new_cyclic(|this| Self {
             arena,
             this: this.clone(),
+            kept,
         })
     }
 }
@@ -610,9 +623,11 @@ impl GestureRecognizer for Claimant {
             return;
         };
         let member = self.this.upgrade().expect("BUG: the claimant is alive");
-        self.arena
-            .add(id(pointer), &member)
-            .resolve(GestureDisposition::Accepted);
+        let entry = self.arena.add(id(pointer), &member);
+        match &self.kept {
+            Some(kept) => kept.borrow_mut().push(entry),
+            None => entry.resolve(GestureDisposition::Accepted),
+        }
     }
 
     fn handle_event(&self, _: PointerDispatch<'_>) {}
@@ -734,6 +749,41 @@ fn a_cancel_in_the_frame_of_the_move_begins_no_scale() {
     assert_eq!(heard.get(), 0, "a cancelled contact began nothing");
 }
 
+/// A competitor takes one finger of a pinch in the pointer frame that moved it: the held move
+/// leaves with the finger, so the scale neither claims the other finger nor starts.
+///
+/// Red-check: settle the held moves before the contact is removed, and the scale takes the second
+/// finger from its rival, starts, updates and cancels.
+fn a_loss_in_the_frame_of_the_move_begins_no_scale() {
+    let rig = Rig::new();
+    let arena = rig.binding.arena().clone();
+    let rival = Claimant::waiting(arena.clone());
+    let _live = rig.attach(&rival, None);
+    let (scale, log) = scale_on(&rig);
+    rig.down(1, 100.0, 200.0);
+    rig.down(2, 300.0, 200.0);
+    rig.binding.pointer_frame(|| {
+        let event = make_move_event_for_id(id(1), Offset::new(20.0, 200.0), PointerKind::Touch)
+            .expect("valid fixture sample");
+        scale.handle_event(PointerDispatch::at_root(&event));
+        let entry = rival.kept.as_ref().expect("a waiting rival").borrow()[0].clone();
+        entry.resolve(GestureDisposition::Accepted);
+    });
+    assert_eq!(
+        (
+            log.starts.get(),
+            log.updates.borrow().len(),
+            log.cancels.get()
+        ),
+        (0, 0, 0),
+        "starts, updates and cancels of a scale that lost a finger"
+    );
+    assert!(
+        arena.contains(id(2)),
+        "the second finger's contest is still open"
+    );
+}
+
 /// A callback that fails while the moves a frame held are settled before an Up does not cost the
 /// Up: the finger is lifted, and the next gesture starts with two contacts.
 ///
@@ -766,7 +816,7 @@ fn a_failed_start_from_held_moves_still_lifts_the_finger() {
     pinch_out(&rig, 2, 3);
     rig.up(2, 50.0, 200.0);
     rig.up(3, 350.0, 200.0);
-    assert_eq!(counts.borrow().last(), Some(&2), "{:?}", counts.borrow());
+    assert_eq!(*counts.borrow(), [1, 2]);
 }
 
 /// A frame the platform reported delivers every event in order, with the
@@ -879,6 +929,10 @@ fn scale_publishes_finite_continuous_values_and_owns_its_contacts() {
             (
                 "a cancel in the frame of the move",
                 a_cancel_in_the_frame_of_the_move_begins_no_scale,
+            ),
+            (
+                "a loss in the frame of the move",
+                a_loss_in_the_frame_of_the_move_begins_no_scale,
             ),
             (
                 "a failed start from held moves",

@@ -1960,44 +1960,46 @@ impl GestureArenaMember for ScaleGestureRecognizer {
         });
     }
 
+    /// The contact's arena went to a competitor: it no longer belongs to this scale, and neither
+    /// do the moves the frame held for it. The moves of the other contacts wait for the end of the
+    /// frame.
     fn reject_gesture(&self, contest: GestureContest) {
-        self.after_frame_moves(|| {
-            let pointer = contest.pointer();
-            // The contact's arena went to a competitor: it no longer belongs to
-            // this scale.
-            let id = {
-                let state = self.gesture_state.borrow();
-                let Some(index) = state.index_of_contest(contest) else {
-                    return;
-                };
-                state.contacts[index].id
-            };
-            let now = self.membership.arena().sample_now();
-            let mut state = self.gesture_state.borrow_mut();
-            let Some(index) = state.index_of(pointer) else {
+        let pointer = contest.pointer();
+        let id = {
+            let state = self.gesture_state.borrow();
+            let Some(index) = state.index_of_contest(contest) else {
                 return;
             };
-            if state.contacts[index].id != id {
-                return;
-            }
-            if state.phase == ScalePhase::Started {
-                // A started scale that loses one of its contacts is over: it is
-                // cancelled, and the remaining contacts are released, exactly as
-                // a pointer cancel ends it.
-                drop(state);
-                self.handle_cancel(pointer);
-                return;
-            }
-            state.contacts.remove(index);
-            let now = state.timeline.instant(None, now);
-            let outcome = if state.after_contact_removed(now).is_some() {
-                Outcome::Cancel
-            } else {
-                Outcome::Nothing
-            };
+            state.contacts[index].id
+        };
+        let now = self.membership.arena().sample_now();
+        let mut state = self.gesture_state.borrow_mut();
+        let Some(index) = state.index_of(pointer) else {
+            return;
+        };
+        if state.contacts[index].id != id {
+            return;
+        }
+        if state.phase == ScalePhase::Started {
+            // A started scale that loses one of its contacts is over: it is
+            // cancelled, and the remaining contacts are released, exactly as
+            // a pointer cancel ends it.
             drop(state);
-            self.sync_motion_role();
-            self.deliver(outcome);
-        });
+            self.handle_cancel(pointer);
+            return;
+        }
+        self.frame_moves
+            .borrow_mut()
+            .retain(|held| held.pointer != pointer);
+        state.contacts.remove(index);
+        let now = state.timeline.instant(None, now);
+        let outcome = if state.after_contact_removed(now).is_some() {
+            Outcome::Cancel
+        } else {
+            Outcome::Nothing
+        };
+        drop(state);
+        self.sync_motion_role();
+        self.deliver(outcome);
     }
 }
