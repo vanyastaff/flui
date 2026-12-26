@@ -283,7 +283,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
         if asks {
             let interval = tracked.cadence.interval();
             let mut caught = FirstPanic::new();
-            let Some(room) = caught.contain(|| backend.tick_has_room(slot.id, interval)) else {
+            let Some(room) =
+                shared.ask_backend(&mut caught, || backend.tick_has_room(slot.id, interval))
+            else {
                 hold_panic(&slot.inbox, caught, first);
                 slot.owe_full(RESET);
                 return Self::cut_tracks(slot, tracked, None, first);
@@ -320,7 +322,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         );
         let mut caught = FirstPanic::new();
         if asks && unshown {
-            caught.contain(|| backend.tick_not_presented(slot.id));
+            shared.ask_backend(&mut caught, || backend.tick_not_presented(slot.id));
         }
         // The draw's own failure is held first, a later backend call's after it.
         let mut ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
