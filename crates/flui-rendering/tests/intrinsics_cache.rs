@@ -20,9 +20,10 @@ use flui_objects::RenderConstrainedBox;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext},
+    error::RenderError,
     pipeline::PipelineOwner,
     storage::IntrinsicDimension,
-    testing::{Probe, RenderTester, box_node},
+    testing::{FrameRun, Probe, RenderTester, box_node},
     traits::{RenderBox, TextBaseline},
 };
 
@@ -525,4 +526,165 @@ fn an_intrinsic_height_measures_a_child_dry_in_a_query_and_in_a_layout() {
     .run_layout();
     assert_eq!(run.box_geometry(run.id("asks")).height, 41.0);
     assert_eq!(dry_runs.load(Ordering::Relaxed), 1);
+}
+
+/// Asks its child's tallest height in its layout, and gives it one tight size whatever it hears.
+#[derive(Debug)]
+struct AsksInItsLayout;
+
+impl flui_foundation::inspect::Inspect for AsksInItsLayout {
+    fn kind(&self) -> &'static str {
+        "AsksInItsLayout"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for AsksInItsLayout {
+    type Arity = Variable;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let _heard = ctx.child_intrinsic(0, IntrinsicDimension::MaxHeight, 30.0);
+        ctx.layout_child(0, BoxConstraints::tight(Size::new(30.0, 40.0)))
+    }
+}
+
+/// Its dry size is as wide as its child's least width.
+#[derive(Debug)]
+struct DryByWidth;
+
+impl flui_foundation::inspect::Inspect for DryByWidth {
+    fn kind(&self) -> &'static str {
+        "DryByWidth"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for DryByWidth {
+    type Arity = Variable;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let constraints = *ctx.constraints();
+        ctx.layout_child(0, constraints)
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let width = ctx.child_min_intrinsic_width(0, f64::INFINITY)?;
+        Ok(constraints.constrain(Size::new(width, 20.0)))
+    }
+}
+
+/// 20 by 20, in its layout and in every answer, but for the one it is set to fail.
+#[derive(Debug)]
+struct FailingLeaf {
+    fails_layout: bool,
+    fails_width: bool,
+}
+
+impl flui_foundation::inspect::Inspect for FailingLeaf {
+    fn kind(&self) -> &'static str {
+        "FailingLeaf"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for FailingLeaf {
+    type Arity = Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        if self.fails_layout {
+            return Err(RenderError::contract_violation("FailingLeaf", "its layout"));
+        }
+        Ok(ctx.constraints().constrain(Size::new(20.0, 20.0)))
+    }
+
+    fn compute_min_intrinsic_width(
+        &self,
+        _height: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> flui_rendering::RenderResult<f64> {
+        if self.fails_width {
+            return Err(RenderError::contract_violation("FailingLeaf", "its width"));
+        }
+        Ok(20.0)
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(constraints.constrain(Size::new(20.0, 20.0)))
+    }
+}
+
+/// A height a layout asks for that rests on a dry answer a poisoned child stands in for is not
+/// kept: asked again once the child is repaired, it is the child's own.
+#[test]
+fn a_height_a_layout_takes_from_a_stand_in_is_asked_again() {
+    let leaf = FailingLeaf {
+        fails_layout: false,
+        fails_width: false,
+    };
+    let measured = box_node(HeightOfADryChild).child(box_node(leaf).label("leaf"));
+    let mut run = RenderTester::mount(box_node(AsksInItsLayout).child(measured.label("measured")))
+        .with_constraints(BoxConstraints::new(0.0, 100.0, 0.0, 100.0))
+        .run_frame();
+    let (asks, measured, leaf) = (run.root(), run.id("measured"), run.id("leaf"));
+    let height = |run: &mut FrameRun| {
+        run.owner_mut()
+            .box_intrinsic_dimension(measured, IntrinsicDimension::MaxHeight, 30.0)
+            .expect("the child is measured")
+    };
+    assert_eq!(height(&mut run), 21.0, "premise");
+
+    run.update::<FailingLeaf>(leaf, |leaf| leaf.fails_layout = true);
+    let _: Result<_, RenderError> = run.try_pump();
+    run.owner_mut().mark_needs_layout(measured);
+    run.owner_mut().mark_needs_layout(asks);
+    let _: Result<_, RenderError> = run.try_pump();
+    assert!(run.owner().is_layout_poisoned(leaf), "premise");
+
+    run.update::<FailingLeaf>(leaf, |leaf| leaf.fails_layout = false);
+    assert_eq!(height(&mut run), 21.0);
+}
+
+/// A child that fails its parent's width beneath a dry question is recorded as it is for one asked
+/// alone: it is not asked again until it is marked.
+#[test]
+fn a_child_that_fails_beneath_a_dry_question_of_a_layout_is_poisoned() {
+    let leaf = FailingLeaf {
+        fails_layout: false,
+        fails_width: true,
+    };
+    let loose = BoxConstraints::new(0.0, 100.0, 0.0, 100.0);
+    let asked = box_node(RenderConstrainedBox::new(loose)).child(box_node(leaf).label("leaf"));
+    let measured = box_node(HeightOfADryChild).child(box_node(DryByWidth).child(asked));
+    let mut run = RenderTester::mount(box_node(AsksInItsLayout).child(measured))
+        .with_constraints(loose)
+        .run_frame();
+    let leaf = run.id("leaf");
+    assert!(run.owner().is_layout_poisoned(leaf));
+
+    run.update::<FailingLeaf>(leaf, |leaf| leaf.fails_width = false);
+    run.pump();
+    assert!(!run.owner().is_layout_poisoned(leaf), "it is repaired");
 }

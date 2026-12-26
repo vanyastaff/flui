@@ -103,6 +103,7 @@ mod paint_reach;
 mod pipeline_scenarios;
 #[path = "presented_placement.rs"]
 mod presented_placement;
+mod presents_to_semantics;
 mod random_edits;
 #[path = "regions_among_children.rs"]
 mod regions_among_children;
