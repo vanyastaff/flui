@@ -13,9 +13,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::str::FromStr;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use flui_foundation::Listenable;
@@ -70,10 +73,12 @@ enum PageRoute {
     Item { id: u32 },
 }
 
+/// How many printings run first, and what the one after them does.
+type Hook = (u32, Box<dyn FnOnce()>);
+
 thread_local! {
-    /// How many printings of a [`Hooked`] run first, and what the one after
-    /// them does: a prefix whose printing navigates.
-    static HOOK: RefCell<Option<(u32, Box<dyn FnOnce()>)>> = const { RefCell::new(None) };
+    /// What a printing of a [`Hooked`] runs: a prefix that navigates.
+    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
 }
 
 /// A prefix parameter that runs [`HOOK`] when it is printed.
@@ -296,14 +301,9 @@ impl App {
     }
 }
 
-/// What `result` resolved to: `None` while it waits.
-fn resolved<T: 'static>(mut result: RouteResult<T>) -> Option<Option<T>> {
-    use std::future::Future;
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    match std::pin::Pin::new(&mut result).poll(&mut context) {
-        std::task::Poll::Ready(value) => Some(value),
-        std::task::Poll::Pending => None,
-    }
+/// What `result` resolved to, if it has.
+fn resolved<T: 'static>(mut result: RouteResult<T>) -> Poll<Option<T>> {
+    Pin::new(&mut result).poll(&mut Context::from_waker(Waker::noop()))
 }
 
 #[test]
@@ -373,7 +373,7 @@ fn a_parked_entry_keeps_its_result() {
     app.go("/");
     assert_eq!(app.router().pop_with(9_u32), Ok(true));
     app.settle();
-    assert_eq!(resolved(waits), Some(Some(9)));
+    assert_eq!(resolved(waits), Poll::Ready(Some(9)));
 }
 
 /// A page that is waited for is one of its own, so what is parked for its
@@ -513,7 +513,7 @@ fn a_recheck_cuts_what_is_parked() {
         ["/"],
         "a parked entry sends the Router nowhere"
     );
-    assert_eq!(resolved(waits), Some(None));
+    assert_eq!(resolved(waits), Poll::Ready(None));
     assert_eq!(app.run("new").stack(), [PageRoute::Index]);
     assert_eq!(app.run("sale").stack().len(), 2);
 
@@ -619,7 +619,7 @@ fn a_switch_dismisses_the_popups_of_the_page_it_leaves() {
     let router = app.router();
     router.push(at("/search")).expect("a switch");
     app.settle();
-    assert_eq!(resolved(shown), Some(None));
+    assert_eq!(resolved(shown), Poll::Ready(None));
     assert_eq!(app.stack(), ["/search"]);
     assert_eq!(app.outer().len(), 1);
 }
@@ -652,7 +652,11 @@ fn a_link_into_a_parked_branch_replaces_its_run() {
     assert_eq!(app.all(), ["/search", "/", "/item/1"]);
     app.go("/item/5");
     assert_eq!(app.stack(), ["/", "/item/5"]);
-    assert_eq!(resolved(waits), Some(None), "the entry it replaced is gone");
+    assert_eq!(
+        resolved(waits),
+        Poll::Ready(None),
+        "the entry it replaced is gone"
+    );
     assert_eq!(app.current(), ["feed/item/5"]);
 }
 
@@ -668,7 +672,7 @@ fn a_push_for_result_of_a_branch_root_adds_its_own_page() {
     assert_eq!(app.all(), ["/", "/search"], "what was parked is replaced");
     app.go("/search");
     app.replace("/about");
-    assert_eq!(resolved(waits), Some(None));
+    assert_eq!(resolved(waits), Poll::Ready(None));
 }
 
 #[test]
@@ -680,7 +684,7 @@ fn a_page_that_switches_the_branch_answers_with_its_value() {
     assert_eq!(app.stack(), ["/", "/about", "/search"]);
     assert_eq!(app.router().pop_with(7_u32), Ok(true));
     app.settle();
-    assert_eq!(resolved(waits), Some(Some(7)));
+    assert_eq!(resolved(waits), Poll::Ready(Some(7)));
     assert_eq!(app.stack(), ["/", "/about"], "the shell goes with it");
 }
 
@@ -711,7 +715,7 @@ fn a_replace_of_a_page_over_the_shell_brings_a_branch_back() {
     app.push("/about");
     app.replace("/search");
     assert_eq!(app.stack(), ["/search", "/search/item/2"]);
-    assert_eq!(resolved(waits), None);
+    assert_eq!(resolved(waits), Poll::Pending);
     app.go("/");
     assert_eq!(app.stack(), ["/", "/item/1"]);
 }
@@ -726,7 +730,7 @@ fn a_go_takes_the_branches_from_over_a_page() {
     app.go("/");
     assert_eq!(app.stack(), ["/", "/item/1"]);
     assert_eq!(app.current(), ["feed/item/1"]);
-    assert_eq!(resolved(waits), None);
+    assert_eq!(resolved(waits), Poll::Pending);
 }
 
 #[test]
@@ -754,7 +758,7 @@ fn parked_runs_leave_with_their_shell() {
     assert_eq!(app.all(), ["/search", "/", "/item/1"]);
     let feed = app.run("feed");
     app.replace("/about");
-    assert_eq!(resolved(waits), Some(None));
+    assert_eq!(resolved(waits), Poll::Ready(None));
     assert_eq!(feed.push(PageRoute::Index), Err(RouterError::Disposed));
     app.go("/");
     assert_eq!(app.stack(), ["/"], "a new shell has nothing parked");
@@ -822,7 +826,7 @@ fn a_branch_that_a_popup_parks_comes_back_whole() {
     router.push(at("/search")).expect("a push");
     app.settle();
     assert_eq!(app.stack(), ["/search", "/search/item/2"]);
-    assert_eq!(resolved(waits), None);
+    assert_eq!(resolved(waits), Poll::Pending);
 }
 
 /// Edits whose routes navigate as they print, at whichever printing: each
@@ -930,4 +934,21 @@ fn a_branch_left_before_its_first_frame_shows_no_error() {
     assert_eq!(app.current(), ["search/"]);
     app.go("/user/7");
     assert_eq!(app.current(), ["user/"]);
+}
+
+#[test]
+fn runs_parked_inside_a_parked_run_leave_with_the_outer_shell() {
+    let mut app = App::open(&["/shop"]);
+    let waits = app.push_for_result("/shop/item/1");
+    app.go("/shop/sale");
+    app.go("/search");
+    assert_eq!(resolved(waits), Poll::Pending);
+    assert_eq!(
+        app.all(),
+        ["/search", "/shop/sale", "/shop", "/shop/item/1"]
+    );
+    let inside = app.run("new");
+    app.replace("/about");
+    assert_eq!(app.all(), ["/about"]);
+    assert_eq!(inside.push(PageRoute::Index), Err(RouterError::Disposed));
 }

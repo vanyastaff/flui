@@ -39,7 +39,8 @@ use crate::navigator::{Navigator, NavigatorHandle, RouteAnimation, RouteTransiti
 /// shows that one's shell, whose own `Outlet` shows its pages. A navigation to
 /// another branch keeps the stack it leaves; `go` or `push` to a branch's root
 /// brings back the stack it was left with, and to a location inside it opens
-/// that location instead. The pages of a branch that comes back are built
+/// that location instead, as a `push_for_result` does for its own page. The
+/// pages of a branch that comes back are built
 /// again.
 ///
 /// `C` is the child route type of the `#[nest]` variant. An `Outlet<C>`

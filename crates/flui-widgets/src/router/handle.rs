@@ -254,6 +254,11 @@ impl<R: Routable> RouterHandle<R> {
     /// when the guard does not admit that either. A stack the guard admits stays
     /// as it is, its popups included.
     ///
+    /// The entries of the branches that a `#[nest("/", branches)]` variant does
+    /// not show are asked about next. The first of a branch the guard does not
+    /// admit, or redirects, leaves it with those above it, and the router goes
+    /// nowhere for it: the answer is [`Recheck::Cut`].
+    ///
     /// A handle of a run asks about the router's whole stack too, and may do so
     /// while another entry is above the run.
     ///
