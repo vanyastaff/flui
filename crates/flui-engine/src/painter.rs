@@ -1826,6 +1826,7 @@ pub(crate) mod walk_scratch;
 pub(crate) use walk_scope::{ClipFrame, WalkScope};
 mod draw;
 mod filter_demand;
+mod filter_plan;
 mod image_filter;
 mod layer;
 mod mask_blur;
