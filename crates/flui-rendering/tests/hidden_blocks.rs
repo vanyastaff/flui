@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect, Size};
 use flui_foundation::{RenderId, Variable};
-use flui_rendering::RenderUpdateImpact;
+use flui_rendering::{RenderError, RenderUpdateImpact};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{BoxHitTestContext, BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::BoxParentData;
@@ -30,6 +30,8 @@ type Draw = Rc<dyn Fn(&mut PaintContext<'_, Variable>)>;
 pub(crate) struct Column {
     pub(crate) pitch: f64,
     pub(crate) draw: Draw,
+    /// Whether its layout ends with an error, its rows placed or not.
+    fails: bool,
 }
 
 impl Column {
@@ -40,6 +42,7 @@ impl Column {
         Self {
             pitch,
             draw: Rc::new(draw),
+            fails: false,
         }
     }
 }
@@ -68,6 +71,9 @@ impl RenderBox for Column {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
+        if self.fails {
+            return Err(RenderError::contract_violation("Column", "asked to fail"));
+        }
         let mut top = 0.0;
         for i in 0..ctx.child_count() {
             let _ = ctx.layout_child(i, BoxConstraints::loose(Size::new(100.0, 50.0)))?;
@@ -292,6 +298,25 @@ pub(crate) fn a_row_a_new_pixel_ratio_brings_into_view_shows() {
     page.owner.set_device_pixel_ratio(ratio);
     // The row draws from 30 above the 70 it is at.
     assert_eq!(page.frame().0, [0.0, 20.0, 40.0, 40.0]);
+}
+
+/// Rows that change places in a frame whose layout of their column fails are painted by where they
+/// stand, and not by the reach of the rows that stood in their slots.
+///
+/// Fails against blocks that outlive a change of the parent's child list: no layout is committed to
+/// tell them apart, and the row that was in view is stepped over in the block of the one it changed
+/// places with.
+pub(crate) fn a_row_that_changed_places_before_a_failed_layout_shows() {
+    let mut page = Page::new(40, paint_rows);
+    assert_eq!(page.frame().0, [0.0, 20.0, 40.0]);
+    update_render_object::<Column>(&mut page.owner, page.column, |column| {
+        column.fails = true;
+        RenderUpdateImpact::LAYOUT
+    });
+    let mut rows = page.rows.clone();
+    rows.swap(0, 20);
+    assert!(page.owner.set_render_children(page.column, &rows));
+    assert_eq!(page.frame().0, [20.0, 40.0, 0.0]);
 }
 
 /// Paints every row, first to last.
