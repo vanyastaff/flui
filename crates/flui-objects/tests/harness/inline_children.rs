@@ -822,7 +822,7 @@ pub(super) fn harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut()
     let text = |max_lines, overflow| {
         paragraph(vec![
             words("ask "),
-            TextSpan::with_children(vec![widget(), words(" Ada Lovelace")])
+            TextSpan::with_children(vec![widget(), words("Ada Lovelace")])
                 .with_link("app://ada")
                 .into(),
         ])
@@ -844,7 +844,7 @@ pub(super) fn harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut()
     };
     let chip = || vec![Chip::new(20.0, 10.0)];
     let whole = shown(text(Some(1), TextOverflow::Clip), chip(), 1000.0);
-    assert_eq!(links(&whole), [Some(" Ada Lovelace".to_owned())]);
+    assert_eq!(links(&whole), [Some("Ada Lovelace".to_owned())]);
 
     let past = rect_of(&whole, "c0").right();
     for (name, max_lines, overflow, width) in [
