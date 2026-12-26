@@ -109,7 +109,7 @@ impl<R: Routable> RouterShared<R> {
     /// The runs an edit that puts `route` in the place of `near` keeps: those
     /// down to the innermost branched one `route` continues, whose shell stays
     /// whatever branch it goes to.
-    pub(super) fn branched_runs(&self, route: &R, near: &RouterEntry<R>) -> RunPath {
+    pub(super) fn branched_runs(route: &R, near: &RouterEntry<R>) -> RunPath {
         let (mut value, mut other): (&dyn NestedValue, &dyn NestedValue) = (route, &*near.route);
         let mut held = 0;
         if is_branched(route) {

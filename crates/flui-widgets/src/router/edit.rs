@@ -251,7 +251,7 @@ impl<R: Routable> RouterShared<R> {
         self.require_current(within)?;
         let entries = self.entries();
         let held = held_within(entries.0.last(), within);
-        let held = self.held_beside(&route, entries.0.last(), held);
+        let held = Self::held_beside(&route, entries.0.last(), held);
         let mut next = RouterRetiredValues(entries.0.clone());
         next.0.pop();
         if returning.0.is_empty() {
@@ -262,8 +262,8 @@ impl<R: Routable> RouterShared<R> {
 
     /// `held`, or the branched runs of `near` that an entry for `route` in its
     /// place keeps, when those are more.
-    fn held_beside(&self, route: &R, near: Option<&RouterEntry<R>>, held: RunPath) -> RunPath {
-        let branched = near.map_or_default(|near| self.branched_runs(route, near));
+    fn held_beside(route: &R, near: Option<&RouterEntry<R>>, held: RunPath) -> RunPath {
+        let branched = near.map_or_default(|near| Self::branched_runs(route, near));
         if branched.len() > held.len() {
             branched
         } else {
@@ -529,7 +529,7 @@ impl<R: Routable> RouterShared<R> {
         let near = self.stack.borrow().get(kept).cloned();
         let held = held_within(self.top_entry().as_ref(), within);
         let held = match target.0.get(matched) {
-            Some(first) => self.held_beside(first, near.as_ref(), held),
+            Some(first) => Self::held_beside(first, near.as_ref(), held),
             None => held,
         };
         let (next, leaving) = {

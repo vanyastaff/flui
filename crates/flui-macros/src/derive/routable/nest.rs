@@ -123,7 +123,7 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
     // The child type is spelled here, so one with a branch that is no nest is
     // reported on the field.
     let branch = route.branches.then(|| {
-        quote! {
+        quote_spanned! {ty.span()=>
             fn branch(&self) -> ::core::option::Option<usize> {
                 <Self as #widgets::__derive::Nest<#marker>>::child(self)
                     .map(<#ty as #widgets::__derive::Branched>::branch)
