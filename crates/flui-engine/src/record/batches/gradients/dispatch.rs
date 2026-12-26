@@ -83,8 +83,10 @@ fn reserve_gradient_stops(segment: &mut DrawSegment, stops: &PackedRamp) -> Opti
         return None;
     }
     let current_len = segment.current_gradient_stops.len();
-    let total = current_len.saturating_add(stops.len());
-    if total > u32::MAX as usize {
+    let is_indexed =
+        (current_len.checked_add(stops.len())).is_some_and(|total| u32::try_from(total).is_ok());
+    if !is_indexed {
+        let total = current_len.saturating_add(stops.len());
         segment.record_limit("gradient stops per segment", total, u32::MAX as usize);
         return None;
     }
@@ -159,18 +161,19 @@ struct GradientDraw<'a> {
 
 impl GradientDraw<'_> {
     /// Adds the stops, the instance and its run to `segment`, whose clip table holds the clip of
-    /// the state at `clip_id`: the caller interned it, since it is the one that can seal.
-    fn record(&self, segment: &mut DrawSegment, clip_id: u32, blend: BlendMode) {
+    /// the state at `clip_id`: the caller interned it, since it is the one that can seal. Whether it
+    /// did: a refused draw leaves its failure on the segment instead.
+    fn record(&self, segment: &mut DrawSegment, clip_id: u32, blend: BlendMode) -> bool {
         if segment.recording_result().is_err() {
-            return;
+            return false;
         }
         let Some(stop_offset) = reserve_gradient_stops(segment, self.ramp) else {
-            return;
+            return false;
         };
         let Some(coverage) =
             gradient_coverage(segment, self.geometry, self.bounds, self.ramp.count())
         else {
-            return;
+            return false;
         };
         (self.ramp).append_to(&mut segment.current_gradient_stops, &mut segment.budget);
 
@@ -223,6 +226,7 @@ impl GradientDraw<'_> {
             self.single_coverage,
         );
         segment.record_run(run, self.state.clip_chain_ref());
+        true
     }
 
     /// Records the gradient in the open segment, for a mode the device draws in place.
@@ -252,7 +256,7 @@ impl GradientDraw<'_> {
         device_bounds: Rect<f64>,
     ) {
         target.seal();
-        let (isolated, ()) = target.segment.record_sibling(|isolated| {
+        let (isolated, recorded) = target.segment.record_sibling(|isolated| {
             let clip_id = if self.state.has_sdf_clip() {
                 (isolated.clip_table)
                     .intern(self.state.active_clip())
@@ -260,8 +264,11 @@ impl GradientDraw<'_> {
             } else {
                 0
             };
-            self.record(isolated, clip_id, BlendMode::SrcOver);
+            self.record(isolated, clip_id, BlendMode::SrcOver)
         });
+        if !recorded {
+            return;
+        }
         target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
             segment: isolated.seal(),
             mode,

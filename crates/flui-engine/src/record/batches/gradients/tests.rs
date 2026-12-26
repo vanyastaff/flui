@@ -158,9 +158,18 @@ fn a_gradient_no_shader_could_read_is_refused_by_what_fails() {
         focal: None,
         focal_radius: None,
     };
-    let sweep = |center: f64, end_angle: f64| Shader::SweepGradient {
+    // Two circles of one radius whose centres are `apart`.
+    let beside = |apart: f64| Shader::RadialGradient {
+        center: Offset::new(8.0, 0.0),
+        radius: 4.0,
+        ramp: ramp(),
+        tile_mode: TileMode::Clamp,
+        focal: Some(Offset::new(8.0 + apart, 0.0)),
+        focal_radius: Some(1.0),
+    };
+    let sweep = |center: f64, start_angle: f64, end_angle: f64| Shader::SweepGradient {
         center: Offset::new(center, 0.0),
-        start_angle: 0.0,
+        start_angle,
         end_angle,
         ramp: ramp(),
         tile_mode: TileMode::Clamp,
@@ -171,6 +180,8 @@ fn a_gradient_no_shader_could_read_is_refused_by_what_fails() {
     let small = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
     let wide = Rect::from_xywh(0.0, 0.0, 1e300, 16.0);
     let far = Rect::from_xywh(1e30, 0.0, 1e30, 16.0);
+    let long = Rect::from_xywh(0.0, 0.0, 1e37, 16.0);
+    let thin = Rect::from_xywh(0.0, 0.0, 1e-50, 16.0);
 
     for (shader, bounds, scale, refusal) in [
         (
@@ -186,6 +197,32 @@ fn a_gradient_no_shader_could_read_is_refused_by_what_fails() {
             unrepresentable("gradient projection"),
         ),
         (linear(16.0), wide, 1.0, unrepresentable("gradient payload")),
+        (solid(), wide, 1.0, unrepresentable("gradient payload")),
+        (solid(), thin, 1.0, unrepresentable("gradient payload")),
+        (
+            linear(0.02),
+            long,
+            1.0,
+            unrepresentable("gradient projection arithmetic"),
+        ),
+        (
+            radial(0.0, 1e-50),
+            small,
+            1.0,
+            unrepresentable("radial normalization"),
+        ),
+        (
+            beside(1e-12),
+            small,
+            1.0,
+            unrepresentable("radial equation"),
+        ),
+        (
+            sweep(0.0, 1.0, 1.0 + 1e-12),
+            small,
+            1.0,
+            unrepresentable("gradient angle span"),
+        ),
         (
             radial(0.0, f64::NAN),
             small,
@@ -200,13 +237,13 @@ fn a_gradient_no_shader_could_read_is_refused_by_what_fails() {
             unrepresentable("radial fragment coordinates"),
         ),
         (
-            sweep(0.0, f64::NAN),
+            sweep(0.0, 0.0, f64::NAN),
             small,
             1.0,
             non_finite("gradient angle"),
         ),
         (
-            sweep(1e300, 1.0),
+            sweep(1e300, 0.0, 1.0),
             small,
             1.0,
             unrepresentable("gradient payload"),
@@ -259,6 +296,8 @@ fn a_gradient_no_shader_could_read_is_refused_by_what_fails() {
             other => panic!("{name}: {other:?}"),
         }
         assert!(target.segment.current_gradient_stops.is_empty(), "{name}");
+        assert!(target.segment.runs.is_empty(), "{name}");
+        assert_eq!(target.segment.charged_footprint(), (0, 0), "{name}");
         assert!(target.order.is_empty(), "{name}");
     }
 }

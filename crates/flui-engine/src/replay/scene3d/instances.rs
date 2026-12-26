@@ -36,7 +36,7 @@ pub(super) struct SceneInstances {
     batcher: InstanceBatcher,
     /// The scene's uniforms, then its instances in batch order.
     region: Vec<u8>,
-    /// How many instances a batch holds.
+    /// How many instances the batches hold.
     placed: u32,
 }
 
@@ -122,6 +122,7 @@ impl SceneInstances {
     /// Drops the textures it holds.
     pub(super) fn release(&mut self) {
         self.materials.clear();
+        self.batcher.clear();
     }
 }
 

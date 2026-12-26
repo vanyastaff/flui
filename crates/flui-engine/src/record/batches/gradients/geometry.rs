@@ -359,6 +359,11 @@ pub(in crate::record::batches) fn packed_geometry(
                 focal: [0.0; 4],
             }
         }
+        // Its instance holds the box all the same.
+        Shader::Solid { .. } => {
+            packed_size(bounds)?;
+            return Ok(None);
+        }
         _ => return Ok(None),
     };
     Ok(Some(packed))
