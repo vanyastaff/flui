@@ -50,7 +50,7 @@ type Configure = Rc<dyn Fn(SliverTable) -> SliverTable>;
 ///   than its least height, it is as tall as its tallest cell. A row that would have no height is
 ///   48 logical pixels tall.
 /// - The columns are as wide as the first window of rows needs
-///   ([`SliverTable`](flui_sdk::widgets::SliverTable) says when they are measured again).
+///   ([`SliverTable`] says when they are measured again).
 ///   [`widest`](Self::widest) names wider values of rows that come later.
 /// - Not every row is built, so the application says what the heading checkbox shows, by
 ///   [`selection`](Self::selection), and selects them all, by [`on_select_all`](Self::on_select_all).

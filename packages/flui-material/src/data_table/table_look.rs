@@ -1,4 +1,4 @@
-//! What the rows of a data table look like, whether they are all built ([`DataTable`]) or only
+//! What the rows of a data table look like, whether they are all built ([`DataTable`](crate::DataTable)) or only
 //! those near the window ([`SliverDataTable`](crate::SliverDataTable)).
 
 use std::rc::Rc;
@@ -196,7 +196,7 @@ impl TableLook {
 
     /// A heading cell: the column's label, end-aligned when [`DataColumn::numeric`] and
     /// start-aligned otherwise, at the resolved heading text style and row height (sorting arrow
-    /// omitted: see [`DataTable`]'s docs).
+    /// omitted: see [`DataTable`](crate::DataTable)'s docs).
     fn heading_cell(&self, column: &DataColumn, padding: EdgeInsets) -> BoxedView {
         let style = &self.style;
         let mut text =
@@ -220,7 +220,7 @@ impl TableLook {
 
     /// A data cell: the cell's child, end-aligned when [`DataColumn::numeric`] and start-aligned
     /// otherwise, at the resolved data text style and row height range, wrapped in an [`InkWell`]
-    /// when the cell or its row is tappable (edit icon and placeholder omitted, see [`DataTable`]).
+    /// when the cell or its row is tappable (edit icon and placeholder omitted, see [`DataTable`](crate::DataTable)).
     fn data_cell(
         &self,
         cell: &DataCell,
@@ -273,7 +273,7 @@ pub(super) struct SelectAll {
 // (mirrors `crate::divider::resolve_style`).
 // =============================================================================
 
-/// [`DataTable`]'s theme-resolved geometry/color/text-style: see
+/// [`DataTable`](crate::DataTable)'s theme-resolved geometry/color/text-style: see
 /// [`resolve_style`]'s doc comment for the cascade.
 pub(super) struct ResolvedDataTableStyle {
     pub(super) decoration: Option<BoxDecoration>,
@@ -282,7 +282,7 @@ pub(super) struct ResolvedDataTableStyle {
     /// states", which is `Some` wrapping a property that itself returns
     /// `None`). Used BOTH for each row's background (with the M3 selected-row
     /// default layered under it) and for the row `InkWell`'s overlay color
-    /// (WITHOUT that default: see [`DataTable`]'s docs' overlay note).
+    /// (WITHOUT that default: see [`DataTable`](crate::DataTable)'s docs' overlay note).
     pub(super) data_row_color: Option<RowColorProperty>,
     /// The M3 default row-color resolver: `Selected` -> `primary@8%`, else
     /// no color. Always present (unlike `data_row_color`).
@@ -556,7 +556,7 @@ fn row_border_side(color_scheme: &ColorScheme, thickness: f64) -> BorderSide {
 }
 
 /// A [`TableRow`]'s background/border decoration: a bottom border when
-/// [`DataTable::show_bottom_border`] is set, else a top border for every row
+/// [`DataTable::show_bottom_border`](crate::DataTable::show_bottom_border) is set, else a top border for every row
 /// EXCEPT `row_index == 0` (the heading row never gets a top border), else no
 /// border at all.
 fn row_decoration(

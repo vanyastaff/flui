@@ -33,7 +33,7 @@ pub use sliver::{RowSelection, SliverDataTable};
 use table_look::{SelectAll, TableLook, TableOptions};
 
 /// A row-selection toggle: fires with the row's next `selected` value.
-/// `Rc`-based (owner-local, per ADR-0027) — matches [`InkWell`]'s own
+/// `Rc`-based (owner-local, per ADR-0027), as [`InkWell`](crate::InkWell)'s own
 /// callback shape.
 type RowSelectCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, bool)>;
 /// A cell tap handler.
@@ -67,7 +67,7 @@ impl DataColumn {
     }
 
     /// Marks this column's cell contents as numeric: aligned to the end edge
-    /// of the ambient [`Directionality`] instead of its start edge, and
+    /// of the ambient [`Directionality`](flui_sdk::widgets::Directionality) instead of its start edge, and
     /// excluded from the "only text column gets flex" heuristic.
     #[must_use]
     pub fn numeric(mut self, numeric: bool) -> Self {
@@ -253,7 +253,7 @@ impl DataRow {
 ///
 /// # Direction
 ///
-/// The ambient [`Directionality`] orders the columns from its start edge, so the
+/// The ambient [`Directionality`](flui_sdk::widgets::Directionality) orders the columns from its start edge, so the
 /// checkbox column leads on the right in RTL, and each cell's padding and
 /// alignment name the start and end edges rather than left and right.
 ///
@@ -267,9 +267,9 @@ impl DataRow {
 /// selectable row whose `selected` differs from the new value is toggled.
 ///
 /// Assistive technology hears the heading checkbox as the ambient
-/// [`WidgetsLocalizations::select_all_button_label`]
+/// [`WidgetsLocalizations::select_all_button_label`](flui_sdk::widgets::WidgetsLocalizations::select_all_button_label)
 /// ("Select all") and each row's as
-/// [`WidgetsLocalizations::select_row_label`]
+/// [`WidgetsLocalizations::select_row_label`](flui_sdk::widgets::WidgetsLocalizations::select_row_label)
 /// with the row's 1-based place below the heading ("Select row 1"). Flutter 3.50.1's
 /// `DataTable` leaves both unnamed (`_buildCheckbox`), so a reader announced a bare checkbox.
 ///
