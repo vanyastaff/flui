@@ -269,7 +269,7 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     // leave both at zero.
     if hal_total > 0 {
         assert_eq!(
-            memory.holder(MemoryHolderKind::MultisampleAttachments),
+            memory.holder(MemoryHolderKind::PassAttachments),
             1024 * 1024 * 4 * 4,
             "the path's edges take a four-sample pass over the whole target"
         );

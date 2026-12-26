@@ -26,7 +26,9 @@ use crate::navigator::{NavigatorHandle, RouteResult};
 /// `Router::<C>::of(ctx)` answers a handle of the shell's **run**, the
 /// consecutive entries of one `#[nest]` variant with one printed prefix
 /// (ADR-0443 §2). It reads the run's child values and moves the run's entries
-/// and no other: a push stays in the run whatever the outer route type is.
+/// and no other: a push stays in the run whatever the outer route type is. An
+/// edit the router's [guard](super::Router::guard) redirects is the whole
+/// stack's, and may leave the run.
 /// While another entry is above the run, every edit answers
 /// [`RouterError::NotCurrent`] and moves nothing; once the run has left the
 /// stack, [`RouterError::Disposed`], and the reads answer the value its shell
@@ -85,6 +87,9 @@ impl<R: Routable> RouterHandle<R> {
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Refused`], [`RouterError::RedirectLoop`] and
+    /// [`RouterError::InGuard`] come from the router's
+    /// [guard](super::Router::guard).
     pub fn push(&self, route: R) -> Result<(), RouterError> {
         self.push_for_result::<()>(route).map(drop)
     }
@@ -107,12 +112,17 @@ impl<R: Routable> RouterHandle<R> {
     /// resolves to `Ok(None)` when it leaves: a [`pop_with`](Self::pop_with)
     /// that takes it delivers no value. A page whose `Outlet` another replaces
     /// resolves to `Ok(None)` at that replacement, though its entry stays.
+    /// A push the guard redirects resolves with what the page it is sent to
+    /// leaves with.
     ///
     /// # Errors
     ///
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Refused`], [`RouterError::RedirectLoop`] and
+    /// [`RouterError::InGuard`] come from the router's
+    /// [guard](super::Router::guard).
     pub fn push_for_result<T: 'static>(&self, route: R) -> Result<RouteResult<T>, RouterError> {
         let mut pushed = PushedResult::new();
         self.core.push(route, &mut pushed)?;
@@ -134,6 +144,9 @@ impl<R: Routable> RouterHandle<R> {
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
     /// and [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Refused`], [`RouterError::RedirectLoop`] and
+    /// [`RouterError::InGuard`] come from the router's
+    /// [guard](super::Router::guard).
     pub fn replace(&self, route: R) -> Result<(), RouterError> {
         self.core.replace(route)
     }
@@ -143,13 +156,14 @@ impl<R: Routable> RouterHandle<R> {
     /// top entry, else the top page.
     ///
     /// Answers `Ok(false)` and leaves the stack as it is when the only thing left is one
-    /// page: a Router always has a location, so it never empties the stack.
+    /// page: a Router keeps its last page.
     ///
     /// # Errors
     ///
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
-    /// and [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// and [`RouterError::DuringBuild`] while its UI runtime builds,
+    /// or [`RouterError::InGuard`] while its guard decides an edit.
     pub fn pop(&self) -> Result<bool, RouterError> {
         self.core.pop(&mut NavigatorHandle::pop)
     }
@@ -168,7 +182,8 @@ impl<R: Routable> RouterHandle<R> {
     ///
     /// [`RouterError::Disposed`] once the router has unmounted or the run has
     /// left, [`RouterError::NotCurrent`] while another entry is above the run,
-    /// and [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// and [`RouterError::DuringBuild`] while its UI runtime builds,
+    /// or [`RouterError::InGuard`] while its guard decides an edit.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, RouterError> {
         let mut value = Some(value);
         self.core
@@ -195,22 +210,27 @@ impl<R: Routable> RouterHandle<R> {
     /// route (the stack is then unchanged), [`RouterError::Disposed`] once the
     /// router has unmounted or the run has left, [`RouterError::NotCurrent`]
     /// while another entry is above the run, and
-    /// [`RouterError::DuringBuild`] while its UI
-    /// runtime builds.
+    /// [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Refused`], [`RouterError::RedirectLoop`] and
+    /// [`RouterError::InGuard`] come from the router's
+    /// [guard](super::Router::guard).
     pub fn go(&self, location: &str) -> Result<(), RouterError> {
         self.core.go(location)
     }
 
-    /// The current location: the top route's path.
+    /// The current location: the top route's path. `None` while the stack is
+    /// empty, which it is only when the router's [guard](super::Router::guard) admitted nothing to
+    /// open.
     #[must_use]
-    pub fn location(&self) -> RoutePath {
+    pub fn location(&self) -> Option<RoutePath> {
         self.core.location()
     }
 
-    /// The top route. Its `Clone` runs after the router's stack is released,
-    /// so it may drive this router.
+    /// The top route; `None` while the stack is empty, as for
+    /// [`location`](Self::location). Its `Clone` runs after the router's stack is
+    /// released, so it may drive this router.
     #[must_use]
-    pub fn current(&self) -> R {
+    pub fn current(&self) -> Option<R> {
         self.core.current()
     }
 
@@ -276,4 +296,34 @@ pub enum RouterError {
     /// edit would move entries the user does not see. Nothing moved.
     #[error("the run this handle names is not on top of the Router's stack")]
     NotCurrent,
+    /// The router's [guard](super::Router::guard) refused an entry the edit
+    /// adds. No entry moved.
+    #[error("the Router's guard refuses {to}")]
+    Refused {
+        /// The location of the entry.
+        to: RoutePath,
+    },
+    /// The router's guard redirected the edit more than five times, or back to
+    /// a location it was at. No entry moved.
+    #[error("the Router's guard redirects in a loop: {}", Chain(chain))]
+    RedirectLoop {
+        /// The locations the edit was sent to, its own first.
+        chain: Vec<RoutePath>,
+    },
+    /// The edit was made by the router's guard, while it decides another one.
+    #[error("a Router was edited by its own guard")]
+    InGuard,
+}
+
+/// The locations of a [`RouterError::RedirectLoop`], in order.
+struct Chain<'a>(&'a [RoutePath]);
+
+impl fmt::Display for Chain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, path) in self.0.iter().enumerate() {
+            let arrow = if at == 0 { "" } else { " -> " };
+            write!(f, "{arrow}{path}")?;
+        }
+        Ok(())
+    }
 }
