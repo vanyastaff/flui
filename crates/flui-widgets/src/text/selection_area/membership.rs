@@ -25,10 +25,10 @@ pub(in crate::text) struct SelectionMembership {
 
 impl SelectionMembership {
     /// Brings `held` to the area around `ctx`, and depends on it: joins the
-    /// area, moves over from another with the same entry, takes its place in the text around it, or
-    /// leaves where
-    /// there is none. A text that joins publishes its paragraph's id in
-    /// `anchor` when it has one, and in an anchor of its own otherwise.
+    /// area, moves over from another with the same entry, takes its place in
+    /// the text around it, or leaves where there is none. A text that joins
+    /// publishes its paragraph's id in `anchor` when it has one, and in an
+    /// anchor of its own otherwise.
     pub(in crate::text) fn follow(
         held: &mut Option<Self>,
         anchor: Option<&SubtreeAnchor>,
