@@ -30,8 +30,8 @@ use flui_interaction::{
     binding::GestureBinding,
     gesture::{
         DoubleTapGestureRecognizer, DragAxis, DragGestureRecognizer, GestureEndReason,
-        GestureRecognizer, LongPressGestureRecognizer, MultiDragAxis, MultiDragEndDetails,
-        MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails,
+        GestureRecognizer, HoldGestureRecognizer, LongPressGestureRecognizer, MultiDragAxis,
+        MultiDragEndDetails, MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails,
         MultiTapGestureRecognizer, ScaleGestureRecognizer, TapAndDragGestureRecognizer,
         TapGestureRecognizer,
     },
@@ -477,6 +477,78 @@ fn assert_drag_terminal_callback_admits_the_next_contact_once(started: bool) {
         Some(&(GestureEndReason::Completed, at(340.0, 30.0)))
     );
     assert!(arena.is_empty());
+}
+
+/// A second press another member already owns, such as a hold on moving content, ends the double
+/// tap that waited for it, and the next double tap is heard.
+///
+/// Red-check: leave the attempt waiting when the arena refuses its second Down, and no later press
+/// is taken.
+fn a_refused_second_press_ends_the_double_tap_that_waited() {
+    let mut lane = Lane::new();
+    let hold = HoldGestureRecognizer::builder(lane.arena.clone()).build();
+    let (moving, taken) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (gate, takes) = (Rc::clone(&moving), Rc::clone(&taken));
+    let member = Rc::clone(&hold);
+    lane.binding
+        .pointer_router()
+        .add_global_handler(Rc::new(move |event| {
+            let dispatch = PointerDispatch::at_root(event);
+            if !matches!(event, PointerEvent::Down(_)) {
+                member.handle_event(dispatch);
+            } else if gate.get() {
+                takes.set(true);
+                member.add_pointer(dispatch);
+            }
+        }));
+    let (doubles, cancels) = (counter(), counter());
+    let (d, c) = (Rc::clone(&doubles), Rc::clone(&cancels));
+    let failing = Rc::new(Cell::new(false));
+    let fails = Rc::clone(&failing);
+    let double_tap = DoubleTapGestureRecognizer::builder(lane.arena.clone())
+        .on_double_tap(move |_| d.set(d.get() + 1))
+        .on_double_tap_cancel(move |_| {
+            c.set(c.get() + 1);
+            assert!(!fails.get(), "cancel failed");
+        })
+        .build();
+    lane.join(&double_tap);
+    let (touch, spot) = (PointerKind::Touch, at(10.0, 10.0));
+
+    click(&lane, id(2), spot, touch);
+    lane.frames(80);
+    moving.set(true);
+    click(&lane, id(3), spot, touch);
+    moving.set(false);
+    assert!(taken.get(), "premise: the hold took that press");
+    assert_eq!((doubles.get(), cancels.get()), (0, 1));
+    assert!(lane.arena.is_empty(), "nothing of the first press is held");
+
+    let double = |first: u64| {
+        for pointer in [first, first + 1] {
+            click(&lane, id(pointer), spot, touch);
+            lane.frames(80);
+        }
+    };
+    double(4);
+    assert_eq!((doubles.get(), cancels.get()), (1, 1));
+
+    // The callback that hears it may panic: its failure is the press's, and the attempt still ends.
+    lane.frames(600);
+    click(&lane, id(6), spot, touch);
+    lane.frames(80);
+    moving.set(true);
+    failing.set(true);
+    let press = down(id(7), spot, touch);
+    let failure = catch_unwind(AssertUnwindSafe(|| lane.send(&press)));
+    moving.set(false);
+    failing.set(false);
+    let failure = failure.expect_err("the cancel callback's failure");
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"cancel failed"));
+    lane.send(&up(id(7), spot, touch));
+    double(8);
+    assert_eq!((doubles.get(), cancels.get()), (2, 2));
+    assert!(lane.arena.is_empty());
 }
 
 fn other_finger_does_not_complete_a_double_tap_contact() {
@@ -1575,6 +1647,10 @@ fn gesture_lifecycle_matrix() {
         (
             "second_finger_leaves_a_long_press_alone",
             second_finger_leaves_a_long_press_alone,
+        ),
+        (
+            "a_refused_second_press_ends_the_double_tap_that_waited",
+            a_refused_second_press_ends_the_double_tap_that_waited,
         ),
         (
             "other_finger_does_not_complete_a_double_tap_contact",

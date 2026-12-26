@@ -1388,12 +1388,11 @@ impl FramePainter {
             .push(crate::record::command_ir::DrawItem::Spatial(op));
     }
 
-    /// Replays `list` over `background`, then `custom_shader` over the whole surface, into a
-    /// `width` x `height` offscreen recorded apart from the frame.
+    /// Records `record_body` over `background`, then `custom_shader` over the whole of `map`'s
+    /// content, into an offscreen recorded apart from the frame.
     pub(crate) fn record_isolated_2d_surface(
         &mut self,
-        width: u32,
-        height: u32,
+        map: &scene3d::SurfaceMap,
         background: flui_painting::styling::Color,
         custom_shader: Option<&flui_painting::paint::FragmentShader>,
         record_body: impl FnOnce(&mut FramePainter),
@@ -1411,27 +1410,23 @@ impl FramePainter {
             }
         }
 
-        let open = self.open_isolation(width, height);
+        let open = self.open_isolation(map.texels.0, map.texels.1);
         let guard = IsolationGuard {
             painter: self,
             open: Some(open),
         };
-        let full_rect = flui_foundation::geometry::Rect::from_xywh(
-            0.0,
-            0.0,
-            f64::from(width),
-            f64::from(height),
-        );
+        guard.painter.state.concat(&map.to_texels, map.motion);
+        guard.painter.validate_current_transform();
         if !background.is_transparent() {
             guard
                 .painter
-                .draw_rect(full_rect, &flui_painting::paint::Paint::fill(background));
+                .draw_rect(map.content, &flui_painting::paint::Paint::fill(background));
         }
         record_body(guard.painter);
         if let Some(frag) = custom_shader {
             let paint = flui_painting::paint::Paint::fill(flui_painting::styling::Color::WHITE)
                 .with_shader(flui_painting::paint::Shader::fragment(frag.clone()));
-            guard.painter.draw_rect(full_rect, &paint);
+            guard.painter.draw_rect(map.content, &paint);
         }
         let mut guard = guard;
         let open = guard

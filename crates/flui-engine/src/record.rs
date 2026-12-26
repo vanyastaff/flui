@@ -7,6 +7,7 @@ pub(crate) mod batches;
 pub(crate) mod blur_plan;
 pub(crate) mod budget;
 pub(crate) mod cache;
+pub(crate) mod card_window;
 pub(crate) mod clip_chain;
 pub(crate) mod clip_contour;
 pub(crate) mod clip_geometry;
