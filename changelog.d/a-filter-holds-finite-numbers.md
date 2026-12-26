@@ -25,8 +25,8 @@
 ### Fixed
 
 - **`flui-engine`**: a backdrop filter whose blur or morphology is turned or sheared off the device axes,
-  and a filter chain with one after such a transform step, is drawn by the kernel on the axes that bounds
-  it; its layer was left out of the frame. A length too large for the pass, or too small for an `f32`, no
+  and a filter chain with one after such a transform step, is drawn, a morphology by the box around its
+  kernel; its layer was left out of the frame. A length too large for the pass, or too small for an `f32`, no
   longer leaves the layer out either
   ([ADR-0447](/docs/adr/ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md)).
 - **`flui-layer`**: the damage around a backdrop's morphology under a turn covers the box the renderer

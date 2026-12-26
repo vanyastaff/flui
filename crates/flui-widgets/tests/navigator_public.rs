@@ -626,7 +626,7 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
     //    route keeps the stack and the caller's result has nowhere to go, so this
     //    is the one arm where "the request was dealt with" and "your value was
     //    discarded" are true at once. It is also the row carrying an observable
-    //    `Drop`: the arm runs under the history guard, so the proof that matters
+    //    `Drop`: the hook hears the refusal under the history guard, so what matters
     //    is that the value's `Drop` ran and the navigator still works afterwards.
     let vetoed_drops = Arc::new(AtomicUsize::new(0));
     let vetoed = flui_testing::log_capture::capture(|| {
@@ -634,11 +634,18 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
         let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         handle.seed_initial(page(&built, "/"));
         let mut laid = lay_out(Navigator::new(handle.clone()), loose(400.0));
-        handle.push(VetoingRoute::new());
+        let route = VetoingRoute::new();
+        let refusals = Rc::clone(&route.refusals);
+        handle.push(route);
         laid.tick();
         assert!(
             handle.maybe_pop_with(DropCounter::new(&vetoed_drops)),
-            "a veto HANDLES the request — it just does not pop"
+            "a veto HANDLES the request: it just does not pop"
+        );
+        assert_eq!(
+            *refusals.borrow(),
+            [(flui_widgets::PopOutcome::Refused, true)],
+            "the route hears it, with the value lent"
         );
         laid.tick();
         assert_eq!(
@@ -698,6 +705,8 @@ pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
 struct VetoingRoute {
     settings: RouteSettings,
     builder: RouteContentBuilder,
+    /// Each pop its hook heard of, and whether a value was lent.
+    refusals: Rc<RefCell<Vec<(flui_widgets::PopOutcome, bool)>>>,
 }
 
 impl VetoingRoute {
@@ -705,6 +714,7 @@ impl VetoingRoute {
         Self {
             settings: RouteSettings::named("vetoing"),
             builder: Rc::new(|_ctx| SizedBox::new(10.0, 10.0).into_view().boxed()),
+            refusals: Rc::default(),
         }
     }
 }
@@ -714,6 +724,14 @@ impl Route for VetoingRoute {
 
     fn settings(&self) -> &RouteSettings {
         &self.settings
+    }
+
+    fn on_pop_invoked(
+        &mut self,
+        outcome: flui_widgets::PopOutcome,
+        result: Option<&dyn std::any::Any>,
+    ) {
+        self.refusals.borrow_mut().push((outcome, result.is_some()));
     }
 
     fn vetoes_pop(&self) -> bool {

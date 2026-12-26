@@ -59,10 +59,11 @@ pub(crate) struct LeavingResult {
     pub(crate) route: RouteId,
     /// The type its `Output` is.
     pub(crate) expected: ResultType,
+    /// `None` when the result completed already, as its navigator unmounted.
+    /// Before `value`, so a value nobody takes drops after the result ends.
+    pub(crate) awaited: Option<Box<dyn AwaitedResult>>,
     /// What it was popped with, or the route's own fallback.
     pub(crate) value: Option<AnyResult>,
-    /// `None` when the result completed already, as its navigator unmounted.
-    pub(crate) awaited: Option<Box<dyn AwaitedResult>>,
 }
 
 impl LeavingResult {

@@ -6,8 +6,10 @@ use super::{FilterLength, ImageFilter, TileMode};
 /// above it takes to the surface with the input, and device pixels, which no map above it scales.
 ///
 /// It holds under any affine map: the input, moved by the filter's magnifiers where it has any, grown
-/// by the lengths, mapped, and then grown by the pixels, covers all a renderer draws of the filter
-/// there. A magnifier moves its input about its own centre, which the reach does not say.
+/// by the lengths, mapped, and then grown by the pixels, covers all a renderer shows of the filter
+/// there: a blur off the device's axes reads further ([`BlurKernel::reach`](super::BlurKernel::reach)),
+/// and what it draws past five sigma is under a level of 255. A magnifier moves its input about its own
+/// centre, which the reach does not say.
 ///
 /// ```
 /// use flui_painting::paint::{FilterLength, ImageFilter};
@@ -168,7 +170,7 @@ fn power_of_two_above(length: f64) -> f64 {
 }
 
 impl ImageFilter {
-    /// The lengths of its sigma a renderer's blur reaches at most, a device pixel aside:
+    /// The lengths of its sigma a renderer's blur along the device's axes reaches at most, a device pixel aside:
     /// [`BlurAxis::reach`](super::BlurAxis::reach) of a sigma is within that many of it and one
     /// more pixel, since a kernel is rounded up to whole pixels.
     pub const BLUR_REACH_PER_SIGMA: f64 = 5.0;

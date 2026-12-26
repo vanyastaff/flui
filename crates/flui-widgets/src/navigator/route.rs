@@ -361,8 +361,8 @@ pub trait Route: 'static {
     fn did_change_previous(&mut self, previous: Option<RouteId>) {}
 
     /// A pop was attempted, and `outcome` says how it ended. `result` is the
-    /// value the route left with, lent before it reaches whoever awaits it;
-    /// `None` when it left with none, and when the pop was refused.
+    /// value the route left with, lent before it reaches whoever awaits it, or
+    /// the one a refused pop would have left with; `None` when there is none.
     ///
     /// # Runs inside the flush, under the navigator's history borrow
     ///

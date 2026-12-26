@@ -35,6 +35,7 @@ pub(crate) mod shared_scissors;
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
+    blur_kernel,
 };
 
 pub(crate) use shader_fills::{
