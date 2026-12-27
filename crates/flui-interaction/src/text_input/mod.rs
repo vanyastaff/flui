@@ -1701,8 +1701,9 @@ impl TextInputHandle {
     /// # Errors
     ///
     /// [`TextInputError::Closed`] or [`TextInputError::OwnerGone`] once the
-    /// presentation is closing or gone, and [`TextInputError::Unsupported`]
-    /// when it has no platform text input.
+    /// presentation is closing or gone, [`TextInputError::Unsupported`]
+    /// when it has no platform text input, and [`TextInputError::Superseded`]
+    /// when a re-entrant `attach` admits a newer client first.
     pub fn attach(&self, client: TextInputClient) -> Result<ClientToken, TextInputError> {
         match self.owner() {
             Ok(owner) => owner.attach(client),
