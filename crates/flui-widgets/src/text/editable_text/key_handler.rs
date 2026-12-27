@@ -137,6 +137,8 @@ pub(super) struct KeyRules {
     pub(super) platform: Rc<Cell<TargetPlatform>>,
     /// The direction of the field's text.
     pub(super) direction: Rc<Cell<TextDirection>>,
+    /// Whether the field shows a mask in place of its text.
+    pub(super) obscure: Rc<Cell<bool>>,
     /// The keys that act by the lines of the field.
     pub(super) line_keys: LineKeys,
 }
@@ -159,6 +161,9 @@ impl KeyRules {
             return result;
         }
         let by_word = is_word_jump_modifier(modifiers, platform);
+        if by_word && self.obscure.get() {
+            return obscured_word_key(controller, key, modifiers, platform, direction);
+        }
         match key {
             // The platform's word-jump modifier + Backspace deletes the
             // word behind the caret rather than one character:
@@ -226,6 +231,38 @@ impl KeyRules {
         }
         KeyEventResult::Handled
     }
+}
+
+/// A word key in an obscured field, whose whole text is one word: a stop inside it would show
+/// where the words of a password begin and end.
+///
+/// An arrow without Shift leaves a selection as the platform's own word arrow does: Apple goes on
+/// from it, the others stop at its edge.
+fn obscured_word_key(
+    controller: &TextEditingController,
+    key: NamedKey,
+    modifiers: Modifiers,
+    platform: TargetPlatform,
+    direction: TextDirection,
+) -> KeyEventResult {
+    match key {
+        NamedKey::Backspace => controller.delete(|_text, caret| 0..caret),
+        NamedKey::Delete => controller.delete(|text, caret| caret..text.len()),
+        NamedKey::ArrowLeft | NamedKey::ArrowRight => {
+            let toward_start = (key == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
+            let extend = modifiers.contains(Modifiers::SHIFT);
+            let stops_at_edge = !extend && !is_apple(platform) && controller.has_selection();
+            let to = match (toward_start, stops_at_edge) {
+                (true, true) => controller.selection().start,
+                (true, false) => 0,
+                (false, true) => controller.selection().end,
+                (false, false) => controller.text_len(),
+            };
+            controller.move_caret_to(TextPosition::downstream(to), extend);
+        }
+        _ => return KeyEventResult::Ignored,
+    }
+    KeyEventResult::Handled
 }
 
 /// Option+Left and Option+Right on Apple platforms: to the start of the word before the caret or

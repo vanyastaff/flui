@@ -1721,12 +1721,23 @@ the two intent types and an ancestor mapping never replaces them.
 
 ### Text from outside keeps the line breaks the field takes
 
-**Choice:** a paste and assistive technology's text pass one function
-(`admitted`, `editable_text/line_keys.rs`): a field of one line drops `\r` and
+**Choice:** a paste, assistive technology's text and what an input method writes pass one
+function (`admitted`, `editable_text/line_keys.rs`): a field of one line drops `\r` and
 `\n`, and a field of many lines stores each `\r\n` and `\r` as `\n`, so one
-Backspace removes a break whatever system the text came from. **Tests:**
+Backspace removes a break whatever system the text came from. An input method's session keeps
+its own offsets to its end: the store admits the breaks as it writes the session back, and the
+platform then hears of the text the field holds. **Tests:**
+`an_input_method_brings_only_the_breaks_the_field_takes`,
 `a_paste_keeps_its_breaks_in_a_field_of_many_lines`,
 `a_screen_reader_reads_and_writes_a_field_of_many_lines`.
+
+### An obscured field is one word
+
+A word key, a double tap and a long press in an obscured field take its whole text for one word:
+a stop or a selection inside it would show where the words of a password begin and end.
+**Tests:** `word_keys_show_no_word_of_an_obscured_field`,
+`a_double_tap_in_an_obscured_field_selects_all_of_it`,
+`a_long_press_in_an_obscured_field_selects_all_of_it`.
 
 ### An obscured field copies nothing
 
