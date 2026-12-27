@@ -124,11 +124,21 @@ const PAUSE_CONTROL: f64 = 48.0;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use std::time::Duration;
+/// # use flui_objects::CarouselLayout;
+/// # use flui_widgets::{AssetImage, Carousel, CarouselAutoplay, Image, KeylineSnap};
+/// # fn example(photos: Vec<AssetImage>) -> Result<(), Box<dyn std::error::Error>> {
+/// # let _ =
 /// Carousel::builder(photos.len(), move |_ctx, _scope, index| Image::new(photos[index].clone()))
 ///     .layout(CarouselLayout::multi_browse(40.0, 56.0)?)
 ///     .snap(KeylineSnap::SingleAdvance)
 ///     .autoplay(CarouselAutoplay::every(Duration::from_secs(6))?)
+/// # ;
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Clone, StatefulView)]
 pub struct Carousel {

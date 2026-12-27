@@ -27,10 +27,18 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_rende
 /// that only lands on shared ancestors — the gap between list items — goes to
 /// the nearest area.
 ///
-/// ```ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_foundation::geometry::EdgeInsets;
+/// # use flui_widgets::{GestureDetector, HitSlop};
+/// # let close = |_: &mut flui_view::EventContext<'_>| {};
+/// # let close_icon = SizedBox::new(16.0, 16.0);
+/// # let _ = {
 /// HitSlop::new()
 ///     .slop(EdgeInsets::all(8.0))
 ///     .child(GestureDetector::new().on_tap(close).child(close_icon))
+/// # };
 /// ```
 #[derive(Clone, Debug, StatelessView)]
 pub struct HitSlop {
