@@ -295,8 +295,9 @@ impl GlobalKeyReservations {
     /// Such a host builds first and goes through its items in the frame's layout,
     /// so another parent may take a child in between. The items are what it
     /// consents by, as another parent does by its build: a key it still wants it
-    /// declares again. What it declared so far stands, since an item it keeps in
-    /// place is not declared a second time.
+    /// declares again. What it declared so far stands: an item it keeps in place
+    /// declares its key again for the element it declared it for, which is the
+    /// same claim.
     pub(crate) fn note_items_refresh(&mut self, parent: ElementId) {
         drop(self.displaced.withdraw(parent));
     }
