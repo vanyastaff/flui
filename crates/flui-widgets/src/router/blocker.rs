@@ -115,7 +115,7 @@ pub(super) struct RegisteredBlocker {
     pub(super) hidden: Rc<Cell<bool>>,
 }
 
-/// Blocks navigation edits on the enclosing [`Router<R>`] while active.
+/// Blocks navigation edits on the enclosing [`Router<R>`](super::Router) while active.
 ///
 /// Unlike single-blocker designs, any number of `NavigationBlocker<R>` widgets
 /// may be mounted concurrently anywhere under a `Router<R>`. Every blocker on

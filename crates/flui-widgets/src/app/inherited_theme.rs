@@ -113,7 +113,7 @@ impl CapturedThemes {
                     .all(|(a, b)| a.same(b)))
     }
 
-    /// Reset the ambient [`CapturedThemes`] chain at a [`Navigator`](crate::Navigator)'s
+    /// Reset the ambient [`CapturedThemes`] chain at a [`Navigator`](crate::navigator::Navigator)'s
     /// overlay boundary so themes mounted *above* the navigator remain live
     /// through inheritance rather than being frozen onto open popups.
     #[must_use]

@@ -1471,7 +1471,7 @@ impl NavigatorHandle {
     }
 
     /// Push a `PopupRoute` and return both its minted [`RouteId`] and its
-    /// [`RouteResult`]. Used by [`PageHandle::push_popup_with_handle`].
+    /// [`RouteResult`]. Used by [`PageHandle::push_popup_with_handle`](super::PageHandle::push_popup_with_handle).
     pub(super) fn push_popup_reporting_id<T: 'static>(
         &self,
         popup: super::page_route::PopupRoute<T>,

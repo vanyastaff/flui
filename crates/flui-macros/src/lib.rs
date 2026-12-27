@@ -542,7 +542,7 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// so `/s/new` parses as the `/s/new` variant even beside `/s/:slug`. Then it
 /// tries the prefixes, more segments first and a literal above a parameter;
 /// a child that matches nothing lets the next prefix try. Trailing `:..name`
-/// catch-alls are tried last, longest fixed prefix first. A path no pattern
+/// catch-all patterns are tried last, longest fixed prefix first. A path no pattern
 /// matches is `RouteParseError::NoMatch`; a path whose pattern matches but
 /// whose segment does not parse as its field is `RouteParseError::Param`,
 /// the first such failure, a child's included, naming the whole location.

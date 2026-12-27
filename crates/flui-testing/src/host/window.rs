@@ -326,7 +326,7 @@ impl HeadlessWindow {
         self.system_navigation.state.borrow().clone()
     }
 
-    /// How many times the runtime delivered a [`SystemNavigationState`]
+    /// How many times the runtime delivered a [`flui_platform::SystemNavigationState`]
     /// snapshot to this window's system-navigation facet.
     #[must_use]
     pub fn system_navigation_delivery_count(&self) -> usize {

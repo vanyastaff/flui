@@ -1,6 +1,3 @@
----
-section: Fixed
----
+### Fixed
 
-- `OpenedUrl::parse` rejects malformed authorities such as invalid userinfo or a port without a host (`http://:8080/x`).
-
+- **`flui-view`**: `OpenedUrl::parse` rejects malformed authorities such as invalid userinfo or a port without a host (`http://:8080/x`).
