@@ -235,18 +235,34 @@ pub(crate) fn an_unusable_flex_spacing_lays_out_as_none() {
             .cross_axis_alignment(CrossAxisAlignment::Start),
         )
     };
-    let unspaced = [Offset::new(0.0, 0.0), Offset::new(20.0, 0.0), Offset::new(70.0, 0.0)];
+    let unspaced = [
+        Offset::new(0.0, 0.0),
+        Offset::new(20.0, 0.0),
+        Offset::new(70.0, 0.0),
+    ];
     for spacing in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut t = Tester::mount(content(spacing));
-        assert_eq!(child_offsets(&mut t), unspaced, "mounted with spacing {spacing}");
+        assert_eq!(
+            child_offsets(&mut t),
+            unspaced,
+            "mounted with spacing {spacing}"
+        );
         t.replace_root(content(10.0));
         assert_eq!(
             child_offsets(&mut t),
-            [Offset::new(0.0, 0.0), Offset::new(30.0, 0.0), Offset::new(70.0, 0.0)],
+            [
+                Offset::new(0.0, 0.0),
+                Offset::new(30.0, 0.0),
+                Offset::new(70.0, 0.0)
+            ],
             "rebuilt to 10 from {spacing}"
         );
         t.replace_root(content(spacing));
-        assert_eq!(child_offsets(&mut t), unspaced, "rebuilt to spacing {spacing}");
+        assert_eq!(
+            child_offsets(&mut t),
+            unspaced,
+            "rebuilt to spacing {spacing}"
+        );
         t.finish();
     }
 }
