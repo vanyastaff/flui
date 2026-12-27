@@ -240,11 +240,11 @@ impl RenderFlex {
         let changed = self.main_axis_alignment != main_axis_alignment
             || self.main_axis_size != main_axis_size
             || self.cross_axis_alignment != cross_axis_alignment
-            || self.spacing != spacing;
+            || self.spacing != finite_spacing(spacing);
         self.main_axis_alignment = main_axis_alignment;
         self.main_axis_size = main_axis_size;
         self.cross_axis_alignment = cross_axis_alignment;
-        self.spacing = spacing;
+        self.spacing = finite_spacing(spacing);
         if changed {
             flui_rendering::RenderUpdateImpact::LAYOUT
         } else {
@@ -322,15 +322,10 @@ impl RenderFlex {
 
     /// Sets the spacing between children.
     ///
-    /// Debug-asserts `spacing >= 0.0`; a NaN also fails the
-    /// comparison. Negative spacing would subtract main-axis extent and
-    /// overlap children.
+    /// Negative spacing pulls each child back over the one before it. A NaN
+    /// or infinite spacing lays out as none.
     pub fn with_spacing(mut self, spacing: f64) -> Self {
-        debug_assert!(
-            spacing >= 0.0,
-            "flex spacing must be non-negative and not NaN, got {spacing}"
-        );
-        self.spacing = spacing;
+        self.spacing = finite_spacing(spacing);
         self
     }
 
@@ -1236,4 +1231,10 @@ impl RenderBox for RenderFlex {
             .rev()
             .any(|index| ctx.hit_test_child_at_layout_offset(index))
     }
+}
+
+/// `spacing` when it is finite, else zero: a NaN or infinite spacing would
+/// leave every child after the first at a NaN offset.
+fn finite_spacing(spacing: f64) -> f64 {
+    if spacing.is_finite() { spacing } else { 0.0 }
 }

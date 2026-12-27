@@ -219,3 +219,34 @@ pub(crate) fn flex_options_reach_the_render_flex() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A NaN or infinite spacing lays out as no spacing, on the first build and on
+/// a rebuild alike, rather than leaving the children after the first at a NaN
+/// offset and a flexible child at zero.
+pub(crate) fn an_unusable_flex_spacing_lays_out_as_none() {
+    let content = |spacing: f64| {
+        in_square(
+            Row::new((
+                SizedBox::new(20.0, 10.0),
+                Expanded::new(SizedBox::new(0.0, 10.0)),
+                SizedBox::new(30.0, 10.0),
+            ))
+            .spacing(spacing)
+            .cross_axis_alignment(CrossAxisAlignment::Start),
+        )
+    };
+    let unspaced = [Offset::new(0.0, 0.0), Offset::new(20.0, 0.0), Offset::new(70.0, 0.0)];
+    for spacing in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut t = Tester::mount(content(spacing));
+        assert_eq!(child_offsets(&mut t), unspaced, "mounted with spacing {spacing}");
+        t.replace_root(content(10.0));
+        assert_eq!(
+            child_offsets(&mut t),
+            [Offset::new(0.0, 0.0), Offset::new(30.0, 0.0), Offset::new(70.0, 0.0)],
+            "rebuilt to 10 from {spacing}"
+        );
+        t.replace_root(content(spacing));
+        assert_eq!(child_offsets(&mut t), unspaced, "rebuilt to spacing {spacing}");
+        t.finish();
+    }
+}
