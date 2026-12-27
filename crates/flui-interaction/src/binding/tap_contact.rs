@@ -166,6 +166,9 @@ impl TapContact {
             .into_iter()
             .filter_map(|(id, cell)| {
                 let cell = cell.upgrade()?;
+                if !cell.is_live(scopes) {
+                    return None;
+                }
                 let group = cell.group();
                 Some((id, cell, group))
             })
@@ -178,9 +181,6 @@ impl TapContact {
         let mut members = SmallVec::new();
         let mut consumes = false;
         for (id, cell, group) in &regions {
-            if !cell.is_live(scopes) {
-                continue;
-            }
             let side = if on_path.contains(id) || inside_groups.contains(group) {
                 TapSide::Inside
             } else {

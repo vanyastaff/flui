@@ -71,6 +71,7 @@ mod drag_sessions;
 mod gesture_observer;
 mod haptics;
 mod input_sequences;
+mod pointer_lane_invariants;
 mod replay_determinism;
 mod scroll_contact;
 mod surface_withdrawal;
