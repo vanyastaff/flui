@@ -1603,6 +1603,17 @@ fn router_and_widgets_app() {
             ("url_owner::a_cold_url_replaces_a_restored_stack", crate::url_owner::a_cold_url_replaces_a_restored_stack),
             ("url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame", crate::url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame),
             ("url_owner::system_back_updates_window_state_and_honours_root_pop_scope", crate::url_owner::system_back_updates_window_state_and_honours_root_pop_scope),
+            ("url_owner::system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal", crate::url_owner::system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal),
+            ("url_owner::predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope", crate::url_owner::predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope),
+            ("url_owner::predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events", crate::url_owner::predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events),
+            ("router_nextgen::catchall_and_declarative_redirect_work_end_to_end", crate::router_nextgen::catchall_and_declarative_redirect_work_end_to_end),
+            ("router_nextgen::query_only_go_updates_page_in_place_without_remounting", crate::router_nextgen::query_only_go_updates_page_in_place_without_remounting),
+            ("router_nextgen::route_link_navigates_typed_routes_reports_active_and_refused", crate::router_nextgen::route_link_navigates_typed_routes_reports_active_and_refused),
+            ("router_nextgen::navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unmount", crate::router_nextgen::navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unmount),
+            ("router_nextgen::adaptive_router_scene_switches_single_pane_and_list_detail_over_one_flat_stack", crate::router_nextgen::adaptive_router_scene_switches_single_pane_and_list_detail_over_one_flat_stack),
+            ("router_nextgen::adaptive_router_scene_and_route_link_react_to_live_stack_changes_and_keyboard_activation", crate::router_nextgen::adaptive_router_scene_and_route_link_react_to_live_stack_changes_and_keyboard_activation),
+            ("router_nextgen::navigation_blocker_guards_system_back_page_handle_ignores_covered_and_parked_and_preserves_target", crate::router_nextgen::navigation_blocker_guards_system_back_page_handle_ignores_covered_and_parked_and_preserves_target),
+            ("router_nextgen::review_regression_contracts", crate::router_nextgen::review_regression_contracts),
         ],
     );
 }

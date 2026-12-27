@@ -67,6 +67,14 @@ pub(crate) trait PageStack {
     /// open: above every shell, so a barrier covers what the shells draw too.
     /// `None` once it is gone.
     fn popup_host(&self) -> Option<NavigatorHandle>;
+
+    /// Whether an active [`NavigationBlocker`](crate::NavigationBlocker) on
+    /// this stack currently blocks popping a page. Runs outside all navigator
+    /// history borrows so blocker predicates and `on_blocked` callbacks may
+    /// inspect or mutate the tree.
+    fn blocks_pop(&self) -> bool {
+        false
+    }
 }
 
 /// Whose the pages of a navigator are.

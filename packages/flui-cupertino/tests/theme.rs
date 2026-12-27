@@ -499,3 +499,64 @@ pub fn readers_under_one_context_share_one_resolution() {
     assert!(Rc::ptr_eq(&dark, &second.last()));
     t.finish();
 }
+
+/// A local `CupertinoTheme` mounted inside a `Router` page is captured by
+/// `InheritedThemeCapture` and reaches popups opened through `PageHandle::push_popup`.
+pub fn local_cupertino_theme_is_captured_by_popup_opened_from_page_handle() {
+    use flui_sdk::widgets::{PageHandle, PopupRoute, Routable, Router};
+
+    #[derive(Routable, Clone, Debug, PartialEq)]
+    enum Route {
+        #[route("/")]
+        Home,
+    }
+
+    #[derive(Clone, StatelessView)]
+    struct CapturePage {
+        slot: Rc<RefCell<Option<PageHandle>>>,
+    }
+
+    impl StatelessView for CapturePage {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            *self.slot.borrow_mut() = PageHandle::of(ctx);
+            SizedBox::new(20.0, 20.0)
+        }
+    }
+
+    let local_color = Color::rgb(255, 45, 85);
+    let page_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let ps = Rc::clone(&page_slot);
+
+    let router = Router::new(Route::Home, move |_route: &Route, _ctx| {
+        let mut local_theme = CupertinoThemeData::default();
+        local_theme.primary_color = Some(local_color.into());
+        CupertinoTheme::new(
+            local_theme,
+            CapturePage {
+                slot: Rc::clone(&ps),
+            },
+        )
+        .boxed()
+    });
+    let root = CupertinoTheme::new(CupertinoThemeData::default(), router);
+    let mut t = Tester::mount_in(root, TestWindow::default());
+    t.wait_settled();
+
+    let seen_primary = Rc::new(RefCell::new(None));
+    let sp = Rc::clone(&seen_primary);
+    let handle = page_slot.borrow().clone().expect("home page handle");
+    let _result = handle
+        .push_popup(PopupRoute::<()>::new(move |ctx, _, _| {
+            *sp.borrow_mut() = Some(CupertinoTheme::of(ctx).primary_color);
+            SizedBox::new(10.0, 10.0).boxed()
+        }))
+        .expect("push popup");
+    t.wait_settled();
+
+    assert_eq!(
+        *seen_primary.borrow(),
+        Some(local_color),
+        "popup opened from PageHandle must inherit local CupertinoTheme primary_color"
+    );
+    t.finish();
+}

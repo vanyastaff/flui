@@ -307,6 +307,10 @@ struct ModalInner {
     /// provisional focus (an `autofocus` control may replace it); a return to
     /// it restores the focus the user left, which is final.
     entered: Cell<bool>,
+
+    /// Ambient [`InheritedTheme`](crate::InheritedTheme) overrides captured
+    /// from the context that opened a popup, replayed above the route's scope.
+    captured_themes: OnceCell<Box<crate::app::CapturedThemes>>,
 }
 
 impl Drop for ModalInner {
@@ -1008,6 +1012,7 @@ impl<T: 'static> ModalRoute<T> {
             focus_scope: super::lifecycle::Terminal::new(FocusScopeNode::with_debug_label(
                 "ModalRoute Focus Scope",
             )),
+            captured_themes: OnceCell::new(),
         });
 
         let content = {
@@ -1040,9 +1045,13 @@ impl<T: 'static> ModalRoute<T> {
                 // The barrier and the page inside one scope: a down anywhere on the entry
                 // reaches no tap region the last frame painted beneath the route (ADR-0424 §5).
                 let modal = TapRegionScope::new(Stack::new(children).fit(StackFit::Expand)).boxed();
-                match page {
+                let scoped = match page {
                     Some(page) => PageScope::new(page, modal).boxed(),
                     None => modal,
+                };
+                match inner.captured_themes.get() {
+                    Some(themes) if !themes.is_empty() => themes.wrap(ctx, scoped),
+                    _ => scoped,
                 }
             }
         };
@@ -1266,6 +1275,16 @@ impl<T: 'static> ModalRoute<T> {
     #[must_use]
     pub(crate) fn barrier_builder(self, builder: RouteBarrierBuilder) -> Self {
         self.inner.barrier_builder.set(Some(Box::new(builder)));
+        self
+    }
+
+    /// Wrap this route's content in captured [`InheritedTheme`](crate::InheritedTheme)
+    /// overrides from the opening context.
+    #[must_use]
+    pub(crate) fn captured_themes(self, themes: crate::app::CapturedThemes) -> Self {
+        if !themes.is_empty() {
+            let _ = self.inner.captured_themes.set(Box::new(themes));
+        }
         self
     }
 
@@ -1581,6 +1600,10 @@ impl<T: 'static> Route for ModalRoute<T> {
     /// Whether any registered `PopScope` vetoes the pop.
     fn vetoes_pop(&self) -> bool {
         self.inner.pop_entries.any_vetoes()
+    }
+
+    fn predictive_back_controller(&self) -> Option<flui_animation::AnimationController> {
+        self.transition.predictive_back_controller()
     }
 
     /// The route-level hook only. The page's `PopScope`s are **not** told from

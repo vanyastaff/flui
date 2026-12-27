@@ -1280,6 +1280,7 @@ impl NavigatorHandle {
     /// identity capacity is exhausted. Exhaustion permanently refuses further
     /// identities. The rejected route and its captures are destroyed by the
     /// unwind, before any binding or history admission (ADR-0281).
+    #[cfg(any(test, feature = "testing"))]
     pub fn push<R: NavigatorRoute>(&self, route: R) -> RouteResult<R::Output> {
         if let Some(refusal) = self.push_refusal(&route) {
             return self.refuse("push", refusal, route);
@@ -1469,9 +1470,38 @@ impl NavigatorHandle {
         (id, result)
     }
 
+    /// Push a `PopupRoute` and return both its minted [`RouteId`] and its
+    /// [`RouteResult`]. Used by [`PageHandle::push_popup_with_handle`](super::PageHandle::push_popup_with_handle).
+    pub(super) fn push_popup_reporting_id<T: 'static>(
+        &self,
+        popup: super::page_route::PopupRoute<T>,
+    ) -> (RouteId, RouteResult<T>) {
+        self.push_reporting_id(popup, RouteReservation::reserve)
+    }
+
+    /// Whether popping or removing `route` is blocked by an active
+    /// `NavigationBlocker` on the Router stack that owns `route`. Pageless
+    /// popups are not owned by `PageStack` and are never blocked.
+    fn page_stack_blocks_pop(&self, route: RouteId) -> bool {
+        let Some(stack) = super::page_stack::stack_of(self, route) else {
+            return false;
+        };
+        stack.blocks_pop()
+    }
+
     /// [`pop`](Self::pop), delivering `result`: what a page or a Router whose
     /// type for it was checked already pops with.
     pub(crate) fn pop_erased(&self, result: Option<AnyResult>) -> bool {
+        if let Some(top) = self.current()
+            && !self.pops_internally(top)
+            && self.page_stack_blocks_pop(top)
+        {
+            report_undelivered(
+                "pop",
+                Vec::from_iter(result.map(UndeliveredResult::no_target)),
+            );
+            return false;
+        }
         self.shared.mutate("pop", |history| {
             // A refused pop's result reaches no route; the history's channel
             // reports it once the guard releases.
@@ -1483,7 +1513,14 @@ impl NavigatorHandle {
         })
     }
 
-    fn remove_route_erased(&self, id: RouteId, result: Option<AnyResult>) -> bool {
+    pub(super) fn remove_route_erased(&self, id: RouteId, result: Option<AnyResult>) -> bool {
+        if self.page_stack_blocks_pop(id) {
+            report_undelivered(
+                "remove_route",
+                Vec::from_iter(result.map(UndeliveredResult::no_target)),
+            );
+            return false;
+        }
         self.shared.mutate("remove_route", |history| {
             if self.removes_last_page(history, id) {
                 history.record_undelivered(result);
@@ -1699,6 +1736,18 @@ impl NavigatorHandle {
             let pages = self.shared.pages_of_pop(modal.as_ref(), top);
             if pages.iter().any(|page| page.scopes().is_hearing()) {
                 return PopAnswer::Busy;
+            }
+            // Consult `NavigationBlocker` outside the history borrow when the
+            // top route would otherwise pop a Router page (not a local-history
+            // entry and not the sole page).
+            let would_pop_route = {
+                let history = self.shared.history.borrow();
+                history.pop_disposition_of_top() == Some(RoutePopDisposition::Pop)
+                    && !history.top_handles_pop_internally()
+                    && !self.pop_removes_last_page(&history)
+            };
+            if would_pop_route && self.page_stack_blocks_pop(top) {
+                return PopAnswer::Stayed;
             }
         }
 
@@ -2007,6 +2056,37 @@ impl NavigatorHandle {
     pub(super) fn pops_internally(&self, route: RouteId) -> bool {
         let history = self.shared.history.borrow_mut();
         history.will_handle_pop_internally(route) == Some(true)
+    }
+
+    /// Whether any `PopScope` mounted on `route` currently vetoes popping it.
+    pub(crate) fn route_vetoes_pop(&self, route: RouteId) -> bool {
+        self.shared.history.borrow().vetoes_pop(route) == Some(true)
+    }
+
+    /// Whether `route` is shown on top of this navigator and every enclosing
+    /// navigator up to the presentation root.
+    pub(crate) fn is_route_current(&self, route: RouteId) -> bool {
+        super::back_root::is_shown_on_top(self, route)
+    }
+
+    /// The top present route eligible for live predictive-back scrubbing on
+    /// this navigator (ADR-0547).
+    pub(crate) fn top_predictive_back_target(
+        &self,
+    ) -> Option<(RouteId, flui_animation::AnimationController)> {
+        if !self.is_mounted() || self.user_gesture_in_progress() {
+            return None;
+        }
+        let history = self.shared.history.try_borrow().ok()?;
+        let (id, controller) = history.top_predictive_back_target()?;
+        if self.pop_removes_last_page(&history) {
+            return None;
+        }
+        drop(history);
+        if !self.swipe_takes_one_entry(id) {
+            return None;
+        }
+        Some((id, controller))
     }
 
     /// Whether `route` lets a pop take it: no scope of its page refuses, and
@@ -2404,7 +2484,23 @@ impl ViewState<Navigator> for NavigatorState {
 
         // `HeroControllerScope::none`: a nested navigator under this one must not pick up this navigator's controller. It resolves the
         // `.none` in its own `init_state` and attaches nothing.
-        HeroControllerScope::none(Overlay::new(self.shared.overlay.clone()))
+        // `CapturedThemes::boundary`: reset the captured-theme chain only on
+        // navigators that host their own popups so themes mounted *above* this
+        // navigator stay live through normal inheritance instead of being
+        // frozen onto popups, while nested `Outlet` navigators delegate
+        // `popup_host()` to an outer navigator and preserve local themes
+        // mounted on their shell page for popups opened inside.
+        let overlay = Overlay::new(self.shared.overlay.clone());
+        let hosts_own_popups = self
+            .handle()
+            .popup_host()
+            .is_none_or(|host| Rc::ptr_eq(&host.shared, &self.shared));
+        let content = if hosts_own_popups {
+            crate::app::CapturedThemes::boundary(overlay)
+        } else {
+            overlay.boxed()
+        };
+        HeroControllerScope::none(content)
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {

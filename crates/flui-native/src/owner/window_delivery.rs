@@ -223,6 +223,19 @@ enum Delivery {
     CloseRequest(Option<DeferredClose>),
     Surface(SurfaceChange),
     BackRequested,
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(dead_code, reason = "constructed by the web history adapter on wasm32")
+    )]
+    LocationRequested(String),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "constructed once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
+        )
+    )]
+    BackGesture(flui_platform::BackGestureEvent),
     Popup(flui_foundation::PopupId, PopupEvent),
     /// A deferred [`WindowDelivery::clear`]: queued instead of run inline
     /// when the window's FIFO is already draining (a close issued from inside
@@ -960,6 +973,14 @@ impl WindowDelivery {
                 handler.back_requested();
             })
             .or_resume(()),
+            Delivery::LocationRequested(location) => call(&self.handler(), |handler| {
+                handler.location_requested(location);
+            })
+            .or_resume(()),
+            Delivery::BackGesture(event) => call(&self.handler(), |handler| {
+                handler.back_gesture(event);
+            })
+            .or_resume(()),
             Delivery::Popup(id, event) => {
                 call(&self.handler(), |handler| handler.popup(id, event)).or_resume(());
             }
@@ -1185,6 +1206,29 @@ impl WindowDelivery {
     /// causal FIFO (ADR-0254 §4).
     pub(crate) fn dispatch_back_requested(&self) {
         self.drain(Delivery::BackRequested);
+    }
+
+    /// Deliver a platform-shell location traversal request (browser Forward or
+    /// history dropdown jump, ADR-0546) in the window's causal FIFO.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(dead_code, reason = "called by the web history adapter on wasm32")
+    )]
+    pub(crate) fn dispatch_location_requested(&self, location: String) {
+        self.drain(Delivery::LocationRequested(location));
+    }
+
+    /// Deliver a live predictive-back gesture update (Android 14+
+    /// `OnBackAnimationCallback`, ADR-0547) in the window's causal FIFO.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "called once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
+        )
+    )]
+    pub(crate) fn dispatch_back_gesture(&self, event: flui_platform::BackGestureEvent) {
+        self.drain(Delivery::BackGesture(event));
     }
 
     /// Deliver what became of popup `id` of the window (ADR-0536 §4, §9).

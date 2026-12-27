@@ -376,6 +376,12 @@ pub trait Route: 'static {
 
     /// The route left the stack for good; release its resources.
     fn dispose(&mut self) {}
+
+    /// The primary animation controller for predictive-back scrubbing (ADR-0547).
+    #[doc(hidden)]
+    fn predictive_back_controller(&self) -> Option<flui_animation::AnimationController> {
+        None
+    }
 }
 
 impl UndeliveredResult {
@@ -414,6 +420,7 @@ pub(crate) trait ErasedRoute {
     fn finished_when_popped(&self) -> bool;
     fn will_handle_pop_internally(&self) -> bool;
     fn vetoes_pop(&self) -> bool;
+    fn predictive_back_controller(&self) -> Option<flui_animation::AnimationController>;
 
     fn install(&mut self);
     fn did_push(&mut self) -> PushCompletion;
@@ -518,6 +525,10 @@ impl<R: Route> ErasedRoute for RouteRecord<R> {
 
     fn vetoes_pop(&self) -> bool {
         self.route.vetoes_pop()
+    }
+
+    fn predictive_back_controller(&self) -> Option<flui_animation::AnimationController> {
+        self.route.predictive_back_controller()
     }
 
     fn install(&mut self) {

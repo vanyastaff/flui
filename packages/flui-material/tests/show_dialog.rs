@@ -282,3 +282,176 @@ pub fn a_dialog_barrier_is_a_dismiss_button_that_closes_it() {
     );
     t.finish();
 }
+
+/// A dialog opened from a subtree with a local `Theme` override inherits that
+/// local `Theme` rather than falling back to the outer app `Theme`.
+pub fn show_dialog_inherits_local_theme_override_from_opening_page() {
+    #[derive(Clone, StatelessView)]
+    struct LocalThemedCapture {
+        slot: PageSlot,
+    }
+    impl StatelessView for LocalThemedCapture {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            *self.slot.borrow_mut() = PageHandle::of(ctx);
+            Text::new("Inner")
+        }
+    }
+
+    let inner_slot = PageSlot::default();
+    let local_theme = ThemeData::dark();
+    let expected_primary = local_theme.color_scheme.primary;
+    let light_primary = ThemeData::light().color_scheme.primary;
+    assert_ne!(
+        expected_primary, light_primary,
+        "dark and light themes must differ to distinguish inherited theme"
+    );
+
+    let capture_slot = Rc::clone(&inner_slot);
+    let local_for_page = local_theme;
+    let router = Router::new(Screen::Home, move |_route: &Screen, _ctx| {
+        Theme::new(
+            local_for_page.clone(),
+            LocalThemedCapture {
+                slot: Rc::clone(&capture_slot),
+            },
+        )
+        .boxed()
+    });
+    let mut t = mount(Theme::new(ThemeData::light(), router));
+    let inner_page = page(&inner_slot);
+
+    let seen_primary: Rc<RefCell<Option<Color>>> = Rc::default();
+    let seen = Rc::clone(&seen_primary);
+    let _result = show_dialog::<(), _, _>(&inner_page, move |ctx| {
+        *seen.borrow_mut() = Some(Theme::of(ctx).color_scheme.primary);
+        AlertDialog::new().title(Text::new("Themed dialog"))
+    })
+    .expect("open dialog from locally themed page");
+    t.wait_settled();
+
+    assert_eq!(
+        *seen_primary.borrow(),
+        Some(expected_primary),
+        "dialog must inherit the local Theme override of the opening page subtree"
+    );
+    t.finish();
+}
+
+/// Changing the root `Theme` mounted above `Router` updates an already-open
+/// dialog immediately (the navigator boundary resets `CapturedThemes` so root
+/// themes are not frozen onto popups), and `PageHandle::eq` distinguishes
+/// handles captured under different local `Theme` overrides.
+pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_handle() {
+    #[derive(Clone, StatefulView)]
+    struct RootThemeHost {
+        dark: Rc<Cell<bool>>,
+        toggle: Rc<flui_sdk::foundation::ChangeNotifier>,
+        slot: PageSlot,
+        local_slot_a: PageSlot,
+        local_slot_b: PageSlot,
+    }
+
+    struct RootThemeHostState {
+        _sub: flui_sdk::foundation::Subscription,
+    }
+
+    impl StatefulView for RootThemeHost {
+        type State = RootThemeHostState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            let rebuild = ctx.rebuild_handle();
+            let sub = self.toggle.listen(Rc::new(move || {
+                rebuild.schedule(flui_view::RebuildReason::StateChange);
+            }));
+            RootThemeHostState { _sub: sub }
+        }
+    }
+
+    #[derive(Clone, StatelessView)]
+    struct CapturePage {
+        slot: PageSlot,
+    }
+
+    impl StatelessView for CapturePage {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            *self.slot.borrow_mut() = PageHandle::of(ctx);
+            Text::new("Captured")
+        }
+    }
+
+    impl ViewState<RootThemeHost> for RootThemeHostState {
+        fn build(&self, view: &RootThemeHost, _ctx: &dyn BuildContext) -> impl IntoView {
+            let theme = if view.dark.get() {
+                ThemeData::dark()
+            } else {
+                ThemeData::light()
+            };
+            let slot = Rc::clone(&view.slot);
+            let a = Rc::clone(&view.local_slot_a);
+            let b = Rc::clone(&view.local_slot_b);
+            let router = Router::new(Screen::Home, move |_route: &Screen, ctx| {
+                *slot.borrow_mut() = PageHandle::of(ctx);
+                flui_sdk::widgets::Column::new((
+                    Theme::new(
+                        ThemeData::light(),
+                        CapturePage {
+                            slot: Rc::clone(&a),
+                        },
+                    ),
+                    Theme::new(
+                        ThemeData::dark(),
+                        CapturePage {
+                            slot: Rc::clone(&b),
+                        },
+                    ),
+                ))
+                .boxed()
+            });
+            Theme::new(theme, router)
+        }
+    }
+
+    let dark = Rc::new(Cell::new(false));
+    let toggle = Rc::new(flui_sdk::foundation::ChangeNotifier::new());
+    let slot = PageSlot::default();
+    let local_slot_a = PageSlot::default();
+    let local_slot_b = PageSlot::default();
+
+    let mut t = mount(RootThemeHost {
+        dark: Rc::clone(&dark),
+        toggle: Rc::clone(&toggle),
+        slot: Rc::clone(&slot),
+        local_slot_a: Rc::clone(&local_slot_a),
+        local_slot_b: Rc::clone(&local_slot_b),
+    });
+    let home = page(&slot);
+    let handle_a = page(&local_slot_a);
+    let handle_b = page(&local_slot_b);
+    assert_ne!(
+        handle_a, handle_b,
+        "PageHandle equality must account for captured local Theme overrides"
+    );
+
+    let seen_primary: Rc<RefCell<Option<Color>>> = Rc::default();
+    let seen = Rc::clone(&seen_primary);
+    let _result = show_dialog::<(), _, _>(&home, move |ctx| {
+        *seen.borrow_mut() = Some(Theme::of(ctx).color_scheme.primary);
+        AlertDialog::new().title(Text::new("Live theme dialog"))
+    })
+    .expect("open dialog");
+    t.wait_settled();
+    assert_eq!(
+        *seen_primary.borrow(),
+        Some(ThemeData::light().color_scheme.primary)
+    );
+
+    // Switch the root Theme above Router from light to dark while the dialog stays open.
+    dark.set(true);
+    toggle.notify_listeners();
+    t.wait_settled();
+    assert_eq!(
+        *seen_primary.borrow(),
+        Some(ThemeData::dark().color_scheme.primary),
+        "already-open dialog must receive live root Theme changes without being shadowed"
+    );
+    t.finish();
+}
