@@ -4273,7 +4273,10 @@ a gate rather than a direct conversion: while no field has focus
 it hands the event to the view's input exactly as before; while one does it
 hands the event to `interpretKeyEvents:` and emits nothing itself, with
 `doCommandBySelector:` handing the events the input method declines back to
-the input. The methods turn AppKit's arguments into Rust values and call the
+the input. `performKeyEquivalent:`, which AppKit asks before the menu bar and
+before `keyDown:`, takes the same route and then offers the bar what is left;
+`owner::apple::key_route` keeps the order, so that no key is acted on twice
+(ADR-0535). The methods turn AppKit's arguments into Rust values and call the
 view's `TextView` (`text::apple::macos`), which answers them from the focused
 field's store through `text::apple::client::TextClient`, the window's
 `TextStoreHost` (ADR-0090): a query runs under a synchronous read lock and an
