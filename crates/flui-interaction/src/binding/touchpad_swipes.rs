@@ -9,6 +9,7 @@
 use crate::containment::keep_first;
 use std::cell::RefCell;
 
+use flui_foundation::InputSequenceId;
 use flui_foundation::geometry::Offset;
 use flui_platform::input::pointer::{
     CancelReason, DeviceId, TouchpadSwipeEvent, TouchpadSwipePhase,
@@ -27,6 +28,7 @@ use crate::{
 /// One open swipe.
 pub(super) struct OpenSwipe {
     pub(super) surface: InputSurface,
+    pub(super) sequence: InputSequenceId,
     /// The last event delivered, from which a cancel the binding owes is built.
     pub(super) last: TouchpadSwipeEvent,
     pub(super) path: HitTestResult,
@@ -45,48 +47,80 @@ pub(super) struct TouchpadSwipes {
 }
 
 impl TouchpadSwipes {
-    /// Open `swipe` along `path`. Returns the swipes it displaces: an earlier
-    /// one of the same pointer on the surface that never ended, and the
-    /// oldest one once the bound is reached. The caller ends each.
-    pub(super) fn open(
-        &self,
-        surface: InputSurface,
-        swipe: TouchpadSwipeEvent,
-        path: HitTestResult,
-    ) -> SmallVec<[OpenSwipe; 1]> {
+    /// Remove the swipes a new swipe on `pointer` displaces before it opens:
+    /// any open swipe on `pointer` (on any surface, since the gesture arena is
+    /// keyed by `PointerId`) and the oldest swipe once the bound is reached.
+    pub(super) fn take_displaced(&self, pointer: PointerId) -> SmallVec<[OpenSwipe; 1]> {
         let mut open = self.open.borrow_mut();
-        let pointer = swipe.pointer().id;
         let mut displaced = SmallVec::new();
-        if let Some(index) = open
-            .iter()
-            .position(|held| held.surface == surface && held.pointer() == pointer)
-        {
-            displaced.push(open.remove(index));
+        let mut index = 0;
+        while index < open.len() {
+            if open[index].pointer() == pointer {
+                displaced.push(open.remove(index));
+            } else {
+                index += 1;
+            }
         }
         if open.len() >= MAX_SIMULTANEOUS_POINTERS {
             displaced.push(open.remove(0));
         }
-        open.push(OpenSwipe {
-            surface,
-            last: swipe,
-            path,
-        });
         displaced
     }
 
-    /// The path of `swipe`'s open sequence on `surface`, recording `swipe` as
-    /// its last event; `None` when it has none.
+    /// Number of currently open swipes.
+    pub(super) fn len(&self) -> usize {
+        self.open.borrow().len()
+    }
+
+    /// Whether any open swipe already tracks `pointer`.
+    pub(super) fn contains_pointer(&self, pointer: PointerId) -> bool {
+        self.open
+            .borrow()
+            .iter()
+            .any(|held| held.pointer() == pointer)
+    }
+
+    /// Insert a newly opened swipe after its displaced predecessors were cancelled.
+    pub(super) fn insert(
+        &self,
+        surface: InputSurface,
+        sequence: InputSequenceId,
+        swipe: TouchpadSwipeEvent,
+        path: HitTestResult,
+    ) {
+        self.open.borrow_mut().push(OpenSwipe {
+            surface,
+            sequence,
+            last: swipe,
+            path,
+        });
+    }
+
+    /// Whether `sequence` is still the open swipe of `(surface, pointer)`.
+    pub(super) fn is_current(
+        &self,
+        surface: InputSurface,
+        pointer: PointerId,
+        sequence: InputSequenceId,
+    ) -> bool {
+        self.open.borrow().iter().any(|held| {
+            held.surface == surface && held.pointer() == pointer && held.sequence == sequence
+        })
+    }
+
+    /// The sequence and path of `swipe`'s open sequence on `surface`, recording
+    /// `swipe` as its last event; `None` when it has none.
     pub(super) fn follow(
         &self,
         surface: InputSurface,
         swipe: TouchpadSwipeEvent,
-    ) -> Option<HitTestResult> {
+    ) -> Option<(InputSequenceId, HitTestResult)> {
         let mut open = self.open.borrow_mut();
         let held = open
             .iter_mut()
             .find(|held| held.surface == surface && held.pointer() == swipe.pointer().id)?;
         held.last = swipe;
-        Some(held.path.clone())
+        Some((held.sequence, held.path.clone()))
     }
 
     /// Close `swipe`'s open sequence on `surface`, returning it.
@@ -158,49 +192,118 @@ impl GestureBinding {
         let mut first_panic = FirstPanic::new();
         match swipe.phase {
             TouchpadSwipePhase::Start => {
+                let Ok(sequence) = self.sequences.next() else {
+                    let dropped = caught(|| drop(hit_test_fn));
+                    keep_first(&mut first_panic, dropped, "touchpad swipe hit test drop");
+                    first_panic.resume();
+                    return;
+                };
                 let position = event
                     .position()
                     .expect("BUG: TouchpadSwipe carries a checked position");
                 let path = hit_test_fn(position);
-                // The latch commits before any user code: a recognizer that
-                // re-enters with the next phase finds the sequence open.
-                let displaced = self.touchpad_swipes.open(surface, *swipe, path.clone());
+                if self.close.is_closed() {
+                    path.retire_metadata(&mut first_panic);
+                    first_panic.resume();
+                    return;
+                }
+                // Cancel displaced swipes before opening this one so their
+                // callbacks cannot observe or close this new sequence.
+                let displaced = self.touchpad_swipes.take_displaced(pointer);
                 for earlier in displaced {
+                    if self.close.withholds_delivery() {
+                        earlier.path.retire_metadata(&mut first_panic);
+                        continue;
+                    }
                     self.cancel_touchpad_swipe(earlier, &mut first_panic);
                 }
+                if self.close.is_closed() {
+                    path.retire_metadata(&mut first_panic);
+                    first_panic.resume();
+                    return;
+                }
+                // If a displaced callback reentrantly opened a swipe on the same
+                // pointer or filled the table, evict once more, then refuse if
+                // reentrancy still leaves the pointer occupied or the table full.
+                let displaced_after = self.touchpad_swipes.take_displaced(pointer);
+                for earlier in displaced_after {
+                    if self.close.withholds_delivery() {
+                        earlier.path.retire_metadata(&mut first_panic);
+                        continue;
+                    }
+                    self.cancel_touchpad_swipe(earlier, &mut first_panic);
+                }
+                if self.close.is_closed()
+                    || self.touchpad_swipes.contains_pointer(pointer)
+                    || self.touchpad_swipes.len() >= MAX_SIMULTANEOUS_POINTERS
+                {
+                    path.retire_metadata(&mut first_panic);
+                    first_panic.resume();
+                    return;
+                }
+                self.touchpad_swipes
+                    .insert(surface, sequence, *swipe, path.clone());
+                self.publish_contact_sequence(pointer, sequence, surface);
                 let delivered = self.dispatch_ephemeral(event, &path);
                 keep_first(&mut first_panic, delivered, "touchpad swipe start");
-                let closed = caught(|| arena.close(pointer));
-                keep_first(&mut first_panic, closed, "touchpad swipe arena close");
+                if !self.close.withholds_delivery()
+                    && self.touchpad_swipes.is_current(surface, pointer, sequence)
+                {
+                    let closed = caught(|| arena.close(pointer));
+                    keep_first(&mut first_panic, closed, "touchpad swipe arena close");
+                }
+                path.retire_metadata(&mut first_panic);
             }
             TouchpadSwipePhase::Update(_) => {
-                if let Some(path) = self.touchpad_swipes.follow(surface, *swipe) {
+                if let Some((sequence, path)) = self.touchpad_swipes.follow(surface, *swipe) {
+                    self.publish_contact_sequence(pointer, sequence, surface);
                     first_panic = self.dispatch_ephemeral(event, &path);
+                    path.retire_metadata(&mut first_panic);
                 }
+                keep_first(
+                    &mut first_panic,
+                    caught(|| drop(hit_test_fn)),
+                    "touchpad swipe hit test drop",
+                );
             }
             TouchpadSwipePhase::End | TouchpadSwipePhase::Cancelled => {
                 let Some(open) = self.touchpad_swipes.close(surface, swipe) else {
+                    keep_first(
+                        &mut first_panic,
+                        caught(|| drop(hit_test_fn)),
+                        "touchpad swipe hit test drop",
+                    );
+                    first_panic.resume();
                     return;
                 };
+                self.publish_contact_sequence(pointer, open.sequence, surface);
                 // The swipe's own contest leaves the maps before user code
                 // runs, so a contest a callback opens for the same pointer
                 // (a newer start, a press reusing the id) is not the one
                 // settled here.
                 let contest = self.arena.detach(pointer);
                 first_panic = self.dispatch_ephemeral(event, &open.path);
-                let settled = caught(|| {
-                    if swipe.phase == TouchpadSwipePhase::End {
-                        arena.sweep_detached(contest);
-                    } else {
-                        GestureArena::abandon_detached(
-                            contest,
-                            ContestCancel::Pointer(CancelReason::Platform),
-                        );
-                    }
-                });
-                keep_first(&mut first_panic, settled, "touchpad swipe arena end");
-                let dropped = caught(|| drop(open));
-                keep_first(&mut first_panic, dropped, "touchpad swipe path");
+                if self.close.tombstone().preserved() {
+                    self.arena.defer_withdrawn(contest);
+                } else {
+                    let settled = caught(|| {
+                        if swipe.phase == TouchpadSwipePhase::End {
+                            arena.sweep_detached(contest);
+                        } else {
+                            GestureArena::abandon_detached(
+                                contest,
+                                ContestCancel::Pointer(CancelReason::Platform),
+                            );
+                        }
+                    });
+                    keep_first(&mut first_panic, settled, "touchpad swipe arena end");
+                }
+                open.path.retire_metadata(&mut first_panic);
+                keep_first(
+                    &mut first_panic,
+                    caught(|| drop(hit_test_fn)),
+                    "touchpad swipe hit test drop",
+                );
             }
         }
         first_panic.resume();
@@ -211,14 +314,19 @@ impl GestureBinding {
     pub(super) fn cancel_touchpad_swipe(&self, open: OpenSwipe, first_panic: &mut FirstPanic) {
         let mut cancel = open.last;
         cancel.phase = TouchpadSwipePhase::Cancelled;
+        let _dispatched = self.scoped_dispatched();
+        self.publish_contact_sequence(open.pointer(), open.sequence, open.surface);
         let contest = self.arena.detach(open.pointer());
         let delivered = self.dispatch_ephemeral(&PointerEvent::TouchpadSwipe(cancel), &open.path);
         keep_first(first_panic, delivered, "touchpad swipe cancel");
-        let abandoned = caught(|| {
-            GestureArena::abandon_detached(contest, ContestCancel::Abandoned);
-        });
-        keep_first(first_panic, abandoned, "touchpad swipe arena abandon");
-        let dropped = caught(|| drop(open));
-        keep_first(first_panic, dropped, "touchpad swipe path");
+        if self.close.tombstone().preserved() {
+            self.arena.defer_withdrawn(contest);
+        } else {
+            let abandoned = caught(|| {
+                GestureArena::abandon_detached(contest, ContestCancel::Abandoned);
+            });
+            keep_first(first_panic, abandoned, "touchpad swipe arena abandon");
+        }
+        open.path.retire_metadata(first_panic);
     }
 }
