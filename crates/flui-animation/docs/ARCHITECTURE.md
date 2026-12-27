@@ -254,7 +254,9 @@ agree. The leg, landing and phase arithmetic lives in one place (`controller/run
 `RepeatRun`) and is shared by sampling, exhaustion, `finish` and policy settlement.
 
 - The run starts from the current value clamped into the repeat range, not from its start, so a
-  `repeat()` issued on every build continues instead of snapping back.
+  `repeat()` issued on every build continues instead of snapping back. At the upper endpoint a
+  restarting repeat is at the start of its first iteration, not at the end of it: it wraps to the
+  lower endpoint and plays every iteration asked for.
 - The period is resolved once at the call (`RepeatSpec::period` or the forward duration) and
   serves both legs of an alternating repeat; `set_duration` does not retime an active repeat.
 - A finite repeat lands on its last leg's endpoint with that leg's settled status.
