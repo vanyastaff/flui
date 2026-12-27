@@ -27,7 +27,7 @@ use crate::__private::generic_render_view_element;
 ///
 /// # Panics
 ///
-/// [`new`](Self::new) panics when `viewport_fraction <= 0.0`.
+/// [`new`](Self::new) panics unless `viewport_fraction` is greater than zero.
 ///
 /// Generic over `C: ViewSeq` of box child views.
 #[derive(Clone)]
@@ -43,7 +43,8 @@ impl<C> SliverFillViewport<C> {
     ///
     /// # Panics
     ///
-    /// Panics when `viewport_fraction <= 0.0`.
+    /// Panics unless `viewport_fraction` is greater than zero, so a NaN
+    /// fraction panics too.
     #[track_caller]
     pub fn new(viewport_fraction: f64, children: C) -> Self {
         assert!(
