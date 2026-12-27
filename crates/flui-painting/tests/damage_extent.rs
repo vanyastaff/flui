@@ -333,19 +333,17 @@ pub(crate) fn stroke_and_shadow_extents_cover_their_outsets() {
     );
 }
 
-/// A shadow's blur reaches equally far on both axes of the target, because
-/// the renderer blurs with one sigma taken from the transform's largest
-/// scale: under `scale(4, 0.25)` the compressed vertical axis gets the full
-/// 3.5 x elevation x 4 too, whether the scale is the canvas's own or a
-/// layer's above the list.
-pub(crate) fn shadow_extent_spreads_by_the_largest_scale_on_both_axes() {
+/// A shadow's blur is carried by the map with its path: under `scale(4, 0.25)` its 3.5 elevations
+/// reach four times as far across and a quarter as far down, whether the scale is the canvas's own
+/// or a layer's above the list.
+pub(crate) fn a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart() {
     use flui_painting::DamageExtent;
 
     let rect = Rect::from_xywh(10.0, 20.0, 10.0, 40.0);
     let path = flui_painting::paint::Path::rectangle(rect);
     let scale = Matrix4::scaling(4.0, 0.25, 1.0);
-    // Device rect of the path: (40, 5)-(80, 15); reach 3.5 x 2 x 4 = 28.
-    let expected = Rect::from_ltrb(12.0, -23.0, 108.0, 43.0);
+    // 3.5 x 2 = 7 past the path, scaled with it.
+    let expected = Rect::from_ltrb(12.0, 3.25, 108.0, 16.75);
 
     let scaled = flui_painting::testing::record(|canvas| {
         canvas.scale(4.0, 0.25);
@@ -369,14 +367,14 @@ pub(crate) fn shadow_extent_spreads_by_the_largest_scale_on_both_axes() {
 /// A draw an engine route blurs through its paint's mask filter (a
 /// rectangle, an oval, a rounded rectangle and superellipse, a circle, a line,
 /// a set of points, a path) covers three sigma of the blur and a pixel past
-/// its ink, spread on both axes of the target: under `scale(4, 0.25)` the
-/// compressed axis gets the full reach times four. An image, whose mask filter
+/// its ink, carried by the map: under `scale(4, 0.25)` four times as far across and a quarter as
+/// far down. An image, whose mask filter
 /// is dropped (ADR-0455 §2), and the same rectangle without a mask filter,
-/// spread nothing.
+/// grow by nothing.
 ///
 /// Red-check: return `extent` unchanged from `mask_blurred` and every blurred
 /// row covers its bare ink only.
-pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
+pub(crate) fn a_mask_filters_extent_holds_its_blur() {
     use flui_foundation::geometry::{Point, RRect, RSuperellipse};
     use flui_painting::DamageExtent;
     use flui_painting::paint::{BlurStyle, Image, MaskFilter, Path, PointMode, StrokeJoin};
@@ -449,32 +447,25 @@ pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
         let list = flui_painting::testing::record(|canvas| draw(canvas, &blurred));
         assert_eq!(
             list.damage_extent(),
-            Some(DamageExtent::Bounded {
-                rect: ink,
-                spread: reach
-            }),
+            Some(DamageExtent::Bounded(ink.expand(reach))),
             "{name}"
         );
         let scaled = flui_painting::testing::record(|canvas| {
             canvas.scale(4.0, 0.25);
             draw(canvas, &blurred);
         });
-        let device = Matrix4::scaling(4.0, 0.25, 1.0).transform_rect(&ink);
-        assert_eq!(
-            bounded(&scaled),
-            device.expand(4.0 * reach),
-            "{name} under scale(4, 0.25)"
-        );
+        let device = Matrix4::scaling(4.0, 0.25, 1.0).transform_rect(&ink.expand(reach));
+        assert_eq!(bounded(&scaled), device, "{name} under scale(4, 0.25)");
     }
 
     let sharp = flui_painting::testing::record(|canvas| {
         canvas.draw_rect(rect, &Paint::fill(Color::RED));
         canvas.draw_image(Image::from_rgba8(1, 1, vec![255; 4]), rect, Some(&blurred));
     });
-    assert_eq!(sharp.damage_extent(), Some(DamageExtent::rect(rect)));
+    assert_eq!(sharp.damage_extent(), Some(DamageExtent::Bounded(rect)));
 
     // Stroked points of positive width and mitred polylines combine their
-    // stroke reach in `rect` with the `3 * sigma + 1` blur spread.
+    // stroke reach with the `3 * sigma + 1` of the blur.
     let stroked_point = flui_painting::testing::record(|canvas| {
         canvas.draw_points_with_mode(
             PointMode::Points,
@@ -484,10 +475,9 @@ pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
     });
     assert_eq!(
         stroked_point.damage_extent(),
-        Some(DamageExtent::Bounded {
-            rect: Rect::from_ltrb(38.0, 48.0, 62.0, 72.0),
-            spread: reach,
-        }),
+        Some(DamageExtent::Bounded(
+            Rect::from_ltrb(38.0, 48.0, 62.0, 72.0).expand(reach)
+        )),
         "stroked point width 6"
     );
     let stroked_lines = flui_painting::testing::record(|canvas| {
@@ -499,10 +489,9 @@ pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
     });
     assert_eq!(
         stroked_lines.damage_extent(),
-        Some(DamageExtent::Bounded {
-            rect: Rect::from_ltrb(-2.0, 8.0, 52.0, 32.0),
-            spread: reach,
-        }),
+        Some(DamageExtent::Bounded(
+            Rect::from_ltrb(-2.0, 8.0, 52.0, 32.0).expand(reach)
+        )),
         "stroked lines width 6"
     );
     let mitred_poly = flui_painting::testing::record(|canvas| {
@@ -521,10 +510,11 @@ pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
     });
     assert_eq!(
         mitred_poly.damage_extent(),
-        Some(DamageExtent::Bounded {
-            rect: Rect::from_ltrb(16.0, 56.0, 60.0, 72.0).expand(48.0),
-            spread: reach,
-        }),
+        Some(DamageExtent::Bounded(
+            Rect::from_ltrb(16.0, 56.0, 60.0, 72.0)
+                .expand(48.0)
+                .expand(reach)
+        )),
         "mitred polygon width 12 limit 8"
     );
 }
@@ -640,7 +630,7 @@ pub(crate) fn a_mitred_join_extent_reaches_its_miter_limit() {
 
 /// An extent that leaves the `f64` range is unbounded: a miter limit whose reach overflows, a
 /// finite reach that carries an edge past `f64::MAX`, a scale that carries a finite extent past
-/// it, and a spread that grows a finite rect past it. No damage is published with an infinite
+/// it, and a reach that grows a finite rect past it. No damage is published with an infinite
 /// edge, which a transform's zero entries would turn into `NaN`.
 pub(crate) fn an_extent_past_the_f64_range_is_unbounded() {
     use flui_foundation::geometry::Point;
@@ -673,18 +663,14 @@ pub(crate) fn an_extent_past_the_f64_range_is_unbounded() {
 
     let near = Rect::from_ltrb(0.0, 0.0, 1e308, 1e308);
     assert_eq!(
-        DamageExtent::rect(near).transformed(&Matrix4::scaling(4.0, 4.0, 1.0)),
+        DamageExtent::Bounded(near).transformed(&Matrix4::scaling(4.0, 4.0, 1.0)),
         DamageExtent::Unbounded,
         "a scale of 4 past f64"
     );
     assert_eq!(
-        DamageExtent::Bounded {
-            rect: near,
-            spread: 1e308,
-        }
-        .covering_rect(),
+        DamageExtent::Bounded(near.expand(1e308)).covering_rect(),
         None,
-        "a spread of 1e308 past f64"
+        "a reach of 1e308 past f64"
     );
 }
 
@@ -1025,11 +1011,11 @@ pub(crate) fn a_box_shadow_extent_is_its_moved_silhouette_and_its_blur() {
         assert_eq!(bounded(&list), covered, "{what}");
         assert_eq!(list.bounds(), Some(covered), "{what}: the layout box");
     }
-    // The renderer blurs with one sigma of the largest scale on both axes.
+    // The map carries the blur with the box.
     let stretched = shadow(BoxShadowSide::Outer, blurred, (4.0, 0.25));
     assert_eq!(
         bounded(&stretched),
-        Rect::from_ltrb(16.0, 7.0, 176.0, 22.0).expand(52.0),
+        Rect::from_ltrb(16.0 - 52.0, 7.0 - 3.25, 176.0 + 52.0, 22.0 + 3.25),
         "under scale(4, 0.25)"
     );
 }

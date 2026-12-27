@@ -26,7 +26,7 @@ use std::rc::Rc;
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::paint::{Paint, Path};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
-use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::typography::{TextOverflow, TextStyle};
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
@@ -36,8 +36,9 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::IconData;
 use flui_sdk::widgets::{
-    BoundPress, ConstrainedBox, CustomPaint, DefaultTextStyle, Icon, IconTheme, IconThemeData,
-    Intent, Opacity, Padding, Press, Row, WidgetState, WidgetStates, WidgetsLocalizations,
+    BoundPress, ConstrainedBox, CustomPaint, DefaultTextStyle, Flexible, Icon, IconTheme,
+    IconThemeData, Intent, Opacity, Padding, Press, Row, WidgetState, WidgetStates,
+    WidgetsLocalizations,
 };
 use flui_sdk::{
     geometry::{EdgeInsets, Point, Size},
@@ -960,6 +961,9 @@ fn delete_button(
 /// [`Directionality`](flui_sdk::widgets::Directionality)'s start edge, so in
 /// right-to-left the leading slot sits on the right and the delete affordance,
 /// with its tap target, on the left.
+///
+/// The label is one line in the room the other two leave, cut with an ellipsis,
+/// so the delete affordance stays inside the chip whatever the label's length.
 fn build_chip_row(
     leading: Option<BoxedView>,
     label: BoxedView,
@@ -972,9 +976,14 @@ fn build_chip_row(
         children.push(leading);
     }
     children.push(
-        Padding::new(label_padding)
-            .child(DefaultTextStyle::new(label_style, label))
-            .boxed(),
+        Flexible::new(
+            Padding::new(label_padding).child(
+                DefaultTextStyle::new(label_style, label)
+                    .max_lines(1)
+                    .overflow(TextOverflow::Ellipsis),
+            ),
+        )
+        .boxed(),
     );
     if let Some(delete) = delete {
         children.push(delete);

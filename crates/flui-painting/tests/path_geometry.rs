@@ -1226,3 +1226,27 @@ pub(crate) fn boolean_union_of_dense_comb_keeps_its_crossings_and_gaps() {
         "gap hole between teeth lies outside union"
     );
 }
+
+/// A quadratic whose control point stands on one of its ends has no derivative there, and leaves
+/// that end along its chord. SVG's `T` with no quadratic before it is such a curve.
+pub(crate) fn a_quadratic_with_its_control_on_an_end_points_along_the_chord() {
+    let on_the_start = Path::try_from_svg("M0 0Q0 0 0 100").expect("a path");
+    let on_the_end = Path::try_from_svg("M0 0Q30 40 30 40").expect("a path");
+    let smooth = Path::try_from_svg("M0 0T0 100").expect("a path");
+    for (case, path, expected) in [
+        ("control on the start", on_the_start, (0.0, 1.0)),
+        ("control on the end", on_the_end, (0.6, 0.8)),
+        ("T with nothing to reflect", smooth, (0.0, 1.0)),
+    ] {
+        let measure = path.measure();
+        for distance in [0.0, measure.total_length()] {
+            let (_, tangent) = measure
+                .position_and_tangent_at(distance)
+                .expect("a point of the path");
+            assert!(
+                (tangent.x - expected.0).abs() < 1e-9 && (tangent.y - expected.1).abs() < 1e-9,
+                "{case} at {distance}: {tangent:?}"
+            );
+        }
+    }
+}

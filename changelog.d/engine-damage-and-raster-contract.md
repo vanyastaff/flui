@@ -9,8 +9,8 @@
 - **`flui-layer`**: `BoundaryStamp`, `ContentToken`, `DamageRect`, `DamageMode` and
   `DamageRegion::union`.
 - **`flui-painting`**: `DisplayList::damage_extent` and `DamageExtent`, a conservative ink
-  extent (glyph ink from each face's bounds, stroke joins, a shadow's blur as a spread that
-  scales with the transform's largest stretch, `Unbounded` for full-canvas fills), and
+  extent (glyph ink from each face's bounds, stroke joins, a shadow's blur, `Unbounded` for
+  full-canvas fills), and
   `DisplayList::volatile_extent`, the texture draws whose pixels change behind an unchanged
   list.
 - **`flui-painting`**: `BlendMode::keeps_destination_under_transparent_source`,

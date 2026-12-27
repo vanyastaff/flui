@@ -97,6 +97,13 @@ impl ArenaDriver {
         self.arena.detach(pointer)
     }
 
+    /// Park a batch already detached by a terminal path whose dispatch closed
+    /// mid-flight, so [`Self::drain`] retires it in the close's mode instead
+    /// of settling it on a closed binding.
+    pub(super) fn defer_withdrawn(&self, batch: DetachedArenaBatch) {
+        self.withdrawn.borrow_mut().push(batch);
+    }
+
     /// Revoke the owner's authority without running member code, so the rest
     /// of a dispatch in flight resolves nothing.
     pub(super) fn withdraw(&self) {

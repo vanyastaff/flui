@@ -8,6 +8,8 @@
 - **Related:** [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) (a
   document acquires its storage as a capability an application may provide),
   [ADR-0152](ADR-0152-capability-seam-revised.md) (the capability seam)
+- **Revised:** 2026-12-27: a load ends a publisher's line, so a file put back as it was takes the
+  next edit ("A publisher's edits are one line")
 
 ## Context and problem statement
 
@@ -68,7 +70,8 @@ impl FlushHost {
   `StorageHandle` it acquired; the host's flush at exit and at a session end writes each owed value
   to its own storage.
 - **A publisher's edits are one line.** A confirmed write records the base it was published with,
-  before any rebase. An edit from the same publisher with that same base is rebased onto the
+  before any rebase. An edit from the same publisher with that same base, unless the document
+  loaded in between, is rebased onto the
   confirmed write, whose bytes it replaces. Every other based edit is written as published, and the
   storage's compare-and-replace decides it: a base the storage no longer holds is
   `StorageError::Conflict`, from the storage.

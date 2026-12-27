@@ -474,12 +474,16 @@ impl<Arg> Notifier<Arg> {
     /// from this channel.
     ///
     /// A listener detached mid-notify is skipped for the rest of its round and
-    /// retired at its tail. On a
-    /// disposed channel the subscription detaches quietly: the list is empty
-    /// and the id it carries names nothing.
+    /// retired at its tail. On a disposed channel a release build hands back
+    /// a subscription that names nothing; a debug build panics.
     ///
     /// The channel's value borrow does not follow the subscription: its
     /// storage is held as a `'static` channel, so `Arg: 'static`.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn listen(&self, listener: ListenerCallback) -> crate::notifier::Subscription
     where
         Arg: 'static,
@@ -498,6 +502,11 @@ impl<Arg> Notifier<Arg> {
     /// form of [`listen`](Self::listen). Hold it, and the listener fires on
     /// every [`notify`](Self::notify) with that round's `&Arg`; drop it, and
     /// the listener detaches from this channel.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn subscribe(&self, listener: NotifierCallback<Arg>) -> crate::notifier::Subscription
     where
         Arg: 'static,
@@ -551,6 +560,11 @@ impl<Arg> Notifier<Arg> {
     /// as [`subscribe`](Self::subscribe), withdrawn by its id through
     /// [`take_callback`](Self::take_callback): the custody form a custom
     /// source's recovery-aware subscription is built on.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn add_with_recovery(&self, listener: RecoveryCallback<Arg>) -> ListenerId {
         if self.check_disposed() {
             return self.mint_id();
@@ -613,6 +627,11 @@ impl<Arg> Notifier<Arg> {
     }
 
     /// Remove all listeners.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn remove_all(&self) {
         if self.check_disposed() {
             return;
@@ -737,6 +756,11 @@ impl<Arg> Notifier<Arg> {
     /// containment, and the first panic propagates. A capture aggregate that
     /// panics again while one of its fields unwinds aborts, as in std
     /// (ADR-0281).
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn notify(&self, arg: &Arg) {
         if self.check_disposed() {
             return;
@@ -759,9 +783,32 @@ impl<Arg> Notifier<Arg> {
 
     /// Notify inside an enclosing delivery's [`RecoveryScope`], for a relay that
     /// forwards a notification it is itself receiving.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn notify_with_recovery(&self, arg: &Arg, recovery: &mut RecoveryScope<'_>) {
         if !self.check_disposed() {
             self.notify_unchecked_with_recovery(arg, recovery);
+        }
+    }
+
+    /// [`notify_with_recovery`](Self::notify_with_recovery) that calls `watch` with the
+    /// delivery's scope ahead of every listener and every capture it retires, so an owner whose
+    /// state follows whether the delivery holds a failure is up to date when that user code
+    /// calls it.
+    #[doc(hidden)]
+    pub fn notify_with_recovery_watched(
+        &self,
+        arg: &Arg,
+        recovery: &mut RecoveryScope<'_>,
+        watch: &dyn Fn(&RecoveryScope<'_>),
+    ) {
+        if !self.check_disposed()
+            && let Some(storage) = self.shared()
+        {
+            Self::deliver(storage, arg, None, recovery, || {}, Some(watch));
         }
     }
 
@@ -782,7 +829,7 @@ impl<Arg> Notifier<Arg> {
         // The observer may add, withdraw or dispose listeners, and the round
         // keeps what it withdraws in its custody until the round ends: that
         // custody is the storage's, so the observer's round makes it.
-        Self::deliver(self.listeners(), arg, None, recovery, before);
+        Self::deliver(self.listeners(), arg, None, recovery, before, None);
     }
 
     /// Deliver previously admitted membership, skipping removed subscriptions.
@@ -807,7 +854,7 @@ impl<Arg> Notifier<Arg> {
         recovery: &mut RecoveryScope<'_>,
     ) {
         if let Some(storage) = self.shared() {
-            Self::deliver(storage, arg, ids, recovery, || {});
+            Self::deliver(storage, arg, ids, recovery, || {}, None);
         }
     }
 
@@ -817,7 +864,13 @@ impl<Arg> Notifier<Arg> {
         ids: Option<&[ListenerId]>,
         recovery: &mut RecoveryScope<'_>,
         before: impl FnOnce(),
+        watch: Option<&dyn Fn(&RecoveryScope<'_>)>,
     ) {
+        let watch = |recovery: &RecoveryScope<'_>| {
+            if let Some(watch) = watch {
+                watch(recovery);
+            }
+        };
         recovery.with_failure_latch(&storage.failed, |recovery| {
             storage.delivery_depth.set(
                 storage
@@ -852,7 +905,10 @@ impl<Arg> Notifier<Arg> {
                 {
                     continue;
                 }
-                if let Err(caught) = crate::panic::catch(|| callback.invoke(arg, recovery)) {
+                if let Err(caught) = crate::panic::catch(|| {
+                    watch(recovery);
+                    callback.invoke(arg, recovery);
+                }) {
                     let failure_text = caught
                         .text()
                         .unwrap_or("<non-string panic payload>")
@@ -873,6 +929,7 @@ impl<Arg> Notifier<Arg> {
             // containment: a destructor panic is a competing failure (ADR-0281).
             snapshot.reverse();
             while let Some((_, callback)) = snapshot.pop() {
+                watch(recovery);
                 recovery.retire_callout_capture(callback);
             }
             drop(snapshot);
@@ -883,9 +940,11 @@ impl<Arg> Notifier<Arg> {
                     };
                     retired.sort_unstable_by_key(|(id, _)| *id);
                     for (_, callback) in retired {
+                        watch(recovery);
                         recovery.retire_callout_capture(callback);
                     }
                     for capture in deferred {
+                        watch(recovery);
                         recovery.retire_callout_capture(capture);
                     }
                 }

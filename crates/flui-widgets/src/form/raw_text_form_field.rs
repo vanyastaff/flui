@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_foundation::CreationSite;
 use flui_interaction::focus::FocusNode;
 use flui_painting::styling::Color;
-use flui_painting::typography::TextStyle;
+use flui_painting::typography::{TextAlign, TextStyle};
 use flui_platform::text::store::TextInputOptions;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
@@ -136,6 +136,14 @@ impl RawTextFormField {
         self
     }
 
+    /// Align each line of the input (default [`TextAlign::Start`]); see
+    /// [`EditableText::text_align`](crate::EditableText::text_align).
+    #[must_use]
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.config.text_align = align;
+        self
+    }
+
     /// How many lines the input shows (default [`FieldLines::ONE`]); see
     /// [`EditableText::lines`](crate::EditableText::lines).
     #[must_use]
@@ -153,6 +161,12 @@ impl RawTextFormField {
     }
 
     /// Use a caller-owned focus node.
+    ///
+    /// # Panics
+    ///
+    /// When the widget mounts, or a rebuild hands it the node, if the node is
+    /// already hosted by another widget: a node is hosted by one widget at a
+    /// time.
     #[must_use]
     pub fn focus_node(mut self, focus_node: Rc<FocusNode>) -> Self {
         self.config.focus_node = Some(focus_node);
@@ -218,6 +232,7 @@ impl ViewState<RawTextFormField> for RawTextFormFieldState {
             let error = input.field.error_text();
             let mut field = RawTextField::new(input.controller.clone())
                 .obscure_text(input.obscure_text)
+                .text_align(input.text_align)
                 .lines(input.lines)
                 .text_input(input.text_input)
                 .enabled(input.enabled)

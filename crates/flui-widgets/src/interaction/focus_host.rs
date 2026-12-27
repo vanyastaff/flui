@@ -675,7 +675,7 @@ impl FocusHost {
         self.rect_provider_registration = Some(rect_provider_registration);
         let attachment = parent
             .attach_node(&self.node)
-            .expect("BUG: a focus host could not attach its node to the enclosing focus tree");
+            .unwrap_or_else(|error| crate::interaction::focus::refused_focus_node("Focus", &error));
         drop(self.shared.attachment.replace(Some(attachment)));
         self.parent = Some(parent);
         self.record(record);
@@ -767,16 +767,13 @@ impl FocusHost {
             let replacement_attachment = match replaced {
                 Ok(replacement_attachment) => replacement_attachment,
                 Err(error) => {
-                    // Refused before anything changed — a focus listener is
-                    // running. Keep hosting the current node; the next update
-                    // compares against it and tries the replacement again.
+                    // Refused before anything changed: a focus listener is
+                    // running, or another widget hosts the replacement. Keep
+                    // hosting the current node; the next update compares
+                    // against it and tries the replacement again.
                     // Dropping the replacement's registrations clears only
                     // what this host installed on it.
-                    tracing::warn!(
-                        %error,
-                        "Focus kept its node: the replacement was refused during a focus \
-                         notification"
-                    );
+                    tracing::warn!(%error, "Focus kept its node: the replacement was refused");
                     self.shared.observed_node.set(previous);
                     drop((
                         replacement_focus_subscription,

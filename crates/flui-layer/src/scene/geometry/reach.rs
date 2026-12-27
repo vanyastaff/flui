@@ -4,7 +4,6 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect, cover};
 use flui_painting::DamageExtent;
 use flui_painting::paint::ImageFilter;
 
-use super::to_surface::scales_alike;
 use crate::damage::closure::footprint;
 use crate::damage::sweep::Sweep;
 use crate::scene::content::Bounds;
@@ -137,49 +136,14 @@ pub(super) fn mapped(matrix: &Matrix4, rect: Rect<f64>) -> Reach {
             rect.max.y + dy,
         ));
     }
-    match DamageExtent::rect(rect).transformed(matrix).covering_rect() {
+    match DamageExtent::Bounded(rect)
+        .transformed(matrix)
+        .covering_rect()
+    {
         Some(rect) => Reach::rect(rect),
         // A projective map past the camera has no bound.
         None => Reach::Unbounded,
     }
-}
-
-/// How far a blur that reaches `spread` in the space `matrix` maps does in the one it leads to,
-/// along both axes alike: the renderer widens it by the longest stretch of the map. `None` under a
-/// perspective, which bounds nothing drawn under it.
-pub(super) fn widened(matrix: &Matrix4, spread: f64) -> Option<f64> {
-    if spread == 0.0 {
-        return Some(0.0);
-    }
-    let blur = DamageExtent::Bounded {
-        rect: Rect::ZERO,
-        spread,
-    };
-    match blur.transformed(matrix) {
-        DamageExtent::Bounded { spread, .. } => Some(spread),
-        DamageExtent::Unbounded => None,
-    }
-}
-
-/// `rect`, which holds what a scope draws with the reach `spread` of its blurs in it
-/// ([`Scope::spread`](super::scope::Scope::spread)), mapped by `matrix` and covered by a rect. The
-/// mapped rect holds of a blur what the map makes of `spread` along each axis: where it scales them
-/// apart, the rect grows by the rest of what the blur reaches there ([`widened`]).
-pub(super) fn blurred(matrix: &Matrix4, rect: Rect<f64>, spread: f64) -> Reach {
-    let out = mapped(matrix, rect);
-    let Reach::Rect(held) = out else {
-        return out;
-    };
-    if spread == 0.0 || scales_alike(matrix) {
-        return out;
-    }
-    let Some(widest) = widened(matrix, spread) else {
-        return Reach::Unbounded;
-    };
-    let rest = |stretch: f64| (widest - spread * stretch).max(0.0);
-    let m = &matrix.m;
-    let rest = (rest(m[0].abs() + m[4].abs()), rest(m[1].abs() + m[5].abs()));
-    Reach::rect(outset(held, rest))
 }
 
 /// `rect` grown by `x` and `y` on both sides of each axis.

@@ -380,6 +380,46 @@ fn finite_bounce_holds_stale_samples_and_settles_on_its_final_leg() {
     assert_eq!(c.status(), AnimationStatus::ReverseSettled);
 }
 
+/// A restarting repeat asked for at the upper endpoint begins again from the lower one, so it plays
+/// every iteration it was asked for, a second play of a finite repeat among them. An alternating
+/// one stands at the end of its first leg there, and goes on with the second.
+fn a_repeat_from_the_upper_endpoint_plays_every_iteration() {
+    let millis = Duration::from_millis;
+    for count in [1, 3] {
+        let (_owner, c) = controller(100);
+        c.set_value(1.0).expect("no build is running");
+        for play in 0..2 {
+            let run = c
+                .repeat(RepeatSpec::new(RepeatMode::Restart).iterations(Iterations::Finite(count)))
+                .expect("a finite repeat");
+            let case = format!("{count} iterations, play {play}");
+            assert_eq!(c.value(), 0.0, "{case}: begins again");
+            for iteration in 0..u64::from(count) {
+                c.tick_at(millis(iteration * 100 + 50));
+                assert!((c.value() - 0.5).abs() < 1e-6, "{case}: in {iteration}");
+                assert!(run.is_pending(), "{case}: in {iteration}");
+            }
+            c.tick_at(millis(u64::from(count) * 100));
+            assert_eq!(c.value(), 1.0, "{case}: the end of the last");
+            assert_eq!(c.status(), AnimationStatus::ForwardSettled, "{case}");
+            assert!(run.is_complete(), "{case}");
+        }
+    }
+
+    let (_owner, c) = controller(100);
+    c.set_value(1.0).expect("no build is running");
+    c.repeat(RepeatSpec::new(RepeatMode::Alternate).iterations(Iterations::Finite(2)))
+        .expect("a finite repeat");
+    assert_eq!(c.value(), 1.0, "no jump");
+    c.tick_at(millis(50));
+    assert!((c.value() - 0.5).abs() < 1e-6, "on the way back");
+    c.tick_at(millis(100));
+    assert_eq!(
+        (c.value(), c.status()),
+        (0.0, AnimationStatus::ReverseSettled)
+    );
+}
+
 fn maximum_elapsed_time_exhausts_a_finite_repeat() {
     let (_owner, c) = controller(100);
     c.repeat(
@@ -693,6 +733,10 @@ fn repeat_contract() {
         (
             "finite bounce holds stale time and exhausts",
             finite_bounce_holds_stale_samples_and_settles_on_its_final_leg,
+        ),
+        (
+            "a repeat from the upper endpoint plays every iteration",
+            a_repeat_from_the_upper_endpoint_plays_every_iteration,
         ),
         (
             "maximum time exhausts finite repeat",

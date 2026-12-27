@@ -123,6 +123,24 @@ pub(crate) fn two_space_run_word_boundary() {
     assert_eq!(word_at(5), (5, 8), "\"bar\"");
 }
 
+/// A line break belongs to no word: at the start of a line the word after it answers, and an
+/// empty line, first, last or between, answers none.
+pub(crate) fn a_word_never_takes_the_line_break_before_it() {
+    for (text, offset, word) in [
+        ("a\n\nb", 2, 2..2),
+        ("a\r\n\r\nb", 3, 3..3),
+        ("a\n", 2, 2..2),
+        ("\na", 0, 0..0),
+        ("if x:\n    y", 6, 6..10),
+        ("foo\nbar", 3, 0..3),
+        ("foo\nbar", 4, 4..7),
+        ("foo \nbar", 4, 3..4),
+    ] {
+        let range = ltr(text).word_boundary(TextPosition::downstream(offset));
+        assert_eq!(range.start..range.end, word, "{text:?} at {offset}");
+    }
+}
+
 pub(crate) fn byte_offsets_snap_backward_and_clamp_at_the_text_end() {
     for text in ["é a", "中 a", "😀 a"] {
         let painter = ltr(text);

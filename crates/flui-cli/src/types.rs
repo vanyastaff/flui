@@ -60,6 +60,29 @@ impl ProjectName {
         Ok(Self(name))
     }
 
+    /// Create a validated name for a project about to be generated.
+    ///
+    /// # Errors
+    ///
+    /// Beside [`new`](Self::new)'s, `CliError::InvalidProjectName` for a name whose generated
+    /// project could never build. `flui.toml` may still hold one: `[app] name` need not be the
+    /// name of a cargo package.
+    pub(crate) fn for_new_project(name: impl Into<String>) -> CliResult<Self> {
+        let name = Self::new(name)?;
+        let reason = match name.as_str() {
+            "flui" => "is the name of the framework's own crate, which the project depends on",
+            // Cargo refuses a binary named as a directory of its `target/`.
+            "build" | "deps" | "examples" | "incremental" => {
+                "is a directory cargo keeps in `target/`, and cargo builds no program of that name"
+            }
+            _ => return Ok(name),
+        };
+        Err(CliError::InvalidProjectName {
+            reason: format!("'{name}' {reason}"),
+            name: name.into(),
+        })
+    }
+
     /// Get the project name as a string slice.
     #[inline]
     #[must_use]

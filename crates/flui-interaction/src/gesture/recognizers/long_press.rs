@@ -273,6 +273,16 @@ impl LongPressGestureRecognizer {
     /// Cancel only the active contact, leaving any completed contests waiting
     /// on arena verdicts in `pending_ups` untouched.
     fn cancel_active(&self) -> CancelOutcome {
+        self.retire_active(true)
+    }
+
+    /// Bow out of the active contact without abandoning competing recognizers
+    /// in a self-driven arena (slop excursion or arena rejection).
+    fn bow_out_active(&self) -> CancelOutcome {
+        self.retire_active(false)
+    }
+
+    fn retire_active(&self, cancelled: bool) -> CancelOutcome {
         let Some(contact) = self.contact.current() else {
             return CancelOutcome::Idle;
         };
@@ -285,7 +295,11 @@ impl LongPressGestureRecognizer {
             notify
         };
         let mut first = caught(|| {
-            let _ = self.contact.cancel();
+            if cancelled {
+                let _ = self.contact.cancel();
+            } else {
+                let _ = self.contact.withdraw();
+            }
         });
         let mut notices = CallbackSequence::new();
         if notify {
@@ -336,6 +350,14 @@ impl LongPressGestureRecognizer {
             let Some(contact) = self.contact.current() else {
                 return;
             };
+            let need_now_instant = {
+                let state = self.state.borrow();
+                state.phase == LongPressPhase::Possible && !state.won && state.sample_time.is_none()
+            };
+            let now_instant = need_now_instant.then(|| self.contact.instant_at(now));
+            if !self.contact.is_current(contact.id) {
+                return;
+            }
             let details = self.details(contact.kind);
             let mut state = self.state.borrow_mut();
             if state.phase != LongPressPhase::Possible {
@@ -353,10 +375,7 @@ impl LongPressGestureRecognizer {
                 if let (Some(smoother), Some(time)) = (state.smoother.as_mut(), state.sample_time) {
                     smoother.smooth(time, state.local, state.global);
                 }
-            } else {
-                let start_time = state
-                    .sample_time
-                    .unwrap_or_else(|| self.contact.instant_at(now));
+            } else if let Some(start_time) = state.sample_time.or(now_instant) {
                 state.claiming_origin = Some((state.local, state.global, start_time));
             }
             prepared = Some((contact, details, already_won));
@@ -367,9 +386,6 @@ impl LongPressGestureRecognizer {
         let Some((contact, details, already_won)) = prepared else {
             return true;
         };
-        arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
-            self.contact.disarm_deadline();
-        });
         if already_won {
             arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
                 self.deliver_start(contact.id, details);
@@ -381,6 +397,13 @@ impl LongPressGestureRecognizer {
                 if let Some(entry) = entry {
                     entry.close_if_open_with_recovery(scope);
                 }
+            });
+        }
+        // The wake this publishes is host code, which may release the press at once: it finds the
+        // press announced, or asked for.
+        if self.contact.is_current(contact.id) {
+            arena.invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
+                self.contact.disarm_deadline();
             });
         }
         true
@@ -426,10 +449,20 @@ impl GestureRecognizer for LongPressGestureRecognizer {
         let settings = self
             .settings
             .snapshot_for(super::recognizer::admission_kind(down.local));
-        let Ok(id) = self.contact.begin(down, &settings) else {
+        let mut admitted_id = None;
+        let mut first = caught(|| {
+            self.contact.arena().run_owned_recovery(|recovery| {
+                if let Ok(id) = self.contact.begin_with_recovery(down, &settings, recovery) {
+                    admitted_id = Some(id);
+                }
+            });
+        });
+        let Some(id) = admitted_id else {
+            finish_containment(first, std::thread::panicking());
             return;
         };
         let Some(contact) = self.contact.current().filter(|contact| contact.id == id) else {
+            finish_containment(first, std::thread::panicking());
             return;
         };
         *self.state.borrow_mut() = LongPressState {
@@ -449,14 +482,35 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 .map(PositionSmoother::new),
             sample_time: None,
         };
-        let Some(clock) = self.clock_for(id) else {
-            return;
+        let clock_instant = match catch(|| {
+            let clock = self.contact.now();
+            self.contact.instant_at(clock)
+        }) {
+            Ok(instant) if self.contact.is_current(id) => instant,
+            Ok(_) => {
+                finish_containment(first, std::thread::panicking());
+                return;
+            }
+            Err(failure) => {
+                keep_first(&mut first, failure, "long press down clock");
+                if self.contact.is_current(id) {
+                    keep_first(
+                        &mut first,
+                        caught(|| {
+                            self.cancel_active();
+                        }),
+                        "long press clock failure cancellation",
+                    );
+                }
+                finish_containment(first, std::thread::panicking());
+                return;
+            }
         };
         {
             let mut state = self.state.borrow_mut();
             let now = state
                 .timeline
-                .instant(event_time(down.local), self.contact.instant_at(clock));
+                .instant(event_time(down.local), clock_instant);
             state.velocity_tracker.add_position(now, contact.local);
             state.sample_time = Some(now);
         }
@@ -464,9 +518,21 @@ impl GestureRecognizer for LongPressGestureRecognizer {
             self.contact
                 .arm_deadline(contact.settings.long_press_timeout())
         }) {
-            self.cancel_failed_contact(id, failure);
+            keep_first(&mut first, failure, "long press deadline arm");
+            if self.contact.is_current(id) {
+                keep_first(
+                    &mut first,
+                    caught(|| {
+                        self.cancel_active();
+                    }),
+                    "long press deadline failure cancellation",
+                );
+            }
+            finish_containment(first, std::thread::panicking());
+            return;
         }
         if !self.contact.is_current(id) {
+            finish_containment(first, std::thread::panicking());
             return;
         }
         let mut notices = CallbackSequence::new();
@@ -477,7 +543,12 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 kind: contact.kind,
             });
         });
-        notices.finish();
+        keep_first(
+            &mut first,
+            caught(|| notices.finish()),
+            "long press down callback",
+        );
+        finish_containment(first, std::thread::panicking());
     }
     fn handle_event(&self, dispatch: PointerDispatch<'_>) {
         let _span = tracing::trace_span!(
@@ -537,36 +608,46 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                         .measured_travel(dispatch)
                         .any(|travel| contact.settings.exceeds_hit_slop(contact.kind, travel))
                 {
-                    self.cancel_active();
+                    self.bow_out_active();
                     return;
                 }
+                let clock_time = clock.expect("BUG: Move reads the owner clock");
+                let clock_instant = match catch(|| self.contact.instant_at(clock_time)) {
+                    Ok(instant) if self.contact.is_current(contact.id) => instant,
+                    Ok(_) => return,
+                    Err(failure) => {
+                        self.cancel_failed_contact(contact.id, failure);
+                        return;
+                    }
+                };
                 // Smoothing shapes only the published move update; the slop
                 // check above and the velocity tracker read the raw sample.
-                let (published, published_global) = {
+                let (phase, published, published_global) = {
                     let mut state = self.state.borrow_mut();
                     let state = &mut *state;
+                    let phase = state.phase;
                     state.local = local;
                     state.global = global;
-                    let clock = self
-                        .contact
-                        .instant_at(clock.expect("BUG: Move reads the owner clock"));
                     for (stamp, position) in motion_history(dispatch.local) {
-                        let time = state.timeline.instant(stamp, clock);
+                        let time = state.timeline.instant(stamp, clock_instant);
                         state.velocity_tracker.add_position(time, position);
                     }
-                    let time = state.timeline.instant(event_time(dispatch.local), clock);
+                    let time = state
+                        .timeline
+                        .instant(event_time(dispatch.local), clock_instant);
                     state.velocity_tracker.add_position(time, local);
                     state.sample_time = Some(time);
-                    match state.smoother.as_mut() {
+                    let (published, published_global) = match state.smoother.as_mut() {
                         Some(smoother) if phase == LongPressPhase::Started => {
                             smoother.smooth(time, local, global)
                         }
                         _ => (local, global),
-                    }
+                    };
+                    (phase, published, published_global)
                 };
                 if phase == LongPressPhase::Possible {
                     if self.contact.is_current(contact.id) {
-                        self.fire_deadline(clock.expect("BUG: Move reads the owner clock"));
+                        self.fire_deadline(clock_time);
                     }
                 } else if phase == LongPressPhase::Started {
                     let details = LongPressMoveUpdateDetails {
@@ -603,7 +684,23 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 } else {
                     FirstPanic::new()
                 };
-                self.contact.disarm_deadline();
+                if !self.contact.is_current(contact.id) {
+                    finish_containment(first, std::thread::panicking());
+                    return;
+                }
+                keep_first(
+                    &mut first,
+                    caught(|| self.contact.disarm_deadline()),
+                    "long press deadline disarm",
+                );
+                let mut clock_instant = None;
+                keep_first(
+                    &mut first,
+                    caught(|| {
+                        clock_instant = Some(self.contact.instant_at(clock));
+                    }),
+                    "long press up clock epoch",
+                );
                 if !self.contact.is_current(contact.id) {
                     finish_containment(first, std::thread::panicking());
                     return;
@@ -615,14 +712,15 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     state.phase = LongPressPhase::Ready;
                     state.local = dispatch.local.position().unwrap_or(contact.local);
                     state.global = dispatch.global.position().unwrap_or(contact.global);
-                    let time = state
-                        .timeline
-                        .instant(event_time(dispatch.local), self.contact.instant_at(clock));
-                    (
-                        phase_before,
-                        claiming_origin,
-                        state.velocity_tracker.velocity_at(time),
-                    )
+                    let velocity = if let Some(instant) = clock_instant {
+                        let time = state.timeline.instant(event_time(dispatch.local), instant);
+                        state.velocity_tracker.velocity_at(time)
+                    } else if let Some(time) = state.sample_time {
+                        state.velocity_tracker.velocity_at(time)
+                    } else {
+                        crate::gesture::Velocity::ZERO
+                    };
+                    (phase_before, claiming_origin, velocity)
                 };
                 let details = self.details(contact.kind);
                 let end = LongPressEndDetails {
@@ -631,6 +729,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     velocity,
                     kind: contact.kind,
                 };
+                let mut claiming_entry = None;
                 let mut notices = CallbackSequence::new();
                 if phase_before == LongPressPhase::Started {
                     notices.call(self.callbacks.on_long_press_up.clone(), |callback| {
@@ -644,6 +743,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 } else if phase_before == LongPressPhase::Claiming
                     && let Some(entry) = self.contact.entry()
                 {
+                    claiming_entry = Some(entry.clone());
                     let start_details = claiming_origin.map_or_else(
                         || details.clone(),
                         |(local_position, global_position, _)| LongPressDetails {
@@ -664,17 +764,36 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     caught(|| notices.finish()),
                     "long press release",
                 );
-                // A press released before its timeout recognized nothing: it
-                // leaves the contest, so the Up sweep cannot hand it the contact.
-                let end = if matches!(
-                    phase_before,
-                    LongPressPhase::Started | LongPressPhase::Claiming
-                ) {
-                    ContactEnd::Contending
+                if let Some(entry) = claiming_entry {
+                    // Release contact tracking before sweeping a self-driven
+                    // arena so synchronous terminal callbacks see `Idle` and
+                    // can admit a follow-up contact.
+                    if self.contact.is_current(contact.id) {
+                        keep_first(
+                            &mut first,
+                            caught(|| self.contact.stop_tracking()),
+                            "long press contact completion",
+                        );
+                    }
+                    if self.contact.arena().sweep_model()
+                        == crate::gesture::arena::SweepModel::SelfDriven
+                    {
+                        keep_first(
+                            &mut first,
+                            caught(|| entry.sweep()),
+                            "long press pending sweep",
+                        );
+                    }
                 } else {
-                    ContactEnd::Withdrawn
-                };
-                self.finish_contact(contact.id, end, &mut first);
+                    // A press released before its timeout recognized nothing: it
+                    // leaves the contest, so the Up sweep cannot hand it the contact.
+                    let end = if phase_before == LongPressPhase::Started {
+                        ContactEnd::Contending
+                    } else {
+                        ContactEnd::Withdrawn
+                    };
+                    self.finish_contact(contact.id, end, &mut first);
+                }
                 finish_containment(first, std::thread::panicking());
             }
             PointerEvent::Cancel(_) => {
@@ -721,6 +840,37 @@ impl GestureRecognizer for LongPressGestureRecognizer {
 }
 impl GestureArenaMember for LongPressGestureRecognizer {
     fn accept_gesture(&self, contest: GestureContest) {
+        let pending = {
+            let mut slot = self.pending_ups.borrow_mut();
+            slot.iter()
+                .position(|pending| pending.entry.contest() == contest)
+                .map(|index| slot.remove(index))
+        };
+        if let Some(PendingLongPressUp {
+            start_details,
+            details,
+            end,
+            ..
+        }) = pending
+        {
+            let mut notices = CallbackSequence::new();
+            notices.call(self.callbacks.on_long_press.clone(), |callback| callback());
+            notices.call(self.callbacks.on_long_press_start.clone(), |callback| {
+                callback(LongPressStartDetails {
+                    global_position: start_details.global_position,
+                    local_position: start_details.local_position,
+                    kind: start_details.kind,
+                });
+            });
+            notices.call(self.callbacks.on_long_press_up.clone(), |callback| {
+                callback(details.clone());
+            });
+            notices.call(self.callbacks.on_long_press_end.clone(), |callback| {
+                callback(end);
+            });
+            notices.finish();
+            return;
+        }
         if self.contact.tracks_contest(contest) {
             let start = {
                 let Some(contact) = self.contact.current() else {
@@ -790,44 +940,9 @@ impl GestureArenaMember for LongPressGestureRecognizer {
                 }
                 finish_containment(first, std::thread::panicking());
             }
-            return;
-        }
-        let pending = {
-            let mut slot = self.pending_ups.borrow_mut();
-            slot.iter()
-                .position(|pending| pending.entry.contest() == contest)
-                .map(|index| slot.remove(index))
-        };
-        if let Some(PendingLongPressUp {
-            start_details,
-            details,
-            end,
-            ..
-        }) = pending
-        {
-            let mut notices = CallbackSequence::new();
-            notices.call(self.callbacks.on_long_press.clone(), |callback| callback());
-            notices.call(self.callbacks.on_long_press_start.clone(), |callback| {
-                callback(LongPressStartDetails {
-                    global_position: start_details.global_position,
-                    local_position: start_details.local_position,
-                    kind: start_details.kind,
-                });
-            });
-            notices.call(self.callbacks.on_long_press_up.clone(), |callback| {
-                callback(details.clone());
-            });
-            notices.call(self.callbacks.on_long_press_end.clone(), |callback| {
-                callback(end);
-            });
-            notices.finish();
         }
     }
     fn reject_gesture(&self, contest: GestureContest) {
-        if self.contact.tracks_contest(contest) {
-            self.cancel_active();
-            return;
-        }
         let pending = {
             let mut slot = self.pending_ups.borrow_mut();
             slot.iter()
@@ -840,6 +955,10 @@ impl GestureArenaMember for LongPressGestureRecognizer {
                 callback(details);
             });
             notices.finish();
+            return;
+        }
+        if self.contact.tracks_contest(contest) {
+            self.bow_out_active();
         }
     }
     fn deadline(&self) -> Option<EventTime> {

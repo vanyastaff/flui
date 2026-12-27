@@ -481,9 +481,15 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// `crate::SettingsRoute` are one name, and neither variant gets `From`. Two
 /// names of one type, through an alias, give two `From` impls of it, which
 /// rustc refuses at the second field; spell both the same way. A `#[nest]`
-/// variant takes no `#[query]` on any field, the child's included, and nothing
-/// after the prefix, `returns` included: it has no page of its own. Its prefix
-/// has no trailing `/` unless it is `/`.
+/// variant takes no `#[query]` on any field, the child's included, and only
+/// `branches` after the prefix, not `returns`: it has no page of its own. Its
+/// prefix has no trailing `/` unless it is `/`.
+///
+/// `#[nest("/", branches)]` keeps a stack for each variant of the child type
+/// (ADR-0443 §4), which then has `#[nest]` variants alone: the tabs of an
+/// application, say. A navigation to a location of another one keeps the
+/// stack it leaves, and one to that variant's own root brings back the stack
+/// it was left with.
 ///
 /// `#[route("/colour", returns = Colour)]` declares the type of the value the
 /// page returns to whoever pushed it with `push_for_result`; without it the
@@ -508,7 +514,8 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// `#[route]` and `#[nest]`, or one with anything but `returns = Type` after
 /// the pattern; a
 /// `#[nest]` variant without exactly one `Nested<_>` field, with `#[query]` on
-/// a field or anything after the prefix, or whose prefix ends in `/`; a
+/// a field or anything but `branches` after the prefix, whose prefix ends in
+/// `/`, or with `branches` over a child that has a `#[route]` variant; a
 /// `Nested<_>` field in a `#[route]` variant; a `Nested<C>` whose `C` is not
 /// `Routable`, reported on the field; a malformed pattern; a parameter that
 /// names no field, or a

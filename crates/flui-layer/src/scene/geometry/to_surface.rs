@@ -1,10 +1,9 @@
-//! The linear part of the map from a space to the surface: what a pixel and a blur of the
+//! The linear part of the map from a space to the surface: what a pixel of the
 //! surface span in the space.
 
 use flui_foundation::geometry::Matrix4;
 
 use super::links::{Link, Links, Map};
-use super::reach::widened;
 use crate::damage::sweep::Sweep;
 
 /// How far, against the length beside it, a map may lean an upright side or scale one
@@ -87,24 +86,6 @@ impl ToSurface {
             }),
             ..self
         }
-    }
-
-    /// How far past `spread` a blur that reaches it in the space does along x and along
-    /// y there: the renderer blurs as wide on both axes of the surface as the map stretches
-    /// the longer one ([`Scope::spread`](super::scope::Scope::spread)). `None` where the map
-    /// collapses a direction or bounds no distance.
-    pub(super) fn blur(self, spread: f64) -> Option<(f64, f64)> {
-        if spread == 0.0 {
-            return Some((0.0, 0.0));
-        }
-        let widest = widened(&self.matrix()?, spread)?;
-        let [xx, xy, yx, yy] = self.plane?;
-        // The inverse takes a circle of the surface to an ellipse, as far along each axis as
-        // the length of its row for the axis.
-        let area = (xx * yy - xy * yx).abs();
-        let past = |row: f64| (widest * row / area - spread).max(0.0);
-        let (along_x, along_y) = (past(yx.hypot(yy)), past(xx.hypot(xy)));
-        (along_x.is_finite() && along_y.is_finite()).then_some((along_x, along_y))
     }
 
     /// The map with no translation; `None` under a perspective.
@@ -220,12 +201,6 @@ fn plane_part(matrix: &Matrix4) -> Option<[f64; 4]> {
 /// and a bound taken by side would differ from the folded one in its last bits.
 pub(super) fn keeps_sides(matrix: &Matrix4) -> bool {
     plane_part(matrix).is_some_and(upright)
-}
-
-/// Whether `matrix` keeps the sides of a rect upright and scales both axes by one
-/// factor, to a difference no pixel shows.
-pub(super) fn scales_alike(matrix: &Matrix4) -> bool {
-    plane_part(matrix).is_some_and(alike)
 }
 
 /// Whether a linear part takes each axis to an axis and stretches both by one factor.

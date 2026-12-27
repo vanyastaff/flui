@@ -1458,7 +1458,7 @@ poll, so a write the IO pool refuses or drops never reached the storage, and
 its drop keeps the bytes owed. A failed write keeps its bytes with the failure
 until newer bytes replace them or `flush_within` writes them. An edit based on a
 version is rebased onto the last confirmed write when the same publisher made
-it, and refused with `StorageError::Conflict` when another publisher did. The
+it and has not loaded since, and refused with `StorageError::Conflict` when another publisher did. The
 registry's lock is never held while the storage, the pool or `OwnerNotify` runs.
 
 `LifecycleSource::claim_close_delivery` latches: one token per presentation,

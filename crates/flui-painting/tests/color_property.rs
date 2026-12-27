@@ -637,3 +637,21 @@ pub(crate) fn a_colour_describes_itself_by_its_exact_channels() {
     assert_eq!(colour.to_value().to_string(), "#FF800080");
     assert_eq!(Color::rgb(16, 32, 48).to_value().to_string(), "#102030");
 }
+
+/// Only hexadecimal digits after at most one `#` make a colour; the length is told first.
+pub(crate) fn from_hex_takes_digits_alone() {
+    use flui_painting::styling::ParseColorError::{InvalidHex, InvalidLength};
+    for (text, error) in [
+        ("#+12345", InvalidHex),
+        ("+1234567", InvalidHex),
+        ("#-12345", InvalidHex),
+        ("12 456", InvalidHex),
+        ("##FF000", InvalidHex),
+        ("##FF0000", InvalidLength),
+        ("+123", InvalidLength),
+        ("", InvalidLength),
+    ] {
+        assert_eq!(Color::from_hex(text), Err(error), "{text:?}");
+    }
+    assert_eq!(Color::from_hex("#0a0B0c"), Ok(Color::rgb(10, 11, 12)));
+}

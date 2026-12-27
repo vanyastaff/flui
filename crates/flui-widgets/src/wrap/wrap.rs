@@ -46,7 +46,12 @@ use super::overflow_indicator::OverflowIndicator;
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_objects::WrapAlignment;
+/// # use flui_widgets::Wrap;
+/// # let _ = {
 /// Wrap::new(vec![
 ///     SizedBox::new(80.0, 40.0).boxed(),
 ///     SizedBox::new(80.0, 40.0).boxed(),
@@ -55,6 +60,7 @@ use super::overflow_indicator::OverflowIndicator;
 /// .spacing(8.0)
 /// .run_spacing(4.0)
 /// .alignment(WrapAlignment::Center)
+/// # };
 /// ```
 ///
 /// Generic over `C: ViewSeq`: a `Vec<BoxedView>` carries a dynamic child list;

@@ -106,6 +106,11 @@ impl MouseRegion {
     }
 
     /// Called when the mouse enters this region.
+    ///
+    /// The [`Offset`] is the mouse's place in the window (the root's space),
+    /// not in this region. For the place in the region's own space, a
+    /// [`Listener`](super::Listener)'s `on_pointer_hover` hands both, as
+    /// [`PointerDispatch`](flui_interaction::pointer::PointerDispatch) `local` and `global`.
     #[must_use]
     #[track_caller]
     pub fn on_enter<F, R>(mut self, callback: F) -> Self
@@ -118,6 +123,11 @@ impl MouseRegion {
     }
 
     /// Called when the mouse moves within this region.
+    ///
+    /// The [`Offset`] is the mouse's place in the window (the root's space),
+    /// not in this region. For the place in the region's own space, a
+    /// [`Listener`](super::Listener)'s `on_pointer_hover` hands both, as
+    /// [`PointerDispatch`](flui_interaction::pointer::PointerDispatch) `local` and `global`.
     #[must_use]
     #[track_caller]
     pub fn on_hover<F, R>(mut self, callback: F) -> Self
@@ -130,6 +140,11 @@ impl MouseRegion {
     }
 
     /// Called when the mouse exits this region.
+    ///
+    /// The [`Offset`] is the mouse's place in the window (the root's space),
+    /// not in this region. For the place in the region's own space, a
+    /// [`Listener`](super::Listener)'s `on_pointer_hover` hands both, as
+    /// [`PointerDispatch`](flui_interaction::pointer::PointerDispatch) `local` and `global`.
     #[must_use]
     #[track_caller]
     pub fn on_exit<F, R>(mut self, callback: F) -> Self

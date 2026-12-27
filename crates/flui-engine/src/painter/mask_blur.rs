@@ -124,10 +124,9 @@ fn shaded_box(bounds: Rect<f64>, stroked: bool, paint: &Paint) -> Rect<f64> {
 ///
 /// A stroke reaches `stroke_miter_limit` half-widths past its geometry at a
 /// miter and √2 at a square cap; a width of zero or less is a hairline, one
-/// device pixel. The blur reaches three device sigma (all but 0.3% of the
-/// Gaussian) and a pixel more, its device sigma along each axis `sigma` times
-/// that axis's row norm of the linear part `M`, at most the longer row. A
-/// device unit is at most `‖M‖_F / |det M|` local units: `M`'s smallest
+/// device pixel. The blur reaches three sigma (all but 0.3% of the Gaussian), which the map carries
+/// with the geometry, and the draw's edge a device pixel or two more. A device unit is at most
+/// `‖M‖_F / |det M|` local units of its linear part `M`, whose smallest
 /// singular value is `|det M|` over its largest, which `‖M‖_F` bounds.
 fn blurred_extent(
     bounds: Rect<f64>,
@@ -138,14 +137,13 @@ fn blurred_extent(
 ) -> Option<Rect<f64>> {
     // Column-major: device x = a·x + c·y, device y = b·x + d·y.
     let [a, b, c, d] = [ctm.m[0], ctm.m[1], ctm.m[4], ctm.m[5]];
-    let longest = a.hypot(c).max(b.hypot(d));
     let local_per_device = a.hypot(b).hypot(c.hypot(d)) / (a * d - b * c).abs();
     let stroke = if stroked {
         0.5 * paint.stroke_width.max(0.0) * paint.stroke_miter_limit.max(std::f64::consts::SQRT_2)
     } else {
         0.0
     };
-    let reach = stroke + (3.0 * sigma * longest + 2.0) * local_per_device;
+    let reach = stroke + 3.0 * sigma + 2.0 * local_per_device;
     let extent = Rect::from_ltrb(
         bounds.left().min(bounds.right()) - reach,
         bounds.top().min(bounds.bottom()) - reach,

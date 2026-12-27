@@ -38,7 +38,12 @@ use crate::support::generic_render_view_element;
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_objects::TrackSize;
+/// # use flui_widgets::{Grid, GridCell};
+/// # let _ = {
 /// Grid::new((
 ///     GridCell::new(Text::new("Title")).column_span(2),
 ///     Text::new("Name"),
@@ -46,6 +51,7 @@ use crate::support::generic_render_view_element;
 /// ))
 /// .columns(vec![TrackSize::Intrinsic { flex: None }, TrackSize::Flex(1.0)])
 /// .gap(8.0)
+/// # };
 /// ```
 #[derive(Clone)]
 pub struct Grid<C = Vec<BoxedView>> {

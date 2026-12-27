@@ -32,7 +32,13 @@ use crate::Positioned;
 /// whose total with the opposite inset overflows, is ignored and the last
 /// admitted rectangle stays.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use std::{rc::Rc, time::Duration};
+/// # use flui_animation::{Animatable, AnimationController, Tween};
+/// # use flui_foundation::geometry::RelativeRect;
+/// # use flui_view::ViewExt;
+/// # use flui_widgets::{PositionedTransition, SizedBox, Stack};
+/// # fn card() -> SizedBox { SizedBox::new(100.0, 60.0) }
 /// let controller = AnimationController::builder(Duration::from_millis(300)).build();
 /// let tween = Tween::new(
 ///     RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),

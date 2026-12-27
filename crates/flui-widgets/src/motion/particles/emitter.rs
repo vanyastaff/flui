@@ -36,13 +36,19 @@ use flui_view::environment::VsyncScope;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_foundation::geometry::Point;
+/// # use flui_widgets::particles::{ParticleConfig, ParticleController, ParticleEmitter};
+/// # fn example(page: BoxedView, tap_point: Point<f64>) {
 /// let confetti = ParticleController::new();
 /// ParticleEmitter::new(ParticleConfig::confetti())
 ///     .controller(confetti.clone())
 ///     .child(page);
 /// // On success:
 /// confetti.emit_burst_at(tap_point, 120);
+/// # }
 /// ```
 #[derive(Clone, StatefulView)]
 pub struct ParticleEmitter {

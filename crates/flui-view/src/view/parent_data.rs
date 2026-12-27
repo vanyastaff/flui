@@ -12,17 +12,20 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
-//! use flui_view::{BoxedView, ParentDataView};
+//! ```rust
+//! use flui_view::{BoxedView, ParentDataView, impl_parent_data_view};
 //!
 //! /// Data for positioning a child in a Stack
-//! #[derive(Clone, Default)]
+//! #[derive(Clone, Debug, Default)]
 //! struct StackParentData {
 //!     left: Option<f64>,
 //!     top: Option<f64>,
 //!     right: Option<f64>,
 //!     bottom: Option<f64>,
 //! }
+//!
+//! // What a render object's child can carry: every method has a default.
+//! impl flui_rendering::parent_data::ParentData for StackParentData {}
 //!
 //! /// Positioned widget for Stack
 //! #[derive(Clone)]

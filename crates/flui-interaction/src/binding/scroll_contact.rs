@@ -598,4 +598,79 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn terminal_scroll_observer_close_retires_scroll_proxies_from_lane() {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let binding = Rc::new(GestureBinding::new());
+        let drag = DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+            .on_start(|_| {})
+            .build();
+        let scroll_hits = Rc::new(Cell::new(0_u32));
+        let path = lane.enter(|| {
+            let mut set = crate::gesture::RecognizerSet::default();
+            set.attach(&drag);
+            let binding_cb = Rc::clone(&binding);
+            let ptr = handle
+                .register_pointer(move |d| {
+                    if matches!(
+                        d.local,
+                        PointerEvent::Scroll(s) if s.phase == Some(ScrollPhase::Ended)
+                    ) {
+                        binding_cb.close_with_mode(CloseMode::PreservingFailure);
+                    } else {
+                        set.dispatch(d);
+                    }
+                })
+                .expect("ptr");
+            handle
+                .declare_scroll_contact_feed(ptr.clone())
+                .expect("feed");
+            let scroll_hits_cb = Rc::clone(&scroll_hits);
+            let scroll = handle
+                .register_scroll(move |_| {
+                    scroll_hits_cb.set(scroll_hits_cb.get() + 1);
+                    EventPropagation::Stop
+                })
+                .expect("scroll");
+            handle
+                .declare_scroll_target_axis(scroll.clone(), Axis::Vertical, || true)
+                .expect("axis");
+            let mut hit = HitTestResult::new();
+            hit.add(
+                HitTestEntry::new(RenderId::new(1))
+                    .pointer_target(ptr)
+                    .scroll_target(scroll),
+            );
+            hit
+        });
+        let baseline_targets = lane.pointer_target_count();
+        assert_eq!(baseline_targets, 1);
+
+        lane.enter(|| {
+            binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 1), |_| path.clone());
+            binding
+                .handle_pointer_event(&phased_pan(ScrollPhase::Changed, 2.0, 2), |_| path.clone());
+        });
+        assert_eq!(
+            lane.pointer_target_count(),
+            baseline_targets + 1,
+            "precondition: scroll arbitration proxy must be registered in InteractionLane"
+        );
+
+        lane.enter(|| {
+            binding.handle_pointer_event(&phased_pan(ScrollPhase::Ended, 0.0, 3), |_| path.clone());
+        });
+        assert_eq!(
+            lane.pointer_target_count(),
+            baseline_targets,
+            "terminal scroll early return on withholds_delivery must retire arbitration proxy"
+        );
+        assert_eq!(
+            scroll_hits.get(),
+            0,
+            "scroll target must not run once raw observer closed the binding"
+        );
+    }
 }

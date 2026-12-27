@@ -11,6 +11,7 @@ use flui_foundation::geometry::Matrix4;
 use rustc_hash::FxHashMap;
 
 use crate::paint::Image;
+use crate::styling::{linear_to_srgb, srgb_to_linear};
 
 use super::{
     camera::Camera3d,
@@ -56,7 +57,8 @@ impl Mesh3d {
     /// Parses the first triangle mesh primitive from a Khronos glTF 2.0 `.glb` buffer.
     ///
     /// # Errors
-    /// Returns [`GlbError`] if the `.glb` header, JSON, or binary accessors are invalid.
+    /// Returns [`GlbError`] if the `.glb` header, JSON, or binary accessors are invalid,
+    /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         let scene = Scene3d::from_glb_bytes(bytes)?;
         scene
@@ -72,7 +74,8 @@ impl Scene3d {
     /// materials + embedded `KTX2` textures) from a Khronos glTF 2.0 `.glb` buffer.
     ///
     /// # Errors
-    /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid.
+    /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,
+    /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         if bytes.len() < 20 || bytes.len() > MAX_GLB_BYTES {
             return Err(GlbError::InvalidHeader);
@@ -220,7 +223,14 @@ impl Scene3d {
         let sanitize_f32 = |v: f32| if v.is_finite() { v } else { 0.0 };
         let sanitize_f64 = |v: f64| if v.is_finite() { v } else { 0.0 };
         let (bmin, bmax) = mesh.bounds();
-        let bc = material.base_color.map(sanitize_f32);
+        // `base_color` is sRGB, `baseColorFactor` linear.
+        let [red, green, blue, alpha] = material.base_color.map(sanitize_f32);
+        let bc = [
+            srgb_to_linear(red),
+            srgb_to_linear(green),
+            srgb_to_linear(blue),
+            alpha,
+        ];
         let em = material.emissive.map(sanitize_f32);
         let met = sanitize_f32(material.metallic).clamp(0.0, 1.0);
         let rgh = sanitize_f32(material.roughness).clamp(0.04, 1.0);
@@ -482,6 +492,13 @@ fn resolve_tex_image(
     images.get(img_idx)?.clone()
 }
 
+/// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
+/// factors 1, where [`PbrMaterial`]'s own default is a half-glossy dielectric. An exporter leaves
+/// out a factor that equals this default.
+fn gltf_default_material() -> PbrMaterial {
+    PbrMaterial::default().metallic(1.0).roughness(1.0)
+}
+
 fn parse_materials(
     root: &JsonObject,
     textures: &[Option<usize>],
@@ -492,14 +509,15 @@ fn parse_materials(
     };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        let mut mat = PbrMaterial::default();
+        let mut mat = gltf_default_material();
         if let Some(obj) = item.as_obj() {
             if let Some(pbr) = obj.get("pbrMetallicRoughness").and_then(JsonValue::as_obj) {
                 if let Some(bc) = pbr
                     .get("baseColorFactor")
                     .and_then(JsonValue::as_f32_n::<4>)
                 {
-                    mat.base_color = bc;
+                    let [r, g, b, a] = bc;
+                    mat.base_color = [linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b), a];
                 }
                 if let Some(met) = pbr.get("metallicFactor").and_then(JsonValue::as_f32) {
                     mat.metallic = met.clamp(0.0, 1.0);
@@ -658,7 +676,7 @@ fn parse_meshes(
                 .get("material")
                 .and_then(JsonValue::as_usize)
                 .and_then(|i| materials.get(i).cloned())
-                .unwrap_or_default();
+                .unwrap_or_else(gltf_default_material);
             prim_out.push((mesh, mat));
         }
         all_meshes.push(prim_out);
