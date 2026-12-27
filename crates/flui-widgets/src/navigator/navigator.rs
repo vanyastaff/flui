@@ -1173,9 +1173,12 @@ impl NavigatorHandle {
     ///
     /// # Panics
     ///
-    /// Panics if route identity capacity is exhausted. Exhaustion permanently
-    /// refuses further identities. The rejected route and its captures are
-    /// destroyed by the unwind, before any binding or history admission.
+    /// Panics on a Router placement refusal in debug builds, as
+    /// [`push`](Self::push) does: a navigator a [`Router`](crate::Router)
+    /// drives refuses every route here. Also panics if route identity capacity
+    /// is exhausted. Exhaustion permanently refuses further identities. The
+    /// rejected route and its captures are destroyed by the unwind, before any
+    /// binding or history admission.
     pub fn seed_initial<R: NavigatorRoute>(&self, route: R) -> RouteResult<R::Output> {
         if let Some(refusal) = self.placement_refusal(&route) {
             return self.refuse("seed_initial", refusal, route);
