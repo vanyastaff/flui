@@ -474,12 +474,16 @@ impl<Arg> Notifier<Arg> {
     /// from this channel.
     ///
     /// A listener detached mid-notify is skipped for the rest of its round and
-    /// retired at its tail. On a
-    /// disposed channel the subscription detaches quietly: the list is empty
-    /// and the id it carries names nothing.
+    /// retired at its tail. On a disposed channel a release build hands back
+    /// a subscription that names nothing; a debug build panics.
     ///
     /// The channel's value borrow does not follow the subscription: its
     /// storage is held as a `'static` channel, so `Arg: 'static`.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn listen(&self, listener: ListenerCallback) -> crate::notifier::Subscription
     where
         Arg: 'static,
@@ -498,6 +502,11 @@ impl<Arg> Notifier<Arg> {
     /// form of [`listen`](Self::listen). Hold it, and the listener fires on
     /// every [`notify`](Self::notify) with that round's `&Arg`; drop it, and
     /// the listener detaches from this channel.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn subscribe(&self, listener: NotifierCallback<Arg>) -> crate::notifier::Subscription
     where
         Arg: 'static,
@@ -551,6 +560,11 @@ impl<Arg> Notifier<Arg> {
     /// as [`subscribe`](Self::subscribe), withdrawn by its id through
     /// [`take_callback`](Self::take_callback): the custody form a custom
     /// source's recovery-aware subscription is built on.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn add_with_recovery(&self, listener: RecoveryCallback<Arg>) -> ListenerId {
         if self.check_disposed() {
             return self.mint_id();
@@ -613,6 +627,11 @@ impl<Arg> Notifier<Arg> {
     }
 
     /// Remove all listeners.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn remove_all(&self) {
         if self.check_disposed() {
             return;
@@ -737,6 +756,11 @@ impl<Arg> Notifier<Arg> {
     /// containment, and the first panic propagates. A capture aggregate that
     /// panics again while one of its fields unwinds aborts, as in std
     /// (ADR-0281).
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn notify(&self, arg: &Arg) {
         if self.check_disposed() {
             return;
@@ -759,6 +783,11 @@ impl<Arg> Notifier<Arg> {
 
     /// Notify inside an enclosing delivery's [`RecoveryScope`], for a relay that
     /// forwards a notification it is itself receiving.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics on a disposed channel. A release build logs a
+    /// warning and does nothing.
     pub fn notify_with_recovery(&self, arg: &Arg, recovery: &mut RecoveryScope<'_>) {
         if !self.check_disposed() {
             self.notify_unchecked_with_recovery(arg, recovery);
