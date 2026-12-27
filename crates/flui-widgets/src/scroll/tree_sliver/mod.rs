@@ -48,7 +48,7 @@ use flui_foundation::panic::commit;
 use flui_foundation::{Subscription, TextDirection, ValueKey, ViewKey};
 use flui_interaction::focus::KeyEventResult;
 use flui_objects::{MAX_TREE_REVEALS, TreeIndentation, TreeReveal, TreeRowDelegate};
-use flui_platform::input::keyboard::{Key, KeyState, NamedKey};
+use flui_platform::input::keyboard::{ImeComposition, Key, KeyState, NamedKey};
 use flui_semantics::{SemanticsRole, SetSize};
 use flui_view::element::{SliverTree, SliverTreeConfig};
 use flui_view::environment::VsyncScope;
@@ -65,6 +65,7 @@ use crate::Directionality;
 use crate::interaction::{ExcludeFocus, Focus};
 use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus};
 use crate::semantics::Semantics;
+use crate::support::command_modifiers;
 
 /// How long a block takes to reveal or hide when the tree names no duration.
 pub const DEFAULT_TREE_TOGGLE_DURATION: Duration = Duration::from_millis(150);
@@ -1111,7 +1112,13 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
                 let with_keys = Focus::new(inner)
                     .can_request_focus(false)
                     .on_key_event(move |_ctx, event| {
-                        if !has_children || !matches!(event.state, KeyState::Down(_)) {
+                        // A chord is a command of the application (Alt+Left goes back), and a
+                        // composition owns its own arrows.
+                        if !has_children
+                            || !matches!(event.state, KeyState::Down(_))
+                            || event.composition == ImeComposition::Active
+                            || !command_modifiers(event.modifiers).is_empty()
+                        {
                             return KeyEventResult::Ignored;
                         }
                         match event.key {

@@ -356,21 +356,29 @@ impl FormHandle {
 
     /// The form-level autovalidation: every enabled field, when the form's mode asks.
     fn autovalidate(&self, fields: &[Rc<dyn FormFieldEntry>]) {
-        let interacted = self.inner.interacted.get();
-        let validate = match self.inner.mode.get() {
-            AutovalidateMode::Always => true,
-            AutovalidateMode::OnUserInteraction => interacted,
-            AutovalidateMode::OnUserInteractionIfError => {
-                interacted && fields.iter().any(|field| field.has_error())
-            }
-            AutovalidateMode::Disabled | AutovalidateMode::OnUnfocus => false,
-        };
-        if validate {
+        if self.autovalidates(|| fields.iter().any(|field| field.has_error())) {
             for field in fields {
                 if field.is_enabled() {
                     field.validate();
                 }
             }
+        }
+    }
+
+    /// Whether the form's mode validates its fields now. A field asks when the parent gives it a
+    /// new configuration: the form is updated before its fields, so its own pass ran their old
+    /// validators.
+    pub(crate) fn autovalidates_its_fields(&self) -> bool {
+        self.autovalidates(|| self.fields().iter().any(|field| field.has_error()))
+    }
+
+    fn autovalidates(&self, any_field_has_an_error: impl FnOnce() -> bool) -> bool {
+        let interacted = self.inner.interacted.get();
+        match self.inner.mode.get() {
+            AutovalidateMode::Always => true,
+            AutovalidateMode::OnUserInteraction => interacted,
+            AutovalidateMode::OnUserInteractionIfError => interacted && any_field_has_an_error(),
+            AutovalidateMode::Disabled | AutovalidateMode::OnUnfocus => false,
         }
     }
 }

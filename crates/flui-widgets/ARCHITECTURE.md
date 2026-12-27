@@ -2139,7 +2139,9 @@ before the focused one would move the focused node to another element. **Tests:*
 moments that would schedule a build: `did_change` (a user edit),
 `init_state` (mount), `did_update_view` (reconfiguration), a field joining an
 `Always` form, the field's focus wrapper losing focus, and the form's
-`validate()`/`reset()`. A field whose shown error changed schedules its own
+`validate()`/`reset()`. A parent's rebuild updates the form before its fields, so the
+form's pass still asks the old validators, and each field asks again under the form's
+mode once it holds its new configuration. A field whose shown error changed schedules its own
 rebuild through the `RebuildHandle` it took in `init_state`. A form `reset()`
 defers the form-level autovalidation to the end of its loop, so it runs once
 after `reset`. A field is always wrapped in its unfocus
@@ -2151,7 +2153,8 @@ this.
 
 **Tests** (`tests/form.rs`): `validate_shows_the_validator_error_and_revalidating_a_valid_value_clears_it`,
 `reset_restores_initial_values_and_clears_errors_and_interaction` (an edit
-after a reset validates again under `OnUserInteraction`). Frames are driven with
+after a reset validates again under `OnUserInteraction`),
+`a_reconfigured_field_is_validated_by_its_forms_mode`. Most frames are driven with
 `tick`, which does not dirty the root, so a field that stored its error
 without scheduling a rebuild fails the first one. The remaining autovalidate
 modes — `OnUserInteraction` validating only after the first edit, the same

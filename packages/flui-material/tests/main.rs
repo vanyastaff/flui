@@ -396,6 +396,10 @@ fn action_component_contracts() {
             "list_tile::turning a tile off and on keeps its handler and builds the well once",
             list_tile::turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once,
         ),
+        (
+            "list_tile::the default insets follow the reading direction",
+            list_tile::the_default_insets_follow_the_reading_direction,
+        ),
     ]);
 }
 
@@ -739,6 +743,10 @@ fn text_input_contracts() {
             "text_form_field::validator error reaches the input decorator error line",
             text_form_field::validator_error_reaches_the_input_decorator_error_line,
         ),
+        (
+            "text_form_field::the decoration decides whether the field is enabled",
+            text_form_field::the_decoration_decides_whether_the_field_is_enabled,
+        ),
     ]);
 }
 
@@ -803,6 +811,10 @@ fn overlay_contracts() {
         (
             "snack_bar::action press closes the snack bar and is single fire",
             snack_bar::action_press_closes_the_snack_bar_and_is_single_fire,
+        ),
+        (
+            "snack_bar::the insets follow the reading direction",
+            snack_bar::the_insets_follow_the_reading_direction,
         ),
         (
             "action_callback_panic_disables_the_button_and_fresh_action_progresses",
@@ -1105,6 +1117,10 @@ fn surface_contracts() {
         (
             "divider::the line is a border side as wide as the box is high",
             divider::the_line_is_a_border_side_as_wide_as_the_box_is_high,
+        ),
+        (
+            "divider::the indents follow the reading direction",
+            divider::the_indents_follow_the_reading_direction,
         ),
     ]);
 }
