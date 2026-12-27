@@ -26,12 +26,17 @@ use super::hero_controller::HeroController;
 
 /// Hosts a [`HeroController`] for the `Navigator`s in its subtree.
 ///
-/// ```ignore
-/// // A custom controller for one navigator:
-/// HeroControllerScope::new(HeroController::new(), Navigator::new(handle))
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::{HeroController, HeroControllerScope};
+/// # fn example(routes: BoxedView, some_child: BoxedView) {
+/// // A custom controller for the navigator below:
+/// let scoped = HeroControllerScope::new(HeroController::new(), routes);
 ///
 /// // Disable hero flights for a subtree:
-/// HeroControllerScope::none(some_child)
+/// let without_heroes = HeroControllerScope::none(some_child);
+/// # }
 /// ```
 ///
 /// Most apps need neither: a `Navigator` with no enclosing scope creates its own

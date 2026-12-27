@@ -124,7 +124,18 @@ enum Host {
 /// A row whose actions a horizontal swipe reveals: leading actions at the
 /// reading start, trailing ones at the reading end.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::{GestureCommand, SwipeAction, SwipeActions, SwipeActionsError, SwipeAlternative, SwipeEdge};
+/// # #[derive(Clone, Debug, flui_widgets::Intent)]
+/// # struct Pin(&'static str);
+/// # #[derive(Clone, Debug, flui_widgets::Intent)]
+/// # struct Delete(&'static str);
+/// # #[derive(Clone, Debug, flui_widgets::Intent)]
+/// # struct Archive(&'static str);
+/// # fn example(message_row: BoxedView, pin_icon: BoxedView, bin_icon: BoxedView, box_icon: BoxedView) -> Result<(), SwipeActionsError> {
+/// # let _ =
 /// SwipeActions::try_new(
 ///     message_row,
 ///     [SwipeAction::new(GestureCommand::new("Pin Alice", Pin("Alice")), pin_icon)],
@@ -136,6 +147,9 @@ enum Host {
 /// )?
 /// .full_swipe(SwipeEdge::Trailing)
 /// .target("Alice")
+/// # ;
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// A swipe toward the reading start reveals the trailing actions, one toward
