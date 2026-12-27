@@ -15,7 +15,7 @@
 //!
 //! ## Basic Transforms
 //!
-//! ```rust,ignore
+//! ```rust
 //! use flui_foundation::geometry::{Transform, Matrix4, Offset};
 //! use std::f64::consts::PI;
 //!
@@ -34,21 +34,23 @@
 //!
 //! ## Skew Transforms (Shear)
 //!
-//! ```rust,ignore
+//! ```rust
+//! # use flui_foundation::geometry::{Matrix4, Offset, Transform};
+//! # use std::f64::consts::PI;
 //! // Italic text effect - horizontal shear
 //! let italic = Transform::skew(0.2, 0.0);
 //! // Result: text leans right at ~11.3° angle
 //!
-//! // Perspective effect - both axes
-//! let perspective = Transform::skew(0.3, 0.3);
-//!
-//! // Trapezoid shape - for title bars, buttons
-//! let trapezoid = Transform::skew(0.15, 0.0);
+//! // Both axes at once: a square becomes a rhombus. A skew keeps parallel
+//! // lines parallel, so it gives no perspective and no trapezoid.
+//! let both = Transform::skew(0.3, 0.3);
 //! ```
 //!
 //! ## Pivot Point Transforms
 //!
-//! ```rust,ignore
+//! ```rust
+//! # use flui_foundation::geometry::{Matrix4, Offset, Transform};
+//! # use std::f64::consts::PI;
 //! // Rotate button around its center (not origin)
 //! let button_center = (100.0, 50.0);
 //! let t = Transform::rotate_around(
@@ -68,7 +70,9 @@
 //!
 //! ## Composition (Fluent API)
 //!
-//! ```rust,ignore
+//! ```rust
+//! # use flui_foundation::geometry::{Matrix4, Offset, Transform};
+//! # use std::f64::consts::PI;
 //! // Transforms applied left-to-right: translate → rotate → scale
 //! let transform = Transform::translate(50.0, 50.0)
 //!     .then(Transform::rotate(PI / 4.0))
@@ -77,6 +81,7 @@
 //! // Automatic optimization - Identity is eliminated
 //! let t = Transform::translate(10.0, 10.0)
 //!     .then(Transform::Identity);  // No-op, removed
+//! assert_eq!(t, Transform::translate(10.0, 10.0));
 //!
 //! // Nested compositions are flattened
 //! let t1 = Transform::translate(10.0, 10.0)
@@ -84,11 +89,14 @@
 //! let t2 = Transform::scale(2.0)
 //!     .then(Transform::skew(0.1, 0.0));
 //! let combined = t1.then(t2);  // Single Compose with 4 transforms
+//! assert!(matches!(&combined, Transform::Compose(parts) if parts.len() == 4));
 //! ```
 //!
 //! ## Conversion to Matrix4 (Idiomatic Rust)
 //!
-//! ```rust,ignore
+//! ```rust
+//! # use flui_foundation::geometry::{Matrix4, Offset, Transform};
+//! # use std::f64::consts::PI;
 //! let transform = Transform::rotate(PI / 4.0);
 //!
 //! // Owned conversion (consumes transform)
@@ -106,7 +114,9 @@
 //!
 //! ## Query Transform Properties
 //!
-//! ```rust,ignore
+//! ```rust
+//! # use flui_foundation::geometry::{Matrix4, Offset, Transform};
+//! # use std::f64::consts::PI;
 //! let transform = Transform::translate(10.0, 20.0)
 //!     .then(Transform::rotate(PI / 4.0))
 //!     .then(Transform::scale(2.0))
@@ -121,7 +131,9 @@
 //!
 //! ## Inverse Transforms
 //!
-//! ```rust,ignore
+//! ```rust
+//! # use flui_foundation::geometry::{Matrix4, Offset, Transform};
+//! # use std::f64::consts::PI;
 //! // For hit testing, reverse animations
 //! let forward = Transform::translate(100.0, 50.0)
 //!     .then(Transform::rotate(PI / 4.0));
@@ -135,7 +147,13 @@
 //!
 //! ## Real-World Use Cases
 //!
-//! ```rust,ignore
+//! ```rust
+//! # use flui_foundation::geometry::{Matrix4, Offset, Transform};
+//! # use std::f64::consts::PI;
+//! # let (pan_x, pan_y, zoom_level, time) = (10.0, 20.0, 1.5, 0.25);
+//! # let (center_x, center_y, progress) = (32.0, 32.0, 0.5);
+//! # let (card_center_x, card_center_y) = (100.0, 60.0);
+//! # let (text, curve_height) = ("FLUI", 12.0);
 //! // UI Container with zoom and pan
 //! let container_transform = Transform::translate(pan_x, pan_y)
 //!     .then(Transform::scale(zoom_level));
@@ -147,10 +165,10 @@
 //!     center_x, center_y,
 //! );
 //!
-//! // Card flip animation (with perspective)
-//! let flip_angle = lerp(0.0, PI, progress);
+//! // A card that tilts as it turns (a skew, not a perspective)
+//! let flip_angle = PI * progress;
 //! let card = Transform::rotate_around(flip_angle, card_center_x, card_center_y)
-//!     .then(Transform::skew(0.2 * progress, 0.0));  // Add perspective
+//!     .then(Transform::skew(0.2 * progress, 0.0));
 //!
 //! // Text on curved path (with rotation and offset)
 //! for (i, ch) in text.chars().enumerate() {
@@ -175,11 +193,14 @@ use super::{Matrix4, Offset};
 /// When composing transforms with `.then()`, they are applied in the order
 /// specified:
 ///
-/// ```rust,ignore
+/// ```rust
+/// # use flui_foundation::geometry::Transform;
+/// # use std::f64::consts::PI;
 /// // Translate THEN rotate THEN scale
-/// Transform::translate(10.0, 10.0)
+/// let transform = Transform::translate(10.0, 10.0)
 ///     .then(Transform::rotate(PI / 4.0))
-///     .then(Transform::scale(2.0, 2.0))
+///     .then(Transform::scale(2.0));
+/// # let _ = transform;
 /// ```
 ///
 /// The semantics match the Canvas2D API.
@@ -223,7 +244,8 @@ pub enum Transform {
     ///
     /// Common use cases:
     /// - Italic text: `Skew { x: 0.2, y: 0.0 }`
-    /// - Perspective: `Skew { x: 0.3, y: 0.3 }`
+    /// - A square to a rhombus: `Skew { x: 0.3, y: 0.3 }` (parallel lines stay parallel, so a
+    ///   skew gives no perspective)
     Skew {
         /// Skew angle along X-axis in radians (horizontal shear)
         x: f64,
@@ -362,7 +384,9 @@ impl Transform {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
+    /// ```rust
+    /// # use flui_foundation::geometry::{Matrix4, Transform};
+    /// # use std::f64::consts::PI;
     /// let transform = Transform::translate(10.0, 10.0)
     ///     .then(Transform::rotate(PI / 4.0))
     ///     .then(Transform::scale(2.0));
@@ -583,7 +607,9 @@ impl Transform {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
+    /// ```rust
+    /// # use flui_foundation::geometry::{Matrix4, Transform};
+    /// # use std::f64::consts::PI;
     /// let transform = Transform::translate(50.0, 100.0)
     ///     .then(Transform::rotate(PI / 4.0))
     ///     .then(Transform::scale_xy(2.0, 3.0));
@@ -661,7 +687,9 @@ impl From<Offset<f64>> for Transform {
 ///
 /// This is the idiomatic Rust way to convert Transform to Matrix4:
 ///
-/// ```rust,ignore
+/// ```rust
+/// # use flui_foundation::geometry::{Matrix4, Transform};
+/// # use std::f64::consts::PI;
 /// let transform = Transform::rotate(PI / 4.0);
 /// let matrix: Matrix4 = transform.into();
 /// ```
@@ -675,7 +703,9 @@ impl From<Transform> for Matrix4 {
 ///
 /// Allows converting from a reference without moving:
 ///
-/// ```rust,ignore
+/// ```rust
+/// # use flui_foundation::geometry::{Matrix4, Transform};
+/// # use std::f64::consts::PI;
 /// let transform = Transform::rotate(PI / 4.0);
 /// let matrix: Matrix4 = (&transform).into();
 /// // transform is still usable here
