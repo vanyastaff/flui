@@ -4554,11 +4554,12 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
 /// A child inset by a margin and a padding is hit across its own box, out to its far corner, and
 /// not in the inset around it.
 ///
-/// Fails where the container hands its child the parent's point unmoved: the near half of the
-/// child still hits, the far corner no longer does. The parity rows compare the container with the
-/// stack it collapses, which moves its child through the same context seam, so they cannot see
-/// that seam break. Fails too where a hit child leaves the container off the path, or where an
-/// aligned child that answers past its box is reached in the padding around its content box.
+/// Fails where the container hands its child the parent's point unmoved, so the far corner no
+/// longer hits; where the child's entry on the path is not moved by the inset, so the child reads
+/// the pointer in the container's frame; where a hit child leaves the container off the path; or
+/// where an aligned child that answers past its box is reached in the padding around its content
+/// box. The parity rows compare child ids with the stack the container collapses, so they see none
+/// of these but the first.
 fn harness_container_hits_its_child_across_its_inset_box() {
     let run = RenderTester::mount(
         box_node(
@@ -4593,6 +4594,22 @@ fn harness_container_hits_its_child_across_its_inset_box() {
             "in the inset at ({x}, {y})"
         );
     }
+    // The child's entry carries the inset, so the child reads the pointer at (45, 45).
+    let path = run.hit_with_transforms(50.0, 50.0);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("the child's entry records a transform"),
+        50.0,
+        50.0,
+    );
+    assert_eq!(
+        local,
+        Some(Offset::new(45.0, 45.0)),
+        "the child's local point"
+    );
 
     // Aligned, the child sits at the centre of the 90×90 content box, and a slop of 60 makes it
     // answer for the whole box and the padding around it. The padding still gates it.

@@ -901,9 +901,9 @@ impl RenderBox for RenderContainer {
                     && position.dy >= content_rect.min.y
                     && position.dy < content_rect.max.y
             };
-            // `ctx.position()` is the untransformed point read above, so the context's own
-            // offset seam places the child.
-            if inner_gate && content_gate && ctx.hit_test_child_at_offset(0, self.child_offset) {
+            // The point is in the container's own frame, mapped through its transform by the
+            // walk, and the child is tested at the offset its layout committed.
+            if inner_gate && content_gate && ctx.hit_test_child_at_layout_offset(0) {
                 return true;
             }
         }
