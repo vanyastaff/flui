@@ -901,19 +901,10 @@ impl RenderBox for RenderContainer {
                     && position.dy >= content_rect.min.y
                     && position.dy < content_rect.max.y
             };
-            if inner_gate && content_gate {
-                let child_local = Offset::new(
-                    position.dx - self.child_offset.dx,
-                    position.dy - self.child_offset.dy,
-                );
-                let hit = if self.child_offset == Offset::ZERO {
-                    ctx.hit_test_child(0, child_local)
-                } else {
-                    ctx.with_offset(self.child_offset, |ctx| ctx.hit_test_child(0, child_local))
-                };
-                if hit {
-                    return true;
-                }
+            // `ctx.position()` is the untransformed point read above, so the context's own
+            // offset seam places the child.
+            if inner_gate && content_gate && ctx.hit_test_child_at_offset(0, self.child_offset) {
+                return true;
             }
         }
 

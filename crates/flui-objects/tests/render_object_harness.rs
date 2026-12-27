@@ -4551,6 +4551,76 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
     );
 }
 
+/// A child inset by a margin and a padding is hit across its own box, out to its far corner, and
+/// not in the inset around it.
+///
+/// Fails where the container hands its child the parent's point unmoved: the near half of the
+/// child still hits, the far corner no longer does. The parity rows compare the container with the
+/// stack it collapses, which moves its child through the same context seam, so they cannot see
+/// that seam break. Fails too where a hit child leaves the container off the path, or where an
+/// aligned child that answers past its box is reached in the padding around its content box.
+fn harness_container_hits_its_child_across_its_inset_box() {
+    let run = RenderTester::mount(
+        box_node(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_padding(EdgeInsets::all(3.0)),
+        )
+        .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let child = run.id("child");
+
+    // The tight 100×100 box insets its child by 5 on each side: the child is 90×90 at (5, 5).
+    assert_eq!(run.box_geometry(child), Size::new(90.0, 90.0));
+    for (x, y) in [
+        (5.5, 5.5),
+        (50.0, 50.0),
+        (94.5, 94.5),
+        (94.5, 5.5),
+        (5.5, 94.5),
+    ] {
+        assert_eq!(
+            run.hit(x, y),
+            vec![child, run.root()],
+            "inside the child at ({x}, {y})"
+        );
+    }
+    for (x, y) in [(4.5, 50.0), (95.5, 50.0), (50.0, 4.5), (50.0, 95.5)] {
+        assert!(
+            !run.hit(x, y).contains(&child),
+            "in the inset at ({x}, {y})"
+        );
+    }
+
+    // Aligned, the child sits at the centre of the 90×90 content box, and a slop of 60 makes it
+    // answer for the whole box and the padding around it. The padding still gates it.
+    let aligned = RenderTester::mount(
+        box_node(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_padding(EdgeInsets::all(3.0))
+                .with_alignment(Alignment::CENTER),
+        )
+        .child(
+            box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::all(60.0), 0.0)))
+                .label("slop")
+                .child(box_node(RenderColoredBox::blue(20.0, 20.0))),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let slop = aligned.id("slop");
+    assert!(aligned.hit(6.0, 50.0).contains(&slop), "in the content box");
+    for (x, y) in [(3.5, 50.0), (96.5, 50.0), (50.0, 3.5), (50.0, 96.5)] {
+        assert!(
+            !aligned.hit(x, y).contains(&slop),
+            "in the padding at ({x}, {y})"
+        );
+    }
+}
+
 /// Paints its children through one matrix.
 #[derive(Debug)]
 struct MatrixFlowDelegate(Matrix4);
@@ -18314,6 +18384,10 @@ fn family_content_paint() {
             (
                 "container_singular_transform_paints_and_hits_nothing",
                 harness_container_singular_transform_paints_and_hits_nothing,
+            ),
+            (
+                "container_hits_its_child_across_its_inset_box",
+                harness_container_hits_its_child_across_its_inset_box,
             ),
             (
                 "a_transform_of_no_depth_shows_and_hits_its_child",
