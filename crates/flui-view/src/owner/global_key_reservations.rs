@@ -208,6 +208,21 @@ impl<T> Ledger<T> {
         Some(withdrawn)
     }
 
+    /// Takes out the records held against `parent` that `is_of` picks, for the caller to drop,
+    /// and keeps the rest in the order they were made.
+    fn withdraw_where(&mut self, parent: ElementId, is_of: impl Fn(&T) -> bool) -> Vec<T> {
+        let Some(records) = self.records.get_mut(&parent) else {
+            return Vec::new();
+        };
+        let (taken, kept): (Vec<T>, Vec<T>) =
+            records.made.drain(..).partition(|record| is_of(record));
+        records.made = kept;
+        if records.made.is_empty() {
+            drop(self.withdraw(parent));
+        }
+        taken
+    }
+
     fn parents(&self) -> impl Iterator<Item = ElementId> {
         self.order.iter().flatten().copied()
     }
@@ -300,6 +315,22 @@ impl GlobalKeyReservations {
     /// same claim.
     pub(crate) fn note_items_refresh(&mut self, parent: ElementId) {
         drop(self.displaced.withdraw(parent));
+    }
+
+    /// Drop what this frame recorded for `child` under `parent`, a lazy host that evicts the
+    /// child: its declaration of the child, and the record of the child taken from it.
+    ///
+    /// A host gives an item up by its eviction as another parent does by its build: an evicted
+    /// item is no claim of the host's, though the host declared it earlier in the frame. What it
+    /// records for its other children stands.
+    pub(crate) fn note_band_release(&mut self, parent: ElementId, child: ElementId) {
+        let declared = self
+            .declared
+            .withdraw_where(parent, |record| record.child == child);
+        let displaced = self
+            .displaced
+            .withdraw_where(parent, |record| record.child == child);
+        drop((declared, displaced));
     }
 
     /// Whether anything was recorded this frame.
@@ -559,4 +590,57 @@ fn repair_losing_parent(
             "duplicate GlobalKey repair: dropped a child edge from a parent that no longer holds it"
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::{ElementId, ValueKey};
+
+    use super::GlobalKeyReservations;
+
+    /// The children a ledger records against `parent`, in the order they were made.
+    fn children<T>(
+        ledger: &super::Ledger<T>,
+        parent: ElementId,
+        child: impl Fn(&T) -> ElementId,
+    ) -> Vec<ElementId> {
+        ledger.of(parent).iter().map(child).collect()
+    }
+
+    /// A host that lets one child go keeps what it recorded for its others, on both ledgers, and
+    /// leaves another parent's records alone; one that lets its last child go leaves the ledger.
+    #[test]
+    fn a_band_release_drops_that_childs_records_and_no_others() {
+        let (host, other) = (ElementId::new(1), ElementId::new(2));
+        let (gone, stays) = (ElementId::new(10), ElementId::new(11));
+        let mut ledgers = GlobalKeyReservations::new();
+        ledgers.reserve(host, gone, &ValueKey::new(1_u32));
+        ledgers.reserve(host, stays, &ValueKey::new(2_u32));
+        ledgers.reserve(other, gone, &ValueKey::new(1_u32));
+        ledgers.displace(host, gone, &ValueKey::new(1_u32), other);
+        ledgers.displace(host, stays, &ValueKey::new(2_u32), other);
+
+        ledgers.note_band_release(host, gone);
+        let declared = |ledgers: &GlobalKeyReservations, parent| {
+            children(&ledgers.declared, parent, |record| record.child)
+        };
+        assert_eq!(declared(&ledgers, host), [stays]);
+        assert_eq!(
+            declared(&ledgers, other),
+            [gone],
+            "another parent's claim stands"
+        );
+        assert_eq!(
+            children(&ledgers.displaced, host, |record| record.child),
+            [stays]
+        );
+
+        ledgers.note_band_release(host, stays);
+        assert_eq!(declared(&ledgers, host), []);
+        assert!(
+            !ledgers.declared.parents().any(|parent| parent == host),
+            "a host with no record left is no claimant"
+        );
+        assert!(!ledgers.displaced.parents().any(|parent| parent == host));
+    }
 }
