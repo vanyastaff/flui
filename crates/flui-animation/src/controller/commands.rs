@@ -631,7 +631,11 @@ impl AnimationController {
     /// phase origin, not from a fresh iteration 0: a run started mid-way
     /// ends `n` boundaries later, not `n` full periods (Compose:
     /// `iterations*duration - initialOffset`), and a finite run lands on the
-    /// END of its last iteration.
+    /// END of its last iteration. At the upper endpoint a
+    /// [`Restart`](crate::RepeatMode::Restart) repeat goes to the lower one at
+    /// the call and plays all `n`, so a finite repeat can be played again where
+    /// it ended; an [`Alternate`](crate::RepeatMode::Alternate) one is at the
+    /// end of its first iteration there, which counts as played.
     ///
     /// A zero effective period (an explicit one, or a zero forward duration)
     /// settles SYNCHRONOUSLY at the call, on the end of the last iteration
@@ -771,6 +775,14 @@ impl AnimationController {
             reason = "a saturating cast of a phase in [0, period_ns]"
         )]
         let initial_ns = (ratio * period_ns as f64).round() as u128;
+        // A restarting repeat at the upper endpoint begins again from the lower one, so it is at
+        // the start of its first iteration and not at the end of it. An alternating one stands at
+        // the end of its first leg there and goes on with the second.
+        let initial_ns = if reverse {
+            initial_ns
+        } else {
+            initial_ns % period_ns
+        };
         let run = RepeatRun {
             reverse,
             min: lo,
