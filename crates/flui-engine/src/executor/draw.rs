@@ -11,13 +11,14 @@
 //! draw's outcome then means (a frame's settlement, the end of the ticks, a lent scene's answer)
 //! is the caller's.
 
-use std::any::Any;
-
-use flui_foundation::{GpuFault, panic::FirstPanic};
+use flui_foundation::{
+    GpuFault,
+    panic::{CaughtPanic, FirstPanic, discard_payload},
+};
 
 use super::{
-    ExecutorSlot, FrameStatus, PresentOutcome, RESET, RasterBackend, RasterCounters, SlotFailure,
-    SlotId, SurfaceLoss,
+    ExecutorSlot, FrameStatus, PresentOutcome, RESET, RasterBackend, RasterCounters, RedrawOwed,
+    SlotFailure, SlotId, SurfaceLoss,
     shared::SharedState,
     verdict::{Escalation, FAULT_REBUILDS, FaultRebuilds, fault_of, status_of},
 };
@@ -43,9 +44,13 @@ pub(super) enum Drawn {
         outcome: PresentOutcome,
         /// The draw's raster counters, when the call read them.
         counters: Option<RasterCounters>,
+        /// What a presented draw left out that the slot's next one may draw
+        /// ([`RasterBackend::owes_redraw`]).
+        owes_redraw: Option<RedrawOwed>,
     },
     /// The slot is shown and nobody saw a frame of it: its surface had no image to draw into (an
-    /// occluded window), or the window refused the layer the frame was presented on (ADR-0500 §4).
+    /// occluded window), the window refused the layer the frame was presented on (ADR-0500 §4), or
+    /// the executor died before the draw was asked for (ADR-0305 §9).
     NotShown,
     /// The backend refused: the error, the verdict a frame settles with, and what the refusal
     /// did to the slot's surface, which the caller commits.
@@ -58,7 +63,7 @@ pub(super) enum Drawn {
     /// the caller's to hold or resume. A GPU fault the frame raised before it unwound decides
     /// its `verdict`; without one it is a retry.
     Panicked {
-        payload: Box<dyn Any + Send>,
+        payload: CaughtPanic,
         verdict: FrameStatus,
         fault: Option<GpuFault>,
     },
@@ -99,22 +104,40 @@ impl Drawn {
 /// the context's [`FAULT_REBUILDS`] fails its frame and holds
 /// [`Error::GpuFaultPersists`] as the slot's failure, once.
 ///
-/// The backend calls made after `call` (the fault an unwound frame left, the loss of the device)
-/// run contained too; the first of their panics is answered beside the draw for the caller to
-/// hold as the slot's, after the draw's own.
+/// The panic of a display list or an effect layer the draw left out and answered all the same is
+/// held for the owner beside whatever the draw came to, and is no painter reset for it: what
+/// every window shows stands, and its next frame draws its damage alone (ADR-0540 §5).
+///
+/// The backend calls made after `call` (what a shown draw left out, the fault an unwound
+/// frame left, the loss of the device) run contained too; the first of their panics is answered
+/// beside the draw for the caller to hold as the slot's, after the draw's own.
+///
+/// None of these calls is made once the executor died, `call` included: a draw that was not asked
+/// for was not shown (ADR-0305 §9).
 pub(super) fn draw<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
     state: DrawState<'_>,
     call: impl FnOnce(&mut B, SlotId) -> Result<(PresentOutcome, Option<RasterCounters>), Error>,
-) -> (Drawn, Option<Box<dyn Any + Send>>) {
+) -> (Drawn, Option<CaughtPanic>) {
     let DrawState { shared, rebuilds } = state;
     let id = slot.id;
     let mut caught = FirstPanic::new();
     let mut after = FirstPanic::new();
-    let drawn = match caught.contain(|| call(backend, id)) {
+    let drawn = match shared.ask_backend(&mut caught, || call(backend, id)) {
         Some(Ok((outcome @ (PresentOutcome::Presented | PresentOutcome::NoDamage), counters))) => {
-            Drawn::Shown { outcome, counters }
+            let owes_redraw = if outcome == PresentOutcome::Presented {
+                shared
+                    .ask_backend(&mut after, || backend.owes_redraw(id))
+                    .flatten()
+            } else {
+                None
+            };
+            Drawn::Shown {
+                outcome,
+                counters,
+                owes_redraw,
+            }
         }
         Some(Ok((PresentOutcome::NotShown, _))) => Drawn::NotShown,
         Some(Err(error)) => {
@@ -132,22 +155,25 @@ pub(super) fn draw<B: RasterBackend>(
                 loss,
             }
         }
-        None => {
-            shared.note_painter_reset();
-            let payload = caught
-                .into_payload()
-                .expect("BUG: a contained call that did not return holds its panic");
-            let fault = after.contain(|| backend.take_unwound_fault()).flatten();
-            let verdict = match fault {
-                Some(fault) => escalate(slot, rebuilds, fault),
-                None => FrameStatus::Retry,
-            };
-            Drawn::Panicked {
-                payload,
-                verdict,
-                fault,
+        None => match caught.into_caught() {
+            // The executor died before the call.
+            None => Drawn::NotShown,
+            Some(payload) => {
+                shared.note_painter_reset();
+                let fault = shared
+                    .ask_backend(&mut after, || backend.take_unwound_fault())
+                    .flatten();
+                let verdict = match fault {
+                    Some(fault) => escalate(slot, rebuilds, fault),
+                    None => FrameStatus::Retry,
+                };
+                Drawn::Panicked {
+                    payload,
+                    verdict,
+                    fault,
+                }
             }
-        }
+        },
     };
     let verdict = match &drawn {
         Drawn::Shown {
@@ -158,8 +184,8 @@ pub(super) fn draw<B: RasterBackend>(
             // ADR-0460 §1), an optimistic present has not cleared validation on
             // the GPU yet: `ScopeEvent::CleanPresented` resets the streak once
             // all scopes of the draw resolve `None`.
-            let pending_scopes = after
-                .contain(|| backend.has_pending_frame_errors(id))
+            let pending_scopes = shared
+                .ask_backend(&mut after, || backend.has_pending_frame_errors(id))
                 .unwrap_or(false);
             if !pending_scopes {
                 slot.faults.reset();
@@ -171,12 +197,21 @@ pub(super) fn draw<B: RasterBackend>(
         Drawn::Shown { .. } | Drawn::NotShown => None,
     };
     if verdict == Some(FrameStatus::DeviceLost) {
-        after.contain(|| backend.lose_device());
+        shared.ask_backend(&mut after, || backend.lose_device());
+    }
+    if let Some(payload) = shared
+        .ask_backend(&mut after, || backend.take_left_out_panic(id))
+        .flatten()
+    {
+        let extra = slot.inbox.lock().left_out.hold(payload);
+        if let Some(extra) = extra {
+            discard_payload(extra);
+        }
     }
     if !matches!(drawn, Drawn::Shown { .. }) {
         slot.owe_full(RESET);
     }
-    (drawn, after.into_payload())
+    (drawn, after.into_caught())
 }
 
 /// The status of a draw of `slot` the device refused with `fault`, one more in

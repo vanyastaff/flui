@@ -19,7 +19,7 @@ use flui_painting::{
 };
 
 use crate::frame::region_cost::RegionShape;
-use crate::headless::RetainedCapture;
+use crate::tests::retained_capture::RetainedCapture;
 
 const SIDE: u32 = 64;
 const BLACK: [u8; 4] = [0, 0, 0, 255];

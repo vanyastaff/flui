@@ -274,7 +274,8 @@ impl HeadlessDisplayControls {
         Some(snapshot)
     }
 
-    /// Apply `change` to display `id` and wake the owner. A platform that is
+    /// Apply `change` to display `id` and wake the owner, whose next turn has
+    /// the windows read where the displays are again. A platform that is
     /// gone applies nothing.
     ///
     /// # Errors
@@ -290,6 +291,7 @@ impl HeadlessDisplayControls {
             return Ok(());
         };
         apply(&mut displays.lock().snapshot, id, change)?;
+        reread_windows(&displays);
         self.wake();
         Ok(())
     }
@@ -309,6 +311,7 @@ impl HeadlessDisplayControls {
             let mut simulated = simulated.lock();
             simulated.snapshot = simulated.snapshot.successor(displays)?;
         }
+        reread_windows(&simulated);
         self.wake();
         Ok(())
     }
@@ -329,5 +332,15 @@ impl HeadlessDisplayControls {
         if let Some(signal) = self.signal.upgrade() {
             let _ = signal.wake();
         }
+    }
+}
+
+/// Have every window of `displays` read where the displays are, in an owner
+/// turn. The wakes run with the displays unlocked: a window reads them.
+#[cfg(feature = "scripted")]
+fn reread_windows(displays: &CrossThreadMutex<SimulatedDisplays>) {
+    let windows = displays.lock().windows.clone();
+    for (_, reread) in windows {
+        reread();
     }
 }

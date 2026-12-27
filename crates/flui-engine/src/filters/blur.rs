@@ -7,14 +7,14 @@
 //! alike (ADR-0429).
 
 use bytemuck::cast_slice;
-use flui_painting::paint::{BlurAxis, TileMode};
+use flui_painting::paint::{BlurAxis, LineStep, TileMode};
 
 pub(crate) use pipeline::BlurPipeline;
 
 use crate::{
     filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
     graph::PassTarget,
-    record::blur_plan::{ALL_TAPS, BlurPlan, BlurStep, NEAR_TAPS, Texels},
+    record::blur_plan::{ALL_TAPS, BlurPass, BlurPlan, BlurStep, NEAR_TAPS, Texels, line_taps},
     resources::uniform_pool::UniformPool,
 };
 
@@ -37,66 +37,42 @@ const fn encode_tile_mode(tile_mode: TileMode) -> u32 {
     }
 }
 
-/// The taps of a Gaussian pass: its middle texel, and on each side a
-/// bilinear fetch for every two texels.
+/// The taps of a Gaussian pass: its middle place, and those on each side.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Kernel {
     centre: f32,
     /// How far from the middle a tap reads, and what it weighs. A tap past
     /// the kernel weighs nothing.
     taps: [[f32; 2]; ALL_TAPS as usize],
+    /// Whether it has more than [`NEAR_TAPS`] taps a side.
+    is_far: bool,
 }
 
 impl Kernel {
-    /// The kernel that adds the variance of `axis`'s sigma: a Gaussian over
-    /// the texels of its radius, wider than that sigma by what cutting it
-    /// there and summing it over whole texels takes from its variance, so
-    /// that the blur draws the sigma asked for (ADR-0506 §2).
-    fn of(axis: BlurAxis) -> Self {
+    /// The one that weighs its middle place alone.
+    const NONE: Self = Self {
+        centre: 1.0,
+        taps: [[0.0; 2]; ALL_TAPS as usize],
+        is_far: false,
+    };
+
+    /// The Gaussian of `sigma` texels over the `radius` on each side, a
+    /// bilinear fetch for every two.
+    fn paired(sigma: f64, radius: u32) -> Self {
+        let share = shares(sigma, radius);
         let mut kernel = Self {
-            centre: 1.0,
-            taps: [[0.0; 2]; ALL_TAPS as usize],
+            #[expect(clippy::cast_possible_truncation, reason = "the shader takes an f32")]
+            centre: share(0) as f32,
+            is_far: radius > 2 * NEAR_TAPS,
+            ..Self::NONE
         };
-        if axis.radius() == 0 {
-            return kernel;
-        }
-        let radius = axis.radius();
-        let weight = |texel: u32, fall: f64| (-0.5 * f64::from(texel * texel) * fall).exp();
-        // `fall` is the inverse of the Gaussian's variance, and Newton's step
-        // is on the logarithm of the variance it draws, which is close to a
-        // line at both ends of the range: seven steps reach f32 precision for
-        // every sigma an axis leaves.
-        let wanted = axis.sigma() * axis.sigma();
-        let mut fall = 1.0 / wanted;
-        for _ in 0..7 {
-            let (mut total, mut second, mut fourth) = (1.0, 0.0, 0.0);
-            for texel in 1..=radius {
-                let square = f64::from(texel * texel);
-                let both = 2.0 * weight(texel, fall);
-                total += both;
-                second += both * square;
-                fourth += both * square * square;
-            }
-            let drawn = second / total;
-            let slope = -0.5 * (fourth / second - drawn);
-            fall -= (drawn / wanted).ln() / slope;
-        }
-        let total = 1.0 + 2.0 * (1..=radius).map(|texel| weight(texel, fall)).sum::<f64>();
-        let share = |texel: u32| {
-            if texel <= radius {
-                weight(texel, fall) / total
-            } else {
-                0.0
-            }
-        };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "weights and offsets the shader takes as f32"
-        )]
-        {
-            kernel.centre = (1.0 / total) as f32;
-            for (tap, near) in kernel.taps.iter_mut().zip((1..=radius).step_by(2)) {
-                let (one, two) = (share(near), share(near + 1));
+        for (tap, near) in kernel.taps.iter_mut().zip((1..=radius).step_by(2)) {
+            let (one, two) = (share(near), share(near + 1));
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the shader takes them as f32"
+            )]
+            {
                 *tap = [
                     (f64::from(near) + two / (one + two)) as f32,
                     (one + two) as f32,
@@ -104,6 +80,132 @@ impl Kernel {
             }
         }
         kernel
+    }
+
+    /// The Gaussian of `step`, a fetch for each place it weighs.
+    fn along(step: LineStep) -> Self {
+        let share = shares(step.sigma, step.radius);
+        let mut kernel = Self {
+            #[expect(clippy::cast_possible_truncation, reason = "the shader takes an f32")]
+            centre: share(0) as f32,
+            is_far: line_taps(step) > NEAR_TAPS,
+            ..Self::NONE
+        };
+        for (tap, place) in kernel.taps.iter_mut().zip(1..=step.radius) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the shader takes them as f32"
+            )]
+            {
+                *tap = [(f64::from(place) * step.stride) as f32, share(place) as f32];
+            }
+        }
+        kernel
+    }
+}
+
+/// What a Gaussian over the places up to `radius` on each side of its middle
+/// weighs each by, for it to add the variance of `sigma`: it is wider than
+/// that sigma by what cutting it there and summing it over whole places takes
+/// from its variance, so that the blur draws the sigma asked for (ADR-0506
+/// §2).
+fn shares(sigma: f64, radius: u32) -> impl Fn(u32) -> f64 {
+    let weight = |place: u32, fall: f64| (-0.5 * f64::from(place * place) * fall).exp();
+    let wanted = sigma * sigma;
+    // `fall` is the inverse of the Gaussian's variance, and Newton's step is
+    // on the logarithm of the variance it draws, which is close to a line at
+    // both ends of the range: seven steps reach f32 precision for every sigma
+    // an axis leaves. A radius of zero leaves the middle place alone.
+    let mut fall = 1.0 / wanted;
+    let steps = if radius == 0 { 0 } else { 7 };
+    for _ in 0..steps {
+        let (mut total, mut second, mut fourth) = (1.0, 0.0, 0.0);
+        for place in 1..=radius {
+            let square = f64::from(place * place);
+            let both = 2.0 * weight(place, fall);
+            total += both;
+            second += both * square;
+            fourth += both * square * square;
+        }
+        let drawn = second / total;
+        let slope = -0.5 * (fourth / second - drawn);
+        fall -= (drawn / wanted).ln() / slope;
+    }
+    let total = 1.0 + 2.0 * (1..=radius).map(|place| weight(place, fall)).sum::<f64>();
+    move |place| match place {
+        0 => 1.0 / total,
+        _ if place <= radius => weight(place, fall) / total,
+        _ => 0.0,
+    }
+}
+
+/// What a pass gives the shader beside its map.
+struct Drawn<'a> {
+    label: &'static str,
+    pipeline: &'a wgpu::RenderPipeline,
+    kernel: Kernel,
+    direction: [f32; 2],
+    /// The texels of its source it reads past its own along each axis.
+    reach: [f32; 2],
+}
+
+impl<'a> Drawn<'a> {
+    /// `pass` of `plan`.
+    fn of(pass: &BlurPass, plan: &BlurPlan, pipeline: &'a BlurPipeline) -> Self {
+        let resized = |label, pipeline, reach| Self {
+            label,
+            pipeline,
+            kernel: Kernel::NONE,
+            direction: [0.0; 2],
+            reach,
+        };
+        let gaussian = |label, kernel, direction: [f64; 2], reach: [f64; 2]| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a step of at most a texel, and a few thousand texels"
+            )]
+            let [direction, reach] =
+                [direction, reach].map(|along| along.map(|along| along as f32));
+            Self {
+                label,
+                pipeline: &pipeline.gauss,
+                kernel,
+                direction,
+                reach,
+            }
+        };
+        let along = |axis: BlurAxis| Kernel::paired(axis.sigma(), axis.radius());
+        let [across, down] = plan.kernel().axes();
+        match pass.step {
+            BlurStep::Halve => {
+                let (scale, _) = pass.target.onto(pass.source);
+                let reach = scale.map(|scale| if scale > 1.0 { HALVE_OFFSET } else { 0.0 });
+                resized("Blur Halve", &pipeline.halve, reach)
+            }
+            BlurStep::Double => resized("Blur Double", &pipeline.double, [0.0; 2]),
+            BlurStep::Across => gaussian(
+                "Blur Across",
+                along(across),
+                [1.0, 0.0],
+                [f64::from(across.radius()), 0.0],
+            ),
+            BlurStep::Down => gaussian(
+                "Blur Down",
+                along(down),
+                [0.0, 1.0],
+                [0.0, f64::from(down.radius())],
+            ),
+            BlurStep::Along(step) => {
+                let line = (plan.kernel().line())
+                    .expect("BUG: a pass along a line is planned from the kernel's line");
+                gaussian(
+                    "Blur Along",
+                    Kernel::along(step),
+                    line.direction(),
+                    line.reach_of(step),
+                )
+            }
+        }
     }
 }
 
@@ -134,40 +236,15 @@ pub(crate) fn apply_blur(
         device,
         encoder,
     } = gpu;
-    let axes = plan.axes();
-
     uniform_pool.begin_batch();
     let mut read = source;
     for (index, (pass, target)) in plan.passes().iter().zip(targets).enumerate() {
-        let unblurred = Kernel::of(BlurAxis::of(0.0));
-        let (label, pipeline_of_step, kernel, direction, radius) = match pass.step {
-            BlurStep::Halve => ("Blur Halve", &pipeline.halve, unblurred, [0.0; 2], 0),
-            BlurStep::Across => (
-                "Blur Across",
-                &pipeline.gauss,
-                Kernel::of(axes[0]),
-                [1.0, 0.0],
-                axes[0].radius(),
-            ),
-            BlurStep::Down => (
-                "Blur Down",
-                &pipeline.gauss,
-                Kernel::of(axes[1]),
-                [0.0, 1.0],
-                axes[1].radius(),
-            ),
-            BlurStep::Double => ("Blur Double", &pipeline.double, unblurred, [0.0; 2], 0),
-        };
+        let drawn = Drawn::of(pass, plan, pipeline);
         let (scale, origin) = pass.target.onto(pass.source);
         // Only the first pass reads the input, whose content the tile mode
         // extends; the rest find every place on their source.
         let interior = if index == 0 {
-            let reach = [0, 1].map(|axis: usize| match pass.step {
-                BlurStep::Halve if scale[axis] > 1.0 => HALVE_OFFSET,
-                BlurStep::Halve | BlurStep::Double => 0.0,
-                #[expect(clippy::cast_precision_loss, reason = "at most ten texels")]
-                BlurStep::Across | BlurStep::Down => direction[axis] * radius as f32,
-            });
+            let reach = drawn.reach;
             let [left, top, right, bottom] = plan.content();
             [
                 left + 0.5 + reach[0],
@@ -190,19 +267,20 @@ pub(crate) fn apply_blur(
             plan.content(),
             interior,
             texel,
-            direction,
+            drawn.direction,
             encode_tile_mode(plan.tile_mode()),
-            u32::from(radius > 2 * NEAR_TAPS),
-            kernel.centre,
+            u32::from(drawn.kernel.is_far),
+            drawn.kernel.centre,
             0.0,
-            kernel
+            drawn
+                .kernel
                 .taps
                 .map(|[offset, weight]| [offset, weight, 0.0, 0.0]),
         );
         encode_single_source_filter(
             SingleSourceFilterPass {
-                label,
-                pipeline: pipeline_of_step,
+                label: drawn.label,
+                pipeline: drawn.pipeline,
                 bind_group_layout: &pipeline.bind_group_layout,
                 sampler: &pipeline.sampler,
                 uniform_bytes: cast_slice(&[uniform]),
@@ -256,7 +334,7 @@ mod tests {
         let mut sigma = 0.07_f64;
         while sigma < BlurAxis::MAX_SIGMA {
             let axis = BlurAxis::of(sigma);
-            let weights = texels(&Kernel::of(axis));
+            let weights = texels(&Kernel::paired(axis.sigma(), axis.radius()));
             let total = weights[0] + 2.0 * weights[1..].iter().sum::<f64>();
             let variance = 2.0
                 * weights

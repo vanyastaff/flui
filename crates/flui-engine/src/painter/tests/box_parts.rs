@@ -193,7 +193,7 @@ fn put(painter: &mut FramePainter, form: Form, place: Place, pass: Pass) {
         }
         Place::Turned(turn) => turn_off_the_grid(painter, turn),
         // Its upright sides are a quarter of a pixel apart for each unit of the box, and no
-        // pixel's centre lies on its contour, where an aliased edge is a tie.
+        // pixel's centre lies on one of its sides, where an aliased edge is a tie.
         Place::Skewed => painter.transform(&Matrix4::new(
             0.8, 0.0, 0.0, 0.0, -1.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.137, 0.211, 0.0, 1.0,
         )),
@@ -204,6 +204,19 @@ fn put(painter: &mut FramePainter, form: Form, place: Place, pass: Pass) {
     let area = Rect::from_ltrb(-41.0, -36.0, 41.0, 36.0);
     draw(painter, form, area, pass == Pass::Aliased);
     painter.restore();
+}
+
+/// How many pixels of an aliased box may lie so near its contour that its two drawings differ there.
+const MOST_TIES: usize = 8;
+
+/// Whether the centre of a pixel lies on the contour of an aliased box, where its colour is there or
+/// not: which, is a tie. A corner is moved to a 256th of a pixel and each triangle has its own plane
+/// through such corners, so two triangles that meet at the pixel may answer apart, in one drawing
+/// of the box too. `smooth` is the channel under antialiasing, which half covers a pixel whose
+/// centre is on the contour, and a pixel within a 50th of one by nearly that.
+fn is_a_tie(smooth: u8, got: u8, expected: u8) -> bool {
+    let colour = got.max(expected);
+    (2 * u16::from(smooth)).abs_diff(u16::from(colour)) <= 2 + u16::from(colour) / 25
 }
 
 /// A box drawn as its ring and its middle has the pixels of one drawn whole, wherever it lies.
@@ -225,6 +238,11 @@ fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
                     rendered.pixels
                 };
                 let (whole, divided) = (pixels(true), pixels(false));
+                let smooth = (pass == Pass::Aliased).then(|| {
+                    let draw = |painter: &mut _| put(painter, form, place, Pass::Ordered);
+                    stage.boxes(true, draw).pixels
+                });
+                let mut ties = std::collections::BTreeSet::new();
                 let painted = whole
                     .as_chunks::<4>()
                     .0
@@ -236,9 +254,15 @@ fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
                     "{form:?} {place:?} {pass:?}: {painted} pixels"
                 );
                 for (at, (got, expected)) in divided.iter().zip(&whole).enumerate() {
+                    if got.abs_diff(*expected) <= 1 {
+                        continue;
+                    }
                     let (x, y) = (at / 4 % SIDE as usize, at / 4 / SIDE as usize);
+                    let is_tie = (smooth.as_ref())
+                        .is_some_and(|smooth| is_a_tie(smooth[at], *got, *expected));
+                    ties.extend(is_tie.then_some(at / 4));
                     assert!(
-                        got.abs_diff(*expected) <= 1,
+                        is_tie && ties.len() <= MOST_TIES,
                         "{form:?} {place:?} {pass:?}, channel {} of ({x}, {y}): {got} for {expected}",
                         at % 4
                     );

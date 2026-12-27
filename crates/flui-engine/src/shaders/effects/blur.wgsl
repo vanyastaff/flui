@@ -2,8 +2,9 @@
 //
 // The three passes of a Gaussian blur (ADR-0506): `fs_halve` averages its
 // source down to half the size along each axis `u.scale` doubles, `fs_gauss`
-// weighs a row or a column, and `fs_double` enlarges by one bilinear read.
-// Every read is bilinear, so one fetch weighs two texels of an axis.
+// weighs a row, a column or an oblique line (ADR-0447 §5), and `fs_double`
+// enlarges by one bilinear read. Every read is bilinear, so along an axis one
+// fetch weighs two texels; along a line each fetch is one place.
 //
 // The first pass of a blur addresses the tile mode past `u.content`. What it
 // writes holds the extension, so a later pass covers everything with
@@ -36,7 +37,8 @@ struct BlurUniforms {
     interior: vec4<f32>,
     // The size of a source texel in texture coordinates.
     texel: vec2<f32>,
-    // The Gaussian's axis: `(1, 0)` or `(0, 1)`.
+    // A step of the Gaussian, in texels: along an axis, or along a line at most
+    // one on either.
     direction: vec2<f32>,
     tile_mode: u32,
     // 1 when the kernel reaches past `NEAR_TAPS`.

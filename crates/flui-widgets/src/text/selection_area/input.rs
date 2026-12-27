@@ -40,6 +40,7 @@ use crate::interaction::{
     Action, ActionOutcome, CopySelectionTextIntent, DismissIntent, Listener, SelectAllTextIntent,
 };
 use crate::support::{command_modifiers, has_any_command_modifier};
+use crate::surface_point::surface_point_in_root;
 use crate::text::editable_text::is_word_jump_modifier;
 use flui_view::environment::GesturePolicy;
 
@@ -337,12 +338,12 @@ impl SelectionModel {
         );
     }
 
-    /// A touch long press at `global`: select the word under it and show
-    /// the handles. The same touch then extends the selection by words as
-    /// it moves, keeping that word selected.
-    fn long_pressed(self: &Rc<Self>, global: Offset<f64>) {
+    /// A touch long press at `pointer`, a point of the surface that shows the area: select the
+    /// word under it and show the handles. The same touch then extends the selection by words as it
+    /// moves, keeping that word selected.
+    fn long_pressed(self: &Rc<Self>, pointer: Offset<f64>) {
         let ordered = self.ordered();
-        let Some(hit) = self.position_at(&ordered, global) else {
+        let Some(hit) = self.position_under(&ordered, pointer) else {
             return;
         };
         let (start, end) = self.unit_at(&ordered, &hit.at, Unit::Word);
@@ -368,6 +369,13 @@ impl SelectionModel {
             self.show_handles(&mut failure);
         }
         failure.resume();
+    }
+
+    /// The position nearest `pointer`, a point of the surface that shows the area.
+    pub(super) fn position_under(&self, ordered: &[Ordered], pointer: Offset<f64>) -> Option<Hit> {
+        let pipeline = self.pipeline.borrow().clone()?;
+        let global = surface_point_in_root(&pipeline, &self.anchor, pointer)?;
+        self.position_at(ordered, global)
     }
 
     /// The position nearest `global` (render-root coordinates): in the text
@@ -519,7 +527,7 @@ impl SelectionModel {
         });
     }
 
-    /// A press at `global` began a drag by `unit`: select that unit and
+    /// A press at `pressed` began a drag by `unit`: select that unit and
     /// extend from it. With Shift held, the drag extends the current
     /// selection from its anchor instead.
     fn drag_started(&self, pressed: Offset<f64>, unit: Unit) {
@@ -548,7 +556,7 @@ impl SelectionModel {
             });
             return;
         }
-        let Some(hit) = self.position_at(&ordered, pressed) else {
+        let Some(hit) = self.position_under(&ordered, pressed) else {
             return;
         };
         let (start, end) = self.unit_at(&ordered, &hit.at, unit);
@@ -566,15 +574,15 @@ impl SelectionModel {
         );
     }
 
-    /// The drag `input` moves went to `global`: select from its first unit
+    /// The drag `input` moves went to `pointer`: select from its first unit
     /// to the unit there, keeping the first unit whichever way the drag went.
-    fn drag_moved(&self, global: Offset<f64>, input: SelectionInput) {
+    fn drag_moved(&self, pointer: Offset<f64>, input: SelectionInput) {
         let drag = self.pointer.drag.borrow().clone();
         let Some(drag) = drag.filter(|drag| drag.input == input) else {
             return;
         };
         let ordered = self.ordered();
-        let Some(hit) = self.position_at(&ordered, global) else {
+        let Some(hit) = self.position_under(&ordered, pointer) else {
             return;
         };
         let (start, end) = self.unit_at(&ordered, &hit.at, drag.unit);
@@ -620,20 +628,20 @@ impl SelectionModel {
         });
     }
 
-    /// A press of `count` consecutive taps at `global` that did not drag: a
+    /// A press of `count` consecutive taps at `pointer` that did not drag: a
     /// single one clears the selection, a double one selects the word under
     /// it and a triple one the text. With Shift held, it extends the
     /// selection from its anchor.
-    fn tapped(&self, global: Offset<f64>, count: u32, input: SelectionInput) {
+    fn tapped(&self, pointer: Offset<f64>, count: u32, input: SelectionInput) {
         // A tap, by touch or not, hides the handles; a wake that fails while
         // they are taken away still lets the tap select.
         let mut failure = FirstPanic::new();
         self.hide_handles(&mut failure);
-        failure.contain(|| self.tap_selects(global, count, input));
+        failure.contain(|| self.tap_selects(pointer, count, input));
         failure.resume();
     }
 
-    fn tap_selects(&self, global: Offset<f64>, count: u32, input: SelectionInput) {
+    fn tap_selects(&self, pointer: Offset<f64>, count: u32, input: SelectionInput) {
         let ordered = self.ordered();
         let anchor = self
             .selection
@@ -642,7 +650,7 @@ impl SelectionModel {
             .filter(|_| self.pointer.shift.get())
             .map(|selection| selection.anchor().clone());
         if let Some(anchor) = anchor {
-            if let Some(hit) = self.position_at(&ordered, global) {
+            if let Some(hit) = self.position_under(&ordered, pointer) {
                 let caret = CaretMemory::after_hit(&hit.at, &hit);
                 self.select_from_input(Some(DocumentSelection::new(anchor, hit.at)), caret, input);
             }
@@ -653,7 +661,7 @@ impl SelectionModel {
             self.select_from_input(None, CaretMemory::default(), input);
             return;
         }
-        if let Some(hit) = self.position_at(&ordered, global) {
+        if let Some(hit) = self.position_under(&ordered, pointer) {
             let (start, end) = self.unit_at(&ordered, &hit.at, unit);
             let caret = CaretMemory::after_hit(&end, &hit);
             self.select_from_input(Some(DocumentSelection::new(start, end)), caret, input);

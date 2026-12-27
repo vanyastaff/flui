@@ -633,7 +633,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
                 let Some(SlotFailure::Panicked(payload)) = failure else {
                     panic!("the panic is held for the owner: {failure:?}");
                 };
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
                 assert_eq!(woken, 1, "the owner is woken for the failure");
             }
             Ending::GpuFault => {
@@ -793,11 +793,8 @@ fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
     let Some(SlotFailure::Panicked(payload)) = failure else {
         panic!("the loss's panic is held: {failure:?}");
     };
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("scripted lose_device panic")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some("scripted lose_device panic"));
+    drop(payload);
 }
 
 /// The owner sends one frame of a spring to a raster thread and then does nothing for 80 ms, as
@@ -1015,7 +1012,7 @@ fn a_tick_with_room_ends_by_its_present_or_a_notice() {
         let Some(SlotFailure::Panicked(payload)) = failure.into_inner() else {
             panic!("the panic is held for the owner");
         };
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
     };
     let ended = || {
         let told = |call: &SlotCall| matches!(call, SlotCall::TickNotPresented(_));
@@ -1080,4 +1077,55 @@ fn a_tick_drawn_holds_the_idle_release_off() {
     let ticked = rig.executor.step();
     assert_eq!(ticked.ticks, 1);
     assert_eq!(ticked.idle_release_at, Some(rig.clock.now() + after));
+}
+
+/// Glyphs left out of a scene whose tracks still move come with its next tick, so its owner is
+/// asked for no frame (ADR-0511 §2). The tick that shows the tracks at rest is the last: glyphs it
+/// leaves out are the owner's to ask for, and it wakes the owner.
+///
+/// Red-check: ask for a moving scene too, and the frame or the first tick does; ask for no tick's
+/// glyphs, and the resting one leaves them out for good.
+#[test]
+fn glyphs_left_out_of_a_moving_scene_ask_for_a_frame_once_it_rests() {
+    let mut rig = rig();
+    rig.backend.leave_glyphs_out([true, true, true]);
+    let _spring = rig.send_spring();
+    assert!(!rig.sender.take_redraw_owed(rig.slot), "a tick is due");
+    rig.clock.advance(INTERVAL);
+    assert_eq!(rig.executor.step().ticks, 1);
+    assert!(!rig.sender.take_redraw_owed(rig.slot), "so is another");
+
+    let woken = rig.wakes.load(Ordering::SeqCst);
+    rig.clock.advance(Duration::from_secs(5));
+    assert_eq!(rig.executor.step().ticks, 1);
+    assert_eq!(rig.executor.next_track_tick(), None, "at rest");
+    assert!(rig.sender.take_redraw_owed(rig.slot), "no tick is due");
+    assert_eq!(rig.wakes.load(Ordering::SeqCst), woken + 1);
+}
+
+/// A tick that is drawn without a list whose recording panicked wakes its owner for the panic,
+/// which is no failure of the slot, and the ticks go on (ADR-0540 §5). Once it is taken, a tick
+/// wakes nobody.
+///
+/// Red-check: leave the panic held out of what `RasterExecutor::tick` tells the owner of and
+/// nobody is woken.
+#[test]
+fn a_panic_a_tick_was_drawn_without_wakes_the_owner() {
+    use flui_foundation::panic::{discard_payload, payload_text};
+
+    let mut rig = rig();
+    let _spring = rig.send_spring();
+    let woken = rig.wakes.load(Ordering::SeqCst);
+    rig.backend.leave_an_entry_out("a list panicked");
+    rig.clock.advance(INTERVAL);
+    assert_eq!(rig.executor.step().ticks, 1);
+    assert_eq!(rig.wakes.load(Ordering::SeqCst), woken + 1);
+    assert!(rig.sender.take_failure(rig.slot).is_none());
+    let payload = rig.sender.take_left_out_panic(rig.slot).expect("the panic");
+    assert_eq!(payload_text(&*payload), Some("a list panicked"));
+    discard_payload(payload);
+
+    rig.clock.advance(INTERVAL);
+    assert_eq!(rig.executor.step().ticks, 1);
+    assert_eq!(rig.wakes.load(Ordering::SeqCst), woken + 1);
 }

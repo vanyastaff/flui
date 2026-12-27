@@ -91,6 +91,10 @@ fn caret_contract() {
                 cc::ellipsized_lines_align_only_the_kept_text,
             ),
             (
+                "a_word_never_takes_the_line_break_before_it",
+                cc::a_word_never_takes_the_line_break_before_it,
+            ),
+            (
                 "two_space_run_word_boundary",
                 cc::two_space_run_word_boundary,
             ),
@@ -426,12 +430,28 @@ fn scene3d_contract() {
                 s3d::security_and_validator_hardening,
             ),
             (
+                "a_generated_tangent_knows_a_mirrored_mapping",
+                s3d::a_generated_tangent_knows_a_mirrored_mapping,
+            ),
+            (
+                "a_glb_base_color_factor_is_linear",
+                s3d::a_glb_base_color_factor_is_linear,
+            ),
+            (
+                "a_glb_material_takes_gltfs_defaults",
+                s3d::a_glb_material_takes_gltfs_defaults,
+            ),
+            (
                 "content_hash_follows_equality_and_every_builder",
                 s3d::content_hash_follows_equality_and_every_builder,
             ),
         ],
     );
 }
+#[path = "inline_boxes.rs"]
+mod inline_boxes;
+#[path = "placeholder_spans.rs"]
+mod placeholder_spans;
 #[path = "shape_cache.rs"]
 mod shape_cache;
 #[path = "shapes_contract.rs"]
@@ -855,6 +875,10 @@ fn path_geometry_contract() {
                 path_geometry::degenerate_trims_are_empty_and_finite,
             ),
             (
+                "a_quadratic_with_its_control_on_an_end_points_along_the_chord",
+                path_geometry::a_quadratic_with_its_control_on_an_end_points_along_the_chord,
+            ),
+            (
                 "transform_maps_the_curves_and_refuses_perspective",
                 path_geometry::transform_maps_the_curves_and_refuses_perspective,
             ),
@@ -1033,6 +1057,10 @@ fn color_contract() {
             (
                 "hex_roundtrips_and_porter_duff_modes_mirror",
                 color_property::hex_roundtrips_and_porter_duff_modes_mirror,
+            ),
+            (
+                "from_hex_takes_digits_alone",
+                color_property::from_hex_takes_digits_alone,
             ),
             (
                 "blend_over_is_source_over_alpha_blend",
@@ -1627,6 +1655,22 @@ fn blur_kernel_contract() {
                 "a_reach_grows_with_sigma_within_five_of_it",
                 blur_kernel::a_reach_grows_with_sigma_within_five_of_it,
             ),
+            (
+                "the_passes_of_a_kernel_draw_its_covariance",
+                blur_kernel::the_passes_of_a_kernel_draw_its_covariance,
+            ),
+            (
+                "a_kernel_reads_within_its_reach",
+                blur_kernel::a_kernel_reads_within_its_reach,
+            ),
+            (
+                "a_long_streak_takes_few_fetches",
+                blur_kernel::a_long_streak_takes_few_fetches,
+            ),
+            (
+                "a_kernel_the_axes_hold_takes_no_line",
+                blur_kernel::a_kernel_the_axes_hold_takes_no_line,
+            ),
         ],
     );
 }
@@ -1657,16 +1701,16 @@ fn damage_extent_contract() {
                 damage_extent::stroke_and_shadow_extents_cover_their_outsets,
             ),
             (
-                "shadow_extent_spreads_by_the_largest_scale_on_both_axes",
-                damage_extent::shadow_extent_spreads_by_the_largest_scale_on_both_axes,
+                "a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart",
+                damage_extent::a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart,
             ),
             (
                 "a_box_shadow_extent_is_its_moved_silhouette_and_its_blur",
                 damage_extent::a_box_shadow_extent_is_its_moved_silhouette_and_its_blur,
             ),
             (
-                "a_mask_filter_extent_spreads_by_its_blur",
-                damage_extent::a_mask_filter_extent_spreads_by_its_blur,
+                "a_mask_filters_extent_holds_its_blur",
+                damage_extent::a_mask_filters_extent_holds_its_blur,
             ),
             (
                 "fill_style_lines_and_points_reach_their_stroke_width",
@@ -1854,6 +1898,10 @@ fn decoration_contract() {
             (
                 "hidden_table_borders_do_not_paint",
                 decoration_unit::hidden_table_borders_do_not_paint,
+            ),
+            (
+                "a_line_between_rows_stays_inside_the_outer_sides",
+                decoration_unit::a_line_between_rows_stays_inside_the_outer_sides,
             ),
             (
                 "hidden_edges_do_not_shorten_visible_neighboring_edges",

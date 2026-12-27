@@ -936,7 +936,9 @@ fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
             if let PointerEvent::ButtonChange(ButtonChange::Released(release)) = dispatch.local
                 && release.button().number().get() == 1
             {
-                on_button_up.indication.release(Some(release.pointer.id.get()));
+                on_button_up
+                    .indication
+                    .release(Some(release.pointer.id.get()));
             }
         })
         .on_pointer_cancel(move |_ctx, dispatch: PointerDispatch<'_>| {

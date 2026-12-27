@@ -3,6 +3,7 @@
 
 mod blend_mode;
 mod blur;
+mod blur_kernel;
 mod canvas;
 mod clipping;
 mod device_kernel;
@@ -38,6 +39,7 @@ mod style;
 
 pub use blend_mode::{BlendMode, CoverageClass};
 pub use blur::BlurAxis;
+pub use blur_kernel::{BlurKernel, BlurLine, LineStep};
 pub use canvas::{
     FilterQuality, PathFillType, PointMode, StrokeCap, StrokeJoin, TextureId, TileMode,
     VertexBlendMode, VertexMode,

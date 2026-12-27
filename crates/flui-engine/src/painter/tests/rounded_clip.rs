@@ -1438,6 +1438,7 @@ fn a_group_cut_by_a_clip_keeps_its_content_in_place() {
             painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
                 sigma_x: 2.0,
                 sigma_y: 2.0,
+                correlation: 0.0,
                 tile_mode: TileMode::Decal,
             });
             pattern(painter);

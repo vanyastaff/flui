@@ -1578,6 +1578,7 @@ pub(crate) mod title {
                 .context
                 .shape(&ParagraphSpec {
                     spans: &spans,
+                    inline_boxes: &[],
                     default_style: None,
                     font_size,
                     font_weight_adjustment: 0,

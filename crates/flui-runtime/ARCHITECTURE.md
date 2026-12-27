@@ -666,6 +666,22 @@ root's coordinates. A device a window leave swept is not probed until its next
 motion, and a surface that is rebound or released has no devices left to
 probe: the end of its input exits what they hovered and forgets them
 (`rebinding_or_releasing_a_surface_ends_what_it_had_open`).
+The popups follow the acknowledged tree just before that refresh (`follow_popups`), on the frame path and
+at a later settlement: each shows the page the tree holds for it, and what it had open over a page it lost
+ends before the new one shows (ADR-0536 §6, `a_queued_page_takes_input_once_its_frame_settles`,
+`a_page_that_takes_a_popup_over_ends_the_press_on_the_last`).
+Between the layout of a frame and its paint `show_popups` asks the window for each popup whose page was laid
+out or stands elsewhere since it was asked last (ADR-0536 §3), at the point the tree puts the page's corner
+(`a_menu_at_the_window_edge_opens_past_it`). A minimized window is asked for nothing: the page rebuilds as
+the window comes back, and that frame asks (`a_popup_opened_while_minimized_is_shown_on_return`).
+A press that reaches one window takes away the popups of the others that were open as it arrived, and none
+that its own handlers open (ADR-0536 §9). Those of the same UI runtime go inside `apply_platform_input`,
+where an agent's press passes too, before the press is routed. Those of the other runtimes go once the
+pressed runtime is back with its owner, ahead of everything the queue already holds: `RuntimeWork::run`
+reads them before the press and `OwnerCore::dismiss_next` puts them first
+(`a_press_elsewhere_closes_a_popup_before_the_input_that_follows`). An agent's press plays inside a frame,
+and for the other runtimes takes away the popups that were open as that frame began. A press its window
+refuses as it arrives, one that is closing for example, takes away nothing.
 The refresh is told the presentation's hit revision at the time its hit tests read tracks
 (`PipelineOwner::hit_revision`), so after a frame that changed nothing a resting pointer is not
 probed. A surface's binding is not part of that revision, since a rebind or a release already
@@ -793,7 +809,8 @@ and on the UI runtime side by `surface_lost_keeps_needs_redraw_armed_for_a_retry
 A frame whose segment paints nothing publishes nothing (ADR-0304 §8): the retained
 scene already holds what the window shows. These cases publish the current version again
 with nothing painted: a version the surface withheld (above), a frame of an external
-texture, the frame a window that lost what it showed is owed, and the frame a window whose
+texture, the frame a window that lost what it showed or whose image lacks glyphs is owed
+(ADR-0511 §2), and the frame a window whose
 background changed is owed. The last one publishes a version of its own carrying the new
 `SceneBackground` with full damage (ADR-0469 §1): a colour set through `WindowHandle` or a
 backdrop a published snapshot reports runs the window source's hook, which asks for the frame,

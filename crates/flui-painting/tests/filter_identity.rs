@@ -45,6 +45,15 @@ pub(crate) fn a_colour_filter_is_an_identity_at_one_value_of_its_kind() {
     }
     assert!(!ColorFilter::LinearToSrgbGamma.is_identity());
     assert!(!ColorFilter::SrgbToLinearGamma.is_identity());
+
+    // A blend then a matrix is one when both of its steps are.
+    let identity = ColorMatrix::identity();
+    assert!(ColorFilter::mode_then_matrix(nothing, BlendMode::SrcOver, identity).is_identity());
+    assert!(!ColorFilter::mode_then_matrix(faint, BlendMode::SrcOver, identity).is_identity());
+    assert!(
+        !ColorFilter::mode_then_matrix(nothing, BlendMode::SrcOver, ColorMatrix::invert())
+            .is_identity()
+    );
 }
 
 /// The same of each image filter: a composition is one where all of its stages are, and a table or

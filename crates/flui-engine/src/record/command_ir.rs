@@ -35,6 +35,7 @@ pub(crate) mod shared_scissors;
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
+    blur_kernel,
 };
 
 pub(crate) use shader_fills::{
@@ -239,7 +240,7 @@ pub(crate) struct ResidentMeshDraw {
 const _: () = assert!(std::mem::size_of::<ResidentMeshDraw>() == 40);
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
-// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`
+// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `SegmentPool`
 // reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
@@ -507,7 +508,7 @@ pub(crate) struct CachedImageDraw {
 ///
 /// `Clone` is derived because every field is plain CPU data. What the derive
 /// enforces is narrower than "no GPU handle": raw `wgpu::Texture` /
-/// `TextureView` / `Buffer` are `Clone` in wgpu 30 (ref-counted handles), so
+/// `TextureView` / `Buffer` are `Clone` (ref-counted handles), so
 /// only a `PooledTexture` — this crate's owned texture, `!Clone` because it
 /// returns its slot on `Drop` — is barred by the derive. Textures are acquired
 /// at replay, never stored here. No test checks at run time that replay
@@ -602,8 +603,6 @@ pub(crate) struct DrawSegment {
     /// Whether a glyph takes the stripes of the display, so that all of the segment are drawn by
     /// the pipelines that know them: told once the frame is recorded (ADR-0528 §3).
     pub(crate) takes_stripes: bool,
-    /// Actual attachment samples map back to immutable root/device clip coordinates.
-    pub(crate) attachment_to_root: [f64; 6],
     /// Deduplicated per-segment SDF clip table (slot 0 = unclipped).
     pub(crate) clip_table: crate::record::clip_table::ClipTable,
     pub(crate) runs: crate::record::budget::BudgetVec<RecordedRun>,
@@ -968,11 +967,6 @@ impl DrawSegment {
     pub(crate) fn new() -> Self {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
     }
-    /// An empty segment on this one's budget, left in this one's place once
-    /// its content is taken (a filter op's input after its replay).
-    pub(crate) fn empty_successor(&self) -> Self {
-        Self::with_budget(self.budget.clone())
-    }
 
     /// Records `record` into an empty sibling segment that draws on this
     /// segment's budget, the one frame cap every segment shares, and keeps
@@ -1041,7 +1035,6 @@ impl DrawSegment {
             glyph_batch: InstanceBatch::new(0),
             glyph_scissors: crate::record::budget::BudgetVec::new(),
             takes_stripes: false,
-            attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
             record_error: None,
@@ -1052,7 +1045,6 @@ impl DrawSegment {
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
         self.takes_stripes = false;
-        self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         self.clip_table.clear();
         self.record_error = None;
         let b = &mut self.budget;
@@ -1093,7 +1085,6 @@ impl DrawSegment {
     /// charging their retained capacities against a fresh default frame budget.
     pub(crate) fn clear_for_new_frame(&mut self) {
         self.takes_stripes = false;
-        self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         self.clip_table.clear();
         self.record_error = None;
         let retained = self.current_gradient_stops.clear_for_new_frame()
@@ -1680,9 +1671,8 @@ pub(crate) struct PathShadowOp {
     pub(crate) indices: crate::record::budget::BudgetVec<u32>,
     /// The axis-aligned bounds of `vertices`.
     pub(crate) device_bounds: Rect<f64>,
-    /// The Gaussian's standard deviation along device x and y, in device
-    /// pixels, each finite and positive.
-    pub(crate) sigma: [f32; 2],
+    /// The Gaussian on the device, its deviations finite and positive.
+    pub(crate) blur: flui_painting::paint::DeviceKernel,
     /// Where the blurred silhouette lands relative to the path, in device pixels.
     pub(crate) offset: [f32; 2],
     /// The shadow's straight-alpha colour.
@@ -1695,8 +1685,6 @@ pub(crate) struct PathShadowOp {
     pub(crate) scissor: ScissorRect,
     /// The clip the composite applies, `None` when the shadow was unclipped.
     pub(crate) clip: Option<GroupClip>,
-    /// The recording segment's attachment mapping, which the clip is read in.
-    pub(crate) attachment_to_root: [f64; 6],
     /// The frame's first recording failure once the shadow was recorded, which
     /// its replay reports.
     pub(crate) record_error: Option<RecordError>,
@@ -1733,7 +1721,7 @@ pub(crate) enum DrawItem {
     /// The content segment is rendered to a full-viewport pooled offscreen at
     /// replay time, the pass chain is applied (ping-pong, ≤2 live textures),
     /// and the filtered result is composited at `output_support` via the existing
-    /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied`).
+    /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied_with_mode_and_clip`).
     ///
     /// Z-order is the insertion position in `draw_order`: every earlier item
     /// is on the target before the filter result is composited over it.
@@ -1744,7 +1732,6 @@ pub(crate) enum DrawItem {
 
 /// Backdrop input is independent of the output clip and damage write region.
 pub(crate) struct BackdropOp {
-    pub(crate) attachment_to_root: [f64; 6],
     pub(crate) clip: GroupClip,
     pub(crate) scissor: ScissorRect,
     pub(crate) output_bounds: Rect<f64>,

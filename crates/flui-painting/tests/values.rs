@@ -2262,7 +2262,11 @@ pub(crate) fn spoken_text_compares_without_being_built() {
         (labelled.clone(), span(vec![TextSpan::new("Sign")])),
         (span(vec![]), InlineSpan::from(TextSpan::new(""))),
         (
-            InlineSpan::from(PlaceholderSpan::new(4.0, 4.0, PlaceholderAlignment::Middle)),
+            InlineSpan::from(PlaceholderSpan::fixed(
+                4.0,
+                4.0,
+                PlaceholderAlignment::Middle,
+            )),
             InlineSpan::from(TextSpan::new("\u{FFFC}")),
         ),
         (

@@ -5,7 +5,7 @@ use flui_foundation::LayerId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
     ClipRectLayer, FollowerLayer, Layer, LayerLink, LayerTree, LeaderClip, LeaderLayer,
-    OffsetLayer, TransformLayer, leader_origin, resolve_follower_transform,
+    OffsetLayer, PopupLayer, TransformLayer, leader_origin, resolve_follower_transform,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -433,4 +433,34 @@ pub(crate) fn a_follower_stands_where_nested_turns_show_its_leader() {
     let under = tree.push_child(inner, Layer::from(follower(link)));
 
     assert_eq!(place(&tree, under, 0.0, 0.0), (100.0, 7.0));
+}
+
+/// Under `Hide`, a popup's page is the last clip on its leader's chain: an anchor on the page shows
+/// the follower wherever the clips above the popup end, and one past the page hides it.
+pub(crate) fn hide_ends_at_the_page_of_a_popup() {
+    let page = Rect::from_xywh(0.0, 0.0, 50.0, 50.0);
+    for (anchor, visible) in [(40.0, true), (60.0, false)] {
+        let link = LayerLink::new();
+        let popup = flui_foundation::IdMint::new().next().expect("an id");
+        let mut tree = LayerTree::new(offset(0.0, 0.0));
+        let root = tree.root();
+        let window = tree.push_child(root, clip(Rect::from_xywh(0.0, 0.0, 100.0, 100.0)));
+        let corner = tree.push_child(window, offset(300.0, 0.0));
+        let popup = tree.push_child(corner, Layer::from(PopupLayer::new(popup, page)));
+        tree.push_child(
+            popup,
+            Layer::from(LeaderLayer::with_offset(
+                link,
+                Size::ZERO,
+                Offset::new(anchor, anchor),
+            )),
+        );
+        let hide = follower(link).with_leader_clip(LeaderClip::Hide);
+        let id = tree.push_child(root, Layer::from(hide));
+        assert_eq!(
+            resolve_follower_transform(&tree, id).is_some(),
+            visible,
+            "anchor {anchor}"
+        );
+    }
 }

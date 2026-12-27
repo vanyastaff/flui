@@ -64,7 +64,7 @@ tracy = ["dep:tracy-client"]
 
 # Debug groups around a frame's passes in a release build, for a capture in
 # RenderDoc, PIX or Xcode; a build with debug assertions has them without it.
-# Off, a release build encodes none (`frame::debug_group`).
+# Off, a release build encodes none (`device::debug_group`).
 debug-groups = []
 
 [dependencies]
@@ -155,6 +155,8 @@ tracy-client = { version = "0.19.1", default-features = false, features = [
 # Drives the browser WebGPU error-scope futures whose late answers correct a
 # settled frame (ADR-0460 §1).
 wasm-bindgen-futures = { workspace = true }
+# Asks the page which texture usages its WebGPU knows (`resources::pass_attachments`).
+js-sys = { workspace = true }
 # fragile-send-sync-non-atomic-wasm: wgpu types are Rc/RefCell-based on the
 # WebGPU backend and therefore !Send; this feature marks them Send+Sync, which
 # is sound only while the wasm build has no threads (no atomics target
@@ -210,6 +212,12 @@ proc-macro2 = { workspace = true }
 # Checkout-only: versionless, so Cargo drops it from the published manifest.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 flui-testing = { path = "../flui-testing" }
+
+# The window `tests/window_present.rs` presents to, on an X server of its own: its connection is
+# libxcb's, loaded at run time, since a driver makes its surface from the raw one.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+flui-platform = { workspace = true, features = ["testing"] }
+x11rb = { workspace = true, features = ["allow-unsafe-code", "dl-libxcb"] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 # `gpu_context/bytecode_tests.rs` hears the HLSL wgpu compiles, which it logs.

@@ -80,6 +80,7 @@ impl PipelineOwner {
             last_follower_transforms: FxHashMap::default(),
             last_child_paint_orders: FxHashMap::default(),
             leader_watches: std::rc::Rc::default(),
+            popups: Vec::new(),
             boundary_records: FxHashMap::default(),
             follower_boundaries: FxHashSet::default(),
             scene_frame: None,
@@ -105,8 +106,7 @@ impl PipelineOwner {
             local_drained: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
             semantics_error_once_for_test: None,
-            pending_child_requests: Vec::new(),
-            pending_retain_bands: Vec::new(),
+            pending_lazy_hosts: std::cell::RefCell::default(),
             counters: super::PipelineCounters::default(),
             #[cfg(any(test, feature = "testing"))]
             probes: crate::testing::ProbeTotals::default(),

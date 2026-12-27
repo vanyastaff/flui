@@ -35,6 +35,10 @@ impl WindowHandler for Counting {
     fn surface_changed(&self, _change: SurfaceChange) {}
 
     fn back_requested(&self) {}
+
+fn popup_input(&self, _: flui_foundation::PopupId, _: flui_platform::PlatformInput) -> flui_platform::DispatchEventResult { flui_platform::DispatchEventResult::default() }
+    fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+    fn popup_surface_changed(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupSurfaceChange) {}
 }
 
 fn open(owner: &OwnerPlatform) -> Option<WindowOpen> {

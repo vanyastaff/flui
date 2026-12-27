@@ -87,86 +87,68 @@ pub(super) fn fitted_ring(
         rect: outer_rect,
         ..*outer
     });
-    let hole = fitted_hole(outer, inner, inner_rect);
-    if !reaches_past_a_side(&hole) {
-        return (fitted, hole);
-    }
-    // The grid may have shortened the outer corners with their box. The band keeps its width.
-    let recorded = outer.normalized();
-    let less = |radius: Radius<f64>, recorded: Radius<f64>, fitted: Radius<f64>| {
-        Radius::elliptical(
-            (radius.x - (recorded.x - fitted.x).max(0.0)).max(0.0),
-            (radius.y - (recorded.y - fitted.y).max(0.0)).max(0.0),
-        )
-    };
-    let hole = RRect::from_rect_and_corners(
-        hole.rect,
-        less(hole.top_left, recorded.top_left, fitted.top_left),
-        less(hole.top_right, recorded.top_right, fitted.top_right),
-        less(
-            hole.bottom_right,
-            recorded.bottom_right,
-            fitted.bottom_right,
-        ),
-        less(hole.bottom_left, recorded.bottom_left, fitted.bottom_left),
-    );
+    let hole = fitted_hole(outer, &fitted, inner, inner_rect);
     (fitted, hole)
 }
 
-/// `inner` on the rectangle `placed` it went to, with the corners it cuts a hole in `outer` with.
+/// `inner` on the rectangle `placed` it went to, with the corners it cuts a hole in `outer` with,
+/// where `outer` is drawn as `fitted`.
 ///
 /// A corner a band leaves of a corner of `outer` that takes a whole side of it is longer than the
 /// hole's side: 40 on a height of 40 leaves 38 in a hole 36 high under a band 2 wide. It keeps its
 /// radius, and the hole is its box cut by the arc, wherever the arc's centre lies. Scaled to 36,
-/// the arc would leave the band thinner in the corner than along its sides.
+/// the arc would leave the band thinner in the corner than along its sides. Where the grid
+/// shortened the outer corner with its box, the hole's is shortened by as much, and the band keeps
+/// its width.
 ///
 /// Any other hole is fitted to its sides as every shape is ([`RRect::normalized`]): one whose
-/// corners fit, two curved corners that overlap along a side, and a radius longer than the outer
-/// corner's, which no band leaves (a `circular(9999.0)` that stands for a round end). One with a
-/// value that is not finite keeps it, for the checks downstream to refuse.
-fn fitted_hole(outer: &RRect, inner: &RRect, placed: Rect) -> RRect {
-    let on_placed = |hole: RRect| RRect {
+/// corners fit, two curved corners that overlap along a side where they are drawn, and a radius
+/// longer than the outer corner's, which no band leaves (a `circular(9999.0)` that stands for a
+/// round end). One with a value that is not finite keeps it, for the checks downstream to refuse.
+fn fitted_hole(outer: &RRect, fitted: &RRect, inner: &RRect, placed: Rect) -> RRect {
+    let own = RRect {
         rect: placed,
-        ..hole
+        ..*inner
     };
-    let drawn = |radius: Radius<f64>| {
-        if radius.x > 0.0 && radius.y > 0.0 {
-            radius
+    if !own.is_finite() || !outer.is_finite() || !reaches_past_a_side(&own) {
+        return fitted_rrect(&own);
+    }
+    let recorded = outer.normalized();
+    // The corner the band leaves, or `None` for one no band leaves.
+    let left_by_the_band = |radius: Radius<f64>, recorded: Radius<f64>, fitted: Radius<f64>| {
+        if radius.x <= 0.0 || radius.y <= 0.0 {
+            return Some(Radius::ZERO);
+        }
+        if radius.x > recorded.x || radius.y > recorded.y {
+            return None;
+        }
+        let x = radius.x - (recorded.x - fitted.x).max(0.0);
+        let y = radius.y - (recorded.y - fitted.y).max(0.0);
+        // A corner without length on one axis is square.
+        Some(if x > 0.0 && y > 0.0 {
+            Radius::elliptical(x, y)
         } else {
             Radius::ZERO
-        }
+        })
     };
-    let hole = RRect::from_rect_and_corners(
-        inner.rect,
-        drawn(inner.top_left),
-        drawn(inner.top_right),
-        drawn(inner.bottom_right),
-        drawn(inner.bottom_left),
+    let corners = (
+        left_by_the_band(own.top_left, recorded.top_left, fitted.top_left),
+        left_by_the_band(own.top_right, recorded.top_right, fitted.top_right),
+        left_by_the_band(own.bottom_right, recorded.bottom_right, fitted.bottom_right),
+        left_by_the_band(own.bottom_left, recorded.bottom_left, fitted.bottom_left),
     );
-    if inner.is_finite() && outer.is_finite() && reaches_past_a_side(&hole) {
-        let outer = outer.normalized();
-        let is_within =
-            |inner: Radius<f64>, outer: Radius<f64>| inner.x <= outer.x && inner.y <= outer.y;
-        let overlap = |a: f64, b: f64, side: f64| a > 0.0 && b > 0.0 && a + b > side * (1.0 + 1e-9);
-        let (tl, tr, br, bl) = (
-            hole.top_left,
-            hole.top_right,
-            hole.bottom_right,
-            hole.bottom_left,
-        );
-        if is_within(tl, outer.top_left)
-            && is_within(tr, outer.top_right)
-            && is_within(br, outer.bottom_right)
-            && is_within(bl, outer.bottom_left)
-            && !overlap(tl.x, tr.x, hole.width())
-            && !overlap(bl.x, br.x, hole.width())
-            && !overlap(tl.y, bl.y, hole.height())
-            && !overlap(tr.y, br.y, hole.height())
-        {
-            return on_placed(hole);
-        }
+    let (Some(tl), Some(tr), Some(br), Some(bl)) = corners else {
+        return fitted_rrect(&own);
+    };
+    let overlap = |a: f64, b: f64, side: f64| a > 0.0 && b > 0.0 && a + b > side * (1.0 + 1e-9);
+    if overlap(tl.x, tr.x, placed.width())
+        || overlap(bl.x, br.x, placed.width())
+        || overlap(tl.y, bl.y, placed.height())
+        || overlap(tr.y, br.y, placed.height())
+    {
+        return fitted_rrect(&own);
     }
-    fitted_rrect(&on_placed(*inner))
+    RRect::from_rect_and_corners(placed, tl, tr, br, bl)
 }
 
 /// Whether a corner of `hole` is longer than a side of it, which cuts the corner's arc.
@@ -525,7 +507,7 @@ mod tests {
                 less(outer.bottom_right, right, bottom),
                 less(outer.bottom_left, left, bottom),
             );
-            let hole = fitted_hole(&outer, &inner, inner.rect);
+            let hole = fitted_hole(&outer, &outer.normalized(), &inner, inner.rect);
             cut += u32::from(reaches_past_a_side(&hole));
             assert!(rrect_strictly_nests(&outer, &hole), "{hole:?} in {outer:?}");
             let ring = ring_path(&outer, &inner, Err(NotSnapped::Grid)).expect("a ring");
@@ -574,7 +556,7 @@ mod tests {
             ([38.0, 0.0, 0.0, 2.0], [37.0, 0.0, 0.0, 2.0]),
         ] {
             let (outer, inner) = (boxed(outside, outer), boxed(inside, inner));
-            let hole = fitted_hole(&outer, &inner, inner.rect);
+            let hole = fitted_hole(&outer, &outer.normalized(), &inner, inner.rect);
             assert_eq!(hole, inner.normalized(), "{inner:?} in {outer:?}");
             let ring = ring_path(&outer, &inner, Err(NotSnapped::Grid)).expect("a ring");
             assert!(
@@ -586,7 +568,10 @@ mod tests {
             boxed(outside, [40.0, 40.0, 0.0, 0.0]),
             boxed(inside, [38.0, 38.0, 0.0, 0.0]),
         );
-        assert_eq!(fitted_hole(&outer, &inner, inner.rect), inner);
+        assert_eq!(
+            fitted_hole(&outer, &outer.normalized(), &inner, inner.rect),
+            inner
+        );
 
         // A corner a band leaves no height of is square, beside one longer than its side.
         let flat = |x: f64, y: f64| Radius::elliptical(x, y);
@@ -598,7 +583,42 @@ mod tests {
             top_left: flat(58.0, 0.0),
             ..inner
         };
-        let hole = fitted_hole(&outer, &inner, inner.rect);
+        let hole = fitted_hole(&outer, &outer.normalized(), &inner, inner.rect);
+        assert_eq!(
+            (hole.top_left, hole.top_right),
+            (Radius::ZERO, inner.top_right)
+        );
+    }
+
+    /// Two corners that fit the recorded side together and not the shorter one the grid placed are
+    /// fitted to it, and a corner the grid leaves no height of is square.
+    ///
+    /// Red-check: test the overlap on `inner.rect`, or shorten a corner without squaring it.
+    #[test]
+    fn a_holes_corners_are_judged_where_the_grid_placed_them() {
+        let flat = |x: f64, y: f64| Radius::elliptical(x, y);
+        let boxed = |[left, top, right, bottom]: [f64; 4], tl: Radius<f64>, tr: Radius<f64>| {
+            let rect = Rect::from_ltrb(left, top, right, bottom);
+            RRect::from_rect_and_corners(rect, tl, tr, Radius::ZERO, Radius::ZERO)
+        };
+        let outer = boxed([0.0, 0.0, 100.0, 40.0], flat(40.0, 40.0), flat(60.0, 12.0));
+        let inner = boxed([2.0, 2.0, 98.0, 38.0], flat(38.0, 38.0), flat(58.0, 10.0));
+        assert_eq!(fitted_hole(&outer, &outer, &inner, inner.rect), inner);
+        let shorter = Rect::from_ltrb(2.0, 2.0, 97.0, 38.0);
+        let hole = fitted_hole(&outer, &outer, &inner, shorter);
+        let own = RRect {
+            rect: shorter,
+            ..inner
+        };
+        assert_eq!(hole, own.normalized());
+
+        let outer = boxed([0.0, 0.0, 100.0, 40.0], flat(60.0, 2.5), flat(40.0, 40.0));
+        let fitted = RRect {
+            top_left: flat(60.0, 2.0),
+            ..outer
+        };
+        let inner = boxed([2.0, 2.0, 98.0, 38.0], flat(58.0, 0.5), flat(38.0, 38.0));
+        let hole = fitted_hole(&outer, &fitted, &inner, inner.rect);
         assert_eq!(
             (hole.top_left, hole.top_right),
             (Radius::ZERO, inner.top_right)

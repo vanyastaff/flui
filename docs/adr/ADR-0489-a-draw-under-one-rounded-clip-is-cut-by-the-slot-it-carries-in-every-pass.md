@@ -18,6 +18,8 @@
 - **Revised:** 2026-12-24: a shadow and the fills of ADR-0524 read a slot, where each took a mask; a
   draw its clip holds whole names no slot, a pixel in the middle of a clip asks for no shape, and a
   table holds 160 clips in place of 64.
+- **Revised:** 2026-12-25: a run's form is its chain's in every attachment. The case of an attachment
+  mapped to the root by more than its origin is gone with the mapping (ADR-0102 §3).
 - **Sources:** `google/skia@0442877 src/gpu/graphite/ClipStack.cpp:1758`
   (`ClipStack::visitClipStackForDraw`: one rectangle or circular rounded rectangle a draw is
   evaluated in its shader, and an atlas mask holds the rest); `servo/webrender@e1c924e
@@ -81,12 +83,11 @@ inside a shape twice is being inside it once, so the chain keeps its form (`Clip
 **The form of a run** (`run_clip`, `replay/flush/run_clip.rs`) is its chain's, and `Mask` where
 the run's pass cannot read it: a run that isolates its coverage (ADR-0103), which mixes by the mask, but
 for the fills of images and programs, which fold the slot into the coverage they write
-([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §3);
-and a segment whose attachment maps to the root by
-more than the identity (`ClipChain::form_through`), which ADR-0102 §3 allows and no recording makes
-yet, since scissors and slots are in root pixels. The early-Z pass, the ordered pass, its passes
-of four samples and the runs between coverage operations all ask this function. Only runs of the
-form `Mask` resolve one, over the pixels those runs write.
+([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §3).
+Scissors and slots are in the pixels of the target their draws are recorded for, and an attachment
+is a cut of it (ADR-0102 §3). The early-Z pass, the
+ordered pass, its passes of four samples and the runs between coverage operations all ask this
+function. Only runs of the form `Mask` resolve one, over the pixels those runs write.
 
 **A draw that its clip holds whole is not cut.** Most draws under a rounded clip lie inside it, the
 rows of a card and the text of a dialog, and a slot would have each of their pixels ask for a shape

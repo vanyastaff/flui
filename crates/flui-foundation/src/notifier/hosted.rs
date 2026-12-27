@@ -99,7 +99,7 @@ impl<T: 'static> Hosted<T> {
         let mut recovery = PanicRecovery::new();
         {
             let mut scope = recovery.scope();
-            Notifier::<()>::deliver(&self.listeners, &(), None, &mut scope, || {});
+            Notifier::<()>::deliver(&self.listeners, &(), None, &mut scope, || {}, None);
             scope.retire(held);
         }
         recovery.finish();

@@ -212,7 +212,7 @@ impl LayerDispatcher<'_> {
     }
 
     /// Push a color filter onto the effect stack. Every
-    /// [`flui_painting::paint::ColorFilter`] variant (`Matrix`, `Mode`,
+    /// [`flui_painting::paint::ColorFilter`] variant (`Matrix`, `Mode`, `ModeThenMatrix`,
     /// `LinearToSrgbGamma`, `SrgbToLinearGamma`) lowers here.
     pub(super) fn push_color_filter(&mut self, filter: &flui_painting::paint::ColorFilter) {
         use flui_painting::paint::ColorFilter;
@@ -255,6 +255,30 @@ impl LayerDispatcher<'_> {
                     ?color,
                     ?blend_mode,
                     "push_color_filter: GPU mode filter layer"
+                );
+            }
+            ColorFilter::ModeThenMatrix {
+                color,
+                blend_mode,
+                matrix,
+            } => {
+                // The blend, then the matrix over its result: two stages the
+                // compositor fuses into one layer-filter pass.
+                self.painter.save_layer_with_filter_stages(
+                    None,
+                    smallvec::smallvec![
+                        LayerFilter::Mode {
+                            color: color.to_rgba_f32_array(),
+                            blend_mode: *blend_mode,
+                        },
+                        LayerFilter::ColorMatrix(*matrix),
+                    ],
+                );
+                tracing::trace!(
+                    ?color,
+                    ?blend_mode,
+                    ?matrix,
+                    "push_color_filter: GPU mode-then-matrix filter layer"
                 );
             }
             ColorFilter::LinearToSrgbGamma => {

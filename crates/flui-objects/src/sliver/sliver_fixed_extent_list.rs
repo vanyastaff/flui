@@ -8,11 +8,11 @@
 //! reason this type exists beside [`RenderSliverList`](super::RenderSliverList),
 //! whose extents are measured and virtualized.
 //!
-//! Children are built through the request strategy shared with the list and
-//! the grid: the sliver lays out the residents inside its window, asks the
-//! element tree for the absent ones (`request_child_build`), and emits the
-//! window as its retain band (`emit_retain_band`) so the element tree evicts
-//! everything outside it. It never disposes a child itself.
+//! Children are built on demand, as the list's and the grid's are: the sliver
+//! lays out the residents inside its window, names the absent ones it wants and
+//! commits the window as the region it keeps (`flui_rendering::lazy`). The
+//! element tree builds the named children and evicts the ones outside the
+//! region; the sliver never disposes a child itself.
 //!
 //! # Mapping decisions
 //!
@@ -23,8 +23,8 @@
 //! extent. Design notes:
 //!
 //! - **No scroll-offset correction.** A viewport teleport when a *leading*
-//!   child fails to build mid-layout is not needed: under the request strategy
-//!   the sliver never builds mid-layout, so an absent index is a request, not a
+//!   child fails to build mid-layout is not needed: the sliver never builds
+//!   mid-layout, so an absent index is one it wants and not a
 //!   failure; a data source that shrinks is reported by the builder to the
 //!   element tree, which clamps the item count, and the next pass reports the
 //!   real extent and the viewport clamps its pixels. A non-monotone builder
@@ -42,7 +42,7 @@
 //! - **Non-finite scroll-window inputs never reach `as usize`.** Rust's
 //!   float-to-int cast saturates on an infinite or NaN input
 //!   (`+∞ → usize::MAX`, `NaN → 0`), which is worse operationally: a poisoned
-//!   retain band or build window can freeze the viewport without a crisp
+//!   band can freeze the viewport without a crisp
 //!   error. Index helpers and `window` reject `NaN` and `+∞` leading edges
 //!   (and `NaN`/`−∞` trailing edges) with a `tracing::error!` and an empty
 //!   window; `−∞` on the leading edge still clamps to `0` via `.max(0.0)`,
@@ -51,6 +51,8 @@
 //!   applies the same leading/trailing policy. Cross-object ledger:
 //!   [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §Mapping decisions.
 
+use std::ops::Range;
+
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
@@ -58,12 +60,14 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
+    lazy::{IndexBand, LazyDemand},
     parent_data::SliverMultiBoxAdaptorParentData,
     protocol::ChildLayout,
     traits::RenderSliver,
 };
 
-use super::logical_slot_map::LogicalSlotMap;
+use super::announced_set::AnnouncedSet;
+use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 use crate::shown::{PartsBuilder, SliverParts};
@@ -75,20 +79,19 @@ pub const PRECISION_ERROR_TOLERANCE: f64 = flui_foundation::geometry::PRECISION_
 /// A sliver that places lazily built Box children one after another along the
 /// scroll axis, each with the same main-axis extent.
 ///
-/// The element tree owns the children: the sliver requests the indices its
-/// window needs and retains the window as its band. Layout of a child is a
+/// The element tree owns the children: the sliver names the absent indices its
+/// window needs and keeps the window as its region. Layout of a child is a
 /// tight constraint on the main axis (`item_extent`) and the sliver's cross
 /// axis; its position is `index × item_extent`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RenderSliverFixedExtentList {
     item_extent: f64,
     item_count: usize,
-    collection: Option<flui_semantics::SemanticsCollection>,
-    /// The collection's accessible name, published on its list or grid node.
-    collection_label: Option<std::sync::Arc<str>>,
+    /// What the children are announced as.
+    announced: AnnouncedSet,
     /// Logical index → dense slot of every attached child, rebuilt each pass
     /// from the children's parent data.
-    logical_to_slot: LogicalSlotMap,
+    slots: KeySlots<usize>,
     /// The children the last layout positioned in its window, shown, and the
     /// pinned residents it laid out outside it, announced. Paint, hit testing
     /// and the semantics visit read it.
@@ -96,20 +99,47 @@ pub struct RenderSliverFixedExtentList {
     /// The count the unbounded-window truncation last warned about, so the
     /// warning fires once per count rather than once per frame.
     warned_truncation_for: Option<usize>,
-    /// The pinned residents outside the window (`set_pinned_indices`).
-    pinned: PinnedChildren,
+    /// The pinned residents outside the window (`set_pinned`).
+    pinned: PinnedChildren<usize>,
+    /// The items the last layout keeps built, and the absent ones it wants.
+    demand: LazyDemand<usize>,
+}
+
+impl Clone for RenderSliverFixedExtentList {
+    fn clone(&self) -> Self {
+        Self {
+            item_extent: self.item_extent,
+            item_count: self.item_count,
+            announced: self.announced.clone(),
+            slots: KeySlots::new(), // transient: reset each pass
+            shown: self.shown.clone(),
+            warned_truncation_for: self.warned_truncation_for,
+            pinned: self.pinned.clone(),
+            demand: LazyDemand::new(), // transient: stated by each pass
+        }
+    }
 }
 
 impl RenderSliverFixedExtentList {
-    /// The logical indices of pinned residents outside the window. Each is
+    /// The indices of the pinned residents outside the window, ascending. Each is
     /// laid out after the window at `index × item_extent`, adds nothing to the
     /// geometry, and is announced: semantics keeps it, and paint and hit
     /// testing do not reach it.
-    pub fn set_pinned_indices(
-        &mut self,
-        pinned: &std::collections::BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.pinned.set(pinned)
+    pub fn set_pinned(&mut self, indices: &[usize]) -> flui_rendering::RenderUpdateImpact {
+        self.pinned.set(indices)
+    }
+
+    /// What the last layout asked of the host that builds this sliver's children. It is the
+    /// host's to read: a second reader takes the host's keys, and the next layout names them
+    /// again.
+    pub fn demand_mut(&mut self) -> &mut LazyDemand<usize> {
+        &mut self.demand
+    }
+
+    /// What the last layout asked of the host, to read: the region it keeps.
+    #[must_use]
+    pub const fn demand(&self) -> &LazyDemand<usize> {
+        &self.demand
     }
 
     /// Names the collection for assistive technology: the label of the list
@@ -118,26 +148,17 @@ impl RenderSliverFixedExtentList {
         &mut self,
         label: Option<&std::sync::Arc<str>>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.collection_label.as_ref() == label {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection_label = label.cloned();
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.set_label(label)
     }
 
-    /// Overrides the accessible set size rather than deriving it from logical
-    /// slots. `None` declares an unknown total.
-    pub fn set_semantic_set_size(
+    /// Declares how many members the set of this sliver's children has, in place of the count of its
+    /// items. `None` declares no set: the sliver has no node, and one above it says what the
+    /// children are.
+    pub fn set_semantic_set(
         &mut self,
-        count: Option<usize>,
+        set: Option<flui_semantics::SetSize>,
     ) -> flui_rendering::RenderUpdateImpact {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::List, count);
-        if self.collection == Some(collection) {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection = Some(collection);
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.declare(set)
     }
     /// Creates a list of `item_count` children, each `item_extent` pixels along
     /// the main axis.
@@ -155,12 +176,12 @@ impl RenderSliverFixedExtentList {
         Self {
             item_extent,
             item_count,
-            collection: None,
-            collection_label: None,
-            logical_to_slot: LogicalSlotMap::new(),
+            slots: KeySlots::new(),
+            announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::List),
             shown: SliverParts::new(),
             warned_truncation_for: None,
             pinned: PinnedChildren::default(),
+            demand: LazyDemand::new(),
         }
     }
 
@@ -217,8 +238,8 @@ impl RenderSliverFixedExtentList {
     ///
     /// `NaN` and `+∞` are rejected: the helper returns `0` and emits a
     /// `tracing::error!`. Rust's `f64 as usize` would otherwise saturate `+∞`
-    /// to [`usize::MAX`], which must never become a retain-band or
-    /// build-request edge. `−∞` is treated like any negative offset and
+    /// to [`usize::MAX`], which must never become an edge of the region or
+    /// a key it wants. `−∞` is treated like any negative offset and
     /// selects index `0` without an error.
     #[must_use]
     pub fn min_child_index_for_scroll_offset(&self, scroll_offset: f64) -> usize {
@@ -246,7 +267,7 @@ impl RenderSliverFixedExtentList {
     }
 
     /// The last child index that starts before `scroll_offset`: the child that
-    /// ends exactly at the offset is not included.
+    /// starts exactly at the offset is not included.
     ///
     /// # Non-finite offsets
     ///
@@ -352,6 +373,20 @@ impl RenderSliverFixedExtentList {
         };
         (first <= last).then_some((first, last, effective_count))
     }
+
+    /// The indices the paint window covers, of a window that ends with item `last`.
+    fn shown_run(&self, constraints: &SliverConstraints, last: usize) -> Range<usize> {
+        let start = self.min_child_index_for_scroll_offset(constraints.scroll_offset);
+        let end = constraints.scroll_offset + constraints.remaining_paint_extent;
+        if end.is_finite() {
+            start
+                ..self
+                    .max_child_index_for_scroll_offset(end)
+                    .saturating_add(1)
+        } else {
+            start..last.saturating_add(1)
+        }
+    }
 }
 
 /// Clamp a rounded index to `usize`: negative offsets (a cache origin above
@@ -442,7 +477,8 @@ impl RenderSliverFixedExtentList {
         let constraints = *ctx.constraints();
 
         if self.item_count == 0 {
-            ctx.emit_retain_band(0, 0);
+            let demand = ctx.demand_pass(&mut self.demand);
+            ctx.retain(demand, IndexBand::default());
             return Ok((SliverGeometry::ZERO, pass));
         }
 
@@ -458,7 +494,8 @@ impl RenderSliverFixedExtentList {
             ));
             let start = finite_leading_cache_edge(&constraints);
             let first = start.map_or(0, |start| self.min_child_index_for_scroll_offset(start));
-            ctx.emit_retain_band(first, first);
+            let demand = ctx.demand_pass(&mut self.demand);
+            ctx.retain(demand, IndexBand::new(first..first));
             let geometry =
                 SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent);
             // A pinned row stays laid out at its own place, however far the list is behind.
@@ -469,38 +506,25 @@ impl RenderSliverFixedExtentList {
             }
             return Ok((geometry, pass));
         };
+        let shown = self.shown_run(&constraints, last);
 
-        self.logical_to_slot.clear();
-        let dense_child_count = ctx.child_count();
-        for slot in 0..dense_child_count {
-            if let Some(pd) = ctx.child_parent_data(slot) {
-                let previous = self.logical_to_slot.insert(pd.index, slot);
-                debug_assert!(
-                    previous.is_none(),
-                    "BUG: fixed-extent list has two attached children stamped with logical \
-                 index {} (dense slots {:?} and {slot})",
-                    pd.index,
-                    previous,
-                );
-            }
-        }
-
-        let child_constraints =
-            constraints.as_box_constraints(self.item_extent, self.item_extent, None);
+        self.slots.rebuild(ctx);
+        let item_extent = self.item_extent;
+        let child_constraints = constraints.as_box_constraints(item_extent, item_extent, None);
         let mut effective_count = effective_count;
+        let mut demand = ctx.demand_pass(&mut self.demand);
         for logical_index in first..=last {
-            if let Some(slot) = self.logical_to_slot.get(logical_index) {
+            if let Some(slot) = self.slots.get(logical_index) {
                 ctx.layout_box_child(slot, child_constraints)?;
                 if let Some(pd) = ctx.child_parent_data_mut(slot) {
-                    pd.layout_offset = self.index_to_layout_offset(logical_index);
+                    pd.layout_offset = item_extent * logical_index as f64;
                 }
                 continue;
             }
-            match ctx.request_child_build(logical_index) {
+            match demand.want(logical_index) {
                 ChildLayout::NoChild => {
                     // The data source ends here: the count follows so this
-                    // pass already reports the real extent (the element tree
-                    // clamps the same way once it services the request).
+                    // pass already reports the real extent.
                     self.item_count = logical_index;
                     effective_count = effective_count.min(logical_index);
                     last = logical_index.saturating_sub(1);
@@ -511,14 +535,14 @@ impl RenderSliverFixedExtentList {
             }
         }
         if self.item_count == 0 || first > last {
-            ctx.emit_retain_band(first, first);
+            ctx.retain(demand, IndexBand::new(first..first));
             let scroll_extent = self.compute_max_scroll_offset(effective_count);
             return Ok((
                 SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent),
                 pass,
             ));
         }
-        ctx.emit_retain_band(first, last + 1);
+        ctx.retain(demand, IndexBand::new(first..last + 1).showing(shown));
 
         let scroll_extent = self.compute_max_scroll_offset(effective_count);
         let leading_scroll_offset = self.index_to_layout_offset(first);
@@ -542,7 +566,7 @@ impl RenderSliverFixedExtentList {
             .with_visual_overflow(overflows_paint_window || constraints.scroll_offset > 0.0);
 
         for logical_index in first..=last {
-            if let Some(slot) = self.logical_to_slot.get(logical_index) {
+            if let Some(slot) = self.slots.get(logical_index) {
                 let paint_offset = child_paint_offset(
                     &constraints,
                     &geometry,
@@ -577,13 +601,7 @@ impl RenderSliver for RenderSliverFixedExtentList {
         &self,
         config: &mut flui_semantics::SemanticsConfiguration,
     ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
+        self.announced.describe(self.item_count, config);
     }
 
     fn perform_layout(

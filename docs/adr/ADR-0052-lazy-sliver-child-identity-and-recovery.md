@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-09-03)
 - **Date:** 2026-09-03
+- **Superseded-by:** [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §3, §4 and §5, for items 1 and
+  2 (the index-keyed map and a relocation that writes the tree slot) only; the reconcile stands.
 - **Revised:** 2026-12-23 (§2 and §5: a lazy child's render object is created by its first build and not
   by its mount, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md);
   an element without a render id is a normal state)
@@ -83,7 +85,7 @@ laid out.
    panics an item can still throw are in its own `View::create_element`, which
    `ElementTree::insert` calls, and in the hooks its update and its builds run
    (`create_render_object` and `update_render_object` among them, ADR-0494).
-   Both call sites in `SparseChildren` bound the mount and the update, the
+   Both call sites in `LazyChildren` bound the mount and the update, the
    build pass bounds a build (`replace_failed_resident`), and all of them
    substitute the same error view at the same index.
 

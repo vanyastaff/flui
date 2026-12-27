@@ -77,6 +77,11 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
+    /// Returns [`AnimationError::UnboundedTarget`] if this controller is
+    /// [`unbounded`](crate::AnimationControllerBuilder::unbounded) toward the
+    /// bound it would run to.
     pub fn forward(&self) -> Result<AnimationRunFuture, AnimationError> {
         self.reported(
             "AnimationController::forward",
@@ -98,6 +103,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`] if `from` is `NaN`.
     /// Returns [`AnimationError::UnboundedTarget`] if `from` is infinite
     /// toward a bound this controller does not have, or
@@ -117,6 +124,11 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
+    /// Returns [`AnimationError::UnboundedTarget`] if this controller is
+    /// [`unbounded`](crate::AnimationControllerBuilder::unbounded) toward the
+    /// bound it would run to.
     pub fn reverse(&self) -> Result<AnimationRunFuture, AnimationError> {
         self.reported(
             "AnimationController::reverse",
@@ -137,6 +149,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`] if `from` is `NaN`.
     /// Returns [`AnimationError::UnboundedTarget`] if `from` is infinite
     /// toward a bound this controller does not have, or
@@ -242,6 +256,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     pub fn stop(&self) -> Result<(), AnimationError> {
         let mut retired = RetiredSources::new();
         let mut inner = self.inner.borrow_mut();
@@ -276,6 +292,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     pub fn reset(&self) -> Result<(), AnimationError> {
         let mut retired = RetiredSources::new();
         let mut inner = self.inner.borrow_mut();
@@ -331,6 +349,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`] if `target` is `NaN`,
     /// [`AnimationError::UnboundedTarget`] if an infinite target has no finite
     /// bound to clamp to, or [`AnimationError::SpanOverflow`] when
@@ -374,6 +394,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`], [`AnimationError::UnboundedTarget`]
     /// or [`AnimationError::SpanOverflow`] under the same conditions
     /// as [`animate_to`](Self::animate_to).
@@ -394,6 +416,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`], [`AnimationError::UnboundedTarget`]
     /// or [`AnimationError::SpanOverflow`] under the same conditions
     /// as [`animate_to`](Self::animate_to).
@@ -420,6 +444,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`], [`AnimationError::UnboundedTarget`]
     /// or [`AnimationError::SpanOverflow`] under the same conditions
     /// as [`animate_to`](Self::animate_to).
@@ -605,7 +631,11 @@ impl AnimationController {
     /// phase origin, not from a fresh iteration 0: a run started mid-way
     /// ends `n` boundaries later, not `n` full periods (Compose:
     /// `iterations*duration - initialOffset`), and a finite run lands on the
-    /// END of its last iteration.
+    /// END of its last iteration. At the upper endpoint a
+    /// [`Restart`](crate::RepeatMode::Restart) repeat goes to the lower one at
+    /// the call and plays all `n`, so a finite repeat can be played again where
+    /// it ended; an [`Alternate`](crate::RepeatMode::Alternate) one is at the
+    /// end of its first iteration there, which counts as played.
     ///
     /// A zero effective period (an explicit one, or a zero forward duration)
     /// settles SYNCHRONOUSLY at the call, on the end of the last iteration
@@ -619,6 +649,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::InvalidRepeatRange`] with the effective
     /// endpoints and a [`RangeDefect`] when the range, clamped into the
     /// controller's bounds, is empty, or when it defaults to an
@@ -743,6 +775,14 @@ impl AnimationController {
             reason = "a saturating cast of a phase in [0, period_ns]"
         )]
         let initial_ns = (ratio * period_ns as f64).round() as u128;
+        // A restarting repeat at the upper endpoint begins again from the lower one, so it is at
+        // the start of its first iteration and not at the end of it. An alternating one stands at
+        // the end of its first leg there and goes on with the second.
+        let initial_ns = if reverse {
+            initial_ns
+        } else {
+            initial_ns % period_ns
+        };
         let run = RepeatRun {
             reverse,
             min: lo,
@@ -787,6 +827,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`] if `velocity` is not finite,
     /// or [`AnimationError::UnboundedTarget`] if this controller is
     /// [`unbounded`](crate::AnimationControllerBuilder::unbounded) in
@@ -867,6 +909,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`] or [`AnimationError::UnboundedTarget`]
     /// under the same conditions
     /// as [`fling`](Self::fling).
@@ -970,6 +1014,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`] if `simulation.x(0.0)` is
     /// not finite.
     ///
@@ -999,6 +1045,8 @@ impl AnimationController {
     /// # Errors
     ///
     /// Returns [`AnimationError::Disposed`] if the controller has been disposed.
+    /// Returns [`AnimationError::MutatedDuringBuild`] while the presentation the
+    /// controller ticks for is building.
     /// Returns [`AnimationError::NonFiniteInput`] under the same condition
     /// as [`animate_with`](Self::animate_with).
     pub fn animate_back_with<S: Simulation + 'static>(

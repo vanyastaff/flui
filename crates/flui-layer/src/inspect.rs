@@ -135,6 +135,10 @@ impl Inspect for Layer {
                 out.field("viewport", &layer.viewport())
                     .unit(Unit::LogicalPx);
             }
+            Layer::Popup(layer) => {
+                out.field("popup", &layer.id().get());
+                out.field("page", &layer.page()).unit(Unit::LogicalPx);
+            }
         }
     }
 }

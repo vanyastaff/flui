@@ -294,6 +294,11 @@ impl fmt::Debug for PrimaryClaim {
     }
 }
 
+/// The slot of the primary selection reads in flight a UI runtime keeps
+/// (ADR-0152 §5).
+#[derive(Default)]
+struct PrimaryReads(SharedRead);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,8 +344,3 @@ mod tests {
         assert!(claims.release(past).is_none());
     }
 }
-
-/// The slot of the primary selection reads in flight a UI runtime keeps
-/// (ADR-0152 §5).
-#[derive(Default)]
-struct PrimaryReads(SharedRead);

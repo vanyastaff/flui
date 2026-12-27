@@ -156,6 +156,16 @@ pub mod transfer;
 mod unsupported;
 pub mod window;
 
+/// Popups past a window's edge (ADR-0536): where one goes beside its anchor,
+/// where a window says one may go, and what a window is asked of one.
+pub mod popup {
+    pub use crate::window::popup::{
+        Corner, NoFit, Placed, PlacementAlignment, PlacementSide, PopupArea, PopupCommand,
+        PopupDismissal, PopupEvent, PopupGeneration, PopupPage, PopupPlacement, PopupShow,
+        PopupSurface, PopupSurfaceChange, Positioner, ShownPopups, WorkAreas,
+    };
+}
+
 pub use backoff::Backoff;
 /// The system cursor shapes a [`Cursor::Icon`] names: the
 /// `cursor-icon` crate's, which ADR-0089 allows in stable signatures.

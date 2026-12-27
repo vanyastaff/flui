@@ -149,13 +149,10 @@ impl FramePainter {
             return;
         }
         let hard = matches!(clip, flui_painting::paint::Clip::HardEdge);
-        if let Err(error) = self.state.clip_content_rect(
-            rect,
-            op,
-            hard,
-            &mut self.current_segment.budget,
-            self.size,
-        ) {
+        if let Err(error) =
+            self.state
+                .clip_content_rect(rect, op, hard, &mut self.current_segment.budget)
+        {
             self.current_segment.budget.record_error(error);
         }
     }
@@ -164,7 +161,7 @@ impl FramePainter {
     /// floor of the minimum, ceiling of the maximum (ADR-0098 §6). For bounds
     /// that must never lose a partly covered pixel, such as a damage region.
     pub(crate) fn clip_rect_enclosing(&mut self, rect: Rect<f64>) {
-        self.state.clip_rect_enclosing(rect, self.size);
+        self.state.clip_rect_enclosing(rect);
     }
 
     /// Intersect with a captured rounded rectangle, retaining both corner radii.
@@ -206,7 +203,7 @@ impl FramePainter {
             return;
         }
         if op == crate::record::clip_chain::ClipOp::Intersect {
-            self.state.clip_rrect(rrect, self.size, hard);
+            self.state.clip_rrect(rrect, hard);
         }
     }
 
@@ -301,7 +298,7 @@ impl FramePainter {
             return;
         }
         if op == crate::record::clip_chain::ClipOp::Intersect {
-            self.state.clip_rsuperellipse(rse, self.size, hard);
+            self.state.clip_rsuperellipse(rse, hard);
         }
     }
 
@@ -345,8 +342,7 @@ impl FramePainter {
             return;
         }
         if op == crate::record::clip_chain::ClipOp::Intersect {
-            self.state
-                .clip_rect_enclosing(path.compute_bounds(), self.size);
+            self.state.clip_rect_enclosing(path.compute_bounds());
         }
     }
 

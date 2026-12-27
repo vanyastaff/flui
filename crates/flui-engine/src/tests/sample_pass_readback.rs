@@ -15,6 +15,7 @@ use flui_painting::{
 use crate::{
     device::encoder::FrameEncoder,
     painter::FramePainter,
+    pipelines::unit_quad::EARLY_Z_DEPTH,
     record::command_ir::DrawRun,
     replay::sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges, serves_four_samples},
     resources::external_textures::{
@@ -341,6 +342,23 @@ struct Drawn {
     kind: (&'static str, Compare),
 }
 
+/// Four opaque rectangles on whole pixels, as few as an early-Z pass draws.
+fn four_opaque_boxes(painter: &mut FramePainter) {
+    let colors = [
+        Color::RED,
+        Color::GREEN,
+        Color::BLUE,
+        Color::rgb(200, 160, 40),
+    ];
+    for (index, color) in (0_u32..).zip(colors) {
+        let offset = f64::from(index) * 8.0;
+        painter.draw_rect(
+            Rect::from_xywh(8.0 + offset, 8.0 + offset, 24.0, 24.0),
+            &Paint::fill(color),
+        );
+    }
+}
+
 /// Draws `kind`, then a path apart from it in the same segment when
 /// `with_path`, into a cleared white target.
 fn draw_frame(
@@ -453,23 +471,6 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
     // Early-Z at one sample) beside a later segment holding a path (at four
     // samples) presents, engages Early-Z at one sample, and draws the same
     // pixels for the rects as a path-free frame (ADR-0454 §3).
-    let draw_early_z_rects = |painter: &mut FramePainter| {
-        for (idx, color) in [
-            Color::RED,
-            Color::GREEN,
-            Color::BLUE,
-            Color::rgb(200, 160, 40),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let offset = f64::from(idx as u32) * 8.0;
-            painter.draw_rect(
-                Rect::from_xywh(8.0 + offset, 8.0 + offset, 24.0, 24.0),
-                &Paint::fill(color),
-            );
-        }
-    };
     let mut ez_painter = FramePainter::with_shared_device(
         Arc::clone(painter.device()),
         Arc::clone(painter.queue()),
@@ -477,16 +478,14 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         (SIZE, SIZE),
     );
     assert_eq!(
-        ez_painter
-            .memory_snapshot()
-            .holder(flui_foundation::MemoryHolderKind::DepthAttachments),
+        ez_painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
         0,
         "precondition: fresh painter holds no Early-Z depth attachment"
     );
     let ez_with_path = draw_frame(
         &mut ez_painter,
         |painter| {
-            draw_early_z_rects(painter);
+            four_opaque_boxes(painter);
             // A translucent layer holding two overlapping rects cannot be
             // elided, so it ends the Early-Z segment at one sample and the
             // following path opens its own four-sample pass.
@@ -508,16 +507,14 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         true,
     );
     assert_eq!(
-        ez_painter
-            .memory_snapshot()
-            .holder(flui_foundation::MemoryHolderKind::DepthAttachments),
-        u64::from(SIZE * SIZE * 4),
-        "early_z beside a path must engage Early-Z and allocate its 1-sample Depth32Float attachment"
+        ez_painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
+        1,
+        "early_z beside a path must engage Early-Z, which draws against a one-sample depth"
     );
     let ez_alone = draw_frame(
         &mut ez_painter,
         |painter| {
-            draw_early_z_rects(painter);
+            four_opaque_boxes(painter);
             ("early_z", Compare::Whole)
         },
         false,
@@ -843,6 +840,78 @@ fn a_refused_attachment_draws_at_one_sample() {
             "frame {frame}: a refused attachment is not created"
         );
     }
+}
+
+/// Boxes an early-Z pass would draw take the ordered route where the memory
+/// ledger refuses the pass its depth, and draw the same pixels (ADR-0461 §4).
+#[test]
+fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("a refused early-Z depth")
+    else {
+        return;
+    };
+    // The depth of a 128 px side takes 65,536 B: past the hard limit of four
+    // 4,000 B budgets, and inside that of four 1 MiB ones.
+    let [refused, granted] = [(4_000, 0), (1024 * 1024, 1)].map(|(budget, depths)| {
+        let mut painter = painter_with_budget(&device, &queue, budget, SIZE);
+        let drawn = draw_frame(
+            &mut painter,
+            |painter| {
+                four_opaque_boxes(painter);
+                ("four boxes", Compare::Whole)
+            },
+            false,
+        );
+        assert_eq!(
+            painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
+            depths,
+            "a budget of {budget} B"
+        );
+        drawn.pixels
+    });
+    assert_eq!(refused, granted);
+}
+
+/// The depth of an early-Z pass takes no room of what the frame needs: the
+/// path after the boxes gets its attachment and its seed scratch under a limit
+/// that holds those two and not the depth beside them, as it does in a frame
+/// without the boxes (ADR-0461 §4).
+///
+/// Red-check: admit the depth through `take` and the frame is refused.
+#[test]
+fn a_granted_early_z_depth_refuses_no_later_pass() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("an early-Z depth and a seeded pass")
+    else {
+        return;
+    };
+    const MIB: u64 = 1024 * 1024;
+    // A 4 MiB depth, a 16 MiB attachment and a 4 MiB scratch under a 22 MiB
+    // hard limit.
+    let side = 1024;
+    let mut painter = painter_with_budget(&device, &queue, 22 * MIB / 4, side);
+    draw_whole(&mut painter);
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "boxes, then a seeded pass",
+        side,
+        side,
+        FORMAT,
+    );
+    let (result, work) = render(
+        &mut painter,
+        &texture,
+        wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        |painter| {
+            four_opaque_boxes(painter);
+            break_at(painter, 72.0);
+            wedge_at(painter, 96.0, Color::BLUE);
+        },
+    );
+    result.expect("the path's pass has the room it has without the boxes");
+    assert_eq!(painter.pass_attachments().entries_of(EARLY_Z_DEPTH), 1);
+    assert_eq!((work.multisample_passes, work.sample_downgrades), (1, 0));
 }
 
 /// A loading pass whose attachment the ledger refuses draws at one sample
@@ -1218,6 +1287,102 @@ fn a_loaded_root_keeps_its_pixels() {
     outside_kept(&pixels, "one sample");
 }
 
+/// A 3D scene and a path that both draw at four samples over a target of one
+/// size draw through one colour attachment in turn (ADR-0542 §2): the frame of
+/// both creates one texture fewer than a frame of each, and leaves the pixels
+/// the two frames leave one after the other.
+#[test]
+fn a_scene_and_a_path_of_one_size_draw_through_one_colour() {
+    use flui_foundation::geometry::Matrix4;
+    use flui_painting::{
+        SpatialPlacement,
+        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d},
+    };
+
+    let Some((device, queue)) = crate::tests::support::try_test_device_and_queue("one colour")
+    else {
+        return;
+    };
+    let camera = Camera3d {
+        eye: [0.0, 0.0, 2.0],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection3d::Orthographic {
+            half_height: 1.0,
+            z_near: 0.1,
+            z_far: 10.0,
+        },
+    };
+    let quad = MeshInstance3d::new(
+        Mesh3d::quad(1.0, 1.0),
+        PbrMaterial::from_color(Color::RED, 0.5),
+        Matrix4::rotation_z(0.3),
+    );
+    let scene = Scene3d::new(camera)
+        .with_msaa_samples(4)
+        .with_instance(quad);
+    let placement = SpatialPlacement::Scene3d(Arc::new(scene));
+    let scene = |painter: &mut FramePainter| {
+        let whole = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
+        crate::painter::scene3d::record_spatial_draw(painter, whole, &placement, |_, _| {});
+    };
+    // The wedge ends inside the quad, over a corner of it.
+    let path = |painter: &mut FramePainter| {
+        painter.draw_path(
+            &wedge(Rect::from_ltrb(20.0, 20.0, 60.0, 60.0)),
+            &Paint::fill(Color::BLUE).with_shared_edges(true),
+        );
+    };
+
+    // The frames one painter draws over one target, the first over white: the
+    // pixels they leave and the textures they created.
+    let draw = |frames: &[&dyn Fn(&mut FramePainter)]| {
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            FORMAT,
+            (SIZE, SIZE),
+        );
+        draw_whole(&mut painter);
+        let (texture, _) = crate::tests::support::create_sampleable_target(
+            &device,
+            "one colour",
+            SIZE,
+            SIZE,
+            FORMAT,
+        );
+        let mut load = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
+        let mut creations = 0;
+        for frame in frames {
+            let (result, work) = render(&mut painter, &texture, load, frame);
+            result.expect("the frame renders");
+            assert_eq!(work.sample_downgrades, 0);
+            creations += work.texture_creations;
+            load = wgpu::LoadOp::Load;
+        }
+        let pixels = crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE);
+        (pixels, creations)
+    };
+
+    let (together, creations) = draw(&[&|painter: &mut FramePainter| {
+        scene(painter);
+        path(painter);
+    }]);
+    let (scene_alone, scene_creations) = draw(&[&scene]);
+    let (path_alone, path_creations) = draw(&[&path]);
+    assert_eq!(creations + 1, scene_creations + path_creations);
+
+    let (in_turn, _) = draw(&[&scene, &path]);
+    assert!(together == in_turn, "the frame of both is the two in turn");
+    let at = |pixels: &[[u8; 4]], x: u32, y: u32| pixels[(y * SIZE + x) as usize];
+    let white = [255; 4];
+    assert_eq!(at(&path_alone, 28, 30), [0, 0, 255, 255], "the wedge");
+    assert_eq!(at(&together, 28, 30), [0, 0, 255, 255], "the wedge");
+    assert_ne!(at(&scene_alone, 64, 80), white, "the quad");
+    assert_eq!(at(&together, 64, 80), at(&scene_alone, 64, 80), "the quad");
+    assert_eq!(at(&together, 4, 4), white);
+}
+
 /// The seed scratch of a frame's loading passes is admitted to the memory
 /// ledger once, for the one scratch the pool creates: three seeded passes
 /// fit a hard limit that holds the attachment and one scratch, and not two.
@@ -1390,7 +1555,7 @@ fn a_frame_reports_the_attachment_it_creates_and_the_cache_ages_it_out() {
         0,
         "the next one takes it from the cache"
     );
-    for _ in 0..=crate::resources::sample_attachments::IDLE_EVICTION_DRAWS {
+    for _ in 0..=crate::resources::pass_attachments::IDLE_EVICTION_DRAWS {
         painter.begin_frame().expect("an idle frame begins");
         painter.finish_frame();
     }

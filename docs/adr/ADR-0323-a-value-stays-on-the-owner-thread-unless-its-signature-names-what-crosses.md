@@ -221,8 +221,8 @@ are owed this, `build_owner.rs` last, since two other lines of work edit it.
 - `cargo deny` (CI's `deps` job, over `deny.toml`) holds the crate bans.
 - For §4's removals, the proof is the change itself, as §4 says, and the entry leaving the list.
 - For §5, the lock where two threads meet is a `flui_foundation::sync::CrossThreadMutex`; `deny.toml`'s
-  `parking_lot` ban refuses a raw lock in each crate that has moved to it, and the root
-  `disallowed-types` takes the raw lock types once every crate has (ADR-0418 §3 and §4).
+  `parking_lot` ban refuses the raw lock in every crate but `flui-foundation`, and the root
+  `disallowed-types` refuses std's (ADR-0418 §3 and §4).
 
 ## Pros and cons of the options
 

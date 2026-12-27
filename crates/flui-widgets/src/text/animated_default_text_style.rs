@@ -3,7 +3,7 @@
 
 use flui_animation::MotionSpec;
 use flui_foundation::CreationSite;
-use flui_painting::typography::{TextAlign, TextStyle};
+use flui_painting::typography::{TextAlign, TextOverflow, TextStyle};
 use flui_view::prelude::{BuildContext, StatelessView};
 use flui_view::{BoxedView, IntoView, ViewExt};
 
@@ -15,7 +15,7 @@ use crate::{AnimatedLerp, DefaultTextStyle};
 /// Sizes, spacing, line height, weight, colours and matching shadows
 /// interpolate; families and other discrete properties switch half way
 /// (see `Lerp for TextStyle`). A change mid-flight starts from the style
-/// shown. Text alignment and the line limit apply at once.
+/// shown. Text alignment, the line limit and the overflow apply at once.
 ///
 /// ```
 /// use flui_painting::typography::TextStyle;
@@ -34,6 +34,7 @@ pub struct AnimatedDefaultTextStyle {
     style: TextStyle,
     text_align: Option<TextAlign>,
     max_lines: Option<u32>,
+    overflow: Option<TextOverflow>,
     motion: MotionSpec,
     child: BoxedView,
     #[view(site)]
@@ -49,6 +50,7 @@ impl AnimatedDefaultTextStyle {
             style,
             text_align: None,
             max_lines: None,
+            overflow: None,
             motion: MotionSpec::default(),
             child: child.into_view().boxed(),
             site: CreationSite::here(),
@@ -66,6 +68,13 @@ impl AnimatedDefaultTextStyle {
     #[must_use]
     pub fn max_lines(mut self, max_lines: u32) -> Self {
         self.max_lines = Some(max_lines);
+        self
+    }
+
+    /// What the subtree's text does with what its box cannot show.
+    #[must_use]
+    pub fn overflow(mut self, overflow: TextOverflow) -> Self {
+        self.overflow = Some(overflow);
         self
     }
 }
@@ -87,7 +96,7 @@ impl std::fmt::Debug for AnimatedDefaultTextStyle {
 
 impl StatelessView for AnimatedDefaultTextStyle {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let (text_align, max_lines) = (self.text_align, self.max_lines);
+        let (text_align, max_lines, overflow) = (self.text_align, self.max_lines, self.overflow);
         let child = self.child.clone();
         AnimatedLerp::new(self.style.clone(), move |style: &TextStyle| {
             let mut styled = DefaultTextStyle::new(style.clone(), child.clone());
@@ -96,6 +105,9 @@ impl StatelessView for AnimatedDefaultTextStyle {
             }
             if let Some(max_lines) = max_lines {
                 styled = styled.max_lines(max_lines);
+            }
+            if let Some(overflow) = overflow {
+                styled = styled.overflow(overflow);
             }
             styled
         })

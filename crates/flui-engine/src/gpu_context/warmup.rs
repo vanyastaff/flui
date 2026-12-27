@@ -321,23 +321,25 @@ impl GpuContext {
 
     /// Drops `painter`, whose frame unwound, under `caught`, and keeps the
     /// ledger that counts the windows' retained images. Its pipelines are
-    /// the device's: the next painter finds them (ADR-0513 §2).
+    /// the device's: the next painter finds them (ADR-0513 §2). Answers whether
+    /// it went without a panic of its own.
     pub(super) fn drop_torn_painter(
         &mut self,
         mut painter: Box<FramePainter>,
         caught: &mut FirstPanic,
-    ) {
+    ) -> bool {
         self.painter_reports.gather(&mut painter);
         // The painter's holders go with it, and what they charged; the
         // windows' retained images stay, counted by the ledger kept here.
         self.kept_memory = Some(painter.take_surviving_ledger());
         #[cfg(test)]
         let cleanup_panics = self.faults.take_cleanup_panic();
-        caught.contain(|| {
+        let dropped = caught.contain(|| {
             drop(painter);
             #[cfg(test)]
             assert!(!cleanup_panics, "injected panic dropping a torn painter");
         });
+        dropped.is_some()
     }
 
     /// Registers `draws`' program, whose pipelines are built ahead of the

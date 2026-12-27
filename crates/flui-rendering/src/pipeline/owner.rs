@@ -30,6 +30,7 @@ mod paint_poison;
 mod pass;
 mod placement;
 mod poison;
+mod popups;
 mod presented;
 mod query;
 #[cfg(any(test, feature = "testing"))]
@@ -48,10 +49,11 @@ pub use counters::PipelineCounters;
 pub use hit_query::HitQuery;
 pub use insertion::InsertedRenderObject;
 pub(crate) use leader_watch::LeaderWatches;
-pub use leader_watch::{LeaderGeometry, LeaderWatch};
+pub use leader_watch::{AppliedScene, LeaderGeometry, LeaderWatch};
 pub use paint_panic::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, TakenPaintPanics};
 pub use pass::FramePass;
 pub use placement::PresentedPlacement;
+pub use popups::PopupRoot;
 pub use presented::{PresentedKind, PresentedNode};
 pub use relocation::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
@@ -62,11 +64,11 @@ pub use relocation::{
 pub use semantics::SemanticsAssembly;
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Matrix4;
+use flui_foundation::{RenderId, SlotSet};
 
 use flui_semantics::SemanticsOwner;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -325,6 +327,10 @@ pub struct PipelineOwner {
     /// registers them without checking the owner out.
     pub(crate) leader_watches: Rc<LeaderWatches>,
 
+    /// The nodes inserted that show their subtree on a popup's surface, in the order of insertion, a
+    /// removed one until the next is inserted ([`Self::popup_roots`]).
+    pub(crate) popups: Vec<RenderId>,
+
     /// What this owner keeps of each repaint boundary it published in the
     /// scene (ADR-0304 §8): its node, its content and where its parent placed
     /// it. A boundary absent from the paint queue emits nothing.
@@ -416,23 +422,14 @@ pub struct PipelineOwner {
     #[cfg(any(test, feature = "testing"))]
     semantics_error_once_for_test: Option<crate::error::RenderError>,
 
-    /// Child-build requests accumulated during the most recent layout pass
-    /// by request-strategy slivers.  Each entry is `(sliver_id,
-    /// logical_index)`.  The binding layer drains this via
-    /// [`Self::take_pending_child_requests`] after the frame to service the
-    /// requests through the element tree.  Empty between frames.
-    pending_child_requests: Vec<(RenderId, usize)>,
-    /// Retain-band signals from element-owned slivers (the removal half).
+    /// The lazy render objects with a committed demand their host has not served in full.
     ///
-    /// Each entry is `(sliver_id, cache_first, cache_last)`: the retained
-    /// logical index band `[first, last)` emitted by
-    /// `RenderSliverList::perform_layout` after each walk.  The binding layer
-    /// consumes this via [`Self::take_pending_retain_bands`] after every frame
-    /// to drive `SparseChildren::retain_band` through the element tree,
-    /// evicting out-of-band lazy children. The render side never disposes a
-    /// child itself, which is what avoids double-removing element-owned
-    /// nodes.
-    pending_retain_bands: Vec<(RenderId, usize, usize)>,
+    /// A layout walk records a node here as its pass commits
+    /// ([`LayoutContext::retain`](crate::context::LayoutContext::retain)). The host copies the
+    /// ids, serves each, and takes an id out once nothing it asked for is left unbuilt
+    /// ([`Self::settle_lazy_host`]). The removal of a node takes its id out too, so the set is
+    /// bounded by the lazy render objects alive, whether or not a host serves them.
+    pending_lazy_hosts: RefCell<SlotSet<RenderId>>,
 
     /// Monotonic work totals since construction, read through
     /// [`Self::counters`]. `layout_roots` is not stored here: the scheduler
@@ -484,32 +481,23 @@ impl std::fmt::Debug for PipelineOwner {
 // ============================================================================
 
 impl PipelineOwner {
-    /// Takes all child-build requests accumulated during the most recent
-    /// layout pass, leaving the buffer empty.
-    ///
-    /// Each entry is `(sliver_id, logical_index)`: the sliver whose
-    /// `request_child_build` fired, and the logical item index it could not
-    /// materialize synchronously.  The binding layer consumes this
-    /// after every frame to drive the element-tree child manager.
-    ///
-    /// `pub` (not `pub(super)`) because the only caller is external — no
-    /// in-module consumer exists.
-    #[must_use]
-    pub fn take_pending_child_requests(&mut self) -> Vec<(RenderId, usize)> {
-        std::mem::take(&mut self.pending_child_requests)
+    /// Copies the lazy render objects with a committed demand into `hosts`, in the order they
+    /// committed. The ids stay recorded until [`Self::settle_lazy_host`].
+    pub fn copy_pending_lazy_hosts(&self, hosts: &mut Vec<RenderId>) {
+        hosts.clear();
+        hosts.extend_from_slice(self.pending_lazy_hosts.borrow().as_slice());
     }
 
-    /// Takes all retain-band signals accumulated during the most recent layout
-    /// pass (the removal half), leaving the buffer empty.
-    ///
-    /// Each entry is `(sliver_id, cache_first, cache_last)`.  The binding
-    /// layer calls this to drive `SparseChildren::retain_band` through the
-    /// element tree, evicting out-of-band lazy children. The render side
-    /// never disposes a child itself, which is what avoids an ABA
-    /// double-remove of element-owned render nodes.
+    /// Whether `id` is a live lazy render object with a committed demand.
     #[must_use]
-    pub fn take_pending_retain_bands(&mut self) -> Vec<(RenderId, usize, usize)> {
-        std::mem::take(&mut self.pending_retain_bands)
+    pub fn is_pending_lazy_host(&self, id: RenderId) -> bool {
+        self.pending_lazy_hosts.borrow().contains(id)
+    }
+
+    /// Takes `id` out of the lazy render objects with a committed demand: its host read the
+    /// demand and left no key of it unbuilt.
+    pub fn settle_lazy_host(&mut self, id: RenderId) {
+        self.pending_lazy_hosts.get_mut().remove(id);
     }
 }
 
@@ -583,16 +571,16 @@ mod tests {
     /// the render object's current state through a mark-scoped pass".
     #[derive(Debug)]
     struct MutableLeaf {
-        label: std::sync::Arc<parking_lot::Mutex<String>>,
+        label: std::rc::Rc<std::cell::RefCell<String>>,
         boundary: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl MutableLeaf {
-        fn labeled(text: &str) -> (Self, std::sync::Arc<parking_lot::Mutex<String>>) {
-            let label = std::sync::Arc::new(parking_lot::Mutex::new(text.to_owned()));
+        fn labeled(text: &str) -> (Self, std::rc::Rc<std::cell::RefCell<String>>) {
+            let label = std::rc::Rc::new(std::cell::RefCell::new(text.to_owned()));
             (
                 Self {
-                    label: std::sync::Arc::clone(&label),
+                    label: std::rc::Rc::clone(&label),
                     boundary: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 },
                 label,
@@ -624,7 +612,7 @@ mod tests {
             config: &mut flui_semantics::SemanticsConfiguration,
         ) {
             config.set_semantics_boundary(self.boundary.load(std::sync::atomic::Ordering::Relaxed));
-            config.set_label(self.label.lock().as_str());
+            config.set_label(self.label.borrow().as_str());
         }
     }
 
@@ -763,13 +751,13 @@ mod tests {
     /// last delivered update. Before that diff, every marked-but-unchanged
     /// pass republished the entire tree.
     fn an_identical_second_semantics_pass_publishes_nothing() {
-        let captured = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let sink = std::sync::Arc::clone(&captured);
+        let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&captured);
 
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(
             move |update: &flui_semantics::TreeUpdate| {
-                sink.lock().push(update.clone());
+                sink.borrow_mut().push(update.clone());
             },
         ));
         let root_id = owner.set_root_render_object(Box::new(SemanticBox::labeled("Submit")));
@@ -784,7 +772,7 @@ mod tests {
             .run_semantics()
             .expect("first semantics pass");
         assert_eq!(
-            captured.lock().len(),
+            captured.borrow().len(),
             1,
             "the first pass publishes the initializing full tree"
         );
@@ -800,7 +788,7 @@ mod tests {
             .expect("second semantics pass");
 
         assert_eq!(
-            captured.lock().len(),
+            captured.borrow().len(),
             1,
             "a pass that reassembles an identical tree must publish nothing"
         );
@@ -810,12 +798,12 @@ mod tests {
     /// render nodes, and republishes only the node whose payload changed. The sibling
     /// branch is neither described nor republished.
     fn a_local_change_describes_only_the_changed_path() {
-        let captured = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let sink = std::sync::Arc::clone(&captured);
+        let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&captured);
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(
             move |update: &flui_semantics::TreeUpdate| {
-                sink.lock().push(update.clone());
+                sink.borrow_mut().push(update.clone());
             },
         ));
         let root = owner.set_root_render_object(Box::new(SemanticBox::empty()));
@@ -855,7 +843,7 @@ mod tests {
             "the initializing pass describes all 12 nodes"
         );
 
-        *label.lock() = "changed".to_owned();
+        *label.borrow_mut() = "changed".to_owned();
         owner.mark_needs_semantics(a_leaf);
 
         owner
@@ -872,7 +860,7 @@ mod tests {
              never the 9-node B branch"
         );
 
-        let updates = captured.lock();
+        let updates = captured.borrow();
         assert_eq!(updates.len(), 2, "the change itself is delivered");
         let diff = &updates[1];
         assert_eq!(
@@ -938,7 +926,7 @@ mod tests {
             .run_semantics()
             .expect("first semantics pass");
 
-        *label.lock() = "changed".to_owned();
+        *label.borrow_mut() = "changed".to_owned();
         owner.mark_needs_semantics(changed);
 
         owner

@@ -226,7 +226,7 @@ fn an_evicted_resident_mesh_in_a_cached_recording_misses_at_splice() {
         p.begin_frame().expect("frame begins");
         let walk = {
             let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(p);
-            crate::layers::walk::record_scene(
+            crate::layers::recorder::record_scene(
                 scene.version(),
                 None,
                 crate::record::cache::CachePolicy::Enabled,
@@ -671,7 +671,7 @@ fn a_layer_is_sized_to_the_resident_paths_in_it() {
                 .map(|_| {
                     render_frame(&device, &queue, &mut painter, &texture, |p| {
                         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(p);
-                        crate::layers::walk::record_scene(
+                        crate::layers::recorder::record_scene(
                             scene.version(),
                             None,
                             crate::record::cache::CachePolicy::Bypass,

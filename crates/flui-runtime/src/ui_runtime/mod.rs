@@ -138,6 +138,7 @@ mod frame_wait;
 mod input;
 mod late_fault;
 mod navigation;
+pub(crate) mod popups;
 mod presentations;
 mod pump;
 mod recording;
@@ -163,6 +164,7 @@ pub(crate) use agent_wait::PendingWait;
 pub use commands::{CommandSendError, DrainReport, UiCommand, UiCommandSender};
 pub use embedded_surfaces::EmbedSurfaceError;
 use input::FocusCoordinator;
+pub(crate) use input::begins_contact;
 pub(crate) use presentations::start_os_drags;
 pub(crate) use settlement::{IN_FLIGHT_FLOOR, PendingFrame};
 
@@ -401,6 +403,9 @@ pub struct UiRuntime {
     /// that presentation from inside the commit (an `on_changed` that
     /// dispatches a press) is not a second contact, and is dropped.
     press_commit: Cell<Option<flui_foundation::PresentationId>>,
+    /// A press reached a window here and the owner of the UI runtimes has not asked yet
+    /// ([`take_press`](Self::take_press)).
+    pressed: Cell<bool>,
     /// Runtime-scoped policy for retaining unstructured frame-failure text.
     /// Set once by the runner from `AppConfig`; a shared-UI runtime secondary
     /// presentation inherits this existing UI runtime policy.

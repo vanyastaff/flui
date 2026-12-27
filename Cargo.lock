@@ -1895,7 +1895,6 @@ version = "0.1.0-dev"
 dependencies = [
  "android-activity",
  "anyhow",
- "crossbeam-channel",
  "flui-animation",
  "flui-app",
  "flui-engine",
@@ -1977,7 +1976,6 @@ dependencies = [
  "roxmltree 0.21.2",
  "rustix 1.1.6",
  "rustls",
- "schemars",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -2140,6 +2138,7 @@ dependencies = [
  "glam",
  "hashbrown 0.17.2",
  "image",
+ "js-sys",
  "log",
  "lyon",
  "lyon_tessellation",
@@ -2164,6 +2163,7 @@ dependencies = [
  "wesl",
  "wgpu",
  "wgsl_bindgen",
+ "x11rb 0.14.0",
 ]
 
 [[package]]
@@ -2557,7 +2557,6 @@ dependencies = [
  "flui-scheduler",
  "flui-semantics",
  "flui-testing",
- "parking_lot",
  "proptest",
  "rustc-hash 2.1.3",
  "serde",
@@ -2662,6 +2661,13 @@ dependencies = [
  "static_assertions",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "flui-showcase"
+version = "0.1.0-dev"
+dependencies = [
+ "flui",
 ]
 
 [[package]]

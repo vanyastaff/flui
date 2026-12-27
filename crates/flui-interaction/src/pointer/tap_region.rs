@@ -414,6 +414,9 @@ pub enum DownHit {
     /// The tree could not be read: its layout is withdrawn or a frame phase holds it. A down
     /// answered so reaches no region.
     Unanswered,
+    /// The path of a contact a scroll feeds (ADR-0251 §2). It is a press on nothing, inside a
+    /// region or outside it, so no region hears of it and none takes a hold on it.
+    ScrollFed(HitTestResult),
     /// The tree was walked.
     Answered {
         /// The hit path, leaf first.
@@ -443,7 +446,7 @@ impl DownHit {
     pub(crate) fn into_path(self) -> HitTestResult {
         match self {
             Self::Unanswered => HitTestResult::new(),
-            Self::Answered { path, .. } => path,
+            Self::ScrollFed(path) | Self::Answered { path, .. } => path,
         }
     }
 }
@@ -458,6 +461,7 @@ impl std::fmt::Debug for DownHit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unanswered => f.write_str("Unanswered"),
+            Self::ScrollFed(path) => f.debug_tuple("ScrollFed").field(&path.len()).finish(),
             Self::Answered {
                 path,
                 enclosing,

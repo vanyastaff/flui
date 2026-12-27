@@ -16,7 +16,7 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_interaction::events::CursorIcon;
 use flui_interaction::pointer::PointerTarget;
 use flui_painting::TextPainter;
-use flui_painting::typography::{InlineSpan, TextAffinity, TextBox, TextSpan};
+use flui_painting::typography::{InlineSpan, PlaceholderSpan, TextAffinity, TextBox, TextSpan};
 use flui_semantics::{
     SemanticsAction, SemanticsConfiguration, SemanticsRegion, SemanticsRegionKey, SemanticsRole,
 };
@@ -211,7 +211,10 @@ impl SpanRuns {
             span.link.is_some()
                 || span.mouse_cursor.is_some()
                 || span.semantics_label.is_some()
-                || span.children.iter().any(interactive)
+                || span.children.iter().any(|child| match child {
+                    InlineSpan::Text(child) => interactive(child),
+                    InlineSpan::Placeholder(_) => false,
+                })
         }
         let mut runs = Self::NONE;
         if let InlineSpan::Text(root) = text
@@ -230,9 +233,9 @@ impl SpanRuns {
         cursor: Option<CursorIcon>,
         offset: &mut usize,
     ) {
-        // A link its children shadow everywhere covers no text: it takes no
+        // A link its children shadow everywhere covers no content: it takes no
         // index, as `InlineSpan::links` leaves it out.
-        let link = if span.link_covers_text() {
+        let link = if span.link_covers_content() {
             let index = self.link_count;
             self.link_count += 1;
             Some(index)
@@ -257,7 +260,15 @@ impl SpanRuns {
         *offset += text.len();
         self.push(start..*offset, link, cursor, overridden, label);
         for child in &span.children {
-            self.walk(child, link, cursor, offset);
+            match child {
+                InlineSpan::Text(child) => self.walk(child, link, cursor, offset),
+                InlineSpan::Placeholder(_) => {
+                    // One position, which the link and the cursor of its span cover.
+                    let start = *offset;
+                    *offset += PlaceholderSpan::TEXT.len();
+                    self.push(start..*offset, link, cursor, None, PlaceholderSpan::TEXT);
+                }
+            }
         }
     }
 

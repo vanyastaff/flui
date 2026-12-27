@@ -21,6 +21,7 @@ fn spec(spans: &[(String, Option<TextStyle>)], max_width: Option<f32>) -> Paragr
     ParagraphSpec {
         font_weight_adjustment: 0,
         spans,
+        inline_boxes: &[],
         default_style: None,
         font_size: 16.0,
         max_width,

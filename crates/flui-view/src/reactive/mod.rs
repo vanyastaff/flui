@@ -546,7 +546,9 @@ impl Reactive {
     ///
     /// # Errors
     ///
-    /// [`SignalError::CreatedDuringBuild`] while an element is building.
+    /// [`SignalError::CreatedDuringBuild`] while an element is building;
+    /// [`SignalError::OwnerClosed`] once the graph has closed with its
+    /// presentation (a clone of this handle can outlive the window).
     pub fn try_signal<T: 'static>(&self, value: T) -> Result<Signal<T>, SignalError> {
         self.alloc(value, None)
             .map(Signal::from_slot)
@@ -558,7 +560,8 @@ impl Reactive {
     /// # Panics
     ///
     /// If called while an element is building (see
-    /// [`SignalError::CreatedDuringBuild`]).
+    /// [`SignalError::CreatedDuringBuild`]), or once the graph has closed (see
+    /// [`SignalError::OwnerClosed`]).
     #[must_use]
     pub fn signal<T: 'static>(&self, value: T) -> Signal<T> {
         match self.try_signal(value) {
@@ -583,7 +586,8 @@ impl Reactive {
     /// [`SignalError::CreatedDuringBuild`] while an element is building;
     /// [`SignalError::Released`] while `owner` is releasing its signals (a
     /// destructor of one of them creating another), since the slot would
-    /// outlive its owner.
+    /// outlive its owner; [`SignalError::OwnerClosed`] once the graph has
+    /// closed with its presentation.
     pub fn try_signal_owned_by<T: 'static>(
         &self,
         owner: ElementId,
@@ -601,8 +605,8 @@ impl Reactive {
     ///
     /// # Panics
     ///
-    /// If called while an element is building, or while `owner` is releasing
-    /// its signals.
+    /// If called while an element is building, while `owner` is releasing its
+    /// signals, or once the graph has closed.
     #[must_use]
     pub fn signal_owned_by<T: 'static>(&self, owner: ElementId, value: T) -> Signal<T> {
         match self.alloc(value, Some(owner)) {
@@ -937,11 +941,10 @@ impl Reactive {
 /// raises during an unwind too: every caller holds the first failure of a
 /// signal operation, never a later one.
 fn raise(first: FirstPanic) -> ! {
-    std::panic::resume_unwind(
-        first
-            .into_payload()
-            .expect("BUG: raise is called only with a held panic"),
-    )
+    first
+        .into_caught()
+        .expect("BUG: raise is called only with a held panic")
+        .raise()
 }
 
 /// [`raise`] when `first` holds a panic; nothing otherwise.

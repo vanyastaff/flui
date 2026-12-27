@@ -11,5 +11,7 @@ error[E0308]: mismatched types
 note: method defined here
   --> $WORKSPACE/crates/flui-foundation/src/geometry/rect.rs
    |
+   | impl<T: NumericUnit> Rect<T>
+...
    |     pub fn intersect(&self, other: &Self) -> Option<Self> {
    |            ^^^^^^^^^

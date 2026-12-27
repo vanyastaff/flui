@@ -14,6 +14,8 @@ use crate::{
     tree::ElementTree,
 };
 
+pub mod lazy_page;
+pub mod lazy_window;
 mod recorder;
 pub mod seam;
 pub mod stale;

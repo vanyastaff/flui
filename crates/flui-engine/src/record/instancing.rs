@@ -35,8 +35,7 @@ use flui_platform::SubpixelOrder;
 ///   `bounds` which holds `[x_local, y_local, width_local, height_local]`).
 ///
 /// For the baked-AABB fast path (axis-aligned SrcOver rect/rrect), `M` is
-/// the identity matrix and `t` is zero, so `device = local + 0 = local` —
-/// byte-identical to the pre-affine instanced output.
+/// the identity matrix and `t` is zero, so `device = local`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct RectInstance {
@@ -667,11 +666,6 @@ impl ArcInstance {
             padding: 0,
         }
     }
-
-    // `ArcInstance::ellipse(...)` was deleted (zero call sites).
-    // Re-lands with a concrete consumer when needed. All SrcOver arcs now use
-    // `with_affine_transform`; an elliptical arc folds `M_world * diag(rx, ry)`
-    // into `linear_cols` (mirroring `oval`).
 
     /// Attaches a segment `ClipTable` slot index (`0` = unclipped).
     #[must_use]

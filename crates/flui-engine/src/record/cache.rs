@@ -35,6 +35,7 @@ pub(crate) mod admission;
 mod capture;
 mod key;
 mod splice;
+mod tail;
 
 pub(crate) use self::admission::Admission;
 pub(crate) use self::capture::{ChunkRecording, SegmentMark};

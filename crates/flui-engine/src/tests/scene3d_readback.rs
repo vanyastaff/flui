@@ -221,6 +221,10 @@ fn a_renderer_armed_before_its_first_frame_times_that_frame() {
         !times.is_empty() && times.iter().all(|time| !time.label.is_empty()),
         "the first frame's passes are timed: {times:?}"
     );
+    let scene_passes = times
+        .iter()
+        .filter(|time| time.label.starts_with("Scene3d PBR"));
+    assert_eq!(scene_passes.count(), 1, "the scene's own pass: {times:?}");
     let _hdr = renderer
         .render_scene_rgba16f(&scene, (64, 64))
         .expect("an rgba16f capture renders");
@@ -428,8 +432,8 @@ fn a_thousand_instances_of_one_mesh_draw_what_a_thousand_meshes_draw() {
 ///
 /// Red-check: route translucent batches into `opaque_batches` in
 /// `prepare_scene3d` and the overlap takes one colour and the two orders
-/// differ; clear the depth in the accum pass (`write_depth(depth_id,
-/// Some(1.0))`) and the translucent quads show through the opaque one.
+/// differ; clear the depth in `TranslucentTargets::accumulation` (`load:
+/// DEPTH_CLEAR`) and the translucent quads show through the opaque one.
 #[test]
 fn translucent_meshes_composite_through_wboit_whatever_their_order() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

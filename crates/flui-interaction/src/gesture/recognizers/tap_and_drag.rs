@@ -527,6 +527,8 @@ impl TapAndDragGestureRecognizer {
     fn finish(&self, step: ArenaStep, notices: Notices) {
         let contact_id = self.contact.current().map(|contact| contact.id);
         let self_driven = self.arena.sweep_model() == SweepModel::SelfDriven;
+        let resolved_step = matches!(step, ArenaStep::Withdraw(_) | ArenaStep::Sweep(_));
+        let ends_sequence = self.gesture_state.borrow().phase == Phase::Ready;
         let mut first = match step {
             ArenaStep::None => FirstPanic::new(),
             ArenaStep::Claim(entry, displacement) => caught(|| entry.claim_motion(displacement)),
@@ -546,14 +548,42 @@ impl TapAndDragGestureRecognizer {
                 }
             }),
         };
+        let retire_contact = |first: &mut FirstPanic| {
+            if contact_id.is_some_and(|id| self.contact.is_current(id)) {
+                self.gesture_state.borrow_mut().tap_down_delivered = false;
+                keep_first(
+                    first,
+                    caught(|| {
+                        if resolved_step {
+                            self.contact.stop_tracking();
+                        } else {
+                            self.contact.finish(ContactEnd::Contending);
+                        }
+                    }),
+                    "tap and drag completion",
+                );
+            }
+        };
         // Every notice of a committed transition is delivered, so a panic in
         // `on_tap_down` cannot strand a started drag without its end or a tap
         // without its up. The first failure resumes after the rest.
         for notice in notices {
-            // A callback that ended this sequence reentrantly (a cancel, a
-            // cancellation) already delivered its own end; what is left belongs to
-            // a sequence that no longer exists.
-            if contact_id.is_some_and(|id| !self.contact.is_current(id)) {
+            // Before delivering a terminal notice (`TapUp`/`DragEnd`/`Cancel`)
+            // on a sequence that returned to `Phase::Ready`, retire the contact
+            // and clear `tap_down_delivered` so reentrant `cancel()` inside the
+            // terminal callback sees `Idle` and `add_pointer()` succeeds, while
+            // a preceding `Notice::TapDown` in the same batch can still cancel
+            // and suppress the queued `Notice::TapUp`.
+            let is_terminal = matches!(
+                notice,
+                Notice::TapUp(_) | Notice::DragEnd(_) | Notice::Cancel
+            );
+            if ends_sequence && is_terminal {
+                if contact_id.is_some_and(|id| !self.contact.is_current(id)) {
+                    break;
+                }
+                retire_contact(&mut first);
+            } else if contact_id.is_some_and(|id| !self.contact.is_current(id)) {
                 break;
             }
             keep_first(
@@ -562,16 +592,8 @@ impl TapAndDragGestureRecognizer {
                 "tap and drag callback",
             );
         }
-        if self.gesture_state.borrow().phase == Phase::Ready
-            && contact_id.is_some_and(|id| self.contact.is_current(id))
-        {
-            keep_first(
-                &mut first,
-                caught(|| {
-                    self.contact.finish(ContactEnd::Contending);
-                }),
-                "tap and drag completion",
-            );
+        if ends_sequence {
+            retire_contact(&mut first);
         }
         // Entered while the thread is already unwinding, the failure is retained
         // rather than resumed: a second unwind would abort.
@@ -839,41 +861,47 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
         let settings = continuation
             .as_ref()
             .map_or(prospective_settings, |last| last.settings.clone());
-        if self.contact.begin(down, &settings).is_err() {
-            return;
-        }
-        let entry = self.contact.entry();
-        let mut state = self.gesture_state.borrow_mut();
-        let count = continuation.map_or(1, |last| last.count.saturating_add(1));
-        state.reset_sequence();
-        state.settings = settings;
-        state.down_time = Some(now);
-        state.phase = Phase::Down;
-        state.pointer = Some(pointer);
-        state.entry = entry;
-        state.count = count;
-        state.initial = position;
-        // A non-finite global position is never published: with no earlier
-        // sample in this sequence, the local position stands in for it.
-        let global_position = if global_position.is_finite() {
-            global_position
-        } else {
-            position
-        };
-        state.initial_global = global_position;
-        if let PointerEvent::Down(data) = down.local {
-            state.kind = data.pointer.kind;
-            state.device = data.pointer.device;
-        }
-        state.velocity_tracker =
-            VelocityTracker::for_gesture(state.kind, state.settings.velocity_estimator());
-        state.last = position;
-        state.last_global = global_position;
-        state.published = PublishedPosition::new(state.settings.position_smoothing(), position);
-        // Until an event carries a timestamp, samples use the arena clock.
-        let sample_time = state.timeline.instant(event_time(down.local), now);
-        state.velocity_tracker.add_position(sample_time, position);
-        state.last_time = Some(sample_time);
+        let arena = self.contact.arena().clone();
+        arena.run_owned_recovery(|recovery| {
+            let Ok(id) = self.contact.begin_with_recovery(down, &settings, recovery) else {
+                return;
+            };
+            if !self.contact.is_current(id) {
+                return;
+            }
+            let entry = self.contact.entry();
+            let mut state = self.gesture_state.borrow_mut();
+            let count = continuation.map_or(1, |last| last.count.saturating_add(1));
+            state.reset_sequence();
+            state.settings = settings;
+            state.down_time = Some(now);
+            state.phase = Phase::Down;
+            state.pointer = Some(pointer);
+            state.entry = entry;
+            state.count = count;
+            state.initial = position;
+            // A non-finite global position is never published: with no earlier
+            // sample in this sequence, the local position stands in for it.
+            let global_position = if global_position.is_finite() {
+                global_position
+            } else {
+                position
+            };
+            state.initial_global = global_position;
+            if let PointerEvent::Down(data) = down.local {
+                state.kind = data.pointer.kind;
+                state.device = data.pointer.device;
+            }
+            state.velocity_tracker =
+                VelocityTracker::for_gesture(state.kind, state.settings.velocity_estimator());
+            state.last = position;
+            state.last_global = global_position;
+            state.published = PublishedPosition::new(state.settings.position_smoothing(), position);
+            // Until an event carries a timestamp, samples use the arena clock.
+            let sample_time = state.timeline.instant(event_time(down.local), now);
+            state.velocity_tracker.add_position(sample_time, position);
+            state.last_time = Some(sample_time);
+        });
     }
 
     fn handle_event(&self, dispatch: PointerDispatch<'_>) {

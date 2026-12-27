@@ -29,7 +29,7 @@ fn a_refusal_outlives_the_attempt_that_found_it() {
     let mut refusals = super::RebuildRefusals::default();
     // The first attempt unwinds after these.
     refusals.refuse(released, Error::IncompatibleSurface);
-    refusals.refuse(retried, Error::GpuUnavailable);
+    refusals.refuse(retried, Error::DeviceLost);
     refusals.refuse(detached, Error::IncompatibleSurface);
     // The next finishes: the released window is still without a surface.
     refusals.served(released, false);
@@ -752,7 +752,7 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
 /// instead of republishing the withheld version (ADR-0304 §7, ADR-0305 §7), and the retry
 /// draws what a fresh renderer draws.
 ///
-/// Red-check: drop the count of the panicked render from the executor's `service` and the
+/// Red-check: drop the count of the panicked render from the executor's `draw` and the
 /// reset goes unseen.
 #[test]
 fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
@@ -891,7 +891,7 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
 fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     use flui_foundation::{ManualClock, MonotonicClock};
 
-    use crate::executor::DeviceHealth;
+    use crate::device::DeviceHealth;
 
     let instances = || INSTANCES_CREATED.with(std::cell::Cell::get);
     let before = instances();
@@ -961,7 +961,7 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     );
     assert!(matches!(
         sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::NoSupportedGpu { .. })
     ));
     let retry_at = sender.device().retry_at.expect("the next rebuild is paced");
     clock.advance(retry_at.duration_since(MonotonicClock::now(&clock)));
@@ -1492,11 +1492,11 @@ fn a_torn_painter_whose_drop_panics_keeps_the_frames_panic() {
         panic!("the slot's record holds a panic");
     };
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("injected panic between a slot's encoding and its submission"),
         "the record holds the frame's panic, not the cleanup's"
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
 
     assert_eq!(
         draw(&mut executor),
@@ -1671,6 +1671,25 @@ fn noop_context_with_a_wide_gamut_window(
         crate::testing::ScriptedAcquire::Timeout,
     );
     (context, slot, wide)
+}
+
+/// An answer asked for under a ticket no request carries is refused by name, on a context that
+/// asked for nothing.
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[test]
+fn an_answer_nobody_asked_for_is_refused_by_name() {
+    use std::num::NonZeroU64;
+
+    use crate::{device::DeviceRequestId, error::DeviceRequestRefusal};
+
+    let (mut context, _factory) = noop_context();
+    let ticket = DeviceRequestId::new(NonZeroU64::MIN);
+    assert!(matches!(
+        context.install_requested_device(ticket),
+        Some(Err(Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::NoRequestWaiting
+        }))
+    ));
 }
 
 /// A window that changes the formats it draws in is ordered what its frames draw with in its
@@ -2795,7 +2814,7 @@ fn each_swap_chain_is_told_of_before_its_first_present() {
 /// and the second pass finds nothing owed, so the frame answers `NoDamage`
 /// after one present; answer `Presented` in place of the second
 /// `self.present` and the frame presents once; give each frame a new
-/// `SuboptimalEpisode` and the second frame presents twice.
+/// `OwedConfigures` and the second frame presents twice.
 #[cfg(feature = "testing")]
 #[test]
 fn a_suboptimal_window_frame_presents_configures_and_presents_once_more() {
@@ -3710,7 +3729,7 @@ fn the_frame_after_a_torn_painter_builds_no_pipeline_again() {
     let Some(SlotFailure::Panicked(payload)) = sender.take_failure(slot.0) else {
         panic!("the slot's record holds the frame's panic");
     };
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
 
     let (id, address, generation) = slot;
     sender
@@ -4003,7 +4022,7 @@ fn a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device() {
-    use crate::executor::DeviceHealth;
+    use crate::device::DeviceHealth;
 
     let Some(context) = context_or_skip() else {
         return;
@@ -4096,8 +4115,8 @@ fn render_opacity_over_text(context: &mut GpuContext, slot: SlotId) {
 /// Hiding every slot gives the pooled offscreen textures and buffers back
 /// while the glyph atlas stays, and a slot shown again warms the pool again.
 ///
-/// Red-check: drop the explicit `TexturePool::release` of the opacity
-/// layer's texture and the pool holds no texture after the frame; drop the
+/// Red-check: leave the return out of the drop of `PooledTexture` and the
+/// pool holds no texture after the frame; drop the
 /// reclaim from `set_visibility` and hiding both slots keeps them.
 #[cfg(feature = "testing")]
 #[test]
@@ -4625,7 +4644,7 @@ fn a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot() {
         if let Some(crate::executor::SlotFailure::Panicked(payload)) =
             sender.take_failure(failing.0)
         {
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
 
         let next = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
@@ -4696,7 +4715,7 @@ fn a_torn_painters_evictions_reach_the_next_report() {
     assert_eq!(unwound.status, FrameStatus::Retry);
     if let Some(crate::executor::SlotFailure::Panicked(payload)) = sender.take_failure(panicking.0)
     {
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
     }
 
     let next = draw_settled(&mut executor, &sender, reporting, square_and_glyph());
@@ -4744,7 +4763,7 @@ fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
     assert_eq!(unwound.status, FrameStatus::Retry);
     if let Some(crate::executor::SlotFailure::Panicked(payload)) = sender.take_failure(panicking.0)
     {
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
     }
 
     executor.backend().lose_device();
@@ -5104,13 +5123,23 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
         Scene::from_version(owner.current().clone())
     };
 
-    for (material, alpha_modes, chosen, cleared, warnings) in [
+    // The page of a popup lies on nothing, whatever its window clears to.
+    let page = flui_foundation::IdMint::new().next().expect("an id");
+    let ratio = flui_foundation::geometry::DevicePixelRatio::ONE;
+    let opaque = SceneOwner::new();
+    let popup = Scene::of_popup(
+        opaque.current().clone(),
+        flui_layer::PopupView::new(page, ratio),
+    );
+
+    for (material, alpha_modes, chosen, cleared, warnings, scene) in [
         (
             true,
             vec![Opaque, PreMultiplied],
             PreMultiplied,
             [0.0; 4],
             0,
+            &transparent,
         ),
         (
             false,
@@ -5118,6 +5147,15 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
             Opaque,
             [0.0, 0.0, 0.0, 1.0],
             2,
+            &transparent,
+        ),
+        (
+            true,
+            vec![Opaque, PreMultiplied],
+            PreMultiplied,
+            [0.0; 4],
+            0,
+            &popup,
         ),
     ] {
         let (mut context, factory) = noop_context();
@@ -5167,7 +5205,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
                         &mut context,
                         slot,
                         frame,
-                        &transparent,
+                        scene,
                         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
                     );
                     assert!(answered.is_ok(), "{answered:?}");

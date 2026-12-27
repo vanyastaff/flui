@@ -678,10 +678,13 @@ impl HeadlessHost {
     /// report of this pump (a segment panic or a pipeline error the UI runtime
     /// contained), after the pump returned; or with a panic that unwound out
     /// of the pump when nothing was reported before it; after a frame that
-    /// failed nothing, when a window's semantics publication found an author
-    /// error (an attribute its node's role does not support, or in debug
+    /// failed nothing, when a window's semantics publication found a mistake
+    /// (an attribute its node's role does not support, several nodes that
+    /// claim focus, a tree with a defect of its assembly or an edit it refused,
+    /// a custom action without a label, or in debug
     /// builds siblings sharing an identifier), in every open window at once;
-    /// a frame that failed otherwise drops its findings with it. See the
+    /// a finding about the whole tree fails the first frame that shows it; a
+    /// frame that failed otherwise drops its findings with it. See the
     /// [module docs](self#failures).
     pub fn pump(&mut self, dt: Duration) -> FrameOutcome {
         let pending = std::mem::take(&mut *self.failures.borrow_mut());
@@ -712,7 +715,7 @@ impl HeadlessHost {
         escaped.resume();
         assert!(
             findings.is_empty(),
-            "the frame's semantics publication found author errors, by presentation: \
+            "the frame's semantics publication found errors, by presentation: \
              {findings:?}"
         );
         outcome
@@ -754,12 +757,13 @@ impl HeadlessHost {
                     presentation_id: ui_runtime.presentation_id(),
                 },
                 payload,
+                escaped.held_location(),
             );
         }
         if !turn.findings.is_empty() {
             tracing::error!(
                 findings = ?turn.findings,
-                "the frame's semantics publication found author errors, by presentation"
+                "the frame's semantics publication found errors, by presentation"
             );
         }
         turn.outcome
@@ -785,15 +789,28 @@ impl HeadlessHost {
         // window system's state notice does. Walked by position rather than
         // over a collected list, so an idle pump asks nothing of the heap.
         let mut position = 0;
+        let mut unheard = FirstPanic::new();
         while let Some(presentation) = self.presentation_at(position) {
             position += 1;
             if self
                 .window_of(HeadlessWindowId(presentation))
                 .take_unobserved()
             {
-                self.observe(presentation, flui_runtime::owner::WindowObservation::State);
+                let state = flui_runtime::owner::WindowObservation::State;
+                unheard.contain(|| self.observe(presentation, state));
+            }
+            // The popups the window took away as it left the screen, after the
+            // state that says why: each is reported, though one fails to hear.
+            let native = self.window_of(HeadlessWindowId(presentation));
+            let left = native.popups.borrow_mut().take_left();
+            for popup in left {
+                let gone = flui_platform::popup::PopupEvent::Dismissed(
+                    flui_platform::popup::PopupDismissal::WindowChanged,
+                );
+                unheard.contain(|| self.ui_runtime().handle_popup(presentation, popup, gone));
             }
         }
+        unheard.resume();
         // Each open presentation's texture frames ride the frames its scene
         // publishes, as each window's ride its raster host. Refreshed in place
         // by position, so an idle pump asks nothing of the heap.
@@ -868,6 +885,13 @@ impl HeadlessHost {
         // each covered window is asked for the frame it owes.
         self.serve_text_sizing();
         self.ask_owed_frames();
+        // The OS drag sessions a deadline of the turn decided on (a long press that lifts) start now, as
+        // a host's outermost callback starts them (ADR-0211 §7).
+        first_panic.contain(|| {
+            if let Some(ui_runtime) = self.try_ui_runtime() {
+                ui_runtime.enter_pending_os_drags();
+            }
+        });
         // Once the turn's own steps are done, the list they leave answers the
         // agent's settled waits, on every outcome. A reply's waker is
         // contained by the reply itself; the rest of an answer pass can still
@@ -1114,7 +1138,7 @@ impl HeadlessWindowId {
 /// order, which the turn carries out as a runner's window queue does.
 type CloseAsks = Rc<std::cell::RefCell<Vec<(PresentationId, flui_platform::CloseAsker)>>>;
 
-/// The author errors a frame's semantics publication found, by presentation.
+/// What a frame's semantics publication found wrong, by presentation.
 type SemanticsFindings = Vec<(PresentationId, Vec<flui_semantics::SemanticsDiagnostic>)>;
 
 /// What came of one turn of a [`HeadlessHost`], and what failed in it.

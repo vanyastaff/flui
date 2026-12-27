@@ -874,3 +874,31 @@ fn a_rust_older_than_flui_needs_is_named_instead_of_cargos_refusals() {
                 .and(predicate::str::contains("cargo ran").not()),
         );
 }
+
+/// The next steps name the directory the project is in, wherever `--path` put it, as one word a
+/// shell reads.
+#[test]
+fn the_next_steps_enter_the_directory_the_project_is_in() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let steps = |args: &[&str]| {
+        let output = flui()
+            .current_dir(tmp.path())
+            .args(["create", "demo", "--org", "com.test", "--no-check"])
+            .args(["--template", "empty"])
+            .args(args)
+            .assert()
+            .success();
+        String::from_utf8_lossy(&output.get_output().stderr).into_owned()
+    };
+    let apart = std::path::Path::new("my apps").join("demo");
+    for (args, enter) in [
+        (&[][..], "cd demo".to_owned()),
+        (
+            &["--path", "my apps"],
+            format!("cd \"{}\"", apart.display()),
+        ),
+    ] {
+        let printed = steps(args);
+        assert!(printed.contains(&enter), "{enter}: {printed}");
+    }
+}

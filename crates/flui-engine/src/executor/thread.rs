@@ -29,10 +29,11 @@ use flui_foundation::{
 };
 
 use super::{
-    DeviceWaker, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY, RasterBackend, RasterCommand,
-    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, SurfaceState, WEDGED_AFTER,
+    ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY, RasterBackend, RasterCommand,
+    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, WEDGED_AFTER,
     shared::SharedState,
 };
+use crate::{device::DeviceWaker, surface::SurfaceState};
 
 /// The name the raster thread carries in debuggers and profilers.
 const THREAD_NAME: &str = "flui-raster";
@@ -189,8 +190,7 @@ fn serve<B: RasterBackend>(
         let due = rebuild_due_in(&executor, shared, &mut owed);
         let tick = tick_due_in(&executor, shared, &mut owed);
         let idle = idle_due_in(&executor, shared, &mut owed);
-        let snapshot = executor
-            .has_pending_snapshots()
+        let snapshot = (shared.work_goes_on() && executor.has_pending_snapshots())
             .then_some(super::SNAPSHOT_POLL_INTERVAL);
         if std::mem::take(&mut owed) {
             wake_owner(wake, shared);

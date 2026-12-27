@@ -1354,7 +1354,7 @@ fn completed_run_waiter_custody(explicit: bool) {
     fail_on_completion(&controller);
     let drops = Arc::new(AtomicUsize::new(0));
     let calls = CountingWaker::new().shared();
-    let mut run = Box::pin(controller.forward().expect("waited run starts"));
+    let mut run = std::pin::pin!(controller.forward().expect("waited run starts"));
     {
         let waker = calls.retiring_waker(
             || {},

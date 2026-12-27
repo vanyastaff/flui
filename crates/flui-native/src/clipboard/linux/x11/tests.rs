@@ -71,7 +71,7 @@ fn clipboard_on(display: &str) -> X11Clipboard {
 /// An X server of the case's own, for a case that holds its server with a
 /// grab: on the run's shared display that would freeze every other test's
 /// client, which nextest runs in processes of their own beside it. Xvfb
-/// from the crate's kit ([`crate::testing::xvfb`]), ended as it drops;
+/// from the kit ([`flui_platform::testing::xvfb`]), ended as it drops;
 /// `None` without Xvfb installed. One at a time in a process: two started
 /// at once may try the same number, and the one that loses it can still be
 /// starting as the other answers its probe.
@@ -85,7 +85,7 @@ impl PrivateServer {
     pub(super) fn start() -> Option<Self> {
         static STARTED: CrossThreadMutex<()> = CrossThreadMutex::new(());
         let one_at_a_time = STARTED.lock();
-        let started = crate::testing::xvfb::start(|command| {
+        let started = flui_platform::testing::xvfb::start(|command| {
             command.args(["-screen", "0", "640x480x24"]);
         });
         match started {

@@ -33,6 +33,7 @@ fn layer_filter_and_clip_mask(painter: &mut FramePainter) {
     painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
         sigma_x: 2.0,
         sigma_y: 2.0,
+        correlation: 0.0,
         tile_mode: flui_painting::paint::TileMode::Decal,
     });
     painter.draw_rect(

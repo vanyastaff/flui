@@ -763,7 +763,7 @@ fn a_kept_recording_draws_its_fills_as_tiles_until_one_is_evicted() {
         let mut recorded = 0;
         let (work, pixels) = bench.frame(|painter| {
             let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-            let walk = crate::layers::walk::record_scene(
+            let walk = crate::layers::recorder::record_scene(
                 scene.version(),
                 None,
                 crate::record::cache::CachePolicy::Enabled,
@@ -1041,7 +1041,7 @@ fn a_layer_is_sized_to_the_fills_drawn_into_it_as_tiles() {
         let scene = Scene::new(tree);
         let (work, pixels) = bench.frame(|painter| {
             let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-            crate::layers::walk::record_scene(
+            crate::layers::recorder::record_scene(
                 scene.version(),
                 None,
                 crate::record::cache::CachePolicy::Bypass,

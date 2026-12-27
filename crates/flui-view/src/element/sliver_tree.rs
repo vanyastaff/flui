@@ -1,14 +1,14 @@
 //! [`RenderTreeSliver`] as a [`LazyMultiBoxRender`], and its view alias [`SliverTree`]: a lazily
 //! built list of a tree's visible rows.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
 
 use flui_objects::{RenderTreeSliver, TreeIndentation, TreeReveal, TreeRowDelegate};
+use flui_semantics::SetSize;
 
-use super::sliver_adaptor::{LazyMultiBoxRender, SliverMultiBoxAdaptor};
-use crate::BoxedView;
+use super::lazy_render::{ItemBuilder, LazyMultiBoxRender};
+use super::sliver_adaptor::SliverMultiBoxAdaptor;
 
 /// What a [`SliverTree`] hands its render object on each build: the revision of the rows, the
 /// indentation per level and the blocks that reveal or hide.
@@ -72,11 +72,8 @@ impl LazyMultiBoxRender for RenderTreeSliver {
         RenderTreeSliver::set_item_count(self, item_count)
     }
 
-    fn set_semantic_set_size(
-        &mut self,
-        count: Option<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderTreeSliver::set_semantic_set_size(self, count)
+    fn set_semantic_set(&mut self, set: Option<SetSize>) -> flui_rendering::RenderUpdateImpact {
+        RenderTreeSliver::set_semantic_set(self, set)
     }
 
     fn set_collection_label(
@@ -84,13 +81,6 @@ impl LazyMultiBoxRender for RenderTreeSliver {
         label: Option<&std::sync::Arc<str>>,
     ) -> flui_rendering::RenderUpdateImpact {
         RenderTreeSliver::set_collection_label(self, label)
-    }
-
-    fn set_pinned_indices(
-        &mut self,
-        pinned: &BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderTreeSliver::set_pinned_indices(self, pinned)
     }
 }
 
@@ -101,7 +91,7 @@ pub type SliverTree = SliverMultiBoxAdaptor<RenderTreeSliver>;
 impl SliverTree {
     /// The rows of `config`, each built on demand by `builder`.
     #[must_use]
-    pub fn new(config: SliverTreeConfig, builder: Rc<dyn Fn(usize) -> Option<BoxedView>>) -> Self {
+    pub fn new(config: SliverTreeConfig, builder: ItemBuilder<usize>) -> Self {
         let count = config.rows.len();
         SliverMultiBoxAdaptor::with_config(config, count, builder)
     }

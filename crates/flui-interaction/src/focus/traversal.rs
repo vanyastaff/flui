@@ -547,6 +547,32 @@ fn spatial_target(
     best.map(|(node, _)| node)
 }
 
+/// What an arrow from `current` may land on below `root`, in tree order. A traversal unit is one
+/// candidate, as for Tab: its descendants are reached through its entry. A unit `current` is in is
+/// the reverse: its descendants are candidates and it is not, since its entry leads back inside.
+fn spatial_candidates(
+    root: &Rc<FocusNode>,
+    current: &Rc<FocusNode>,
+) -> SmallVec<[SpatialCandidate; 16]> {
+    let mut candidates = SmallVec::new();
+    let mut stack = root.children();
+    stack.reverse();
+    while let Some(node) = stack.pop() {
+        let unit = node.is_traversal_unit();
+        let inside = unit && (Rc::ptr_eq(&node, current) || belongs_to(current, &node));
+        if !unit || inside {
+            stack.extend(node.children().into_iter().rev());
+        }
+        if !inside {
+            candidates.push(SpatialCandidate {
+                node,
+                geometry: GeometrySnapshot::Unqueried,
+            });
+        }
+    }
+    candidates
+}
+
 pub(super) fn directional_step(
     manager: &FocusManager,
     current: &Rc<FocusNode>,
@@ -574,15 +600,9 @@ pub(super) fn directional_step(
         .iter()
         .position(|boundary| !matches!(boundary.edge, TraversalEdgeBehavior::ParentScope))
         .unwrap_or_else(|| boundaries.len().saturating_sub(1));
-    let mut candidates: SmallVec<[SpatialCandidate; 16]> = boundaries
+    let mut candidates = boundaries
         .get(outermost_reachable)
-        .into_iter()
-        .flat_map(|boundary| boundary.node.descendants())
-        .map(|node| SpatialCandidate {
-            node,
-            geometry: GeometrySnapshot::Unqueried,
-        })
-        .collect();
+        .map_or_default(|boundary| spatial_candidates(&boundary.node, current));
     let mut failure = FocusClosePanic::for_rejection(current.traversal_close_mode());
     let source = geometry(current, direction, &mut failure);
     let mut step = ResolvedStep::None;

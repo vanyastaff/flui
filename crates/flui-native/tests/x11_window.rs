@@ -351,10 +351,10 @@ mod cases {
         }
 
         /// Start Xvfb on a display number no other server holds
-        /// (`flui_native::testing::xvfb`), with the screen the cases lay
+        /// (`flui_platform::testing::xvfb`), with the screen the cases lay
         /// their windows out on.
         fn server() -> (Child, String) {
-            flui_native::testing::xvfb::start(|command| {
+            flui_platform::testing::xvfb::start(|command| {
                 command.args(["-screen", "0", "1280x1024x24"]);
             })
             .expect("Xvfb starts (apt-get install xvfb)")

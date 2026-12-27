@@ -294,7 +294,9 @@ impl ViewState<EditableText> for EditableTextState {
         // caret rebuild and IME listeners are ready.
         let attachment = parent
             .attach_node(&self.focus_node)
-            .expect("BUG: EditableText could not attach its explicit focus node");
+            .unwrap_or_else(|error| {
+                crate::interaction::focus::refused_focus_node("EditableText", &error)
+            });
         let previous = self.focus_attachment.replace(Some(Rc::new(attachment)));
         drop(previous);
         self.try_autofocus();
@@ -439,9 +441,7 @@ impl ViewState<EditableText> for EditableTextState {
             let outcome = calls.run(|| attachment.replace_node(&replacement));
             if let Some(Err(rejection)) = outcome {
                 calls.run(|| {
-                    panic!(
-                        "BUG: EditableText could not atomically replace its focus node: {rejection}"
-                    )
+                    crate::interaction::focus::refused_focus_node("EditableText", &rejection)
                 });
             } else {
                 let replaced = outcome.and_then(Result::ok);
@@ -454,9 +454,12 @@ impl ViewState<EditableText> for EditableTextState {
                     calls
                         .run(|| parent.adopt_node(&replacement))
                         .map(|adopted| {
-                            adopted.expect(
-                                "BUG: EditableText could not adopt its replacement focus node",
-                            )
+                            adopted.unwrap_or_else(|error| {
+                                crate::interaction::focus::refused_focus_node(
+                                    "EditableText",
+                                    &error,
+                                )
+                            })
                         })
                 });
 
@@ -553,6 +556,7 @@ impl ViewState<EditableText> for EditableTextState {
                 .or_else(|| DefaultSelectionStyle::maybe_of(ctx))
                 .unwrap_or_default(),
             text_style: view.text_style.clone(),
+            text_align: view.text_align,
             obscure_text: view.obscure_text,
             obscuring_character: view.obscuring_character,
             semantics: view.field_semantics.clone(),

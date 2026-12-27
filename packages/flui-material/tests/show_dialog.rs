@@ -277,7 +277,7 @@ pub fn a_dialog_barrier_is_a_dismiss_button_that_closes_it() {
     t.expect(&dialog, matcher::gone());
     assert!(home.is_current(), "the dialog was dismissed");
     assert!(
-        matches!(result.try_take(), Some(Ok(None))),
+        matches!(result.try_take(), Some(None)),
         "a dismissal closes the dialog with no value"
     );
     t.finish();

@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::{announced_labels, labelled};
+use super::{annotated, announced_labels, labelled};
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
@@ -234,7 +234,7 @@ impl Spec {
     /// The leaf under a semantics container labelled as the leaf is.
     fn announced(self) -> TreeNode {
         let label = self.label;
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(self.node())

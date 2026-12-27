@@ -134,6 +134,7 @@ mod scene3d_view;
 mod scroll;
 mod semantics;
 mod stack;
+mod surface_point;
 mod swipe;
 mod text;
 mod transitions;
@@ -250,11 +251,11 @@ pub use form::{
 pub use menu_anchor::{MenuAnchor, MenuAnchorState, MenuHandle};
 pub use motion::particles;
 pub use navigator::{
-    FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, PageError, PageHandle,
-    PageRoute, PageTransitionBuilder, PageTransitions, ParallaxPageTransition, PopInvokedCallback,
-    PopScope, PopupRoute, PushCompletion, Route, RouteAnimation, RouteBindingSlot,
-    RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteResultError, RouteSettings,
-    RouteTransitionsBuilder,
+    FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, MaybePopped, PageError,
+    PageHandle, PageRoute, PageTransitionBuilder, PageTransitions, ParallaxPageTransition,
+    PopInvoked, PopOutcome, PopScope, PopupRoute, PushCompletion, RefusedPop, ResultType, Route,
+    RouteAnimation, RouteBindingSlot, RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult,
+    RouteSettings, RouteTransitionsBuilder,
 };
 pub use observe::{
     GeometryObserver, GeometryObserverState, ObservedGeometry, ObservedVisibility,
@@ -265,12 +266,11 @@ pub use popup_menu::{MenuStyle, PlainSelectionMenu};
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
 pub use overlay::{InsertPosition, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle};
-// The placement of a floating child (a menu, a selection toolbar) against
-// its anchor, inside the overlay less the keyboard and the safe area.
-pub use overlay::{
-    AnchoredLayout, AnchoredPlacement, NoFit, Placed, PlacementAlignment, PlacementArea,
-    PlacementMemory, PlacementSide,
-};
+// A floating child (a menu, a selection toolbar) laid out against its anchor,
+// inside the overlay less the keyboard and the safe area, and the placement it
+// takes, which the platform states (ADR-0536 §1).
+pub use flui_platform::popup::{NoFit, Placed, PlacementAlignment, PlacementSide, PopupPlacement};
+pub use overlay::{AnchoredLayout, PlacementArea, PlacementMemory};
 pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
     ColoredBox, CustomPaint, DecoratedBox, IgnorePointer, ImageFiltered, Mask, Opacity,
@@ -281,7 +281,10 @@ pub use reorderable::{
     Reorder, ReorderCause, ReorderHandles, ReorderIntent, ReorderPreview, ReorderableGrid,
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
-pub use router::{Nested, Routable, Router, RouterError, RouterHandle, RouterState};
+pub use router::{
+    Guard, Navigation, NavigationCause, Nested, Outlet, OutletState, Recheck, Restore, Routable,
+    Router, RouterError, RouterHandle, RouterState,
+};
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
@@ -307,19 +310,21 @@ pub use scroll::{
     OverscrollBehavior, PageController, PageIndicator, PageIndicatorState, PageIndicatorStyle,
     PageIndicatorStyleError, PageSnap, PageView, PageViewState, RefreshController,
     RefreshIndicator, RefreshIndicatorPhase, RefreshIndicatorState, RefreshIndicatorStyle,
-    RefreshIntent, ScrollBehavior, ScrollBehaviorDetails, ScrollCause, ScrollChange,
-    ScrollConfiguration, ScrollController, ScrollDevice, ScrollEndReason, ScrollListener,
-    ScrollListenerState, ScrollMetrics, ScrollNotification, ScrollPhysics, ScrollPhysicsError,
-    ScrollPhysicsParameter, ScrollStep, ScrollView, ScrollViewConfig, Scrollable,
-    ScrollableDetails, Scrollbar, ScrollbarOrientation, ScrollbarState, SharedScrollPhysics,
-    SharedSnapPolicy, ShrinkWrappingViewport, SingleChildScrollView, SliverAnimatedList,
-    SliverAnimatedListState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
-    SliverConstrainedCrossAxis, SliverCrossAxisGroup, SliverCrossAxisItem, SliverFillRemaining,
-    SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
-    SliverFixedExtentList, SliverFractionalPadding, SliverGrid, SliverIgnorePointer,
-    SliverLayoutBuilder, SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage,
-    SliverOpacity, SliverPadding, SliverPersistentHeader, SliverToBoxAdapter, SliverVisibility,
-    SnapPolicy, Viewport, ViewportFraction, WheelScrollDistances,
+    RefreshIntent, RevealAlignment, RevealRowError, RowExtent, ScrollBehavior,
+    ScrollBehaviorDetails, ScrollCause, ScrollChange, ScrollConfiguration, ScrollController,
+    ScrollDevice, ScrollEndReason, ScrollListener, ScrollListenerState, ScrollMetrics,
+    ScrollNotification, ScrollPhysics, ScrollPhysicsError, ScrollPhysicsParameter, ScrollStep,
+    ScrollView, ScrollViewConfig, Scrollable, ScrollableDetails, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, SharedScrollPhysics, SharedSnapPolicy, ShrinkWrappingViewport,
+    SingleChildScrollView, SliverAnimatedList, SliverAnimatedListState, SliverChildBuilderDelegate,
+    SliverClipRRect, SliverClipRect, SliverConstrainedCrossAxis, SliverCrossAxisGroup,
+    SliverCrossAxisItem, SliverFillRemaining, SliverFillRemainingAndOverscroll,
+    SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList,
+    SliverFractionalPadding, SliverGrid, SliverIgnorePointer, SliverLayoutBuilder,
+    SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage, SliverOpacity,
+    SliverPadding, SliverPersistentHeader, SliverTable, SliverTableController, SliverTableState,
+    SliverToBoxAdapter, SliverVisibility, SnapPolicy, Viewport, ViewportFraction,
+    WheelScrollDistances,
 };
 pub use scroll::{
     Carousel, CarouselAutoplay, CarouselAutoplayError, CarouselController, CarouselItemScope,
@@ -411,8 +416,8 @@ pub mod prelude {
         IndexedSemantics, IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth,
         KeepScreenOn, LayoutBuilder, LayoutId, LimitedBox, LinkedText, ListBody, ListView,
         Listener, Localizations, LocalizationsDelegate, Mask, MergeSemantics, MouseRegion, Nested,
-        NextFocusAction, NextFocusIntent, Offstage, Opacity, OverflowBar, OverflowBox, Overlay,
-        OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
+        NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar, OverflowBox,
+        Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
         PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,
         PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView, PreviousFocusAction,
         PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,
@@ -424,9 +429,9 @@ pub mod prelude {
         SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect, SliverFadeTransition,
         SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
         SliverFillViewport, SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList,
-        SliverOffstage, SliverOpacity, SliverPadding, SliverToBoxAdapter, SliverVisibility, Spacer,
-        Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text,
-        TextEditingController, TickerMode, Transform, Transform3d, UnconstrainedBox,
+        SliverOffstage, SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter,
+        SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow,
+        Text, TextEditingController, TickerMode, Transform, Transform3d, UnconstrainedBox,
         ValueListenableBuilder, Viewport, Visibility, VisibilityGate, VisibilityObserver,
         WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
         WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,

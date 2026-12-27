@@ -4,6 +4,7 @@ pub(crate) mod blend_oracle;
 pub(crate) mod gaussian;
 #[cfg(feature = "testing")]
 pub(crate) mod readback_dump;
+pub(crate) mod retained_capture;
 pub(crate) mod superellipse;
 pub(crate) mod support;
 
@@ -26,6 +27,7 @@ mod layer_walk_readback;
 mod mesh_surface_readback;
 mod painter_reports;
 mod paragraph_readback;
+mod popup_readback;
 mod stroke_width_readback;
 mod subtree_filter_readback;
 #[cfg(feature = "testing")]

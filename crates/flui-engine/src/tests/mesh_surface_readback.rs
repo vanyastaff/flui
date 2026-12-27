@@ -22,7 +22,7 @@ use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
 use crate::frame::damage::FramePlan;
-use crate::headless::RetainedCapture;
+use crate::tests::retained_capture::RetainedCapture;
 
 const SIDE: u32 = 128;
 const SURFACE: SurfaceKey = SurfaceKey {

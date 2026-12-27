@@ -176,7 +176,7 @@ impl PipelineOwner {
         result: &mut flui_interaction::pointer::HitTestResult,
     ) -> bool {
         let base = result.len();
-        let mut walk = HitWalk::visual(query);
+        let mut walk = HitWalk::visual(root_id, query);
         let mut hit = self.hit_test_subtree(root_id, position, result, &mut walk);
         if walk.has_candidates() {
             hit = self
@@ -223,6 +223,11 @@ impl PipelineOwner {
             }
             return false;
         };
+        // The page of a popup is on a surface of its own, over the window or past its edge: a
+        // position on this one meets what lies under it (ADR-0536 §6).
+        if node.is_popup_boundary() && !walk.starts_from(id) {
+            return false;
+        }
         #[cfg(any(test, feature = "testing"))]
         self.probes.hit_test_node_visited();
 

@@ -51,9 +51,11 @@ impl Lines {
         }
     }
 
-    /// The start of the line under way, which no ending has closed yet; empty when none is.
+    /// The start of the line under way as [`finish`](Self::finish) would hand it on if the
+    /// stream ended here; empty when none is, and for a line under way that is empty itself.
     pub(crate) fn pending(&self) -> Cow<'_, str> {
-        String::from_utf8_lossy(&self.pending)
+        self.closing()
+            .map_or(Cow::Borrowed(""), String::from_utf8_lossy)
     }
 
     /// Hands on the last line, which no line ending closed.
@@ -66,12 +68,20 @@ impl Lines {
     /// Hands on the line `pending` holds, unless it is only the ending of a line already
     /// handed on in pieces.
     fn close_line(&mut self, each: &mut impl FnMut(&str)) {
-        if !(self.cut && matches!(self.pending.as_slice(), [] | [b'\r'])) {
-            let line = self.pending.strip_suffix(b"\r").unwrap_or(&self.pending);
+        if let Some(line) = self.closing() {
             each(&String::from_utf8_lossy(line));
         }
         self.pending.clear();
         self.cut = false;
+    }
+
+    /// The line `pending` closes as, without its `\r`; `None` when it is only the ending of a
+    /// line already handed on in pieces.
+    fn closing(&self) -> Option<&[u8]> {
+        if self.cut && matches!(self.pending.as_slice(), [] | [b'\r']) {
+            return None;
+        }
+        Some(self.pending.strip_suffix(b"\r").unwrap_or(&self.pending))
     }
 }
 
@@ -218,6 +228,27 @@ mod tests {
                 "the same lines whether the ending comes in the bound's read or the next"
             );
         }
+    }
+
+    #[test]
+    fn the_line_under_way_is_what_the_end_of_the_stream_would_hand_on() {
+        let mut lines = Lines::default();
+        let mut stream = vec![b'x'; MAX_PENDING - 1];
+        stream.push(b'\r');
+        lines.push(&stream, &mut |_: &str| {});
+        assert_eq!(
+            lines.pending(),
+            "",
+            "the `\\r` a piece left behind is no line under way"
+        );
+
+        let mut lines = Lines::default();
+        lines.push(b"open\r", &mut |_: &str| {});
+        assert_eq!(
+            lines.pending(),
+            "open",
+            "a line under way shows without the `\\r` its end would drop"
+        );
     }
 
     #[test]

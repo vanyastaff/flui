@@ -334,6 +334,44 @@ impl HeadlessHost {
         self.ui_runtime().handle_system_back(window.0)
     }
 
+    /// Move `window` among its monitors, or change what of them is free: the
+    /// window reports `area` around it from the next state on, as a runner
+    /// delivers the platform's report. For a window that shows popups
+    /// ([`HeadlessWindow::with_popups`]).
+    ///
+    /// # Panics
+    ///
+    /// If `window` was not opened by this host.
+    pub fn set_popup_area(
+        &mut self,
+        window: HeadlessWindowId,
+        area: flui_platform::popup::PopupArea,
+    ) {
+        let native = self.window_of(window);
+        native.popup_area.replace(area);
+        native.advance_revision();
+        self.observe(window.0, flui_runtime::owner::WindowObservation::State);
+    }
+
+    /// Report what the simulated window system made of popup `id` of `window`,
+    /// as a host does: it placed the popup, or took it away, off the screen
+    /// ([`HeadlessWindow::popups`]). A popup the window does not show has
+    /// nothing to report.
+    pub fn report_popup(
+        &self,
+        window: HeadlessWindowId,
+        id: flui_foundation::PopupId,
+        event: flui_platform::popup::PopupEvent,
+    ) {
+        let Some(open) = self.open.iter().find(|open| open.id == window.0) else {
+            return;
+        };
+        let reported = open.window.popups.borrow_mut().report(id, &event);
+        if reported {
+            self.ui_runtime().handle_popup(window.0, id, event);
+        }
+    }
+
     /// Open `url` in `window`, as a runner opens a URL the platform hands
     /// that window: split, admitted by the declarations
     /// [`set_open_declarations`](Self::set_open_declarations) set, and
@@ -742,6 +780,10 @@ impl HeadlessHost {
     ) -> flui_interaction::ids::InputSurface {
         match surface {
             flui_runtime::RecordedSurface::Window => flui_interaction::ids::InputSurface::Window,
+            // The runtime refuses one whose page its tree does not hold, as it did when recorded.
+            flui_runtime::RecordedSurface::Popup(popup) => {
+                flui_interaction::ids::InputSurface::Popup(popup)
+            }
             flui_runtime::RecordedSurface::Embedded(raw) => self
                 .embedded
                 .iter()
@@ -789,6 +831,7 @@ impl HeadlessHost {
         };
         let closed = self.open.remove(position);
         closed.window.closed.set(true);
+        closed.window.popups.borrow_mut().clear();
         if let Some(exports) = &closed.window.portal_exports {
             exports.release_all();
         }

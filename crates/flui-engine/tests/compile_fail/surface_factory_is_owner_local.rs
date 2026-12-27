@@ -5,7 +5,7 @@
 
 // A local bound rather than `std::thread::spawn`: the note chain then stays
 // out of std's sources, whose lines rustc quotes only when `rust-src` is
-// installed (see `raster_backend_requires_send.rs`).
+// installed.
 fn crosses_threads<T: Send>(_value: T) {}
 
 fn hand_off(factory: flui_engine::SurfaceFactory) {

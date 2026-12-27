@@ -2,7 +2,7 @@
 //! binary, and keeps the flags the project configures: a path dependency
 //! outside the workspace and a file it generates in a separate build
 //! directory, whose panic locations rustc writes into the binary, are named
-//! by package and by `build/`, and a rustflags string an included
+//! by package and by `/cargo/build-dir`, and a rustflags string an included
 //! configuration file gives still reaches rustc.
 use std::path::Path;
 
@@ -125,12 +125,8 @@ fn a_release_binary_names_no_directory_of_the_build_machine() {
         !holds(&release, &machine_dir),
         "the release binary names the fixture's directory {machine_dir}"
     );
-    let separator = std::path::MAIN_SEPARATOR;
-    for renamed in [
-        format!("far-dep-0.3.1{separator}src"),
-        format!("build{separator}"),
-    ] {
-        assert!(holds(&release, &renamed), "a location reads {renamed}…");
+    for renamed in ["/cargo/deps/far-dep-0.3.1", "/cargo/build-dir"] {
+        assert!(holds(&release, renamed), "a location reads {renamed}…");
     }
     assert!(
         holds(&release, AUTHOR_FLAG_MARK),

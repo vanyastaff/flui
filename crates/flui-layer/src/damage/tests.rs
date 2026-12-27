@@ -715,12 +715,10 @@ fn a_pictures_texture_draw_is_damaged_every_frame() {
     }
 }
 
-/// A shadow's blur reaches as far on an axis a boundary's transform
-/// compresses as on the one it stretches, because the renderer blurs with
-/// one sigma from the largest scale: a removed shadow under `scale(4, 0.25)`
-/// damages its blur's full reach vertically too.
+/// A shadow's blur is scaled with its path: a removed shadow under `scale(4, 0.25)` damages four
+/// times its reach across and a quarter of it down.
 #[test]
-fn a_shadow_under_a_non_uniform_scale_damages_its_blur_on_both_axes() {
+fn a_shadow_under_a_non_uniform_scale_damages_its_blur_along_each_axis() {
     let root = ContentToken::mint();
     let with_shadow = |shadow: bool, card: &ContentToken| {
         let mut frame = Frame::new(1.0, &root);
@@ -743,10 +741,10 @@ fn a_shadow_under_a_non_uniform_scale_damages_its_blur_on_both_axes() {
     };
     let mut differ = LayerDiffer::default();
     differ.diff(&with_shadow(true, &ContentToken::mint()), SURFACE);
-    // Device rect (100, 200)-(140, 210); reach 3.5 x elevation 2 x scale 4.
+    // 3.5 x 2 = 7 past the path on each side, scaled with it.
     assert_eq!(
         partial(differ.diff(&with_shadow(false, &ContentToken::mint()), SURFACE)),
-        covering(72.0, 172.0, 168.0, 238.0)
+        covering(72.0, 198.25, 168.0, 211.75)
     );
 }
 

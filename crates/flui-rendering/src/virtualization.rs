@@ -144,9 +144,10 @@ pub struct VisibleRange {
     pub cache_first: usize,
     /// One past the last item index in the cache band (exclusive); `>= last`.
     pub cache_last: usize,
-    /// The first *visible* item's offset minus `window.offset`. Always `<= 0`
-    /// (the item starts at or before the leading edge), so a consumer places the
-    /// leading child at this relative offset. `0.0` for an empty range.
+    /// The first *visible* item's offset minus `window.offset`, with a negative
+    /// (overscrolled) `window.offset` taken as `0.0`. Always `<= 0` (the item
+    /// starts at or before the leading edge), so a consumer places the leading
+    /// child at this relative offset. `0.0` for an empty range.
     pub leading_offset: f64,
 }
 
@@ -560,7 +561,7 @@ impl Virtualizer {
     /// the very first pass.
     #[must_use]
     pub fn measured_mean(&self) -> Option<f64> {
-        (self.measured > 0).then(|| self.measured_total / self.measured as f64)
+        (self.measured > 0).then_some(self.measured_total / self.measured as f64)
     }
     /// The mean of the measured, non-zero extents among the items in `range`,
     /// or `None` when there is no such item.
@@ -587,7 +588,7 @@ impl Virtualizer {
                 count += 1;
             }
         }
-        (count > 0).then(|| total / count as f64)
+        (count > 0).then_some(total / count as f64)
     }
     /// Re-hint every unmeasured item with `estimate` while keeping `anchor`'s
     /// content pixel-stationary.
@@ -698,8 +699,8 @@ impl Virtualizer {
     ///
     /// `[first, last)` is the tight band intersecting the viewport;
     /// `[cache_first, cache_last)` additionally spans the cache buffer.
-    /// `leading_offset` is the first visible item's offset minus `window.offset`
-    /// (`<= 0`). Empty (`VisibleRange::EMPTY`) when there are no items.
+    /// `leading_offset` is the first visible item's offset minus `window.offset`,
+    /// with a negative `window.offset` taken as `0.0` (`<= 0`). Empty (`VisibleRange::EMPTY`) when there are no items.
     ///
     /// Pure read: the returned range is a function of `window` and the current
     /// extents only, so this takes `&self` and never mutates the windowing state.

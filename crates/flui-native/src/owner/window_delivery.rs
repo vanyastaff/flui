@@ -26,6 +26,7 @@ use static_assertions::assert_not_impl_any;
 
 use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
 use flui_platform::input::pointer::PointerEvent;
+use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
     WindowHandler,
@@ -204,9 +205,14 @@ enum Delivery {
     /// are when this is reached: the snapshot it receives as its first input,
     /// unless an input already carried it, or a change since.
     Capabilities,
-    /// An input, and for a key that waited in the FIFO what the platform does with
-    /// one the handler left (`WindowDelivery::dispatch_key`).
-    Input(PlatformInput, Option<KeyLeft>),
+    /// Input of the window itself, or of a popup of it, and for a key that waited in the
+    /// FIFO what the platform does with one the handler left
+    /// (`WindowDelivery::dispatch_key`).
+    Input(
+        Option<flui_foundation::PopupId>,
+        PlatformInput,
+        Option<KeyLeft>,
+    ),
     Frame(FrameRequest),
     StateChanged,
     Closed,
@@ -217,6 +223,7 @@ enum Delivery {
     CloseRequest(Option<DeferredClose>),
     Surface(SurfaceChange),
     BackRequested,
+    Popup(flui_foundation::PopupId, PopupEvent),
     /// A deferred [`WindowDelivery::clear`]: queued instead of run inline
     /// when the window's FIFO is already draining (a close issued from inside
     /// one of its handler's methods), so every delivery queued ahead of it,
@@ -379,7 +386,6 @@ pub struct WindowDelivery {
     /// Which kinds of device are present ([`Self::read_devices_through`]);
     /// unset for a host whose readings name no device.
     devices: OnceCell<DeviceReader>,
-
     dispatch: RefCell<DispatchState>,
     /// Raised each time `frame_requested` produces a frame (or fails, or
     /// panics), nested requests delivered later included; a declined request,
@@ -465,7 +471,6 @@ impl WindowDelivery {
                 told: None,
             }),
             devices: OnceCell::new(),
-
             dispatch: RefCell::new(DispatchState {
                 pending: VecDeque::new(),
                 dispatching: false,
@@ -823,7 +828,7 @@ impl WindowDelivery {
                     first.resume();
                 }
             }
-            Delivery::Input(event, left) => {
+            Delivery::Input(popup, event, left) => {
                 // The journal holds what the handler is handed, in that
                 // order: an input queued behind a close never reaches here
                 // (ADR-0445).
@@ -850,7 +855,10 @@ impl WindowDelivery {
                 if self.input.get().told.is_none() {
                     self.tell_capabilities(&mut first);
                 }
-                let called = call(&self.handler(), |handler| handler.input(event));
+                let called = call(&self.handler(), |handler| match popup {
+                    None => handler.input(event),
+                    Some(popup) => handler.popup_input(popup, event),
+                });
                 let answer = answer_or_keep(called, &mut first);
                 if of_a_device {
                     self.tell_capabilities(&mut first);
@@ -952,6 +960,9 @@ impl WindowDelivery {
                 handler.back_requested();
             })
             .or_resume(()),
+            Delivery::Popup(id, event) => {
+                call(&self.handler(), |handler| handler.popup(id, event)).or_resume(());
+            }
             Delivery::Clear(_) | Delivery::Diagnostic(_) => {
                 unreachable!("BUG: a clear or a diagnostic was delivered above")
             }
@@ -989,12 +1000,30 @@ impl WindowDelivery {
     /// [`PlatformInput::Capabilities`] is a capability change
     /// ([`Self::set_input_capabilities`]).
     pub(crate) fn dispatch_input(&self, event: PlatformInput) -> DispatchEventResult {
+        self.dispatch_input_of(None, event)
+    }
+
+    /// [`Self::dispatch_input`] for input popup `id` of the window reported, in the same FIFO
+    /// (ADR-0536 §6).
+    pub(crate) fn dispatch_popup_input(
+        &self,
+        id: flui_foundation::PopupId,
+        event: PlatformInput,
+    ) -> DispatchEventResult {
+        self.dispatch_input_of(Some(id), event)
+    }
+
+    fn dispatch_input_of(
+        &self,
+        popup: Option<flui_foundation::PopupId>,
+        event: PlatformInput,
+    ) -> DispatchEventResult {
         if let PlatformInput::Capabilities(capabilities) = event {
             self.set_input_capabilities(capabilities);
             return DispatchEventResult::DEFERRED;
         }
         let is_key = matches!(event, PlatformInput::Keyboard(_));
-        match Drain::begin(&self.dispatch, Delivery::Input(event, None)) {
+        match Drain::begin(&self.dispatch, Delivery::Input(popup, event, None)) {
             Some(drain) => self.run(drain).unwrap_or_default(),
             // Queued behind the running method.
             None if is_key => DispatchEventResult::DEFERRED_UNHANDLED,
@@ -1015,14 +1044,22 @@ impl WindowDelivery {
         key: flui_platform::input::keyboard::KeyEvent,
         left: KeyLeft,
     ) {
-        let key = PlatformInput::Keyboard(key);
-        if self.dispatch.borrow().dispatching {
-            let queued = Drain::begin(&self.dispatch, Delivery::Input(key, Some(left)));
-            debug_assert!(
-                queued.is_none(),
-                "BUG: a method runs and the key did not wait"
-            );
-        } else if !self.dispatch_input(key).default_prevented {
+        // A key that waits carries what is left to do; one heard at once has it done here,
+        // with the delivery over, so that what the default asks of the window is not queued.
+        let (waits, now) = if self.dispatch.borrow().dispatching {
+            (Some(left), None)
+        } else {
+            (None, Some(left))
+        };
+        let key = Delivery::Input(None, PlatformInput::Keyboard(key), waits);
+        let Some(drain) = Drain::begin(&self.dispatch, key) else {
+            return;
+        };
+        // A closed window hears no key, which has no default then either.
+        if let Some(answer) = self.run(drain)
+            && !answer.default_prevented
+            && let Some(left) = now
+        {
             left();
         }
     }
@@ -1148,6 +1185,26 @@ impl WindowDelivery {
     /// causal FIFO (ADR-0254 §4).
     pub(crate) fn dispatch_back_requested(&self) {
         self.drain(Delivery::BackRequested);
+    }
+
+    /// Deliver what became of popup `id` of the window (ADR-0536 §4, §9).
+    pub(crate) fn dispatch_popup(&self, id: flui_foundation::PopupId, event: PopupEvent) {
+        self.drain(Delivery::Popup(id, event));
+    }
+
+    /// Tell the handler of a surface popup `id` has or is about to lose (ADR-0536 §5), at once
+    /// even when a method of it runs: the host destroys a released surface as this returns.
+    pub(crate) fn dispatch_popup_surface(
+        &self,
+        id: flui_foundation::PopupId,
+        change: PopupSurfaceChange,
+    ) {
+        match call(&self.handler(), |handler| {
+            handler.popup_surface_changed(id, change);
+        }) {
+            Called::Panicked(failure) => failure.resume(),
+            Called::Vacant | Called::Returned(()) => {}
+        }
     }
 }
 

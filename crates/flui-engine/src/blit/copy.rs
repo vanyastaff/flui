@@ -88,7 +88,7 @@ impl SurfaceBlitter {
         if !can_copy {
             return self.encode_blit(retained, view, (surface.format(), clear), encoder);
         }
-        self.domain.poll()?;
+        self.domain.poll();
         let permit = self.domain.reserve(PreparedCost::objects(1))?;
         encoder.copy_presentation_texture(
             retained.as_image_copy(),
@@ -158,7 +158,7 @@ impl SurfaceBlitter {
         (surface_format, clear): (wgpu::TextureFormat, ClearColor),
         encoder: &mut FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
-        self.domain.poll()?;
+        self.domain.poll();
         let permit = self.domain.reserve(PreparedCost::objects(1))?;
         let device = Arc::clone(&self.device);
         let blit = self.blit(surface_format);

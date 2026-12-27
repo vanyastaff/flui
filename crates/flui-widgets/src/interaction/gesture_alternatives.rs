@@ -707,7 +707,7 @@ pub struct MenuRequest {
 }
 
 impl MenuRequest {
-    /// A request to show `items`, raised by `cause`, at `position` in root
+    /// A request to show `items`, raised by `cause`, at `position` in its surface's
     /// coordinates when a pointer raised it.
     pub(crate) fn new(
         items: Rc<[MenuItem]>,
@@ -733,7 +733,8 @@ impl MenuRequest {
         self.cause
     }
 
-    /// Where a pointer opened the menu, in root coordinates; `None` when a
+    /// Where a pointer opened the menu, in the coordinates of the surface that shows the area: the
+    /// window, or the popup whose page the area is on; `None` when a
     /// key, assistive technology or the revealed control did.
     #[must_use]
     pub fn position(&self) -> Option<Offset<f64>> {

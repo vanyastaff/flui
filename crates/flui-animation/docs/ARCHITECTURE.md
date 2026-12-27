@@ -254,7 +254,9 @@ agree. The leg, landing and phase arithmetic lives in one place (`controller/run
 `RepeatRun`) and is shared by sampling, exhaustion, `finish` and policy settlement.
 
 - The run starts from the current value clamped into the repeat range, not from its start, so a
-  `repeat()` issued on every build continues instead of snapping back.
+  `repeat()` issued on every build continues instead of snapping back. At the upper endpoint a
+  restarting repeat is at the start of its first iteration, not at the end of it: it wraps to the
+  lower endpoint and plays every iteration asked for.
 - The period is resolved once at the call (`RepeatSpec::period` or the forward duration) and
   serves both legs of an alternating repeat; `set_duration` does not retime an active repeat.
 - A finite repeat lands on its last leg's endpoint with that leg's settled status.
@@ -435,8 +437,9 @@ callbacks before detaching from the parent. Curves and mappings are owned by eac
 retire with it. No combinator demands `Debug` or `Clone` of a mapping, curve or value; only
 cloning the observer clones the mapping.
 
-- `CurvedAnimation` shares the run's entering direction in a `Cell`. A direction change during
-  the run keeps the chosen curve; a resting status clears it so the next run picks again.
+- `CurvedAnimation` shares the direction its run entered in through a `Cell`. A direction change
+  during the run keeps the chosen curve, and so does a rest, or a run stopped between the bounds
+  would jump to the other curve; the next run picks again.
 - `ReverseAnimation` mirrors value and status. `ProxyAnimation` clones its parent under the read
   guard and queries it after release, so a custom animation may replace the parent from
   `value()` or `status()`.

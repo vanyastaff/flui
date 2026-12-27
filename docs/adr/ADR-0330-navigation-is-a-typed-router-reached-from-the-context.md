@@ -14,6 +14,11 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `api/flui.txt` snapshot and the `xtask send-positions` gate only (§4, Confirmation): the
   rule stands and its reader confirms it.
+  [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md)
+  for §1's "Nesting" bullet and the refusal of every tuple variant, §2's "Dialogs" bullet for a
+  popup opened from a page inside an `Outlet`, §3's `can_pop` for a page in a run, its
+  typed-result block and its sentence on the Back key, §4's "whose Router owns the app's only
+  navigator", and the guard sketched in "More information".
 - **Related:** [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6 (the
   router's stack restored from the application's own document),
   [ADR-0254](ADR-0254-window-contract.md) (the URLs the platform opens reach `AppHandler`),
@@ -175,7 +180,7 @@ link rebuilds. There is no other place the current page is recorded.
   URL, in `RouterHandle::stack` or in what restoration saves. The barrier, the focus scope, the
   back and dismiss keys and the typed result are the route's, so a dialog needs no second
   mechanism for any of them.
-- **Restoration** of the stack is ADR-0262 §6: `Router::from_stack` and `RouterHandle::stack`
+- **Restoration** of the stack is ADR-0262 §6: `Router::restore` and `RouterHandle::stack`
   carry the whole typed stack, and the application stores it as paths in its own document.
 
 ### §3. A widget reaches the Router and its page from the build context
@@ -240,15 +245,13 @@ impl<R: Routable> RouterHandle<R> {
 }
 pub struct RouteResult<T> { /* Rc<RefCell<_>>: !Send */ }
 impl<T: 'static> Future for RouteResult<T> {
-    type Output = Result<Option<T>, RouteResultError>; // `Ok(None)`: left without a value
+    type Output = Option<T>; // `None`: left without a value
 }
-#[non_exhaustive]
-pub enum RouteResultError { TypeMismatch { expected: &'static str } }
 ```
 
 The value crosses the stack as `Box<dyn Any>` in the result's `Rc`/`RefCell` channel, and a
-value of another type is `RouteResultError::TypeMismatch`, not a silent `None`. A page or popup
-removed without a value (replaced, swept, its Router unmounted) completes `Ok(None)`, so no
+value of another type than the route declares is refused before the pop (ADR-0443 §6). A page or popup
+removed without a value (replaced, swept, its Router unmounted) completes with `None`, so no
 awaiting caller hangs. The Back key reaches the Router through its pages' `BackIntent`, which
 honours `PopScope` and bubbles to an enclosing navigator.
 
@@ -423,7 +426,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   `a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles`,
   `popup_routes_are_admitted_and_leave_the_location_alone`, `stack_leaves_out_popups`,
   `router_never_pops_its_last_page`, and the restoration rows of ADR-0262 §6
-  (`from_stack_restores_back_order`, `stack_reads_every_committed_edit`, `empty_stack_is_refused`);
+  (`a_restored_stack_keeps_its_back_order`, `stack_reads_every_committed_edit`, `an_empty_restore_changes_nothing`);
   `show_dialog`'s suite in `packages/flui-material/tests/show_dialog.rs`.
 - §3: `router_of_resolves_the_nearest_router_from_build`, `a_mutation_from_build_is_refused`,
   `page_handle_pops_only_its_own_route`, `page_handle_can_pop_follows_the_route_below`,
@@ -436,7 +439,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   (`router_push_commits_before_a_reentrant_observer_pop` and its `replace` and `go` siblings,
   `router_push_preserves_its_commit_after_an_observer_panic`); the typed result:
   `push_for_result_resolves_to_the_value_the_page_is_popped_with` (an `Rc` value, which is not
-  `Send`), `a_router_result_of_another_type_is_a_type_mismatch`,
+  `Send`), `pop_with_a_value_of_another_type_keeps_the_page`,
   `a_page_left_without_a_value_resolves_to_none` (a pop, a replace, a `go`),
   `an_unmounted_router_resolves_its_pending_results_to_none` and the `terminal-result-waker` row
   of `router_observer_failure_and_terminal_retirement`, with `flui-widgets`' `tests/ui/route_result_is_not_send.rs`, which pins

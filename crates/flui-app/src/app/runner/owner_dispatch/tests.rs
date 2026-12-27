@@ -985,6 +985,7 @@ fn native_keyboard_cannot_overtake_queued_window_changes_and_keys() {
                     if width == 810.0 {
                         dispatch_platform_input(
                             dispatcher,
+                            None,
                             PlatformInput::Keyboard(KeyEventBuilder::new(Code::F4).build()),
                         );
                     }

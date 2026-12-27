@@ -30,8 +30,14 @@ use flui_objects::FocusRingStyle;
 ///
 /// Place it below the `Focus` it marks:
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::{Focus, FocusRing};
+/// # let label = Text::new("Name");
+/// # let _ = {
 /// Focus::new(FocusRing::new(label))
+/// # };
 /// ```
 ///
 /// Showing or hiding the ring changes only its paint: the child keeps its

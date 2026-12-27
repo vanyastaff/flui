@@ -394,12 +394,15 @@ pub(crate) struct DragOver {
 /// The displays the simulated system reports, which the OS may change from
 /// any thread, as Linux's display thread does: its controls commit here and
 /// wake the owner, which samples it on its next turn.
-#[derive(Debug)]
 pub(crate) struct SimulatedDisplays {
     pub(crate) snapshot: DisplaySnapshot,
     /// The failure the next `Platform::display_snapshot` read reports instead
     /// of the snapshot ([`HeadlessDisplayControls::fail_next_read`](crate::testing::HeadlessDisplayControls::fail_next_read)).
     pub(crate) failure: Option<String>,
+    /// The windows whose snapshot says where the displays are, each with the
+    /// wake that has it read again in an owner turn: what a display change
+    /// reaches them through, from any thread, until they close.
+    pub(crate) windows: Vec<(WindowId, crate::owner::signal::WindowWake)>,
 }
 
 /// The preferences the simulated system reports: unknown until
@@ -589,6 +592,7 @@ impl HeadlessLoop {
             displays: Arc::new(CrossThreadMutex::new(SimulatedDisplays {
                 snapshot: H::displays(),
                 failure: None,
+                windows: Vec::new(),
             })),
             session_end_releases: Arc::default(),
             session_end_support: flui_platform::SessionEndSupport::Hold,

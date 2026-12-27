@@ -585,7 +585,9 @@ impl Drop for CursorOverride {
             }
             inner.cursor_override = None;
         }
-        publish_shown(&tracker, self.pointer);
+        if !std::thread::panicking() {
+            publish_shown(&tracker, self.pointer);
+        }
     }
 }
 
@@ -648,12 +650,15 @@ impl MouseTracker {
             }
             token
         };
-        publish_shown(&self.inner, pointer);
-        CursorOverride {
+        // Construct the guard before `publish_shown` so a panicking cursor
+        // callback rolls back `cursor_override` on unwind instead of leaking it.
+        let guard = CursorOverride {
             tracker: Rc::downgrade(&self.inner),
             token,
             pointer,
-        }
+        };
+        publish_shown(&self.inner, pointer);
+        guard
     }
 
     /// A handle that reaches this tracker without keeping it alive.
@@ -724,11 +729,12 @@ impl MouseTracker {
 
     /// The source `pointer` left `surface`: a pen lifted out of range, a
     /// mouse's own `Leave`. It exits every region it hovered there and is
-    /// forgotten; leaving the window leaves every surface embedded in it.
+    /// forgotten; leaving the window leaves every surface embedded in it, and no popup of it.
     pub(crate) fn dispatch_source_left(&self, surface: InputSurface, pointer: &PointerSource) {
         let source = SourceKey::from_pointer(pointer);
         self.remove_sources(|(on, key)| {
-            *key == source && (surface == InputSurface::Window || *on == surface)
+            *key == source
+                && (*on == surface || (surface == InputSurface::Window && on.is_left_with_window()))
         });
     }
 
@@ -785,9 +791,9 @@ impl MouseTracker {
         ))
     }
 
-    /// Fires exit callbacks for every region every device currently hovers,
+    /// Fires exit callbacks for every region every device currently hovers but on a popup,
     /// clears that hover state, and resets the cursor — the cursor has left
-    /// the window, so nothing is hovered any more.
+    /// the window, so nothing in it is hovered any more.
     ///
     /// The window-leave signal is not a pointer remove event, so it calls this
     /// directly. Without it, a widget hovered at the moment the cursor
@@ -806,12 +812,19 @@ impl MouseTracker {
                 return;
             }
             let inner = &mut *inner;
-            if let CursorOwner::Physical(_, pointer) = inner.cursor_owner {
+            if let CursorOwner::Physical(surface, pointer) = inner.cursor_owner
+                && surface.is_left_with_window()
+            {
                 inner.cursor_owner = CursorOwner::Removed(pointer);
                 inner.cursor_publication.pending |= inner.cursor_publication.published != ARROW;
             }
             let mut sweeps: SmallVec<[DeviceWork; 1]> = SmallVec::new();
-            let keys: SmallVec<[TrackedSource; 2]> = inner.devices.keys().copied().collect();
+            let keys: SmallVec<[TrackedSource; 2]> = inner
+                .devices
+                .keys()
+                .copied()
+                .filter(|(surface, _)| surface.is_left_with_window())
+                .collect();
             for key in keys {
                 let state = inner
                     .devices
@@ -837,7 +850,7 @@ impl MouseTracker {
                     exit_callbacks,
                 ));
             }
-            // Nothing is hovered any more: every region is released.
+            // Every region no device on a popup hovers is released.
             (sweeps, inner.take_unheld())
         };
         // Every device is swept even if an earlier device's callback
@@ -958,6 +971,16 @@ impl MouseTracker {
 
         let work = {
             let mut inner = self.inner.borrow_mut();
+            // A tracing subscriber above may have closed the tracker.
+            if inner.closed {
+                drop(inner);
+                let mut failure = crate::close::ClosePanic::new();
+                for (_, annotation) in annotations {
+                    failure.retire(annotation);
+                }
+                failure.finish();
+                return;
+            }
             if pointer.kind == PointerKind::Mouse {
                 inner.mouse_connected = true;
             }
@@ -1550,5 +1573,40 @@ mod tests {
             1,
             "a later mouse callback must still run before the first panic resumes"
         );
+    }
+
+    #[test]
+    fn override_cursor_rolls_back_when_cursor_callback_panics() {
+        let tracker = MouseTracker::new();
+        let fail = Rc::new(Cell::new(true));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let fail_cb = Rc::clone(&fail);
+        let seen_cb = Rc::clone(&seen);
+        tracker.set_cursor_change_callback(Rc::new(move |_pointer, cursor| {
+            seen_cb.borrow_mut().push(cursor.clone());
+            assert!(!fail_cb.get(), "cursor callback failure");
+        }));
+
+        let pointer = PointerSource::new(
+            crate::ids::PointerId::try_from(1).expect("nonzero pointer"),
+            PointerKind::Mouse,
+        );
+        let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            let _override = tracker.override_cursor(pointer, CursorIcon::Grabbing);
+        }));
+        assert!(
+            panicked.is_err(),
+            "panicking cursor callback must propagate from override_cursor"
+        );
+        assert!(
+            tracker.inner.borrow().cursor_override.is_none(),
+            "cursor_override must be rolled back on unwind instead of leaking"
+        );
+
+        fail.set(false);
+        let guard = tracker.override_cursor(pointer, CursorIcon::Pointer);
+        assert!(tracker.inner.borrow().cursor_override.is_some());
+        drop(guard);
+        assert!(tracker.inner.borrow().cursor_override.is_none());
     }
 }

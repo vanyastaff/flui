@@ -1062,7 +1062,8 @@ impl RenderWrap {
     // ── Intrinsics simulation helper ──────────────────────────────────────────
 
     /// Simulate the run-building of [`Self::arrange_runs`] at `max_main`,
-    /// using each child's max-intrinsic main extent as a proxy size, and
+    /// using as a proxy size each child's max-intrinsic main extent, bounded
+    /// by `max_main` as [`Self::child_constraints`] bounds the child, and
     /// return the total cross-axis extent of the runs kept. The indicator's
     /// room is its own max-intrinsic main extent: an intrinsic query has no
     /// constraints to key a kept reserve by.
@@ -1079,12 +1080,16 @@ impl RenderWrap {
         for i in 0..child_count {
             extents.push(match self.direction {
                 Axis::Horizontal => {
-                    let w = ctx.child_max_intrinsic_width(i, f64::INFINITY)?;
+                    let w = ctx
+                        .child_max_intrinsic_width(i, f64::INFINITY)?
+                        .min(max_main);
                     let h = ctx.child_min_intrinsic_height(i, w)?;
                     (w, h)
                 }
                 Axis::Vertical => {
-                    let h = ctx.child_max_intrinsic_height(i, f64::INFINITY)?;
+                    let h = ctx
+                        .child_max_intrinsic_height(i, f64::INFINITY)?
+                        .min(max_main);
                     let w = ctx.child_min_intrinsic_width(i, h)?;
                     (h, w)
                 }

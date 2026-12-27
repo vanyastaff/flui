@@ -69,6 +69,22 @@ fn a_keys_default_waits_for_its_answer() {
         dispatch(&delivery, &left);
         assert_eq!(left.get(), 2 * u32::from(!takes), "raised outside of one");
     }
+
+    let (delivery, handler) = window();
+    let left = Rc::new(Cell::new(0));
+    let (nested, seen) = (Rc::downgrade(&delivery), Rc::clone(&left));
+    handler.react_to_input(move |event| {
+        if matches!(event, PlatformInput::Ime(_)) {
+            let delivery = nested.upgrade().expect("live delivery");
+            delivery.dispatch_close();
+            dispatch(&delivery, &seen);
+        }
+        DispatchEventResult::default()
+    });
+    delivery.dispatch_input(ime());
+    assert_eq!(left.get(), 0, "raised behind the close");
+    dispatch(&delivery, &left);
+    assert_eq!(left.get(), 0, "raised after it");
 }
 
 fn snapshot() -> HandlerCall {
@@ -663,6 +679,21 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn closed(&self) {}
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
+
+        fn popup_input(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::PlatformInput,
+        ) -> flui_platform::DispatchEventResult {
+            flui_platform::DispatchEventResult::default()
+        }
+        fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+        fn popup_surface_changed(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::popup::PopupSurfaceChange,
+        ) {
+        }
     }
     let frames = FrameCount::default();
     let delivery = WindowDelivery::counting_frames(
@@ -820,6 +851,21 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         fn closed(&self) {}
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
+
+        fn popup_input(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::PlatformInput,
+        ) -> flui_platform::DispatchEventResult {
+            flui_platform::DispatchEventResult::default()
+        }
+        fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+        fn popup_surface_changed(
+            &self,
+            _: flui_foundation::PopupId,
+            _: flui_platform::popup::PopupSurfaceChange,
+        ) {
+        }
     }
     let runs = Rc::new(Cell::new(0_u32));
     let counting = |runs: &Rc<Cell<u32>>| {

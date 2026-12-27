@@ -13,6 +13,7 @@
 //! - `shape` — [`ParagraphSpec`] in, [`ParagraphLayout`] out, through
 //!   `TextContext::shape`.
 //! - `glyph_fills`: what the spans' glyphs are painted with, which no shaping holds.
+//! - `inline_box`: the boxes that stand in a text, each an [`InlineBoxSpec`] of its spec.
 //! - `shape_cache`: the laid-out paragraphs a [`TextContext`](crate::TextContext)
 //!   keeps by the text they are shaped from, for the next layout of it in any box.
 //! - `caret` — the caret, selection, hit-test, line and word queries on a
@@ -27,6 +28,7 @@
 mod caret;
 mod cut;
 mod glyph_fills;
+mod inline_box;
 mod line_ends;
 mod once_bool;
 mod shape;
@@ -34,6 +36,7 @@ mod shape_cache;
 mod stable_widths;
 
 pub(crate) use glyph_fills::GlyphFills;
+pub use inline_box::InlineBoxSpec;
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
 pub(crate) use shape::{

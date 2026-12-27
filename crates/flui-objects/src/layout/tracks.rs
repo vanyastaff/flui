@@ -146,7 +146,8 @@ impl TrackSize {
 
     /// Whether this track's extent reads its content: it is `Intrinsic`, or a combinator with
     /// an `Intrinsic` operand.
-    pub(crate) fn reads_content(&self) -> bool {
+    #[must_use]
+    pub fn reads_content(&self) -> bool {
         match self {
             TrackSize::Intrinsic { .. } => true,
             TrackSize::Max(a, b) | TrackSize::Min(a, b) => a.reads_content() || b.reads_content(),

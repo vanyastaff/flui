@@ -226,7 +226,9 @@ impl<'v> Geometry<'v> {
         // A follower on the chain resolves one level deep, as `leader_origin`
         // over a layer tree counts it.
         rest.up_links(&steps, &mut links, 1);
-        let (x, y) = product(&links).ok()?.project_plane_point(0.0, 0.0)?;
+        let (x, y) = surface_product(&links)
+            .ok()?
+            .project_plane_point(0.0, 0.0)?;
         (x.is_finite() && y.is_finite()).then(|| Point::new(x, y))
     }
 
@@ -250,8 +252,18 @@ impl<'v> Geometry<'v> {
         // them, a clip under a rotation by the rect that covers it.
         let mut ctm = Matrix4::IDENTITY;
         let mut clip: Option<Rect<f64>> = None;
-        for link in links.steps() {
+        // The surface of a popup shows its page whole: the clips outside it cut nothing of it.
+        let page = links
+            .steps()
+            .iter()
+            .rposition(|link| matches!(link, Link::Popup(_)));
+        for (index, link) in links.steps().iter().enumerate() {
             match *link {
+                Link::Clip(_) if page.is_some_and(|page| index < page) => {}
+                Link::Popup(rect) => {
+                    ctm = at_its_corner(&ctm).ok()?;
+                    clip = Some(clip_on_surface(&ctm, rect)?);
+                }
                 Link::Clip(rect) => {
                     let on_surface = clip_on_surface(&ctm, rect)?;
                     clip = Some(clip.map_or(on_surface, |outer| {
@@ -271,13 +283,18 @@ impl<'v> Geometry<'v> {
             }
         }
         let transform = finite(ctm).ok()?;
-        Some(LeaderPlacement { transform, clip })
+        Some(LeaderPlacement {
+            transform,
+            clip,
+            on_popup: page.is_some(),
+        })
     }
 
     /// Whether every clip above the leader on its chain (`steps`, innermost
     /// first and the leader itself first of all) admits the leader's anchor
     /// point, projected through the chain below that clip, as
-    /// `resolve_follower_transform` tests it: `Hidden` when one leaves it out.
+    /// `resolve_follower_transform` tests it: `Hidden` when one leaves it out. The page of a popup is
+    /// the last clip tested.
     fn admit_anchor(self, steps: &[Up], anchor: Offset, nesting: usize) -> Result<(), Unresolved> {
         let mut chain = Matrix4::IDENTITY;
         for (index, step) in steps.iter().enumerate() {
@@ -294,6 +311,15 @@ impl<'v> Geometry<'v> {
                         let (x, y) = chain
                             .project_plane_point(anchor.dx, anchor.dy)
                             .ok_or(Unresolved::Hidden)?;
+                        if let Layer::Popup(popup) = layer {
+                            // The page is shown whole on its surface: what clips it above cuts
+                            // nothing of it.
+                            return if popup.page().contains(Point::new(x, y)) {
+                                Ok(())
+                            } else {
+                                Err(Unresolved::Hidden)
+                            };
+                        }
                         if !layer.clip_admits(Point::new(x, y)) {
                             return Err(Unresolved::Hidden);
                         }
@@ -383,12 +409,39 @@ fn clip_on_surface(ctm: &Matrix4, clip: Rect<f64>) -> Option<Rect<f64>> {
     })
 }
 
-/// The map `links`, outermost first, lead out through.
+/// The map `links`, outermost first, lead out through. A popup among them keeps the scale and the
+/// turn above it.
 pub(super) fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
+    product_by(links, |_| Ok(()))
+}
+
+/// As [`product`], for links that start at the surface: what is above a popup moves the corner of its
+/// page alone, which is drawn on a surface of its own (ADR-0536 §5).
+fn surface_product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
+    product_by(links, |ctm| {
+        *ctm = at_its_corner(ctm)?;
+        Ok(())
+    })
+}
+
+/// The move that takes the origin where `ctm` does: where the page of a popup laid out under it lies.
+fn at_its_corner(ctm: &Matrix4) -> Result<Matrix4, Unresolved> {
+    let (x, y) = ctm
+        .project_plane_point(0.0, 0.0)
+        .ok_or(Unresolved::Hidden)?;
+    finite(Matrix4::translation(x, y, 0.0))
+}
+
+/// The product of `links`, with what `at_popup` makes of the map above each popup.
+fn product_by(
+    links: &Links<'_>,
+    at_popup: impl Fn(&mut Matrix4) -> Result<(), Unresolved>,
+) -> Result<Matrix4, Unresolved> {
     let mut ctm = Matrix4::IDENTITY;
     for link in links.steps() {
         match link {
             Link::Hidden => return Err(Unresolved::Hidden),
+            Link::Popup(_) => at_popup(&mut ctm)?,
             Link::Clip(_)
             | Link::Swept(_)
             | Link::Filter(..)

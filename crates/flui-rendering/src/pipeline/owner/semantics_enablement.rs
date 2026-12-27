@@ -70,6 +70,7 @@ impl PipelineOwner {
             seeded.then(|| self.notifier.visual_update())
         } else if !enabled && was_enabled {
             if let Some(mut owner) = self.semantics_owner.take() {
+                self.keep_findings_of(&mut owner);
                 // Teardown drops the tree's action handlers and stops the
                 // announcement listener: user code, after the flag and the
                 // owner slot are already committed.
@@ -192,6 +193,16 @@ impl PipelineOwner {
         self.semantics_owner.as_ref()
     }
 
+    /// Moves what `owner`, about to retire, has found and not handed on: a pass whose publication
+    /// panicked left it there.
+    fn keep_findings_of(&mut self, owner: &mut flui_semantics::SemanticsOwner) {
+        let findings = owner.take_diagnostics();
+        #[cfg(any(test, feature = "testing"))]
+        self.unchecked_semantics_diagnostics
+            .extend(findings.iter().cloned());
+        self.semantics_diagnostics.extend(findings);
+    }
+
     /// Takes the semantics diagnostics the frame driver has not yet reported,
     /// oldest first. They live on this pipeline, not on the semantics owner,
     /// so disabling semantics or replacing the owner does not drop them.
@@ -254,7 +265,10 @@ impl PipelineOwner {
         }
         // What is recorded of the last pass is of the replaced owner's nodes.
         self.semantics_regions.kept.clear();
-        let retired = std::mem::replace(&mut self.semantics_owner, owner);
+        let mut retired = std::mem::replace(&mut self.semantics_owner, owner);
+        if let Some(retired) = retired.as_mut() {
+            self.keep_findings_of(retired);
+        }
         if self.semantics_enabled()
             && let Some(root) = self.root_id
         {

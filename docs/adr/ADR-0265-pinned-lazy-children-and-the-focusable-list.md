@@ -5,6 +5,8 @@
 - **Supersedes:** [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md), "A parked child is
   not moved", for a pinned child only: a pinned child outside the band is laid out, where a held
   child is not.
+- **Superseded-by:** [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §6, for §1 (the pinned set
+  by index, its watch and its marks) only.
 - **Related:** [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md) (the band
   eviction a pin exempts a child from), [ADR-0026](ADR-0026-focus-traversal-seam.md) (the
   traversal entry a focusable list registers), [ADR-0054](ADR-0054-the-viewport-commits-one-result.md)
@@ -71,9 +73,10 @@ same way.
 
 ### §2 The sliver lays the pinned child out, and nothing else sees it
 
-Each lazy sliver keeps a `PinnedChildren` (`crates/flui-objects/src/sliver/pinned.rs`). After the
-band, it lays out every attached child whose index is pinned and outside the band, other than a
-list's stuck header (below), under the band's child constraints, at the place the band would give
+Each lazy sliver keeps a `PinnedChildren<K>` (`crates/flui-objects/src/sliver/pinned.rs`). After
+the band, it lays out every attached child whose key is pinned and that its region does not hold
+(a list's stuck header is the region's kept key), under the band's child constraints, at the place
+the band would give
 it: the virtualizer's offset for that index in `RenderSliverList` and
 `RenderSliverVariedExtentList` (the varied-extent list lays it out at its answer: the index's, or
 one asked once for a row the index holds none for and kept beside the index, since a pin moves no

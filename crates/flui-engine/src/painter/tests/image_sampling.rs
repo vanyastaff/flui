@@ -1091,9 +1091,14 @@ fn high_quality_reads_the_cubic_over_a_ktx2_image() {
         wgpu::Color::TRANSPARENT,
         |canvas| draw_placed(canvas, image, &placement, FilterQuality::High, None),
     );
-    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], 1, |u, v| {
-        texels.mitchell(u, v, premultiplied)
-    });
+    let (compared, differing) = compare(
+        &frame.pixels,
+        &placement,
+        &texels,
+        [0.0; 4],
+        NINE_FETCHES,
+        |u, v| texels.mitchell(u, v, premultiplied),
+    );
     assert!(compared > 2000, "the image covers the target: {compared}");
     assert!(
         differing.is_empty(),

@@ -35,6 +35,7 @@ mod dpr_pipeline;
 #[path = "effect_descriptor_poison.rs"]
 mod effect_descriptor_poison;
 mod filter_reach;
+mod hidden_blocks;
 #[path = "hit_test_pipeline.rs"]
 mod hit_test_pipeline;
 #[path = "intrinsics_cache.rs"]
@@ -64,6 +65,7 @@ mod child_geometry;
 mod child_parent_data;
 #[path = "layout_poison.rs"]
 mod layout_poison;
+mod lazy_demand;
 mod left_out_boundaries;
 mod left_out_children;
 #[path = "mark_wakes.rs"]
@@ -163,3 +165,4 @@ mod frame_reads;
 
 #[path = "configured_objects.rs"]
 mod configured_objects;
+mod unpainted_marks;

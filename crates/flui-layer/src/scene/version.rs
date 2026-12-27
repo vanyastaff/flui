@@ -5,6 +5,7 @@ use std::sync::Arc;
 use flui_painting::paint::TextureId;
 use smallvec::SmallVec;
 
+use flui_foundation::PopupId;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
 
@@ -14,8 +15,10 @@ use super::footprint::RedrawScratch;
 use super::geometry::{Geometry, Scope};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
+use super::popups::Popups;
 use super::table::{Spares, Table, TableCost};
 use crate::damage::{DamageRegion, Region};
+use crate::layer::{Layer, PopupLayer};
 use crate::link::LayerLink;
 use crate::track::TrackTime;
 
@@ -32,7 +35,11 @@ pub struct LeaderPlacement {
     /// clip mapped onto the surface as the rect that covers it; `None` when
     /// no clip lies on the chain, and `Rect::ZERO` when the clips leave
     /// nothing, two that only touch included.
+    /// Under a popup it is the popup's page, cut by the clips below that alone.
     pub clip: Option<Rect<f64>>,
+    /// Whether the leader is drawn on the surface of a popup, so its place may lie past the edge
+    /// of the window's (ADR-0536 §5).
+    pub on_popup: bool,
 }
 
 /// Where an entry sits: its boundary's node and its index in that content.
@@ -179,8 +186,8 @@ impl<'a> SceneNode<'a> {
         let drawn = self.record.drawn;
         SubtreeBounds {
             bounds: drawn.local.bounds(),
-            spread: drawn.spread,
             kernel: drawn.kernel,
+            turned: drawn.turned,
         }
     }
 }
@@ -193,12 +200,12 @@ impl<'a> SceneNode<'a> {
 pub struct SubtreeBounds {
     /// In the node's own space, a blur's reach in it.
     pub bounds: super::content::Bounds,
-    /// How far a blur in it reaches, in units of the space: past `bounds` where a
-    /// map above scales its axes apart.
-    pub spread: f64,
     /// The device pixels its filters and moving translations add to it on the surface, past what
     /// `bounds` holds of a filter's lengths.
     pub kernel: f64,
+    /// The device pixels at which one that shows what a clip left can stand beside `bounds`, where a
+    /// map in the node turned the two.
+    pub turned: f64,
 }
 
 /// The users of one link, each in the order it entered the index.
@@ -240,6 +247,8 @@ pub(crate) struct VersionInner {
     pub(crate) filtered: Table<NodeKey>,
     /// The nodes whose content states a track (ADR-0439 §4), by slot.
     pub(crate) tracked: Table<NodeKey>,
+    /// The popups the scene shows.
+    pub(crate) popups: Popups,
     /// Total node retirements applied on this lineage.
     pub(crate) retired_total: u64,
     /// What a frame of this version clears to before content.
@@ -456,6 +465,41 @@ impl SceneVersion {
             .into_iter()
             .flatten()
             .any(|user| geometry.is_attached(user.node))
+    }
+
+    /// The layer whose subtree the surface of `popup` shows, with where it stands. Two of a
+    /// scene name one popup only while one takes the place of another: the one indexed last is
+    /// answered. `None` when the root reaches none.
+    #[must_use]
+    pub fn popup(&self, popup: PopupId) -> Option<(EntryAddress, &PopupLayer)> {
+        let geometry = Geometry::new(&self.0);
+        let at = self.0.popups.layer(popup, geometry)?;
+        match self.0.record(at.node)?.content().effect_layer(at.entry)? {
+            Layer::Popup(layer) => Some((self.address(at), layer)),
+            _ => None,
+        }
+    }
+
+    /// The version that last changed what the surface of `popup` shows, `None` where the root
+    /// reaches no layer of it. The damage a patch answers is of the window's surface alone: a
+    /// popup's is drawn again where this is another version than the one it was drawn from, as
+    /// well as for a track ([`Self::popup_moved`]) and a new image of a texture on it.
+    #[must_use]
+    pub fn popup_changed(&self, popup: PopupId) -> Option<SceneVersionId> {
+        self.0.popups.changed(popup)
+    }
+
+    /// Whether the root reaches a layer of any popup.
+    #[must_use]
+    pub fn shows_popups(&self) -> bool {
+        self.0.popups.is_shown()
+    }
+
+    /// Whether a track draws anything the surface of `popup` shows otherwise at `to` than at
+    /// `from`.
+    #[must_use]
+    pub fn popup_moved(&self, popup: PopupId, from: TrackTime, to: TrackTime) -> bool {
+        super::popups::page_moved(&self.0, popup, (from, to))
     }
 
     /// The transform the renderer applies at the follower entry `at` so its
@@ -706,6 +750,7 @@ impl VersionInner {
         cost: &mut TableCost,
     ) {
         let kept = |address: &Address| !removed(address.node);
+        self.popups.unindex(&removed);
         for &link in links {
             if let Some(users) = self.links.get_mut(link, cost) {
                 users.leaders.retain(|address| kept(address));
@@ -725,7 +770,7 @@ impl VersionInner {
         }
     }
 
-    /// Puts `node`'s entries in `content` into the three indexes.
+    /// Puts `node`'s entries in `content` into the indexes.
     pub(crate) fn index(&mut self, node: NodeKey, content: &BoundaryContent, cost: &mut TableCost) {
         // Each bucket is unshared once and extended in place, so entries that
         // share a link or a texture cost one copy, not one per entry.
@@ -740,6 +785,7 @@ impl VersionInner {
                 LinkRole::Follower => users.followers.push(address),
             }
         }
+        self.popups.index(node, content);
         for (texture, entry) in content.textures() {
             self.textures
                 .get_or_default(texture.get(), cost)

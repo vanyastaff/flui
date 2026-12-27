@@ -9,6 +9,10 @@
   destructors: they are destroyed under the containment of the caller's recovery scope.
 - **Superseded-by:** [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2 and §5,
   for the staging of graft anchors and the full rebuild a graft falls back to only.
+- **Superseded-by:** [ADR-0452](ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md) §6, for the two clauses "`RenderBox` and
+  `RenderSliver` expose before-child and after-child contributions" and the identity's
+  "before/after namespace" only: there is a third list among the children and a third
+  namespace. The identity authority, the key rules and the action routing stand.
 - **Revised:** 2026-12-22: identities and handlers are held across a pass that keeps part of the tree
   and one that walks twice, which replace the graft and its fallback.
 - **Related:** [ADR-0206](ADR-0206-typed-semantics-attributes.md)

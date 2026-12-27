@@ -224,7 +224,7 @@ impl BuildOwner {
             });
         }
 
-        tree.retire_sparse_children(&elements_to_unmount, &self.child_manager_registry);
+        tree.retire_lazy_children(&elements_to_unmount, &self.child_manager_registry);
 
         // Build the split-borrow handle once for the entire unmount sweep.
         // The handle survives `tree.get_mut` borrows because it points into
@@ -304,7 +304,7 @@ impl BuildOwner {
     /// also had). To preserve the recursive
     /// shape's visit order on a LIFO stack, children are pushed in
     /// reverse slot order so the leftmost child is popped next — same
-    /// discipline as `WidgetsBinding::collect_all_elements`.
+    /// discipline as `ElementTree::visit_mounted`.
     ///
     /// Complexity: O(n) time over the n reachable nodes, average and
     /// worst case (each node pushed/popped exactly once); the work-stack

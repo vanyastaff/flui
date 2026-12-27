@@ -601,6 +601,9 @@ impl PointerDevice {
                     Phase::Update => {
                         POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
                     }
+                    // A finger is gone once it lifts, a pen is in range until it leaves: a touch
+                    // lifted in range hovers, which Windows ends by itself with one more move.
+                    Phase::Up if self.kind == PointerKind::Touch => POINTER_FLAG_UP,
                     Phase::Up => POINTER_FLAG_UP | POINTER_FLAG_INRANGE,
                     Phase::Hover => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE,
                     _ => POINTER_FLAG_UPDATE,

@@ -28,7 +28,8 @@
 //! blanket-impl line, not a new variant in this enum (the variant set
 //! is closed at the BEHAVIOR FAMILY level, not at the per-`V` level).
 
-use flui_rendering::parent_data::SliverSlot;
+use flui_foundation::panic::FirstPanic;
+use flui_rendering::lazy::LazySlot;
 use std::fmt;
 use std::rc::Rc;
 
@@ -504,6 +505,10 @@ impl ElementBase for ElementKind {
         self.element_mut().unmount(owner);
     }
 
+    fn drop_state(&mut self, failure: &mut FirstPanic) {
+        self.element_mut().drop_state(failure);
+    }
+
     fn activate(&mut self, owner: &mut crate::ElementOwner<'_>) {
         self.element_mut().activate(owner);
     }
@@ -556,11 +561,11 @@ impl ElementBase for ElementKind {
         self.element().pipeline_owner()
     }
 
-    fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
-        self.element().sliver_slot_for_child(logical)
+    fn lazy_slot_of(&self, child: flui_foundation::ElementId) -> Option<LazySlot> {
+        self.element().lazy_slot_of(child)
     }
-    fn hosts_sparse_children(&self) -> bool {
-        self.element().hosts_sparse_children()
+    fn hosts_lazy_children(&self) -> bool {
+        self.element().hosts_lazy_children()
     }
 
     fn as_inherited(&self) -> Option<&dyn crate::element::InheritedElementAccess> {

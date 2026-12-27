@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_layer::{
     BoundaryContent, Bounds, Chunk, ClipRectLayer, ContentVersion, DamageRect, DamageRegion,
     Effect, Entry, FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
@@ -281,6 +281,28 @@ impl ListScene {
         self.reads_to_show(&[(at, rect)])
     }
 
+    /// Repaints row `at` as a dot inside it turned by `degrees`, and answers what
+    /// [`Self::reads_to_show`] does.
+    fn reads_to_turn(&mut self, at: usize, degrees: f64) -> u64 {
+        let reads = self.owner.bounds_reads();
+        let mut writer = self.owner.writer();
+        let version = writer.next_content_version().expect("a version");
+        let turn =
+            Matrix4::translation(50.0, 10.0, 0.0) * Matrix4::rotation_z(degrees.to_radians());
+        let dot = Rect::from_ltrb(-3.0, -2.0, 3.0, 2.0);
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(TransformLayer::at_rest(turn)),
+            RenderId::new(3),
+            0,
+        );
+        content.chunk(chunk(2, version, dot));
+        content.pop_effect();
+        writer.push(publish(self.rows[at], content.finish()));
+        self.owner.apply(SURFACE).expect("the row turns");
+        self.owner.bounds_reads() - reads
+    }
+
     fn bounds(&self) -> SubtreeBounds {
         bounds(self.owner.current(), self.list)
     }
@@ -303,8 +325,7 @@ fn turned() -> Effect {
 /// kind of effect all the rows share: the list's bound is each time that of a
 /// list published with its rows as they are. Under a turn or a turning filter
 /// a corner of the rows' box is none of a row's, so no row answers for it. A blur in some of
-/// the rows is in the list's bound as a list published at once has it: a clip that cuts one keeps
-/// itself whole, and a scale of the axes apart grows what all the rows draw by the widest one.
+/// the rows is in the list's bound as a list published at once has it.
 pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
     let at_rest = |matrix: Matrix4| Effect::from(TransformLayer::at_rest(matrix));
     let filter = |filter: ImageFilter| Effect::from(ImageFilterLayer::new(filter));
@@ -345,6 +366,13 @@ pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
         (
             "a scale whose axes differ by less than a pixel shows",
             vec![at_rest(Matrix4::scaling(0.11, 0.11 * (1.0 + 1e-10), 1.0))],
+        ),
+        (
+            "a clip under a scale whose area is past `f64`",
+            vec![
+                at_rest(Matrix4::scaling(1e200, 1e200, 1.0)),
+                clip(Rect::from_ltrb(-50.0, -50.0, 250.0, 200.0)),
+            ],
         ),
         (
             "a clip under a scale of the axes apart",
@@ -423,7 +451,7 @@ pub(crate) fn rows_under_effects_of_their_own_keep_the_lists_bound() {
 }
 
 /// A row under a filter that draws nothing (a collapsed panel under a blur) holds the filter's kernel
-/// and the reach of its shadows. A clip over the rows spends both on what the others draw, so moving
+/// alone. A clip over the rows spends it on what the others draw, so moving
 /// the row leaves the list the bound it is published with there.
 pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
     let clip = Rect::from_ltrb(30.0, 5.0, 300.0, 75.0);
@@ -458,10 +486,7 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
     let mut list = collapsed_at(0.0);
     let collapsed = bounds(list.owner.current(), list.rows[0]);
     assert_eq!(collapsed.bounds, Bounds::Finite(Rect::ZERO));
-    assert!(
-        collapsed.kernel > 0.0 && collapsed.spread > 0.0,
-        "{collapsed:?}"
-    );
+    assert!(collapsed.kernel > 0.0, "{collapsed:?}");
     list.owner.writer().push(place(list.rows[0], 5.0, 0.0));
     list.owner.apply(SURFACE).expect("the collapsed row moves");
     assert_eq!(list.bounds(), collapsed_at(5.0).bounds());
@@ -469,8 +494,7 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
 }
 
 /// Magnifiers whose product is past what `f64` holds leave a boundary under them unbounded, and
-/// how far its blurs reach a number: no reach of theirs is one. So does a scale that takes one
-/// row's blur past it, whether the row grew there or was published so.
+/// so does a scale that takes one row's blur past it, whether the row grew there or was published so.
 pub(crate) fn a_reach_past_f64_is_none() {
     let huge = ImageFilter::Transform {
         transform: ImageTransform::try_new(1e150, 0.0, 0.0, 1e150, 0.0, 0.0)
@@ -482,7 +506,6 @@ pub(crate) fn a_reach_past_f64_is_none() {
         let over = [Effect::from(ImageFilterLayer::new(huge.clone()))];
         let list = ListScene::blurring(&[ROW], &over, &[sigma]).bounds();
         assert_eq!(list.bounds, Bounds::Unbounded, "blurred by {sigma}");
-        assert_eq!(list.spread, 0.0, "blurred by {sigma}");
     }
 
     let over = [Effect::from(TransformLayer::at_rest(Matrix4::scaling(
@@ -490,12 +513,12 @@ pub(crate) fn a_reach_past_f64_is_none() {
     )))];
     let mut sigmas = [1e6, 1e7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let mut list = ListScene::blurring(&[ROW; 8], &over, &sigmas);
-    assert!(list.bounds().spread > 0.0, "{:?}", list.bounds());
+    assert_ne!(list.bounds().bounds, Bounds::Unbounded);
     sigmas[0] = 1e9;
     list.reads_to_blur(0, ROW, 1e9);
     let fresh = ListScene::blurring(&[ROW; 8], &over, &sigmas).bounds();
     assert_eq!(list.bounds(), fresh);
-    assert_eq!((fresh.bounds, fresh.spread), (Bounds::Unbounded, 0.0));
+    assert_eq!(fresh.bounds, Bounds::Unbounded);
 }
 
 /// A mirror about the block axis.
@@ -618,7 +641,7 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             (rows / 2, 9.0, 1, "grows as the widest"),
             (1, 1.0, 0, "draws in beside the widest"),
             (rows / 2, 5.0, 8 + entries + 1, "alone was the widest"),
-            (1, 0.0, entries, "is blurred no more"),
+            (1, 0.0, 0, "is blurred no more"),
             (rows / 2 - 1, 6.0, 0, "grows as wide as the widest"),
             (rows / 2, 6.0, 0, "grows as wide as the widest"),
             (rows / 2, 5.0, 1, "draws in beside one blurred as wide"),
@@ -626,6 +649,30 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             assert_eq!(
                 list.reads_to_blur(at, ROW, sigma),
                 read,
+                "one of {rows} rows {named}"
+            );
+        }
+
+        // A dot that turns on in its row keeps how far a turned pixel stands beside it, so each
+        // angle reads its own effect alone; upright again, it alone held that.
+        let mut list = ListScene::showing(&shown, &[faded(1.0)]);
+        for (degrees, read, named) in [
+            (
+                10.0,
+                2,
+                "begins to turn: the row beside is read, the root folded",
+            ),
+            (45.0, 0, "turns on"),
+            (
+                80.0,
+                0,
+                "turns past the angle that mixes its sides the most",
+            ),
+            (0.0, 8 + entries + 1, "stands upright again"),
+        ] {
+            assert_eq!(
+                list.reads_to_turn(rows / 2, degrees),
+                1 + read,
                 "one of {rows} rows {named}"
             );
         }
@@ -736,11 +783,11 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
         let list = ListScene::showing(&[ROW], &over);
         assert_eq!(list.bounds().bounds, Bounds::Finite(kept), "{named}");
     }
-    // How far a blur reaches is told on the surface, so of one the clip cuts it keeps itself whole.
+    // Of a blur the clip keeps what of its reach lies in it.
     let window = Rect::from_ltrb(50.5, -40.0, 300.0, 90.0);
     for (sigma, kept) in [
         (0.0, Rect::from_ltrb(50.5, 0.0, 100.0, 20.0)),
-        (3.0, window),
+        (3.0, Rect::from_ltrb(50.5, -10.0, 110.0, 30.0)),
     ] {
         let clip = Effect::from(ClipRectLayer::hard_edge(window));
         let list = ListScene::blurring(&[ROW], &[clip], &[sigma]);
@@ -749,6 +796,7 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
     let turned_by_a_leader = Effect::from(FollowerLayer::new(LayerLink::new()));
     let follows = ListScene::showing(&[ROW], &[turned_by_a_leader, clip_from(100.5)]).bounds();
     let turns = ListScene::showing(&[ROW], &[turned(), clip_from(100.5)]).bounds();
+    let beside = (follows.turned, turns.turned);
     let (Bounds::Finite(follows), Bounds::Finite(turns)) = (follows.bounds, turns.bounds) else {
         panic!("{follows:?} and {turns:?} are bounded");
     };
@@ -756,6 +804,77 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
         follows.expand(1e-9).contains_rect(&turns) && turns.expand(1e-9).contains_rect(&follows),
         "a follower's turn keeps of the clip what the same turn keeps: {follows:?}, {turns:?}"
     );
+    // A turn over the clip changes nothing it keeps: how far a turned pixel stands beside that is
+    // told in pixels.
+    let strip = Rect::from_ltrb(100.5, 0.0, 101.5, 20.0);
+    let strip = Matrix4::rotation_z(0.3).transform_rect(&strip);
+    assert!(
+        strip.expand(1e-9).contains_rect(&turns) && turns.expand(1e-9).contains_rect(&strip),
+        "{turns:?} is not the turned strip {strip:?}"
+    );
+    assert_eq!(beside, (0.5, 0.5), "half a pixel under a turn at rest");
+}
+
+/// How far a turned pixel can stand beside what a clip left is kept beside the bound in device
+/// pixels, so no scale above the node says anything of it: half a pixel for a turn that scales both
+/// axes alike, more under a map that stretches one direction more than another, and as much under a
+/// track that turns as at the worst of its angles.
+pub(crate) fn how_far_a_turned_pixel_stands_is_kept_in_pixels() {
+    let scaled =
+        |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
+    let spinning = || {
+        let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+        let start = TrackTime::from_nanos(5_000_000);
+        let angle = SpringTrack::try_released(
+            spring,
+            start,
+            TrackSample {
+                value: 0.0,
+                velocity: 0.0,
+            },
+            1.0,
+            0.001,
+        )
+        .expect("a spring track");
+        let track = TransformTrack::rotation(angle.into(), Point::ZERO);
+        Effect::from(TransformLayer::tracked(Matrix4::IDENTITY, track))
+    };
+    let clip = || {
+        Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
+            50.5, 0.0, 300.0, 20.0,
+        )))
+    };
+    let magnified = || {
+        let filter = ImageFilter::try_magnify(Point::ZERO, 3.0).expect("a finite magnifier");
+        Effect::from(ImageFilterLayer::new(filter))
+    };
+    for (named, over, pixels) in [
+        ("upright", vec![scaled(4.0, 1.0), clip()], 0.0),
+        ("a turn", vec![turned(), clip()], 0.5),
+        ("a turn of what a clip did not cut", vec![turned()], 0.5),
+        (
+            "a thumbnail of a turn",
+            vec![scaled(0.1, 0.1), turned(), clip()],
+            0.5,
+        ),
+        (
+            "a turn stretched",
+            vec![scaled(4.0, 1.0), turned(), clip()],
+            2.0,
+        ),
+        ("a turn over a turn", vec![turned(), turned(), clip()], 1.5),
+        ("a turn under a clip", vec![clip(), turned(), clip()], 0.5),
+        ("a turn magnified", vec![magnified(), turned(), clip()], 1.5),
+        ("a track that turns", vec![spinning(), clip()], 0.5),
+        (
+            "a track over a turn",
+            vec![spinning(), turned(), clip()],
+            1.5,
+        ),
+    ] {
+        let list = ListScene::showing(&[ROW], &over);
+        assert_eq!(list.bounds().turned, pixels, "{named}");
+    }
 }
 
 /// A page boundary holding a card boundary holding a badge boundary, each

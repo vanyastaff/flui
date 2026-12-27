@@ -146,9 +146,9 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
 //
 // A gradient reaches this shader as a `Shader` on a fill `Paint`:
 // `Canvas::draw_rect(rect, &Paint::fill(..).with_shader(Shader::linear_gradient(..)))`.
-// `batches/gradients.rs::dispatch_shader_rect` converts the shader's absolute
-// `from`/`to` to rect-local pixels and records one `LinearGradientInstance`
-// with the rounded rect's per-corner radii.
+// `packed_geometry` (`record/batches/gradients/geometry.rs`) turns the shader's absolute
+// `from`/`to` into the coefficients of the parameter from the corner of the rect, and
+// `dispatch_shader` records one `LinearGradientInstance` with the per-corner radii.
 
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {

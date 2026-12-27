@@ -430,7 +430,7 @@ impl PartsBuilder {
 
     /// Puts the children in the order of their slots, the order a lazy sliver paints its
     /// children in: the element tree attaches them in any order, not the order of their logical
-    /// indices (`SparseChildren` in `flui-view` stamps each child's index and keeps no insertion
+    /// indices (`LazyChildren` in `flui-view` stamps each child's index and keeps no insertion
     /// cursor). The slivers that sort show each slot once, so the sort needs no
     /// stability and asks the heap for no scratch. Children shown in slot order already are one
     /// inline part, which needs nothing.

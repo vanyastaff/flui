@@ -88,14 +88,20 @@ pub(super) fn feed_host_faces(
         } else {
             None
         };
+        // A face is judged against the faces before it in its source too: a
+        // collection file that holds one weight of the bundled family twice
+        // is skipped, as a second file holding it is.
         if let Some(faces) = &faces
-            && !faces.iter().all(|face| face.joins(&held))
+            && !faces
+                .iter()
+                .enumerate()
+                .all(|(index, face)| face.joins(&held, &faces[..index]))
         {
             continue;
         }
         register_source(collection, &source.data);
         fed += 1;
-        for face in faces.into_iter().flatten() {
+        for face in faces.iter().flatten() {
             if let Some(HeldFamily::Embedded(attributes)) = held.get_mut(&face.family) {
                 attributes.push(face.attributes);
             }
@@ -146,11 +152,14 @@ fn register_source(collection: &mut parley::fontique::Collection, data: &HostDat
 /// a host face of the same family to join it.
 pub(super) enum HeldFamily {
     /// Every face is a text face this build embeds (the bundled Roboto):
-    /// a host face joins when it is SemiBold (600) or heavier and its width,
-    /// style and weight (a variable face's default instance's) are none of
-    /// these. A weight synthetic bold would otherwise draw takes the host's
-    /// designed face, and text below SemiBold stays the bundle's on every host
-    /// (ADR-0451).
+    /// a host face joins when it is SemiBold (600) or heavier, a face of the
+    /// family has its width and style, and none has its width, style and
+    /// weight (a variable face's default instance's). A weight synthetic bold
+    /// would otherwise draw takes the host's designed face, and text below
+    /// SemiBold stays the bundle's on every host (ADR-0451). fontique matches
+    /// width and style before weight, so a face of a width or style the family
+    /// lacks would serve every request of it: a host Bold Italic would paint
+    /// Regular italic text bold.
     Embedded(Vec<parley::fontique::Attributes>),
     /// A family with a face the application registered, which keeps the
     /// faces it chose, or an icon family FLUI embeds: no host face joins. A
@@ -184,23 +193,35 @@ fn is_embedded_text_face(source: &parley::fontique::SourceInfo) -> bool {
 pub(super) struct HostFace {
     /// The face's family name, lowercased as the feed's table keys it.
     family: String,
-    attributes: parley::fontique::Attributes,
+    pub(super) attributes: parley::fontique::Attributes,
 }
 
 impl HostFace {
     /// Whether this face may join `held`: its family is not held, or is a
-    /// [`HeldFamily::Embedded`] it adds a SemiBold or heavier face to.
+    /// [`HeldFamily::Embedded`] it adds a SemiBold or heavier face to, which
+    /// neither the family nor a face `earlier` in its source already has.
     #[expect(
         clippy::disallowed_types,
         reason = "the feed's table, keyed by family names that come from font files"
     )]
-    pub(super) fn joins(&self, held: &std::collections::HashMap<String, HeldFamily>) -> bool {
+    pub(super) fn joins(
+        &self,
+        held: &std::collections::HashMap<String, HeldFamily>,
+        earlier: &[HostFace],
+    ) -> bool {
         match held.get(&self.family) {
             None => true,
             Some(HeldFamily::Closed) => false,
             Some(HeldFamily::Embedded(attributes)) => {
-                self.attributes.weight.value() >= crate::glyphs::Synthesis::BOLD_THRESHOLD
-                    && !attributes.contains(&self.attributes)
+                let own = self.attributes;
+                own.weight.value() >= crate::glyphs::Synthesis::BOLD_THRESHOLD
+                    && attributes
+                        .iter()
+                        .any(|held| held.width == own.width && held.style == own.style)
+                    && !attributes.contains(&own)
+                    && !earlier
+                        .iter()
+                        .any(|face| face.family == self.family && face.attributes == own)
             }
         }
     }

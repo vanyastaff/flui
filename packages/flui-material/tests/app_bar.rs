@@ -11,7 +11,7 @@ use flui_objects::RenderPhysicalModel;
 use flui_protocol::wire::Role;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{PageHandle, Routable, Router, RouterHandle, Text};
+use flui_sdk::widgets::{PageHandle, Restore, Routable, Router, RouterHandle, Text};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 // ── Implied leading: a BackButton synthesized when the route can pop ──
@@ -65,7 +65,7 @@ pub fn tapping_the_implied_back_button_pops_the_route() {
         }
     };
     let mut t = Tester::mount_in(
-        Router::from_stack(vec![Screen::Home, Screen::Details], pages).expect("a non-empty stack"),
+        Router::new(Screen::Home, pages).restore(Restore::new(vec![Screen::Home, Screen::Details])),
         TestWindow::new(WindowSpec::new(400, 800)),
     );
     t.settle();
@@ -168,6 +168,37 @@ pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
         "the action is at the left edge"
     );
     t.finish();
+}
+
+/// With no title the actions still stand at the end edge, in both directions and with or
+/// without a leading slot.
+pub fn actions_without_a_title_stay_at_the_end_edge() {
+    use flui_sdk::foundation::TextDirection;
+    use flui_sdk::widgets::{Directionality, SizedBox};
+
+    for (direction, end) in [(TextDirection::Ltr, 360.0), (TextDirection::Rtl, 0.0)] {
+        for leading in [false, true] {
+            let bar = AppBar::new().actions(vec![
+                SizedBox::new(40.0, 40.0).child(Text::new("Act")).boxed(),
+            ]);
+            let bar = if leading {
+                bar.leading(Text::new("Lead"))
+            } else {
+                bar
+            };
+            let mut t = Tester::mount_in(
+                Directionality::new(direction, Theme::new(ThemeData::light(), bar)),
+                TestWindow::new(WindowSpec::new(400, 64)),
+            );
+            let action = t.rect(&find::text("Act"));
+            assert_eq!(
+                (action.x, action.width),
+                (end, 40.0),
+                "{direction:?}, leading: {leading}"
+            );
+            t.finish();
+        }
+    }
 }
 
 /// The title is the screen's top-level heading: a screen reader announces it

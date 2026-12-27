@@ -158,8 +158,12 @@ fn probe(name: &'static str, child: impl IntoView) -> Semantics {
 fn bounds(t: &mut Tester, name: &str) -> Rect {
     let named = t
         .frame()
-        .read_all::<RenderSemanticsAnnotations, Option<String>>(|annotations| {
-            annotations.configuration().identifier().map(str::to_owned)
+        .read_all::<Mounted<RenderSemanticsAnnotations>, Option<String>>(|annotations| {
+            annotations
+                .configuration()
+                .configuration()
+                .identifier()
+                .map(str::to_owned)
         })
         .into_iter()
         .filter(|(_, identifier)| identifier.as_deref() == Some(name))

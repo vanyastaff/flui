@@ -1421,7 +1421,12 @@ panic reaches the caller. Unmounting the area removes its route.
 
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
-and down. The overlay's `AnchoredPlacement` places it: inside the overlay
+and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
+window, on the monitor the anchor is on, where the window reports its screen, or where the compositor
+puts it, where one does and the window reports its output, the route then going
+as the window moves, is resized or leaves the screen, as that monitor goes, or as the user presses in
+another window (ADR-0536 §9);
+elsewhere inside the overlay
 less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
 trailing edge where it would run past the area, over the anchor where there
 is no room under it, and, with room on neither side, at its full size on the
@@ -1716,12 +1721,23 @@ the two intent types and an ancestor mapping never replaces them.
 
 ### Text from outside keeps the line breaks the field takes
 
-**Choice:** a paste and assistive technology's text pass one function
-(`admitted`, `editable_text/line_keys.rs`): a field of one line drops `\r` and
+**Choice:** a paste, assistive technology's text and what an input method writes pass one
+function (`admitted`, `editable_text/line_keys.rs`): a field of one line drops `\r` and
 `\n`, and a field of many lines stores each `\r\n` and `\r` as `\n`, so one
-Backspace removes a break whatever system the text came from. **Tests:**
+Backspace removes a break whatever system the text came from. An input method's session keeps
+its own offsets to its end: the store admits the breaks as it writes the session back, and the
+platform then hears of the text the field holds. **Tests:**
+`an_input_method_brings_only_the_breaks_the_field_takes`,
 `a_paste_keeps_its_breaks_in_a_field_of_many_lines`,
 `a_screen_reader_reads_and_writes_a_field_of_many_lines`.
+
+### An obscured field is one word
+
+A word key, a double tap and a long press in an obscured field take its whole text for one word:
+a stop or a selection inside it would show where the words of a password begin and end.
+**Tests:** `word_keys_show_no_word_of_an_obscured_field`,
+`a_double_tap_in_an_obscured_field_selects_all_of_it`,
+`a_long_press_in_an_obscured_field_selects_all_of_it`.
 
 ### An obscured field copies nothing
 
@@ -2134,7 +2150,9 @@ before the focused one would move the focused node to another element. **Tests:*
 moments that would schedule a build: `did_change` (a user edit),
 `init_state` (mount), `did_update_view` (reconfiguration), a field joining an
 `Always` form, the field's focus wrapper losing focus, and the form's
-`validate()`/`reset()`. A field whose shown error changed schedules its own
+`validate()`/`reset()`. A parent's rebuild updates the form before its fields, so the
+form's pass still asks the old validators, and each field asks again under the form's
+mode once it holds its new configuration. A field whose shown error changed schedules its own
 rebuild through the `RebuildHandle` it took in `init_state`. A form `reset()`
 defers the form-level autovalidation to the end of its loop, so it runs once
 after `reset`. A field is always wrapped in its unfocus
@@ -2146,7 +2164,8 @@ this.
 
 **Tests** (`tests/form.rs`): `validate_shows_the_validator_error_and_revalidating_a_valid_value_clears_it`,
 `reset_restores_initial_values_and_clears_errors_and_interaction` (an edit
-after a reset validates again under `OnUserInteraction`). Frames are driven with
+after a reset validates again under `OnUserInteraction`),
+`a_reconfigured_field_is_validated_by_its_forms_mode`. Most frames are driven with
 `tick`, which does not dirty the root, so a field that stored its error
 without scheduling a rebuild fails the first one. The remaining autovalidate
 modes — `OnUserInteraction` validating only after the first edit, the same
@@ -3546,16 +3565,20 @@ narrows it: a pop result is typed and stays on the owner thread. There are no
 named routes (ADR-0330 §4): a page an application navigates to is a value of
 its `Router`'s route type, and a value the page needs travels in that value.
 
-**Choice:** every caller-supplied result is either delivered to a route or
-reported exactly once, and dropped outside any guard. Its `Drop` is user code,
+**Choice:** every result a caller supplies is delivered to a route, handed back
+(`PageHandle::maybe_pop_with`), or reported exactly once and dropped outside any guard. Its `Drop` is user code,
 and user code that runs under the history borrow and re-enters the navigator
 panics on a second borrow. `warn` when there was no route to deliver to; `error`
-when a route received it and the type did not match its `Output`.
+when a route received it and the type did not match its `Output`. An application's
+handles pop a page of a
+Router with a value of its declared type alone, so one nobody waits
+for is dropped there, not reported.
 
 The undelivered paths are not the edge cases a reader expects: an empty stack,
 a top mid-exit-transition, a target already completed, an id belonging to
 another navigator, an unmounted handle, a user `Route::did_pop` returning
-`false`, `maybe_pop_with` under a `PopScope` veto (which reports *handled*
+`false`, the testing `NavigatorHandle::maybe_pop_with` under a `PopScope` veto
+(which reports *handled*
 while discarding), and `maybe_pop` on a lone route. That last one is the
 commonest stack shape: a lone present route's disposition is `Bubble`
 (`RoutePopDisposition`, from `pop_disposition_of_top`), so the bottom-most route
@@ -3581,6 +3604,25 @@ observers" records.
 **Choice:** `apply` runs step 0 — everything the flush owes user
 code, including deferred `PopScope` effects — before step 1 delivers to observers.
 So a `PopScope` callback runs **before** `NavigatorObserver.didPop`.
+
+A `PopScope<T>` hears the value the page leaves with, lent as `&T` (ADR-0443
+§6), before the page's result completes. The scopes of one pop are the leaving
+route's, and, for a shell that leaves with its run's last entry, those of the
+pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
+too. A `go` that takes a whole run off tells the shell's scopes alone
+([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)). Each runs under
+one `FirstPanic`, so a scope that panics keeps neither the next one nor the
+result from its turn. A scope of another type than its page returns hears no
+value and is logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
+
+A page's scopes hear one pop at a time (`navigator/maybe_pop.rs`). While they
+do, the page is marked, and what a callback does to that page waits or is
+refused: a pop of it leaves at once and is told, and its result completed, when
+the scopes have returned; `maybe_pop` answers `false` and `maybe_pop_with`
+`Busy`. A refusal is told by the one who asked, after `mutate` released the
+history, with the value lent; a panic of its callbacks comes back beside the
+value from `maybe_pop_with` and unwinds from `maybe_pop`. Pinned by
+`tests/pop_scope/maybe_pop_with.rs`.
 
 **Re-entrancy is permitted.** Refusing a synchronous navigation from inside the
 callback would mean never having to sequence the interleaving; FLUI permits it,
@@ -3670,9 +3712,10 @@ page gives the focus back to the element that opened it
 location read in place for a parent's `#[nest]`, and `__nest_site`, which the derive
 writes and a hand-written impl leaves at their defaults) and keeps its stack
 of `R` itself; the parser and delegate are the route type. The page per value
-is a `PageRoute<()>` named with the value's path, on a `Navigator` the router
-builds, so transitions, heroes and `PopScope` are unchanged. The router's build
-places a private inherited `RouterScope<R>` above that navigator, and
+in no run (below) is a `PageRoute<()>` named with the value's path, on a
+`Navigator` the router builds, so transitions, heroes and `PopScope` are
+unchanged. The router's build places a private inherited `RouterScope<R>` above
+that navigator, and
 `Router::<R>::of(&dyn BuildContext)` resolves the **nearest** `Router<R>` through
 it with a dependency, Flutter's `GoRouter.of(context)`; a lifecycle context
 upcasts to a build context, so a state resolves it the same way. A handle
@@ -3706,13 +3749,226 @@ platform opens reaches it the same way: `UiRuntime::open_url` hands it an
 admitted URL's path as a `Go`. A URL opened before the first frame is
 held in the slot, and the Router that registers first takes it in
 `create_state` and opens on its `back_stack`; a location no route matches
-keeps the initial stack and reaches `on_unknown` from a post-frame callback,
+keeps the restored stack or the floor's and reaches `on_unknown` from a post-frame callback,
 where the hook may navigate. The first frame that builds a tree drops a
 location nobody took.
 
 **Pinned by:** the `url_owner::` rows of `router_and_widgets_app`
 (`tests/url_owner.rs`), through `HeadlessHost::navigate` and
 `HeadlessHost::open_url`.
+
+### A nested route is a run of the one stack, shown by an `Outlet`
+
+**Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
+entry carries an `EntryKey` and the `RunKey`s of the runs that hold it
+(`src/router/run.rs`), minted by the Router's `IdMint`s: a run is a maximal
+sequence of consecutive entries of one `#[nest]` variant with one printed
+prefix, so two equal values are two entries and two equal runs are two runs.
+A prefix without parameters is compared by its variant alone, with nothing
+printed. An entry added next to a run of its variant and prefix takes that
+run's key; one that starts a run mints a key and a `RunRecord` (its depth,
+the `Outlet` that shows it and the `Outlet`s waiting for it), recorded when the edit commits.
+The Router's state owns the one map of what each page shows,
+`pages: RouteId -> Shown` (`Entry(EntryKey)` or `Shell(RunKey)`), for its own
+navigator and every `Outlet`'s; an `Outlet` holds its navigator, its page
+function and its transitions and no copy of the stack.
+
+A run whose child type has `#[nest]` variants holds runs of its own: an entry
+carries one `RunKey` per level, outermost first, and the navigator at depth `d`
+shows its page at that depth, the shell of its run there or the entry itself.
+The levels meet through `src/router/level.rs`: an entry's value crosses them
+erased, each `NestLevel` is the `LevelHost` of the level below it, and the
+Router answers them by `RunKey`, so no code names two levels' types beyond a
+parent and its child.
+
+A `#[nest("/prefix", branches)]` run is of one branch of its child at a time
+(ADR-0443 §4, `src/router/parked.rs`). The Router's state owns the entries of
+the others, `parked`, each under its branched run's `RunKey`, with the keys
+and the runs they had on the stack. An edit computes the stack it makes with
+the entries of both branches and takes out those that another branch hides
+before it builds a page, so a page that fails to build parks nothing; the commit then
+drops what is parked for the branch it shows and for a run that left. An
+entry's `RunRecord` and awaited result stay while it is parked. The runs
+inside a parked run may be branched and have parked runs of their own: those
+are held by the entries of the outer one, and leave with them. Nothing on a
+navigator reads `parked`, so no Back, pop or `can_pop` sees it; a handle of a
+parked run reads its entries and refuses edits as `NotCurrent`.
+**Pinned by:** `tests/branches.rs`.
+
+The outer navigator places one page per entry in no run and one shell per
+run, built from the run's bottom entry by the Router's page function under a
+crate-private inherited `RunScope`. An `Outlet<C>` registers for the run of
+the nearest `RunScope` in `init_state`, and again in
+`did_change_dependencies` when the scope names another run; the build that
+mounts the `Outlet`'s navigator seeds one page per entry of the run on it, from
+the entries as they are then, so a deep link opens the shell and its run in one
+frame, and
+an edit made before that build moves entries alone. An `Outlet` of
+another child type or under no shell shows nothing and is reported once
+with `tracing::error!`; so is a shell that mounts no `Outlet` at all by the end of the
+frame that first lays it out (a covered shell is not laid out, and a
+`LayoutBuilder` in it has built nothing), whose run stays on the stack. A second `Outlet` for a run shows nothing and waits
+in the run's record: when the `Outlet` that shows the run leaves, the run
+passes to the newest one still mounted, whose next build mounts its navigator.
+
+An edit builds every page it adds first, then commits the entries, then
+brings each navigator to what they say it shows (`src/router/placement.rs`):
+user code that panics while a page is built (a route's `Clone`, `to_path` or
+label) leaves the stack and the pages as they were, though the popups `replace`
+and `go` pop first are gone. A page's scope or a popup's that panics as it
+leaves cuts the sync of its navigator and of those after it short: each stays
+marked `Follows::Behind`. The next edit, a `go` to the same location
+included, ends them all, and a system Back that takes such a page off does no
+more. What an edit retires (entries, runs, the results no page completes)
+runs user code too: it drops after the navigators follow, or in the unwind of
+a sync that was cut short. A scope may also navigate as its page
+leaves: the sync reads the entries again after each page. The pages shared
+from the bottom stay, one added on top is pushed, a replaced top page is
+replaced, pages above the shared part pop, and any other change replaces the
+tail. A push that continues runs of the top entry is a page of the innermost
+one's `Outlet`, and the shells stay; the popups above them are popped first. A replacement
+continues the run of the entry below the one it replaces, so a replaced
+bottom entry takes its shell with it. A pop a navigator makes reaches the
+stack through the Router's observer on that navigator: an `Entry` page
+forgets its entry, a `Shell` page every entry of its run. A Router pop takes
+a popup before the run's top entry: one on the outer navigator, then one on an
+`Outlet`'s, outermost first. A Back
+descends into the `Outlet`'s navigator as into any navigator built in a
+page, so it pops the run's top entry first and the shell with the run's
+last. A page on a navigator built in another page is current only while
+that page is current, up to the outermost navigator, so a page of a covered
+run does not pop itself.
+
+**Pinned by:** `tests/outlet.rs`:
+`a_run_shows_one_shell_on_the_outer_navigator_and_its_entries_in_the_outlet`,
+`pushing_a_value_that_continues_the_top_run_adds_an_inner_page`,
+`pushing_another_variant_starts_a_new_outer_page`,
+`two_runs_with_equal_bottoms_are_two_runs`,
+`a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame`,
+`popping_an_inner_page_forgets_its_entry`,
+`a_router_pop_takes_the_runs_top_entry_and_keeps_the_shell`,
+`a_router_pop_takes_a_popup_on_the_outlets_navigator_first`,
+`back_pops_the_run_top_entry`, `a_page_of_a_covered_run_does_not_pop_itself`,
+`a_push_into_a_run_dismisses_the_popups_above_its_shell`,
+`replacing_an_inner_entry_keeps_the_shell`,
+`replacing_the_top_run_with_a_value_of_the_run_below_joins_it`,
+`replacing_a_runs_bottom_entry_replaces_its_shell`,
+`a_go_that_leaves_a_run_moves_both_navigators`,
+`a_go_whose_page_fails_to_build_changes_nothing`,
+`a_push_into_a_run_no_outlet_placed_yet_resolves_to_its_value`,
+`a_run_left_while_its_outlet_is_mounted_starts_again_with_a_new_one`,
+`an_outlet_takes_a_new_page_function_to_its_pages`,
+`an_outlet_remounted_places_its_run`,
+`an_outlet_replaced_in_one_build_keeps_its_run_shown`,
+`a_run_handed_over_while_a_page_fails_to_build_is_whole_after_the_next_edit`,
+`a_go_whose_route_navigates_while_its_page_is_built_keeps_its_run_shown`,
+`a_push_whose_route_leaves_the_run_while_its_page_is_built_starts_a_run`,
+`a_page_of_a_run_builds_again_when_its_shell_is_uncovered`,
+`a_second_outlet_for_one_run_shows_nothing`,
+`an_outlet_under_no_shell_shows_nothing`,
+`an_outlet_of_another_child_type_shows_nothing`,
+`an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries`,
+`a_shell_that_mounts_no_outlet_is_reported_once`,
+`a_covered_shell_is_asked_for_its_outlet_once_uncovered`,
+`an_outlet_whose_page_fails_to_build_hands_its_run_back`,
+`an_outlet_moved_to_another_shell_shows_that_run_alone`,
+`a_popup_that_navigates_as_an_edit_dismisses_it_is_followed`,
+`a_push_whose_route_opens_an_equal_run_while_its_page_is_built_joins_it`,
+`perf_a_nested_push_allocates_no_more_than_a_flat_push`; and, for the levels
+below the first, every test of `tests/run_depth.rs`.
+
+### A run's handle edits that run through the outer Router
+
+**Choice:** `RouterHandle<R>` holds an `Rc<dyn StackCore<R>>`
+(`src/router/stack_core.rs`), so one type serves both levels (ADR-0443 §2).
+The Router's own core is `RouterShared<R>`; a run's is the `NestLevel` its
+`#[nest]` variant builds, the same object the run's `Outlet` registers with.
+A shell page is built under two scopes, `RunScope` for the `Outlet` and
+`RouterScope<C>` for `Router::<C>::of`, so the shell's own controls and every
+page of the run resolve the run's handle.
+
+A run's core keeps no stack. It reads the entries its `RunKey` holds, and an
+edit wraps the child in the run's variant with the run's prefix parameters
+and runs the outer Router's edit `within` the run (`src/router/edit.rs`): one
+`Editing` span, one announcement, one commit. Within a run a value
+stays in it whatever is replaced, so a replaced bottom entry keeps the shell
+page, and `ShellRoute` reads the bottom from the stack at each build, so an
+outer edit that moves it reaches the shell too; the outer Router's `replace`
+of a bottom entry starts a run, as before. A run that does not hold the top
+entry answers `NotCurrent`, checked again after each point that ran user
+code, and one that has left answers `Disposed`, its reads the route its shell
+was last built from. A run's listener is the outer Router's, filtered by the
+keys of the run's entries.
+
+**Rejected:** a `RouterHandle` generic over its outer route type, which every
+page of a nested flow would have to name; and one that pushes a value over the
+entry above the run, which would open a page of a flow the user has left.
+
+**Pinned by:** `tests/nested_router.rs`:
+`a_nested_handle_edits_its_own_run`,
+`a_nested_push_delivers_its_pages_result`,
+`a_nested_handle_under_another_entry_is_not_current`,
+`two_nests_of_one_child_type_edit_their_own_runs`,
+`a_replaced_bottom_entry_keeps_its_shell_which_follows_it`,
+`a_nested_go_reconciles_its_run_alone`,
+`popping_a_runs_last_entry_takes_its_shell`,
+`a_run_opened_again_is_not_the_one_a_handle_names`,
+`a_nested_edit_dismisses_the_popup_above_its_shell`,
+`a_nested_edit_whose_popup_covers_the_run_moves_nothing_more`,
+`a_nested_go_that_leaves_the_bottom_entry_keeps_its_shell_which_follows_it`,
+`a_run_brought_back_under_a_new_shell_is_followed_by_that_shell`,
+`a_shell_follows_the_bottom_an_edit_made_across_another_leaves`,
+`a_pop_whose_catch_up_covers_the_run_moves_nothing_more`,
+`a_nested_edit_from_build_is_refused`,
+`an_edit_whose_route_covers_the_run_moves_nothing_more` and
+`a_nested_handles_listener_hears_of_its_run_alone`.
+
+### A page of a run goes back through the Router's stack, not its navigator's
+
+**Choice:** a navigator knows its own routes alone, so what lies below its
+bottom page, and above the page an `Outlet` is built in, is the Router's to
+answer. The Router implements the crate-private `PageStack`
+(`src/navigator/page_stack.rs`, `src/router/page_stack.rs`) and sets itself,
+weakly, on the outer navigator and on the navigator of each `Outlet` that
+shows a run. `PageHandle::can_pop`, `maybe_pop`, `pop` and `pop_with` ask it
+first for a route it placed; a popup stays its navigator's own.
+
+A page stands for its entry, a shell page for every entry of its run
+(ADR-0443 §2). `can_pop` is whether an entry lies below the topmost one the
+page stands for. A pop acts while that one is the top of the stack and takes
+it alone, on the navigator that shows it, so the shell leaves with its run's
+last entry. A navigator runs the scopes of a page it pops before the Router
+hears of the pop, and such a scope may pop again, so a pop first forgets the
+entries whose pages have left. `maybe_pop` asks the scopes of the entry's page
+first and those of the shell for the last entry. A system Back does the same:
+where the page on top of a navigator is not the top entry's own (a shell whose
+`Outlet` is hidden, an entry not placed yet), the Router pops in its place. A
+swipe over a page is admitted, at its start and at its release, while the page
+stands for one entry and the page inside its `Outlet` lets it leave; at its
+release no popup may cover the page either, on any navigator; a release
+refused then settles the page back. When a run at the bottom of the stack gains its
+second entry or loses it, the pages that show its shells build again, since the shell's back
+button follows an entry its own navigator never hears of.
+
+**Rejected:** a count of local-history entries kept on the shell's route: a
+second copy of the run's length, stale after any edit that forgets it.
+
+**Pinned by:** `tests/run_back.rs`:
+`the_runs_bottom_page_can_pop_when_back_would_pop_the_shell`,
+`each_way_back_takes_one_entry_and_the_shell_with_the_last`,
+`a_scope_of_the_shell_refuses_the_back_that_would_take_the_shell`,
+`a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell`,
+`an_entry_no_outlet_placed_goes_back_alone`,
+`a_page_pops_from_the_scope_of_the_page_that_leaves_above_it`,
+`a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it`,
+`a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time`,
+`a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden`,
+`the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries`,
+`a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing`,
+`a_swipe_whose_shell_gains_an_entry_settles_back`,
+`a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first`,
+`an_entry_of_the_shells_own_history_waits_for_the_runs_last_page` and
+`a_swipe_takes_one_entry_wherever_it_starts`.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
 
@@ -3723,11 +3979,18 @@ places a crate-private inherited `PageScope` above its barrier and page, so
 that route, Flutter's `ModalRoute.of(context)`. The handle is bound to its
 route id, not to the top of the stack: `maybe_pop`, `pop` and `pop_with` act
 only while their route is current, so a callback that fires after a popup
-covered its page does not pop the popup. `can_pop` is whether a present route
+covered its page does not pop the popup. `can_pop` is, for a route no Router placed, whether a present one
 sits below the handle's and popping would not take a Router's last page.
-`push_popup` pushes a `PopupRoute` on the route's navigator; while the UI
-runtime builds, and once the route has left its navigator, it disposes the
-popup unpushed and answers `PageError`.
+`push_popup` pushes a `PopupRoute` on the route's navigator, or, from a page
+on an `Outlet`'s navigator, on the Router's outer one, above the shell: the
+barrier covers what the shell draws beside the `Outlet`, and the rules that a
+popup covers the page, goes first and leaves with an edit are those of any
+popup over an outer page. The popup is built there, so what the shell provides
+(a theme, the run's `Router::<C>::of`) does not reach it. Popup and context menus stay on the nearest
+navigator, whose overlay they are placed in, as Flutter's `showMenu` does by
+default. While the UI runtime builds, once the route has left its
+navigator, and once its run has left the stack though its shell still runs its
+exit, `push_popup` disposes the popup unpushed and answers `PageError`.
 
 A `PageHandle` and a `RouterHandle` hold the navigator weakly; the `Router`'s
 state is the one strong owner beside the `Navigator` view it builds. The
@@ -3745,27 +4008,37 @@ seed (`push_replacement[_with]`, `push_and_remove_until`, `seed_initial`)
 refuse every route, a popup included, because what they remove or place
 beneath belongs to the Router. They cannot return a `Result` without a public
 signature change, so a refusal disposes the route unpushed, returns a
-`RouteResult` already complete with `Ok(None)`, logs `tracing::error!` with the
+`RouteResult` already complete with `None`, logs `tracing::error!` with the
 reason, and fails a `debug_assert!`. Every pop the navigator makes — a
 `PageHandle`'s, a back gesture's, a barrier's — reaches the Router's stack
 through an internal `NavigatorObserver`, so the location follows it.
 
 **Pinned by:** `popup_routes_are_admitted_and_leave_the_location_alone`,
 `page_handle_pops_only_its_own_route`, `page_handle_can_pop_follows_the_route_below`,
-`a_popup_pushed_from_a_page_resolves_to_its_value` and
-`an_app_dropped_with_a_popup_open_frees_its_builder`. A `PageRoute` pushed
+`a_popup_pushed_from_a_page_resolves_to_its_value`,
+`an_app_dropped_with_a_popup_open_frees_its_builder` and `tests/run_popups.rs`:
+`a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell`,
+`a_popup_of_a_popup_on_the_outlets_navigator_goes_above_the_shell`,
+`each_way_back_takes_the_popup_and_leaves_the_stack`,
+`an_edit_that_moves_an_entry_takes_the_popup_with_it`,
+`the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes`,
+`a_page_that_left_its_outlet_opens_no_popup`,
+`a_page_whose_run_left_opens_no_popup_while_the_shell_goes` and
+`a_swipe_released_under_a_popup_settles_the_page_back`. A `PageRoute` pushed
 through the facade refused as not addressable, and the doors that remove or
 seed refusing even a popup: **Unasserted:** no test pins this.
 
 ### A Router never pops or removes its last page
 
-**Choice:** a Router always has a location. The navigator records the pages
+**Choice:** a Router with a location keeps one. The navigator records the pages
 the Router places, and no pop or removal takes the last present one, whether
 it is on top or beneath a popup: `RouterHandle::pop` answers `Ok(false)`, the
 facade's `pop`, `pop_with` and `remove_route[_with]` answer `false`,
 `maybe_pop` bubbles (as a lone route does), and `pop_until` stops
 there, all with the stack unchanged. A top page that handles the pop itself
-(a local-history entry) still pops, since that removes no page.
+(a local-history entry) still pops, since that removes no page. A run's handle
+follows the same rule over the whole stack: its last entry pops with its
+shell, and at the Router's last page its `pop` answers `Ok(false)`.
 
 **Pinned by:** `router_never_pops_its_last_page` (the handle's `pop`, and the
 facade's `pop` and `pop_with`). `pop_until` stopping at the last page, and the
@@ -3826,6 +4099,59 @@ does not match in full). `go` reconciling only the diverging tail, adding the
 new back stack beneath the new top, and leaving the stack alone for an unknown
 location: **Unasserted:** no test pins this.
 
+### A Router opens on a link, a restored stack or its floor
+
+**Choice:** a Router keeps the value `Router::new` takes, its floor, apart
+from the stack it opens with (ADR-0443 §5). It opens on the stack of the link
+that launched the application, else on the one `Router::restore` was given,
+else on the floor with the pages below it that `Routable::back_stack` derives
+from its path. The top is the application's own floor value, since it may hold
+what its path does not print; a floor whose path does not parse back to it
+opens alone.
+
+**Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
+`a_floor_its_path_does_not_parse_back_to_opens_alone` and
+`an_empty_restore_changes_nothing` (`tests/router.rs`), and
+`a_cold_url_replaces_a_restored_stack` (`tests/url_owner.rs`), of
+`router_and_widgets_app`.
+
+### A Router's guard decides an edit before it moves the stack
+
+**Choice:** `Router::guard` takes one function, asked about each entry an edit
+adds, bottom to top, before the stack or a navigator is touched (ADR-0443 §5).
+`decide` runs it with nothing borrowed and marks the Router as deciding, so an
+edit it makes is `RouterError::InGuard`. `push` and `replace` ask once, and
+again at each redirect; `go_to` asks about the entries the stack does not
+share, and about any it had counted on keeping that a popup's observer took
+out. A redirect restarts the edit at its target, outside the run the edit was
+made within, and `Redirects` ends a chain at a repeat or after five. The page
+at `/`, below every location, is left out when it is not admitted under
+another entry (`leaves_out_root`), so a protected root redirects to a sign-in
+page that opens alone, unless the root is on the stack already: an entry that
+stays is not asked about.
+
+`admit_opening` runs it over what the Router opens with, in `create_state`. What
+it does not admit of a link or a restored stack is cut, or replaced by the
+floor once. When it does not admit the floor the stack is empty: the outer
+navigator shows one page recorded as `Shown::Blank`, which stands for no entry,
+so every read of the stack answers nothing, no pop moves it, and the first
+admitted edit replaces it. `RouterHandle::location` and `current` answer an
+`Option` for that state alone.
+
+`RouterHandle::recheck` asks about the entries that are on the stack
+(`recheck.rs`). Once the guard has answered it commits the cut before any other
+user code runs: a popup's dismissal, the pages that leave, the go to where the
+guard redirects the entry, or the floor. Each popup above the pages that leave
+is dismissed by itself, so one that panics or pushes a page does not keep the
+next. An entry the guard does not admit has thus left the stack whatever
+panics or navigates after that, the outer navigator shows the blank page over
+an empty stack at each sync, and the next edit or recheck takes a page such a
+panic left off the screen. The state keeps the floor the
+Router mounted with, which a refused bottom entry opens. It is not an edit of a
+run, so a covered run's handle may ask.
+
+**Pinned by:** `tests/router_guard.rs` and `tests/router_guard/recheck.rs`.
+
 ### Every Router page scopes a semantics route, and a labelled route names it
 
 **Choice:** a Router page is an addressable screen, so the
@@ -3836,31 +4162,63 @@ route change on every navigation, with no app bar required.
 
 **Unasserted:** no test pins this.
 
-### A Router page's result is typed, owner-local and always delivered
+### A Router page's result is typed by its route, and its entry owns it
 
-**Choice:** `RouterHandle::push_for_result::<T>` returns the page's
-`RouteResult<T>`, a future of `Result<Option<T>, RouteResultError>` over an
-`Rc`/`RefCell` channel, and `RouterHandle::pop_with` delivers the value as a
-`Box<dyn Any>`: neither `T`, the value nor the result is `Send` (ADR-0330 §3).
-A value of another type pops the page and resolves to
-`RouteResultError::TypeMismatch`; the value is dropped and reported outside the
-history borrow. Every exit resolves the result: a value, `Ok(None)` for a page
-that leaves without one (a pop, a replace, a `go` that drops it), and
-`Ok(None)` for every result still pending when the navigator unmounts. Those
-last completions are prepared under the history borrow and run, waking their
-tasks, after it is released, each contained so that a panicking waker or
-observer leaves the rest to complete. Completion does not pop a route: a pop
+**Choice:** a route declares the type its page returns
+(`Routable::result_type`, from `#[route("/x", returns = T)]`, `()` without
+it), and a push or a pop of another type is refused before it moves anything:
+`RouterHandle::push_for_result::<T>` reads the route's type before the guard
+runs, and `pop_with` on a `RouterHandle` or a `PageHandle` reads what is on
+top, a popup's own type included (ADR-0443 §6). `push_for_result` returns a
+`RouteResult<T>`, a future of `Option<T>` over an `Rc`/`RefCell` channel:
+neither `T`, the value nor the result is `Send` (ADR-0330 §3).
+
+The Router holds each awaited result beside its stack, by `EntryKey`
+(`src/navigator/awaited_result.rs`), not in the page: every page of a Router is an
+`EntryPage` that takes no value, so the value it is popped with comes out of
+the history's flush. With the history released, `PageStack::claim_result` takes
+the result out of the entry the page shows before a scope runs, so a scope that
+navigates cannot end it with no value. An
+entry whose `Outlet` has not placed it yet, and one another `Outlet` takes
+over, thus deliver their value, and a run handle's replacement of its bottom entry,
+which keeps its shell page, ends the replaced entry's result. A value nobody
+awaits, a plain `push` or a redirect to a page of another type, is dropped in
+silence once the pop is told, so a `Drop` that navigates finds the stack
+without the entry.
+
+Every exit resolves the result: a value, or `None` for an entry that leaves
+without one (a pop, a replace, a `go` that drops it, an unmount), and for a
+push the guard redirected to a route of another type. A popup's result stays
+in its route until it leaves, and then travels in the flush's outcome as a
+page's does (`LeavingResult`). `NavigatorShared::apply` completes both last,
+after the scopes, the observers and the disposals of that flush, so the waker of
+a waiting task may navigate. What a flush owes is the history's, so a route hook
+that panics delays a popup's value to the navigator's next flush. The result of
+a Router's page ends with no value instead when an edit of the Router comes
+before that flush: it finds the page gone and lets its entry go. An unmounted
+navigator completes each still pending after the
+history borrow is released, each contained so that a panicking waker or observer
+leaves the rest to complete. Completion does not pop a route: a pop
 through a handle that outlived the navigator still runs the route's `did_pop`,
 so local history severs what it owes, and a value it carries comes back as
 undelivered.
 
 **Pinned by:** `push_for_result_resolves_to_the_value_the_page_is_popped_with`,
-`a_router_result_of_another_type_is_a_type_mismatch`,
+`push_for_result_of_another_type_is_refused_before_the_push`,
+`pop_with_a_value_of_another_type_keeps_the_page`,
 `a_page_left_without_a_value_resolves_to_none`,
 `an_unmounted_router_resolves_its_pending_results_to_none` and the
 `terminal-result-waker` row of `router_observer_failure_and_terminal_retirement`
 (`crates/flui-widgets/tests/router.rs`), `an_unmounted_navigators_owed_removal_is_severed`
-(`crates/flui-widgets/tests/navigator.rs`), and `tests/ui/route_result_is_not_send.rs` on
+(`crates/flui-widgets/tests/navigator.rs`), `a_result_outlives_the_outlet_that_showed_its_page`,
+`a_waker_of_a_pages_result_may_navigate`,
+`a_value_nobody_awaits_drops_once_its_page_has_left`
+(`crates/flui-widgets/tests/outlet.rs`),
+`a_replaced_bottom_entry_takes_its_result_with_it`
+(`crates/flui-widgets/tests/nested_router.rs`),
+`a_scope_that_pops_again_does_not_lose_the_result`,
+`a_shell_pops_with_a_value_of_the_entry_below_the_one_that_leaves`
+(`crates/flui-widgets/tests/run_back.rs`), and `tests/ui/route_result_is_not_send.rs` on
 `RouteResult`.
 
 ### Navigation commits precede observer effects

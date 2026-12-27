@@ -1394,6 +1394,7 @@ struct RetainedScreen {
     base: flui_layer::RasterBase,
     verdicts: std::collections::VecDeque<SubmitVerdict>,
     drawn: Vec<flui_layer::DamageRegion>,
+    scenes: Vec<flui_layer::SceneVersionId>,
 }
 
 impl RetainedScreen {
@@ -1415,6 +1416,7 @@ impl FrameSink for RetainedScreen {
     ) -> SubmitVerdict {
         self.drawn
             .push(self.base.damage_for(&publication, Self::SURFACE));
+        self.scenes.push(publication.scene.id());
         let verdict = self
             .verdicts
             .pop_front()
@@ -1493,4 +1495,55 @@ fn a_frame_request_whose_content_was_lost_draws_the_whole_window_again() {
         4,
         "the frame shown ended the debt: a plain request draws nothing"
     );
+}
+
+/// A raster side whose image lacks something the next draw of the same scene has, as a glyph
+/// that found no room on its page, asks for that draw: one frame publishes the version the
+/// window shows, not a new one, over the whole window, and none follows it. The raster side
+/// tells a repeat of its request by that version (ADR-0511 §2).
+///
+/// Red-check: mark the tree for repaint in `UiRuntime::redraw_primary_scene`, and the frame
+/// publishes another version; owe the frame there without a wake, and a parked loop draws none.
+#[test]
+fn a_redraw_of_the_held_scene_publishes_the_same_version_over_the_whole_window() {
+    use flui_layer::{DamageRegion, FullReason, ResyncReason};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let host = ManualClock::new();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let woken = Arc::clone(&wakes);
+    let mut runtime = crate::owner_publication::runtime_with_wake_on(
+        Arc::new(move || {
+            woken.fetch_add(1, Ordering::Relaxed);
+        }),
+        flui_scheduler::ClockSource::Manual(host.clone()),
+    );
+    runtime
+        .attach_root_widget(&flui_widgets::ColoredBox::new(
+            flui_painting::styling::Color::rgb(40, 80, 120),
+        ))
+        .expect("mounted root");
+    let mut screen = RetainedScreen::default();
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert!(!runtime.needs_redraw(), "precondition: the tree is settled");
+
+    let before = wakes.load(Ordering::Relaxed);
+    runtime.redraw_primary_scene();
+    assert!(
+        wakes.load(Ordering::Relaxed) > before,
+        "a loop at rest is woken"
+    );
+    assert!(runtime.needs_redraw(), "a frame is asked for");
+    for _ in 0..3 {
+        let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    }
+    assert_eq!(
+        screen.drawn[1..],
+        [DamageRegion::Full(FullReason::Resync(
+            ResyncReason::RasterReset
+        ))],
+        "one frame, over the whole window"
+    );
+    assert_eq!(screen.scenes[1], screen.scenes[0], "the version it shows");
+    assert!(!runtime.needs_redraw(), "no frame follows");
 }

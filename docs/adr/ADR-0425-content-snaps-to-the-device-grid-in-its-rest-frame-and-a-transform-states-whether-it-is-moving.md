@@ -3,7 +3,10 @@
 - **Status:** Accepted (2026-12-09)
 - **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the supersampled tile it names as a target of another density and as a rectangle fill's route: the tile is deleted, and a non-`SrcOver` rectangle fill tessellates into its target's pass, at that pass's sample count (ADR-0454 §3);
   [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
-  for §8's stored bounds only: a node keeps one bound, right under any upright scale
+  for §8's stored bounds only: a node keeps one bound, right under any upright scale;
+  [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md)
+  for §8's paint, with the target, the rows and the Confirmation line that name it: a clip's edge is one
+  unit of the content, and no boundary keeps a factor
 - **Date:** 2026-12-08
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a

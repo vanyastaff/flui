@@ -24,6 +24,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_foundation::PopupId;
+use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
     WindowHandler,
@@ -35,6 +37,8 @@ use flui_platform::{
 pub enum HandlerCall {
     /// [`WindowHandler::input`], with the event.
     Input(PlatformInput),
+    /// [`WindowHandler::popup_input`], with the popup and the event.
+    PopupInput(PopupId, PlatformInput),
     /// [`WindowHandler::state_changed`].
     StateChanged,
     /// [`WindowHandler::frame_requested`], with the request.
@@ -45,6 +49,10 @@ pub enum HandlerCall {
     Closed,
     /// [`WindowHandler::surface_changed`], with the change.
     SurfaceChanged(SurfaceChange),
+    /// [`WindowHandler::popup`], with the popup and what became of it.
+    Popup(PopupId, PopupEvent),
+    /// [`WindowHandler::popup_surface_changed`], with the popup and the change.
+    PopupSurfaceChanged(PopupId, PopupSurfaceChange),
     /// [`WindowHandler::back_requested`].
     BackRequested,
 }
@@ -58,15 +66,22 @@ impl HandlerCall {
 }
 
 /// Compares the kind of call and what it carried, an input by its kind only
-/// (input has no equality of its own).
+/// (input has no equality of its own), and the surface of a popup by whether it came or went.
 impl PartialEq for HandlerCall {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Input(a), Self::Input(b)) => {
                 std::mem::discriminant(a) == std::mem::discriminant(b)
             }
+            (Self::PopupInput(id, a), Self::PopupInput(of, b)) => {
+                id == of && std::mem::discriminant(a) == std::mem::discriminant(b)
+            }
             (Self::FrameRequested(a), Self::FrameRequested(b)) => a == b,
             (Self::SurfaceChanged(a), Self::SurfaceChanged(b)) => a == b,
+            (Self::Popup(id, event), Self::Popup(of, other)) => (id, event) == (of, other),
+            (Self::PopupSurfaceChanged(id, a), Self::PopupSurfaceChanged(of, b)) => {
+                id == of && std::mem::discriminant(a) == std::mem::discriminant(b)
+            }
             (Self::StateChanged, Self::StateChanged)
             | (Self::CloseRequested, Self::CloseRequested)
             | (Self::Closed, Self::Closed)
@@ -87,6 +102,9 @@ struct Reactions {
     closed: Option<Reaction<(), ()>>,
     surface_changed: Option<Reaction<SurfaceChange, ()>>,
     back_requested: Option<Reaction<(), ()>>,
+    popup_input: Option<Reaction<(PopupId, PlatformInput), DispatchEventResult>>,
+    popup: Option<Reaction<(PopupId, PopupEvent), ()>>,
+    popup_surface: Option<Reaction<(PopupId, PopupSurfaceChange), ()>>,
 }
 
 /// A [`WindowHandler`] that records its calls and answers as told: by
@@ -155,6 +173,15 @@ impl RecordingWindowHandler {
         self.reactions.borrow_mut().input = Some(Rc::new(reaction));
     }
 
+    /// Answer each later input of a popup with `reaction`.
+    pub fn react_to_popup_input(
+        &self,
+        reaction: impl Fn(PopupId, PlatformInput) -> DispatchEventResult + 'static,
+    ) {
+        self.reactions.borrow_mut().popup_input =
+            Some(Rc::new(move |(id, event)| reaction(id, event)));
+    }
+
     /// Run `reaction` on each later state change.
     pub fn react_to_state_change(&self, reaction: impl Fn() + 'static) {
         self.reactions.borrow_mut().state_changed = Some(Rc::new(move |()| reaction()));
@@ -196,6 +223,17 @@ impl RecordingWindowHandler {
         self.reactions.borrow_mut().back_requested = Some(Rc::new(move |()| reaction()));
     }
 
+    /// Run `reaction` on each later report of a popup.
+    pub fn react_to_popup(&self, reaction: impl Fn(PopupId, PopupEvent) + 'static) {
+        self.reactions.borrow_mut().popup = Some(Rc::new(move |(id, event)| reaction(id, event)));
+    }
+
+    /// Run `reaction` on each later change of the surface of a popup.
+    pub fn react_to_popup_surface(&self, reaction: impl Fn(PopupId, PopupSurfaceChange) + 'static) {
+        self.reactions.borrow_mut().popup_surface =
+            Some(Rc::new(move |(id, change)| reaction(id, change)));
+    }
+
     /// Record `call`, then hand out the reaction `pick` names, for the caller
     /// to run with no borrow held: a reaction may re-enter this handler.
     fn record<A, R>(
@@ -214,6 +252,15 @@ impl WindowHandler for RecordingWindowHandler {
             &reactions.input
         })
         .map_or_else(DispatchEventResult::default, |reaction| reaction(event))
+    }
+
+    fn popup_input(&self, id: PopupId, event: PlatformInput) -> DispatchEventResult {
+        self.record(HandlerCall::PopupInput(id, event.clone()), |reactions| {
+            &reactions.popup_input
+        })
+        .map_or_else(DispatchEventResult::default, |reaction| {
+            reaction((id, event))
+        })
     }
 
     fn state_changed(&self) {
@@ -251,6 +298,21 @@ impl WindowHandler for RecordingWindowHandler {
             &reactions.surface_changed
         }) {
             reaction(change);
+        }
+    }
+
+    fn popup_surface_changed(&self, id: PopupId, change: PopupSurfaceChange) {
+        let call = HandlerCall::PopupSurfaceChanged(id, change.clone());
+        if let Some(reaction) = self.record(call, |reactions| &reactions.popup_surface) {
+            reaction((id, change));
+        }
+    }
+
+    fn popup(&self, id: PopupId, event: PopupEvent) {
+        if let Some(reaction) =
+            self.record(HandlerCall::Popup(id, event), |reactions| &reactions.popup)
+        {
+            reaction((id, event));
         }
     }
 

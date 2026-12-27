@@ -11,7 +11,7 @@ use std::{
 };
 
 use flui_engine::{
-    Error, RasterExecutor, RasterSender,
+    DeviceRequestRefusal, Error, RasterExecutor, RasterSender,
     device::DeviceHealth,
     executor::{
         ExecutorHealth, FrameOutcome, FrameStatus, LIFECYCLE_CAPACITY, PresentOutcome,
@@ -682,7 +682,7 @@ fn a_frames_texture_updates_apply_before_it_whether_shown_or_superseded() {
         .expect("accepted");
 
     rig.backend
-        .script_textures(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_textures(ScriptedAnswer::Fail(Error::DeviceLost));
     second.submit_frame(image());
     let _ = rig.sender.send(textured(4)).expect("accepted");
     rig.backend.script_textures(ScriptedAnswer::Panic);
@@ -725,7 +725,7 @@ fn a_texture_panic_after_a_failed_resize_is_the_failure_held() {
         vec![9, 9, 9, 255],
     ));
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_resize(ScriptedAnswer::Fail(Error::DeviceLost));
     rig.backend.script_textures(ScriptedAnswer::Panic);
     let receipt = rig
         .sender
@@ -772,7 +772,7 @@ fn a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_resize(ScriptedAnswer::Fail(Error::DeviceLost));
     let SendOutcome::Configured(generation) = rig
         .sender
         .send(RasterCommand::Configure {
@@ -1062,7 +1062,9 @@ fn every_render_outcome_settles_its_frame() {
             restamp: true,
         },
         Case {
-            answer: ScriptedAnswer::Fail(Error::GpuUnavailable),
+            answer: ScriptedAnswer::Fail(Error::DeviceRequestRefused {
+                cause: DeviceRequestRefusal::Overdue,
+            }),
             verdict: FrameStatus::DeviceLost,
             next_damage: RESET,
             restamp: true,
@@ -1743,16 +1745,16 @@ fn an_unshown_frame_neither_breaks_nor_extends_a_fault_run() {
 /// it came back by, so the executor's loss handling rebuilds it.
 ///
 /// Red-check: skip `lose_device` for a `DeviceLost` verdict and a frame that
-/// failed with `GpuProgress` or `GpuUnavailable` leaves the device standing.
+/// failed with `DeviceLost` or `DeviceRequestRefused` leaves the device
+/// standing.
 #[test]
 fn status_of_device_lost_variants_mark_the_domain_lost() {
     use flui_engine::executor::RasterBackend;
 
     for error in [
-        Error::GpuProgress {
-            source: wgpu::PollError::Timeout,
+        Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::Overdue,
         },
-        Error::GpuUnavailable,
         Error::DeviceLost,
     ] {
         let mut rig = rig();
@@ -1808,10 +1810,11 @@ fn held_panic(rig: &Rig, at: Attached) -> String {
     let Some(SlotFailure::Panicked(payload)) = rig.sender.take_failure(at.slot) else {
         panic!("a panic is the slot's held failure");
     };
-    let text = flui_foundation::panic::payload_text(payload.as_ref())
+    let text = payload
+        .text()
         .expect("a scripted panic carries its text")
         .to_owned();
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     text
 }
 
@@ -1876,7 +1879,7 @@ fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
 /// A scene lent to `render_immediate` whose work the device refused answers
 /// the fault, lets the painter go, owes the slot a full repaint and counts in
 /// the slot's run; a panic of the device's loss after it is the slot's held
-/// failure.
+/// failure, and keeps where it was raised in a debug build that records it (ADR-0537).
 ///
 /// Red-check: drop the panic of a call after a lent draw and the slot holds
 /// nothing; leave a lent fault out of the run and the next faulted frame
@@ -1886,6 +1889,7 @@ fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {
     use flui_engine::executor::FontReset;
     use flui_foundation::GpuFault;
 
+    flui_foundation::panic::location::install_hook();
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = settle_one(&mut rig, at, 1, None);
@@ -1926,7 +1930,18 @@ fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {
         .executor
         .render_immediate(at.slot, &scene(), FontReset::Keep);
     assert!(matches!(third, Err(Error::Gpu { .. })), "{third:?}");
-    assert_eq!(held_panic(&rig, at), "scripted lose_device panic");
+    let Some(SlotFailure::Panicked(held)) = rig.sender.take_failure(at.slot) else {
+        panic!("a panic is the slot's held failure");
+    };
+    assert_eq!(held.text(), Some("scripted lose_device panic"));
+    // `Location::file` spells the path with the host's separator, so it is read as a path.
+    assert_eq!(
+        held.location()
+            .map(|location| std::path::Path::new(location.file())
+                .ends_with("crates/flui-engine/src/testing.rs")),
+        cfg!(debug_assertions).then_some(true),
+        "the held panic keeps the scripted backend's line"
+    );
 }
 
 /// An attach the backend refuses or panics in leaves the slot `Refused`
@@ -2904,7 +2919,9 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
     let at = attached(&mut rig, 1);
     rig.backend.lose_device();
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+            tried: Vec::new(),
+        }));
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(
@@ -2917,7 +2934,7 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::NoSupportedGpu { .. })
     ));
     assert!(rig.sender.take_device_failure().is_none(), "taken once");
     let retry_at = rig
@@ -2954,7 +2971,9 @@ fn a_slow_failed_rebuild_waits_its_backoff_from_when_it_ended() {
     rig.backend
         .set_rebuild_duration(&rig.clock, Duration::from_millis(500));
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+            tried: Vec::new(),
+        }));
     let _ = rig.executor.step();
     let retry_at = rig
         .sender
@@ -2980,7 +2999,9 @@ fn give_up(rig: &mut Rig) {
     rig.backend.lose_device();
     for _ in 0..64 {
         rig.backend
-            .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+            .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+                tried: Vec::new(),
+            }));
     }
     let mut turns = 0;
     while !matches!(rig.sender.device().health, DeviceHealth::GivenUp { .. }) {
@@ -3071,7 +3092,9 @@ fn every_probed_device_sent_is_adopted_in_order() {
         if lost {
             rig.backend.lose_device();
             rig.backend
-                .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+                .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+                    tried: Vec::new(),
+                }));
             let _ = rig.executor.step();
             assert_eq!(
                 rig.sender.device().health,
@@ -3258,7 +3281,9 @@ fn a_backend_that_cannot_request_devices_gives_up_at_once() {
     assert_eq!(rig.sender.device().retry_at, None);
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::NotOnThisBackend
+        })
     ));
 }
 
@@ -3512,7 +3537,9 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     let _at = attached(&mut rig, 1);
     rig.backend.hold_device_requests();
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+            tried: Vec::new(),
+        }));
     rig.backend.lose_device();
     let _ = rig.executor.step();
     rig.clock.advance(Duration::from_millis(500));
@@ -3525,7 +3552,7 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::NoSupportedGpu { .. })
     ));
     let retry_at = rig
         .sender
@@ -3566,7 +3593,9 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::Overdue
+        })
     ));
     let retry_at = rig
         .sender
@@ -3946,4 +3975,197 @@ fn an_idle_release_that_panics_resumes_from_its_turn_and_is_not_retried() {
     let after = rig.executor.step();
     assert_eq!(after.idle_release_at, None);
     assert_eq!(transient_reclaims(&rig.backend), 1, "not retried");
+}
+
+/// A slot whose presented draw left out glyphs there is room for now asks its owner for a frame
+/// (ADR-0511 §2). One scene asks once however many of its draws leave glyphs out, so two windows
+/// that take each other's tiles draw no frame for it in turn; it asks again after a draw that left
+/// none out. Such a draw takes back what the owner has not taken, and a frame with nothing to
+/// present leaves it.
+///
+/// Red-check: ask after every draw that left glyphs out, and `the same scene again` asks; keep the
+/// scene asked for past a whole draw, and `after a whole draw` does not; leave the word in the
+/// record after a whole draw, and `a whole draw first` asks for a frame that brings nothing.
+#[test]
+fn a_scene_that_left_glyphs_out_asks_for_one_frame_until_a_draw_leaves_none_out() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let still = attached(&mut rig, 2);
+    let shown = scene();
+    let mut epoch = 0;
+    let mut draw = |rig: &mut Rig, scene: &Scene, out: bool| {
+        rig.backend.leave_glyphs_out([out]);
+        epoch += 1;
+        let scene = Scene::from_version(scene.version().clone());
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene);
+        let slot = at.slot;
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        assert_eq!(drain(&rig.sender, slot).len(), 1);
+    };
+    let asked = |rig: &Rig| rig.sender.take_redraw_owed(at.slot);
+
+    draw(&mut rig, &shown, true);
+    assert!(asked(&rig), "the first draw that left glyphs out");
+    assert!(!asked(&rig), "taken once");
+    draw(&mut rig, &shown, true);
+    assert!(!asked(&rig), "the same scene again");
+    draw(&mut rig, &shown, false);
+    assert!(!asked(&rig), "a whole draw");
+    draw(&mut rig, &shown, true);
+    assert!(asked(&rig), "after a whole draw");
+    draw(&mut rig, &scene(), true);
+    assert!(asked(&rig), "another scene");
+
+    draw(&mut rig, &scene(), true);
+    draw(&mut rig, &scene(), false);
+    assert!(!asked(&rig), "a whole draw first");
+
+    draw(&mut rig, &scene(), true);
+    rig.backend
+        .script_render(ScriptedAnswer::Answer(PresentOutcome::NoDamage));
+    draw(&mut rig, &shown, false);
+    assert!(asked(&rig), "nothing was presented since");
+    assert!(!rig.sender.take_redraw_owed(still.slot), "no other slot's");
+}
+
+/// A rebuilt device starts with empty glyph pages: what a draw on the old one left out asks for
+/// nothing, and the scene that asked before asks again.
+///
+/// Red-check: keep the slot's record over `RasterExecutor::after_rebuild`, and the word of the old
+/// device is taken after it, and the scene drawn on the new one asks for nothing.
+#[test]
+fn a_rebuilt_device_forgets_the_glyphs_the_old_one_left_out() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let slot = at.slot;
+    let shown = scene();
+    let draw = |rig: &mut Rig, at: Attached, epoch: u64| {
+        let scene = Scene::from_version(shown.version().clone());
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene);
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        assert_eq!(drain(&rig.sender, slot).len(), 1);
+    };
+    rig.backend.leave_glyphs_out([true, true]);
+    draw(&mut rig, at, 1);
+    rig.backend.lose_device();
+    draw(&mut rig, at, 2);
+    assert_eq!(rebuilds(&rig.backend), 1);
+    assert!(
+        !rig.sender.take_redraw_owed(slot),
+        "the old device's word is gone"
+    );
+    let at = restamped(&rig, at);
+    draw(&mut rig, at, 3);
+    assert!(
+        rig.sender.take_redraw_owed(slot),
+        "the scene asks on the new device"
+    );
+}
+
+/// A backend whose read of the glyphs left out panics keeps the frame it presented: the frame
+/// settles, the slot holds the panic for its owner, and no frame is asked for.
+///
+/// Red-check: read `owes_redraw` outside the containment of `draw::draw`, and the panic leaves
+/// the frame unsettled.
+#[test]
+fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let slot = at.slot;
+    rig.backend.panic_in_next_owes_redraw();
+    let snapshot = snapshot(at, 1, DamageRegion::Unchanged, scene());
+    let _receipt = (rig.sender)
+        .send(RasterCommand::Frame { slot, snapshot })
+        .expect("the frame is accepted");
+    let _ = rig.executor.step();
+    let settled = drain(&rig.sender, slot);
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].status, FrameStatus::Presented);
+    assert!(matches!(
+        rig.sender.take_failure(slot),
+        Some(SlotFailure::Panicked(_))
+    ));
+    assert!(!rig.sender.take_redraw_owed(slot));
+}
+
+/// A draw that left waiting entries out asks for a frame each time, the same scene's too, since
+/// each draw of it tries one at least (ADR-0540 §2).
+///
+/// Red-check: ask for entries once a scene, as for glyphs, and the second draw asks for none.
+#[test]
+fn a_scene_with_entries_that_wait_asks_after_every_draw() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let shown = scene();
+    rig.backend.leave_entries_waiting(2);
+    let asked = [1, 2, 3].map(|epoch| {
+        let scene = Scene::from_version(shown.version().clone());
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene);
+        let slot = at.slot;
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        assert_eq!(drain(&rig.sender, slot).len(), 1);
+        rig.sender.take_redraw_owed(slot)
+    });
+    assert_eq!(asked, [true, true, false]);
+}
+
+/// The panic that a frame was drawn without is held beside whatever became of the frame, as no
+/// failure of its slot, and no owner is told of a painter that went. The first one waits for its
+/// owner and a later one is dropped.
+///
+/// Red-check: hold it as the slot's failure and `take_failure` answers it; count the painter in
+/// `draw::draw` and the epoch moves.
+#[test]
+fn a_contained_panic_is_held_beside_the_frames_status() {
+    use flui_foundation::panic::{discard_payload, payload_text};
+
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let slot = at.slot;
+    let painters = rig.sender.device().painter_epoch;
+    let mut epoch = 0;
+    let mut draw = |rig: &mut Rig, answer: PresentOutcome, message: &'static str| {
+        rig.backend.leave_an_entry_out(message);
+        rig.backend.script_render(ScriptedAnswer::Answer(answer));
+        epoch += 1;
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene());
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        let settled = drain(&rig.sender, slot);
+        assert_eq!(settled.len(), 1);
+        assert!(!settled[0].panicked, "the frame is no failure");
+        settled[0].status
+    };
+    let told = |rig: &Rig| {
+        assert!(rig.sender.take_failure(slot).is_none());
+        let payload = rig.sender.take_left_out_panic(slot)?;
+        let text = payload_text(&*payload).map(str::to_owned);
+        discard_payload(payload);
+        text
+    };
+
+    for (answer, status) in [
+        (PresentOutcome::Presented, FrameStatus::Presented),
+        (PresentOutcome::NotShown, FrameStatus::NotShown),
+    ] {
+        assert_eq!(draw(&mut rig, answer, "a list panicked"), status);
+        assert_eq!(told(&rig).as_deref(), Some("a list panicked"), "{status:?}");
+        assert_eq!(told(&rig), None, "{status:?}: taken once");
+    }
+    let _first = draw(&mut rig, PresentOutcome::Presented, "the first");
+    let _second = draw(&mut rig, PresentOutcome::Presented, "the second");
+    assert_eq!(told(&rig).as_deref(), Some("the first"));
+    assert_eq!(told(&rig), None);
+    assert_eq!(rig.sender.device().painter_epoch, painters);
 }

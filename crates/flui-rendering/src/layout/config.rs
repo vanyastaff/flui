@@ -1,5 +1,6 @@
 //! What a render object is configured with, and what a change of it marks.
 
+use super::Watches;
 use crate::RenderUpdateImpact;
 
 /// Derive [`RenderConfig`] for a struct: each field says what a change of it marks.
@@ -23,6 +24,10 @@ pub use flui_macros::RenderConfig;
 /// lock: a write through it would change the configuration with nothing marked. Fields are
 /// compared by `PartialEq`, except by `by`, which is asked at every update and compares for
 /// itself. Two fields that decide together are one value with a `by`.
+///
+/// A field of [`Watched`](super::Watched) sources marks what it names at each change they tell of,
+/// too, so it takes neither `none` nor `by`. The derive reads the written type: under an alias such a
+/// field does not compile, for want of a `PartialEq`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a render configuration",
     note = "add `#[derive(RenderConfig)]` to it and `#[affects(..)]` to each of its fields"
@@ -32,4 +37,9 @@ pub trait RenderConfig {
     /// replaced is left in `next`, for the caller to drop where user code may run.
     #[doc(hidden)]
     fn update(&mut self, next: &mut Self) -> RenderUpdateImpact;
+
+    /// Calls `visit` with each field of [`Watched`](super::Watched) sources and what a change they
+    /// tell of marks.
+    #[doc(hidden)]
+    fn visit_watched(&mut self, _visit: &mut dyn FnMut(&mut dyn Watches, RenderUpdateImpact)) {}
 }

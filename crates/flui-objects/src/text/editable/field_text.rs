@@ -63,7 +63,7 @@ impl FieldText {
             Self::Lines(lines) if !many => {
                 let text = lines.text().to_owned();
                 let mut line = Self::new(text, lines.style().clone(), lines.text_direction());
-                line.set_text_align(lines.text_align());
+                let _ = line.set_text_align(lines.text_align());
                 line.set_text_sizing(lines.text_sizing().cloned());
                 line.set_font_weight_adjustment(lines.font_weight_adjustment());
                 line
@@ -100,7 +100,7 @@ impl FieldText {
                 } else {
                     lines.set_style(style.clone())
                 };
-                lines.set_text(text).max(styled)
+                lines.set_text(text, &[]).max(styled)
             }
         }
     }
@@ -109,8 +109,9 @@ impl FieldText {
         ask!(self, painter => painter.text_align())
     }
 
-    pub(super) fn set_text_align(&mut self, align: TextAlign) {
-        let _ = ask!(self, painter => painter.set_text_align(align));
+    /// Whether that changed the alignment.
+    pub(super) fn set_text_align(&mut self, align: TextAlign) -> bool {
+        ask!(self, painter => painter.set_text_align(align)) != Invalidation::None
     }
 
     pub(super) fn text_direction(&self) -> TextDirection {

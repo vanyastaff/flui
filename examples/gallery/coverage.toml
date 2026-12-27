@@ -29,7 +29,6 @@ support = [
     "AnchoredDragController",
     "AnchoredDragState",
     "AnchoredLayout",
-    "AnchoredPlacement",
     "AnchorsError",
     "AnimateExt",
     "AnimateState",
@@ -155,6 +154,7 @@ support = [
     "GestureRecognizerFactory",
     "GlobalWidgetsLocalizations",
     "GlobalWidgetsLocalizationsDelegate",
+    "Guard",
     "HandleInfo",
     "HandleSide",
     "HeaderExtents",
@@ -200,6 +200,7 @@ support = [
     "MagnifierInfo",
     "MagnifierScale",
     "MagnifierShape",
+    "MaybePopped",
     "MemoryImage",
     "MenuAnchorState",
     "MenuCause",
@@ -209,6 +210,8 @@ support = [
     "MenuRequest",
     "MenuSpec",
     "MotionBuilder",
+    "Navigation",
+    "NavigationCause",
     "Nested",
     "NestedScrollConnection",
     "NestedScrollState",
@@ -218,6 +221,7 @@ support = [
     "NoFit",
     "ObservedGeometry",
     "ObservedVisibility",
+    "OutletState",
     "OverflowIndicator",
     "OverlayEntry",
     "OverlayEntryId",
@@ -246,8 +250,10 @@ support = [
     "PlacementSide",
     "PlainMagnifier",
     "PlainSelectionMenu",
-    "PopInvokedCallback",
+    "PopInvoked",
+    "PopOutcome",
     "PopupOrigin",
+    "PopupPlacement",
     "PopupRoute",
     "PositionedTransitionState",
     "PreferredSizeView",
@@ -258,6 +264,7 @@ support = [
     "RawGestureDetectorState",
     "RawTextFieldState",
     "RawTextFormFieldState",
+    "Recheck",
     "RecognizerContext",
     "RefreshController",
     "RefreshIndicatorPhase",
@@ -271,6 +278,10 @@ support = [
     "ReorderableGridState",
     "ReorderableItem",
     "ReorderableListState",
+    "Restore",
+    "ResultType",
+    "RevealAlignment",
+    "RevealRowError",
     "RotateEffect",
     "RotationPath",
     "RotationTransitionState",
@@ -282,12 +293,12 @@ support = [
     "RouteId",
     "RoutePageBuilder",
     "RouteResult",
-    "RouteResultError",
     "RouteSettings",
     "RouteTransitionsBuilder",
     "RouterError",
     "RouterHandle",
     "RouterState",
+    "RowExtent",
     "ScaleTransitionState",
     "ScrollBehavior",
     "ScrollBehaviorDetails",
@@ -337,6 +348,8 @@ support = [
     "SliverFadeTransitionState",
     "SliverFloatingHeaderState",
     "SliverLayoutDimensions",
+    "SliverTableController",
+    "SliverTableState",
     "SnapPolicy",
     "SnapshotBuilder",
     "Speed",
@@ -470,8 +483,6 @@ overlay = ["Overlay"]
 
 reorderable = ["ReorderableGrid", "ReorderableList"]
 
-router = ["Router"]
-
 scroll = [
     "AnchoredDrag",
     "AnimatedGrid",
@@ -490,6 +501,7 @@ scroll = [
     "PinnedHeaderSliver",
     "RefreshIndicator",
     "RefreshIndicatorStyle",
+    "RefusedPop",
     "ScrollConfiguration",
     "ScrollPositionScope",
     "Scrollable",
@@ -600,6 +612,7 @@ support = [
     "RadioState",
     "RadioThemeData",
     "RippleConfiguration",
+    "RowSelection",
     "ScaffoldMessengerHandle",
     "ScaffoldMessengerState",
     "ScaffoldState",
@@ -640,8 +653,6 @@ carousel_view = ["CarouselView"]
 checkbox = ["Checkbox"]
 
 chip = ["Chip", "FilterChip"]
-
-data_table = ["DataTable"]
 
 dialog = ["AlertDialog", "Dialog"]
 

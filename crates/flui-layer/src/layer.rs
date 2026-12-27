@@ -26,6 +26,7 @@ mod mesh_surface;
 mod offset;
 mod opacity;
 mod picture;
+mod popup;
 mod shader_mask;
 mod transform;
 
@@ -49,6 +50,7 @@ pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
 pub use opacity::{GroupComposite, OpacityLayer};
 pub use picture::PictureLayer;
+pub use popup::PopupLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
 
@@ -121,6 +123,8 @@ pub enum Layer {
     AnnotatedRegion(Arc<AnnotatedRegionLayer>),
     /// Diverts the subtree into a mesh material's surface (ADR-0438).
     MeshSurface(Arc<MeshSurfaceLayer>),
+    /// Diverts the subtree onto a popup's own surface (ADR-0536).
+    Popup(Arc<PopupLayer>),
 }
 
 const _: () = assert!(std::mem::size_of::<Layer>() <= 64);
@@ -144,6 +148,7 @@ impl Layer {
             Layer::Leader(layer) => Some(layer.bounds()),
             Layer::AnnotatedRegion(layer) => Some(layer.bounds()),
             Layer::MeshSurface(layer) => Some(layer.viewport()),
+            Layer::Popup(layer) => Some(layer.page()),
             Layer::Offset(_)
             | Layer::Transform(_)
             | Layer::Opacity(_)
@@ -174,7 +179,8 @@ impl Layer {
             | Layer::Leader(_)
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)
-            | Layer::MeshSurface(_) => None,
+            | Layer::MeshSurface(_)
+            | Layer::Popup(_) => None,
         }
     }
 
@@ -210,7 +216,8 @@ impl Layer {
             | Layer::BackdropFilter(_)
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)
-            | Layer::MeshSurface(_) => Offset::ZERO,
+            | Layer::MeshSurface(_)
+            | Layer::Popup(_) => Offset::ZERO,
         }
     }
 
@@ -238,7 +245,8 @@ impl Layer {
             }
             // The subtree is drawn on a mesh, not at its place in this space: no point of the
             // space lands in it (ADR-0438).
-            Layer::MeshSurface(_) => false,
+            // A popup's subtree is on a surface of its own (ADR-0536 §5).
+            Layer::MeshSurface(_) | Layer::Popup(_) => false,
             _ => true,
         }
     }
@@ -264,6 +272,7 @@ impl Layer {
             Layer::Follower(_) => "Follower",
             Layer::AnnotatedRegion(_) => "AnnotatedRegion",
             Layer::MeshSurface(_) => "MeshSurface",
+            Layer::Popup(_) => "Popup",
         }
     }
 
@@ -294,6 +303,7 @@ impl Layer {
             (Layer::Follower(a), Layer::Follower(b)) => a == b,
             (Layer::AnnotatedRegion(_), Layer::AnnotatedRegion(_)) => true,
             (Layer::MeshSurface(a), Layer::MeshSurface(b)) => a == b,
+            (Layer::Popup(a), Layer::Popup(b)) => a == b,
             _ => false,
         }
     }
@@ -361,6 +371,7 @@ layer_from_impls! {
         Follower => FollowerLayer;
         AnnotatedRegion => AnnotatedRegionLayer;
         MeshSurface => MeshSurfaceLayer;
+        Popup => PopupLayer;
     }
 }
 

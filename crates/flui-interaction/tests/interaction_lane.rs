@@ -7085,3 +7085,107 @@ fn a_path_clip_is_read_as_the_last_paint_drew_it() {
         assert_eq!(read(large), Ok(wide(6.0)));
     });
 }
+
+#[test]
+fn interleaved_hover_skips_retired_pointer_and_detached_mouse_region() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use flui_foundation::geometry::Point;
+    use flui_interaction::binding::GestureBinding;
+    use flui_interaction::events::{
+        PointerButtons, PointerEvent, PointerKind, PointerMove, PointerPosition, PointerSample,
+        PointerSource,
+    };
+    use flui_interaction::ids::PointerId;
+    use flui_interaction::pointer::{HitTestResult, MouseRegionCallbacks, MouseTrackerAnnotation};
+    use flui_platform::EventTime;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+
+    let ancestor_pointer_hits = Rc::new(Cell::new(0_usize));
+    let ancestor_hover_hits = Rc::new(Cell::new(0_usize));
+    let ancestor_ptr_slot: Rc<RefCell<Option<PointerTarget>>> = Rc::new(RefCell::new(None));
+    let ancestor_region_slot: Rc<RefCell<Option<MouseRegionTarget>>> = Rc::new(RefCell::new(None));
+
+    let path = lane.enter(|| {
+        let ptr_hits = Rc::clone(&ancestor_pointer_hits);
+        let ancestor_ptr = handle
+            .register_pointer(move |_| {
+                ptr_hits.set(ptr_hits.get() + 1);
+            })
+            .expect("ancestor pointer");
+
+        let hover_hits = Rc::clone(&ancestor_hover_hits);
+        let ancestor_region = handle
+            .register_mouse_region(MouseRegionCallbacks {
+                on_hover: Some(Rc::new(move |_, _| {
+                    hover_hits.set(hover_hits.get() + 1);
+                })),
+                ..MouseRegionCallbacks::default()
+            })
+            .expect("ancestor mouse region");
+
+        *ancestor_ptr_slot.borrow_mut() = Some(ancestor_ptr.clone());
+        *ancestor_region_slot.borrow_mut() = Some(ancestor_region.clone());
+
+        let leaf_handle = handle.clone();
+        let ptr_slot = Rc::clone(&ancestor_ptr_slot);
+        let region_slot = Rc::clone(&ancestor_region_slot);
+        let leaf_ptr = handle
+            .register_pointer(move |_| {
+                if let Some(target) = ptr_slot.borrow_mut().take() {
+                    let _ = leaf_handle.unregister_pointer(target);
+                }
+                if let Some(region) = region_slot.borrow_mut().take() {
+                    let _ = leaf_handle.detach_mouse_region(region);
+                }
+            })
+            .expect("leaf pointer");
+
+        let mut hit = HitTestResult::new();
+        hit.add(HitTestEntry::new(RenderId::new(1)).pointer_target(leaf_ptr));
+        hit.add(
+            HitTestEntry::new(RenderId::new(2))
+                .pointer_target(ancestor_ptr)
+                .mouse_annotation(MouseTrackerAnnotation::new(
+                    RenderId::new(2),
+                    ancestor_region,
+                )),
+        );
+        hit
+    });
+
+    lane.enter(|| {
+        let hover = PointerEvent::Move(PointerMove::new(
+            PointerSource::new(
+                PointerId::try_from(7_u64).expect("pointer"),
+                PointerKind::Mouse,
+            ),
+            PointerButtons::default(),
+            PointerSample::new(
+                EventTime::from_nanos(1),
+                PointerPosition::try_new(Point::new(12.0, 12.0)).expect("pos"),
+            ),
+        ));
+        binding.handle_pointer_event(&hover, |_| path.clone());
+        binding.flush_pending_moves();
+    });
+
+    assert!(
+        ancestor_ptr_slot.borrow().is_none() && ancestor_region_slot.borrow().is_none(),
+        "precondition: leaf handler must have run and retired both ancestor targets"
+    );
+    assert_eq!(
+        ancestor_pointer_hits.get(),
+        0,
+        "an ancestor PointerTarget unregistered by a leaf handler must not receive the same hover"
+    );
+    assert_eq!(
+        ancestor_hover_hits.get(),
+        0,
+        "an ancestor MouseRegion detached by a leaf handler must not receive on_hover in the same pass"
+    );
+}

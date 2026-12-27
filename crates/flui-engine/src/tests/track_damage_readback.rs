@@ -17,7 +17,7 @@ use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, Paint, TileMode
 use flui_painting::{Canvas, styling::Color};
 
 use crate::frame::damage::FramePlan;
-use crate::headless::RetainedCapture;
+use crate::tests::retained_capture::RetainedCapture;
 
 /// Wide enough that a pass for each place costs less than one over all of them
 /// (`region_cost`): the ground between two places is then not drawn again, and a place left out shows.

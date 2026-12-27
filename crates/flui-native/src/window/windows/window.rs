@@ -230,6 +230,7 @@ pub(crate) const fn window_capabilities(
     capabilities.requests_attention = Native;
     capabilities.excludes_from_capture = Native;
     capabilities.keeps_screen_on = Native;
+    capabilities.popups = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
     capabilities.cursor_image = Availability::Native;
     // From the frame statistics of the swap chain the renderer presents
     // through, which it hands the surface target before each present.

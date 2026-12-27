@@ -23,6 +23,59 @@ const KEPT_DIRTY_ROOM: usize = 256;
 // SEMANTICS TREE
 // ============================================================================
 
+/// The most refused edits a tree keeps for its owner's next report: a wrong assembly can refuse one
+/// for every node, and the first few name what is wrong.
+const REFUSED_EDITS_KEPT: usize = 8;
+
+/// An edit a [`SemanticsTree`] refused, a defect of the assembly that asked for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RefusedEdit {
+    /// A child given to a node put in the tree was left out: it is missing, has a parent or is
+    /// above the node.
+    ChildLeftOut {
+        /// The node the child was given to.
+        parent: SemanticsId,
+        /// The child left out.
+        child: SemanticsId,
+    },
+    /// A link was not made: the child is the parent, or above it.
+    CyclicLink {
+        /// The node that was to be the parent.
+        parent: SemanticsId,
+        /// The node that was to be its child.
+        child: SemanticsId,
+    },
+    /// Nothing was removed: a cycle, or a child of two parents, lies below the node.
+    CycleBelow {
+        /// The node that was to go with everything below it.
+        node: SemanticsId,
+    },
+}
+
+impl std::fmt::Display for RefusedEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ChildLeftOut { parent, child } => write!(
+                f,
+                "{child:?} was left out of {parent:?}: it is missing, has a parent or is above it"
+            ),
+            Self::CyclicLink { parent, child } => {
+                write!(
+                    f,
+                    "{child:?} is not put under {parent:?}: it is the node or above it"
+                )
+            }
+            Self::CycleBelow { node } => {
+                write!(
+                    f,
+                    "{node:?} is not removed: a node below it is reached twice"
+                )
+            }
+        }
+    }
+}
+
 /// SemanticsTree - Slab-based storage for accessibility nodes.
 ///
 /// This is the fifth of FLUI's five trees, the Semantics
@@ -114,6 +167,9 @@ pub struct SemanticsTree {
     /// parent's `children` list, so `add_child` appends in `O(1)` without a
     /// linear duplicate scan.
     unchecked_edges: bool,
+
+    /// The first [`REFUSED_EDITS_KEPT`] edits refused and not yet reported.
+    refused: Vec<RefusedEdit>,
 }
 
 impl SemanticsTree {
@@ -128,6 +184,7 @@ impl SemanticsTree {
             aliased_identities: 0,
             removed_stable: Vec::new(),
             unchecked_edges: false,
+            refused: Vec::new(),
         }
     }
 
@@ -142,6 +199,7 @@ impl SemanticsTree {
             aliased_identities: 0,
             removed_stable: Vec::new(),
             unchecked_edges: false,
+            refused: Vec::new(),
         }
     }
 
@@ -305,8 +363,8 @@ impl SemanticsTree {
     /// `memberships`, and the stable index before retiring removed descendants
     /// under panic containment. Returns the removed `id` node.
     ///
-    /// Returns `None` if `id` is not live, or — with a `tracing::warn!` and
-    /// nothing removed — if the pre-walk meets a node twice. That is a
+    /// Returns `None` if `id` is not live, or, with a [`RefusedEdit`] and
+    /// nothing removed, if the pre-walk meets a node twice. That is a
     /// corrupted cycle: [`Self::add_child`] rejects every link that would
     /// create one, so only direct node edits through [`Self::get_mut`] can.
     ///
@@ -325,12 +383,7 @@ impl SemanticsTree {
         to_visit.push(id);
         while let Some(current) = to_visit.pop() {
             if !visited.insert(current) {
-                tracing::warn!(
-                    ?current,
-                    ?id,
-                    "SemanticsTree::remove met a node twice (the tree holds a cycle); \
-                     nothing removed"
-                );
+                self.refuse(RefusedEdit::CycleBelow { node: id });
                 return None;
             }
             worklist.push(current);
@@ -465,6 +518,7 @@ impl SemanticsTree {
         self.stable_index.clear();
         self.aliased_identities = 0;
         self.unchecked_edges = false;
+        self.refused.clear();
     }
 
     /// Whether `ancestor` is a strict ancestor of `descendant` (a node is not
@@ -479,6 +533,24 @@ impl SemanticsTree {
     }
 
     // ========== Tree Operations ==========
+
+    /// Takes the edits refused and not yet reported, in order. An assembly runs with the pipeline
+    /// borrowed, where a `tracing` subscriber must not be called, so the tree keeps its refusals
+    /// until [`SemanticsOwner::take_diagnostics`](crate::SemanticsOwner::take_diagnostics).
+    pub(crate) fn take_refused_edits(&mut self) -> Vec<RefusedEdit> {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// Whether an edit was refused and not yet reported.
+    pub(crate) fn has_refused_edits(&self) -> bool {
+        !self.refused.is_empty()
+    }
+
+    fn refuse(&mut self, edit: RefusedEdit) {
+        if self.refused.len() < REFUSED_EDITS_KEPT {
+            self.refused.push(edit);
+        }
+    }
 
     /// Adds `child_id` as a child of `parent_id`.
     ///
@@ -503,10 +575,10 @@ impl SemanticsTree {
         // Reject self-attachment outright — `parent_id == child_id` is a
         // 1-cycle, the smallest possible.
         if parent_id == child_id {
-            tracing::warn!(
-                ?parent_id,
-                "SemanticsTree::add_child rejected self-link (cycle)"
-            );
+            self.refuse(RefusedEdit::CyclicLink {
+                parent: parent_id,
+                child: child_id,
+            });
             return;
         }
 
@@ -515,12 +587,10 @@ impl SemanticsTree {
         // a cycle to unbounded recursion + stack overflow; this guard
         // makes cycles impossible to enter via the public API.
         if self.is_ancestor_of(child_id, parent_id) {
-            tracing::warn!(
-                ?parent_id,
-                ?child_id,
-                "SemanticsTree::add_child rejected cycle \
-                 (child is ancestor of parent)"
-            );
+            self.refuse(RefusedEdit::CyclicLink {
+                parent: parent_id,
+                child: child_id,
+            });
             return;
         }
 
@@ -638,10 +708,11 @@ impl SemanticsTree {
             told_anew: false,
             children: {
                 // AccessKit requires a child list without repeats; its consumer
-                // panics on one. Only an edge made outside the tree's operations,
-                // or two nodes under one identity, can repeat a child: an
-                // assembly defect, so the first occurrence is kept rather than
-                // the update made invalid.
+                // panics on one. Two nodes under one identity repeat a child. The
+                // publication refuses a tree whose index shows them
+                // (`TreeDefect::SharedIdentity`); a node given its identity
+                // through an escaped borrow is not in the index, so the first
+                // occurrence is kept.
                 let mut children: SmallVec<[crate::AccessibilityNodeId; 4]> = SmallVec::new();
                 let may_repeat = self.unchecked_edges || self.has_aliased_identities();
                 for id in node
@@ -649,9 +720,7 @@ impl SemanticsTree {
                     .iter()
                     .filter_map(|&child| self.get(child).and_then(SemanticsNode::accessibility_id))
                 {
-                    if may_repeat && children.contains(&id) {
-                        tracing::error!(?id, "BUG: a semantics node lists one child id twice");
-                    } else {
+                    if !(may_repeat && children.contains(&id)) {
                         children.push(id);
                     }
                 }
@@ -976,7 +1045,7 @@ impl SemanticsTree {
     ///
     /// A child is as dirty as it was: nothing it publishes names its parent.
     /// One that is missing or already has a parent is left out, with a
-    /// warning.
+    /// [`RefusedEdit`].
     pub fn insert_over(&mut self, node: SemanticsNode, children: &[SemanticsId]) -> SemanticsId {
         let id = self.insert(node);
         self.put_under(id, children);
@@ -1038,10 +1107,7 @@ impl SemanticsTree {
                     node.set_parent(Some(id));
                     listed.push(child);
                 }
-                _ => tracing::warn!(
-                    ?child,
-                    "SemanticsTree left out a child that is missing, has a parent or is above the node"
-                ),
+                _ => self.refuse(RefusedEdit::ChildLeftOut { parent: id, child }),
             }
         }
         if let Some(node) = self.nodes.get_mut(id.get() - 1) {

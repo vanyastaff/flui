@@ -24,8 +24,9 @@ pub(crate) const W_MIN: f64 = 1.0 / 1024.0;
 /// is unbounded.
 pub(crate) const W_MAX: f64 = 256.0;
 
-/// A convex polygon in homogeneous coordinates, at most a quad cut by two planes.
-type Polygon = SmallVec<[DVec3; 8]>;
+/// A convex polygon in homogeneous coordinates: a quad, with a corner more for
+/// each plane it is cut by, six at the most (`record::card_window`).
+pub(crate) type Polygon = SmallVec<[DVec3; 10]>;
 
 /// A projective map between two planes in device pixels, and its inverse.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -94,6 +95,17 @@ impl Homography {
             .fold(0.0, f64::max)
     }
 
+    /// How far the shown point moves for one pixel of the output at `point`, along the direction it
+    /// moves the most and across it: the singular values of the inverse map's Jacobian. `None`
+    /// where nothing in front of the camera is shown.
+    pub(crate) fn footprint(self, point: DVec2) -> Option<[f64; 2]> {
+        let shown = self.to_input * point.extend(1.0);
+        if shown.z <= 0.0 || shown.z * W_MIN > 1.0 {
+            return None;
+        }
+        Some(singular_values(self.to_input, shown))
+    }
+
     /// The map in texels: from a texel of a target whose first texel lies at
     /// `target_origin` to the texel of a source whose first texel lies at
     /// `source_origin`, in homogeneous coordinates.
@@ -120,17 +132,22 @@ impl Homography {
         if image.z < W_MIN {
             return f64::INFINITY;
         }
-        let shown = image.truncate() / image.z;
-        let m = self.to_output;
-        // d(X / w) = (dX - (X / w) dw) / w, per input axis.
-        let column = |axis: DVec3| (DVec2::new(axis.x, axis.y) - shown * axis.z) / image.z;
-        let dx = column(m.x_axis);
-        let dy = column(m.y_axis);
-        let sum = dx.length_squared() + dy.length_squared();
-        let determinant = dx.x * dy.y - dx.y * dy.x;
-        let discriminant = (sum * sum - 4.0 * determinant * determinant).max(0.0);
-        f64::midpoint(sum, discriminant.sqrt()).sqrt()
+        singular_values(self.to_output, image)[0]
     }
+}
+
+/// The singular values of the Jacobian of projective `map` at the point whose image in homogeneous
+/// coordinates is `image`, the greater one first.
+fn singular_values(map: DMat3, image: DVec3) -> [f64; 2] {
+    let shown = image.truncate() / image.z;
+    // d(X / w) = (dX - (X / w) dw) / w, per axis.
+    let column = |axis: DVec3| (axis.truncate() - shown * axis.z) / image.z;
+    let (dx, dy) = (column(map.x_axis), column(map.y_axis));
+    let sum = dx.length_squared() + dy.length_squared();
+    let determinant = dx.perp_dot(dy).abs();
+    let discriminant = (sum * sum - 4.0 * determinant * determinant).max(0.0);
+    let greatest = f64::midpoint(sum, discriminant.sqrt()).sqrt();
+    [greatest, determinant / greatest.max(f64::MIN_POSITIVE)]
 }
 
 /// The corners of `rect`, in winding order.
@@ -146,7 +163,7 @@ fn corners(rect: Rect<f64>) -> [DVec2; 4] {
 /// The part of convex `polygon` where `distance` is at least zero
 /// (Sutherland-Hodgman against one plane). A homogeneous edge is linear in its
 /// parameter, so the crossing is interpolated before any divide.
-fn clip(polygon: &[DVec3], distance: impl Fn(DVec3) -> f64) -> Polygon {
+pub(crate) fn clip(polygon: &[DVec3], distance: impl Fn(DVec3) -> f64) -> Polygon {
     let mut kept = Polygon::new();
     for (index, &current) in polygon.iter().enumerate() {
         let next = polygon[(index + 1) % polygon.len()];

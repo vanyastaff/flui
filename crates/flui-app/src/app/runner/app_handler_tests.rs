@@ -303,7 +303,7 @@ mod handler_containment {
         let routed = Routed::open();
         // The capability snapshot held since the window opened is handed over
         // when the route is set, outside any platform call.
-        routed.routes.route_input(|event| {
+        routed.routes.route_input(|_, event| {
             assert!(
                 !matches!(event, flui_platform::PlatformInput::Ime(_)),
                 "{APPLICATION_PANIC}"
@@ -315,6 +315,22 @@ mod handler_containment {
             .inject_event(flui_platform::PlatformInput::Ime(
                 flui_platform::ImeEvent::Enabled,
             ));
+        assert_held();
+    }
+
+    fn some_popup() -> flui_foundation::PopupId {
+        let ids = flui_foundation::IdMint::<flui_foundation::PopupId>::new();
+        ids.next().expect("an id")
+    }
+
+    fn window_popup_input() {
+        let routed = Routed::open();
+        routed.routes.route_input(|popup, _| {
+            assert!(popup.is_none(), "{APPLICATION_PANIC}");
+            flui_platform::DispatchEventResult::default()
+        });
+        let event = flui_platform::PlatformInput::Ime(flui_platform::ImeEvent::Enabled);
+        flui_platform::WindowHandler::popup_input(&*routed.routes, some_popup(), event);
         assert_held();
     }
 
@@ -523,6 +539,16 @@ mod handler_containment {
         );
     }
 
+    fn routing_window_popup_input() {
+        jammed_window_method(
+            |handler| {
+                let event = flui_platform::PlatformInput::Ime(flui_platform::ImeEvent::Enabled);
+                handler.popup_input(some_popup(), event);
+            },
+            assert_routing_held,
+        );
+    }
+
     fn routing_window_state_changed() {
         jammed_window_method(|handler| handler.state_changed(), assert_routing_held);
     }
@@ -668,6 +694,7 @@ mod handler_containment {
                 ("AppHandler::quit_asked", app_quit_asked),
                 ("AppHandler::opened", app_opened),
                 ("WindowHandler::input", window_input),
+                ("WindowHandler::popup_input", window_popup_input),
                 ("WindowHandler::state_changed", window_state_changed),
                 ("WindowHandler::frame_requested", window_frame_requested),
                 ("WindowHandler::close_requested", window_close_requested),
@@ -692,6 +719,10 @@ mod handler_containment {
                 ("routing: AppHandler::quit_asked", routing_app_quit_asked),
                 ("routing: AppHandler::opened", routing_app_opened),
                 ("routing: WindowHandler::input", routing_window_input),
+                (
+                    "routing: WindowHandler::popup_input",
+                    routing_window_popup_input,
+                ),
                 (
                     "routing: WindowHandler::state_changed",
                     routing_window_state_changed,

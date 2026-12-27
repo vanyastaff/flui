@@ -59,12 +59,12 @@ pub(crate) fn removing_a_subtree_evicts_its_dirty_entries() {
 struct RetirementProbe {
     label: &'static str,
     fail: bool,
-    log: std::sync::Arc<parking_lot::Mutex<Vec<&'static str>>>,
+    log: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
 }
 
 impl Drop for RetirementProbe {
     fn drop(&mut self) {
-        self.log.lock().push(self.label);
+        self.log.borrow_mut().push(self.label);
         if self.fail {
             std::panic::panic_any(self.label);
         }
@@ -93,7 +93,7 @@ impl flui_rendering::parent_data::ParentData for RetirementProbe {}
 
 fn retirement_child(mode: &str) {
     use flui_rendering::{pipeline::PipelineCell, storage::RenderTree};
-    let log = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut tree = RenderTree::new();
     let vacant = (mode == "sparse").then(|| {
         raw_tree::insert_box(
@@ -145,7 +145,7 @@ fn retirement_child(mode: &str) {
             if mode == "shared" {
                 let alias = cell.clone();
                 drop(cell);
-                assert!(log.lock().is_empty(), "alias keeps physical owner");
+                assert!(log.borrow().is_empty(), "alias keeps physical owner");
                 assert_eq!(alias.with(|owner| owner.render_tree().len()), 2);
                 drop(alias);
             } else {
@@ -167,7 +167,7 @@ fn retirement_child(mode: &str) {
         _ => panic!("unexpected retirement outcome for {mode}"),
     }
     assert_eq!(
-        *log.lock(),
+        *log.borrow(),
         expected.1,
         "healthy order and untouched tail custody"
     );
@@ -242,7 +242,7 @@ fn panics_when_dropped(label: &'static str) -> BoxedRenderObject {
     Box::new(RetirementProbe {
         label,
         fail: true,
-        log: std::sync::Arc::default(),
+        log: std::rc::Rc::default(),
     })
 }
 

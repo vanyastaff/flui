@@ -7,5 +7,7 @@ error[E0599]: no method named `set_pixels` found for struct `ScrollPosition` in 
 help: there is a method `pixels` with a similar name, but with different arguments
  --> src/view/viewport_offset.rs
   |
+  | pub trait ViewportOffset: Debug {
+...
   |     fn pixels(&self) -> f64;
   |     ^^^^^^^^^^^^^^^^^^^^^^^^

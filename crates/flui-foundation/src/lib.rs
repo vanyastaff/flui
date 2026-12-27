@@ -280,7 +280,7 @@ pub use raster_phases::{PhaseTime, RasterPhases};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,
-    MintedId, PressId,
+    MintedId, PopupId, PressId,
 };
 pub use slot_table::{SlotIndex, SlotKey, SlotSet};
 pub use text::{

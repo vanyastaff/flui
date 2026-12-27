@@ -127,6 +127,14 @@ mod start {
         // neither unasked.
         "--enable-unsafe-swiftshader",
         "--enable-unsafe-webgpu",
+        // On Linux Chrome's compositor draws by OpenGL and its WebGPU by Vulkan, and where the two
+        // cannot share a texture (a host with no GPU) a canvas's first frame costs the page its
+        // device: every frame lost it, and after a few losses close together Chrome gave the page
+        // none. The compositor draws by Vulkan too.
+        #[cfg(target_os = "linux")]
+        "--enable-features=Vulkan",
+        #[cfg(target_os = "linux")]
+        "--use-angle=vulkan",
     ];
 
     /// A running browser and the profile it runs in: both go as it drops.

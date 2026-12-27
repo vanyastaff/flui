@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::Geometry;
 use super::links::{Link, Links, Map};
-use super::reach::{Reach, blurred, clipped, filtered, mapped, meet, pixels_of};
+use super::reach::{Reach, clipped, filtered, mapped, meet, pixels_of};
 use super::scope::Scope;
 use super::to_surface::ToSurface;
 use crate::damage::sweep::Sweep;
@@ -17,21 +17,20 @@ use crate::scene::owner::Placement;
 use crate::scene::version::Address;
 
 /// Where the pixels that show `scope` land under `ctm`, the map of a chain to the
-/// surface whose moving translations carry `carried` device pixels: a rect a clip
-/// may have cut ([`ToSurface::reached`]), mapped and covered by a rect, grown by
-/// the scope's kernel and by those pixels.
+/// surface whose moving translations carry `carried` device pixels: its box, mapped
+/// and covered by a rect, grown by the scope's kernel, by how far a pixel turned under
+/// the chain stands beside what a clip left ([`ToSurface::turned`]) and by those pixels.
 pub(super) fn landed(ctm: &Matrix4, scope: Scope, carried: f64) -> Reach {
     match scope.local {
-        Reach::Rect(rect) => blurred(ctm, ToSurface::of(ctm).reached(rect), scope.spread)
-            .spread(scope.kernel + carried),
+        Reach::Rect(rect) => mapped(ctm, rect)
+            .spread(scope.kernel + ToSurface::of(ctm).turned(scope.turned) + carried),
         other => other,
     }
 }
 
 /// `scope`, in the innermost space of `links` (listed outermost first), mapped
-/// out through each of them to the surface, grown by its kernel and by what a
-/// blur in it reaches along the shorter axis once mapped and before the links'
-/// clips and filters: the spread of the filters and blurs inside it, which bounds
+/// out through each of them to the surface, grown by its kernel once mapped and before the links'
+/// clips and filters: the device pixels of the filters inside it, which bounds
 /// in a local space cannot hold. Each moving translation of the chain grows what
 /// it holds by one device pixel more, the clips, filters and extents inside it
 /// with the reach (ADR-0425 §3).
@@ -47,7 +46,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
             Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
                 ctms.push((ctm, carried));
             }
-            Link::Hidden | Link::Everywhere => {}
+            Link::Popup(_) | Link::Hidden | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);
@@ -60,7 +59,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     for link in links.steps().iter().rev() {
         out = match *link {
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => out,
-            Link::Hidden => Reach::Nothing,
+            Link::Popup(_) | Link::Hidden => Reach::Nothing,
             Link::Everywhere => Reach::Unbounded,
             Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
                 let (ctm, carried) = ctms
@@ -191,7 +190,7 @@ impl Chain {
                 ),
                 Link::Extent(rect) => Outer::Extent(mapped(&self.ctm, rect).spread(self.carried)),
                 Link::Everywhere => Outer::Everywhere,
-                Link::Hidden => Outer::Hidden,
+                Link::Popup(_) | Link::Hidden => Outer::Hidden,
             };
             self.innermost = Some(steps.push(step, self.innermost));
         }

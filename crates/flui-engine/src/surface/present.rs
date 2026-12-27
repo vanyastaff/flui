@@ -1,7 +1,7 @@
 //! A window surface's acquire-and-present protocol: the escalation from a
-//! reconfigure to a surface reported lost, the reconfigure a suboptimal frame
-//! is owed after its present, and
-//! the swapchain frame's side of the frame protocol.
+//! reconfigure to a surface reported lost, the reconfigures a surface is owed
+//! for the images it lent, and the swapchain frame's side of the frame
+//! protocol.
 
 use std::sync::Arc;
 
@@ -34,6 +34,11 @@ impl<T> SurfaceAcquireOutcome<T> {
             Self::Validation => SurfaceAcquireOutcome::Validation,
         }
     }
+
+    /// Whether the answer holds a texture.
+    const fn lends_an_image(&self) -> bool {
+        matches!(self, Self::Success(_) | Self::Suboptimal(_))
+    }
 }
 
 impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTexture> {
@@ -64,15 +69,16 @@ pub(crate) enum Acquired<'e, F> {
 /// What a surface is owed once the frame that acquired its texture has
 /// presented it: nothing, or the one configure of its suboptimal episode.
 ///
-/// It borrows the episode the acquisition read, so the configure it makes
-/// answers that episode and no other, and a frame that fails before its
-/// present drops it with the episode as it was.
+/// It borrows what the surface's images owe it, so the present it follows
+/// gives back the image of its own frame and the configure it makes answers
+/// that frame's episode, and a frame that fails before its present drops it
+/// with both as they were.
 #[derive(Debug)]
 #[must_use = "a frame that presents settles what its acquisition left owed"]
 pub(crate) struct AfterPresent<'e> {
-    /// The episode a configure answers: the texture was suboptimal and its
-    /// episode has had no configure. `None` when the surface is owed nothing.
-    unanswered: Option<&'e mut SuboptimalEpisode>,
+    owed: &'e mut OwedConfigures,
+    /// Whether the texture was suboptimal in an episode that has had no configure.
+    owes_configure: bool,
 }
 
 impl AfterPresent<'_> {
@@ -88,16 +94,35 @@ impl AfterPresent<'_> {
     where
         B: SurfaceAcquireBackend,
     {
-        let Some(episode) = self.unanswered else {
-            return false;
-        };
-        backend.reconfigure();
-        episode.answered = true;
-        true
+        self.owed.has_an_image_out = false;
+        if self.owes_configure {
+            backend.reconfigure();
+            self.owed.has_answered_suboptimal = true;
+            // Once the state is settled, and with no image in hand: a subscriber is user code.
+            tracing::debug!("Surface suboptimal; reconfigured after its frame presented");
+        }
+        self.owes_configure
     }
 }
 
-/// Whether a surface's suboptimal episode has had its configure.
+/// The configures a surface is owed for the images it lent to frames.
+///
+/// # A frame that did not present
+///
+/// A frame can end between the image it is given and its present: the engine
+/// refuses its scene, or code it calls unwinds. wgpu 31.0.1 gives the image of
+/// such a frame back to no Vulkan swap chain
+/// (<https://github.com/gfx-rs/wgpu/issues/5723>), so a chain is used up by as
+/// many of them as it has images. A configure makes a new swap chain with all
+/// its images, and is owed before the next acquisition. Keeping the image for
+/// the next frame would spare the configure and lose the surface's answer to
+/// that acquisition: that it is outdated, or that its window is covered.
+///
+/// No other backend loses the image, and none is configured for it: on
+/// Direct3D 12 a configure would take the picture off the window until the
+/// next present (ADR-0500 §2), and in a browser it would clear the canvas.
+///
+/// # A suboptimal episode
 ///
 /// A frame acquired `Suboptimal` leaves the surface presentable but
 /// mismatched (a rotation or scale change with the same extent), and only a
@@ -109,15 +134,37 @@ impl AfterPresent<'_> {
 /// they are until a `Success` ends the episode, so a surface the
 /// configuration cannot satisfy never costs a configure per frame.
 ///
-/// The episode outlives the acquisition that began it and belongs to one
+/// An episode outlives the acquisition that began it and belongs to one
 /// surface as its holder configured it from the surface's capabilities, so
-/// the holder keeps it with that configuration and a new one starts
-/// unanswered. A suboptimal frame that fails before it presents leaves the
+/// the holder keeps this with that configuration and a new one starts
+/// owing nothing. A suboptimal frame that fails before it presents leaves the
 /// episode unanswered, and the next suboptimal frame is owed the configure
 /// again.
-#[derive(Debug, Default)]
-pub(crate) struct SuboptimalEpisode {
-    answered: bool,
+#[derive(Debug)]
+pub(crate) struct OwedConfigures {
+    /// Whether the swap chain never gets back an image dropped without a present.
+    loses_dropped_images: bool,
+    /// Whether a frame was given an image that the swap chain loses unless it is
+    /// presented, and that no present returned.
+    has_an_image_out: bool,
+    has_answered_suboptimal: bool,
+}
+
+impl OwedConfigures {
+    /// Nothing is owed yet of a surface configured on a device of `backend`.
+    pub(crate) fn on(backend: wgpu::Backend) -> Self {
+        Self {
+            loses_dropped_images: backend == wgpu::Backend::Vulkan,
+            has_an_image_out: false,
+            has_answered_suboptimal: false,
+        }
+    }
+
+    /// The surface was configured apart from any acquisition: its swap chain is
+    /// a new one, which lent no image.
+    pub(crate) const fn configured(&mut self) {
+        self.has_an_image_out = false;
+    }
 }
 
 /// A configured surface the acquire path escalates over: a window slot's
@@ -139,10 +186,12 @@ pub(crate) trait SurfaceAcquireBackend {
 }
 
 /// Acquire the next surface texture, escalating where the surface refuses:
-/// `Outdated`, `Lost` and `Validation` reconfigure and ask once more.
+/// `Outdated`, `Lost` and `Validation` reconfigure and ask once more. A surface
+/// whose swap chain lost an image is reconfigured before it is asked
+/// ([`OwedConfigures`]).
 ///
 /// The answer after a reconfigure is final for this frame, so a surface no
-/// configuration satisfies costs one reconfigure a frame and never a loop
+/// configuration satisfies costs one reconfigure an acquisition and never a loop
 /// inside one.
 ///
 /// # Errors
@@ -155,27 +204,28 @@ pub(crate) trait SurfaceAcquireBackend {
 /// another (ADR-0305 §2, §8).
 pub(crate) fn acquire_surface_texture_with<'e, B>(
     backend: &mut B,
-    episode: &'e mut SuboptimalEpisode,
+    owed: &'e mut OwedConfigures,
 ) -> Result<Acquired<'e, B::Frame>>
 where
     B: SurfaceAcquireBackend,
 {
-    let mut may_reconfigure = true;
+    let mut may_reconfigure = !owed.has_an_image_out;
+    if owed.has_an_image_out {
+        tracing::debug!("The frame before did not present its texture; reconfiguring");
+        backend.reconfigure();
+        owed.configured();
+    }
     loop {
-        match backend.acquire() {
+        let answer = backend.acquire();
+        // No event is raised while the image is here: a subscriber that panics would drop it
+        // in an unwind, which Direct3D 12 does not get it back from either.
+        owed.has_an_image_out = owed.loses_dropped_images && answer.lends_an_image();
+        let (frame, owes_configure) = match answer {
             SurfaceAcquireOutcome::Success(frame) => {
-                episode.answered = false;
-                return Ok(Acquired::Texture(frame, AfterPresent { unanswered: None }));
+                owed.has_answered_suboptimal = false;
+                (frame, false)
             }
-            SurfaceAcquireOutcome::Suboptimal(frame) => {
-                let unanswered = if episode.answered {
-                    None
-                } else {
-                    tracing::debug!("Surface suboptimal; reconfiguring after this frame presents");
-                    Some(episode)
-                };
-                return Ok(Acquired::Texture(frame, AfterPresent { unanswered }));
-            }
+            SurfaceAcquireOutcome::Suboptimal(frame) => (frame, !owed.has_answered_suboptimal),
             SurfaceAcquireOutcome::Timeout => return Err(Error::Timeout),
             SurfaceAcquireOutcome::Occluded => {
                 tracing::trace!("Surface occluded; skipping frame");
@@ -184,11 +234,13 @@ where
             SurfaceAcquireOutcome::Outdated | SurfaceAcquireOutcome::Lost if may_reconfigure => {
                 backend.reconfigure();
                 may_reconfigure = false;
+                continue;
             }
             SurfaceAcquireOutcome::Validation if may_reconfigure => {
                 tracing::warn!("Surface texture validation error; reconfiguring and retrying once");
                 backend.reconfigure();
                 may_reconfigure = false;
+                continue;
             }
             SurfaceAcquireOutcome::Lost => {
                 tracing::warn!(
@@ -203,7 +255,14 @@ where
                 tracing::error!("Surface texture validation error after reconfigure");
                 return Err(Error::SurfaceValidation);
             }
-        }
+        };
+        return Ok(Acquired::Texture(
+            frame,
+            AfterPresent {
+                owed,
+                owes_configure,
+            },
+        ));
     }
 }
 
@@ -340,7 +399,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
 #[cfg(all(test, feature = "testing"))]
 mod surface_acquisition_tests {
-    use super::{Acquired, SuboptimalEpisode, SurfaceAcquireOutcome, acquire_surface_texture_with};
+    use super::{Acquired, OwedConfigures, SurfaceAcquireOutcome, acquire_surface_texture_with};
     use crate::error::Error;
     use crate::testing::ScriptedSurface;
 
@@ -419,6 +478,8 @@ mod surface_acquisition_tests {
     }
 
     const ASKED_TWICE: &[&str] = &["acquire", "reconfigure", "acquire"];
+    /// The frame before did not present its texture: the configure goes before the question.
+    const CONFIGURED_BEFORE: &[&str] = &["reconfigure", "acquire"];
     /// A suboptimal texture presented: the configure follows the present.
     const CONFIGURED_AFTER: &[&str] = &["acquire", "reconfigure"];
 
@@ -522,17 +583,45 @@ mod surface_acquisition_tests {
                 outcomes: vec![Suboptimal(1), Suboptimal(2), Suboptimal(3)],
                 frames: vec![
                     failed(1, &["acquire"]),
-                    frame(suboptimal(2), CONFIGURED_AFTER),
+                    frame(suboptimal(2), &["reconfigure", "acquire", "reconfigure"]),
                     frame(texture(3), &["acquire"]),
                 ],
             },
             Case {
-                name: "a success after an unanswered suboptimal frame is owed no configure",
+                name: "a success after an unanswered suboptimal frame is owed no configure of its episode",
                 outcomes: vec![Suboptimal(1), Success(2), Suboptimal(3)],
                 frames: vec![
                     failed(1, &["acquire"]),
-                    frame(texture(2), &["acquire"]),
+                    frame(texture(2), CONFIGURED_BEFORE),
                     frame(suboptimal(3), CONFIGURED_AFTER),
+                ],
+            },
+            Case {
+                name: "each frame that fails before its present costs the next acquisition one configure",
+                outcomes: vec![Success(1), Success(2), Success(3), Success(4)],
+                frames: vec![
+                    failed(1, &["acquire"]),
+                    failed(2, CONFIGURED_BEFORE),
+                    frame(texture(3), CONFIGURED_BEFORE),
+                    frame(texture(4), &["acquire"]),
+                ],
+            },
+            Case {
+                name: "a surface is asked again after a frame that failed, and its answer is the frame's",
+                outcomes: vec![Success(1), Occluded, Outdated, Success(2)],
+                frames: vec![
+                    failed(1, &["acquire"]),
+                    frame(Answer::Occluded, CONFIGURED_BEFORE),
+                    frame(texture(2), ASKED_TWICE),
+                ],
+            },
+            Case {
+                name: "the configure before an acquisition is the one the frame may make",
+                outcomes: vec![Success(1), Outdated, Success(2)],
+                frames: vec![
+                    failed(1, &["acquire"]),
+                    frame(Answer::SurfaceLost, CONFIGURED_BEFORE),
+                    frame(texture(2), &["acquire"]),
                 ],
             },
             Case {
@@ -556,10 +645,10 @@ mod surface_acquisition_tests {
     fn acquisition_reconfigures_once_and_reports_what_stays_wrong() {
         for case in cases() {
             let mut surface = ScriptedSurface::new(case.outcomes);
-            let mut episode = SuboptimalEpisode::default();
+            let mut owed = OwedConfigures::on(wgpu::Backend::Vulkan);
             for (index, frame) in case.frames.into_iter().enumerate() {
                 surface.calls.clear();
-                let answer = match acquire_surface_texture_with(&mut surface, &mut episode) {
+                let answer = match acquire_surface_texture_with(&mut surface, &mut owed) {
                     // A frame that fails before its present drops what its
                     // acquisition left owed, as `WindowSlot::present` does
                     // when its draw fails.
@@ -588,6 +677,82 @@ mod surface_acquisition_tests {
                 "{}: the case scripted an acquisition nothing asked for",
                 case.name
             );
+        }
+    }
+
+    /// Only Vulkan's swap chain loses an image dropped without a present, so on every other
+    /// backend a frame that failed costs the next acquisition nothing, and leaves a suboptimal
+    /// episode as open as it was.
+    ///
+    /// Red-check: note the lent image whatever the backend in `acquire_surface_texture_with`
+    /// and the second frame of the first row configures.
+    #[test]
+    fn a_failed_frame_configures_no_swap_chain_that_gets_its_image_back() {
+        for backend in [
+            wgpu::Backend::Dx12,
+            wgpu::Backend::Metal,
+            wgpu::Backend::Gl,
+            wgpu::Backend::BrowserWebGpu,
+        ] {
+            let mut surface = ScriptedSurface::new(vec![Success(1), Suboptimal(2), Suboptimal(3)]);
+            let mut owed = OwedConfigures::on(backend);
+            for _failed in 0..2 {
+                let answer = acquire_surface_texture_with(&mut surface, &mut owed);
+                assert!(
+                    matches!(answer, Ok(Acquired::Texture(..))),
+                    "{backend:?}: {answer:?}"
+                );
+            }
+            assert_eq!(surface.calls, ["acquire", "acquire"], "{backend:?}");
+
+            surface.calls.clear();
+            let Ok(Acquired::Texture(3, after_present)) =
+                acquire_surface_texture_with(&mut surface, &mut owed)
+            else {
+                panic!("{backend:?}: the third image is lent");
+            };
+            assert!(after_present.settle(&mut surface), "{backend:?}");
+            assert_eq!(surface.calls, CONFIGURED_AFTER, "{backend:?}");
+        }
+    }
+
+    /// An acquisition raises no event while it has an image in hand, so a subscriber that panics
+    /// drops none in its unwind; the event of a suboptimal image comes once the surface is
+    /// configured for it, and the episode is answered then whatever the subscriber does.
+    ///
+    /// Red-check: raise an event in the suboptimal arm of `acquire_surface_texture_with` and the
+    /// acquisition unwinds; raise the one of `AfterPresent::settle` before its configure and the
+    /// surface is not configured.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn no_event_is_raised_with_an_image_in_hand() {
+        use flui_foundation::panic::{FirstPanic, discard_payload};
+
+        use crate::tests::support::PanicAtEvent;
+
+        /// Held by every message.
+        const ANY: &str = "";
+
+        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Dx12] {
+            let mut surface = ScriptedSurface::new(vec![Suboptimal(1), Suboptimal(2)]);
+            let mut owed = OwedConfigures::on(backend);
+            let mut caught = FirstPanic::new();
+            tracing::subscriber::with_default(PanicAtEvent::new(ANY), || {
+                let answer = acquire_surface_texture_with(&mut surface, &mut owed);
+                let Ok(Acquired::Texture(1, after_present)) = answer else {
+                    panic!("{backend:?}: the image is lent");
+                };
+                let settled = caught.contain(|| after_present.settle(&mut surface));
+                assert_eq!(settled, None, "{backend:?}: the configure is told of");
+            });
+            discard_payload(caught.into_payload().expect("the subscriber's panic"));
+            assert_eq!(surface.calls, CONFIGURED_AFTER, "{backend:?}");
+
+            let answer = acquire_surface_texture_with(&mut surface, &mut owed);
+            let Ok(Acquired::Texture(2, after_present)) = answer else {
+                panic!("{backend:?}: the next image is lent");
+            };
+            assert!(!after_present.settle(&mut surface), "{backend:?}: answered");
         }
     }
 

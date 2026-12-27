@@ -20,6 +20,7 @@ mod text_store;
 
 pub use animated_default_text_style::AnimatedDefaultTextStyle;
 pub use controller::TextEditingController;
+pub(crate) use default_text_style::AmbientText;
 pub use default_text_style::DefaultTextStyle;
 pub use editable_text::{
     CaretHandle, EditableText, EditableTextState, LongPressSelection, SubmitCallback,

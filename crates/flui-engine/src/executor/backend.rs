@@ -1,6 +1,6 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
-use std::time::Duration;
+use std::{any::Any, time::Duration};
 
 use flui_foundation::{
     DebugOverlays, FrameStamp, PresentGrant, SwapMode,
@@ -11,15 +11,15 @@ use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, SettledFrames, SubpixelOrder};
 
 use super::{
-    DeviceRequestId, DeviceWaker, GpuFrameTime, ScopeEvent, SlotFrameWaker, SlotId,
+    GpuFrameTime, ScopeEvent, SlotFrameWaker, SlotId,
     command::{SlotConfig, SlotTarget},
     snapshot::{SnapshotAnswer, SnapshotOutcome, SnapshotRefusal, SnapshotTicket, SnapshotWaker},
 };
 use crate::{
     FrameLatency, PendingSurface,
-    device::{DeviceReport, GpuDevice},
+    device::{DeviceReport, DeviceRequestId, DeviceWaker, GpuDevice},
     error::{Error, Result},
-    executor::{FontReset, PresentOutcome},
+    executor::{FontReset, PresentOutcome, RedrawOwed},
 };
 
 /// What the raster executor drives: the slots of one GPU context, or a
@@ -92,6 +92,23 @@ pub trait RasterBackend {
     /// an offscreen slot and a window slot holding no configured surface; a
     /// backend without surfaces answers `None` for every slot.
     fn present_grant(&self, slot: SlotId) -> Option<PresentGrant> {
+        let _ = slot;
+        None
+    }
+
+    /// What the image `slot` presented last lacks that a draw of the same scene may have
+    /// (ADR-0511 §2, ADR-0540 §2). The executor reads it after each draw that presented.
+    /// `None` for a backend that leaves nothing out, which the default answers.
+    fn owes_redraw(&self, slot: SlotId) -> Option<RedrawOwed> {
+        let _ = slot;
+        None
+    }
+
+    /// The first panic a draw of one of `slot`'s frames left a display list or an effect layer
+    /// out for and answered all the same (ADR-0540 §5), taken once. The executor asks after
+    /// each draw of a frame, whatever it answered, and holds it for the owner. `None` for a
+    /// backend that leaves nothing out, which the default answers.
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
         let _ = slot;
         None
     }
@@ -443,6 +460,14 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn present_grant(&self, slot: SlotId) -> Option<PresentGrant> {
         (**self).present_grant(slot)
+    }
+
+    fn owes_redraw(&self, slot: SlotId) -> Option<RedrawOwed> {
+        (**self).owes_redraw(slot)
+    }
+
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+        (**self).take_left_out_panic(slot)
     }
 
     fn set_visibility(&mut self, slot: SlotId, visibility: super::SlotVisibility) {

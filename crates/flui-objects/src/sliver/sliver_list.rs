@@ -2,36 +2,30 @@
 //!
 //! # Request strategy
 //!
-//! When an in-band child is absent this object calls
-//! [`SliverLayoutContext::request_child_build`], which parks
-//! `(sliver_id, logical_index)` in the arena's request sink, and after the walk
-//! it declares the retained band through [`SliverLayoutContext::emit_retain_band`].
-//! The element tree — `SliverAdaptorElement<RenderSliverList>` in `flui-view`, registered as
-//! this sliver's `ChildManager` — drains both signals between layout passes of
-//! the frame's layout↔build fixpoint: it mounts the requested children, evicts
-//! the off-band ones, and marks this sliver for the next pass, so a fresh band
-//! is laid out and painted in the same frame that requested it. Children are
-//! never built here; this object carries no child source.
+//! A pass over the band states the list's [`LazyDemand`]: the indices of the in-band children
+//! that are absent, and the band to keep built. Its host, `SliverAdaptorElement<RenderSliverList>`
+//! in `flui-view`, takes that demand between layout passes of the frame's layout↔build
+//! fixpoint: it mounts the wanted children, evicts those the band does not hold, and marks
+//! this sliver for the next pass, so a fresh band is laid out and painted in the same frame
+//! that asked for it. Children are never built here; this object carries no child source.
 //!
-//! Without a registered manager (a render-only harness, a `Direct` layout
-//! context) the requests are parked and never serviced — the list lays out the
-//! estimate geometry and renders nothing for unbuilt slots. That is the
-//! render-only harness's expected shape, not a production state.
+//! Without a host (a render-only harness) the demand is stated and never taken: the list lays
+//! out the estimate geometry and renders nothing for the absent children.
 //!
 //! # Design notes
 //!
 //! This object carries **no `child_source`** — it cannot build render objects
 //! directly. The element tree's child manager owns the construction. Existing
 //! arena-resident children (built in a prior pass) are laid out normally; only
-//! absent in-band children generate requests.
+//! absent in-band children are wanted.
 //!
 //! # Sticky rows
 //!
 //! With [`StickyRows`] the header of the section at the leading edge is painted there over
 //! the rows until the next header pushes it off (`super::band_parts`). A header the band has
-//! left stays built: [`RenderSliverList::kept_outside_band`] names it for the element, which
-//! keeps it, and the list measures it, places it and shows it last. Its extent is the list's
-//! scroll obstruction.
+//! left stays built: the region the list commits keeps its index ([`IndexBand::keeping`]), and
+//! the list measures it, places it and shows it last. Its extent is the list's scroll
+//! obstruction.
 
 use std::fmt;
 use std::rc::Rc;
@@ -43,6 +37,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     constraints::{SliverGeometry, child_paint_offset, grid_child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
+    lazy::{IndexBand, LazyDemand},
     parent_data::SliverMultiBoxAdaptorParentData,
     pipeline::LocalRenderInvalidationHandle,
     protocol::ChildLayout,
@@ -50,14 +45,15 @@ use flui_rendering::{
     virtualization::Virtualizer,
 };
 
+use super::announced_set::AnnouncedSet;
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::band_parts::{BandParts, add_correction};
-use super::logical_slot_map::LogicalSlotMap;
+use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
-    BandExtents, constraints_to_scroll_window, stored_extent, walk_virtualizer_band,
+    BandExtents, WalkedBand, constraints_to_scroll_window, stored_extent, walk_virtualizer_band,
 };
 use crate::shown::{PartsBuilder, SliverParts};
 
@@ -67,14 +63,13 @@ use crate::shown::{PartsBuilder, SliverParts};
 
 /// A request-strategy lazily-virtualized `SliverList` (the render half).
 ///
-/// Lays out arena-resident children from the visible-plus-cache band and emits
-/// build requests for absent slots via
-/// [`SliverLayoutContext::request_child_build`]. The element tree services
-/// them between layout passes of the same frame (see the module doc).
+/// Lays out the resident children of the visible-plus-cache band and wants the absent ones in
+/// its [`demand`](Self::demand), which the element tree serves between layout passes of the same
+/// frame (see the module doc).
 ///
 /// # Child manager
 ///
-/// The manager that services child-build requests is
+/// The manager that serves the demand is
 /// `SliverAdaptorElement<RenderSliverList>` (`flui-view`); this object is the
 /// render half of that split.
 ///
@@ -94,9 +89,8 @@ pub struct RenderSliverList {
     /// Total known item count (may be updated via `set_item_count` once
     /// the child manager learns the real count from the data source).
     item_count: usize,
-    collection: Option<flui_semantics::SemanticsCollection>,
-    /// The collection's accessible name, published on its list or grid node.
-    collection_label: Option<std::sync::Arc<str>>,
+    /// What the children are announced as.
+    announced: AnnouncedSet,
 
     /// Estimate currently assigned to unmeasured children.
     default_extent_estimate: f64,
@@ -107,7 +101,7 @@ pub struct RenderSliverList {
 
     /// Logical → dense-slot map rebuilt from parent-data on every pass.
     /// Kept as a field to reuse the allocation across passes.
-    logical_to_slot: LogicalSlotMap,
+    slots: KeySlots<usize>,
 
     // ── anchor correction ───────────────────────────────────────────────────
     /// The row shown when a layout began, so a walk that fails partway keeps
@@ -129,12 +123,12 @@ pub struct RenderSliverList {
     placement: PlacementTrack,
     /// The children the last pass positioned. Kept to reuse the allocation.
     placed: Vec<Placed>,
-    /// The pinned residents outside the band (`set_pinned_indices`).
-    pinned: PinnedChildren,
+    /// The pinned residents outside the band (`set_pinned`).
+    pinned: PinnedChildren<usize>,
+    /// The items the last layout keeps built, and the absent ones it wants.
+    demand: LazyDemand<usize>,
     /// The headers of the list's sections, when its rows stick (`set_sticky_rows`).
     sticky: Option<Rc<StickyRows>>,
-    /// The stuck header the last layout wants built outside its band.
-    kept_outside_band: Option<usize>,
 }
 
 impl RenderSliverList {
@@ -155,19 +149,18 @@ impl RenderSliverList {
         );
         Self {
             item_count,
-            collection: None,
-            collection_label: None,
+            announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::List),
             default_extent_estimate,
             virtualizer: Virtualizer::new(item_count, default_extent_estimate),
-            logical_to_slot: LogicalSlotMap::new(),
+            slots: KeySlots::new(),
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,
             placement: PlacementTrack::default(),
             placed: Vec::new(),
             pinned: PinnedChildren::default(),
+            demand: LazyDemand::new(),
             sticky: None,
-            kept_outside_band: None,
         }
     }
 
@@ -183,26 +176,17 @@ impl RenderSliverList {
         &mut self,
         label: Option<&std::sync::Arc<str>>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.collection_label.as_ref() == label {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection_label = label.cloned();
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.set_label(label)
     }
 
-    /// Overrides the declared accessible member count independently of logical
-    /// slots and residency. `None` declares an unknown total.
-    pub fn set_semantic_set_size(
+    /// Declares how many members the set of this sliver's children has, in place of the count of its
+    /// items. `None` declares no set: the sliver has no node, and one above it says what the
+    /// children are.
+    pub fn set_semantic_set(
         &mut self,
-        count: Option<usize>,
+        set: Option<flui_semantics::SetSize>,
     ) -> flui_rendering::RenderUpdateImpact {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::List, count);
-        if self.collection == Some(collection) {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.collection = Some(collection);
-        flui_rendering::RenderUpdateImpact::SEMANTICS
+        self.announced.declare(set)
     }
 
     /// Updates the known item count.  Call when the data source length changes.
@@ -217,6 +201,11 @@ impl RenderSliverList {
 
     /// Replaces the estimate the list starts from. It counts only while no child is
     /// measured: from then on the layout estimates from its own measurements.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `estimate` is not finite and positive, as [`new`](Self::new)
+    /// does.
     pub fn set_default_extent_estimate(
         &mut self,
         estimate: f64,
@@ -248,15 +237,25 @@ impl RenderSliverList {
         self.placement.set(placement)
     }
 
-    /// The logical indices of pinned residents outside the band. Each is laid
+    /// The indices of the pinned residents outside the band, ascending. Each is laid
     /// out after the band at its estimated offset, adds nothing to the
     /// geometry, the anchor or the measured extents, and is announced:
     /// semantics keeps it, and paint and hit testing do not reach it.
-    pub fn set_pinned_indices(
-        &mut self,
-        pinned: &std::collections::BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.pinned.set(pinned)
+    pub fn set_pinned(&mut self, indices: &[usize]) -> flui_rendering::RenderUpdateImpact {
+        self.pinned.set(indices)
+    }
+
+    /// What the last layout asked of the host that builds this sliver's children. It is the
+    /// host's to read: a second reader takes the host's keys, and the next layout names them
+    /// again.
+    pub fn demand_mut(&mut self) -> &mut LazyDemand<usize> {
+        &mut self.demand
+    }
+
+    /// What the last layout asked of the host, to read: the region it keeps.
+    #[must_use]
+    pub const fn demand(&self) -> &LazyDemand<usize> {
+        &self.demand
     }
 
     /// Sticks the header of the section at the leading edge, or none with `None` (see the
@@ -266,13 +265,6 @@ impl RenderSliverList {
         sticky: Option<&Rc<StickyRows>>,
     ) -> flui_rendering::RenderUpdateImpact {
         replace_sticky_rows(&mut self.sticky, sticky)
-    }
-
-    /// The stuck header the last layout wants built though it lies outside the band it
-    /// retained, which the element keeps beside the children a keep-alive lease holds.
-    #[must_use]
-    pub fn kept_outside_band(&self) -> Option<usize> {
-        self.kept_outside_band
     }
 
     /// The scroll offset, in logical pixels from the list's start, where item `index` begins,
@@ -325,19 +317,18 @@ impl Clone for RenderSliverList {
     fn clone(&self) -> Self {
         Self {
             item_count: self.item_count,
-            collection: self.collection,
-            collection_label: self.collection_label.clone(),
+            announced: self.announced.clone(),
             default_extent_estimate: self.default_extent_estimate,
             virtualizer: self.virtualizer.clone(),
-            logical_to_slot: LogicalSlotMap::new(), // transient: reset each pass
+            slots: KeySlots::new(), // transient: reset each pass
             settlement: AnswerSettlement::new(),
             shown: self.shown.clone(),
             warned_unbounded: None,
             placement: self.placement.clone(),
             placed: Vec::new(),
             pinned: self.pinned.clone(),
+            demand: LazyDemand::new(), // transient: stated by each pass
             sticky: self.sticky.clone(),
-            kept_outside_band: self.kept_outside_band,
         }
     }
 }
@@ -378,21 +369,22 @@ impl RenderSliverList {
 
         let mut requested = false;
         let mut walk_moves = 0.0;
-        let (mut geometry, cache_first, cache_last) = walk_virtualizer_band(
+        let mut demand = ctx.demand_pass(&mut self.demand);
+        let WalkedBand {
+            mut geometry,
+            band,
+            shown,
+        } = walk_virtualizer_band(
             &mut self.virtualizer,
-            &mut self.logical_to_slot,
+            &mut self.slots,
             &mut self.item_count,
             &mut walk_moves,
             &mut self.warned_unbounded,
             &constraints,
             ctx,
             &BandExtents::Measured,
-            // Absent strategy: emit a request via the request-strategy seam.
-            // The element tree services it between layout passes of this
-            // frame's fixpoint.  `dense_count` is ignored — the element tree
-            // decides the insert position.
-            &mut |logical_i, _dense_count, _box_constraints, ctx| {
-                let outcome = ctx.request_child_build(logical_i);
+            &mut |index| {
+                let outcome = demand.want(index);
                 requested |= matches!(outcome, ChildLayout::Scheduled);
                 outcome
             },
@@ -427,7 +419,7 @@ impl RenderSliverList {
         let stuck = BandParts {
             constraints: &constraints,
             geometry: &geometry,
-            band: cache_first..cache_last,
+            band: band.clone(),
             placed: &self.placed,
             sticky,
         }
@@ -435,6 +427,7 @@ impl RenderSliverList {
             &mut self.virtualizer,
             ctx,
             &mut pass,
+            &mut demand,
             &self.pinned,
             |virtualizer, index| {
                 (index < item_count).then(|| {
@@ -462,12 +455,10 @@ impl RenderSliverList {
         } else {
             add_correction(&mut geometry, sticky_moves);
         }
-        self.kept_outside_band = stuck.kept_outside_band;
-        // Signal the retained band to the element tree via the pending_retain_bands
-        // channel.  The binding layer forwards this to `SparseChildren::retain_band`
-        // between layout passes of this frame's fixpoint, evicting everything
-        // outside the band but the children it keeps.
-        ctx.emit_retain_band(cache_first, cache_last);
+        ctx.retain(
+            demand,
+            IndexBand::new(band).showing(shown).keeping(stuck.kept),
+        );
         self.settlement.close();
         Ok((
             geometry.with_max_scroll_obstruction(stuck.obstruction),
@@ -495,13 +486,7 @@ impl RenderSliver for RenderSliverList {
         &self,
         config: &mut flui_semantics::SemanticsConfiguration,
     ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
+        self.announced.describe(self.item_count, config);
     }
 
     fn perform_layout(
@@ -509,7 +494,6 @@ impl RenderSliver for RenderSliverList {
         ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        self.kept_outside_band = None;
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
         self.shown.commit(laid_out)

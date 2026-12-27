@@ -134,8 +134,12 @@ impl Plane {
     /// The linear part of an affine plane, `None` for a projection.
     fn linear(self) -> Option<[f64; 4]> {
         let [xx, xy, _, yx, yy, _, wx, wy, ww] = self.homography();
-        (wx == 0.0 && wy == 0.0 && ww > 0.0 && ww.is_finite())
-            .then(|| [xx / ww, xy / ww, yx / ww, yy / ww])
+        (wx == 0.0 && wy == 0.0 && ww > 0.0 && ww.is_finite()).then_some([
+            xx / ww,
+            xy / ww,
+            yx / ww,
+            yy / ww,
+        ])
     }
 
     pub(crate) fn to_root_point(self, local: Point) -> Option<Point> {

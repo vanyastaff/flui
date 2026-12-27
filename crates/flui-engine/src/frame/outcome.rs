@@ -47,3 +47,28 @@ impl PresentOutcome {
         matches!(self, Self::Presented | Self::NoDamage)
     }
 }
+
+/// Why a slot whose image was presented draws the same scene once more: the image lacks
+/// something its next draw may have.
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::executor::RedrawOwed;
+///
+/// // A backend that left nothing out owes no draw.
+/// let owed: Option<RedrawOwed> = None;
+/// assert!(owed.is_none());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RedrawOwed {
+    /// Glyphs that had no room on their page and have it now (ADR-0511 §2). One draw may lose
+    /// to another slot's what it made room for, so a scene asks for one draw alone.
+    Glyphs,
+    /// Display lists or effect layers that were left out for a panic and are recorded from
+    /// something else by now (ADR-0540 §2). They wait for their turn to be tried, and each draw
+    /// of the scene that asks tries one at least, so it asks until none waits; or a partial frame
+    /// drew one again, whose other pixels the next draw brings.
+    Entries,
+}

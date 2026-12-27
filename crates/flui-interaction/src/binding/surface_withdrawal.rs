@@ -1,7 +1,9 @@
 //! The end of what an embedded surface has open, when the surface stops
 //! showing the subtree its input was routed to (ADR-0207 §5).
 
-use super::{GestureBinding, pan_zoom_sequences, terminal_hit_test};
+use flui_foundation::PopupId;
+
+use super::{GestureBinding, terminal_hit_test};
 use crate::{
     containment::{caught, keep_first},
     events::{CancelReason, PointerCancel, PointerEvent},
@@ -30,8 +32,24 @@ impl GestureBinding {
     /// The first panic of a handler it runs, once every contact, swipe and
     /// source of the surface has ended.
     pub fn withdraw_surface(&self, surface: EmbeddedSurfaceId) {
-        let id = surface;
-        let surface = InputSurface::Embedded(id);
+        self.withdraw(InputSurface::Embedded(surface));
+    }
+
+    /// [`Self::withdraw_surface`] for the surface of `popup`, whose page left the tree or gave its
+    /// place to another (ADR-0536 §6).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::withdraw_surface`].
+    pub fn withdraw_popup(&self, popup: PopupId) {
+        self.withdraw(InputSurface::Popup(popup));
+    }
+
+    /// Ends everything `surface`, any but the window, has open.
+    fn withdraw(&self, surface: InputSurface) {
+        if self.close.is_closed() {
+            return;
+        }
         self.dispatch(|| {
             let now = crate::events::interaction_now(self.clock.as_ref());
             // Signal admissions are withdrawn before the first callback runs.
@@ -39,8 +57,12 @@ impl GestureBinding {
             let native = self.pan_zooms.withdraw_surface(surface);
             let mut first_panic = self.drop_queued_hovers(|(on, _), _| on == surface);
             self.cancel_orphaned_scroll_contacts(orphans, now, &mut first_panic);
-            pan_zoom_sequences::retire_sequences(native, &mut first_panic);
+            self.retire_pan_zoom_sequences(native, &mut first_panic);
             for swipe in self.touchpad_swipes.close_surface(surface) {
+                if self.close.withholds_delivery() {
+                    swipe.path.retire_metadata(&mut first_panic);
+                    continue;
+                }
                 self.cancel_touchpad_swipe(swipe, &mut first_panic);
             }
             let contacts = self.contacts.contacts(None);
@@ -48,6 +70,9 @@ impl GestureBinding {
                 .into_iter()
                 .filter(|contact| contact.surface == surface)
             {
+                if self.close.withholds_delivery() {
+                    break;
+                }
                 // A handler run by an earlier iteration may have ended or
                 // replaced this sequence.
                 if !self
@@ -62,6 +87,7 @@ impl GestureBinding {
                     CancelReason::Platform,
                 ));
                 let delivered = caught(|| {
+                    let _dispatched = self.scoped_dispatched();
                     self.handle_pointer_event_after_signal_withdrawal(
                         surface,
                         &cancel,
@@ -80,12 +106,18 @@ impl GestureBinding {
             // waiting for its second tap) or open ends with them: its member
             // must not decide later, nor compare a later contact with one
             // reported in the coordinates of the subtree the surface left.
-            let held = self.arena.detach_surface(id);
-            let abandoned =
-                caught(|| GestureArena::abandon_detached(held, ContestCancel::Abandoned));
-            keep_first(&mut first_panic, abandoned, "withdrawn-surface arena");
-            let left = caught(|| self.mouse_tracker.dispatch_surface_left(surface));
-            keep_first(&mut first_panic, left, "withdrawn-surface hover");
+            let held = self.arena.detach_surface(surface);
+            if self.close.withholds_delivery() {
+                self.arena.defer_withdrawn(held);
+            } else {
+                let abandoned =
+                    caught(|| GestureArena::abandon_detached(held, ContestCancel::Abandoned));
+                keep_first(&mut first_panic, abandoned, "withdrawn-surface arena");
+                if !self.close.withholds_delivery() {
+                    let left = caught(|| self.mouse_tracker.dispatch_surface_left(surface));
+                    keep_first(&mut first_panic, left, "withdrawn-surface hover");
+                }
+            }
             first_panic.resume();
         });
     }

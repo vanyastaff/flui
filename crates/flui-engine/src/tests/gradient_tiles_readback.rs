@@ -331,7 +331,7 @@ fn a_gradient_finds_its_stops_after_those_drawn_before() {
             let (_, pixels) = bench.frame(|painter| {
                 draw_before(painter, before);
                 let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-                hits += crate::layers::walk::record_scene(
+                hits += crate::layers::recorder::record_scene(
                     scene.version(),
                     None,
                     crate::record::cache::CachePolicy::Enabled,

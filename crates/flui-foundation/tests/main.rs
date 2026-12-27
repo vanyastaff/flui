@@ -31,6 +31,11 @@ mod slot_index;
 #[path = "sequence.rs"]
 mod sequence;
 
+// A build without `debug_assertions` records no location (ADR-0537), which every case asserts.
+#[cfg(debug_assertions)]
+#[path = "panic_location.rs"]
+mod panic_location;
+
 #[path = "panic_recovery.rs"]
 mod panic_recovery;
 

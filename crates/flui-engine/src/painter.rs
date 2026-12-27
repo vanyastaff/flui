@@ -208,8 +208,8 @@ pub struct FramePainter {
     /// outlives the dispatcher of one pass, and cleared when a frame begins,
     /// so a frame that failed or unwound leaves nothing for the next.
     walk_scopes: Vec<walk_scope::WalkScope>,
-    /// The filter layers said to be drawn by a kernel that bounds the stated
-    /// one (ADR-0447 §5).
+    /// The filter layers whose morphology was said to be drawn by the box around
+    /// it (ADR-0447 §5).
     bounded_kernels: bounded_kernels::BoundedKernels,
     /// Debug-overlay marks collected during the current frame's scene walk
     /// (ADR-0459 §4); disarmed when no overlay is active.
@@ -217,6 +217,9 @@ pub struct FramePainter {
     /// Reusable cull path and walk stack for `layers::walk::walk_scene_with_scratch`
     /// so warm walks deeper than eight boundaries allocate nothing (ADR-0463 §6).
     walk_scratch: walk_scratch::WalkScratch,
+    /// The entries the slot being drawn leaves out for a panic, lent by the context for the
+    /// slot's frame, with the entry being recorded (ADR-0540).
+    poisoned: poisoned::PoisonedEntries,
     /// The slot currently recording into this painter, when driven by
     /// `GpuContext` (`None` for standalone painter/protocol callers), so
     /// unregistered external texture faults record owed bounds per slot
@@ -405,9 +408,8 @@ impl FramePainter {
     ///
     /// Call once, including when rendering failed and the encoder was discarded.
     /// Rewinds the frame's pools and runs the memory ledger's one pass
-    /// (ADR-0461). Do not call between flushes of one frame: `render` runs
-    /// once per pass (backdrop-filter flushes invoke it mid-frame), and later
-    /// passes can still reference resources used by earlier passes.
+    /// (ADR-0461). Do not call between the passes a frame is rendered in: a later
+    /// one can still reference resources an earlier one used.
     pub fn finish_frame(&mut self) {
         // Whatever became of the frame, what its content measured ends with
         // it: the next frame measures its own.
@@ -418,8 +420,7 @@ impl FramePainter {
             .drawing_mut()
             .discard();
         self.retire_prepared_after_external_submit();
-        self.replay
-            .finish_external_frame(self.resources.layer_texture_pool_mut());
+        self.replay.finish_external_frame();
         // Every encoded flush in this frame must retain distinct writable buffers
         // until the final submission. Resetting after a render aliases encoders.
         self.resources.buffer_pool_mut().reset();
@@ -439,7 +440,7 @@ impl FramePainter {
         // Rewinding per `render` would alias a backdrop-flush uniform with a
         // final-render uniform in the same frame (`UniformPool::reset_frame`).
         self.resources.uniform_pool_mut().reset_frame();
-        self.resources.end_frame_loans();
+        self.resources.end_pass_attachments();
         // After the final submit every pooled buffer is free, and an object a
         // holder drops stays counted until the submissions that read it
         // finish, so the pass never frees memory the frame in flight reads.
@@ -649,6 +650,7 @@ impl FramePainter {
             bounded_kernels: bounded_kernels::BoundedKernels::default(),
             overlay_marks: overlay_marks::OverlayMarks::default(),
             walk_scratch: walk_scratch::WalkScratch::default(),
+            poisoned: poisoned::PoisonedEntries::default(),
             active_slot: None,
             #[cfg(test)]
             submit_faults: SubmitFaults::default(),
@@ -708,7 +710,7 @@ impl FramePainter {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
+    pub(crate) fn transient_scratch_bytes(&mut self) -> (usize, usize) {
         self.resources.transient_scratch_bytes()
     }
 
@@ -890,7 +892,7 @@ impl FramePainter {
 
         self.finish_current_segment();
         encoder.count_work(self.send_glyphs()?);
-        let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
+        let items = &mut self.draw_order;
         let follow = self.fills_to_follow.take();
         // Triangles have no smooth edge where a pass has no four samples.
         let four_samples = crate::replay::sample_pass::serves_four_samples(
@@ -910,7 +912,7 @@ impl FramePainter {
             ledger: &mut self.resources.memory,
         };
         let (fills, triangles_uploaded) = self.batcher.settle_fills(
-            &mut items,
+            items,
             route,
             self.size,
             &|reached, size| policy.price(reached, size),
@@ -926,13 +928,13 @@ impl FramePainter {
                     pixels: PixelBox::of_size(self.size),
                     starts_opaque: matches!(initial_load, wgpu::LoadOp::Clear(c) if c.a >= 1.0),
                 };
-                StripedText::settle(order, &mut items, [whole]);
+                StripedText::settle(order, items, [whole]);
             } else {
                 let parts = partial_rects.iter().map(PartialRectRun::part);
-                StripedText::settle(order, &mut items, parts);
+                StripedText::settle(order, items, parts);
             }
         }
-        self.segment_pool.join_runs(&mut items);
+        self.segment_pool.join_runs(items);
 
         let resident_uploaded = self
             .batcher
@@ -953,9 +955,8 @@ impl FramePainter {
             encoder.count_uploaded_bytes(uploaded);
             encoder.with_debug_group("FLUI Frame", |encoder| {
                 self.replay.submit(
-                    &mut items,
+                    items,
                     &partial_rects,
-                    &mut self.segment_pool,
                     self.size,
                     self.surface_format,
                     &self.device,
@@ -988,17 +989,22 @@ impl FramePainter {
                 .saturating_add(self.glyph_atlas.take_bind_group_creations()),
         );
         encoder.count_uploaded_bytes(self.resources.take_uploaded_bytes());
-        // Restore the drained `draw_order` buffer so its capacity survives
-        // across flushes and frames.
-        items.clear();
-        self.draw_order = items;
+        // What the replay read goes back to the pool for the next recording,
+        // whether the replay finished or refused the frame, and the emptied
+        // order keeps its capacity across flushes and frames.
+        self.segment_pool.recycle_draw_items(items.drain(..));
         result?;
 
         Ok(())
     }
 
-    /// Whether the last frame left out a glyph there is room for now, which
-    /// its window's next frame draws (ADR-0511 §2).
+    /// Whether the last frame, partial or not, lacks an entry left out after a panic that the next
+    /// full one may draw (ADR-0540 §2).
+    pub(crate) fn owes_entries(&self, was_partial: bool) -> bool {
+        self.poisoned.owes_a_frame(was_partial)
+    }
+
+    /// Whether the last frame left out a glyph that has room on its page now (ADR-0511 §2).
     pub(crate) fn owes_glyphs(&self) -> bool {
         self.glyph_atlas.owes_repaint()
     }
@@ -1198,6 +1204,38 @@ impl FramePainter {
         self.walk_scratch = scratch;
     }
 
+    /// Swaps the entries a slot leaves out for a panic with `other`: in for the slot's frame,
+    /// and out before the painter goes back or is dropped.
+    pub(crate) fn swap_poisoned(&mut self, other: &mut poisoned::PoisonedEntries) {
+        std::mem::swap(&mut self.poisoned, other);
+    }
+
+    /// Begins the recording of the display list or effect layer at `at` of `scene`; `false`
+    /// for one the slot leaves out.
+    pub(crate) fn begin_entry(
+        &mut self,
+        scene: &flui_layer::SceneVersion,
+        at: flui_layer::EntryAddress,
+    ) -> bool {
+        let (state, track_time) = (&self.state, self.track_time);
+        let ambient = crate::record::cache::AmbientKey::new(self.size, self.stripes.is_some());
+        let recorded = (self.poisoned).admits(scene, at, || poisoned::RecordedUnder {
+            ctm: state.ctm(),
+            ambient,
+            is_cut: state.clip_chain_ref().has_antialias(),
+            track_time,
+        });
+        if recorded {
+            self.poisoned.begin(at);
+        }
+        recorded
+    }
+
+    /// Ends the recording [`Self::begin_entry`] began.
+    pub(crate) fn end_entry(&mut self, scene: &flui_layer::SceneVersion) {
+        self.poisoned.end(scene);
+    }
+
     /// Sets the slot currently recording into this painter (ADR-0463 §3).
     pub(crate) fn set_active_slot(&mut self, slot: Option<crate::device::slot::SlotId>) {
         self.active_slot = slot;
@@ -1339,7 +1377,6 @@ impl FramePainter {
     }
 
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::record::spatial::SpatialOp) {
-        let attachment_to_root = self.current_segment.attachment_to_root;
         self.finish_current_segment();
         op.scissor = self.state.current_scissor();
         op.clip = (!self.state.clip_chain_ref().is_unclipped()).then(|| {
@@ -1347,17 +1384,15 @@ impl FramePainter {
                 chain: self.state.clip_chain(),
             }
         });
-        op.attachment_to_root = attachment_to_root;
         self.draw_order
             .push(crate::record::command_ir::DrawItem::Spatial(op));
     }
 
-    /// Replays `list` over `background`, then `custom_shader` over the whole surface, into a
-    /// `width` x `height` offscreen recorded apart from the frame.
+    /// Records `record_body` over `background`, then `custom_shader` over the whole of `map`'s
+    /// content, into an offscreen recorded apart from the frame.
     pub(crate) fn record_isolated_2d_surface(
         &mut self,
-        width: u32,
-        height: u32,
+        map: &scene3d::SurfaceMap,
         background: flui_painting::styling::Color,
         custom_shader: Option<&flui_painting::paint::FragmentShader>,
         record_body: impl FnOnce(&mut FramePainter),
@@ -1375,27 +1410,23 @@ impl FramePainter {
             }
         }
 
-        let open = self.open_isolation(width, height);
+        let open = self.open_isolation(map.texels.0, map.texels.1);
         let guard = IsolationGuard {
             painter: self,
             open: Some(open),
         };
-        let full_rect = flui_foundation::geometry::Rect::from_xywh(
-            0.0,
-            0.0,
-            f64::from(width),
-            f64::from(height),
-        );
+        guard.painter.state.concat(&map.to_texels, map.motion);
+        guard.painter.validate_current_transform();
         if !background.is_transparent() {
             guard
                 .painter
-                .draw_rect(full_rect, &flui_painting::paint::Paint::fill(background));
+                .draw_rect(map.content, &flui_painting::paint::Paint::fill(background));
         }
         record_body(guard.painter);
         if let Some(frag) = custom_shader {
             let paint = flui_painting::paint::Paint::fill(flui_painting::styling::Color::WHITE)
                 .with_shader(flui_painting::paint::Shader::fragment(frag.clone()));
-            guard.painter.draw_rect(full_rect, &paint);
+            guard.painter.draw_rect(map.content, &paint);
         }
         let mut guard = guard;
         let open = guard
@@ -1529,8 +1560,7 @@ impl FramePainter {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn release_frame_graph_for_test(&mut self) {
-        self.replay_resources
-            .release_frame_graph(self.resources.layer_texture_pool_mut());
+        self.replay_resources.release_frame_graph();
     }
 
     /// Drops every kept recording, as a raster panic does (ADR-0304 §10).
@@ -1592,6 +1622,18 @@ impl FramePainter {
                 drawn.saturating_add(rasterizer.take_svg_glyphs_drawn_as_fallback())
             },
         )
+    }
+
+    /// The next fill or stroke that is cut into triangles panics.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) const fn panic_in_next_tessellation(&mut self) {
+        self.batcher.tessellator.panic_in_next_call();
+    }
+
+    /// The first panic of the tessellation of a fill that the frame drew from its tiles, since
+    /// the last call (ADR-0540 §4).
+    pub(crate) fn take_cut_panic(&mut self) -> flui_foundation::panic::FirstPanic {
+        self.batcher.path_cache.take_cut_panic()
     }
 
     /// The dashed strokes the tessellator drew solid since the last call.
@@ -1754,7 +1796,7 @@ impl FramePainter {
             Some(SubmitFault::Error) => return Err(crate::error::Error::Timeout),
             None => {}
         }
-        self.domain.poll()?;
+        self.domain.poll();
         self.resources.drain_prepared_permits_into(&mut permits);
         let leases = self.resources.take_external_leases();
         let prepared =
@@ -1784,12 +1826,14 @@ pub(crate) mod walk_scratch;
 pub(crate) use walk_scope::{ClipFrame, WalkScope};
 mod draw;
 mod filter_demand;
+mod filter_plan;
 mod image_filter;
 mod layer;
 mod mask_blur;
 mod mesh_surface;
 mod opacity_elision;
 pub(crate) mod overlay_marks;
+pub(crate) mod poisoned;
 mod projective;
 pub(crate) use projective::TransformScope;
 mod memory;

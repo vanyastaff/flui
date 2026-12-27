@@ -1,7 +1,7 @@
 //! The owner's side of the executor: it mints slot ids, sends commands and
 //! drains each slot's record (ADR-0305 §3, §4).
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc};
 
 use flui_foundation::{
     SurfaceGeneration,
@@ -23,10 +23,9 @@ use super::{
 };
 use crate::{
     PendingSurface,
+    device::DeviceSnapshot,
     error::{Error, Result},
 };
-
-pub use crate::device::request::{DeviceRetryStats, DeviceSnapshot, PainterEpoch};
 
 /// Reads the report of the device an executor draws on, from any thread
 /// ([`RasterSender::device_report_reader`]).
@@ -432,6 +431,26 @@ impl RasterSender {
         (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().tracks_cut))
     }
 
+    /// Whether the image `slot` shows lacks something a frame of the same scene may draw, taken
+    /// once: glyphs that had no room and have it now (ADR-0511 §2), for which a scene asks once
+    /// until a draw owes none, or display lists and effect layers that wait to be tried again
+    /// after a panic (ADR-0540 §2). A scene whose tracks still move asks at the draw that shows
+    /// them at rest.
+    #[must_use]
+    pub fn take_redraw_owed(&self, slot: SlotId) -> bool {
+        (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().redraw_owed))
+    }
+
+    /// The first panic a frame of `slot` left a display list or an effect layer out for since
+    /// the last take, for the owner to report where the slot's presentation is. It is no
+    /// failure of the slot ([`Self::take_failure`]): the frame was drawn without what panicked
+    /// and settled as that draw came out, and what panicked is left out of the slot's frames
+    /// until something it is recorded from changes (ADR-0540).
+    #[must_use]
+    pub fn take_left_out_panic(&self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+        self.inbox(slot)?.lock().left_out.take()
+    }
+
     /// The failure `slot` holds since the last take: the first, or the first
     /// panic in place of a refusal held before it, since the owner reports a
     /// panic and only logs a refusal. Taking it ends the slot's panic mark:
@@ -494,7 +513,7 @@ impl RasterSender {
             let epoch = frame.stamp.epoch;
             let mut dropped = FirstPanic::new();
             let _dropped = dropped.contain(move || drop(frame));
-            let Some(payload) = dropped.into_payload() else {
+            let Some(caught) = dropped.into_caught() else {
                 continue;
             };
             let spare = {
@@ -507,7 +526,7 @@ impl RasterSender {
                     .find(|settlement| settlement.epoch == epoch)
                     .map(|settlement| settlement.panicked = true)
                     .is_some();
-                let spare = state.hold_failure(SlotFailure::Panicked(payload));
+                let spare = state.hold_failure(SlotFailure::Panicked(caught));
                 if marked {
                     // The mark went to the settlement the panic came with,
                     // not to the slot's next one.
@@ -516,9 +535,7 @@ impl RasterSender {
                 spare
             };
             match spare {
-                Some(SlotFailure::Panicked(payload)) => {
-                    flui_foundation::panic::discard_payload(payload);
-                }
+                Some(SlotFailure::Panicked(caught)) => drop(caught),
                 Some(SlotFailure::Refused(error)) => {
                     let mut caught = FirstPanic::new();
                     let _dropped = caught.contain(move || drop(error));
@@ -891,8 +908,8 @@ mod speculation {
     use super::{Lifecycle, RasterSender, SharedState};
     use crate::executor::{
         LIFECYCLE_CAPACITY, RasterCommand, RasterSendError, SlotConfig, SlotTarget, SurfaceEvent,
-        SurfaceState,
     };
+    use crate::surface::SurfaceState;
 
     /// A raster thread that drops a slot's surface while the owner's release
     /// is being refused does not have the drop undone by the release's

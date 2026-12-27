@@ -124,12 +124,14 @@ pub struct DeviceRetryStats {
     pub unadopted: u64,
 }
 
-/// How many times an executor let go of the painter its slots share: a
-/// device rebuilt, or a render that panicked and dropped the painter it
-/// unwound in (ADR-0305 §7). An owner that reads another count than the one
-/// it read before its window's last frame owes that window a full repaint:
-/// the recordings and caches the window's last scene was drawn from are
-/// gone, so a version held for a retry is not republished (ADR-0304 §7).
+/// How many times an executor let go of the painter its slots share and the
+/// recordings its owners count on with it: a device rebuilt, or a render that
+/// panicked and failed its frame (ADR-0305 §7). A frame drawn again without
+/// what panicked is shown by a new painter and not counted, since it costs no
+/// other window a repaint (ADR-0540 §5). An owner that reads another count
+/// than the one it read before its window's last frame owes that window a full
+/// repaint: the recordings and caches the window's last scene was drawn from
+/// are gone, so a version held for a retry is not republished (ADR-0304 §7).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PainterEpoch(u64);
 
@@ -170,9 +172,9 @@ pub struct DeviceSnapshot {
     /// The `RetryDevice` commands the executor has served (ADR-0305 §8). A
     /// retry counted here is one whose adoption `health` already shows.
     pub retries: DeviceRetryStats,
-    /// How many times the executor let its painter go (ADR-0305 §7, §8). A
-    /// window whose last frame was drawn before the count moved repaints in
-    /// full ([`PainterEpoch`]). It moves when the painter is let go, which is
-    /// before the turn publishes the health that reset left.
+    /// How many times the executor let its painter go and counted it
+    /// ([`PainterEpoch`]; ADR-0305 §7, §8). A window whose last frame was drawn
+    /// before the count moved repaints in full. It moves when the painter is let
+    /// go, which is before the turn publishes the health that reset left.
     pub painter_epoch: PainterEpoch,
 }

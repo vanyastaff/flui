@@ -77,3 +77,54 @@ fn a_correction_is_counted_and_a_clamp_is_not() {
     assert_eq!(position.pixels(), 490.0);
     assert_eq!(position.corrected_by_layout(), 30.0);
 }
+
+#[test]
+fn a_page_policy_with_an_unusable_fraction_or_page_is_refused() {
+    let unusable = [
+        (0.0, Some(3.0)),
+        (-0.5, Some(3.0)),
+        (f64::NAN, Some(3.0)),
+        (f64::INFINITY, Some(3.0)),
+        (0.5, Some(f64::NAN)),
+        (0.5, Some(f64::INFINITY)),
+    ];
+    for (viewport_fraction, initial_page) in unusable {
+        let mut position = ScrollPosition::fixed(600.0);
+        position.set_dimension_policy(DimensionChangePolicy::KeepFractionalPage {
+            viewport_fraction,
+            initial_page,
+        });
+        for dimension in [400.0, 800.0, 0.0, 400.0] {
+            let _ = position.apply_viewport_dimension(dimension);
+            assert_eq!(
+                position.pixels(),
+                600.0,
+                "{viewport_fraction} from {initial_page:?}, at {dimension}: the pixels are kept"
+            );
+        }
+
+        let mut position = half_pages();
+        position.set_dimension_policy(DimensionChangePolicy::KeepFractionalPage {
+            viewport_fraction,
+            initial_page,
+        });
+        let _ = position.apply_viewport_dimension(800.0);
+        assert_eq!(
+            position.pixels(),
+            1200.0,
+            "{viewport_fraction} from {initial_page:?}: the page policy before it stays"
+        );
+    }
+}
+
+#[test]
+fn a_collapsed_viewport_keeps_its_page_over_one_that_is_not_finite() {
+    for page in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut position = half_pages();
+        let _ = position.apply_viewport_dimension(0.0);
+        assert!(!position.set_cached_page_while_collapsed(page), "{page}");
+        assert_eq!(position.cached_page(), Some(3.0), "{page}");
+        let _ = position.apply_viewport_dimension(400.0);
+        assert_eq!(position.pixels(), 600.0, "{page}: back on page 3");
+    }
+}

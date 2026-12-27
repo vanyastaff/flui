@@ -259,9 +259,7 @@ impl KeyCombo {
                     Some("Mission Control")
                 }
                 // 6: the Touch Bar screenshot.
-                KeyName::Char('3' | '4' | '5' | '6')
-                    if only(&[Modifier::Meta, Modifier::Shift]) =>
-                {
+                KeyName::Char('3'..='6') if only(&[Modifier::Meta, Modifier::Shift]) => {
                     Some("the macOS screenshot tool")
                 }
                 _ => None,

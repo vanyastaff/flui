@@ -794,7 +794,7 @@ pub(crate) fn a_long_text_is_one_box() {
 
     let line = painter.size().height / 400.0;
     let longer = format!("{text}\nand one more");
-    let _ = painter.set_text(&longer);
+    let _ = painter.set_text(&longer, &[]);
     lay_out(&mut painter, 300.0);
     let (_, taller) = box_shown(&painter, 0.0..300.0);
     let grown = Rect::from_ltrb(all.left(), all.top(), all.right(), all.bottom() + line);

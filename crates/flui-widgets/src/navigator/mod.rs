@@ -24,8 +24,11 @@
 //! `__test_access` names its handles for tests, ADR-0083 §4), and there is no
 //! per-route focus scope.
 
+// The Router holds what `awaited_result` defines.
+pub(crate) mod awaited_result;
 // `pub(crate)` only so `crate::__test_access` can re-export the items the
 // integration tests still reach (ADR-0083 §4); nothing here is public.
+mod anchored_page;
 pub(crate) mod back_gesture;
 pub(crate) mod back_root;
 pub(crate) mod binding;
@@ -38,6 +41,7 @@ mod hero_tags;
 mod history;
 pub(crate) mod lifecycle;
 pub(crate) mod local_history;
+pub(crate) mod maybe_pop;
 pub(crate) mod modal_route;
 #[expect(
     clippy::module_inception,
@@ -48,11 +52,12 @@ pub(crate) mod observer;
 pub(crate) mod overlay_route;
 mod page_handle;
 mod page_route;
+pub(crate) mod page_stack;
 mod page_transitions;
 mod parallax_transition;
 mod pop_scope;
-mod result;
-mod route;
+pub(crate) mod result;
+pub(crate) mod route;
 mod route_keys;
 pub(crate) mod subtree;
 pub(crate) mod transition_route;
@@ -61,6 +66,7 @@ pub use binding::RouteBindingSlot;
 pub use hero::{Hero, HeroMode};
 pub use hero_controller::{FlightDirection, HeroController};
 pub use hero_controller_scope::HeroControllerScope;
+pub use maybe_pop::{MaybePopped, RefusedPop};
 pub(crate) use navigator::{Navigator, NavigatorHandle, WeakNavigatorHandle};
 pub(crate) use observer::NavigatorObserver;
 pub use overlay_route::{
@@ -70,8 +76,8 @@ pub use page_handle::{PageError, PageHandle};
 pub use page_route::{PageRoute, PopupRoute};
 pub use page_transitions::{PageTransitionBuilder, PageTransitions};
 pub use parallax_transition::ParallaxPageTransition;
-pub use pop_scope::{PopInvokedCallback, PopScope};
-pub use result::{RouteResult, RouteResultError};
+pub use pop_scope::{PopInvoked, PopOutcome, PopScope};
+pub use result::{ResultType, RouteResult};
 pub use route::{PushCompletion, Route, RouteId, RouteSettings};
 
 // The harness-driven navigator suites live in `crates/flui-widgets/tests/`

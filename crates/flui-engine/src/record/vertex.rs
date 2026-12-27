@@ -1,33 +1,9 @@
-//! Vertex formats for GPU rendering
+//! The vertex of tessellated geometry: a device-pixel position, a colour and a
+//! texture coordinate, uploaded as bytes through `bytemuck`.
 //!
-//! This module defines vertex structures for all primitive types.
-//! All vertices use bytemuck for zero-copy GPU uploads.
-//!
-//! # Deleted duplicate/unused vertex types
-//!
-//! The 4 parallel vertex types `RectVertex`, `RectInstance`,
-//! `PathVertex`, `ImageInstance` (and their `new` / `desc`
-//! constructors + their 6 feature-gated tests) were deleted as
-//! workspace zombies:
-//!
-//! - `RectInstance` collided with the live
-//!   [`crate::record::instancing::RectInstance`] — the only `RectInstance`
-//!   actually consumed by `painter`'s instancing batch shaders.
-//!   The record/vertex.rs copy had an incompatible field layout (no
-//!   `border_radius`, different `desc()`) and zero consumers.
-//! - `RectVertex` / `PathVertex` / `ImageInstance` had zero
-//!   constructors called and zero `desc()` callers anywhere in the
-//!   workspace. They were forward-looking stubs from the original
-//!   vertex-format design phase that never wired through to
-//!   pipeline construction.
-//! - Tests that exercised the dead types lived behind
-//!   `#[cfg(all(test, feature = "testing"))]`; their
-//!   deletion follows from the type deletion (no point keeping
-//!   tests for code that doesn't exist).
-//!
-//! `Vertex` (general-purpose textured vertex) stays — it's the live
-//! vertex format consumed by `painter`, `pipeline.rs`,
-//! `record/tessellator.rs`.
+//! `record/tessellator.rs` fills it and the shape pipelines read it. A
+//! rectangle, a rounded shape and an image are instances instead
+//! (`record/instancing.rs`).
 
 use bytemuck::{Pod, Zeroable};
 

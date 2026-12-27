@@ -48,8 +48,8 @@
 //   u32  direction → 4 bytes (align 4)
 //   u32  _pad[3]   → 12 bytes padding (total block = 16 bytes, align 16 ✓)
 //
-// Rust side: `GammaUniform { direction: u32, _pad: [u32; 3] }` = 16 bytes.
-import package::color_filter::filter_gamma;
+// Rust side: the generated `GammaUniforms`, built with `GammaUniforms::new(direction)`.
+import package::color_filter::{filter_gamma, straightened};
 
 struct GammaUniforms {
     /// Transfer direction: 0 = SrgbToLinear, 1 = LinearToSrgb.
@@ -89,7 +89,5 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let t = textureSample(src_texture, src_sampler, in.uv);
-    var rgb = vec3<f32>(0.0);
-    if t.a > 0.0 { rgb = t.rgb / t.a; }
-    return filter_gamma(vec4<f32>(rgb, t.a), u.direction);
+    return filter_gamma(straightened(t), u.direction);
 }

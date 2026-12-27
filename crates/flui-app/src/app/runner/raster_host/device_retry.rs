@@ -114,7 +114,7 @@ fn probe(
             if slots.probe() {
                 Ok(noop_probe())
             } else {
-                Err(EngineError::GpuUnavailable)
+                Err(EngineError::NoSupportedGpu { tried: Vec::new() })
             }
         }
     }

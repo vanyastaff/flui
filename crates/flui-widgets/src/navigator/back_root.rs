@@ -29,6 +29,7 @@ use flui_view::{BoxedView, ViewExt};
 
 use crate::interaction::{Focus, Listener};
 
+use super::maybe_pop::{PopAnswer, PopRequest};
 use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
 use super::route::RouteId;
 
@@ -212,6 +213,12 @@ pub(super) fn activate(navigator: &NavigatorHandle) {
     }
 }
 
+/// Whether who is asked takes the Back. One whose scopes are hearing of a pop
+/// does, and pops nothing: what encloses it is not asked in its place.
+fn takes(ask: impl FnOnce(&mut PopRequest) -> PopAnswer) -> bool {
+    PopRequest::ask(ask) != PopAnswer::Unhandled
+}
+
 /// The descent from `navigator`: the stacks built in its top page first,
 /// then its own top page. With `act`, the first that can take the Back pops
 /// (or hears its scope refuse); without, it answers whether one could.
@@ -225,9 +232,21 @@ fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
                 return true;
             }
         }
+        // A pop of a Router's page that is not the top entry's own, such as a
+        // shell whose `Outlet` is hidden, would take the entries it holds
+        // unasked, so the Router pops.
+        if let Some(stack) = super::page_stack::stack_of(navigator, top)
+            && !stack.is_top_page(top)
+        {
+            return if act {
+                takes(|request| stack.ask_top_to_pop(request))
+            } else {
+                stack.handles_back()
+            };
+        }
     }
     if act {
-        navigator.maybe_pop()
+        takes(|request| navigator.ask_to_pop(request))
     } else {
         navigator.handles_back()
     }
@@ -298,6 +317,40 @@ pub(crate) fn take_back(navigator: &NavigatorHandle, act: bool) -> bool {
             }
         }
         _ => descend(&root_of(navigator), act),
+    }
+}
+
+/// The page `navigator` is built in, with the navigator that page is on,
+/// as its Back placement recorded it; `None` for a navigator built under no
+/// page.
+pub(super) fn host_page(navigator: &NavigatorHandle) -> Option<(NavigatorHandle, RouteId)> {
+    match &*navigator.back().place.borrow() {
+        BackPlace::Inner(registration) => registration
+            .host
+            .upgrade()
+            .map(|host| (host, registration.page)),
+        BackPlace::Unplaced | BackPlace::Root(_) => None,
+    }
+}
+
+/// Whether `route` is on top of `navigator`, and, for a navigator built in
+/// a page, that page is on top of its own navigator, up to the outermost:
+/// a page under a covered host page is not the one the user sees
+/// (ADR-0330 §3).
+pub(super) fn is_shown_on_top(navigator: &NavigatorHandle, route: RouteId) -> bool {
+    let mut navigator = navigator.clone();
+    let mut route = route;
+    loop {
+        if navigator.current() != Some(route) {
+            return false;
+        }
+        match host_page(&navigator) {
+            Some((host, page)) => {
+                navigator = host;
+                route = page;
+            }
+            None => return true,
+        }
     }
 }
 

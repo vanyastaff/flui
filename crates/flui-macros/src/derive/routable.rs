@@ -50,12 +50,17 @@ struct Route<'a> {
     variant: &'a Variant,
     /// The pattern, or the prefix of a `#[nest]` variant.
     literal: LitStr,
+    /// The type a `#[route]` variant declares its page returns.
+    returns: Option<Type>,
     segments: Vec<Segment>,
     /// Named fields other than the child, in declaration order; empty for a
     /// unit variant.
     fields: Vec<RouteField<'a>>,
     named: bool,
     kind: Kind,
+    /// Whether a `#[nest]` variant keeps a stack per branch of its child:
+    /// `#[nest("/prefix", branches)]`.
+    branches: bool,
     /// The child of a `#[nest]` variant; `None` for a `#[route]` variant and
     /// for a `#[nest]` variant whose child was refused.
     child: Option<Child<'a>>,
@@ -163,6 +168,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
     let head_binding = reads_head.then(|| quote!(let #head = #read.head();));
+    let result_type = result_type(name, &routes, &widgets);
     let nest::Generated { nest_site, impls } = nest::generate(name, &routes, &widgets);
     Ok(quote! {
         const _: () = {
@@ -195,12 +201,54 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     ::core::result::Result::Err(#matcher.finish())
                 }
 
+                #result_type
+
                 #nest_site
             }
 
             #impls
         };
     })
+}
+
+/// `fn result_type`: what each `#[route]` variant declares with `returns`, and
+/// what the child of a `#[nest]` variant answers. Nothing when every variant
+/// returns `()`, which is the trait's default.
+fn result_type(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> TokenStream {
+    let child = local("child");
+    let arms: Vec<TokenStream> = routes
+        .iter()
+        .filter_map(|route| {
+            let variant = &route.variant.ident;
+            if let Some(ty) = &route.returns {
+                let declared = quote_spanned! {ty.span()=>
+                    #widgets::ResultType::of::<#ty>()
+                };
+                return Some(quote!(Self::#variant { .. } => #declared,));
+            }
+            let Child { member, .. } = route.child.as_ref()?;
+            let marker = nest::marker(name, route);
+            Some(quote! {
+                Self::#variant { #member: #child, .. } => #widgets::__derive::child_result_type::<Self, #marker>(
+                    ::core::ops::Deref::deref(#child),
+                ),
+            })
+        })
+        .collect();
+    if arms.is_empty() {
+        return TokenStream::new();
+    }
+    // A fallback no value reaches is a warning.
+    let others =
+        (arms.len() < routes.len()).then(|| quote!(_ => #widgets::ResultType::of::<()>(),));
+    quote! {
+        fn result_type(&self) -> #widgets::ResultType {
+            match self {
+                #(#arms)*
+                #others
+            }
+        }
+    }
 }
 
 /// The checks the generated parse runs at compile time, each spanned at the
@@ -502,9 +550,15 @@ fn route<'a>(variant: &'a Variant, refusals: &mut Refusals) -> Option<Route<'a>>
     let tuple_nest = kind == Kind::Nest && matches!(variant.fields, Fields::Unnamed(_));
     let fields = if tuple_nest { Some(Vec::new()) } else { fields };
 
-    let literal = match kind {
-        Kind::Route => route_attribute(variant, refusals)?,
-        Kind::Nest => nest_attribute(variant, refusals)?,
+    let (literal, returns, branches) = match kind {
+        Kind::Route => {
+            let (literal, returns) = route_attribute(variant, refusals)?;
+            (literal, returns, false)
+        }
+        Kind::Nest => {
+            let (literal, branches) = nest_attribute(variant, refusals)?;
+            (literal, None, branches)
+        }
     };
     let segments = refusals.value(
         match kind {
@@ -603,6 +657,8 @@ fn route<'a>(variant: &'a Variant, refusals: &mut Refusals) -> Option<Route<'a>>
     Some(Route {
         variant,
         literal,
+        returns,
+        branches,
         segments,
         named: matches!(variant.fields, Fields::Named(_)),
         fields: fields.unwrap_or_default(),
@@ -621,9 +677,10 @@ fn refuse_misplaced(attrs: &[Attribute], name: &str, message: &str, refusals: &m
     }
 }
 
-/// The pattern of the one `#[route("…")]` of `variant`; `None`, with the
-/// refusal recorded, for a variant without one that reads.
-fn route_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<LitStr> {
+/// What a variant's one `#[route("…")]` gives: the pattern, and the type its
+/// page returns when `returns = T` declares one. `None`, with the refusal
+/// recorded, for a variant without one that reads.
+fn route_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<(LitStr, Option<Type>)> {
     let mut attributes = named(&variant.attrs, "route");
     let Some(attribute) = attributes.next() else {
         refusals.push(syn::Error::new(
@@ -649,18 +706,35 @@ fn route_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<LitStr>
     };
     let parser = |input: syn::parse::ParseStream<'_>| {
         let literal: LitStr = input.parse()?;
-        if !input.is_empty() {
-            return Err(
-                input.error("`#[route]` takes only the path pattern; nothing may follow it")
-            );
+        if input.is_empty() {
+            return Ok((literal, None));
         }
-        Ok(literal)
+        let only = "`#[route]` takes the path pattern and `returns = Type`; nothing else may \
+                    follow the pattern";
+        if input.parse::<syn::Token![,]>().is_err() {
+            return Err(input.error(only));
+        }
+        if input.is_empty() {
+            return Ok((literal, None));
+        }
+        let entry: Option<Path> = input.fork().parse().ok();
+        if !entry.is_some_and(|entry| is_named(&entry, "returns")) {
+            return Err(input.error(only));
+        }
+        input.parse::<Path>()?;
+        input.parse::<syn::Token![=]>()?;
+        let returns: Type = input.parse()?;
+        input.parse::<Option<syn::Token![,]>>()?;
+        if !input.is_empty() {
+            return Err(input.error(only));
+        }
+        Ok((literal, Some(returns)))
     };
-    let literal = match attribute.meta.require_list() {
+    let read = match attribute.meta.require_list() {
         Ok(list) if !list.tokens.is_empty() => parser.parse2(list.tokens.clone()),
         _ => Err(usage()),
     };
-    refusals.value(literal)
+    refusals.value(read)
 }
 
 /// The field's `#[query]` or `#[query(rename = "key")]`, read with the kind
@@ -746,9 +820,10 @@ fn single_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
     }
 }
 
-/// The prefix of the one `#[nest("…")]` of `variant`; `None`, with the
+/// The prefix of the one `#[nest("…")]` of `variant`, and whether `branches`
+/// follows it; `None`, with the
 /// refusal recorded, for an attribute that does not read.
-fn nest_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<LitStr> {
+fn nest_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<(LitStr, bool)> {
     let mut attributes = named(&variant.attrs, "nest");
     let attribute = attributes
         .next()
@@ -768,17 +843,26 @@ fn nest_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<LitStr> 
     let parser = |input: syn::parse::ParseStream<'_>| {
         let literal: LitStr = input.parse()?;
         if input.is_empty() {
-            return Ok(literal);
+            return Ok((literal, false));
         }
         input.parse::<syn::Token![,]>()?;
         let entry: Option<syn::Path> = input.fork().parse().ok();
-        if entry.is_some_and(|entry| is_named(&entry, "returns")) {
+        if entry
+            .as_ref()
+            .is_some_and(|entry| is_named(entry, "returns"))
+        {
             return Err(input.error(
                 "a `#[nest]` variant takes no `returns`: it has no page of its own to return a \
-                 value from, and `#[nest]` takes only the prefix",
+                 value from, and only `branches` may follow the prefix",
             ));
         }
-        Err(input.error("`#[nest]` takes only the prefix; nothing may follow it"))
+        if entry.is_some_and(|entry| is_named(&entry, "branches")) {
+            input.parse::<syn::Path>()?;
+            if input.is_empty() {
+                return Ok((literal, true));
+            }
+        }
+        Err(input.error("only `branches` may follow the prefix of `#[nest]`"))
     };
     let literal = match attribute.meta.require_list() {
         Ok(list) if !list.tokens.is_empty() => parser.parse2(list.tokens.clone()),
@@ -1172,6 +1256,41 @@ mod tests {
     }
 
     #[test]
+    fn a_route_attribute_takes_a_pattern_and_returns() {
+        let only = "`#[route]` takes the path pattern and `returns = Type`";
+        for (case, input, refusal) in [
+            (
+                "another entry",
+                parse_quote! { enum R { #[route("/", label = "Home")] Home } },
+                only,
+            ),
+            (
+                "no comma",
+                parse_quote! { enum R { #[route("/" returns = u8)] Home } },
+                only,
+            ),
+            (
+                "an entry after the type",
+                parse_quote! { enum R { #[route("/", returns = u8, label = "Home")] Home } },
+                only,
+            ),
+            (
+                "no type",
+                parse_quote! { enum R { #[route("/", returns)] Home } },
+                "expected `=`",
+            ),
+        ] {
+            let input: DeriveInput = input;
+            let refused = expand(&input).expect_err(case);
+            let refused: Vec<String> = refused.into_iter().map(|e| e.to_string()).collect();
+            assert!(
+                matches!(&refused[..], [only] if only.contains(refusal)),
+                "{case}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_refusal_of_a_route_type_is_reported_in_one_build() {
         let input: DeriveInput = parse_quote! {
             #[query]
@@ -1300,7 +1419,7 @@ mod tests {
 
     #[test]
     fn every_refusal_of_a_nest_variant_is_reported_once() {
-        let cases: [(&str, DeriveInput, &[&str]); 19] = [
+        let cases: [(&str, DeriveInput, &[&str]); 20] = [
             (
                 "nest on the type",
                 parse_quote! { #[nest("/a")] enum R { #[route("/")] Home } },
@@ -1380,8 +1499,13 @@ mod tests {
             ),
             (
                 "an entry after the prefix",
-                parse_quote! { enum R { #[nest("/a", branches)] A(Nested<C>) } },
-                &["`#[nest]` takes only the prefix; nothing may follow it"],
+                parse_quote! { enum R { #[nest("/a", tabs)] A(Nested<C>) } },
+                &["only `branches` may follow the prefix of `#[nest]`"],
+            ),
+            (
+                "an entry after `branches`",
+                parse_quote! { enum R { #[nest("/a", branches, tabs)] A(Nested<C>) } },
+                &["only `branches` may follow the prefix of `#[nest]`"],
             ),
             (
                 "two nest attributes",

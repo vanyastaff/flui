@@ -307,12 +307,3 @@ pub(super) fn retire_tickets_capturing_panic(
         }
     }
 }
-
-/// Retire whatever `sequences` still stage.
-pub(super) fn retire_sequences(sequences: Vec<Rc<PanZoomSequence>>, first: &mut FirstPanic) {
-    let tickets = sequences
-        .into_iter()
-        .flat_map(|sequence| sequence.take_staged())
-        .collect();
-    retire_tickets_capturing_panic(tickets, first, false);
-}

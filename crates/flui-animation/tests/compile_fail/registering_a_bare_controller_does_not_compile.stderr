@@ -13,6 +13,8 @@ error[E0599]: no method named `try_register` found for struct `Vsync` in the cur
 help: there is a method `try_into` with a similar name, but with different arguments
  --> $RUST/core/src/convert/mod.rs
   |
+  | pub const trait TryInto<T>: Sized {
+...
   |     fn try_into(self) -> Result<T, Self::Error>;
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

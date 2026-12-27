@@ -28,7 +28,10 @@ use flui_interaction::focus::{
 use flui_interaction::pointer::PressProbe;
 use flui_interaction::text_input::{ClientToken, ClipboardHandle, TextInputHandle};
 use flui_objects::FieldLines;
-use flui_painting::{styling::Color, typography::TextStyle};
+use flui_painting::{
+    styling::Color,
+    typography::{TextAlign, TextStyle},
+};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, KeyState, NamedKey};
 use flui_platform::text::store::{OwnerCalls, TextInputOptions};
@@ -79,6 +82,7 @@ pub(super) use edit_observer::EditObserver;
 use field_semantics::FieldSemantics;
 pub(crate) use key_handler::is_word_jump_modifier;
 use key_handler::{KeptByTheField, KeyRules, build_key_handler};
+pub(super) use line_keys::admitted;
 use line_keys::{LineKeys, enter_breaks_line};
 use obscuring::DEFAULT_OBSCURING_CHARACTER;
 pub(super) use obscuring::{obscure, source_offset_for_masked_offset};
@@ -279,6 +283,9 @@ pub struct EditableText {
     /// Style applied to the field's [`TextSpan`], flowing through
     /// [`TextSpan::with_style`]. `None` renders with the span's own default.
     pub(super) text_style: Option<TextStyle>,
+    /// How each line is aligned within the field; see
+    /// [`text_align`](Self::text_align).
+    pub(super) text_align: TextAlign,
     /// Replace every character with [`obscuring_character`](Self::obscuring_character)
     /// before the render view is built — a password field.
     ///
@@ -324,6 +331,12 @@ pub(crate) type TextChanged = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 
 impl EditableText {
     /// Create an `EditableText` driven by `controller` and `focus_node`.
+    ///
+    /// # Panics
+    ///
+    /// When the field mounts, or a rebuild hands it `focus_node`, if the node
+    /// is already hosted by another widget: a node is hosted by one widget at
+    /// a time.
     #[must_use]
     #[track_caller]
     pub fn new(controller: TextEditingController, focus_node: Rc<FocusNode>) -> Self {
@@ -338,6 +351,7 @@ impl EditableText {
             enabled: true,
             autofocus: false,
             text_style: None,
+            text_align: TextAlign::Start,
             obscure_text: false,
             lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
@@ -567,6 +581,15 @@ impl EditableText {
         self
     }
 
+    /// Align each line within the field's width (default
+    /// [`TextAlign::Start`], the side the reading direction starts from). An
+    /// empty field's caret stands where its line would start.
+    #[must_use]
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = align;
+        self
+    }
+
     /// Call `callback` with the field's current text when Enter is pressed
     /// while it has focus.
     ///
@@ -638,6 +661,7 @@ impl std::fmt::Debug for EditableText {
             .field("enabled", &self.enabled)
             .field("autofocus", &self.autofocus)
             .field("text_style", &self.text_style)
+            .field("text_align", &self.text_align)
             .field("obscure_text", &self.obscure_text)
             .field("lines", &self.lines)
             .field("text_input", &self.text_input)
@@ -1078,6 +1102,7 @@ impl EditableTextState {
             Rc::new(KeyRules {
                 platform: Rc::clone(&self.platform),
                 direction: Rc::clone(&self.direction),
+                obscure: Rc::clone(&self.obscure),
                 line_keys: LineKeys::new(
                     Rc::clone(&self.lines),
                     self.pipeline_owner.clone(),

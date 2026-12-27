@@ -73,6 +73,10 @@ impl Children {
     }
 
     /// Insert a child at the given index.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index > len`, as [`Vec::insert`] does.
     pub fn insert(&mut self, index: usize, view: impl View) {
         self.inner.insert(index, BoxedView::new(view));
     }

@@ -77,10 +77,10 @@ impl_inherited_view!(FocusRevealScope);
 
 /// How far `rect` moves along one axis to come into the span
 /// `viewport_start..viewport_end`: the distance of its nearest obscured edge,
-/// none when it shows, or when it is larger than the span and covers it.
-/// Positive when the rectangle lies past the span's end.
+/// none when it shows, or when it covers the span, even flush with one of its
+/// edges. Positive when the rectangle lies past the span's end.
 pub(crate) fn reveal_distance(start: f64, end: f64, viewport_start: f64, viewport_end: f64) -> f64 {
-    if start < viewport_start && end > viewport_end {
+    if start <= viewport_start && end >= viewport_end {
         0.0
     } else if start < viewport_start {
         start - viewport_start
@@ -88,5 +88,25 @@ pub(crate) fn reveal_distance(start: f64, end: f64, viewport_start: f64, viewpor
         end - viewport_end
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reveal_distance;
+
+    #[test]
+    fn a_rect_that_covers_the_span_stays_put_even_on_a_shared_edge() {
+        // Larger than the 0..100 span and covering it, flush with either edge.
+        assert_eq!(reveal_distance(0.0, 200.0, 0.0, 100.0), 0.0);
+        assert_eq!(reveal_distance(-100.0, 100.0, 0.0, 100.0), 0.0);
+        assert_eq!(reveal_distance(-50.0, 150.0, 0.0, 100.0), 0.0);
+    }
+
+    #[test]
+    fn a_rect_moves_its_nearest_obscured_edge_into_the_span() {
+        assert_eq!(reveal_distance(20.0, 80.0, 0.0, 100.0), 0.0);
+        assert_eq!(reveal_distance(-30.0, 30.0, 0.0, 100.0), -30.0);
+        assert_eq!(reveal_distance(70.0, 130.0, 0.0, 100.0), 30.0);
     }
 }

@@ -90,7 +90,9 @@ two roles it already had: each **closed-owner admission refusal** (a
 self-contained `for_rejection` close at the refusal site, before any channel
 sees the request) and — replaced by the receipt — the **close round** below.
 The `notification_failure` latch is owner state and latches from
-`round.has_failure()` at the same guard boundaries.
+`round.has_failure()` ahead of each listener and each capture a channel retires
+(`notify_with_recovery_watched`), so a close a listener runs after another one
+of the same channel failed is a preserving one.
 
 **The close.** `close_with_mode` commits terminal state, then runs one
 foundation round seeded from its close mode:

@@ -20,7 +20,7 @@ use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationOp, NavigationRefused, RouteParseError};
 use flui_view::navigation::{OpenDeclarations, OpenUrlRefused, OpenedUrl};
 use flui_widgets::prelude::*;
-use flui_widgets::{AnimatedBuilder, PopScope, SizedBox, Stack};
+use flui_widgets::{AnimatedBuilder, PopOutcome, PopScope, Restore, SizedBox, Stack};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -455,7 +455,9 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
                         let invoked = Rc::clone(&invoked);
                         PopScope::new(page)
                             .can_pop(false)
-                            .on_pop_invoked(move |_ctx, did_pop| invoked.borrow_mut().push(did_pop))
+                            .on_pop_invoked(move |_ctx, pop| {
+                                invoked.borrow_mut().push(pop.outcome());
+                            })
                             .into_view()
                             .boxed()
                     }
@@ -477,7 +479,7 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
     assert_eq!(stack(&captured), [AppRoute::Home, AppRoute::Note { id: 1 }]);
     assert_eq!(
         *invoked.borrow(),
-        [false],
+        [PopOutcome::Refused],
         "the scope heard the refused pop"
     );
 }
@@ -988,6 +990,43 @@ pub(crate) fn a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame() {
     );
 }
 
+/// A link that launches the application replaces a restored stack; one no
+/// route matches is reported, and the restored stack opens.
+pub(crate) fn a_cold_url_replaces_a_restored_stack() {
+    let restored = [AppRoute::Home, AppRoute::Note { id: 9 }];
+    for (url, opened, reported) in [
+        (
+            "myapp:///note/3",
+            [AppRoute::Home, AppRoute::Note { id: 3 }],
+            vec![],
+        ),
+        ("myapp:///nowhere", restored.clone(), vec![path("/nowhere")]),
+    ] {
+        let mut host = declaring_host();
+        let window = host.primary_window();
+        assert_eq!(host.open_url(window, url), Ok(()));
+        let captured = Captured::default();
+        let built = Built::default();
+        let unknown = Rc::new(RefCell::new(Vec::new()));
+        let hook = {
+            let unknown = Rc::clone(&unknown);
+            move |path: &RoutePath| unknown.borrow_mut().push(path.clone())
+        };
+        host.attach(
+            &recording_router(AppRoute::Home, &captured, &built)
+                .restore(Restore::new(restored.to_vec()))
+                .on_unknown(hook),
+        )
+        .expect("a fresh window");
+        settle(&mut host);
+
+        assert_eq!(stack(&captured), opened, "{url}");
+        assert_eq!(*unknown.borrow(), reported, "{url}");
+        let restored_is_built = built.borrow().contains(&AppRoute::Note { id: 9 });
+        assert_eq!(restored_is_built, opened == restored, "{url}");
+    }
+}
+
 pub(crate) fn a_cold_url_no_router_took_is_dropped_after_the_first_frame() {
     let mut host = declaring_host();
     let window = host.primary_window();
@@ -1073,8 +1112,8 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
                                 let root_invoked = Rc::clone(&root_invoked);
                                 PopScope::new(SizedBox::new(10.0, 10.0))
                                     .can_pop(root_can_pop.get())
-                                    .on_pop_invoked(move |_ctx, did_pop| {
-                                        root_invoked.borrow_mut().push(did_pop);
+                                    .on_pop_invoked(move |_ctx, pop| {
+                                        root_invoked.borrow_mut().push(pop.outcome());
                                     })
                                     .into_view()
                                     .boxed()
@@ -1134,5 +1173,5 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
     );
     settle(&mut host);
     assert_eq!(stack(&captured), [AppRoute::Home]);
-    assert_eq!(*root_invoked.borrow(), [false]);
+    assert_eq!(*root_invoked.borrow(), [PopOutcome::Refused]);
 }

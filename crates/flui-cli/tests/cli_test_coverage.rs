@@ -17,6 +17,8 @@ use super::cli_test_processes::{Run, package, run, text};
 const LIBRARY: &str = r#"pub mod never;
 pub mod price;
 
+pub use stock::left;
+
 include!(concat!(env!("OUT_DIR"), "/made.rs"));
 
 #[cfg(test)]

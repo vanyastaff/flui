@@ -153,14 +153,14 @@ fn replace_during_a_wake_in_flight(
     event: &str,
     install: fn(&mut flui_rendering::pipeline::PipelineOwner, &str, Box<dyn Fn() + Send + Sync>),
 ) -> ! {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
     use std::thread::{self, ThreadId};
     use std::time::Duration;
 
     /// Records the thread that destroys the capture.
-    struct DestroyedOn(Arc<Mutex<Option<ThreadId>>>);
+    struct DestroyedOn(Arc<CrossThreadMutex<Option<ThreadId>>>);
     impl Drop for DestroyedOn {
         fn drop(&mut self) {
             *self.0.lock() = Some(thread::current().id());
@@ -176,10 +176,10 @@ fn replace_during_a_wake_in_flight(
         .expect("attached public node sender");
     let (entered_tx, entered_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
-    let release_rx = Mutex::new(release_rx);
+    let release_rx = CrossThreadMutex::new(release_rx);
     let armed = Arc::new(AtomicBool::new(false));
     let stalled = Arc::new(AtomicBool::new(false));
-    let destroyed_on = Arc::new(Mutex::new(None));
+    let destroyed_on = Arc::new(CrossThreadMutex::new(None));
     let capture = DestroyedOn(Arc::clone(&destroyed_on));
     let (wake_armed, wake_stalled) = (Arc::clone(&armed), Arc::clone(&stalled));
     owner.set_on_need_visual_update(move || {

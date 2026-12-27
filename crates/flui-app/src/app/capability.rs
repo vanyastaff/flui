@@ -280,137 +280,6 @@ impl PrimarySelectionBackend for NativePrimary {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use super::*;
-
-    /// What the adapter offered the host.
-    type Offered = Rc<dyn Fn() -> Option<String>>;
-
-    /// A host's primary selection that records what the adapter asks of it.
-    #[derive(Default)]
-    struct Recorded {
-        offered: RefCell<Option<Offered>>,
-        withdrawn: Cell<u32>,
-    }
-
-    impl NativePrimarySelection for Recorded {
-        fn offer(&self, text: Rc<dyn Fn() -> Option<String>>) {
-            self.offered.replace(Some(text));
-        }
-
-        /// Counts only a withdrawal of a selection the host still holds, as
-        /// the trait says a withdrawal after another client selected does
-        /// nothing.
-        fn withdraw(&self) {
-            if self.offered.replace(None).is_some() {
-                self.withdrawn.set(self.withdrawn.get() + 1);
-            }
-        }
-
-        fn owns(&self) -> bool {
-            self.offered.borrow().is_some()
-        }
-
-        fn read_text(&self, answer: Resolver<ClipboardRead>) {
-            drop(answer);
-        }
-    }
-
-    impl Recorded {
-        /// Another client selects.
-        fn lose(&self) {
-            self.offered.replace(None);
-        }
-
-        fn text(&self) -> Option<String> {
-            let offered = self.offered.borrow().clone();
-            offered.and_then(|text| text())
-        }
-    }
-
-    /// Two widgets' claims over one host selection: the newer makes the
-    /// older stale, a stale claim's release withdraws nothing, another
-    /// client selecting ends both, and the text is asked only when read.
-    #[test]
-    fn claims_over_one_host_selection_share_their_currency() {
-        let native = Rc::new(Recorded::default());
-        let primary = NativePrimary::new(Rc::clone(&native) as Rc<dyn NativePrimarySelection>);
-        let asked = Rc::new(Cell::new(0));
-        let (first, _) = primary.claim(Rc::new({
-            let asked = Rc::clone(&asked);
-            move || {
-                asked.set(asked.get() + 1);
-                Some("first".to_owned())
-            }
-        }));
-        assert_eq!(asked.get(), 0, "a claim copies nothing");
-        assert_eq!(native.text().as_deref(), Some("first"));
-        assert_eq!(asked.get(), 1);
-
-        let (second, replaced) = primary.claim(Rc::new(|| Some("second".to_owned())));
-        assert_eq!(
-            replaced.and_then(|text| text.text()).as_deref(),
-            Some("first"),
-            "the replaced claim's text comes back to the handle"
-        );
-        assert!(!primary.is_current(first));
-        assert!(primary.release(first).is_none());
-        assert_eq!(native.withdrawn.get(), 0, "a stale claim withdraws nothing");
-        assert!(primary.is_current(second));
-
-        native.lose();
-        assert!(!primary.is_current(second), "another client selected");
-        assert_eq!(
-            primary
-                .release(second)
-                .and_then(|text| text.text())
-                .as_deref(),
-            Some("second"),
-            "a lost claim's text comes back at its release, not when it is lost"
-        );
-        let (third, _) = primary.claim(Rc::new(|| Some("third".to_owned())));
-        assert!(primary.is_current(third));
-        assert!(primary.release(third).is_some());
-        assert_eq!(
-            native.withdrawn.get(),
-            1,
-            "the current claim's release withdraws"
-        );
-        assert!(!native.owns());
-    }
-
-    /// The built-in lanes run work while the run's services live, and refuse
-    /// as shut down once they are gone, without keeping them alive.
-    #[test]
-    fn the_loop_executor_refuses_once_the_services_are_gone() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let executors = flui_runtime::execution::DeterministicExecutors::new();
-        let services = Arc::new(ExecutionServices::with_host(executors.host_executors()));
-        let executor = LoopExecutor(Arc::downgrade(&services));
-        let ran = Arc::new(AtomicBool::new(false));
-        let job_ran = Arc::clone(&ran);
-        executor
-            .spawn_compute(Box::new(move || job_ran.store(true, Ordering::SeqCst)))
-            .expect("live services admit the job");
-        let _ = executors.run_until_idle();
-        assert!(ran.load(Ordering::SeqCst));
-
-        drop(services);
-        assert_eq!(
-            executor.spawn_compute(Box::new(|| {})),
-            Err(SpawnError::ShuttingDown)
-        );
-        assert_eq!(
-            executor.spawn_io(Box::pin(async {})),
-            Err(SpawnError::ShuttingDown)
-        );
-    }
-}
-
 /// The host's byte storage for a loop's life, or why the run has none:
 /// [`NotRegistered`](UnsupportedReason::NotRegistered) until a run installs
 /// its storage and when it has no data directory to name,
@@ -418,7 +287,7 @@ mod tests {
 /// platform has no data root.
 #[derive(Clone)]
 pub(crate) struct StorageSlot {
-    storage: Rc<RefCell<Result<Arc<dyn Storage>, Unsupported>>>,
+    storage: Rc<RefCell<Result<InstalledStorage, Unsupported>>>,
     /// Whether this run has said why a widget got no storage.
     explained: Rc<Cell<bool>>,
 }
@@ -434,10 +303,25 @@ impl Default for StorageSlot {
     }
 }
 
+/// The run's storage, and the one store every widget of the run is handed.
+///
+/// Widgets share one store, not one apiece: the flush registry keys a value
+/// by its store's address, so a store per acquisition would make every
+/// reopened document a new value, its committed write a new entry, and two
+/// documents of one name two values free to write at once.
+struct InstalledStorage {
+    host: Arc<dyn Storage>,
+    widgets: Arc<dyn Storage>,
+}
+
 impl StorageSlot {
     /// Install the run's storage, or the reason it has none.
     pub(crate) fn install(&self, storage: Result<Arc<dyn Storage>, Unsupported>) {
-        let replaced = self.storage.replace(storage);
+        let installed = storage.map(|host| InstalledStorage {
+            widgets: widget_storage(&host),
+            host,
+        });
+        let replaced = self.storage.replace(installed);
         self.explained.set(false);
         drop(replaced);
     }
@@ -445,7 +329,19 @@ impl StorageSlot {
     /// The run's storage, when it has one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn current(&self) -> Option<Arc<dyn Storage>> {
-        self.storage.borrow().as_ref().ok().map(Arc::clone)
+        self.storage
+            .borrow()
+            .as_ref()
+            .ok()
+            .map(|installed| Arc::clone(&installed.host))
+    }
+
+    /// The store widgets reach, one for the run, or why the run has none.
+    fn widget_storage(&self) -> Result<Arc<dyn Storage>, Unsupported> {
+        match &*self.storage.borrow() {
+            Ok(installed) => Ok(Arc::clone(&installed.widgets)),
+            Err(refusal) => Err(*refusal),
+        }
     }
 
     /// Release the run's storage at loop exit, leaving none installed.
@@ -462,6 +358,7 @@ impl StorageSlot {
                 UnsupportedReason::NotRegistered,
             )))
             .ok()
+            .map(|installed| installed.host)
     }
 }
 
@@ -472,9 +369,9 @@ struct HostStorageProvider {
 
 impl CapabilityProvider<StorageCapability> for HostStorageProvider {
     fn provide(&self, _ctx: &ProviderContext<'_>) -> Result<StorageHandle, Unsupported> {
-        let refusal = match &*self.slot.storage.borrow() {
-            Ok(storage) => return Ok(StorageHandle::new(widget_storage(storage))),
-            Err(refusal) => *refusal,
+        let refusal = match self.slot.widget_storage() {
+            Ok(storage) => return Ok(StorageHandle::new(storage)),
+            Err(refusal) => refusal,
         };
         // The first widget refused for want of a directory says how to name
         // one, once a run; a debug build only, since a release build that
@@ -608,5 +505,172 @@ impl Executor for LoopExecutor {
             Some(services) => services.room(lane),
             None => RoomFuture::ready(Err(SpawnError::ShuttingDown)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// What the adapter offered the host.
+    type Offered = Rc<dyn Fn() -> Option<String>>;
+
+    /// A host's primary selection that records what the adapter asks of it.
+    #[derive(Default)]
+    struct Recorded {
+        offered: RefCell<Option<Offered>>,
+        withdrawn: Cell<u32>,
+    }
+
+    impl NativePrimarySelection for Recorded {
+        fn offer(&self, text: Rc<dyn Fn() -> Option<String>>) {
+            self.offered.replace(Some(text));
+        }
+
+        /// Counts only a withdrawal of a selection the host still holds, as
+        /// the trait says a withdrawal after another client selected does
+        /// nothing.
+        fn withdraw(&self) {
+            if self.offered.replace(None).is_some() {
+                self.withdrawn.set(self.withdrawn.get() + 1);
+            }
+        }
+
+        fn owns(&self) -> bool {
+            self.offered.borrow().is_some()
+        }
+
+        fn read_text(&self, answer: Resolver<ClipboardRead>) {
+            drop(answer);
+        }
+    }
+
+    impl Recorded {
+        /// Another client selects.
+        fn lose(&self) {
+            self.offered.replace(None);
+        }
+
+        fn text(&self) -> Option<String> {
+            let offered = self.offered.borrow().clone();
+            offered.and_then(|text| text())
+        }
+    }
+
+    /// Two widgets' claims over one host selection: the newer makes the
+    /// older stale, a stale claim's release withdraws nothing, another
+    /// client selecting ends both, and the text is asked only when read.
+    #[test]
+    fn claims_over_one_host_selection_share_their_currency() {
+        let native = Rc::new(Recorded::default());
+        let primary = NativePrimary::new(Rc::clone(&native) as Rc<dyn NativePrimarySelection>);
+        let asked = Rc::new(Cell::new(0));
+        let (first, _) = primary.claim(Rc::new({
+            let asked = Rc::clone(&asked);
+            move || {
+                asked.set(asked.get() + 1);
+                Some("first".to_owned())
+            }
+        }));
+        assert_eq!(asked.get(), 0, "a claim copies nothing");
+        assert_eq!(native.text().as_deref(), Some("first"));
+        assert_eq!(asked.get(), 1);
+
+        let (second, replaced) = primary.claim(Rc::new(|| Some("second".to_owned())));
+        assert_eq!(
+            replaced.and_then(|text| text.text()).as_deref(),
+            Some("first"),
+            "the replaced claim's text comes back to the handle"
+        );
+        assert!(!primary.is_current(first));
+        assert!(primary.release(first).is_none());
+        assert_eq!(native.withdrawn.get(), 0, "a stale claim withdraws nothing");
+        assert!(primary.is_current(second));
+
+        native.lose();
+        assert!(!primary.is_current(second), "another client selected");
+        assert_eq!(
+            primary
+                .release(second)
+                .and_then(|text| text.text())
+                .as_deref(),
+            Some("second"),
+            "a lost claim's text comes back at its release, not when it is lost"
+        );
+        let (third, _) = primary.claim(Rc::new(|| Some("third".to_owned())));
+        assert!(primary.is_current(third));
+        assert!(primary.release(third).is_some());
+        assert_eq!(
+            native.withdrawn.get(),
+            1,
+            "the current claim's release withdraws"
+        );
+        assert!(!native.owns());
+    }
+
+    /// The built-in lanes run work while the run's services live, and refuse
+    /// as shut down once they are gone, without keeping them alive.
+    #[test]
+    fn the_loop_executor_refuses_once_the_services_are_gone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let executors = flui_runtime::execution::DeterministicExecutors::new();
+        let services = Arc::new(ExecutionServices::with_host(executors.host_executors()));
+        let executor = LoopExecutor(Arc::downgrade(&services));
+        let ran = Arc::new(AtomicBool::new(false));
+        let job_ran = Arc::clone(&ran);
+        executor
+            .spawn_compute(Box::new(move || job_ran.store(true, Ordering::SeqCst)))
+            .expect("live services admit the job");
+        let _ = executors.run_until_idle();
+        assert!(ran.load(Ordering::SeqCst));
+
+        drop(services);
+        assert_eq!(
+            executor.spawn_compute(Box::new(|| {})),
+            Err(SpawnError::ShuttingDown)
+        );
+        assert_eq!(
+            executor.spawn_io(Box::pin(async {})),
+            Err(SpawnError::ShuttingDown)
+        );
+    }
+
+    /// Every widget of a run is handed the same store, so the flush registry
+    /// sees one value per stored name however often a document reopens, and a
+    /// new run's storage is a new store.
+    #[test]
+    fn a_run_hands_every_widget_one_store() {
+        let slot = StorageSlot::default();
+        assert!(
+            slot.widget_storage().is_err(),
+            "no storage before a run installs one"
+        );
+        let host: Arc<dyn Storage> = Arc::new(flui_platform::testing::MemoryStorage::new());
+        slot.install(Ok(Arc::clone(&host)));
+        let first = slot.widget_storage().expect("the run's store");
+        let second = slot.widget_storage().expect("the run's store");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "one store for every acquisition"
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(
+            slot.current()
+                .is_some_and(|current| Arc::ptr_eq(&current, &host)),
+            "the host keeps the storage it installed"
+        );
+
+        slot.install(Ok(Arc::new(flui_platform::testing::MemoryStorage::new())));
+        let next = slot.widget_storage().expect("the next run's store");
+        assert!(!Arc::ptr_eq(&first, &next), "a new run is a new store");
+
+        assert!(slot.take().is_some());
+        assert!(
+            slot.widget_storage().is_err(),
+            "no store once the run releases it"
+        );
     }
 }

@@ -1,5 +1,5 @@
 //! Presentation blit that converts working-space pixels to the surface's
-//! colour space (`surface::color::OutputTransform`), with one
+//! colour space (`device::color::OutputTransform`), with one
 //! [`TransformPipeline`] per swapchain format. The identity path in `blit.rs`
 //! stays the path for plain sRGB surfaces.
 
@@ -60,7 +60,7 @@ impl SurfaceBlitter {
         transform: OutputTransform,
         encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
-        self.domain.poll()?;
+        self.domain.poll();
         let permit = self.domain.reserve(PreparedCost::objects(1))?;
         let queue = Arc::clone(self.domain.queue());
         let device = Arc::clone(&self.device);

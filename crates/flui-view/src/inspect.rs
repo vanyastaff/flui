@@ -94,7 +94,8 @@ impl InspectTree for ElementInspect<'_> {
     }
 
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
-        let Some(node) = element_id(id).and_then(|id| self.tree.get(id)) else {
+        let Some((node_id, node)) = element_id(id).and_then(|id| Some((id, self.tree.get(id)?)))
+        else {
             return;
         };
         let Some(element) = node.element_opt() else {
@@ -117,6 +118,13 @@ impl InspectTree for ElementInspect<'_> {
             .default(&false);
         out.field("depth", &node.depth()).level(Level::Debug);
         out.field("slot", &node.slot()).level(Level::Debug);
+        if let Some(slot) = node
+            .parent()
+            .and_then(|parent| self.tree.get(parent)?.element_opt()?.lazy_slot_of(node_id))
+        {
+            out.field("lazy_slot", &format!("{slot:?}"))
+                .level(Level::Debug);
+        }
         if let Some(site) = element.creation_site().location() {
             out.field("created_at", &site.to_string())
                 .level(Level::Debug);

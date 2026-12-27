@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-06-13)
 - **Date:** 2026-06-12
+- **Superseded-by:** [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) §2 and §3, for
+  §2 (the request and the retain band by index) and §3 (eviction over an index band) only.
 - **Amended:** 2026-10-11 — implementation vocabulary uses the current `f64` extents; virtualization ownership and behavior are unchanged.
 - **Related:** ADR-0017 (the layout↔build fixpoint), ADR-0051 (anchor-stationary scroll correction)
 

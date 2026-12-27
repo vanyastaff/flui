@@ -294,6 +294,9 @@ pub struct BuildOwner {
     /// long service call.
     pub(crate) child_manager_registry: ChildManagerRegistry,
 
+    /// What serving the lazy hosts keeps between passes.
+    lazy_service: child_requests::LazyServiceState,
+
     /// The build phase's scratch lists (ADR-0328 §3), reset as the render-edge sync ends.
     frame_arena: flui_foundation::arena::FrameArena,
 
@@ -478,6 +481,7 @@ impl BuildOwner {
             element_counts: ElementCounts::default(),
             build_profiles: BuildProfiles::default(),
             child_manager_registry: RefCell::new(FxHashMap::default()),
+            lazy_service: child_requests::LazyServiceState::default(),
             frame_arena: flui_foundation::arena::FrameArena::new(),
             layout_builder_registry: LayoutBuilderRegistry::default(),
             lazy_band_pass_budget: super::layout_builder::MAX_LAZY_BAND_PASSES,
@@ -770,11 +774,10 @@ fn notify_detached(observer: Rc<dyn flui_foundation::observe::TreeObserver>) {
 /// Raise the panic a contained step left in `caught`, for a seam that cannot
 /// go on once the step failed.
 fn raise(caught: FirstPanic) -> ! {
-    std::panic::resume_unwind(
-        caught
-            .into_payload()
-            .expect("BUG: a contained step that returned nothing holds its panic"),
-    )
+    caught
+        .into_caught()
+        .expect("BUG: a contained step that returned nothing holds its panic")
+        .raise()
 }
 
 #[cfg(test)]

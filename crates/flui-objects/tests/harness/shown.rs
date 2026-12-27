@@ -81,8 +81,8 @@ use flui_rendering::{RenderError, RenderResult};
 use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration};
 
 use super::{
-    LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
-    tree_sliver, varied_extent, viewport_with_scroll,
+    LazySliver, annotated, announced_labels, code_of, labelled, names_whole_identifier,
+    records_a_clip, tree_sliver, varied_extent, viewport_with_scroll,
 };
 
 // ============================================================================
@@ -104,7 +104,7 @@ const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
 /// the leaf labelled `label` for hit testing: one child seen by paint, hits,
 /// semantics and regions.
 fn seen_child(label: &'static str, leaf: TreeNode) -> TreeNode {
-    box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
+    annotated(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
         .child(box_node(Mounted::new(RenderInputRegion::new(EXCLUSION))).child(leaf.label(label)))
 }
 
@@ -2233,7 +2233,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         LazySliver::Grid => 240,
         _ => 40,
     };
-    let frame = |pins: &BTreeSet<usize>| {
+    let frame = |pins: &[usize]| {
         // A scrollable answers `ScrollIntoView` above its viewport, which
         // keeps a laid-out row past the cache addressable.
         let mut revealing = SemanticsConfiguration::new();
@@ -2241,7 +2241,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
             SemanticsAction::ScrollIntoView,
             SemanticsActionHandler::new(|_| {}),
         );
-        let scrollable = box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+        let scrollable = annotated(RenderSemanticsAnnotations::from_configuration(revealing))
             .child(viewport_with_scroll(0.0, sliver.mount(count, pins)));
         let mut run = RenderTester::mount(scrollable)
             .with_size(Size::new(300.0, 100.0))
@@ -2254,8 +2254,8 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         run.pump();
         run
     };
-    let unpinned = frame(&BTreeSet::new());
-    let run = frame(&BTreeSet::from([0]));
+    let unpinned = frame(&[]);
+    let run = frame(&[0]);
     let id = run.id("sliver");
     let row = run.id("item0");
     assert_eq!(
@@ -2318,7 +2318,7 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
         ))))
     };
     let mut list = RenderSliverList::new(COUNT, 50.0);
-    let _impact = list.set_pinned_indices(&BTreeSet::from([0]));
+    let _impact = list.set_pinned(&[0]);
     let list = (0..COUNT).fold(sliver_node(list).label("sliver"), |list, index| {
         let child = if index == 0 {
             row(50.0)
