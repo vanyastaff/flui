@@ -802,6 +802,9 @@ type RowBuilder<N> = Rc<dyn Fn(&TreeRow<N>) -> BoxedView>;
 /// Whether a node's row is a selected one.
 type SelectedRule<N> = Rc<dyn Fn(&N) -> bool>;
 
+/// The name a node's tree item is announced by.
+type RowLabel<N> = Rc<dyn Fn(&N) -> String>;
+
 /// A lazy list of a tree's visible rows (see the module documentation).
 ///
 /// ```
@@ -836,6 +839,7 @@ pub struct TreeSliver<S: TreeNodeSource> {
     extent: TreeRowExtent<S::Node>,
     row_builder: RowBuilder<S::Node>,
     selected: Option<SelectedRule<S::Node>>,
+    row_label: Option<RowLabel<S::Node>>,
     indentation: TreeIndentation,
     duration: Duration,
     controller: Option<TreeSliverController<S::Node>>,
@@ -852,6 +856,7 @@ impl<S: TreeNodeSource> Clone for TreeSliver<S> {
             extent: self.extent.clone(),
             row_builder: Rc::clone(&self.row_builder),
             selected: self.selected.clone(),
+            row_label: self.row_label.clone(),
             indentation: self.indentation,
             duration: self.duration,
             controller: self.controller.clone(),
@@ -890,6 +895,7 @@ impl<S: TreeNodeSource> TreeSliver<S> {
             extent,
             row_builder: Rc::new(row_builder),
             selected: None,
+            row_label: None,
             indentation: TreeIndentation::STANDARD,
             duration: DEFAULT_TREE_TOGGLE_DURATION,
             controller: None,
@@ -916,10 +922,20 @@ impl<S: TreeNodeSource> TreeSliver<S> {
     ///
     /// A row that can be selected is one a reader can pick, so its tree item needs a name: a
     /// row whose content is text gives it that text, but a row whose content is a control of
-    /// its own, such as a button, keeps its name on the control.
+    /// its own, such as a button, keeps its name on the control. Name such rows with
+    /// [`row_label`](Self::row_label).
     #[must_use]
     pub fn selected(mut self, is_selected: impl Fn(&S::Node) -> bool + 'static) -> Self {
         self.selected = Some(Rc::new(is_selected));
+        self
+    }
+
+    /// The name each row's tree item is announced by: `label_of` answers for the row's node,
+    /// asked each time the row is built. Without it a tree item takes its name from the text
+    /// in its row, which a control in the row, such as a button, keeps for itself.
+    #[must_use]
+    pub fn row_label(mut self, label_of: impl Fn(&S::Node) -> String + 'static) -> Self {
+        self.row_label = Some(Rc::new(label_of));
         self
     }
 
@@ -1071,6 +1087,7 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
         let rows = Rc::clone(&revision);
         let row_builder = Rc::clone(&view.row_builder);
         let selected = view.selected.clone();
+        let row_label = view.row_label.clone();
         let controller = self.controller.clone();
         let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = Rc::new(move |index| {
             let row = rows.row(index)?;
@@ -1098,6 +1115,9 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
             }
             if let Some(is_selected) = &selected {
                 semantics = semantics.selected(is_selected(&row.node));
+            }
+            if let Some(label_of) = &row_label {
+                semantics = semantics.label(label_of(&row.node));
             }
             let inner = ExcludeFocus::new(row_builder(&tree_row)).excluding(hidden_by_a_reveal);
             let content = if focusable {

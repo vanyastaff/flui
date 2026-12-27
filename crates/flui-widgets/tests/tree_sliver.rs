@@ -668,6 +668,43 @@ fn a_tree_row_publishes_whether_it_is_selected() {
     t.finish();
 }
 
+/// A tree given a row label names each row's tree item by it, as a row whose content is a
+/// button needs: the button keeps the row's text for itself, so without the label the tree
+/// item has no name of its own. A new label renames the rows.
+///
+/// Red-check: leave the label off the tree item, and no tree item is named "folder A1".
+#[test]
+fn a_tree_row_is_named_by_its_row_label() {
+    let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
+    let controller = TreeSliverController::new();
+    let scroll = ScrollController::new();
+    let app = |prefix: &'static str| {
+        let rows = TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(50.0), |row| {
+            flui_widgets::RawButton::new(Text::new(row.node.clone()))
+                .on_pressed(|_| {})
+                .boxed()
+        });
+        scrolled(
+            rows.controller(controller.clone())
+                .duration(Duration::ZERO)
+                .row_label(move |node: &String| format!("{prefix} {node}")),
+            &scroll,
+        )
+    };
+    let mut t = Tester::mount(app("folder"));
+    t.pump();
+    for name in ["A", "A1", "A2", "B"] {
+        let item = t.read(&find::text(format!("folder {name}")));
+        assert_eq!(item.role, Role::TreeItem, "folder {name}");
+    }
+
+    t.replace_root(app("node"));
+    t.pump();
+    assert_eq!(t.read(&find::text("node A1")).role, Role::TreeItem);
+    t.expect(&find::text("folder A1"), matcher::gone());
+    t.finish();
+}
+
 /// A1 expands inside A, then A and B collapse in one frame, and A1 is turned back before its
 /// reveal ends, so it ends after theirs: A's and B's settle on one tick, A's rows leave with
 /// A1's reveal, and B's rows leave too, though A1's reveal, older than both, was dropped while
