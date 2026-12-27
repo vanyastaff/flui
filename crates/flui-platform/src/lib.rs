@@ -211,7 +211,9 @@ pub use storage::{
 };
 pub use system_chrome::{PlatformSystemChrome, SystemUiOverlayStyle};
 pub use system_failure::{BrowserException, SystemFailure};
-pub use system_navigation::{PlatformSystemNavigation, SystemNavigationState};
+pub use system_navigation::{
+    BackGestureEdge, BackGestureEvent, PlatformSystemNavigation, SystemNavigationState,
+};
 pub use target_platform::TargetPlatform;
 pub use text::ime::ImeEvent;
 pub use text::input::PlatformTextInput;

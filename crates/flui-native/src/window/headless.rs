@@ -2309,6 +2309,8 @@ mod owner_tests {
         fn closed(&self) {}
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
+        fn location_requested(&self, _: String) {}
+        fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
         fn popup_input(
             &self,

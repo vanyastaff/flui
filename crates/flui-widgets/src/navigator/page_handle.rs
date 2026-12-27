@@ -14,6 +14,8 @@
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 
+use crate::app::CapturedThemes;
+
 use super::lifecycle::Terminal;
 use super::maybe_pop::{MaybePopped, PopRequest};
 use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
@@ -57,6 +59,10 @@ pub struct PageHandle {
     /// keep the navigator alive past its unmount.
     navigator: WeakNavigatorHandle,
     route: RouteId,
+    /// Ambient [`InheritedTheme`](crate::InheritedTheme) overrides captured at
+    /// the context where [`PageHandle::of`] was called, replayed around popups
+    /// pushed through this handle.
+    captured_themes: CapturedThemes,
 }
 
 impl PageHandle {
@@ -65,22 +71,41 @@ impl PageHandle {
         Self {
             navigator: navigator.downgrade(),
             route,
+            captured_themes: CapturedThemes::default(),
+        }
+    }
+
+    fn with_themes(
+        navigator: &NavigatorHandle,
+        route: RouteId,
+        captured_themes: CapturedThemes,
+    ) -> Self {
+        Self {
+            navigator: navigator.downgrade(),
+            route,
+            captured_themes,
         }
     }
 
     /// The route `ctx` is on, or `None` outside every route.
     ///
-    /// Registers a dependency on the route's scope, so a widget that keeps
-    /// the handle in its state reads it again in `did_change_dependencies`.
+    /// Registers a dependency on the route's scope and ambient
+    /// [`CapturedThemes`], so a widget that keeps the handle in its state
+    /// reads it again in `did_change_dependencies` and popups pushed through
+    /// the handle inherit local theme overrides active at `ctx`.
     #[must_use]
     pub fn of(ctx: &dyn BuildContext) -> Option<Self> {
-        ctx.depend_on::<PageScope, _>(|scope| scope.page.clone())
+        let mut handle = ctx.depend_on::<PageScope, _>(|scope| scope.page.clone())?;
+        handle.captured_themes = CapturedThemes::capture(ctx);
+        Some(handle)
     }
 
     /// The route `ctx` is on, read without recording a rebuild dependency.
     #[must_use]
     pub(super) fn get_of(ctx: &dyn BuildContext) -> Option<Self> {
-        ctx.get::<PageScope, _>(|scope| scope.page.clone())
+        let mut handle = ctx.get::<PageScope, _>(|scope| scope.page.clone())?;
+        handle.captured_themes = CapturedThemes::peek(ctx);
+        Some(handle)
     }
 
     /// The route this handle names.
@@ -283,15 +308,14 @@ impl PageHandle {
 
     /// Push `popup` over this route: a dialog, a menu or a sheet,
     /// as Flutter's `showDialog(context:)` pushes a `DialogRoute`. The popup
-    /// has no path, so it never enters a Router's stack or URL.
+    /// has no path, so it never enters a Router's stack or URL, and inherits
+    /// any [`InheritedTheme`](crate::InheritedTheme) overrides captured at the
+    /// context where this handle was acquired.
     ///
     /// The popup goes on this route's navigator. From a page inside an `Outlet`
     /// it goes on the outer navigator of the Router, above the shell, so its
     /// barrier covers the shell's own bars too, as `showDialog` does by default
-    /// (`useRootNavigator`). It is built there, so what the shell provides to
-    /// its pages does not reach it: a theme of the section, or the run's handle
-    /// (`Router::<C>::of(ctx)` in the popup answers no handle). Read such a
-    /// value in the page and move it into the popup's builder.
+    /// (`useRootNavigator`).
     ///
     /// # Errors
     ///
@@ -303,11 +327,35 @@ impl PageHandle {
         &self,
         popup: PopupRoute<T>,
     ) -> Result<RouteResult<T>, PageError> {
+        self.push_popup_with_handle(popup).map(|(_, result)| result)
+    }
+
+    /// Push `popup` as [`push_popup`](Self::push_popup) does, and also return
+    /// a [`PageHandle`] bound to the pushed popup so the caller can target it
+    /// with [`dismiss`](Self::dismiss) or [`dismiss_with`](Self::dismiss_with)
+    /// even if another popup opens above it.
+    ///
+    /// # Errors
+    ///
+    /// As [`push_popup`](Self::push_popup).
+    pub fn push_popup_with_handle<T: 'static>(
+        &self,
+        popup: PopupRoute<T>,
+    ) -> Result<(Self, RouteResult<T>), PageError> {
         let host = self
             .editable()
             .and_then(|navigator| navigator.popup_host().ok_or(PageError::Gone));
         match host {
-            Ok(host) => Ok(host.push(popup)),
+            Ok(host) => {
+                let popup = if self.captured_themes.is_empty() {
+                    popup
+                } else {
+                    popup.with_captured_themes(self.captured_themes.clone())
+                };
+                let (id, result) = host.push_popup_reporting_id(popup);
+                let handle = Self::with_themes(&host, id, self.captured_themes.clone());
+                Ok((handle, result))
+            }
             Err(refusal) => {
                 let mut popup = popup;
                 Route::dispose(&mut popup);
@@ -315,6 +363,40 @@ impl PageHandle {
                 Err(refusal)
             }
         }
+    }
+
+    /// Remove this route from its navigator even when another popup or route
+    /// covers it, completing its [`RouteResult`] with `None`.
+    ///
+    /// Returns `Ok(false)` when removing this route would take a Router's last
+    /// page or is blocked by an active [`NavigationBlocker`](crate::NavigationBlocker).
+    ///
+    /// # Errors
+    ///
+    /// [`PageError::DuringBuild`] while the UI runtime builds, and
+    /// [`PageError::Gone`] once this route has left its navigator.
+    pub fn dismiss(&self) -> Result<bool, PageError> {
+        Ok(self.editable()?.remove_route(self.route))
+    }
+
+    /// Remove this route from its navigator even when another popup or route
+    /// covers it, delivering `value` to whoever awaits its [`RouteResult`].
+    ///
+    /// Checked against the route's declared [`ResultType`] before removal.
+    ///
+    /// # Errors
+    ///
+    /// As [`pop_with`](Self::pop_with).
+    pub fn dismiss_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
+        let navigator = self.editable()?;
+        let asked = ResultType::of::<T>();
+        if let Some(declared) = self.result_type()
+            && declared != asked
+        {
+            drop(value);
+            return Err(PageError::ResultType { declared, asked });
+        }
+        Ok(navigator.remove_route_erased(self.route, Some(AnyResult::new(value))))
     }
 
     /// Take the route away at once, with no value and no exit transition, from
@@ -358,7 +440,9 @@ impl PageHandle {
 
 impl PartialEq for PageHandle {
     fn eq(&self, other: &Self) -> bool {
-        self.route == other.route && self.navigator.same_navigator(&other.navigator)
+        self.route == other.route
+            && self.navigator.same_navigator(&other.navigator)
+            && self.captured_themes == other.captured_themes
     }
 }
 

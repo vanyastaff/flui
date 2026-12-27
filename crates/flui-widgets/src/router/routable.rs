@@ -85,9 +85,28 @@ pub trait Routable: Clone + PartialEq + 'static {
     /// prefixes' errors are gaps, not failures.
     fn back_stack(path: &RoutePath) -> Result<Vec<Self>, RouteParseError> {
         let full = Self::from_path(path)?;
-        let mut stack = Vec::new();
-        for prefix in path.prefixes().filter(|prefix| prefix != path) {
+        if full.__is_root_route() {
+            return Ok(vec![full]);
+        }
+        let target_path = if Self::__back_stack_canonical() {
+            full.to_path()
+        } else {
+            path.clone()
+        };
+        let mut stack: Vec<Self> = Vec::new();
+        for prefix in target_path
+            .prefixes()
+            .filter(|prefix| prefix != &target_path)
+        {
             if let Ok(route) = Self::from_path(&prefix) {
+                if route.__same_page(&full)
+                    || stack.last().is_some_and(|prev| prev.__same_page(&route))
+                {
+                    continue;
+                }
+                if route.__is_root_route() {
+                    stack.clear();
+                }
                 stack.push(route);
             }
         }
@@ -135,5 +154,34 @@ pub trait Routable: Clone + PartialEq + 'static {
     #[doc(hidden)]
     fn __nest_site(&self) -> Option<NestSite<Self>> {
         None
+    }
+
+    /// Whether this route opens alone on [`back_stack`](Self::back_stack)
+    /// without synthesizing ancestor prefix pages beneath it (for example,
+    /// `#[route("/login", root)]`).
+    #[doc(hidden)]
+    fn __is_root_route(&self) -> bool {
+        false
+    }
+
+    /// Whether [`back_stack`](Self::back_stack) walks the parsed route's
+    /// canonical [`to_path`](Self::to_path) instead of the raw input `path`.
+    /// `#[derive(Routable)]` sets this to `true` when the type or a `#[nest]`
+    /// descendant declares `#[redirect]`, so alias paths derive canonical
+    /// ancestors without invoking [`to_path`](Self::to_path) on types that
+    /// have no redirects; hand-written impls default to `false`.
+    #[doc(hidden)]
+    fn __back_stack_canonical() -> bool {
+        false
+    }
+
+    /// Whether `self` and `other` address the same page (same variant and path
+    /// parameters, ignoring `#[query]` fields), so `go` can update query
+    /// parameters in place without remounting the page.
+    ///
+    /// Hand-written implementations default to `self == other`.
+    #[doc(hidden)]
+    fn __same_page(&self, other: &Self) -> bool {
+        self == other
     }
 }

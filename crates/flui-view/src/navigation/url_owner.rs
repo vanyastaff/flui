@@ -5,7 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use super::{NavigationIntent, NavigationOp, NavigationRefused, RoutePath, UrlOwner};
+use super::{
+    NavigationIntent, NavigationOp, NavigationRefused, PredictiveBackEvent, RoutePath, UrlOwner,
+};
 
 /// A presentation's URL-owner slot. The runtime makes one per presentation
 /// and installs it among the presentation's capabilities, which a lifecycle
@@ -58,6 +60,13 @@ pub trait BackParticipant: 'static {
     /// Take a system Back: descend to the stack that takes it and pop there,
     /// returning `true` when a page popped or a scope refused.
     fn pop_back(&self) -> bool;
+
+    /// Drive a live predictive-back gesture update on the innermost poppable
+    /// transition route (ADR-0547). Returns `true` when handled (so `Committed`
+    /// does not fall back to a second pop).
+    fn predictive_back(&self, _event: PredictiveBackEvent) -> bool {
+        false
+    }
 }
 
 impl Drop for SlotInner {
@@ -219,12 +228,29 @@ impl UrlOwnerSlot {
         owner.location()
     }
 
+    /// The active flat route stack reported by the presentation's URL owner,
+    /// bottom to top (ADR-0546). Empty when no owner is mounted or it is vacant.
+    #[must_use]
+    pub fn stack(&self) -> Vec<RoutePath> {
+        let Some(owner) = self.0.owners.borrow().iter().find_map(Weak::upgrade) else {
+            return Vec::new();
+        };
+        owner.stack()
+    }
+
     /// Take a system Back that no widget took first: the Back root descends
     /// to the stack that takes it (ADR-0443 §3). `false` when no root is
     /// registered or nothing along the descent can pop, so the platform
     /// shell handles it.
     pub fn pop_back(&self) -> bool {
         self.back_root().is_some_and(|root| root.pop_back())
+    }
+
+    /// Forward a live predictive-back gesture update to the presentation's
+    /// Back root (ADR-0547).
+    pub fn predictive_back(&self, event: PredictiveBackEvent) -> bool {
+        self.back_root()
+            .is_some_and(|root| root.predictive_back(event))
     }
 
     /// Hand `intent` to the URL owner. Its owner runs with the slot released,

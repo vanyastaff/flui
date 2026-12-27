@@ -494,12 +494,20 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// `#[route("/colour", returns = Colour)]` declares the type of the value the
 /// page returns to whoever pushed it with `push_for_result`; without it the
 /// page returns `()`. `result_type` answers it, a `#[nest]` variant with its
-/// child's.
+/// child's. `#[route("/login", root)]` marks a route as a stack root so
+/// `back_stack` opens it alone without synthesizing ancestor prefix pages
+/// beneath it.
+///
+/// A `#[route]` variant may also carry one or more `#[redirect("/old/:id")]`
+/// alias patterns that parse to the same variant while `to_path` still prints
+/// the canonical `#[route]` path.
 ///
 /// A pattern starts with `/` (`/` alone is the root) and has no empty
 /// segment, no trailing `/`, and no `?`, `#` or `%`. A `:name` segment fills
 /// the field `name` (`:type` fills `r#type`), which prints through `Display`
-/// and parses through `FromStr`; every other segment is literal text, encoded
+/// and parses through `FromStr`; a trailing `:..name` catch-all segment fills
+/// a `Vec<T>` field with zero or more remaining segments; every other segment
+/// is literal text, encoded
 /// by `RoutePath`. Every field appears as exactly one parameter, except a
 /// field marked `#[query]`, which is read from the location's query by its
 /// name (`#[query(rename = "k")]` names another key): `Option<T>` is `None`
@@ -508,14 +516,17 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// fields in declaration order and leaves out `None` and an empty `Vec`.
 ///
 /// Rejected at compile time: a struct, union or generic type; a type without
-/// a variant; a tuple variant that is not `#[nest]`; `#[route]` or `#[nest]`
-/// on the type or on a field, `#[query]` on the type or on a variant, and any
-/// of them inside a field's type; a variant with no `#[route]`, two, both
-/// `#[route]` and `#[nest]`, or one with anything but `returns = Type` after
-/// the pattern; a
+/// a variant; a tuple variant that is not `#[nest]`; `#[route]`, `#[nest]`
+/// or `#[redirect]` on the type or on a field, `#[query]` on the type or on a
+/// variant, `#[redirect]` on a `#[nest]` variant, and any of them inside a
+/// field's type; a variant with no `#[route]`, two, both `#[route]` and
+/// `#[nest]`, or one with anything but `root` or `returns = Type` after the
+/// pattern; a
 /// `#[nest]` variant without exactly one `Nested<_>` field, with `#[query]` on
 /// a field or anything but `branches` after the prefix, whose prefix ends in
-/// `/`, or with `branches` over a child that has a `#[route]` variant; a
+/// `/`, contains `:..name`, or with `branches` over a child that has a
+/// `#[route]` variant; a non-final `:..name` catch-all or one bound to a
+/// non-`Vec<_>` field; a
 /// `Nested<_>` field in a `#[route]` variant; a `Nested<C>` whose `C` is not
 /// `Routable`, reported on the field; a malformed pattern; a parameter that
 /// names no field, or a
@@ -526,15 +537,16 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// same shape. Everything the type, its variants and their fields get wrong
 /// is reported in one build.
 ///
-/// `from_path` tries the patterns from the most specific: a literal segment
+/// `from_path` tries exact patterns from the most specific: a literal segment
 /// wins over a parameter in the same place whatever the declaration order,
 /// so `/s/new` parses as the `/s/new` variant even beside `/s/:slug`. Then it
 /// tries the prefixes, more segments first and a literal above a parameter;
-/// a child that matches nothing lets the next prefix try. A path no pattern
+/// a child that matches nothing lets the next prefix try. Trailing `:..name`
+/// catch-alls are tried last, longest fixed prefix first. A path no pattern
 /// matches is `RouteParseError::NoMatch`; a path whose pattern matches but
 /// whose segment does not parse as its field is `RouteParseError::Param`,
 /// the first such failure, a child's included, naming the whole location.
-#[proc_macro_derive(Routable, attributes(route, query, nest))]
+#[proc_macro_derive(Routable, attributes(route, query, nest, redirect))]
 pub fn derive_routable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     derive::routable::expand(&input)

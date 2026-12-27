@@ -139,6 +139,10 @@ struct Held {
     surface: Option<SurfaceChange>,
     /// System Back requests that arrived before the route was set.
     backs: usize,
+    /// Platform-shell location requests that arrived before the route was set.
+    locations: VecDeque<String>,
+    /// Predictive-back gesture events that arrived before the route was set.
+    back_gestures: VecDeque<flui_platform::BackGestureEvent>,
     /// Reports of popups the route was not there for, in order: one the host
     /// makes from inside the route, and none before the route is first set,
     /// since a popup is shown by what the presentation mounts. What bounds them
@@ -170,6 +174,8 @@ pub(crate) struct WindowRoutes {
     close_pending: Cell<bool>,
     surface_changed: Slot<SurfaceChange, ()>,
     back_requested: Slot<(), ()>,
+    location_requested: Slot<String, ()>,
+    back_gesture: Slot<flui_platform::BackGestureEvent, ()>,
     popup: Slot<(PopupId, PopupEvent), ()>,
     /// Shared, not taken out for a call: a popup may lose its surface from inside the call that
     /// gives another one its own, and is destroyed as this returns.
@@ -354,6 +360,44 @@ impl WindowRoutes {
         }
     }
 
+    /// Route platform-shell location traversal requests (browser Forward /
+    /// history jumps, ADR-0546); any received before the route was installed
+    /// are delivered in order.
+    pub(crate) fn route_location_requested(&self, route: impl FnMut(String) + 'static) {
+        self.location_requested.set(Box::new(route));
+        self.deliver_held_locations();
+    }
+
+    fn deliver_held_locations(&self) {
+        while self.location_requested.is_set() {
+            let next = self.held.borrow_mut().locations.pop_front();
+            let Some(loc) = next else {
+                break;
+            };
+            let _ = self.location_requested.call(loc);
+        }
+    }
+
+    /// Route live predictive-back gesture events (ADR-0547); any received
+    /// before the route was installed are delivered in order.
+    pub(crate) fn route_back_gesture(
+        &self,
+        route: impl FnMut(flui_platform::BackGestureEvent) + 'static,
+    ) {
+        self.back_gesture.set(Box::new(route));
+        self.deliver_held_back_gestures();
+    }
+
+    fn deliver_held_back_gestures(&self) {
+        while self.back_gesture.is_set() {
+            let next = self.held.borrow_mut().back_gestures.pop_front();
+            let Some(event) = next else {
+                break;
+            };
+            let _ = self.back_gesture.call(event);
+        }
+    }
+
     /// Route what the window system makes of the window's popups.
     pub(crate) fn route_popup(&self, mut route: impl FnMut(PopupId, PopupEvent) + 'static) {
         self.popup
@@ -488,6 +532,28 @@ impl WindowHandler for WindowRoutes {
             self.deliver_held_backs();
         });
     }
+
+    fn location_requested(&self, location: String) {
+        contained((), "window location request", || {
+            if self.held.borrow().locations.is_empty() && self.location_requested.is_set() {
+                let _ = self.location_requested.call(location);
+                return;
+            }
+            self.held.borrow_mut().locations.push_back(location);
+            self.deliver_held_locations();
+        });
+    }
+
+    fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
+        contained((), "window back gesture", || {
+            if self.held.borrow().back_gestures.is_empty() && self.back_gesture.is_set() {
+                let _ = self.back_gesture.call(event);
+                return;
+            }
+            self.held.borrow_mut().back_gestures.push_back(event);
+            self.deliver_held_back_gestures();
+        });
+    }
 }
 
 /// The windows the runner opened, each with the routes it was opened with:
@@ -567,6 +633,8 @@ pub(crate) struct Jammed<'a> {
     _closed: std::cell::RefMut<'a, Option<Box<dyn FnOnce()>>>,
     _surface_changed: std::cell::RefMut<'a, Option<Route<SurfaceChange, ()>>>,
     _back_requested: std::cell::RefMut<'a, Option<Route<(), ()>>>,
+    _location_requested: std::cell::RefMut<'a, Option<Route<String, ()>>>,
+    _back_gesture: std::cell::RefMut<'a, Option<Route<flui_platform::BackGestureEvent, ()>>>,
     _popup: std::cell::RefMut<'a, Option<Route<(PopupId, PopupEvent), ()>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
@@ -583,6 +651,8 @@ impl WindowRoutes {
             _closed: self.closed.borrow_mut(),
             _surface_changed: self.surface_changed.0.borrow_mut(),
             _back_requested: self.back_requested.0.borrow_mut(),
+            _location_requested: self.location_requested.0.borrow_mut(),
+            _back_gesture: self.back_gesture.0.borrow_mut(),
             _popup: self.popup.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }

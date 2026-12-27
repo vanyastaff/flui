@@ -115,6 +115,10 @@ macro_rules! delegate_modal_route {
                 self.modal.vetoes_pop()
             }
 
+            fn predictive_back_controller(&self) -> Option<flui_animation::AnimationController> {
+                self.modal.predictive_back_controller()
+            }
+
             fn install(&mut self) {
                 self.modal.install();
             }
@@ -611,6 +615,13 @@ impl<T: 'static> PopupRoute<T> {
     #[must_use]
     pub fn with_current_result(mut self, result: T) -> Self {
         self.modal = self.modal.with_current_result(result);
+        self
+    }
+
+    /// Replay `themes` around this popup's route subtree.
+    #[must_use]
+    pub(crate) fn with_captured_themes(mut self, themes: crate::app::CapturedThemes) -> Self {
+        self.modal = self.modal.captured_themes(themes);
         self
     }
 }
