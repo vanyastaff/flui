@@ -14,7 +14,7 @@
 //! (`flutter/flutter@3.50.1`, `packages/flutter/lib/src/widgets/text.dart`).
 //!
 //! A text in a widget among another's words names that text and the widget's
-//! place in it ([`InlineHost`](order::InlineHost)), read from the scope the
+//! place in it ([`InlineHost`]), read from the scope the
 //! outer `Text` puts around the widget, and stands there in the one order the
 //! area reads its texts in (`order`, ADR-0452 §6).
 //!
