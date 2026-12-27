@@ -384,6 +384,116 @@ fn lane_callback_retirement_contains_two_panicking_destructors() {
         );
         retire_dispatch(custody, CloseMode::PreservingFailure);
     }
+
+    // Subcase D: `release_route` and `retire_route_for_close(PreservingFailure)` with two
+    // panicking pointer handlers on one cached route must retire each handler cell individually
+    // without double-panic abort.
+    {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let failed = lane.enter(|| {
+            let b1 = DropPanic("route-handler-drop-first");
+            let b2 = DropPanic("route-handler-drop-second");
+            let t1 = handle
+                .register_pointer(move |_| {
+                    let _ = &b1;
+                })
+                .expect("t1");
+            let t2 = handle
+                .register_pointer(move |_| {
+                    let _ = &b2;
+                })
+                .expect("t2");
+            let route = handle
+                .resolve_pointer_route(&[
+                    HitTestEntry::new(RenderId::new(1)).pointer_target(t1.clone()),
+                    HitTestEntry::new(RenderId::new(2)).pointer_target(t2.clone()),
+                ])
+                .expect("resolve route")
+                .token();
+            handle.unregister_pointer(t1).expect("unreg t1");
+            handle.unregister_pointer(t2).expect("unreg t2");
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = handle.release_route(route);
+            }))
+        });
+        assert_eq!(
+            payload_text(failed.expect_err("first route handler panic").as_ref()),
+            Some("route-handler-drop-first"),
+            "release_route must retire route entries individually without aborting"
+        );
+
+        let lane2 = InteractionLane::try_new().expect("lane2");
+        let handle2 = lane2.dispatch_handle();
+        let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+        lane2.enter(|| {
+            let b1 = DropPanic("preserving-route-drop-first");
+            let b2 = DropPanic("preserving-route-drop-second");
+            let t1 = handle2
+                .register_pointer(move |_| {
+                    let _ = &b1;
+                })
+                .expect("t1");
+            let t2 = handle2
+                .register_pointer(move |_| {
+                    let _ = &b2;
+                })
+                .expect("t2");
+            let mut hit = HitTestResult::new();
+            hit.add(HitTestEntry::new(RenderId::new(1)).pointer_target(t1.clone()));
+            hit.add(HitTestEntry::new(RenderId::new(2)).pointer_target(t2.clone()));
+            binding.handle_pointer_event(&down(1, Offset::new(5.0, 5.0)), |_| hit.clone());
+            handle2.unregister_pointer(t1).expect("unreg t1");
+            handle2.unregister_pointer(t2).expect("unreg t2");
+        });
+        close_gestures(&binding, CloseMode::PreservingFailure);
+        assert_eq!(binding.active_pointer_count(), 0);
+    }
+
+    // Subcase E: `replace_mouse_region` returning `TargetGone` must release `mouse_targets`
+    // borrow before running user `Drop` so reentering `register_mouse_region` does not panic.
+    {
+        struct ReenterRegisterOnDrop {
+            handle: flui_interaction::pointer::InteractionDispatchHandle,
+            reentered: Rc<Cell<bool>>,
+        }
+        impl Drop for ReenterRegisterOnDrop {
+            fn drop(&mut self) {
+                let t = self
+                    .handle
+                    .register_mouse_region(MouseRegionCallbacks::default())
+                    .expect("reentrant register_mouse_region must not BorrowMutError");
+                let _ = self.handle.unregister_mouse_region(t);
+                self.reentered.set(true);
+            }
+        }
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let reentered = Rc::new(Cell::new(false));
+        let reentered_cb = Rc::clone(&reentered);
+        lane.enter(|| {
+            let dead = handle
+                .register_mouse_region(MouseRegionCallbacks::default())
+                .expect("dead");
+            handle.unregister_mouse_region(dead.clone()).expect("unreg");
+            let guard = ReenterRegisterOnDrop {
+                handle: handle.clone(),
+                reentered: reentered_cb,
+            };
+            let res = handle.replace_mouse_region(
+                dead,
+                MouseRegionCallbacks {
+                    on_enter: Some(Rc::new(move |_, _| {
+                        let _ = &guard;
+                    })),
+                    on_exit: None,
+                    on_hover: None,
+                },
+            );
+            assert_eq!(res, Err(InteractionDispatchError::TargetGone));
+        });
+        assert!(reentered.get());
+    }
     {
         let lane = InteractionLane::try_new().expect("lane");
         let pres = presentation_dispatch(&lane.dispatch_handle());
@@ -1597,6 +1707,39 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                     .as_ref()
             ),
             Some("button-change-unused-hittest")
+        );
+    }
+
+    // Subcase H: Non-contact `PointerEvent::Move` with `pressed && !tracked` (`Touch`) must
+    // contain unused `hit_test_fn` drop behind a `queue_pending_move` panic without aborting.
+    {
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+        let failed = lane.enter(|| {
+            // Queue a hover move with a panicking `HitMetadata` for pointer 31.
+            binding.handle_pointer_event(&hover_move(31, Offset::new(10.0, 10.0)), |_| {
+                let mut h = HitTestResult::new();
+                h.add(
+                    HitTestEntry::new(RenderId::new(1))
+                        .metadata(HitMetadata::new(DropPanic("queued-move-meta-first"))),
+                );
+                h
+            });
+            // Send a non-contact Touch Move (`pressed && !tracked`) with a panicking-Drop
+            // unused `hit_test_fn`. Replacing the queued hover move triggers `queued-move-meta-first`
+            // in `queue_pending_move`; unused `hit_test_fn` must be contained so it does not abort.
+            let bomb = DropPanic("unused-touch-move-hittest");
+            catch_unwind(AssertUnwindSafe(move || {
+                binding.handle_pointer_event(&moved(31, Offset::new(15.0, 15.0)), move |_| {
+                    let _ = &bomb;
+                    HitTestResult::new()
+                });
+            }))
+        });
+        assert_eq!(
+            payload_text(failed.expect_err("unused move hit_test_fn panic").as_ref()),
+            Some("unused-touch-move-hittest"),
+            "unused hit_test_fn drop on pressed && !tracked Move must stay contained without aborting"
         );
     }
 }

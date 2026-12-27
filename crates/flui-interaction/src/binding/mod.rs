@@ -1914,6 +1914,11 @@ impl GestureBinding {
                     let tracked = MouseTracker::tracks(event);
                     let mut retired = FirstPanic::new();
                     let fresh_hit_test = if pressed && !tracked {
+                        keep_first(
+                            &mut retired,
+                            caught(|| drop(hit_test_fn)),
+                            "unused move hit test drop",
+                        );
                         HitTestResult::default()
                     } else {
                         hit_test_fn(position).into_path_retiring(&mut retired)
@@ -2413,16 +2418,16 @@ impl GestureBinding {
             );
         }
         if self.close.withholds_delivery() {
-            if let PanZoomAdmission::Terminal(Some(sequence)) = admission {
+            if let PanZoomAdmission::Terminal(Some(sequence)) = &admission {
                 self.owed_pan_zoom_tickets
                     .borrow_mut()
                     .extend(sequence.take_staged());
-                keep_first(
-                    &mut first_panic,
-                    caught(|| drop(sequence)),
-                    "closed pan-zoom sequence retirement",
-                );
             }
+            keep_first(
+                &mut first_panic,
+                caught(|| drop(admission)),
+                "closed pan-zoom admission retirement",
+            );
             keep_first(
                 &mut first_panic,
                 caught(|| drop(hit_test_fn)),
@@ -2466,16 +2471,16 @@ impl GestureBinding {
         let preserving_failure = Cell::new(first_panic.is_held());
         let pointer = *gesture.pointer();
         if self.close.withholds_delivery() {
-            if let PanZoomAdmission::Terminal(Some(sequence)) = admission {
+            if let PanZoomAdmission::Terminal(Some(sequence)) = &admission {
                 self.owed_pan_zoom_tickets
                     .borrow_mut()
                     .extend(sequence.take_staged());
-                keep_first(
-                    &mut first_panic,
-                    caught(|| drop(sequence)),
-                    "closed pan-zoom sequence retirement",
-                );
             }
+            keep_first(
+                &mut first_panic,
+                caught(|| drop(admission)),
+                "closed pan-zoom admission retirement",
+            );
             path.retire_metadata(&mut first_panic);
             fresh.retire_metadata(&mut first_panic);
             first_panic.resume();
@@ -2610,13 +2615,11 @@ impl GestureBinding {
         );
         path.retire_metadata(&mut first_panic);
         fresh.retire_metadata(&mut first_panic);
-        if let PanZoomAdmission::Terminal(Some(sequence)) = admission {
-            keep_first(
-                &mut first_panic,
-                caught(|| drop(sequence)),
-                "pan-zoom terminal sequence retirement",
-            );
-        }
+        keep_first(
+            &mut first_panic,
+            caught(|| drop(admission)),
+            "pan-zoom admission retirement",
+        );
         first_panic.resume();
     }
 

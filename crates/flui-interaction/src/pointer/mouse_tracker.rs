@@ -178,6 +178,13 @@ impl ResolvedMouseTrackerAnnotation {
             .on_hover
             .map(|callback| (callback, self.latch.clone()))
     }
+
+    fn retire_for_close(mut self, failure: &mut crate::close::ClosePanic) {
+        if let Some(cell) = self.cell.take() {
+            MouseRegionCell::retire(cell, failure);
+        }
+        failure.retire(self);
+    }
 }
 
 impl Drop for ResolvedMouseTrackerAnnotation {
@@ -968,7 +975,7 @@ impl MouseTracker {
         if let Some(mode) = closed_rejection {
             let mut failure = crate::close::ClosePanic::for_rejection(mode);
             for (_, annotation) in resolution.annotations {
-                failure.retire(annotation);
+                annotation.retire_for_close(&mut failure);
             }
             failure.finish();
             return;
@@ -976,7 +983,7 @@ impl MouseTracker {
         if !matches!(pointer.kind, PointerKind::Mouse | PointerKind::Pen { .. }) {
             let mut failure = crate::close::ClosePanic::new();
             for (_, annotation) in resolution.annotations {
-                failure.retire(annotation);
+                annotation.retire_for_close(&mut failure);
             }
             failure.finish();
             return;
@@ -1002,7 +1009,7 @@ impl MouseTracker {
                 drop(inner);
                 let mut failure = crate::close::ClosePanic::for_rejection(mode);
                 for (_, annotation) in annotations {
-                    failure.retire(annotation);
+                    annotation.retire_for_close(&mut failure);
                 }
                 failure.finish();
                 return;
@@ -1181,7 +1188,7 @@ impl MouseTracker {
             // at the same position. Only the captured admission can commit.
             if !is_current(device_id, &observation) {
                 for (_, annotation) in resolution.annotations {
-                    failure.retire(annotation);
+                    annotation.retire_for_close(&mut failure);
                 }
                 continue;
             }
@@ -1808,6 +1815,95 @@ mod tests {
             entered.get(),
             0,
             "refresh_devices must not commit stale hit result after follow_frozen_on moved device"
+        );
+    }
+
+    #[test]
+    fn apply_motion_on_during_preserving_close_discards_two_panicking_callbacks() {
+        struct DropBomb(&'static str);
+        impl Drop for DropBomb {
+            fn drop(&mut self) {
+                panic!("{}", self.0);
+            }
+        }
+        struct ReenterApplyMotion {
+            tracker: Rc<MouseTracker>,
+            event: PointerEvent,
+            resolution: RefCell<Option<HoverResolution>>,
+            completed: Rc<Cell<bool>>,
+        }
+        impl Drop for ReenterApplyMotion {
+            fn drop(&mut self) {
+                if let Some(resolution) = self.resolution.borrow_mut().take() {
+                    self.tracker.apply_motion_on(
+                        InputSurface::Window,
+                        &self.event,
+                        PointerMotionKind::Hover,
+                        resolution,
+                    );
+                }
+                self.completed.set(true);
+            }
+        }
+
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let tracker = Rc::new(MouseTracker::new());
+        let pointer = PointerSource::new(
+            crate::ids::PointerId::try_from(1).expect("nonzero pointer"),
+            PointerKind::Mouse,
+        )
+        .with_device(crate::ids::DeviceId::try_from(1).expect("device"));
+        let hover = PointerEvent::Move(flui_platform::input::pointer::PointerMove::new(
+            pointer,
+            flui_platform::input::pointer::PointerButtons::NONE,
+            flui_platform::input::pointer::PointerSample::new(
+                flui_platform::EventTime::from_nanos(1_000_000),
+                flui_platform::input::pointer::PointerPosition::try_new(
+                    flui_foundation::geometry::Point::new(10.0, 10.0),
+                )
+                .expect("finite"),
+            ),
+        ));
+
+        // Resolve while live, then unregister so `resolution` owns the sole `Rc<MouseRegionCell>`.
+        let resolution = lane.enter(|| {
+            let enter_bomb = DropBomb("apply-motion-enter-drop");
+            let exit_bomb = DropBomb("apply-motion-exit-drop");
+            let target = handle
+                .register_mouse_region(MouseRegionCallbacks {
+                    on_enter: Some(Rc::new(move |_, _| {
+                        let _ = &enter_bomb;
+                    })),
+                    on_exit: Some(Rc::new(move |_, _| {
+                        let _ = &exit_bomb;
+                    })),
+                    on_hover: None,
+                })
+                .expect("region");
+            let mut hit = HitTestResult::new();
+            hit.add(HitTestEntry::new(RenderId::new(1)).mouse_annotation(
+                MouseTrackerAnnotation::new(RenderId::new(1), target.clone()),
+            ));
+            let res = MouseTracker::resolve_motion(&hit);
+            handle.unregister_mouse_region(target).expect("unregister");
+            res
+        });
+
+        let completed = Rc::new(Cell::new(false));
+        let guard = ReenterApplyMotion {
+            tracker: Rc::clone(&tracker),
+            event: hover,
+            resolution: RefCell::new(Some(resolution)),
+            completed: Rc::clone(&completed),
+        };
+        tracker.set_cursor_change_callback(Rc::new(move |_, _| {
+            let _ = &guard;
+        }));
+        tracker.close_with_mode(crate::close::CloseMode::PreservingFailure);
+        assert!(
+            completed.get(),
+            "apply_motion_on during active PreservingFailure close must discard both callback drops without aborting"
         );
     }
 }

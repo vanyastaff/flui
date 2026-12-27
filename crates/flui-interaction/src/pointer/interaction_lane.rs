@@ -339,17 +339,13 @@ impl ResolvedRouteToken {
         let Some(removed) = lane.routes.borrow_mut().remove(&self.route_id) else {
             return;
         };
-        if failure.preserving() {
-            failure.retire(removed);
-        } else {
-            match Rc::try_unwrap(removed) {
-                Ok(mut route) => {
-                    for entry in std::mem::take(&mut route.entries) {
-                        failure.retire(entry.handler_cell);
-                    }
+        match Rc::try_unwrap(removed) {
+            Ok(mut route) => {
+                for entry in std::mem::take(&mut route.entries) {
+                    failure.retire(entry.handler_cell);
                 }
-                Err(shared) => failure.retire(shared),
             }
+            Err(shared) => failure.retire(shared),
         }
     }
 }
@@ -2189,7 +2185,8 @@ impl InteractionDispatchHandle {
             drop_mouse_region_callbacks(callbacks);
             return Err(error);
         }
-        let Some(cell) = lane.mouse_targets.borrow().get(&target.target_id).cloned() else {
+        let cell = lane.mouse_targets.borrow().get(&target.target_id).cloned();
+        let Some(cell) = cell else {
             drop_mouse_region_callbacks(callbacks);
             return Err(InteractionDispatchError::TargetGone);
         };
