@@ -1,7 +1,7 @@
 //! What a window is asked of its popups (ADR-0536 §3).
 
 use flui_foundation::geometry::{Point, Rect};
-use flui_foundation::{PopupId, TextDirection};
+use flui_foundation::{PopupId, PressId, TextDirection};
 
 use super::{PopupPlacement, area::is_finite};
 use crate::{InvalidGeometry, WindowExtent};
@@ -63,6 +63,10 @@ pub struct PopupShow {
     pub generation: PopupGeneration,
     /// What to show, and where.
     pub page: PopupPage,
+    /// The press that opened it. Where the window system grants a grab to a press, the popup takes
+    /// the pointer and the keyboard under it, until a press outside the application takes the
+    /// popup away. One that no press opened grabs nothing. Read as the popup opens.
+    pub opened_by: Option<PressId>,
 }
 
 impl PopupShow {
@@ -73,7 +77,15 @@ impl PopupShow {
             id,
             generation: PopupGeneration::FIRST,
             page,
+            opened_by: None,
         }
+    }
+
+    /// As a popup that `press` opened.
+    #[must_use]
+    pub const fn opened_by(mut self, press: PressId) -> Self {
+        self.opened_by = Some(press);
+        self
     }
 
     /// As request `generation` of the popup.

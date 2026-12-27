@@ -145,6 +145,20 @@ impl<'a> Matcher<'a> {
         self.field(field, &segment.decoded())
     }
 
+    /// Every remaining path segment starting at `from_index`, decoded and
+    /// parsed as `T` into a `Vec<T>` for a `:..name` catch-all parameter.
+    pub fn catch_all<T: FromStr>(
+        &mut self,
+        field: &'static str,
+        from_index: usize,
+    ) -> Option<Vec<T>> {
+        let mut out = Vec::new();
+        for seg in self.path.segments().skip(from_index) {
+            out.push(self.segment::<T>(field, seg)?);
+        }
+        Some(out)
+    }
+
     /// The decoded `value` parsed as the field `field`, or `None` after
     /// recording the failure.
     fn field<T: FromStr>(&mut self, field: &'static str, value: &str) -> Option<T> {
@@ -426,4 +440,35 @@ pub fn child_path<R: Nest<M>, M>(child: &R::Child) -> RoutePath {
 #[must_use]
 pub fn child_result_type<R: Nest<M>, M>(child: &R::Child) -> ResultType {
     child.result_type()
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` is a root route.
+#[inline]
+#[must_use]
+pub fn child_is_root<R: Nest<M>, M>(child: &R::Child) -> bool {
+    child.__is_root_route()
+}
+
+/// Whether two values of the child of the `#[nest]` variant whose marker is `M`
+/// address the same page.
+#[inline]
+#[must_use]
+pub fn child_same_page<R: Nest<M>, M>(a: &R::Child, b: &R::Child) -> bool {
+    a.__same_page(b)
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` walks
+/// canonical paths in [`Routable::back_stack`].
+#[inline]
+#[must_use]
+pub fn child_back_stack_canonical<R: Nest<M>, M>() -> bool {
+    R::Child::__back_stack_canonical()
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` matched a
+/// `:..name` catch-all route.
+#[inline]
+#[must_use]
+pub fn child_is_catch_all<R: Nest<M>, M>(child: &R::Child) -> bool {
+    child.__is_catch_all()
 }

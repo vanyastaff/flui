@@ -314,6 +314,12 @@ impl<R: Routable> RouterHandle<R> {
         self.core.stack()
     }
 
+    /// Subscribe `ctx` to rebuild whenever this router's stack commits a
+    /// change (including in-place query updates).
+    pub fn watch(&self, ctx: &dyn flui_view::BuildContext) {
+        self.core.watch(ctx);
+    }
+
     /// Whether a [`pop`](Self::pop) would remove a page: more than one page is
     /// on the stack, the Router's whole stack for a handle of a run too, whose
     /// last entry leaves with its shell. A run that is not current has nothing
@@ -391,6 +397,10 @@ pub enum RouterError {
         /// The type of the call.
         asked: ResultType,
     },
+    /// A mounted [`NavigationBlocker`](super::NavigationBlocker) blocked this
+    /// navigation edit. No entry moved.
+    #[error("a NavigationBlocker blocked this navigation")]
+    Blocked,
 }
 
 /// The locations of a [`RouterError::RedirectLoop`], in order.

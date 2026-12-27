@@ -805,6 +805,14 @@ fn overlay_contracts() {
             show_dialog::a_dialog_barrier_is_a_dismiss_button_that_closes_it,
         ),
         (
+            "show_dialog::dialog inherits local theme override from opening page",
+            show_dialog::show_dialog_inherits_local_theme_override_from_opening_page,
+        ),
+        (
+            "show_dialog::root theme change reaches open dialog while local override updates page handle",
+            show_dialog::root_theme_change_reaches_open_dialog_while_local_override_updates_page_handle,
+        ),
+        (
             "snack_bar::a snack bar completion cannot write another presentations signal",
             snack_bar::a_snack_bar_completion_cannot_write_another_presentations_signal,
         ),

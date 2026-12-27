@@ -347,6 +347,9 @@ impl ErasedAction {
     }
 }
 
+/// The bindings of one scope, in the order they were made.
+pub(crate) type Bindings = Rc<Vec<(TypeId, ErasedAction)>>;
+
 /// The bindings in force at one position of the tree: the nearest scope's
 /// own, then each enclosing scope's.
 ///
@@ -360,7 +363,7 @@ impl ErasedAction {
 pub(crate) struct ActionChain(Rc<ChainLink>);
 
 struct ChainLink {
-    own: Rc<Vec<(TypeId, ErasedAction)>>,
+    own: Bindings,
     enclosing: Option<ActionChain>,
 }
 
@@ -388,10 +391,23 @@ impl ActionChain {
         self.get(intent_type).is_some()
     }
 
-    /// Whether `self` and `other` are one chain: the same link, not merely
-    /// equal bindings.
+    /// Whether every scope of `self` and `other` has the same bindings: the same list, not merely
+    /// an equal one. A scope built again with the list it had is the same.
     pub(crate) fn is(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        let (mut a, mut b) = (&self.0, &other.0);
+        loop {
+            if Rc::ptr_eq(a, b) {
+                return true;
+            }
+            if !Rc::ptr_eq(&a.own, &b.own) {
+                return false;
+            }
+            match (&a.enclosing, &b.enclosing) {
+                (Some(outer_a), Some(outer_b)) => (a, b) = (&outer_a.0, &outer_b.0),
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
     }
 
     /// The chain above the nearest scope.
@@ -452,7 +468,7 @@ pub(crate) fn resolve<'c>(chain: &'c ActionChain, intent: &dyn Any) -> Option<&'
 pub struct Actions {
     /// Shared, so a clone of the view and the chain link it publishes copy
     /// no list.
-    own: Rc<Vec<(TypeId, ErasedAction)>>,
+    own: Bindings,
     child: BoxedView,
     site: CreationSite,
 }
@@ -464,6 +480,17 @@ impl Actions {
         Self {
             own: Rc::default(),
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
+        }
+    }
+
+    /// An action scope around `child` with `bindings`, which a scope built again shares with the
+    /// one before, so nobody below takes it for another.
+    #[track_caller]
+    pub(crate) fn sharing(bindings: Bindings, child: BoxedView) -> Self {
+        Self {
+            own: bindings,
+            child,
             site: CreationSite::here(),
         }
     }
@@ -518,10 +545,7 @@ impl StatelessView for Actions {
 /// `own` layered over `enclosing`: each of `own`'s types replaces the
 /// enclosing entry for that type, and every other type keeps it. Later
 /// entries in `own` win over earlier ones for the same type.
-pub(crate) fn layered_chain(
-    enclosing: Option<ActionChain>,
-    own: Rc<Vec<(TypeId, ErasedAction)>>,
-) -> ActionChain {
+pub(crate) fn layered_chain(enclosing: Option<ActionChain>, own: Bindings) -> ActionChain {
     ActionChain(Rc::new(ChainLink { own, enclosing }))
 }
 
@@ -638,7 +662,7 @@ impl std::fmt::Debug for EnclosingActions {
 }
 
 impl ProvidedValue for EnclosingActions {
-    /// Rebuilding an `Actions` mints a fresh chain, so dependents (a
+    /// An `Actions` built again with other bindings is another chain, so dependents (a
     /// `Shortcuts` that captured the chain into its key handler) re-capture.
     fn update_should_notify(&self, old: &Self) -> bool {
         !self.0.is(&old.0)

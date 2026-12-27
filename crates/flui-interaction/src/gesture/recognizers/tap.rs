@@ -18,7 +18,7 @@ use crate::{
     pointer::PointerDispatch,
 };
 use core::time::Duration;
-use flui_foundation::geometry::Offset;
+use flui_foundation::{PressId, geometry::Offset};
 use flui_platform::EventTime;
 use flui_platform::input::capabilities::PointerKindSet;
 use smallvec::SmallVec;
@@ -73,6 +73,9 @@ pub struct TapDetails {
     pub kind: PointerKind,
     /// The contact this movement or cancellation belongs to.
     pub pointer: PointerId,
+    /// The press the gesture was recognized from, as the host named it; `None` for one
+    /// no host decoded.
+    pub press: Option<PressId>,
 }
 
 #[derive(Default)]
@@ -417,6 +420,7 @@ impl TapGestureRecognizer {
                 local_position: retired.down.local_position,
                 kind: retired.down.kind,
                 pointer: retired.pointer,
+                press: retired.down.press,
             };
             invoke_callback(
                 self.callbacks.cancel_after_down(&retired),
@@ -605,6 +609,7 @@ impl GestureRecognizer for TapGestureRecognizer {
             local_position: snapshot.local,
             kind: snapshot.kind,
             pointer: snapshot.pointer,
+            press: snapshot.press,
         };
         {
             let mut sequences = self.sequences.borrow_mut();
@@ -653,6 +658,7 @@ impl GestureRecognizer for TapGestureRecognizer {
             global_position: dispatch.global.position().unwrap_or(snapshot.global),
             kind: snapshot.kind,
             pointer: snapshot.pointer,
+            press: snapshot.press,
         };
         match dispatch.local {
             PointerEvent::Move(_) => {
@@ -691,6 +697,7 @@ impl GestureRecognizer for TapGestureRecognizer {
                             local_position: details.local_position,
                             kind: details.kind,
                             pointer: details.pointer,
+                            press: details.press,
                         });
                         sequences.current = None;
                         false
@@ -719,6 +726,7 @@ impl GestureRecognizer for TapGestureRecognizer {
                     global_position: snapshot.global,
                     kind: snapshot.kind,
                     pointer: snapshot.pointer,
+                    press: snapshot.press,
                 },
             ),
             _ => {}
@@ -753,6 +761,7 @@ impl GestureRecognizer for TapGestureRecognizer {
                             local_position: sequence.down.local_position,
                             kind: sequence.down.kind,
                             pointer: sequence.pointer,
+                            press: sequence.down.press,
                         });
                     },
                 );

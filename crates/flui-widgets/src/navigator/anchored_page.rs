@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Rect};
-use flui_foundation::{PopupId, TextDirection};
+use flui_foundation::{PopupId, PressId, TextDirection};
 use flui_objects::RenderPopup;
 use flui_platform::popup::{PopupArea, PopupEvent, PopupPlacement};
 use flui_platform::{WindowMode, WindowState};
@@ -32,12 +32,14 @@ pub(crate) struct PageAnchor {
     pub(crate) placement: PopupPlacement,
     /// The reading direction the placement's sides follow.
     pub(crate) direction: TextDirection,
+    /// The press whose callback pushed the route, known as the route is pushed.
+    pub(crate) opened_by: Option<PressId>,
 }
 
 /// `page`, its transition included, hung from its anchor.
 #[derive(Clone, StatefulView)]
 pub(crate) struct AnchoredPage {
-    pub(crate) anchor: PageAnchor,
+    pub(crate) anchor: Rc<PageAnchor>,
     /// Keep the page in the overlay though the window shows popups.
     pub(crate) inside_window: bool,
     pub(crate) page: BoxedView,
@@ -63,7 +65,7 @@ impl OnPopup {
     /// it is taken away, where the window has room for one past its edge. A change
     /// of that room, a place the window system gives the popup and the window coming on the screen
     /// rebuild the element of `ctx`.
-    fn open(ctx: &dyn LifecycleContext) -> Option<Self> {
+    fn open(ctx: &dyn LifecycleContext, opened_by: Option<PressId>) -> Option<Self> {
         let window = ctx.window()?;
         let state = window.state().ok()?;
         if !has_room(&state.popup_area) {
@@ -103,7 +105,10 @@ impl OnPopup {
             })
             .ok()?;
         Some(Self {
-            popup: Rc::new(popup),
+            popup: Rc::new(match opened_by {
+                Some(press) => popup.opened_by(press),
+                None => popup,
+            }),
             area,
             _subscription: subscription,
         })
@@ -126,7 +131,9 @@ impl StatefulView for AnchoredPage {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         AnchoredPageState {
             memory: PlacementMemory::new(),
-            on_popup: (!self.inside_window).then(|| OnPopup::open(ctx)).flatten(),
+            on_popup: (!self.inside_window)
+                .then(|| OnPopup::open(ctx, self.anchor.opened_by))
+                .flatten(),
         }
     }
 }
@@ -143,7 +150,8 @@ impl ViewState<AnchoredPage> for AnchoredPageState {
             anchor,
             placement,
             direction,
-        } = view.anchor.clone();
+            ..
+        } = *view.anchor;
         let layout = AnchoredLayout::new(
             placement,
             anchor,

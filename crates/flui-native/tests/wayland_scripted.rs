@@ -285,6 +285,22 @@ mod cases {
                 popups::an_old_shell_keeps_popups_in_the_window,
             ),
             (
+                "a_wayland_menu_grabs_with_the_serial_of_its_press",
+                popups::a_wayland_menu_grabs_with_the_serial_of_its_press,
+            ),
+            (
+                "the_keys_of_a_menu_that_grabs_are_its_windows",
+                popups::the_keys_of_a_menu_that_grabs_are_its_windows,
+            ),
+            (
+                "one_menu_of_the_application_grabs",
+                popups::one_menu_of_the_application_grabs,
+            ),
+            (
+                "an_input_method_writes_on_a_popup",
+                popups::an_input_method_writes_on_a_popup,
+            ),
+            (
                 "a_popup_that_went_has_no_place",
                 popups::a_popup_that_went_has_no_place,
             ),
@@ -509,7 +525,7 @@ mod cases {
         }
 
         /// The keys the window heard, in order.
-        fn keys(&self) -> Vec<KeyState> {
+        pub(crate) fn keys(&self) -> Vec<KeyState> {
             self.handler
                 .calls()
                 .into_iter()

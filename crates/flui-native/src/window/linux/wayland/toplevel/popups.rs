@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::PopupId;
-use flui_foundation::geometry::{Point, Rect, Size, WindowMetrics};
+use flui_foundation::geometry::{Offset, Point, Rect, Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::popup::{
@@ -273,6 +273,7 @@ impl WaylandWindow {
         let geometry = self.window_geometry();
         let mut done = Vec::new();
         let mut placed = Vec::new();
+        let mut corners = Vec::new();
         for shown in self.popups.shown.borrow_mut().iter_mut() {
             let (gone, configure) = {
                 let mut told = shown.record.told.lock();
@@ -290,12 +291,18 @@ impl WaylandWindow {
                 continue;
             };
             let rect = on_content(geometry, at);
+            let corner = rect.origin() - Offset::new(f64::from(SHADOW), f64::from(SHADOW));
+            corners.push((shown.surface.0.clone(), (corner.x, corner.y)));
             let event = PopupEvent::Placed {
                 generation: shown.show.generation,
                 rect,
                 side: shown.show.page.side_at(rect),
             };
             placed.push((shown.id(), event));
+        }
+        // A field's store, application code, says where the caret is: with no popup borrowed.
+        for (surface, corner) in corners {
+            failure.contain(|| self.input.popup_placed(&surface, corner));
         }
         for popup in done.into_iter().rev() {
             self.dismiss_popup(popup, failure);
@@ -424,30 +431,29 @@ impl WaylandWindow {
         let asked = self.popups.asked.borrow();
         for show in asked.as_slice() {
             let mut held = self.popups.shown.borrow_mut();
-            match held.iter_mut().find(|shown| shown.id() == show.id) {
-                Some(shown) => {
-                    // A title bar that came or went moved what the places count from.
-                    let moved =
-                        shown.newest().generation != show.generation || shown.asked_in != geometry;
-                    if shown.awaited.is_none() && moved {
-                        let token = shown.next_token;
-                        shown.next_token = token.wrapping_add(1);
-                        let positioner = self.positioner(show);
-                        shown.popup.reposition(&positioner, token);
-                        positioner.destroy();
-                        shown.awaited = Some((Some(token), show.clone()));
-                        shown.asked_in = geometry;
-                    }
+            if let Some(shown) = held.iter_mut().find(|shown| shown.id() == show.id) {
+                // A title bar that came or went moved what the places count from.
+                let moved =
+                    shown.newest().generation != show.generation || shown.asked_in != geometry;
+                if shown.awaited.is_none() && moved {
+                    let token = shown.next_token;
+                    shown.next_token = token.wrapping_add(1);
+                    let positioner = self.positioner(show);
+                    shown.popup.reposition(&positioner, token);
+                    positioner.destroy();
+                    shown.awaited = Some((Some(token), show.clone()));
+                    shown.asked_in = geometry;
                 }
-                None => {
-                    if let Some(opened) = self.open_popup(show) {
-                        held.push(opened);
-                    }
-                }
+            } else if let Some(opened) = self.open_popup(show) {
+                held.push(opened);
             }
         }
     }
 
+    /// Make the popup of `show`. It takes the pointer and the keyboard under the press that opened
+    /// it, and the compositor takes it away at a press on another client. One grab serves the
+    /// application: a second must be of a popup of the one that has the first, and every popup here
+    /// is of a window. A press on any surface of the application reaches it during the grab.
     fn open_popup(&self, show: &PopupShow) -> Option<Shown> {
         let roles = self.roles.borrow();
         let parent = &roles.as_ref()?.xdg_surface;
@@ -461,6 +467,12 @@ impl WaylandWindow {
         positioner.destroy();
         let viewport = (self.maker.viewporter.as_ref())
             .map(|viewporter| viewporter.get_viewport(&surface, queue, ()));
+        let press = show.opened_by.filter(|_| !self.input.popup_grabs());
+        let named = press.and_then(|press| self.input.serial_of(press));
+        // Before the first commit, which maps the popup with its grab.
+        if let Some((seat, serial)) = &named {
+            popup.grab(seat, *serial);
+        }
         // With no buffer: the compositor answers with the first configure.
         surface.commit();
         self.input.attach_popup(SeatPopup {
@@ -468,6 +480,7 @@ impl WaylandWindow {
             id: show.id,
             surface: surface.clone(),
             corner: (f64::from(SHADOW), f64::from(SHADOW)),
+            grabs: named.is_some(),
         });
         Some(Shown {
             record,

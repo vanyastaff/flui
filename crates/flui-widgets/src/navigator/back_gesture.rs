@@ -184,7 +184,23 @@ impl BackGestureController {
                         .animate_to_curved(1.0, Some(duration), curve)
                 }
             };
+        } else if is_current
+            && (self.navigator.route_vetoes_pop(self.route)
+                || self.navigator.pops_internally(self.route))
+        {
+            // A `PopScope(can_pop: false)` or `LocalHistoryEntry` handles the
+            // completed swipe: deliver it through `maybe_pop`, then settle the
+            // page back to full coverage if the route stays active.
+            let _ = self.navigator.maybe_pop();
+            if self.navigator.route_is_active(self.route) && self.controller.value() < 1.0 {
+                let _ = self.controller.animate_to_curved(
+                    1.0,
+                    Some(DROPPED_SWIPE_DURATION),
+                    Rc::new(curves::FAST_EASE_IN_TO_SLOW_EASE_OUT),
+                );
+            }
         } else {
+            let mut popped = false;
             if is_current {
                 // Reuse the navigator's pop, paced to match this gesture. The
                 // pacing rides the pop command itself (`pop_paced`), reaching
@@ -193,15 +209,19 @@ impl BackGestureController {
                 // pacing, never a transient default one (see `navigator.rs`'s
                 // `pop_paced` doc for why this is not a two-step
                 // pop-then-animate-back).
-                let _ = self.navigator.pop_paced(self.route, pacing.clone());
+                popped = self.navigator.pop_paced(self.route, pacing.clone());
             }
-            // The pop may have finished inline if already at the target
-            // destination — this covers both that case (nothing left to
-            // override) and `!is_current` (no pop happened
-            // above at all, but this route's own controller may still need
-            // to settle toward 0). After a fling pop the route's own run is
-            // already that fling, so it is left alone.
-            if self.controller.is_animating() && !flung {
+            if is_current
+                && !popped
+                && self.navigator.route_is_active(self.route)
+                && self.controller.value() < 1.0
+            {
+                let _ = self.controller.animate_to_curved(
+                    1.0,
+                    Some(DROPPED_SWIPE_DURATION),
+                    Rc::new(curves::FAST_EASE_IN_TO_SLOW_EASE_OUT),
+                );
+            } else if self.controller.is_animating() && !flung {
                 let _ = pacing.animate_back(&self.controller);
             }
         }

@@ -45,9 +45,9 @@ use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::{Signal, SignalWriteExt};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    Actions, CallbackAction, Column, ContextMenuArea, DefaultSelectionControls, Expanded, Focus,
-    GestureCommand, Intent, Row, SelectionArea, ShowContextMenuIntent, SizedBox, Text,
-    ValueListenableBuilder, WidgetsApp,
+    Actions, CallbackAction, Column, ContextMenuArea, DefaultSelectionControls, EditableText,
+    Expanded, Focus, GestureCommand, Intent, Row, SelectionArea, ShowContextMenuIntent, SizedBox,
+    Text, TextEditingController, ValueListenableBuilder, WidgetsApp,
 };
 
 use crate::common::paragraphs::{Shown, paragraphs};
@@ -563,6 +563,27 @@ pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
     scene.key("Escape");
     assert!(scene.popup().is_empty(), "Escape closes the popup");
     scene.t.finish();
+}
+
+/// The page under a menu is built again as the menu's route comes above it, and the menu stays:
+/// over an area and over a field, each alone on its page and with no focus before the click.
+///
+/// Red-check: bind the route's keys anew at each build of the route.
+pub(crate) fn a_menu_stays_as_the_page_under_it_is_built_again() {
+    let area = SelectionArea::new(Text::new(WORDS).style(style()));
+    let controller = TextEditingController::with_text(WORDS);
+    let field = EditableText::new(controller, FocusNode::with_debug_label("field"));
+    for (name, page) in [("an area", area.boxed()), ("a field", field.boxed())] {
+        let page = Column::new((SizedBox::new(400.0, 40.0).child(page),));
+        let window = TestWindow::new(WindowSpec::new(400, 300));
+        let mut scene = Scene {
+            t: Tester::mount_in(WidgetsApp::new(page), window),
+            reports: Reports::default(),
+        };
+        scene.secondary_click(LogicalPoint::new(20.0, 8.0));
+        assert!(!scene.popup().is_empty(), "{name}");
+        scene.t.finish();
+    }
 }
 
 /// The menu key in an area that holds the focus, and assistive

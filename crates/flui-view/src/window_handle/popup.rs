@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{IdMint, PopupId};
+use flui_foundation::{IdMint, PopupId, PressId};
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupShow,
@@ -53,6 +53,14 @@ impl WindowPopup {
     #[must_use]
     pub fn id(&self) -> PopupId {
         self.entry.id
+    }
+
+    /// As the popup that `press` opened: where the window system grants it, the popup takes the
+    /// pointer and the keyboard under that press. A popup shown again after its page had no area is
+    /// opened by none.
+    pub fn opened_by(self, press: PressId) -> Self {
+        self.entry.opened_by.set(Some(press));
+        self
     }
 
     /// Ask the window to show `page`, or to move and resize the popup to it.
@@ -182,6 +190,8 @@ type Listener = Rc<dyn Fn(PopupEvent)>;
 
 struct Entry {
     id: PopupId,
+    /// The press that opened it ([`WindowPopup::opened_by`]).
+    opened_by: Cell<Option<PressId>>,
     stage: Cell<Stage>,
     /// The page as layout placed it last, in the coordinates of what lays it
     /// out.
@@ -348,7 +358,8 @@ impl Shared {
             Stage::Dismissed => return Err(ShowPopupError::Dismissed),
         };
         let standing = Standing::of(state, &page);
-        let show = PopupShow::new(entry.id, page).generation(generation);
+        let mut show = PopupShow::new(entry.id, page).generation(generation);
+        show.opened_by = entry.opened_by.get();
         // Before the window is asked: it may answer inside the call.
         entry.stage.set(Stage::Asked(generation));
         let asked_before = entry.asked.replace(Some(show.page.size));
@@ -464,6 +475,8 @@ impl Shared {
         if entry.stage.get() == Stage::Emptied(last) {
             if closed {
                 entry.window.replace(None);
+                // The press opened the popup that went, not the one a later page has.
+                entry.opened_by.set(None);
             } else {
                 entry.stage.set(Stage::Asked(last));
             }
@@ -519,6 +532,7 @@ impl WindowHandle {
                 .ids
                 .next()
                 .expect("BUG: a window opens fewer than u64::MAX popups"),
+            opened_by: Cell::default(),
             stage: Cell::new(Stage::Opened),
             laid_out: RefCell::default(),
             asked: Cell::default(),
