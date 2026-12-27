@@ -27,8 +27,7 @@ use crate::__private::generic_render_view_element;
 ///
 /// # Panics
 ///
-/// Creating or updating with a `viewport_fraction ≤ 0.0` panics inside the
-/// render object.
+/// [`new`](Self::new) panics when `viewport_fraction <= 0.0`.
 ///
 /// Generic over `C: ViewSeq` of box child views.
 #[derive(Clone)]
