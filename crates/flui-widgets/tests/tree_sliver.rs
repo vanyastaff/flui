@@ -2139,3 +2139,44 @@ fn a_focusable_tree_sliver_traverses_expands_collapses_and_reaches_unbuilt_rows(
     t.expect(&find::button("After"), matcher::focused());
     t.finish();
 }
+
+/// A focused row takes the bare arrow alone: a chord is a command of the application, as
+/// Alt+Left is Back, so it leaves the node as it was and goes on to the shortcuts above.
+#[test]
+fn a_chord_on_a_focused_tree_row_goes_on_to_the_shortcuts_above() {
+    use flui_widgets::{CallbackShortcuts, FocusableSliver, RawButton, SingleActivator};
+
+    let source = Folders::new(&["A", "B"], &[("A", &["A1"])]);
+    let tree = TreeSliver::new(source, TreeRowExtent::fixed(40.0), |row| {
+        RawButton::new(Text::new(row.node.clone()))
+            .on_pressed(|_ctx| {})
+            .boxed()
+    })
+    .controller(TreeSliverController::new())
+    .duration(Duration::ZERO);
+    let went_back = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&went_back);
+    let view = CallbackShortcuts::new(CustomScrollView::new((FocusableSliver::new(tree),)))
+        .binding(
+            SingleActivator::named(flui_platform::input::keyboard::NamedKey::ArrowLeft).alt(),
+            move |_ctx| counted.set(counted.get() + 1),
+        );
+    let mut t = Tester::mount(Constrain::tight(WINDOW).child(view));
+    t.press_keys(&["Tab", "ArrowRight"]);
+    t.expect(&find::button("A1"), matcher::visible());
+
+    for chord in [
+        "Alt+ArrowLeft",
+        "Control+ArrowLeft",
+        "Meta+ArrowLeft",
+        "Shift+ArrowLeft",
+    ] {
+        t.press_keys(&[chord]);
+        t.expect(&find::button("A1"), matcher::visible());
+    }
+    assert_eq!(went_back.get(), 1, "Alt+Left reached the shortcut above");
+
+    t.press_keys(&["ArrowLeft"]);
+    t.expect(&find::button("A1"), matcher::gone());
+    t.finish();
+}
