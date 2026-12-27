@@ -153,18 +153,19 @@ pub(crate) fn execute(
         }),
     );
 
+    let enter = style(format!("cd {}", in_a_shell(project_dir))).dim();
     let next_steps = if template.is_library() {
         format!(
             "{}\n  {}\n  {}",
             style("To get started:").bold(),
-            style(format!("cd {project_name}")).dim(),
+            enter,
             style("cargo test").dim(),
         )
     } else {
         format!(
             "{}\n  {}\n  {}",
             style("To get started:").bold(),
-            style(format!("cd {project_name}")).dim(),
+            enter,
             style("flui run").dim(),
         )
     };
@@ -180,6 +181,16 @@ pub(crate) fn execute(
     })?;
 
     Ok(())
+}
+
+/// `path` as an argument a shell reads as one word: in double quotes when it holds white space.
+fn in_a_shell(path: &Path) -> String {
+    let path = path.display().to_string();
+    if path.contains(char::is_whitespace) {
+        format!("\"{path}\"")
+    } else {
+        path
+    }
 }
 
 /// Report what `--dry-run` would create, without creating it.
