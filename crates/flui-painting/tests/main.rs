@@ -426,6 +426,18 @@ fn scene3d_contract() {
                 s3d::security_and_validator_hardening,
             ),
             (
+                "a_generated_tangent_knows_a_mirrored_mapping",
+                s3d::a_generated_tangent_knows_a_mirrored_mapping,
+            ),
+            (
+                "a_glb_base_color_factor_is_linear",
+                s3d::a_glb_base_color_factor_is_linear,
+            ),
+            (
+                "a_glb_material_takes_gltfs_defaults",
+                s3d::a_glb_material_takes_gltfs_defaults,
+            ),
+            (
                 "content_hash_follows_equality_and_every_builder",
                 s3d::content_hash_follows_equality_and_every_builder,
             ),
@@ -859,6 +871,10 @@ fn path_geometry_contract() {
                 path_geometry::degenerate_trims_are_empty_and_finite,
             ),
             (
+                "a_quadratic_with_its_control_on_an_end_points_along_the_chord",
+                path_geometry::a_quadratic_with_its_control_on_an_end_points_along_the_chord,
+            ),
+            (
                 "transform_maps_the_curves_and_refuses_perspective",
                 path_geometry::transform_maps_the_curves_and_refuses_perspective,
             ),
@@ -1037,6 +1053,10 @@ fn color_contract() {
             (
                 "hex_roundtrips_and_porter_duff_modes_mirror",
                 color_property::hex_roundtrips_and_porter_duff_modes_mirror,
+            ),
+            (
+                "from_hex_takes_digits_alone",
+                color_property::from_hex_takes_digits_alone,
             ),
             (
                 "blend_over_is_source_over_alpha_blend",
