@@ -3886,6 +3886,36 @@ pub(crate) fn a_field_lays_its_line_out_at_the_alignment_it_is_given() {
     t.finish();
 }
 
+/// A `RawTextField` and a `RawTextFormField` hand their alignment to the field inside them:
+/// end-aligned, an empty field's caret stands at its right edge.
+///
+/// Red-check: leave the forwarding out of either, and its caret stays at the left.
+pub(crate) fn the_raw_fields_pass_their_alignment_on() {
+    use flui_painting::typography::TextAlign;
+    use flui_view::ViewExt;
+    use flui_widgets::{RawTextField, RawTextFormField};
+
+    let fields = [
+        RawTextField::new(TextEditingController::new())
+            .text_align(TextAlign::End)
+            .boxed(),
+        RawTextFormField::new(TextEditingController::new())
+            .text_align(TextAlign::End)
+            .boxed(),
+    ];
+    for field in fields {
+        let mut t = Tester::mount(Semantics::new().label("Field").child(field));
+        let (_, x) = t
+            .frame()
+            .read_all::<RenderEditable, f64>(|editable| editable.caret_offset().dx)
+            .into_iter()
+            .next()
+            .expect("a mounted field always has a RenderEditable");
+        assert!(x > 700.0, "the caret stands at the right edge, at {x}");
+        t.finish();
+    }
+}
+
 /// Left and Right step the caret toward the side of the line they name: in a
 /// left-to-right field Left steps toward the text's start, in a right-to-left
 /// field, whose start is on the right, toward its end, by character or, with

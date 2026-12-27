@@ -38,6 +38,7 @@ use flui_foundation::geometry::EdgeInsets;
 use flui_interaction::focus::FocusNode;
 use flui_painting::styling::Color;
 use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration};
+use flui_painting::typography::TextAlign;
 use flui_platform::text::store::TextInputOptions;
 use flui_view::prelude::*;
 
@@ -76,6 +77,8 @@ pub struct RawTextField {
     content_padding: EdgeInsets,
     /// Forwarded to [`EditableText::obscure_text`] — a password field.
     obscure_text: bool,
+    /// Forwarded to [`EditableText::text_align`].
+    text_align: TextAlign,
     /// Forwarded to [`EditableText::lines`].
     lines: FieldLines,
     /// Forwarded to [`EditableText::text_input`].
@@ -108,6 +111,7 @@ impl std::fmt::Debug for RawTextField {
             .field("caret_color", &self.caret_color)
             .field("content_padding", &self.content_padding)
             .field("obscure_text", &self.obscure_text)
+            .field("text_align", &self.text_align)
             .field("lines", &self.lines)
             .field("text_input", &self.text_input)
             .field("enabled", &self.enabled)
@@ -132,6 +136,7 @@ impl RawTextField {
             caret_color: Color::BLACK,
             content_padding: EdgeInsets::symmetric(8.0, 12.0),
             obscure_text: false,
+            text_align: TextAlign::Start,
             lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             enabled: true,
@@ -198,6 +203,14 @@ impl RawTextField {
     #[must_use]
     pub fn obscure_text(mut self, obscure: bool) -> Self {
         self.obscure_text = obscure;
+        self
+    }
+
+    /// Align each line within the field (default [`TextAlign::Start`]).
+    /// Forwards to [`EditableText::text_align`].
+    #[must_use]
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = align;
         self
     }
 
@@ -316,6 +329,7 @@ impl ViewState<RawTextField> for RawTextFieldState {
         let mut editable = EditableText::new(view.controller.clone(), Rc::clone(&self.focus_node))
             .caret_color(view.caret_color)
             .obscure_text(view.obscure_text)
+            .text_align(view.text_align)
             .lines(view.lines)
             .text_input(view.text_input)
             .enabled(view.enabled)
