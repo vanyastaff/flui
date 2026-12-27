@@ -78,6 +78,8 @@ pub(super) struct TapContact {
     held_by_other: Cell<bool>,
     /// How many members, from the first, have heard the `Down`.
     heard: Cell<usize>,
+    /// How many members, from the first, have already received a terminal (`Up` or `Cancel`).
+    terminal_told: Cell<usize>,
     /// A delivery of the `Down` is on the stack: an end committed meanwhile is told by it.
     delivering: Cell<bool>,
     /// The committed end; the first end wins.
@@ -142,6 +144,7 @@ impl TapContact {
             slop_exceeded: Cell::new(false),
             held_by_other: Cell::new(false),
             heard: Cell::new(0),
+            terminal_told: Cell::new(0),
             delivering: Cell::new(false),
             end: Cell::new(None),
         }))
@@ -250,8 +253,14 @@ impl TapContact {
     /// Tells the members the `Down`, one at a time, each only while the record is open and
     /// `withheld` answers no. A callback that ends the contact commits its end here; the
     /// members that heard the `Down` then hear that committed terminal (`Up` + `Tap` or
-    /// `Cancel`), in the order they heard it, after that callback returned.
-    pub(super) fn deliver_down(&self, withheld: impl Fn() -> bool, first: &mut FirstPanic) {
+    /// `Cancel`), in the order they heard it, after that callback returned, unless `withheld`
+    /// is active (in which case the caller receives the [`OwedTap`] to settle at close).
+    #[must_use]
+    pub(super) fn deliver_down(
+        self: &Rc<Self>,
+        withheld: impl Fn() -> bool,
+        first: &mut FirstPanic,
+    ) -> Option<OwedTap> {
         self.delivering.set(true);
         let event = self.event(TapPhase::Down);
         for (cell, side) in &self.members {
@@ -264,12 +273,21 @@ impl TapContact {
             if let Some(cell) = cell.upgrade() {
                 let failure = caught(|| cell.deliver(&event, *side));
                 keep_first(first, failure, "tap region down");
+                keep_first(first, caught(|| drop(cell)), "tap region cell drop");
             }
         }
         self.delivering.set(false);
         if self.is_ended() {
-            self.tell_committed(first);
+            if withheld() {
+                return (self.terminal_told.get() < self.heard.get())
+                    .then(|| OwedTap(Rc::clone(self)));
+            }
+            self.tell_committed(&withheld, first);
+            if withheld() && self.terminal_told.get() < self.heard.get() {
+                return Some(OwedTap(Rc::clone(self)));
+            }
         }
+        None
     }
 
     /// Commits `end` on the record and answers what the caller owes the members: the
@@ -296,26 +314,43 @@ impl TapContact {
     }
 
     /// Tells the committed terminal (`Up`, then `Tap` where owed, or `Cancel`)
-    /// to every member that heard the `Down`.
-    fn tell_committed(&self, first: &mut FirstPanic) {
+    /// to every member that heard the `Down`, stopping if `withheld` becomes true.
+    fn tell_committed(&self, withheld: &impl Fn() -> bool, first: &mut FirstPanic) {
         match self.end.get() {
             Some(Committed::Up { tap }) => {
-                self.tell(TapPhase::Up, first);
-                if tap {
-                    self.tell(TapPhase::Tap, first);
+                self.tell(TapPhase::Up, withheld, first);
+                if tap && !withheld() {
+                    self.tell(TapPhase::Tap, withheld, first);
                 }
             }
-            Some(Committed::Cancel) | None => self.tell(TapPhase::Cancel, first),
+            Some(Committed::Cancel) | None => self.tell(TapPhase::Cancel, withheld, first),
         }
     }
 
-    /// Tells `phase` to every member that heard the `Down`, in order.
-    fn tell(&self, phase: TapPhase, first: &mut FirstPanic) {
+    /// Tells `phase` to every member that heard the `Down`, in order, while
+    /// `withheld` remains false. Terminal phases (`Up` and `Cancel`) resume
+    /// from `terminal_told` so a close that interrupts delivery leaves only
+    /// unnotified members owed a `Cancel`.
+    fn tell(&self, phase: TapPhase, withheld: &impl Fn() -> bool, first: &mut FirstPanic) {
         let event = self.event(phase);
-        for (cell, side) in self.members.iter().take(self.heard.get()) {
+        let is_terminal = matches!(phase, TapPhase::Up | TapPhase::Cancel);
+        let start = if is_terminal {
+            self.terminal_told.get()
+        } else {
+            0
+        };
+        let heard = self.heard.get();
+        for (offset, (cell, side)) in self.members.iter().take(heard).skip(start).enumerate() {
+            if withheld() {
+                break;
+            }
+            if is_terminal {
+                self.terminal_told.set(start + offset + 1);
+            }
             if let Some(cell) = cell.upgrade() {
                 let failure = caught(|| cell.deliver(&event, *side));
                 keep_first(first, failure, "tap region terminal");
+                keep_first(first, caught(|| drop(cell)), "tap region cell drop");
             }
         }
     }
@@ -329,12 +364,39 @@ pub(super) struct OwedTap(Rc<TapContact>);
 impl OwedTap {
     /// Tells the committed end: `Up`, then `Tap` where it is owed, or `Cancel`.
     pub(super) fn tell(self, first: &mut FirstPanic) {
-        self.0.tell_committed(first);
+        self.0.tell_committed(&|| false, first);
     }
 
-    /// Tells `Cancel` whatever end was committed: a terminal a close took over.
-    pub(super) fn tell_cancel(self, first: &mut FirstPanic) {
-        self.0.tell(TapPhase::Cancel, first);
+    /// Tells the committed end while `withheld` remains false, returning the
+    /// remaining obligation if `withheld` interrupted terminal delivery before
+    /// every region that heard `Down` received its terminal.
+    #[must_use]
+    pub(super) fn tell_while(
+        self,
+        withheld: impl Fn() -> bool,
+        first: &mut FirstPanic,
+    ) -> Option<Self> {
+        self.0.tell_committed(&withheld, first);
+        (withheld() && self.0.terminal_told.get() < self.0.heard.get()).then_some(self)
+    }
+
+    /// Tells `Cancel` to every member that has not yet heard a terminal while
+    /// `withheld` remains false and no failure is held yet in `first`.
+    pub(super) fn tell_cancel_for_close(self, withheld: impl Fn() -> bool, first: &mut FirstPanic) {
+        let event = self.0.event(TapPhase::Cancel);
+        let start = self.0.terminal_told.get();
+        let heard = self.0.heard.get();
+        for (offset, (cell, side)) in self.0.members.iter().take(heard).skip(start).enumerate() {
+            if withheld() || first.is_held() {
+                break;
+            }
+            self.0.terminal_told.set(start + offset + 1);
+            if let Some(cell) = cell.upgrade() {
+                let failure = caught(|| cell.deliver(&event, *side));
+                keep_first(first, failure, "tap region terminal");
+                keep_first(first, caught(|| drop(cell)), "tap region cell drop");
+            }
+        }
     }
 }
 
@@ -411,7 +473,8 @@ mod tests {
         )
         .expect("contact built");
         *cell.contact_slot.borrow_mut() = Some(Rc::clone(&contact));
-        contact.deliver_down(|| false, &mut first);
+        let owed = contact.deliver_down(|| false, &mut first);
+        assert!(owed.is_none());
         first.resume();
 
         assert_eq!(
