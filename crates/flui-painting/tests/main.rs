@@ -91,6 +91,10 @@ fn caret_contract() {
                 cc::ellipsized_lines_align_only_the_kept_text,
             ),
             (
+                "a_word_never_takes_the_line_break_before_it",
+                cc::a_word_never_takes_the_line_break_before_it,
+            ),
+            (
                 "two_space_run_word_boundary",
                 cc::two_space_run_word_boundary,
             ),

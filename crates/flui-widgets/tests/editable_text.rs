@@ -1778,6 +1778,82 @@ pub(crate) fn a_double_tap_selects_the_word_under_it() {
     t.finish();
 }
 
+/// A double tap in an obscured field selects all of it, as a long press does: the mask is one
+/// word, whose parts would show where the words of a password begin.
+pub(crate) fn a_double_tap_in_an_obscured_field_selects_all_of_it() {
+    let controller = TextEditingController::with_text("hello world");
+    let mut t = Tester::mount_in(
+        named_field(
+            EditableText::new(
+                controller.clone(),
+                FocusNode::with_debug_label("double-tapped password"),
+            )
+            .obscure_text(true),
+        ),
+        TestWindow::new(WindowSpec::new(200, 40)),
+    );
+    let mouse = HeldPointer::mouse();
+    let at = field_point(&mut t, 1.0, 5.0);
+    mouse.press(&mut t, at);
+    mouse.release(&mut t);
+    t.pump_for(Duration::from_millis(40));
+    mouse.press(&mut t, at);
+    assert_eq!(controller.selection(), 0..11);
+    mouse.release(&mut t);
+    t.finish();
+}
+
+/// The line breaks an input method writes go in as a paste's do: none in a field of one line,
+/// each a line feed in a field of many. The caret stays after what came before it, and the
+/// owner hears the text the field holds. A break the application set is the field's own.
+pub(crate) fn an_input_method_brings_only_the_breaks_the_field_takes() {
+    use flui_platform::ImeEvent;
+    use flui_widgets::FieldLines;
+
+    let commit = |text: &str| ImeEvent::Commit(text.to_owned());
+    let preedit = |text: &str, caret: usize| ImeEvent::Preedit {
+        text: text.to_owned(),
+        cursor: Some((caret, caret)),
+    };
+    for (lines, set, event, text, caret) in [
+        (FieldLines::ONE, "", commit("one\r\ntwo"), "onetwo", 6),
+        (FieldLines::ONE, "", commit("\n"), "", 0),
+        (FieldLines::ONE, "a\nb", commit("c\nd"), "a\nbcd", 5),
+        (FieldLines::ONE, "", preedit("one\ntwo", 5), "onetwo", 4),
+        (FieldLines::many(..), "", commit("a\r\nb\rc"), "a\nb\nc", 5),
+        (FieldLines::many(..), "x\n", commit("\n"), "x\n\n", 3),
+    ] {
+        let controller = TextEditingController::with_text(set);
+        let node = FocusNode::with_debug_label("field written by an input method");
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let hears = Rc::clone(&heard);
+        let mut harness = crate::common::harness::mount_with_ime(
+            EditableText::new(controller.clone(), Rc::clone(&node))
+                .lines(lines)
+                .on_changed(move |_ctx, text| hears.borrow_mut().push(text.to_owned())),
+        );
+        let _ = node.request_focus();
+        harness.tick();
+        harness.dispatch_ime(&event);
+        let case = format!("{event:?} into {set:?}");
+        assert_eq!(controller.text(), text, "{case}");
+        assert_eq!(controller.caret_byte_offset(), caret, "{case}");
+        let committed = controller.committed_text();
+        if committed == set {
+            assert!(heard.borrow().is_empty(), "{case}: {:?}", heard.borrow());
+        } else {
+            assert_eq!(*heard.borrow(), [committed], "{case}");
+        }
+        harness.dispatch_ime(&commit("!"));
+        assert!(controller.composing_range().is_none(), "{case}");
+        assert_eq!(
+            controller.caret_byte_offset(),
+            controller.text_len(),
+            "{case}"
+        );
+    }
+}
+
 /// How the clusters the painter lays `text` out in differ from [`graphemes`], with each U+FFFC of
 /// it a box and with none.
 fn differing_clusters(text: &str) -> Option<String> {
