@@ -443,6 +443,8 @@ pub(super) fn compute_normals_and_tangents(
 
     if compute_tangents {
         let mut tan_acc = vec![[0.0_f32; 3]; vertices.len()];
+        // Towards growing `v`, down the texture.
+        let mut down_acc = vec![[0.0_f32; 3]; vertices.len()];
         for tri in indices.as_chunks::<3>().0 {
             let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             let p0 = vertices[i0].position;
@@ -465,14 +467,20 @@ pub(super) fn compute_normals_and_tangents(
                     (e1[1] * dv2 - e2[1] * dv1) * r,
                     (e1[2] * dv2 - e2[2] * dv1) * r,
                 ];
+                let down = [
+                    (e2[0] * du1 - e1[0] * du2) * r,
+                    (e2[1] * du1 - e1[1] * du2) * r,
+                    (e2[2] * du1 - e1[2] * du2) * r,
+                ];
                 for idx in [i0, i1, i2] {
-                    tan_acc[idx][0] += tdir[0];
-                    tan_acc[idx][1] += tdir[1];
-                    tan_acc[idx][2] += tdir[2];
+                    for axis in 0..3 {
+                        tan_acc[idx][axis] += tdir[axis];
+                        down_acc[idx][axis] += down[axis];
+                    }
                 }
             }
         }
-        for (v, raw_t) in vertices.iter_mut().zip(tan_acc) {
+        for ((v, raw_t), down) in vertices.iter_mut().zip(tan_acc).zip(down_acc) {
             let n = v.normal;
             let ndott = n[0] * raw_t[0] + n[1] * raw_t[1] + n[2] * raw_t[2];
             let ortho = [
@@ -482,7 +490,16 @@ pub(super) fn compute_normals_and_tangents(
             ];
             let len = (ortho[0] * ortho[0] + ortho[1] * ortho[1] + ortho[2] * ortho[2]).sqrt();
             if len > 1e-6 {
-                v.tangent = [ortho[0] / len, ortho[1] / len, ortho[2] / len, 1.0];
+                let [tx, ty, tz] = ortho.map(|axis| axis / len);
+                // The bitangent, `cross(n, t) * w`, points up the texture, so a mirrored
+                // mapping has `w` of -1.
+                let up = [
+                    n[1] * tz - n[2] * ty,
+                    n[2] * tx - n[0] * tz,
+                    n[0] * ty - n[1] * tx,
+                ];
+                let mirrored = up[0] * down[0] + up[1] * down[1] + up[2] * down[2] > 0.0;
+                v.tangent = [tx, ty, tz, if mirrored { -1.0 } else { 1.0 }];
             } else {
                 // Orthonormal fallback basis perpendicular to `n`.
                 let up = if n[1].abs() < 0.99 {

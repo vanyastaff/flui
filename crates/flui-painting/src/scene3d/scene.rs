@@ -147,7 +147,8 @@ impl SurfaceContent {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PbrMaterial {
-    /// Linear-sRGB or sRGB `[r, g, b, a]` base color factor (`0.0..=1.0`).
+    /// sRGB-encoded `[r, g, b]` and alpha base color factor (`0.0..=1.0`), as
+    /// [`Color::to_rgba_f32_array`] gives it. Loading a `.glb` encodes the file's linear factor.
     pub base_color: [f32; 4],
     /// Metallic factor (`0.0` dielectric .. `1.0` conductor).
     pub metallic: f32,
