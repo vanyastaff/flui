@@ -163,7 +163,8 @@ fn caret_told(compositor: &mut UnixStream, input: u32) -> Option<(i32, i32)> {
 /// what the input method writes reaches the field focused there, and the caret is told from the
 /// popup's corner, wherever the popup is moved.
 ///
-/// Red-check: take the popup's surface for one of no window, or the caret for the window's.
+/// Red-check: take the popup's surface for one of no window, the caret for the window's, or a move
+/// for one the input method hears of with the next text.
 #[test]
 fn a_field_on_a_popup_keeps_its_input_method() {
     let (socket, mut compositor) = UnixStream::pair().expect("a socket pair");
@@ -208,6 +209,11 @@ fn a_field_on_a_popup_keeps_its_input_method() {
     assert_eq!(caret(), Some((-100, 20)));
 
     texts.popup_placed(&popup, (0.0, 30.0));
+    assert_eq!(
+        caret(),
+        Some((0, -30)),
+        "a move alone tells the caret again"
+    );
     deliver(TextEvent::Commit(Some("a".into())));
     deliver(TextEvent::Done(wire.commits.get()));
     assert_eq!(store.text(), "a");

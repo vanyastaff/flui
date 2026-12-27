@@ -273,6 +273,7 @@ impl WaylandWindow {
         let geometry = self.window_geometry();
         let mut done = Vec::new();
         let mut placed = Vec::new();
+        let mut corners = Vec::new();
         for shown in self.popups.shown.borrow_mut().iter_mut() {
             let (gone, configure) = {
                 let mut told = shown.record.told.lock();
@@ -291,13 +292,17 @@ impl WaylandWindow {
             };
             let rect = on_content(geometry, at);
             let corner = rect.origin() - Offset::new(f64::from(SHADOW), f64::from(SHADOW));
-            (self.input).popup_placed(&shown.surface.0, (corner.x, corner.y));
+            corners.push((shown.surface.0.clone(), (corner.x, corner.y)));
             let event = PopupEvent::Placed {
                 generation: shown.show.generation,
                 rect,
                 side: shown.show.page.side_at(rect),
             };
             placed.push((shown.id(), event));
+        }
+        // A field's store, application code, says where the caret is: with no popup borrowed.
+        for (surface, corner) in corners {
+            failure.contain(|| self.input.popup_placed(&surface, corner));
         }
         for popup in done.into_iter().rev() {
             self.dismiss_popup(popup, failure);

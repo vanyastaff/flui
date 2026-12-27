@@ -479,9 +479,28 @@ impl SeatText for SeatTexts {
     }
 
     fn popup_placed(&self, surface: &WlSurface, corner: (f64, f64)) {
-        let objects = self.objects.borrow();
-        if let Some(popup) = objects.popups.iter().find(|held| held.surface == *surface) {
-            popup.corner.set(corner);
+        let inside = {
+            let objects = self.objects.borrow();
+            let popup = objects.popups.iter().find(|held| held.surface == *surface);
+            let Some(popup) = popup else {
+                return;
+            };
+            if popup.corner.replace(corner) == corner {
+                return;
+            }
+            objects
+                .inputs
+                .iter()
+                .filter(|held| Rc::ptr_eq(&held.wire.corner.borrow(), &popup.corner))
+                .filter_map(|held| {
+                    let client = objects.window(held.window?)?.client()?;
+                    Some((client, Rc::clone(&held.wire)))
+                })
+                .collect::<Vec<_>>()
+        };
+        // The caret is read from the field's store, application code.
+        for (client, wire) in inside {
+            contain_owner_callback(|| client.surface_moved(&*wire));
         }
     }
 
