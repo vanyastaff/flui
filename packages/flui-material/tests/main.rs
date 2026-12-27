@@ -369,6 +369,10 @@ fn action_component_contracts() {
             chip::a_right_to_left_chip_puts_its_delete_icon_on_the_left,
         ),
         (
+            "chip::a long label leaves the delete icon inside the chip",
+            chip::a_long_label_leaves_the_delete_icon_inside_the_chip,
+        ),
+        (
             "chip::a chip names its delete button from the localizations",
             chip::a_chip_names_its_delete_button_from_the_localizations,
         ),
@@ -880,6 +884,10 @@ fn navigation_and_layout_contracts() {
             tabs::a_selection_change_keeps_every_tab_in_place,
         ),
         (
+            "app_bar::actions without a title stay at the end edge",
+            app_bar::actions_without_a_title_stay_at_the_end_edge,
+        ),
+        (
             "app_bar::tapping the implied back button pops the route",
             app_bar::tapping_the_implied_back_button_pops_the_route,
         ),
@@ -1192,6 +1200,10 @@ fn linear_progress_indeterminate_keyframes() {
         (
             "progress_indicator::indeterminate bars follow the published timing",
             progress_indicator::indeterminate_bars_follow_the_published_timing,
+        ),
+        (
+            "progress_indicator::the track is cut around both indeterminate bars",
+            progress_indicator::the_track_is_cut_around_both_indeterminate_bars,
         ),
         (
             "progress_indicator::announced as progress",

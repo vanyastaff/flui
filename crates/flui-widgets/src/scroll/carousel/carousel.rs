@@ -534,6 +534,19 @@ impl CarouselState {
         self.listen_for_pauses(&controller);
     }
 
+    /// Commits the active item to the attached controller once this frame is laid out.
+    fn sync_after_frame(&self) {
+        let post_frame = self.shared.post_frame.borrow().clone();
+        if let Some(post_frame) = post_frame {
+            let shared = Rc::downgrade(&self.shared);
+            let _ = post_frame.schedule(move |_timing| {
+                if let Some(shared) = shared.upgrade() {
+                    shared.sync();
+                }
+            });
+        }
+    }
+
     fn detach(&mut self) {
         if let Some(token) = self.shared.token.take() {
             self.shared.controller.borrow().detach(token);
@@ -621,14 +634,7 @@ impl ViewState<Carousel> for CarouselState {
         self.scroll_listener = Some(subscription);
 
         // The first layout commits the first active item.
-        if let Some(post_frame) = ctx.post_frame_handle() {
-            let shared = Rc::downgrade(&self.shared);
-            let _ = post_frame.schedule(move |_timing| {
-                if let Some(shared) = shared.upgrade() {
-                    shared.sync();
-                }
-            });
-        }
+        self.sync_after_frame();
 
         let manager = ctx.focus_manager();
         let focus = Rc::clone(&self.focus);
@@ -710,6 +716,8 @@ impl ViewState<Carousel> for CarouselState {
         if swapped {
             self.detach();
             self.attach(new_view);
+            // The swap scrolls nothing, so no notification tells the new controller the item.
+            self.sync_after_frame();
         } else {
             self.refresh_attachment(new_view);
         }
