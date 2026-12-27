@@ -240,11 +240,11 @@ impl RenderFlex {
         let changed = self.main_axis_alignment != main_axis_alignment
             || self.main_axis_size != main_axis_size
             || self.cross_axis_alignment != cross_axis_alignment
-            || self.spacing != spacing;
+            || self.spacing != finite_spacing(spacing);
         self.main_axis_alignment = main_axis_alignment;
         self.main_axis_size = main_axis_size;
         self.cross_axis_alignment = cross_axis_alignment;
-        self.spacing = spacing;
+        self.spacing = finite_spacing(spacing);
         if changed {
             flui_rendering::RenderUpdateImpact::LAYOUT
         } else {
@@ -322,15 +322,10 @@ impl RenderFlex {
 
     /// Sets the spacing between children.
     ///
-    /// Debug-asserts `spacing >= 0.0`; a NaN also fails the
-    /// comparison. Negative spacing would subtract main-axis extent and
-    /// overlap children.
+    /// Negative spacing pulls each child back over the one before it. A NaN
+    /// or infinite spacing lays out as none.
     pub fn with_spacing(mut self, spacing: f64) -> Self {
-        debug_assert!(
-            spacing >= 0.0,
-            "flex spacing must be non-negative and not NaN, got {spacing}"
-        );
-        self.spacing = spacing;
+        self.spacing = finite_spacing(spacing);
         self
     }
 
@@ -1235,5 +1230,79 @@ impl RenderBox for RenderFlex {
         (0..self.child_count)
             .rev()
             .any(|index| ctx.hit_test_child_at_layout_offset(index))
+    }
+}
+
+/// `spacing` when it is finite, else zero: a NaN or infinite spacing would
+/// leave every child after the first at a NaN offset.
+fn finite_spacing(spacing: f64) -> f64 {
+    if spacing.is_finite() { spacing } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_rendering::RenderUpdateImpact;
+
+    /// Reconfigures `flex` with its own settings and `spacing`.
+    fn respace(flex: &mut RenderFlex, spacing: f64) -> RenderUpdateImpact {
+        flex.update_layout_configuration(
+            flex.main_axis_alignment,
+            flex.main_axis_size,
+            flex.cross_axis_alignment,
+            spacing,
+        )
+    }
+
+    #[test]
+    fn a_non_finite_spacing_is_kept_as_zero() {
+        for spacing in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                RenderFlex::row().with_spacing(spacing).spacing,
+                0.0,
+                "{spacing}"
+            );
+            let mut flex = RenderFlex::row().with_spacing(4.0);
+            assert_eq!(respace(&mut flex, spacing), RenderUpdateImpact::LAYOUT);
+            assert_eq!(flex.spacing, 0.0, "{spacing} after 4");
+            assert_eq!(
+                respace(&mut flex, spacing),
+                RenderUpdateImpact::NONE,
+                "{spacing} again"
+            );
+        }
+        assert_eq!(RenderFlex::row().with_spacing(-3.0).spacing, -3.0);
+    }
+
+    #[test]
+    fn a_change_to_any_one_setting_asks_for_layout() {
+        let mut flex = RenderFlex::row();
+        assert_eq!(respace(&mut flex, 10.0), RenderUpdateImpact::LAYOUT);
+        assert_eq!(flex.spacing, 10.0);
+        assert_eq!(respace(&mut flex, 10.0), RenderUpdateImpact::NONE);
+        let cross = flex.cross_axis_alignment;
+        let size = flex.main_axis_size;
+        assert_eq!(
+            flex.update_layout_configuration(MainAxisAlignment::End, size, cross, 10.0),
+            RenderUpdateImpact::LAYOUT
+        );
+        assert_eq!(
+            flex.update_layout_configuration(
+                MainAxisAlignment::End,
+                MainAxisSize::Min,
+                cross,
+                10.0
+            ),
+            RenderUpdateImpact::LAYOUT
+        );
+        assert_eq!(
+            flex.update_layout_configuration(
+                MainAxisAlignment::End,
+                MainAxisSize::Min,
+                CrossAxisAlignment::End,
+                10.0
+            ),
+            RenderUpdateImpact::LAYOUT
+        );
     }
 }

@@ -1912,6 +1912,7 @@ fn layout_and_render_object_wiring() {
             ("wrap::wrap_options_reach_the_render_wrap", crate::wrap::wrap_options_reach_the_render_wrap),
             ("stack_positioned::stack_options_reach_the_render_stack", crate::stack_positioned::stack_options_reach_the_render_stack),
             ("flex_parent_data::flex_options_reach_the_render_flex", crate::flex_parent_data::flex_options_reach_the_render_flex),
+            ("flex_parent_data::an_unusable_flex_spacing_lays_out_as_none", crate::flex_parent_data::an_unusable_flex_spacing_lays_out_as_none),
             ("single_child_layout::aligning_widgets_hand_their_options_to_the_render_object", crate::single_child_layout::aligning_widgets_hand_their_options_to_the_render_object),
             ("single_child_layout::transforming_widgets_hand_their_options_to_the_render_object", crate::single_child_layout::transforming_widgets_hand_their_options_to_the_render_object),
             ("single_child_layout::sizing_widgets_hand_their_options_to_the_render_object", crate::single_child_layout::sizing_widgets_hand_their_options_to_the_render_object),
