@@ -197,7 +197,8 @@ impl SwipeActions {
     /// # Errors
     ///
     /// [`SwipeActionsError::NoActions`] for no action on either edge;
-    /// [`SwipeActionsError::Alternatives`] for an empty or repeated label.
+    /// [`SwipeActionsError::Alternatives`] for an empty or repeated label, or
+    /// for two actions with one key.
     #[track_caller]
     pub fn try_new(
         child: impl IntoView,

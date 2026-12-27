@@ -57,7 +57,8 @@ impl Mesh3d {
     /// Parses the first triangle mesh primitive from a Khronos glTF 2.0 `.glb` buffer.
     ///
     /// # Errors
-    /// Returns [`GlbError`] if the `.glb` header, JSON, or binary accessors are invalid.
+    /// Returns [`GlbError`] if the `.glb` header, JSON, or binary accessors are invalid,
+    /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         let scene = Scene3d::from_glb_bytes(bytes)?;
         scene
@@ -73,7 +74,8 @@ impl Scene3d {
     /// materials + embedded `KTX2` textures) from a Khronos glTF 2.0 `.glb` buffer.
     ///
     /// # Errors
-    /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid.
+    /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,
+    /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         if bytes.len() < 20 || bytes.len() > MAX_GLB_BYTES {
             return Err(GlbError::InvalidHeader);

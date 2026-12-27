@@ -1697,6 +1697,12 @@ impl TextInputHandle {
     /// Resumes a failure that rejects the client before it is active (its
     /// store failing to take the gate, or a closed owner's retirement of
     /// it), and one after it when the owner closed meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// [`TextInputError::Closed`] or [`TextInputError::OwnerGone`] once the
+    /// presentation is closing or gone, and [`TextInputError::Unsupported`]
+    /// when it has no platform text input.
     pub fn attach(&self, client: TextInputClient) -> Result<ClientToken, TextInputError> {
         match self.owner() {
             Ok(owner) => owner.attach(client),
@@ -1731,12 +1737,24 @@ impl TextInputHandle {
     }
 
     /// Detach `token` if it still names the active client.
+    ///
+    /// # Errors
+    ///
+    /// [`TextInputError::Closed`] or [`TextInputError::OwnerGone`] once the
+    /// presentation is closing or gone, and [`TextInputError::Unsupported`]
+    /// when it has no platform text input.
     pub fn detach(&self, token: ClientToken) -> Result<DetachOutcome, TextInputError> {
         self.owner()?.detach(token)
     }
 
     /// Update the platform IME candidate/composition area. A pull platform
     /// reads geometry from the store instead, so there it does nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`TextInputError::Closed`] or [`TextInputError::OwnerGone`] once the
+    /// presentation is closing or gone, and [`TextInputError::Unsupported`]
+    /// when it has no platform text input.
     pub fn set_cursor_area(&self, area: Bounds<f64>) -> Result<(), TextInputError> {
         self.owner()?.set_cursor_area(area)
     }
