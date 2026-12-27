@@ -983,6 +983,43 @@ fn a_load_in_flight_is_not_applied_over_a_later_edit() {
     assert_eq!(storage.contents(&Note::NAME), Some(stored(3, "third")));
 }
 
+/// A reload that finds the file as it was before the document's own write takes it as the base
+/// of what follows: the next edits are written, whether the file came back whole, was removed
+/// again or came back unreadable.
+#[test]
+fn a_file_put_back_as_it_was_takes_the_next_edits() {
+    let storage = MemoryStorage::new();
+    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    for round in ["second", "third"] {
+        assert!(notes.set(Note(round.into())).is_ok());
+        laid.pump();
+        assert_eq!(notes.status(), SaveStatus::Clean, "{round}");
+        assert!(notes.set(Note(format!("{round} again"))).is_ok());
+        laid.pump();
+        assert_eq!(notes.status(), SaveStatus::Clean, "{round} again");
+        assert_eq!(
+            storage.contents(&Note::NAME),
+            Some(stored(3, &format!("{round} again")))
+        );
+        storage.put(&Note::NAME, stored(1, "first"));
+        let reloaded = drive(&mut laid, notes.load());
+        assert_eq!(reloaded.as_deref(), Ok(&Note("first".into())));
+    }
+
+    let storage = MemoryStorage::new();
+    storage.put(&Note::NAME, b"no header".to_vec());
+    let (mut laid, notes, _guard) = mount_guarded(&storage);
+    for round in 0..2 {
+        assert!(drive(&mut laid, notes.load()).is_err(), "round {round}");
+        notes.start_over();
+        laid.pump();
+        laid.pump();
+        assert_eq!(notes.status(), SaveStatus::Clean, "round {round}");
+        assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "")));
+        storage.put(&Note::NAME, b"no header".to_vec());
+    }
+}
+
 /// A reload that fails after a save reports the load's failure, not the
 /// earlier save's `Clean`.
 #[test]
