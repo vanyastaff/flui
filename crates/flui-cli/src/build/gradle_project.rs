@@ -579,36 +579,47 @@ fn call_argument(value: &str) -> &str {
     value[..close.unwrap_or(value.len())].trim()
 }
 
-/// `script` with its `//` and `/* … */` comments removed.
+/// `script` with its `//` and `/* … */` comments removed. A comment marker inside a string literal
+/// (`"META-INF/*"`, `"https://…"`) is the string's, and the string is kept.
 fn without_comments(script: &str) -> String {
     let mut code = String::with_capacity(script.len());
     let mut rest = script;
-    loop {
-        // The comment that opens first, and whether it is a block comment.
-        let next = [
-            rest.find("//").map(|at| (at, false)),
-            rest.find("/*").map(|at| (at, true)),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
-        match next {
-            None => {
-                code.push_str(rest);
-                return code;
-            }
-            Some((at, false)) => {
-                code.push_str(&rest[..at]);
-                rest = rest[at..].find('\n').map_or("", |end| &rest[at + end..]);
-            }
-            Some((at, true)) => {
-                code.push_str(&rest[..at]);
-                rest = rest[at + 2..]
-                    .find("*/")
-                    .map_or("", |end| &rest[at + 2 + end + 2..]);
-            }
+    while let Some(at) = rest.find(['/', '"', '\'']) {
+        code.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(comment) = rest.strip_prefix("//") {
+            rest = comment.find('\n').map_or("", |end| &comment[end..]);
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+        } else {
+            let kept = literal_length(rest).unwrap_or(1);
+            code.push_str(&rest[..kept]);
+            rest = &rest[kept..];
         }
     }
+    code.push_str(rest);
+    code
+}
+
+/// The length of the string literal `code` opens with, its quotes included; `None` when it opens
+/// with none. A `"""` literal takes everything up to its closing quotes; a literal of one line ends
+/// at its quote, which a backslash escapes, or before the line break when nothing closes it.
+fn literal_length(code: &str) -> Option<usize> {
+    if let Some(raw) = code.strip_prefix("\"\"\"") {
+        return Some(raw.find("\"\"\"").map_or(code.len(), |end| end + 6));
+    }
+    let quote = code.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let mut escaped = false;
+    for (at, c) in code.char_indices().skip(1) {
+        match c {
+            '\n' => return Some(at),
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            _ if c == quote => return Some(at + 1),
+            _ => {}
+        }
+    }
+    Some(code.len())
 }
 
 #[cfg(test)]
@@ -749,6 +760,26 @@ mod tests {
             (
                 include_str!("../../templates/platforms/android/build.gradle.kts"),
                 vec![Stated::Property],
+            ),
+            (
+                "excludes += \"META-INF/*\"\nminSdk = 30\n",
+                vec![Stated::Literal(30)],
+            ),
+            (
+                "url = uri(\"https://repo.example\"); minSdk = 30\n",
+                vec![Stated::Literal(30)],
+            ),
+            (
+                "val s = \"a \\\" // b\"; minSdk = 30 // minSdk = 31\n",
+                vec![Stated::Literal(30)],
+            ),
+            (
+                "val s = \"\"\"/* \" */ // \"\"\"; minSdk = 30 /* \" */\nval slash = '/'\n",
+                vec![Stated::Literal(30)],
+            ),
+            (
+                "// don't read \"this\nminSdk = 30 // it's \"30\nminSdk = 31\n",
+                vec![Stated::Literal(30), Stated::Literal(31)],
             ),
             ("        targetSdk = 35\n", vec![]),
         ] {
@@ -907,6 +938,12 @@ mod tests {
 
         let template = include_str!("../../templates/platforms/android/build.gradle.kts");
         assert_eq!(refusal(template, &declared), None);
+        // A pattern of the Android Gradle plugin holds a comment marker, which opens no comment.
+        let packaging =
+            "    packaging { jniLibs { pickFirsts += \"**/*.so\" } }\n\n    sourceSets {";
+        let picking = template.replacen("    sourceSets {", packaging, 1);
+        assert_ne!(picking, template);
+        assert_eq!(refusal(&picking, &declared), None);
         let without = template.replace("\"flui.javaSources\"", "\"other.sources\"");
         let refused = refusal(&without, &declared).expect("a script without the sources");
         assert!(
