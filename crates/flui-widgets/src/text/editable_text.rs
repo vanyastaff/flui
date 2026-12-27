@@ -325,6 +325,12 @@ pub(crate) type TextChanged = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 
 impl EditableText {
     /// Create an `EditableText` driven by `controller` and `focus_node`.
+    ///
+    /// # Panics
+    ///
+    /// When the field mounts, or a rebuild hands it `focus_node`, if the node
+    /// is already hosted by another widget: a node is hosted by one widget at
+    /// a time.
     #[must_use]
     #[track_caller]
     pub fn new(controller: TextEditingController, focus_node: Rc<FocusNode>) -> Self {
