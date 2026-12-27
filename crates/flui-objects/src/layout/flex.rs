@@ -774,12 +774,15 @@ impl RenderFlex {
 
         // `End`'s leading space is `Start`'s formula with the flip inverted,
         // which is equivalent to swapping Start/End up front and reusing one
-        // formula table below. Center/SpaceBetween/SpaceAround/SpaceEvenly are already
-        // symmetric, so flipping never changes their case.
+        // formula table below. Center/SpaceAround/SpaceEvenly are symmetric, so
+        // flipping never changes their case. SpaceBetween is symmetric from two
+        // children on; a lone child has nothing to share the space with and
+        // stands where `Start` puts it.
         let flip_main_axis = self.flip_main_axis();
         let effective_main_axis_alignment = match (self.main_axis_alignment, flip_main_axis) {
             (MainAxisAlignment::Start, true) => MainAxisAlignment::End,
             (MainAxisAlignment::End, true) => MainAxisAlignment::Start,
+            (MainAxisAlignment::SpaceBetween, true) if child_count < 2 => MainAxisAlignment::End,
             (alignment, _) => alignment,
         };
 
