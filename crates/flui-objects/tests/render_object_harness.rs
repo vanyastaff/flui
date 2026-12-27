@@ -8627,6 +8627,53 @@ fn harness_fractionally_sized_box_applies_width_factor() {
     assert_eq!(run.box_geometry(run.id("child")).width, 100.0);
 }
 
+/// A box half the size of its tight 100×100 box each way centres its 50×50 child at (25, 25), and is
+/// hit where the child is and nowhere else, with the child's entry moved by the offset its layout
+/// committed.
+///
+/// Fails where the box answers for its whole size, answers for nothing, tests no child or the
+/// wrong one, or hands the child a point its offset did not move.
+fn harness_fractionally_sized_box_hits_its_child_where_layout_put_it() {
+    let run = RenderTester::mount(
+        box_node(
+            RenderFractionallySizedBox::new()
+                .with_width_factor(FractionFactor::HALF)
+                .with_height_factor(FractionFactor::HALF),
+        )
+        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let child = run.id("child");
+
+    assert_eq!(run.box_geometry(child), Size::new(50.0, 50.0));
+    for (x, y) in [(25.5, 25.5), (50.0, 50.0), (74.5, 74.5)] {
+        assert_eq!(
+            run.hit(x, y),
+            vec![child, run.root()],
+            "on the child at ({x}, {y})"
+        );
+    }
+    for (x, y) in [(24.5, 50.0), (75.5, 50.0), (50.0, 24.5), (50.0, 75.5)] {
+        assert!(run.hit(x, y).is_empty(), "beside the child at ({x}, {y})");
+    }
+    let path = run.hit_with_transforms(50.0, 50.0);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("the child's entry records a transform"),
+        50.0,
+        50.0,
+    );
+    assert_eq!(
+        local,
+        Some(Offset::new(25.0, 25.0)),
+        "the child's local point"
+    );
+}
+
 fn harness_fractional_translation_hits_shifted_child_outside_own_bounds() {
     // translation (1.0, 0.0) shifts the 40×40 child to visual x ∈ [40, 80). A
     // pointer at (50, 20) is OUTSIDE the box's own [0,40) bounds but inside the
@@ -18216,6 +18263,10 @@ fn family_sizing() {
             (
                 "fractionally_sized_box_applies_width_factor",
                 harness_fractionally_sized_box_applies_width_factor,
+            ),
+            (
+                "fractionally_sized_box_hits_its_child_where_layout_put_it",
+                harness_fractionally_sized_box_hits_its_child_where_layout_put_it,
             ),
             (
                 "constrained_overflow_box_max_fit_claims_full_parent",
