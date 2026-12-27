@@ -88,7 +88,8 @@ impl ContextMenuArea {
     ///
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
     /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands
-    /// with one.
+    /// with one, [`GestureAlternativesError::DuplicateKey`] for two commands
+    /// with one key.
     #[track_caller]
     pub fn try_new(
         first: GestureCommand,
