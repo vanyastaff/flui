@@ -535,8 +535,20 @@ pub struct AndroidHardwareBuffer {
 impl AndroidHardwareBuffer {
     /// Wraps a non-zero `AHardwareBuffer*` address whose reference the
     /// producer holds until [`ExternalSurface::ended`] runs.
+    ///
+    /// # Safety
+    ///
+    /// `raw` must be the address of a live `AHardwareBuffer`, and the caller
+    /// must hold a reference to it (`AHardwareBuffer_acquire`) until the
+    /// surface's [`ExternalSurface::ended`] runs. The engine passes the
+    /// address to the NDK and to Vulkan as it is, so any other value is a
+    /// wild pointer on the raster thread.
     #[must_use]
-    pub const fn from_raw_addr(raw: std::num::NonZeroUsize) -> Self {
+    #[expect(
+        unsafe_code,
+        reason = "the address reaches FFI unchecked; the caller vouches for it"
+    )]
+    pub const unsafe fn from_raw_addr(raw: std::num::NonZeroUsize) -> Self {
         Self { raw }
     }
 
