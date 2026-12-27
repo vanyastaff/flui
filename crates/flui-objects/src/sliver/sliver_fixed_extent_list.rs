@@ -267,7 +267,7 @@ impl RenderSliverFixedExtentList {
     }
 
     /// The last child index that starts before `scroll_offset`: the child that
-    /// ends exactly at the offset is not included.
+    /// starts exactly at the offset is not included.
     ///
     /// # Non-finite offsets
     ///
