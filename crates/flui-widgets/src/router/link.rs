@@ -247,6 +247,7 @@ impl<R: Routable> StatelessView for RouteLink<R> {
             .role(SemanticsRole::Link)
             .url(tap_label)
             .on_click(move |ctx| click_activate(ctx))
+            .merging_descendants()
             .child(focusable)
     }
 }

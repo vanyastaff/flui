@@ -1134,10 +1134,10 @@ pub(crate) fn review_regression_contracts() {
     assert_eq!(popup2_result.try_take(), None, "popup 2 stays open");
     // Dismissing already-dismissed popup 1 reports PageError::Gone.
     assert_eq!(popup1_handle.dismiss(), Err(PageError::Gone));
-    // Dismiss top popup 2 via dismiss().
+    // Dismiss top popup 2 via dismiss() (completes its result with `None`).
     assert_eq!(popup2_handle.dismiss(), Ok(true));
     settle(&mut outlet_laid);
-    assert_eq!(popup2_result.try_take(), Some(Some(())));
+    assert_eq!(popup2_result.try_take(), Some(None));
     assert_eq!(popup2_handle.dismiss(), Err(PageError::Gone));
 
     // --- 6. RouteLink exposes focusable semantics and declines Space ---
