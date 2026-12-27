@@ -902,6 +902,108 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
     assert_eq!(col_run.max_intrinsic_width(col_root, INF), 100.0);
 }
 
+/// A lone child has no space to share, so `SpaceBetween` puts it where `Start`
+/// does: at the edge the row or column begins from, which is the right edge
+/// under RTL and the bottom one under `VerticalDirection::Up`. Every alignment
+/// mirrors: a flipped child stands where the plain one does, measured from the
+/// other edge.
+pub(super) fn harness_flex_main_axis_alignment_mirrors_a_lone_child() {
+    let mut mismatches = Mismatches::default();
+    let free = 200.0 - 30.0;
+    for (alignment, from_start) in [
+        (MainAxisAlignment::Start, 0.0),
+        (MainAxisAlignment::End, free),
+        (MainAxisAlignment::Center, free / 2.0),
+        (MainAxisAlignment::SpaceBetween, 0.0),
+        (MainAxisAlignment::SpaceAround, free / 2.0),
+        (MainAxisAlignment::SpaceEvenly, free / 2.0),
+    ] {
+        for reversed in [false, true] {
+            let main = if reversed {
+                free - from_start
+            } else {
+                from_start
+            };
+            let row = RenderFlex::row()
+                .with_main_axis_alignment(alignment)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_text_direction(if reversed {
+                    TextDirection::Rtl
+                } else {
+                    TextDirection::Ltr
+                });
+            let run = frame(
+                over(box_node(row), vec![leaf(30.0, 10.0)]),
+                BoxConstraints::tight(Size::new(200.0, 100.0)),
+            );
+            mismatches.check(
+                &format!("row {alignment:?} rtl {reversed}"),
+                "child",
+                placements(&run, 1),
+                vec![placed(main, 0.0, 30.0, 10.0)],
+            );
+
+            let column = RenderFlex::column()
+                .with_main_axis_alignment(alignment)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_vertical_direction(if reversed {
+                    VerticalDirection::Up
+                } else {
+                    VerticalDirection::Down
+                });
+            let run = frame(
+                over(box_node(column), vec![leaf(10.0, 30.0)]),
+                BoxConstraints::tight(Size::new(100.0, 200.0)),
+            );
+            mismatches.check(
+                &format!("column {alignment:?} up {reversed}"),
+                "child",
+                placements(&run, 1),
+                vec![placed(0.0, main, 10.0, 30.0)],
+            );
+        }
+    }
+    mismatches.assert_none("flex with one child");
+}
+
+/// A wrap asked how tall it is at a width measures each child at the width the
+/// layout gives it, which is never more than the wrap's own: a child of area
+/// 6000 that would like 300 is 60 tall in a wrap of 100, not the 20 of its
+/// unwrapped width. A vertical wrap answers its width the same way.
+pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
+    let wide = || {
+        box_node(AreaLeaf {
+            min_width: 10.0,
+            max_width: 300.0,
+            area: 6000.0,
+            laid_out_height: 0.0,
+        })
+    };
+    let mut run = frame(
+        box_node(RenderIntrinsicHeight::new())
+            .child(box_node(RenderWrap::new()).label("wrap").child(wide())),
+        BoxConstraints::new(0.0, 100.0, 0.0, 1000.0),
+    );
+    let wrap = run.id("wrap");
+    assert_eq!(run.box_geometry(wrap), Size::new(100.0, 60.0));
+    assert_eq!(run.min_intrinsic_height(wrap, 100.0), 60.0);
+    assert_eq!(run.max_intrinsic_height(wrap, 100.0), 60.0);
+    assert_eq!(run.max_intrinsic_height(wrap, INF), 20.0);
+
+    let mut run = frame(
+        box_node(RenderIntrinsicWidth::new(None, None)).child(
+            box_node(RenderWrap::new().with_direction(Axis::Vertical))
+                .label("wrap")
+                .child(box_node(RenderRotatedBox::new(1)).child(wide())),
+        ),
+        BoxConstraints::new(0.0, 1000.0, 0.0, 100.0),
+    );
+    let wrap = run.id("wrap");
+    assert_eq!(run.box_geometry(wrap), Size::new(60.0, 100.0));
+    assert_eq!(run.min_intrinsic_width(wrap, 100.0), 60.0);
+    assert_eq!(run.max_intrinsic_width(wrap, 100.0), 60.0);
+}
+
 /// Non-positive `FlexParentData::flex` values (`None`, `Some(0)`, or `Some(-k)`)
 /// are treated as inflexible in Pass 1 and contribute zero to `total_flex`, and
 /// `i32::MAX` flex factors sum in `i64` without overflow across layout and
