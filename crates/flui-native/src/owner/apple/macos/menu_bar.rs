@@ -56,6 +56,9 @@ impl Drop for MenuBar {
             .is_some_and(|now| Retained::as_ptr(&now) == Retained::as_ptr(&self.bar));
         if is_ours {
             self.app.setMainMenu(None);
+            self.app.setServicesMenu(None);
+            self.app.setWindowsMenu(None);
+            self.app.setHelpMenu(None);
         }
     }
 }

@@ -218,7 +218,7 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
             }
             // The second key AppKit makes of a press the view left: Escape after
             // Command-period, Command-plus after Command-equals.
-            if current == Some(&asked.event) {
+            if asked.declined && current == Some(&asked.event) {
                 return false;
             }
         }
@@ -507,6 +507,26 @@ mod tests {
             ["handler 3"],
             "the next press is the content's"
         );
+    }
+
+    /// An input method asks about a key of its own while it has the one at hand, which
+    /// nobody declined.
+    #[test]
+    fn a_key_asked_about_inside_another_is_heard() {
+        let rig = Rig::default();
+        let taken = rig.route.key_equivalent(
+            KeyEquivalent {
+                event: 1,
+                kind: KeyKind::Plain,
+                repeats: false,
+                composing: false,
+            },
+            Some(&1),
+            || assert!(rig.ask_as(2, 1, KeyKind::Plain, false, Content::Takes, true)),
+            |_| false,
+        );
+        assert!(!taken, "nobody took the first");
+        assert_eq!(rig.heard(), ["handler 2"]);
     }
 
     /// Fn-E opens the emoji of the Edit menu; an input method would type an "e".

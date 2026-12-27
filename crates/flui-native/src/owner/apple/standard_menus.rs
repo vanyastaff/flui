@@ -678,8 +678,9 @@ mod tests {
         for labels in LABELS {
             let mut keys = BTreeSet::new();
             let mut named = Vec::new();
-            for column in columns(labels.language) {
-                assert!(!column.title.is_empty(), "{}", labels.language);
+            for (index, column) in columns(labels.language).into_iter().enumerate() {
+                // AppKit titles the first with the name of the application.
+                assert_eq!(column.title.is_empty(), index == 0, "{}", labels.language);
                 named.extend(column.named);
                 for row in column.rows {
                     let Row::Entry {
