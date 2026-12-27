@@ -236,8 +236,9 @@ struct Behind {
 struct IconsWindow {
     window: HWND,
     /// Kept for the window's life: its procedure reads it through the window's
-    /// user data.
-    behind: Box<Behind>,
+    /// user data. Owned as a raw pointer rather than a `Box`, so moving this
+    /// value doesn't assert unique access over what the procedure reads.
+    behind: std::ptr::NonNull<Behind>,
 }
 
 impl IconsWindow {
@@ -282,20 +283,22 @@ impl IconsWindow {
             let _ = ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None);
             message
         };
-        let behind = Box::new(Behind {
+        let behind = std::ptr::NonNull::from(Box::leak(Box::new(Behind {
             shelf: Shelf::new(TaskbarShell { window }, Arc::clone(wanted)),
             taskbar_created,
-        });
+        })));
         // SAFETY: the window is this thread's; the pointer is to what this value
-        // keeps until it destroys the window.
-        unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, (&raw const *behind) as isize) };
+        // keeps, and frees only after it has destroyed the window.
+        unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, behind.as_ptr() as isize) };
         Ok(Self { window, behind })
     }
 
     /// Hand out the thread's messages until the application is done with icons.
     fn listen(self, wanted: &Wanted<Address>) -> Result<(), i32> {
         wanted.listen(Address(self.window.0 as isize));
-        self.behind.follow();
+        // SAFETY: `behind` lives until this value drops, and is only ever read
+        // through shared references, here and in the window's procedure.
+        unsafe { self.behind.as_ref() }.follow();
         let mut message = MSG::default();
         loop {
             // SAFETY: `message` is a live local the call fills.
@@ -319,6 +322,9 @@ impl Drop for IconsWindow {
             SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.window);
         }
+        // SAFETY: made by `Box::leak` in `create` and freed only here, once the
+        // window's procedure can no longer reach it.
+        drop(unsafe { Box::from_raw(self.behind.as_ptr()) });
     }
 }
 

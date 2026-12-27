@@ -170,6 +170,10 @@ impl ContactCapture {
         match &*status {
             CaptureStatus::Unclaimed => {
                 *status = CaptureStatus::Claimed(target.clone());
+                // Explicit capture takes priority over any earlier arena
+                // hand-off on the same Down, so no `Cancel(Claimed)` is owed.
+                *self.owner.borrow_mut() = None;
+                self.claim_debt.set(false);
                 Ok(PointerCapture {
                     contact: Rc::downgrade(self),
                     pointer,

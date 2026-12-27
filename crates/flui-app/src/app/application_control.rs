@@ -153,6 +153,13 @@ impl std::fmt::Debug for AppHandle {
 }
 impl AppHandle {
     /// Admit a coalesced show request. Dropping its receiver does not cancel intent.
+    ///
+    /// # Errors
+    ///
+    /// [`AppControlError::OwnerGone`] once the application has shut down,
+    /// [`AppControlError::Capacity`] while too many show requests are waiting
+    /// for their reply, and [`AppControlError::WakeFailed`] when the owner
+    /// could not be woken to ask.
     pub fn request_show_main_window(&self) -> Result<WindowRequest, AppControlError> {
         self.ingress.request_show()
     }
@@ -207,6 +214,10 @@ impl AppHandle {
     ///
     /// Every rendering window of the application this handle controls follows
     /// the request.
+    ///
+    /// # Errors
+    ///
+    /// [`AppControlError::OwnerGone`] once the application has shut down.
     pub fn retry_render_device(&self) -> Result<(), AppControlError> {
         if self.ingress.state.lock().phase == Phase::Closed {
             return Err(AppControlError::OwnerGone);

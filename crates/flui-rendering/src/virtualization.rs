@@ -144,9 +144,10 @@ pub struct VisibleRange {
     pub cache_first: usize,
     /// One past the last item index in the cache band (exclusive); `>= last`.
     pub cache_last: usize,
-    /// The first *visible* item's offset minus `window.offset`. Always `<= 0`
-    /// (the item starts at or before the leading edge), so a consumer places the
-    /// leading child at this relative offset. `0.0` for an empty range.
+    /// The first *visible* item's offset minus `window.offset`, with a negative
+    /// (overscrolled) `window.offset` taken as `0.0`. Always `<= 0` (the item
+    /// starts at or before the leading edge), so a consumer places the leading
+    /// child at this relative offset. `0.0` for an empty range.
     pub leading_offset: f64,
 }
 
@@ -698,8 +699,8 @@ impl Virtualizer {
     ///
     /// `[first, last)` is the tight band intersecting the viewport;
     /// `[cache_first, cache_last)` additionally spans the cache buffer.
-    /// `leading_offset` is the first visible item's offset minus `window.offset`
-    /// (`<= 0`). Empty (`VisibleRange::EMPTY`) when there are no items.
+    /// `leading_offset` is the first visible item's offset minus `window.offset`,
+    /// with a negative `window.offset` taken as `0.0` (`<= 0`). Empty (`VisibleRange::EMPTY`) when there are no items.
     ///
     /// Pure read: the returned range is a function of `window` and the current
     /// extents only, so this takes `&self` and never mutates the windowing state.

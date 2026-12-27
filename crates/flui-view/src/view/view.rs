@@ -65,15 +65,24 @@ impl ElementDepth {
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use flui_view::{View, StatelessView, BuildContext, IntoView};
+/// ```rust
+/// use flui_view::{BuildContext, IntoView, StatelessView};
+/// # #[derive(Clone, flui_view::StatelessView)]
+/// # struct Text(String);
+/// # impl Text { fn new(text: impl Into<String>) -> Self { Self(text.into()) } }
+/// # impl flui_view::StatelessView for Text {
+/// #     fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
+/// #         flui_view::ErrorView::new(self.0.clone())
+/// #     }
+/// # }
 ///
+/// #[derive(Clone, StatelessView)]
 /// struct Greeting {
 ///     name: String,
 /// }
 ///
 /// impl StatelessView for Greeting {
-///     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+///     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
 ///         Text::new(format!("Hello, {}!", self.name))
 ///     }
 /// }

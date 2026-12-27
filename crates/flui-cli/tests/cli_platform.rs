@@ -322,3 +322,79 @@ fn scaffolded_android_gradle_keeps_the_default_build_directory() {
         );
     }
 }
+
+/// `flui platform` changes its one list in `flui.toml`. The rest of the file is the developer's:
+/// comments, layout, and the tables and keys this CLI does not read. Taking back what was added
+/// gives the file as it was.
+#[test]
+fn platform_add_and_remove_change_only_the_list_of_platforms() {
+    const APP: &str = "# Our app.\n[app]\nname = \"test-app\"   # the crate\nversion = \"0.1.0\"\n\
+                       id = \"com.example.test_app\"\nowner = \"team-a\"\n\n";
+    const REST: &str = "\n[tool.mine]\nkey = 1\n\n# [[fonts]]\n# family = \"Inter\"\n";
+    let cases = [
+        (
+            "one line",
+            "[build]\n# Where we ship.\ntarget_platforms = [\"linux\"] # for now\n",
+            "[build]\n# Where we ship.\ntarget_platforms = [\"linux\", \"windows\", \"macos\"] # for now\n",
+        ),
+        (
+            "a line each",
+            "[build]\ntarget_platforms = [\n    \"linux\", # CI\n    \"web\"\n]\n",
+            "[build]\ntarget_platforms = [\n    \"linux\", # CI\n    \"web\",\n    \"windows\",\n    \"macos\"\n]\n",
+        ),
+        (
+            "an inline table",
+            "build = { target_platforms = [\"linux\"] }\n",
+            "build = { target_platforms = [\"linux\", \"windows\", \"macos\"] }\n",
+        ),
+    ];
+    for (case, before, after) in cases {
+        let tmp = TempDir::new().expect("temp dir");
+        let path = tmp.path().join("flui.toml");
+        // A root key stands above the first table.
+        let whole = |build: &str| match build.strip_prefix("[build]") {
+            Some(_) => format!("{APP}{build}{REST}"),
+            None => format!("{build}{APP}{REST}"),
+        };
+        std::fs::write(&path, whole(before)).expect("write flui.toml");
+        let platform = |args: &[&str]| {
+            flui()
+                .current_dir(tmp.path())
+                .arg("platform")
+                .args(args)
+                .assert()
+                .success();
+            std::fs::read_to_string(&path).expect("read flui.toml")
+        };
+
+        assert_eq!(
+            platform(&["add", "windows", "linux", "macos", "windows"]),
+            whole(after),
+            "{case}"
+        );
+        platform(&["remove", "macos", "--yes"]);
+        assert_eq!(
+            platform(&["remove", "windows", "--yes"]),
+            whole(before),
+            "{case}"
+        );
+    }
+}
+
+/// A `flui.toml` with no `[build]` declares no platforms, and gets the table with the first one.
+#[test]
+fn platform_add_declares_the_first_platform_of_a_project() {
+    let tmp = TempDir::new().expect("temp dir");
+    let path = tmp.path().join("flui.toml");
+    let app = "[app]\nname = \"test-app\"\nversion = \"0.1.0\"\nid = \"com.example.test_app\"\n";
+    std::fs::write(&path, app).expect("write flui.toml");
+    flui()
+        .current_dir(tmp.path())
+        .args(["platform", "add", "windows"])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read flui.toml"),
+        format!("{app}\n[build]\ntarget_platforms = [\"windows\"]\n")
+    );
+}

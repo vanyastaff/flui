@@ -366,8 +366,8 @@ impl super::FramePainter {
     /// in `color`, a colour glyph's too, blurred by `sigma` logical pixels
     /// (ADR-0309 §3).
     ///
-    /// The blur is a layer image filter of `sigma` times the transform's
-    /// largest scale, clamped to [`MAX_TEXT_SHADOW_DEVICE_SIGMA`]; a sigma the
+    /// The blur is a layer image filter of what the transform makes of `sigma`,
+    /// each deviation clamped to [`MAX_TEXT_SHADOW_DEVICE_SIGMA`]; a sigma the
     /// filter cannot weigh draws the shadow sharp. The layer opens and closes
     /// around the glyphs within this call, and the shadow never records an
     /// error.
@@ -385,7 +385,10 @@ impl super::FramePainter {
             sigma = sigma.get(),
             "FramePainter::draw_paragraph_shadow"
         );
-        let blur = text_shadow_blur(sigma, self.state.max_scale());
+        let blur = self
+            .state
+            .carried_blur(f64::from(sigma.get()))
+            .and_then(text_shadow_blur);
         if let Some(spec) = blur.clone() {
             self.save_layer_with_image_filter(spec);
         }
@@ -875,21 +878,18 @@ impl super::FramePainter {
 /// logical sigma of 32 is exact at a device pixel ratio of 2.
 const MAX_TEXT_SHADOW_DEVICE_SIGMA: f32 = 64.0;
 
-/// The layer filter that blurs a text shadow of `sigma` logical pixels under
-/// a transform whose largest scale is `scale`, or `None` when the shadow is
-/// drawn sharp: a zero sigma, or one a scale of zero leaves nothing of.
+/// The layer filter that draws the blur of a text shadow, `blur` on the device, each deviation at
+/// most [`MAX_TEXT_SHADOW_DEVICE_SIGMA`]; `None` when the shadow is drawn sharp.
 fn text_shadow_blur(
-    sigma: flui_painting::BlurSigma,
-    scale: f32,
+    blur: flui_painting::paint::DeviceKernel,
 ) -> Option<crate::record::command_ir::ImageFilterSpec> {
-    let device = (sigma.get() * scale).min(MAX_TEXT_SHADOW_DEVICE_SIGMA);
-    if device <= 0.0 {
-        return None;
-    }
+    let [sigma_x, sigma_y] = blur
+        .lengths()
+        .map(|sigma| (sigma as f32).min(MAX_TEXT_SHADOW_DEVICE_SIGMA));
     let spec = crate::record::command_ir::ImageFilterSpec::Blur {
-        sigma_x: device,
-        sigma_y: device,
-        correlation: 0.0,
+        sigma_x,
+        sigma_y,
+        correlation: blur.correlation() as f32,
         tile_mode: flui_painting::paint::TileMode::Decal,
     };
     match spec.validate() {

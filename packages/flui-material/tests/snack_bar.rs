@@ -21,7 +21,7 @@ use flui_material::{
     Scaffold, ScaffoldMessenger, ScaffoldMessengerHandle, ScaffoldMessengerScope, SnackBar,
     SnackBarAction, SnackBarClosedReason, Theme, ThemeData,
 };
-use flui_objects::RenderPhysicalModel;
+use flui_objects::{RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::GestureOptions;
 use flui_sdk::animation::MotionOverride;
@@ -542,4 +542,43 @@ pub fn a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one() {
         "the bar sits at the outer scaffold's bottom edge, below the inner scaffold"
     );
     t.finish();
+}
+
+/// The bar's insets follow the reading direction: the message begins 24 from the reading start
+/// and the action ends 12 from the reading end, so under RTL no text touches the window's edge.
+pub fn the_insets_follow_the_reading_direction() {
+    use flui_sdk::foundation::TextDirection;
+    use flui_sdk::widgets::Directionality;
+
+    for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        let (tree, handle_slot) = messenger_over(vec![Scaffold::new().body(body_marker())]);
+        let mut t = Tester::mount_in(Directionality::new(direction, tree), messenger_window());
+        let handle = handle_slot
+            .borrow()
+            .clone()
+            .expect("ScaffoldMessengerHandle must be published by ScaffoldMessenger");
+        let _controller = handle.show_snack_bar(
+            SnackBar::new(Text::new("Deleted")).action(SnackBarAction::new("Undo", |_ctx| {})),
+        );
+        t.pump_for(ENTRY + FRAME * 2);
+
+        let message = t
+            .frame()
+            .read_all::<RenderParagraph, bool>(|text| text.plain_text().as_ref() == "Deleted")
+            .into_iter()
+            .find(|(_, is_message)| *is_message)
+            .and_then(|(area, _)| area.rect())
+            .expect("the message is laid out");
+        let action = t.rect(&find::button("Undo"));
+        let (before_message, after_action) = match direction {
+            TextDirection::Ltr => (message.left(), 400.0 - (action.x + action.width)),
+            TextDirection::Rtl => (400.0 - message.right(), action.x),
+        };
+        assert_eq!(
+            (before_message, after_action),
+            (24.0, 12.0),
+            "{direction:?}"
+        );
+        t.finish();
+    }
 }

@@ -287,7 +287,7 @@ impl PrimarySelectionBackend for NativePrimary {
 /// platform has no data root.
 #[derive(Clone)]
 pub(crate) struct StorageSlot {
-    storage: Rc<RefCell<Result<Arc<dyn Storage>, Unsupported>>>,
+    storage: Rc<RefCell<Result<InstalledStorage, Unsupported>>>,
     /// Whether this run has said why a widget got no storage.
     explained: Rc<Cell<bool>>,
 }
@@ -303,10 +303,25 @@ impl Default for StorageSlot {
     }
 }
 
+/// The run's storage, and the one store every widget of the run is handed.
+///
+/// Widgets share one store, not one apiece: the flush registry keys a value
+/// by its store's address, so a store per acquisition would make every
+/// reopened document a new value, its committed write a new entry, and two
+/// documents of one name two values free to write at once.
+struct InstalledStorage {
+    host: Arc<dyn Storage>,
+    widgets: Arc<dyn Storage>,
+}
+
 impl StorageSlot {
     /// Install the run's storage, or the reason it has none.
     pub(crate) fn install(&self, storage: Result<Arc<dyn Storage>, Unsupported>) {
-        let replaced = self.storage.replace(storage);
+        let installed = storage.map(|host| InstalledStorage {
+            widgets: widget_storage(&host),
+            host,
+        });
+        let replaced = self.storage.replace(installed);
         self.explained.set(false);
         drop(replaced);
     }
@@ -314,7 +329,19 @@ impl StorageSlot {
     /// The run's storage, when it has one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn current(&self) -> Option<Arc<dyn Storage>> {
-        self.storage.borrow().as_ref().ok().map(Arc::clone)
+        self.storage
+            .borrow()
+            .as_ref()
+            .ok()
+            .map(|installed| Arc::clone(&installed.host))
+    }
+
+    /// The store widgets reach, one for the run, or why the run has none.
+    fn widget_storage(&self) -> Result<Arc<dyn Storage>, Unsupported> {
+        match &*self.storage.borrow() {
+            Ok(installed) => Ok(Arc::clone(&installed.widgets)),
+            Err(refusal) => Err(*refusal),
+        }
     }
 
     /// Release the run's storage at loop exit, leaving none installed.
@@ -331,6 +358,7 @@ impl StorageSlot {
                 UnsupportedReason::NotRegistered,
             )))
             .ok()
+            .map(|installed| installed.host)
     }
 }
 
@@ -341,9 +369,9 @@ struct HostStorageProvider {
 
 impl CapabilityProvider<StorageCapability> for HostStorageProvider {
     fn provide(&self, _ctx: &ProviderContext<'_>) -> Result<StorageHandle, Unsupported> {
-        let refusal = match &*self.slot.storage.borrow() {
-            Ok(storage) => return Ok(StorageHandle::new(widget_storage(storage))),
-            Err(refusal) => *refusal,
+        let refusal = match self.slot.widget_storage() {
+            Ok(storage) => return Ok(StorageHandle::new(storage)),
+            Err(refusal) => refusal,
         };
         // The first widget refused for want of a directory says how to name
         // one, once a run; a debug build only, since a release build that
@@ -607,6 +635,42 @@ mod tests {
         assert_eq!(
             executor.spawn_io(Box::pin(async {})),
             Err(SpawnError::ShuttingDown)
+        );
+    }
+
+    /// Every widget of a run is handed the same store, so the flush registry
+    /// sees one value per stored name however often a document reopens, and a
+    /// new run's storage is a new store.
+    #[test]
+    fn a_run_hands_every_widget_one_store() {
+        let slot = StorageSlot::default();
+        assert!(
+            slot.widget_storage().is_err(),
+            "no storage before a run installs one"
+        );
+        let host: Arc<dyn Storage> = Arc::new(flui_platform::testing::MemoryStorage::new());
+        slot.install(Ok(Arc::clone(&host)));
+        let first = slot.widget_storage().expect("the run's store");
+        let second = slot.widget_storage().expect("the run's store");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "one store for every acquisition"
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(
+            slot.current()
+                .is_some_and(|current| Arc::ptr_eq(&current, &host)),
+            "the host keeps the storage it installed"
+        );
+
+        slot.install(Ok(Arc::new(flui_platform::testing::MemoryStorage::new())));
+        let next = slot.widget_storage().expect("the next run's store");
+        assert!(!Arc::ptr_eq(&first, &next), "a new run is a new store");
+
+        assert!(slot.take().is_some());
+        assert!(
+            slot.widget_storage().is_err(),
+            "no store once the run releases it"
         );
     }
 }

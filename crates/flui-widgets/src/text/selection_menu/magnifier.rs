@@ -17,8 +17,8 @@ use crate::text::DefaultSelectionControls;
 use crate::text::selection_area::HandleSide;
 use crate::text::selection_area::handles::LinkFollower;
 use crate::{
-    ExcludeSemantics, IgnorePointer, MagnifierDecoration, MagnifierScale, MagnifierShape,
-    Positioned, RawMagnifier,
+    ExcludeSemantics, IgnorePointer, LayoutBuilder, MagnifierDecoration, MagnifierScale,
+    MagnifierShape, Positioned, RawMagnifier,
 };
 
 /// How the magnifier of a selection handle drag looks.
@@ -145,8 +145,21 @@ impl PlainMagnifier {
 
 impl SelectionMagnifier for PlainMagnifier {
     fn build(&self, info: &MagnifierInfo, _ctx: &dyn BuildContext) -> BoxedView {
+        let (look, info) = (*self, *info);
+        // A parent may lay the loupe out at another size than it asks for,
+        // and the line lies below the centre of the size it gets.
+        LayoutBuilder::new(move |_ctx, constraints| {
+            look.focused(&info, constraints.constrain(look.size))
+        })
+        .boxed()
+    }
+}
+
+impl PlainMagnifier {
+    /// This look laid out at `size`, focused on `info`'s line below it.
+    fn focused(&self, info: &MagnifierInfo, size: Size<f64>) -> BoxedView {
         RawMagnifier::new(self.size, self.scale)
-            .focal_offset(info.focal_offset(self.size))
+            .focal_offset(info.focal_offset(size))
             .shape(self.shape)
             .decoration(
                 MagnifierDecoration::new()

@@ -281,8 +281,18 @@ impl PrimaryContact {
         down: PointerDispatch<'_>,
         settings: &GestureSettings,
     ) -> Result<ContactId, BeginContactError> {
-        let (id, held_out) = self.admit(down, settings)?;
-        self.arena().deliver_held_out(held_out);
+        let (id, pointer, held_out) = self.admit(down, settings)?;
+        let mut first = caught(|| self.arena().deliver_held_out(held_out));
+        keep_first(
+            &mut first,
+            caught(|| {
+                tracing::debug!(name: "recognizer.start_tracking", target: "flui.input", ?pointer,
+                    event = %crate::gesture::observability::GestureEvent::StartedTracking,
+                    "recognizer started tracking");
+            }),
+            "contact start tracking diagnostic",
+        );
+        super::callback_containment::finish_containment(first, std::thread::panicking());
         Ok(id)
     }
 
@@ -294,9 +304,15 @@ impl PrimaryContact {
         settings: &GestureSettings,
         recovery: &mut RecoveryScope<'_>,
     ) -> Result<ContactId, BeginContactError> {
-        let (id, held_out) = self.admit(down, settings)?;
+        let (id, pointer, held_out) = self.admit(down, settings)?;
         self.arena()
             .deliver_held_out_with_recovery(held_out, recovery);
+        self.arena()
+            .invoke_with_recovery(FailureClass::Delivery, recovery, |_| {
+                tracing::debug!(name: "recognizer.start_tracking", target: "flui.input", ?pointer,
+                    event = %crate::gesture::observability::GestureEvent::StartedTracking,
+                    "recognizer started tracking");
+            });
         Ok(id)
     }
 
@@ -306,7 +322,7 @@ impl PrimaryContact {
         &self,
         down: PointerDispatch<'_>,
         settings: &GestureSettings,
-    ) -> Result<(ContactId, HeldOut), BeginContactError> {
+    ) -> Result<(ContactId, PointerId, HeldOut), BeginContactError> {
         // A touchpad swipe's start opens a sequence of its own pointer, as a
         // Down does (`GestureRecognizer::add_touchpad_swipe`).
         let pointer_info = match down.local {
@@ -359,10 +375,7 @@ impl PrimaryContact {
             deadline: None,
         };
         *self.current.borrow_mut() = Some(contact);
-        tracing::debug!(name: "recognizer.start_tracking", target: "flui.input", ?pointer,
-            event = %crate::gesture::observability::GestureEvent::StartedTracking,
-            "recognizer started tracking");
-        Ok((id, held_out))
+        Ok((id, pointer, held_out))
     }
 
     /// Return an owned view without retaining an internal borrow.
@@ -478,9 +491,15 @@ impl PrimaryContact {
                 }),
                 "withdrawn contact sweep",
             );
-            tracing::debug!(name: "recognizer.stop_tracking", target: "flui.input", pointer = ?snapshot.pointer,
-                event = %crate::gesture::observability::GestureEvent::StoppedTracking,
-                "recognizer stopped tracking");
+            keep_first(
+                &mut first,
+                caught(|| {
+                    tracing::debug!(name: "recognizer.stop_tracking", target: "flui.input", pointer = ?snapshot.pointer,
+                        event = %crate::gesture::observability::GestureEvent::StoppedTracking,
+                        "recognizer stopped tracking");
+                }),
+                "withdrawn contact stop tracking",
+            );
             super::callback_containment::finish_containment(first, std::thread::panicking());
             return Some(snapshot);
         }
@@ -489,7 +508,7 @@ impl PrimaryContact {
             contact.deadline_registration.withdraw();
         }
         let entry = self.entry();
-        let failure = caught(|| {
+        let mut failure = caught(|| {
             if self.membership.arena.sweep_model() == SweepModel::SelfDriven
                 && let Some(entry) = entry
             {
@@ -508,11 +527,30 @@ impl PrimaryContact {
             }
         };
         drop(outgoing);
-        failure.resume();
-        tracing::debug!(name: "recognizer.stop_tracking", target: "flui.input", pointer = ?snapshot.pointer,
-            event = %crate::gesture::observability::GestureEvent::StoppedTracking,
-            "recognizer stopped tracking");
+        keep_first(
+            &mut failure,
+            caught(|| {
+                tracing::debug!(name: "recognizer.stop_tracking", target: "flui.input", pointer = ?snapshot.pointer,
+                    event = %crate::gesture::observability::GestureEvent::StoppedTracking,
+                    "recognizer stopped tracking");
+            }),
+            "contending contact stop tracking",
+        );
+        super::callback_containment::finish_containment(failure, std::thread::panicking());
         Some(snapshot)
+    }
+
+    /// Forget the contact, leaving its member in its contest: the caller settles the contest, and
+    /// in a self-driven arena sweeps it. The contact is gone before its deadline's withdrawal wakes
+    /// the host.
+    pub(crate) fn stop_tracking(&self) {
+        let outgoing = self.current.borrow_mut().take();
+        if let Some(contact) = outgoing {
+            contact.deadline_registration.withdraw();
+            tracing::debug!(name: "recognizer.stop_tracking", target: "flui.input", pointer = ?contact.snapshot.pointer,
+                event = %crate::gesture::observability::GestureEvent::StoppedTracking,
+                "recognizer stopped tracking");
+        }
     }
 
     /// Arm from the owner clock, refusing overflow or a reentrant contact change.
@@ -530,6 +568,17 @@ impl PrimaryContact {
     pub(crate) fn arm_deadline_unpublished(&self, after: Duration) -> Option<EventTime> {
         let id = self.current()?.id;
         let deadline = self.membership.now().checked_add(after);
+        self.arm_deadline_at_unpublished(id, deadline)
+    }
+
+    /// Record an already-computed deadline on `id` without reading the clock
+    /// again, used when the caller already sampled the owner clock for the
+    /// same transition.
+    pub(crate) fn arm_deadline_at_unpublished(
+        &self,
+        id: ContactId,
+        deadline: Option<EventTime>,
+    ) -> Option<EventTime> {
         let mut current = self.current.borrow_mut();
         let contact = current
             .as_mut()

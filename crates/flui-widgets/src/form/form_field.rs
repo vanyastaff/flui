@@ -838,18 +838,28 @@ impl<T: Clone + 'static> ViewState<FormField<T>> for FormFieldState<T> {
         {
             self.try_adopt(handle.clone());
         }
+        // Asked before the forced error below goes: it may be the error the mode looks for.
+        let form_validates = self
+            .form
+            .as_ref()
+            .is_some_and(FormHandle::autovalidates_its_fields);
         self.configure(new_view);
         if old_view.force_error_text != new_view.force_error_text {
             // A forced error shows as given; withdrawing it re-runs the
-            // validator only when the field's own mode would.
+            // validator only when the field's mode or its form's would.
             self.handle
                 .inner
                 .error
                 .borrow_mut()
                 .clone_from(&new_view.force_error_text);
         }
-        // A new configuration re-runs the field-level autovalidation.
-        self.handle.inner.autovalidate();
+        // A new configuration re-runs the autovalidation, the form's or the field's own: the
+        // form's pass came before this field had its new validator.
+        if form_validates && self.handle.inner.enabled.get() {
+            self.handle.inner.run_validate();
+        } else {
+            self.handle.inner.autovalidate();
+        }
     }
 
     fn dispose(&mut self) {

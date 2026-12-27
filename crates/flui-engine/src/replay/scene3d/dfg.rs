@@ -204,11 +204,18 @@ mod tests {
                 fresh.extend_from_slice(&f16_bits(bias).to_le_bytes());
             }
         }
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/replay/scene3d/dfg_table.bin"
+        );
         if std::env::var_os("FLUI_OVERWRITE").is_some_and(|value| value == "1") {
-            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/scene3d/dfg_table.bin");
             std::fs::write(path, &fresh).expect("the table file is writable");
             return;
         }
+        assert!(
+            std::fs::read(path).is_ok_and(|file| file == DFG_TABLE),
+            "`FLUI_OVERWRITE=1` writes {path}, which is not the table the crate includes"
+        );
         for (index, (stored, integrated)) in DFG_TABLE
             .as_chunks::<2>()
             .0

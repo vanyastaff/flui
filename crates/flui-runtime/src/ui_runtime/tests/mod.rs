@@ -447,6 +447,7 @@ fn ui_runtime_and_presentation_isolation_matrix() {
             ("addressed_input_routing::host_pause_drops_a_held_open_contact_before_it_replays", addressed_input_routing::host_pause_drops_a_held_open_contact_before_it_replays as fn()),
             ("addressed_input_routing::focus_loss_keeps_a_held_complete_tap_for_replay", addressed_input_routing::focus_loss_keeps_a_held_complete_tap_for_replay as fn()),
             ("addressed_input_routing::a_held_embedded_hover_replays_to_its_surface", addressed_input_routing::a_held_embedded_hover_replays_to_its_surface as fn()),
+            ("addressed_input_routing::a_leave_of_the_window_drops_its_held_hover", addressed_input_routing::a_leave_of_the_window_drops_its_held_hover as fn()),
             ("embedded_surface_input::a_press_on_an_embedded_surface_hits_the_subtree_it_shows", embedded_surface_input::a_press_on_an_embedded_surface_hits_the_subtree_it_shows as fn()),
             ("embedded_surface_input::a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away", embedded_surface_input::a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away as fn()),
             ("embedded_surface_input::a_surface_binds_only_a_live_box_of_its_presentations_tree", embedded_surface_input::a_surface_binds_only_a_live_box_of_its_presentations_tree as fn()),

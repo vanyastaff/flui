@@ -65,3 +65,7 @@ One of these lines, then the findings and their answers:
 
 A lens that could not be started is named with its reason, and the author reads the diff through it.
 A missing reader never holds a green pull request.
+
+Once the review ends, the author fills in the preflight report's `### Review record` under
+`## Preflight`: the readers, the rounds and the output tokens, which the workflow prints after its
+findings by lens ([docs/testing.md](../testing.md#a-changes-own-lines)).

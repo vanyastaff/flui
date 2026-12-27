@@ -77,6 +77,26 @@ fn a_selected_widget_says_where_it_was_made_and_what_draws_it() {
     t.finish();
 }
 
+/// The row of the chosen node is announced as the selected tree item, and by its node's name,
+/// which its button keeps for itself: the colour alone says nothing to a screen reader.
+#[test]
+fn the_chosen_row_is_announced_as_selected() {
+    let (_app, mut t) = inspecting();
+    let chosen = row("Text  \"Count 0\"");
+    assert_eq!(
+        t.read(&chosen).selected,
+        Some(false),
+        "nothing is chosen yet"
+    );
+    t.tap(&find::button("Text  \"Count 0\""));
+    t.settle();
+    let item = t.read(&chosen);
+    assert_eq!(item.selected, Some(true), "the chosen row");
+    assert_eq!(item.name.as_deref(), Some("Text \"Count 0\""));
+    assert_eq!(t.read(&row("Column")).selected, Some(false), "another row");
+    t.finish();
+}
+
 #[test]
 fn a_click_on_the_picture_selects_the_widget_shown_there_and_again_the_one_behind_it() {
     let (_app, mut t) = inspecting();

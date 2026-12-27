@@ -1222,22 +1222,44 @@ impl FocusNode {
         self.notify_tree_change_in_round(recovery);
     }
 
+    /// [`notify_listeners_in_round`](Self::notify_listeners_in_round), a node without a parent
+    /// included. What a listener does to the manager after another one failed, on this node or on
+    /// one told before it in the round, preserves that failure.
     pub(super) fn notify_tree_change_in_round(
         &self,
         recovery: &mut flui_foundation::panic::RecoveryScope<'_>,
     ) {
-        self.listeners.notify_listeners_with_recovery(recovery);
+        let manager = self.manager();
+        {
+            let latch = manager
+                .as_deref()
+                .map(|manager| manager.notification_failure_scope(recovery.has_failure()));
+            self.listeners
+                .notify_listeners_with_recovery_watched(recovery, &|recovery| {
+                    if let Some(latch) = &latch {
+                        latch.preserve(recovery.has_failure());
+                    }
+                });
+        }
+        recovery.retire(manager);
     }
 
     /// Deliver this node's listeners inside the manager's close, on the
     /// close round's recovery scope: the channel snapshots its membership
     /// and delivers, the round's own first-failure rule keeps the custody,
-    /// and the close retires what the channel's `dispose` hands back.
+    /// and the close retires what the channel's `dispose` hands back. The
+    /// first failure turns the close preserving for the listeners after it.
     pub(super) fn notify_close_listeners(
         &self,
+        tombstone: &CloseTombstone,
         recovery: &mut flui_foundation::panic::RecoveryScope<'_>,
     ) {
-        self.listeners.notify_listeners_with_recovery(recovery);
+        self.listeners
+            .notify_listeners_with_recovery_watched(recovery, &|recovery| {
+                if recovery.has_failure() {
+                    tombstone.preserve();
+                }
+            });
     }
 
     fn close_mode(&self) -> CloseMode {

@@ -4,7 +4,6 @@ use super::{
     ArenaMembership, CancelOutcome, ContactId,
     callback_containment::{
         CallbackSequence, finish_containment, retire_callbacks, withdraw_cancelled,
-        withdraw_cancelled_with_recovery,
     },
     recognizer::{GestureRecognizer, measured_travel},
 };
@@ -263,6 +262,7 @@ impl MultiTapGestureRecognizer {
         &self,
         sequence: &MultiTapSequence,
         disposition: GestureDisposition,
+        abandon_self_driven: bool,
         first: &mut FirstPanic,
     ) {
         for contact in sequence.contacts.values() {
@@ -271,8 +271,10 @@ impl MultiTapGestureRecognizer {
                 caught(|| {
                     if disposition.is_accepted() {
                         contact.entry.resolve(GestureDisposition::Accepted);
-                    } else {
+                    } else if abandon_self_driven {
                         withdraw_cancelled(&contact.entry, self.membership.arena());
+                    } else {
+                        contact.entry.reject_without_self();
                     }
                 }),
                 "multi tap arena completion",
@@ -302,7 +304,7 @@ impl MultiTapGestureRecognizer {
             .collect();
         let mut first = FirstPanic::new();
         if remaining.is_empty() {
-            self.retire_entries(&sequence, GestureDisposition::Accepted, &mut first);
+            self.retire_entries(&sequence, GestureDisposition::Accepted, false, &mut first);
             let mut notices = CallbackSequence::new();
             notices.call(self.callbacks.on_multi_tap.clone(), |callback| {
                 callback(details);
@@ -317,29 +319,51 @@ impl MultiTapGestureRecognizer {
                 entries: remaining,
                 details,
             });
-            self.retire_entries(&sequence, GestureDisposition::Accepted, &mut first);
+            self.retire_entries(&sequence, GestureDisposition::Accepted, false, &mut first);
         }
         finish_containment(first, std::thread::panicking());
     }
 
-    /// Cancel only the active sequence, leaving any completed sequences waiting
-    /// on arena verdicts in `pending_completions` untouched.
+    /// Bow out of only the active sequence without abandoning competing arena
+    /// members, leaving completed sequences in `pending_completions` untouched.
+    fn bow_out_active(&self) -> CancelOutcome {
+        let Some(sequence) = self.sequence.borrow_mut().take() else {
+            return CancelOutcome::Idle;
+        };
+        let details = Self::details(&sequence);
+        self.deliver_cancellation(sequence, details, false);
+        CancelOutcome::Cancelled
+    }
+
+    /// Cancel only the active sequence (abandoning self-driven arenas), leaving
+    /// any completed sequences waiting on arena verdicts in `pending_completions`
+    /// untouched.
     fn cancel_active(&self) -> CancelOutcome {
         let Some(sequence) = self.sequence.borrow_mut().take() else {
             return CancelOutcome::Idle;
         };
         let details = Self::details(&sequence);
-        self.deliver_cancellation(sequence, details);
+        self.deliver_cancellation(sequence, details, true);
         CancelOutcome::Cancelled
     }
 
-    fn deliver_cancellation(&self, sequence: MultiTapSequence, details: MultiTapDetails) {
+    fn deliver_cancellation(
+        &self,
+        sequence: MultiTapSequence,
+        details: MultiTapDetails,
+        abandon_self_driven: bool,
+    ) {
         self.accepted_contests.borrow_mut().clear();
         if let Some(registration) = &sequence.deadline_registration {
             registration.withdraw();
         }
         let mut first = FirstPanic::new();
-        self.retire_entries(&sequence, GestureDisposition::Rejected, &mut first);
+        self.retire_entries(
+            &sequence,
+            GestureDisposition::Rejected,
+            abandon_self_driven,
+            &mut first,
+        );
         let mut notices = CallbackSequence::new();
         notices.call(self.callbacks.on_multi_tap_cancel.clone(), |callback| {
             callback(details);
@@ -389,7 +413,7 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
             return;
         }
         if existing.is_some_and(|(_, _, count, _)| count >= self.required_pointer_count) {
-            self.cancel_active();
+            self.bow_out_active();
             return;
         }
         let settings = self
@@ -405,7 +429,7 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
         if existing
             .is_some_and(|(_, deadline, _, _)| deadline.is_some_and(|deadline| now >= deadline))
         {
-            self.cancel_active();
+            self.bow_out_active();
             if self.last_id.get() == generation && self.sequence.borrow().is_none() {
                 self.add_pointer(down);
             }
@@ -503,7 +527,7 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
                             .any(|travel| sequence.settings.exceeds_hit_slop(contact.kind, travel))
                 };
                 if exceeded {
-                    self.cancel_active();
+                    self.bow_out_active();
                 }
             }
             PointerEvent::Up(_) => {
@@ -529,7 +553,7 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
                 if let Some(sequence) = completed {
                     self.complete(sequence);
                 } else if apart {
-                    self.cancel_active();
+                    self.bow_out_active();
                 }
             }
             PointerEvent::Cancel(_) => {
@@ -556,7 +580,7 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
             let details = Self::details(&sequence);
             keep_first(
                 &mut first,
-                caught(|| self.deliver_cancellation(sequence, details)),
+                caught(|| self.deliver_cancellation(sequence, details, true)),
                 "multi tap cancellation",
             );
         }
@@ -668,7 +692,7 @@ impl GestureArenaMember for MultiTapGestureRecognizer {
                 .is_some_and(|contact| contact.entry.contest() == contest)
         });
         if tracks {
-            self.cancel_active();
+            self.bow_out_active();
         }
     }
     fn deadline(&self) -> Option<EventTime> {
@@ -679,7 +703,7 @@ impl GestureArenaMember for MultiTapGestureRecognizer {
     }
     fn poll_deadline(&self, now: EventTime) {
         if self.deadline().is_some_and(|deadline| now >= deadline) {
-            self.cancel_active();
+            self.bow_out_active();
         }
     }
     fn poll_deadline_with_recovery(
@@ -711,7 +735,7 @@ impl GestureArenaMember for MultiTapGestureRecognizer {
             }
             for contact in sequence.contacts.values() {
                 arena.invoke_with_recovery(FailureClass::Unknown, recovery, |scope| {
-                    withdraw_cancelled_with_recovery(&contact.entry, arena, scope);
+                    contact.entry.reject_without_self_with_recovery(scope);
                 });
                 arena.invoke_with_recovery(FailureClass::Unknown, recovery, |scope| {
                     contact.entry.release_with_recovery(scope);

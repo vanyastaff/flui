@@ -323,6 +323,44 @@ pub fn right_to_left_progress_starts_at_the_right() {
     t.finish_unchecked(RUNS);
 }
 
+/// With both bars on the track, the track stops a gap short of each of them on either side.
+pub fn the_track_is_cut_around_both_indeterminate_bars() {
+    const GAP: f64 = 4.0;
+    let track = ThemeData::light().color_scheme.secondary_container;
+    let [(first_tail, _), (second_tail, second_head)] = expected_bars(1100.0);
+    let pieces = [
+        (0.0, second_tail * WIDTH - GAP),
+        (second_head * WIDTH + GAP, first_tail * WIDTH - GAP),
+    ];
+    for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        let mut t = mount_bar(direction, LinearProgressIndicator::new());
+        t.pump_for(ms(1100));
+        let painted: Vec<(f64, f64)> = t
+            .frame()
+            .draw_list()
+            .into_iter()
+            .filter_map(|command| match command.op {
+                DrawOp::Rect { rect, paint } if paint.color == track => {
+                    Some((rect.left(), rect.right()))
+                }
+                _ => None,
+            })
+            .collect();
+        let expected = pieces.map(|(from, to)| match direction {
+            TextDirection::Ltr => (from, to),
+            TextDirection::Rtl => (WIDTH - to, WIDTH - from),
+        });
+        assert_eq!(painted.len(), expected.len(), "{direction:?}: {painted:?}");
+        for (piece, want) in painted.iter().zip(&expected) {
+            assert!(
+                (piece.0 - want.0).abs() < 1e-6 && (piece.1 - want.1).abs() < 1e-6,
+                "{direction:?}: painted {piece:?}, expected {want:?}"
+            );
+        }
+        t.finish_unchecked(RUNS);
+    }
+}
+
 pub fn negative_zero_announces_zero_percent() {
     let mut t = mount_bar(
         TextDirection::Ltr,

@@ -36,7 +36,7 @@ use flui_foundation::geometry::{Axis, Rect};
 use flui_foundation::{CreationSite, Subscription};
 use flui_interaction::focus::{
     FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusScopeNode,
-    FocusTraversalOverrides, KeyEventResult, RectProvider, TraversalEdgeBehavior,
+    FocusTraversalOverrides, FocusTreeError, KeyEventResult, RectProvider, TraversalEdgeBehavior,
 };
 use flui_objects::SubtreeAnchor;
 use flui_platform::input::keyboard::KeyEvent;
@@ -86,6 +86,17 @@ impl ProvidedValue for FocusParent {
     fn update_should_notify(&self, old: &Self) -> bool {
         !Rc::ptr_eq(&self.parent, &old.parent) || self.revision != old.revision
     }
+}
+
+/// Panics for a focus node the focus tree would not take from `widget`: a
+/// usage error, as when the caller gave one [`FocusNode`] to two widgets at
+/// once.
+#[track_caller]
+pub(crate) fn refused_focus_node(widget: &str, error: &FocusTreeError) -> ! {
+    panic!(
+        "{widget} could not host its focus node: {error}. A FocusNode is hosted by one widget at \
+         a time; give each widget its own node"
+    )
 }
 
 /// The node a mounting/reparenting focus node hangs under.
@@ -205,6 +216,12 @@ impl Focus {
     /// attaches, reparents, and detaches it with its lifecycle. Use
     /// [`with_external_node`](Self::with_external_node) when the node must be
     /// the source of truth for all of its attributes.
+    ///
+    /// # Panics
+    ///
+    /// When the widget mounts, if the node is already hosted by another
+    /// widget: a node is hosted by one widget at a time. A rebuild that hands
+    /// a mounted `Focus` such a node keeps the node it hosts, with a warning.
     #[must_use]
     pub fn focus_node(mut self, node: Rc<FocusNode>) -> Self {
         self.config.host_managed(node);
@@ -218,6 +235,12 @@ impl Focus {
     /// attachment lifecycle. Configuration builder methods remain useful
     /// when constructing both modes generically, but their node-attribute
     /// values are intentionally ignored in this mode.
+    ///
+    /// # Panics
+    ///
+    /// When the widget mounts, if the node is already hosted by another
+    /// widget: a node is hosted by one widget at a time. A rebuild that hands
+    /// a mounted `Focus` such a node keeps the node it hosts, with a warning.
     #[must_use]
     #[track_caller]
     pub fn with_external_node(node: Rc<FocusNode>, child: impl IntoView) -> Self {
@@ -659,6 +682,13 @@ impl FocusScope {
 
     /// Use `scope` instead of a widget-owned node — the caller keeps the
     /// handle (`FocusScope.withExternalFocusNode`, `:826-834`).
+    ///
+    /// # Panics
+    ///
+    /// When the scope mounts, if `scope` is already hosted by another widget:
+    /// a node is hosted by one widget at a time. A rebuild that hands a
+    /// mounted `FocusScope` such a scope keeps the one it hosts, with a
+    /// warning.
     #[track_caller]
     pub fn with_external_node(scope: Rc<FocusScopeNode>, child: impl IntoView) -> Self {
         Self {
@@ -806,7 +836,7 @@ impl ViewState<FocusScope> for FocusScopeState {
         self.attachment = Some(
             parent
                 .attach_node(self.scope.as_focus_node())
-                .expect("BUG: FocusScope could not attach to the enclosing focus tree"),
+                .unwrap_or_else(|error| refused_focus_node("FocusScope", &error)),
         );
         self.parent = Some(parent);
         record_action_chain(
@@ -880,14 +910,10 @@ impl ViewState<FocusScope> for FocusScopeState {
         match attachment.replace_node(replacement.as_focus_node()) {
             Ok(replacement_attachment) => self.attachment = Some(replacement_attachment),
             Err(error) => {
-                // Refused before anything changed — a focus listener is
-                // running. Keep the current scope; the next update tries the
-                // replacement again.
-                tracing::warn!(
-                    %error,
-                    "FocusScope kept its scope: the replacement was refused during a focus \
-                     notification"
-                );
+                // Refused before anything changed: a focus listener is
+                // running, or another widget hosts the replacement. Keep the
+                // current scope; the next update tries the replacement again.
+                tracing::warn!(%error, "FocusScope kept its scope: the replacement was refused");
                 self.attachment = Some(attachment);
                 drop((replacement_subscription, replacement_context_registration));
                 return;

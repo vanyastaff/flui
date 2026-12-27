@@ -1173,9 +1173,12 @@ impl NavigatorHandle {
     ///
     /// # Panics
     ///
-    /// Panics if route identity capacity is exhausted. Exhaustion permanently
-    /// refuses further identities. The rejected route and its captures are
-    /// destroyed by the unwind, before any binding or history admission.
+    /// Panics on a Router placement refusal in debug builds, as
+    /// [`push`](Self::push) does: a navigator a [`Router`](crate::Router)
+    /// drives refuses every route here. Also panics if route identity capacity
+    /// is exhausted. Exhaustion permanently refuses further identities. The
+    /// rejected route and its captures are destroyed by the unwind, before any
+    /// binding or history admission.
     pub fn seed_initial<R: NavigatorRoute>(&self, route: R) -> RouteResult<R::Output> {
         if let Some(refusal) = self.placement_refusal(&route) {
             return self.refuse("seed_initial", refusal, route);
@@ -1689,11 +1692,14 @@ impl NavigatorHandle {
             // Forget about this pop, we were disposed in the meantime.
             return PopAnswer::Stayed;
         }
-        if let Some(top) = self.current()
-            && let Some(modal) = self.route_modal(top)
-            && modal.scopes().is_hearing()
-        {
-            return PopAnswer::Busy;
+        if let Some(top) = self.current() {
+            // A page inside a shell may be hearing of a pop that this
+            // navigator was not asked for: its scopes hear this one too.
+            let modal = self.route_modal(top);
+            let pages = self.shared.pages_of_pop(modal.as_ref(), top);
+            if pages.iter().any(|page| page.scopes().is_hearing()) {
+                return PopAnswer::Busy;
+            }
         }
 
         let PopRequest { value, failure } = request;

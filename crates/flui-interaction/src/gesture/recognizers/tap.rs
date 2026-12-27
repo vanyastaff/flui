@@ -492,13 +492,22 @@ impl TapGestureRecognizer {
         }
         if let Some(up) = up {
             if self.is_live(id) {
+                // Once `on_tap_up` begins, a reentrant `cancel()` suppresses
+                // `on_tap` (`cancel_during_up_suppresses_tap`) without firing a
+                // contradictory `on_tap_cancel` after `on_tap_up` already ran.
+                {
+                    let mut sequences = self.sequences.borrow_mut();
+                    if let Some(index) = sequences.index(id) {
+                        sequences.live[index].down_sent = false;
+                    }
+                }
                 run.call(self.callbacks.up(button), |callback| callback(up));
             }
-            if self.is_live(id) {
+            let retired = self.sequences.borrow_mut().remove(id);
+            if retired.is_some() {
+                drop(retired);
                 run.call(self.callbacks.tap(button), |callback| callback(up));
             }
-            let retired = self.sequences.borrow_mut().remove(id);
-            drop(retired);
         }
         drop(member);
         run.finish();
@@ -510,6 +519,22 @@ impl TapGestureRecognizer {
                 self.callbacks.cancel_after_down(&retired),
                 || {
                     retired.member.contact.cancel();
+                },
+                |callback| callback(details),
+            );
+        }
+    }
+    fn bow_out_sequence(&self, id: ContactId, details: TapDetails, up: bool) {
+        let retired = self.sequences.borrow_mut().remove(id);
+        if let Some(retired) = retired {
+            invoke_callback(
+                self.callbacks.cancel_after_down(&retired),
+                || {
+                    if up {
+                        retired.member.contact.finish(ContactEnd::Withdrawn);
+                    } else {
+                        retired.member.contact.withdraw();
+                    }
                 },
                 |callback| callback(details),
             );
@@ -641,26 +666,32 @@ impl GestureRecognizer for TapGestureRecognizer {
                     .measured_travel(dispatch)
                     .any(|travel| snapshot.settings.exceeds_hit_slop(snapshot.kind, travel))
                 {
-                    self.cancel_sequence(member.sequence, details);
+                    self.bow_out_sequence(member.sequence, details, false);
                 } else {
-                    invoke_callback(
-                        self.callbacks.on_tap_move.clone(),
-                        || {},
-                        |callback| callback(details),
-                    );
+                    let is_primary = {
+                        let sequences = self.sequences.borrow();
+                        sequences
+                            .index(member.sequence)
+                            .is_some_and(|index| sequences.live[index].button == TapButton::Primary)
+                    };
+                    if is_primary {
+                        invoke_callback(
+                            self.callbacks.on_tap_move.clone(),
+                            || {},
+                            |callback| callback(details),
+                        );
+                    }
                 }
             }
             PointerEvent::Up(_) => {
-                let Some(button) = Self::button(dispatch.local) else {
-                    return;
-                };
+                let button = Self::button(dispatch.local);
                 let mismatch = {
                     let mut sequences = self.sequences.borrow_mut();
                     let Some(index) = sequences.index(member.sequence) else {
                         return;
                     };
                     let sequence = &mut sequences.live[index];
-                    if sequence.button == button {
+                    if button == Some(sequence.button) {
                         sequence.up = Some(TapUpDetails {
                             global_position: details.global_position,
                             local_position: details.local_position,
@@ -675,10 +706,17 @@ impl GestureRecognizer for TapGestureRecognizer {
                     }
                 };
                 if mismatch {
-                    self.cancel_sequence(member.sequence, details);
+                    self.bow_out_sequence(member.sequence, details, true);
                 } else {
-                    member.contact.finish(ContactEnd::Contending);
-                    self.deliver_if_won(member.sequence);
+                    let mut first = caught(|| {
+                        let _ = member.contact.finish(ContactEnd::Contending);
+                    });
+                    keep_first(
+                        &mut first,
+                        caught(|| self.deliver_if_won(member.sequence)),
+                        "tap up delivery",
+                    );
+                    finish_containment(first, std::thread::panicking());
                 }
             }
             PointerEvent::Cancel(_) => self.cancel_sequence(
@@ -710,7 +748,12 @@ impl GestureRecognizer for TapGestureRecognizer {
                 invoke_callback(
                     self.callbacks.cancel_after_down(&sequence),
                     || {
-                        sequence.member.contact.cancel();
+                        let entry = sequence.member.entry.borrow_mut().take();
+                        if sequence.member.contact.cancel().is_none()
+                            && let Some(entry) = entry
+                        {
+                            super::callback_containment::withdraw_cancelled(&entry, &self.arena);
+                        }
                     },
                     |callback| {
                         callback(TapDetails {

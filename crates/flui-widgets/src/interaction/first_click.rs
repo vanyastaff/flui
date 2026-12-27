@@ -26,8 +26,14 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_rende
 /// `WM_MOUSEACTIVATE` could swallow it with `MA_ACTIVATEANDEAT`; FLUI does not), so the
 /// widget changes nothing there.
 ///
-/// ```ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::FirstClick;
+/// # let toolbar_button = SizedBox::new(32.0, 32.0);
+/// # let _ = {
 /// FirstClick::new().child(toolbar_button)
+/// # };
 /// ```
 #[derive(Clone, Debug)]
 pub struct FirstClick {

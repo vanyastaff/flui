@@ -634,6 +634,37 @@ pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it
     );
 }
 
+/// On a platform that takes a drag over as it starts, the feedback is not shown beside the image the
+/// system draws, though the finger that lifted the card has not moved.
+///
+/// Red-check: remove the feedback only on a later move, and it stays until the system's drag ends.
+pub(crate) fn a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window() {
+    let shared = shared();
+    shared.trigger.set(DragTrigger::LongPress);
+    shared.allowed.set(AllowedActions::new(
+        TransferActions::MOVE,
+        TransferActions::COPY,
+    ));
+    let mut laid = mount(&shared);
+    laid.window().os_drags().start_with_the_drag();
+    let pointer = flui_interaction::ids::PointerId::try_from(43).expect("nonzero contact");
+    let position = flui_foundation::geometry::Offset::new(100.0, 30.0);
+    let down = make_down_event_for_id(pointer, position, PointerKind::Touch).expect("a contact");
+    laid.dispatch_pointer_event(&down);
+    laid.pump_for(Duration::from_secs(1));
+    settle(&mut laid);
+    assert_eq!(laid.window().os_drags().started().len(), 1);
+    assert!(laid.find_text("feedback").is_none());
+    laid.window()
+        .os_drags()
+        .finish(OsDragEnd::Dropped(TransferActions::COPY));
+    settle(&mut laid);
+    assert_eq!(
+        shared.log.borrow().last().map(String::as_str),
+        Some("end Alice Dropped { action: TransferActions(COPY) }")
+    );
+}
+
 /// Escape cancels a drag in its window before focus sees the key: the target
 /// it was over is left, the source hears it was cancelled, and the release
 /// that follows drops nothing.

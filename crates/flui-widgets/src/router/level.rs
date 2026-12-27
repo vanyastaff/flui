@@ -68,13 +68,13 @@ impl<R: Routable> LevelHost<R> for RootLevel<R> {
 pub(super) trait RunRouter {
     fn runs(&self) -> &RefCell<FxHashMap<RunKey, RunRecord>>;
 
-    /// The route of each entry of `run`, bottom to top.
+    /// The route of each entry of `run`, bottom to top, parked ones included.
     fn routes_in(&self, run: RunKey) -> Vec<RouteValue>;
 
-    /// The route of the bottom entry of `run`.
+    /// The route of the bottom entry of `run`, a parked one included.
     fn bottom_of(&self, run: RunKey) -> Option<RouteValue>;
 
-    /// The key of each entry of `run`, bottom to top.
+    /// The key of each entry of `run`, bottom to top, parked ones included.
     fn keys_in(&self, run: RunKey) -> Vec<EntryKey>;
 
     /// See [`RouterShared::editable`].
@@ -141,21 +141,22 @@ impl<R: Routable> RunRouter for RouterShared<R> {
     }
 
     fn routes_in(&self, run: RunKey) -> Vec<RouteValue> {
-        let stack = self.stack.borrow();
-        let held = stack.iter().filter(|entry| entry.runs.contains(&run));
-        held.map(|entry| Rc::clone(&entry.route) as RouteValue)
-            .collect()
+        let held = self.entries_in(run).into_iter();
+        held.map(|entry| entry.route as RouteValue).collect()
     }
 
     fn bottom_of(&self, run: RunKey) -> Option<RouteValue> {
-        let stack = self.stack.borrow();
-        let bottom = stack.iter().find(|entry| entry.runs.contains(&run))?;
-        Some(Rc::clone(&bottom.route) as RouteValue)
+        let bottom = {
+            let stack = self.stack.borrow();
+            let bottom = stack.iter().find(|entry| entry.runs.contains(&run));
+            bottom.map(|bottom| Rc::clone(&bottom.route))
+        };
+        let bottom = bottom.or_else(|| Some(self.entries_in(run).into_iter().next()?.route));
+        Some(bottom? as RouteValue)
     }
 
     fn keys_in(&self, run: RunKey) -> Vec<EntryKey> {
-        let stack = self.stack.borrow();
-        let held = stack.iter().filter(|entry| entry.runs.contains(&run));
+        let held = self.entries_in(run).into_iter();
         held.map(|entry| entry.key).collect()
     }
 
@@ -249,6 +250,13 @@ pub(super) trait NestedValue {
     /// is in: both are one `#[nest]` variant with one printed prefix. A
     /// prefix with parameters is printed; one without is not.
     fn continues(&self, other: &dyn NestedValue) -> bool;
+
+    /// The branch the child is of, when this value's variant keeps a stack per
+    /// branch.
+    fn branch(&self) -> Option<usize>;
+
+    /// Whether this value's location is `/`, with no query.
+    fn is_root(&self) -> bool;
 }
 
 impl<T: Routable> NestedValue for T {
@@ -266,5 +274,13 @@ impl<T: Routable> NestedValue for T {
                 std::mem::discriminant(other) == site.variant() && site.same_prefix(other, self)
             })
         })
+    }
+
+    fn branch(&self) -> Option<usize> {
+        self.__nest_site().and_then(|site| site.branch(self))
+    }
+
+    fn is_root(&self) -> bool {
+        self.to_path() == RoutePath::root()
     }
 }

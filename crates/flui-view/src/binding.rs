@@ -828,8 +828,11 @@ impl WidgetsBinding {
     ///
     /// # Panics
     ///
-    /// In debug mode, panics if called while already building dirty elements
-    /// (to catch accidental frame scheduling during build).
+    /// Panics, in debug and release builds alike, while the element tree is
+    /// already lent out: called again from inside a frame's build (a build
+    /// callback included), or from inside a
+    /// [`with_element_tree`](Self::with_element_tree) or
+    /// [`with_element_tree_mut`](Self::with_element_tree_mut) closure.
     pub fn draw_frame(&self) {
         self.draw_frame_impl(BuildPass::FrameEntry, || {});
     }

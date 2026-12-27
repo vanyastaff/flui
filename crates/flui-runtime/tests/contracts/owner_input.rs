@@ -516,7 +516,8 @@ fn pending_metrics_do_not_cross_ordered_operations() {
 }
 
 /// A pointer that leaves the window ends the hover under it and asks for the frame that paints it,
-/// though the region that hears of it panics. A window that has begun closing hears nothing.
+/// though the region that hears of it panics.
+/// A window that has begun closing hears nothing.
 ///
 /// Red-check: let the panic past the redraw request, and no wake follows; look at no close, and
 /// the closing window's region hears its leave.
@@ -554,11 +555,29 @@ fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
             .expect("the root attaches");
         let mut sink =
             crate::motion_tracks::Cadences(Vec::new(), flui_runtime::sink::TracksDrawn::OnCadence);
-        let _ = runtime.pump(&mut clock.clone(), &mut sink);
+        let address = PresentationAddress {
+            ui_runtime_id: runtime.id(),
+            presentation_id: runtime.presentation_id(),
+        };
+        let hover = |runtime: &UiRuntime, inside| {
+            runtime.enter(|runtime| {
+                runtime.apply_window_observation(
+                    address,
+                    WindowObservation::Hover(inside),
+                    &|_| {},
+                );
+            });
+        };
         let over = make_move_event(Offset::new(10.0, 10.0), PointerKind::Mouse);
         let over = PlatformInput::Pointer(over.expect("a finite position"));
-        runtime.enter(|runtime| runtime.handle_input_addressed(runtime.presentation_id(), over));
+        let send = |runtime: &UiRuntime| {
+            let over = over.clone();
+            runtime.enter(|runtime| runtime.handle_input_addressed(address.presentation_id, over));
+        };
+        let _ = runtime.pump(&mut clock.clone(), &mut sink);
+        send(&runtime);
         let _ = runtime.pump(&mut clock, &mut sink);
+        hover(&runtime, true);
         assert_eq!(*heard.borrow(), ["enter"]);
 
         if closing {
@@ -566,14 +585,8 @@ fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
         }
         heard.borrow_mut().clear();
         asked.store(false, Ordering::Relaxed);
-        let address = PresentationAddress {
-            ui_runtime_id: runtime.id(),
-            presentation_id: runtime.presentation_id(),
-        };
         let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            runtime.enter(|runtime| {
-                runtime.apply_window_observation(address, WindowObservation::Hover(false), &|_| {});
-            });
+            hover(&runtime, false);
         }));
         assert_eq!(left.is_err(), !closing, "closing: {closing}");
         let expected: &[&str] = if closing { &[] } else { &["exit"] };
