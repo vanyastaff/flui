@@ -875,6 +875,13 @@ fn update_lazy_child<K: LazyKey>(
     if replaced {
         resident.child = now;
         queue_build(now, RebuildReason::ChildListChange, scope);
+    } else if let Some(key) = view.key()
+        && key.is_global_key()
+    {
+        // Keeping a keyed item in place declares its key in this frame, as a dense parent's
+        // keeping does (ADR-0050 §2): another parent that mounts an element under the key in the
+        // same frame is then a duplicate. The error view that replaces a failed update has no key.
+        scope.owner.reserve_global_key(scope.host, now, key);
     }
     // An update that skipped its rebuild left the child clean, and a clean child is not queued.
     let dirty = scope

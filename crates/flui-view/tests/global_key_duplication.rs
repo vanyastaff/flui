@@ -706,6 +706,107 @@ fn a_key_moves_between_lazy_lists_without_a_report() {
     }
 }
 
+/// A lazy list that goes through its items and keeps a keyed item in place declares its key in
+/// that frame, as a parent that keeps its keyed child in place does: another list that mounts a
+/// view of another type by the same key in that frame is reported, whichever is served first.
+///
+/// Red-check: update a kept item without declaring its key (no report, two elements under one
+/// key).
+#[test]
+fn a_key_kept_in_place_by_a_lazy_list_and_mounted_elsewhere_is_reported() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{LazyList, LazyViewport};
+
+    let key = GlobalKey::new();
+    // A new delegate each time, so the list goes through its items again.
+    let holder = || {
+        let key = key.clone();
+        list_of(1, move |_| {
+            Keyed {
+                key: key.clone(),
+                tag: 1,
+            }
+            .boxed()
+        })
+    };
+    let leaf = || {
+        let key = key.clone();
+        list_of(1, move |_| KeyedLeaf { key: key.clone() }.boxed())
+    };
+    let empty = || list_of(0, |_| unreachable!("the list has no items"));
+    for holder_is_first in [true, false] {
+        let page = |holder, other| LazyViewport {
+            slivers: if holder_is_first {
+                vec![holder, other]
+            } else {
+                vec![other, holder]
+            },
+        };
+        let mut lists = LazyList::over(&page(holder(), empty()));
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+        let kept = lists.residents_of(usize::from(!holder_is_first));
+        assert_eq!(kept.len(), 1, "the holder shows its item");
+
+        lists.show(&page(holder(), leaf()));
+        assert_eq!(
+            lists.residents_of(usize::from(!holder_is_first))[0].1,
+            kept[0].1,
+            "the holder kept its item in place"
+        );
+        lists.owner.finalize_tree(&mut lists.tree);
+        let reports = lists.owner.take_global_key_diagnostics();
+        assert_eq!(
+            reports.len(),
+            1,
+            "holder first: {holder_is_first}: {reports:?}"
+        );
+        assert_ne!(reports[0].first_parent, reports[0].second_parent);
+    }
+}
+
+/// A lazy list that keeps a keyed item in place and gives it up later in the same frame lets
+/// another list take it: its earlier declaration is no claim at the frame's end.
+#[test]
+fn a_kept_lazy_item_given_up_later_in_the_frame_moves_without_a_report() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{LazyList, LazyViewport};
+
+    let key = GlobalKey::new();
+    let holder = || {
+        let key = key.clone();
+        list_of(1, move |_| {
+            Keyed {
+                key: key.clone(),
+                tag: 1,
+            }
+            .boxed()
+        })
+    };
+    let empty = || list_of(0, |_| unreachable!("the list has no items"));
+    for holder_is_first in [true, false] {
+        let page = |first, second| LazyViewport {
+            slivers: if holder_is_first {
+                vec![first, second]
+            } else {
+                vec![second, first]
+            },
+        };
+        let mut lists = LazyList::over(&page(holder(), empty()));
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+
+        // Kept in place, then given up to the other list, before the frame ends.
+        lists.show(&page(holder(), empty()));
+        lists.show(&page(empty(), holder()));
+        assert_eq!(lists.residents_of(usize::from(!holder_is_first)), []);
+        assert_eq!(lists.residents_of(usize::from(holder_is_first)).len(), 1);
+        lists.owner.finalize_tree(&mut lists.tree);
+        let reports = lists.owner.take_global_key_diagnostics();
+        assert_eq!(reports, [], "holder first: {holder_is_first}");
+    }
+}
+
 /// A list robbed of the element that goes by a key, which builds a view of another type by the same
 /// key in that frame, has made one mistake with the list that robbed it.
 #[test]
