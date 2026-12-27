@@ -3834,6 +3834,58 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
     t.finish();
 }
 
+/// A field lays its line out at the alignment it is given, and a rebuild with
+/// another moves the caret of the same field: an empty field's caret stands
+/// where its line would start, at the right edge for `End`, in the middle for
+/// `Center` and at the left edge for `Start`, left to right.
+///
+/// Red-check: leave the alignment out of the render view's update, and the
+/// caret stays at the right edge after the rebuild.
+pub(crate) fn a_field_lays_its_line_out_at_the_alignment_it_is_given() {
+    use flui_painting::typography::TextAlign;
+
+    let controller = TextEditingController::new();
+    let focus = FocusNode::with_debug_label("aligned field");
+    let field = |align| {
+        named_field(EditableText::new(controller.clone(), Rc::clone(&focus)).text_align(align))
+    };
+    let caret_x = |t: &mut Tester| {
+        let (_, (render, x)) = t
+            .frame()
+            .read_all::<RenderEditable, (TextAlign, f64)>(|editable| {
+                (editable.text_align(), editable.caret_offset().dx)
+            })
+            .into_iter()
+            .next()
+            .expect("a mounted EditableText always has a RenderEditable");
+        (render, x)
+    };
+
+    let mut t = Tester::mount(field(TextAlign::End));
+    let (align, x) = caret_x(&mut t);
+    assert_eq!(align, TextAlign::End);
+    assert!(
+        x > 700.0,
+        "an end-aligned empty line starts at the right edge, the caret at {x}"
+    );
+
+    t.replace_root(field(TextAlign::Center));
+    let (align, x) = caret_x(&mut t);
+    assert_eq!(align, TextAlign::Center, "the rebuild reaches the field");
+    assert!(
+        (300.0..500.0).contains(&x),
+        "a centred empty line starts in the middle, the caret at {x}"
+    );
+
+    t.replace_root(field(TextAlign::Start));
+    let (_, x) = caret_x(&mut t);
+    assert!(
+        x < 10.0,
+        "a start-aligned empty line starts at the left edge, the caret at {x}"
+    );
+    t.finish();
+}
+
 /// Left and Right step the caret toward the side of the line they name: in a
 /// left-to-right field Left steps toward the text's start, in a right-to-left
 /// field, whose start is on the right, toward its end, by character or, with

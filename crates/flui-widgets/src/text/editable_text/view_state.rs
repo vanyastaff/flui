@@ -553,6 +553,7 @@ impl ViewState<EditableText> for EditableTextState {
                 .or_else(|| DefaultSelectionStyle::maybe_of(ctx))
                 .unwrap_or_default(),
             text_style: view.text_style.clone(),
+            text_align: view.text_align,
             obscure_text: view.obscure_text,
             obscuring_character: view.obscuring_character,
             semantics: view.field_semantics.clone(),
