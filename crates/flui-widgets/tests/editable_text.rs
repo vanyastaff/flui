@@ -3916,6 +3916,34 @@ pub(crate) fn the_raw_fields_pass_their_alignment_on() {
     }
 }
 
+/// A read-only field tells assistive technology that it takes no value: it offers no action
+/// that sets its value, while an editable one does, and both can be focused.
+pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
+    use flui_protocol::wire::ActionName;
+    use flui_protocol::wire::Role;
+    use flui_testing::scenario::find;
+
+    for read_only in [false, true] {
+        let field = EditableText::new(
+            TextEditingController::with_text("abc"),
+            FocusNode::with_debug_label("field"),
+        )
+        .read_only(read_only);
+        let mut t = Tester::mount(named_field(field));
+        let actions = t.read(&find::role(Role::TextInput)).actions;
+        assert_eq!(
+            actions.contains(&ActionName::SetValue),
+            !read_only,
+            "read-only {read_only}: {actions:?}"
+        );
+        assert!(
+            actions.contains(&ActionName::Focus),
+            "read-only {read_only}: the field can still be focused"
+        );
+        t.finish();
+    }
+}
+
 /// Left and Right step the caret toward the side of the line they name: in a
 /// left-to-right field Left steps toward the text's start, in a right-to-left
 /// field, whose start is on the right, toward its end, by character or, with

@@ -145,10 +145,16 @@ impl ViewState<EditableText> for EditableTextState {
         let cursor_area_alive_for_focus = Rc::clone(&self.cursor_area_alive);
         let platform_selection = Rc::clone(&self.platform_selection);
         let handles_for_platform = Rc::downgrade(&self.touch_handles);
+        let read_only_for_focus = Rc::clone(&self.read_only);
         let ime_focus_transition: ImeFocusTransition = Rc::new(move |now_focused| {
             let Some(handle) = &ime_handle_for_focus else {
                 return;
             };
+            // A field that takes no edit asks for no input method, so no
+            // keyboard opens and nothing composes into it.
+            if now_focused && read_only_for_focus.get() {
+                return;
+            }
             if now_focused {
                 // Fresh per-attach state (ADR-0030): `last_sent` resets
                 // so a brand-new IME session always gets its first rect
@@ -339,6 +345,16 @@ impl ViewState<EditableText> for EditableTextState {
         // reconciled below, once the controller is the replacement's too, so
         // no backend sees the new flag with the old controller's text.
         let mut reclaim = was_obscured != new_view.obscure_text;
+        // A focused field that turns read-only lets its input method go, and
+        // one that turns editable asks for it.
+        let was_read_only = self.read_only.replace(new_view.read_only);
+        if was_read_only != new_view.read_only
+            && self.observed_focus_node.borrow().has_primary_focus()
+            && let Some(transition) = self.ime_focus_transition.clone()
+        {
+            calls.run(|| transition(false));
+            calls.run(|| transition(true));
+        }
         let was_text_input = self.text_input.replace(new_view.text_input);
         let was_lines = self.lines.replace(new_view.shown_lines());
         if (was_obscured != new_view.obscure_text
@@ -557,6 +573,7 @@ impl ViewState<EditableText> for EditableTextState {
                 .unwrap_or_default(),
             text_style: view.text_style.clone(),
             text_align: view.text_align,
+            read_only: view.read_only,
             obscure_text: view.obscure_text,
             obscuring_character: view.obscuring_character,
             semantics: view.field_semantics.clone(),
