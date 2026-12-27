@@ -153,6 +153,12 @@ impl RawTextFormField {
     }
 
     /// Use a caller-owned focus node.
+    ///
+    /// # Panics
+    ///
+    /// When the widget mounts, or a rebuild hands it the node, if the node is
+    /// already hosted by another widget: a node is hosted by one widget at a
+    /// time.
     #[must_use]
     pub fn focus_node(mut self, focus_node: Rc<FocusNode>) -> Self {
         self.config.focus_node = Some(focus_node);
