@@ -164,8 +164,21 @@ impl RenderEditable {
     /// Sets the text alignment (builder form).
     #[must_use]
     pub fn with_text_align(mut self, align: TextAlign) -> Self {
-        self.text.set_text_align(align);
+        let _ = self.text.set_text_align(align);
         self
+    }
+
+    /// Aligns each line within the field's width: where an empty line, and so
+    /// its caret, starts. A change relays out and describes the text again,
+    /// whose rects move with it.
+    pub fn set_text_align(&mut self, align: TextAlign) -> flui_rendering::RenderUpdateImpact {
+        reshaped(self.text.set_text_align(align))
+    }
+
+    /// How each line is aligned within the field's width.
+    #[must_use]
+    pub fn text_align(&self) -> TextAlign {
+        self.text.text_align()
     }
 
     /// Replace the inherited sizing authority, or restore it with `None`.
@@ -1272,5 +1285,42 @@ fn reshaped(changed: bool) -> flui_rendering::RenderUpdateImpact {
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     } else {
         flui_rendering::RenderUpdateImpact::NONE
+    }
+}
+
+#[cfg(test)]
+mod align_tests {
+    use super::*;
+    use flui_rendering::RenderUpdateImpact;
+
+    #[test]
+    fn a_new_alignment_relays_out_and_the_same_one_changes_nothing() {
+        for lines in [FieldLines::ONE, FieldLines::many(..)] {
+            let mut field = RenderEditable::new("a line", TextStyle::default(), TextDirection::Ltr)
+                .with_lines(lines, None);
+            assert_eq!(field.text_align(), TextAlign::Start, "{lines:?}");
+            assert_eq!(
+                field.set_text_align(TextAlign::End),
+                RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS,
+                "{lines:?}"
+            );
+            assert_eq!(field.text_align(), TextAlign::End, "{lines:?}");
+            assert_eq!(
+                field.set_text_align(TextAlign::End),
+                RenderUpdateImpact::NONE,
+                "{lines:?}"
+            );
+            let other = if lines == FieldLines::ONE {
+                FieldLines::many(..)
+            } else {
+                FieldLines::ONE
+            };
+            let _ = field.set_lines(other, None);
+            assert_eq!(
+                field.text_align(),
+                TextAlign::End,
+                "{lines:?}: kept across lines"
+            );
+        }
     }
 }
