@@ -5,6 +5,8 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+#[path = "absorb.rs"]
+mod absorb;
 #[path = "actionability.rs"]
 mod actionability;
 #[path = "agent_tree.rs"]

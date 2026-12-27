@@ -435,8 +435,9 @@ callbacks before detaching from the parent. Curves and mappings are owned by eac
 retire with it. No combinator demands `Debug` or `Clone` of a mapping, curve or value; only
 cloning the observer clones the mapping.
 
-- `CurvedAnimation` shares the run's entering direction in a `Cell`. A direction change during
-  the run keeps the chosen curve; a resting status clears it so the next run picks again.
+- `CurvedAnimation` shares the direction its run entered in through a `Cell`. A direction change
+  during the run keeps the chosen curve, and so does a rest, or a run stopped between the bounds
+  would jump to the other curve; the next run picks again.
 - `ReverseAnimation` mirrors value and status. `ProxyAnimation` clones its parent under the read
   guard and queries it after release, so a custom animation may replace the parent from
   `value()` or `status()`.
