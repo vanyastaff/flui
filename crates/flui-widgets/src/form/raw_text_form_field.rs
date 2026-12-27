@@ -144,6 +144,14 @@ impl RawTextFormField {
         self
     }
 
+    /// Let the input be focused, selected and copied but not changed (default
+    /// `false`); see [`EditableText::read_only`](crate::EditableText::read_only).
+    #[must_use]
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.config.read_only = read_only;
+        self
+    }
+
     /// How many lines the input shows (default [`FieldLines::ONE`]); see
     /// [`EditableText::lines`](crate::EditableText::lines).
     #[must_use]
@@ -233,6 +241,7 @@ impl ViewState<RawTextFormField> for RawTextFormFieldState {
             let mut field = RawTextField::new(input.controller.clone())
                 .obscure_text(input.obscure_text)
                 .text_align(input.text_align)
+                .read_only(input.read_only)
                 .lines(input.lines)
                 .text_input(input.text_input)
                 .enabled(input.enabled)
