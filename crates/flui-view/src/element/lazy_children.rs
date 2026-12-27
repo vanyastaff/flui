@@ -813,6 +813,12 @@ impl<K: fmt::Debug> From<ChildContext<K>> for String {
 /// Removes a child the map no longer names, with everything under it. A keyed descendant waits in
 /// the inactive queue for a retake in the same frame.
 fn evict_child<K: LazyKey>(resident: Resident<K>, scope: &mut ServiceScope<'_, '_>) {
+    // The host gives the child up: a claim it made on the child's key earlier in the frame goes,
+    // so another parent may take the child from the inactive queue.
+    scope
+        .owner
+        .global_key_reservations
+        .note_band_release(scope.host, resident.child);
     scope
         .tree
         .remove_subtree(resident.child, scope.owner, SubtreeRemoval::DeactivateKeyed);

@@ -604,6 +604,7 @@ fn two_lazy_lists_that_hold_one_key_are_reported_once_a_frame() {
         })
     };
     let page = LazyViewport {
+        pixels: 0.0,
         slivers: vec![list(1), list(2)],
     };
     let mut lists = LazyList::over(&page);
@@ -688,6 +689,7 @@ fn a_key_moves_between_lazy_lists_without_a_report() {
         })
     };
     let page = |first: &[usize], second: &[usize]| LazyViewport {
+        pixels: 0.0,
         slivers: vec![list(first), list(second)],
     };
     for (before, after) in [
@@ -736,6 +738,7 @@ fn a_key_kept_in_place_by_a_lazy_list_and_mounted_elsewhere_is_reported() {
     let empty = || list_of(0, |_| unreachable!("the list has no items"));
     for holder_is_first in [true, false] {
         let page = |holder, other| LazyViewport {
+            pixels: 0.0,
             slivers: if holder_is_first {
                 vec![holder, other]
             } else {
@@ -786,6 +789,7 @@ fn a_kept_lazy_item_given_up_later_in_the_frame_moves_without_a_report() {
     let empty = || list_of(0, |_| unreachable!("the list has no items"));
     for holder_is_first in [true, false] {
         let page = |first, second| LazyViewport {
+            pixels: 0.0,
             slivers: if holder_is_first {
                 vec![first, second]
             } else {
@@ -805,6 +809,167 @@ fn a_kept_lazy_item_given_up_later_in_the_frame_moves_without_a_report() {
         let reports = lists.owner.take_global_key_diagnostics();
         assert_eq!(reports, [], "holder first: {holder_is_first}");
     }
+}
+
+/// A lazy item as tall as the list's extent, so a list's band holds only some of its items.
+#[derive(Clone)]
+struct Row20;
+
+impl flui_view::RenderView for Row20 {
+    type Protocol = flui_rendering::protocol::BoxProtocol;
+    type RenderObject = flui_objects::RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        flui_objects::RenderSizedBox::new(None, Some(crate::lazy_update_containment::ITEM_EXTENT))
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> flui_rendering::RenderUpdateImpact {
+        flui_rendering::RenderUpdateImpact::NONE
+    }
+}
+
+impl View for Row20 {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// A [`Row20`] under a `GlobalKey`.
+#[derive(Clone)]
+struct KeyedRow20 {
+    key: GlobalKey<KeyedState>,
+}
+
+impl StatelessView for KeyedRow20 {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row20.boxed()
+    }
+}
+
+impl View for KeyedRow20 {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.key)
+    }
+}
+
+/// An item under a key that scrolls out of one lazy list's band while the same key scrolls into
+/// another's, in one frame and with no new delegate, moves without a report, scrolling down and
+/// scrolling up.
+///
+/// Red-check: keep the claim of an item the band evicts (one report).
+#[test]
+fn a_key_scrolled_from_one_lazy_list_into_another_moves_without_a_report() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{ITEM_EXTENT, LazyList, LazyViewport};
+
+    // 40 items of 20 px each: one list spans 800 px, more than a 200 px viewport and its band.
+    const COUNT: usize = 40;
+    let key = GlobalKey::new();
+    let keyed_at = |at: usize| {
+        let key = key.clone();
+        list_of(COUNT, move |index| {
+            if index == at {
+                KeyedRow20 { key: key.clone() }.boxed()
+            } else {
+                Row20.boxed()
+            }
+        })
+    };
+    // The upper list holds the key at its top, the lower at its bottom.
+    let (upper, lower) = (keyed_at(0), keyed_at(COUNT - 1));
+    let page = |pixels| LazyViewport {
+        pixels,
+        slivers: vec![upper.clone(), lower.clone()],
+    };
+    let bottom = 2.0 * COUNT as f64 * ITEM_EXTENT - 200.0;
+    let holds = |lists: &LazyList, place: usize, index: usize| {
+        lists
+            .residents_of(place)
+            .iter()
+            .any(|&(at, _, _)| at == index)
+    };
+    for (from, to) in [(bottom, 0.0), (0.0, bottom)] {
+        let mut lists = LazyList::over(&page(0.0));
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+        lists.show(&page(from));
+        lists.owner.finalize_tree(&mut lists.tree);
+        assert_eq!(lists.owner.take_global_key_diagnostics(), [], "at {from}");
+        let held_by_upper = from == 0.0;
+        assert_eq!(
+            (holds(&lists, 0, 0), holds(&lists, 1, COUNT - 1)),
+            (held_by_upper, !held_by_upper),
+            "at {from}, one list shows the keyed item"
+        );
+
+        lists.show(&page(to));
+        assert_eq!(
+            (holds(&lists, 0, 0), holds(&lists, 1, COUNT - 1)),
+            (!held_by_upper, held_by_upper),
+            "at {to}, the other list shows it"
+        );
+        lists.owner.finalize_tree(&mut lists.tree);
+        let reports = lists.owner.take_global_key_diagnostics();
+        assert_eq!(reports, [], "from {from} to {to}");
+    }
+}
+
+/// A lazy list that keeps a keyed item in place as it goes through its items, and then evicts it
+/// by its band in the same frame, gives its claim up with the item: another list that mounts the
+/// key in that frame takes the element without a report.
+///
+/// Red-check: keep the claim of an evicted item (one report).
+#[test]
+fn a_kept_item_its_band_evicts_in_the_same_frame_is_no_claim() {
+    use crate::interrupted_lazy_service::list_of;
+    use crate::lazy_update_containment::{ITEM_EXTENT, LazyList, LazyViewport};
+
+    const COUNT: usize = 40;
+    let key = GlobalKey::new();
+    // A new delegate each time, so a list goes through its items again.
+    let keyed_at = |at: usize| {
+        let key = key.clone();
+        list_of(COUNT, move |index| {
+            if index == at {
+                KeyedRow20 { key: key.clone() }.boxed()
+            } else {
+                Row20.boxed()
+            }
+        })
+    };
+    let page = |pixels| LazyViewport {
+        pixels,
+        slivers: vec![keyed_at(0), keyed_at(COUNT - 1)],
+    };
+    let bottom = 2.0 * COUNT as f64 * ITEM_EXTENT - 200.0;
+    let mut lists = LazyList::over(&page(0.0));
+    lists.owner.finalize_tree(&mut lists.tree);
+    assert_eq!(lists.owner.take_global_key_diagnostics(), []);
+
+    // New delegates and a scroll in one frame: the upper list goes through its items and keeps
+    // the keyed one, then its band lets it go, and the lower list mounts the key.
+    lists.show(&page(bottom));
+    let shows_key = |lists: &LazyList, place: usize, index: usize| {
+        lists
+            .residents_of(place)
+            .iter()
+            .any(|&(at, _, _)| at == index)
+    };
+    assert!(!shows_key(&lists, 0, 0), "the upper list let the item go");
+    assert!(shows_key(&lists, 1, COUNT - 1), "the lower list shows it");
+    lists.owner.finalize_tree(&mut lists.tree);
+    assert_eq!(lists.owner.take_global_key_diagnostics(), []);
 }
 
 /// A list robbed of the element that goes by a key, which builds a view of another type by the same
@@ -829,6 +994,7 @@ fn a_robbed_list_that_uses_its_key_again_is_reported_once() {
     let empty = || list_of(0, |_| unreachable!("the list has no items"));
     for robbed_is_first in [true, false] {
         let page = |robbed, other| LazyViewport {
+            pixels: 0.0,
             slivers: if robbed_is_first {
                 vec![robbed, other]
             } else {
