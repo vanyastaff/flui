@@ -851,6 +851,14 @@ pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
     }
 }
 
+/// Whether Ctrl/Cmd+Z goes unconsumed by the focused field of `harness`.
+fn unconsumed_undo(harness: &crate::common::harness::Harness) -> bool {
+    !harness
+        .focus_manager()
+        .dispatch_key_event(&chord("z", command()))
+        .is_handled()
+}
+
 /// A key event for the named key `key`.
 fn named_key(key: flui_interaction::events::NamedKey) -> KeyEvent {
     KeyEventBuilder::new(Code::Tab)
@@ -862,7 +870,8 @@ fn named_key(key: flui_interaction::events::NamedKey) -> KeyEvent {
 
 /// A read-only field of many lines takes the focus and lets its text be selected and copied,
 /// and takes no edit: a typed letter, Backspace and Delete are left to its ancestors, Enter
-/// breaks no line, a cut, a paste and an undo do nothing, and it asks for no input method. Made editable while it holds the
+/// breaks no line, a cut, a paste and an undo do nothing, it draws no caret and it asks for
+/// no input method. Made editable while it holds the
 /// focus, it asks for one and types again; made read-only again, it lets the input method go.
 ///
 /// Red-check: drop the read-only check from the key handler, and the letter is typed.
@@ -876,6 +885,10 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
             .lines(flui_widgets::FieldLines::many(..))
             .read_only(read_only)
     };
+    assert!(
+        format!("{:?}", field(true)).contains("read_only: true"),
+        "its debug form names the mode"
+    );
     let mut harness = crate::common::harness::mount_with_ime(field(true));
     let _ = node.request_focus();
     harness.tick();
@@ -887,6 +900,10 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
         harness.active_text_store().is_none(),
         "it asks for no input method"
     );
+    let caret_drawn = |harness: &crate::common::harness::Harness| {
+        crate::editable_text_platform_selection::drawn(harness).0
+    };
+    assert!(!caret_drawn(&harness), "it draws no caret");
 
     let keys = harness.focus_manager();
     let unconsumed = |event: KeyEvent| !keys.dispatch_key_event(&event).is_handled();
@@ -921,6 +938,7 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
         harness.active_text_store().is_some(),
         "made editable, it asks for one"
     );
+    assert!(caret_drawn(&harness), "made editable, it draws its caret");
     let keys = harness.focus_manager();
     controller.set_caret_byte_offset(3);
     assert!(
@@ -930,6 +948,21 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
     assert_eq!(controller.text(), "abcd");
 
     harness.swap_root(field(true));
+    assert!(
+        unconsumed_undo(&harness),
+        "read-only, an undo of the typed letter is off"
+    );
+    assert_eq!(controller.text(), "abcd");
+
+    // A field that does not hold the focus asks for no input method when it is made editable.
+    node.unfocus();
+    harness.tick();
+    harness.swap_root(field(false));
+    harness.tick();
+    assert!(
+        harness.active_text_store().is_none(),
+        "made editable without the focus, it asks for none"
+    );
     harness.tick();
     assert!(
         harness.active_text_store().is_none(),

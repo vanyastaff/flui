@@ -398,6 +398,7 @@ fn apple_text_keys() {
             ("editable_text_apple_keys::option_up_and_down_go_by_paragraph", crate::editable_text_apple_keys::option_up_and_down_go_by_paragraph),
             ("editable_text_apple_keys::control_and_a_letter_move_the_caret", crate::editable_text_apple_keys::control_and_a_letter_move_the_caret),
             ("editable_text_apple_keys::the_editing_chords_of_an_apple_field", crate::editable_text_apple_keys::the_editing_chords_of_an_apple_field),
+            ("editable_text_apple_keys::a_read_only_field_takes_no_editing_chord", crate::editable_text_apple_keys::a_read_only_field_takes_no_editing_chord),
             ("editable_text_apple_keys::a_protected_field_keeps_nothing_it_takes_out", crate::editable_text_apple_keys::a_protected_field_keeps_nothing_it_takes_out),
             ("editable_text_apple_keys::what_encloses_the_field_gets_the_keys_it_has_no_use_for", crate::editable_text_apple_keys::what_encloses_the_field_gets_the_keys_it_has_no_use_for),
             ("editable_text_apple_keys::a_field_elsewhere_keeps_its_own_keys", crate::editable_text_apple_keys::a_field_elsewhere_keeps_its_own_keys),
