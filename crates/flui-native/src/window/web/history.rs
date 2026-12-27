@@ -51,7 +51,10 @@ pub(super) struct WebSystemNavigation {
 impl WebSystemNavigation {
     pub(super) fn new(delivery: &Rc<WindowDelivery>) -> Rc<Self> {
         Rc::new(Self {
-            history: RefCell::new(MultiEntryHistory::new(detect_url_strategy())),
+            history: RefCell::new(MultiEntryHistory::with_session_id(
+                detect_url_strategy(),
+                generate_web_session_id(),
+            )),
             delivery: Rc::downgrade(delivery),
         })
     }
@@ -193,6 +196,51 @@ fn browser_history() -> Option<web_sys::History> {
     window.history().ok()
 }
 
+/// Generate a random 53-bit session ID so entries from before a hard reload
+/// never share a `session_id` with this Wasm instance, while remaining exact
+/// when stored as a JS `Number` (`f64`).
+fn generate_web_session_id() -> u64 {
+    const MASK_53: u64 = (1u64 << 53) - 1;
+    let mut bytes = [0u8; 8];
+    let seeded = web_sys::window().is_some_and(|window| {
+        let Ok(crypto) = js_sys::Reflect::get(&window, &JsValue::from_str("crypto")) else {
+            return false;
+        };
+        if !crypto.is_object() {
+            return false;
+        }
+        let Ok(get_random) = js_sys::Reflect::get(&crypto, &JsValue::from_str("getRandomValues"))
+        else {
+            return false;
+        };
+        let Ok(func) = get_random.dyn_into::<js_sys::Function>() else {
+            return false;
+        };
+        let buf = js_sys::Uint8Array::new_with_length(8);
+        if func.call1(&crypto, &buf).is_err() {
+            return false;
+        }
+        buf.copy_to(&mut bytes);
+        true
+    });
+    let raw = if seeded {
+        u64::from_le_bytes(bytes) & MASK_53
+    } else {
+        let now = js_sys::Date::now().to_bits();
+        let rand = (js_sys::Math::random() * (MASK_53 as f64)) as u64;
+        (now ^ rand) & MASK_53
+    };
+    if raw == 0 { 1 } else { raw }
+}
+
+thread_local! {
+    /// Cached no-op rejection handler for `window.navigation.traverseTo`
+    /// promises without invoking `new Function(...)` (which fails under CSP
+    /// policies that disallow `'unsafe-eval'`).
+    static NOOP_REJECTION: wasm_bindgen::closure::Closure<dyn FnMut(JsValue)> =
+        wasm_bindgen::closure::Closure::new(|_: JsValue| {});
+}
+
 /// Prefer `window.navigation` (Baseline 2026) for programmatic `go(delta)`
 /// traversal when available, falling back to `window.history.go(delta)`.
 fn traverse_delta(history: &web_sys::History, delta: i32) {
@@ -229,15 +277,17 @@ fn traverse_delta(history: &web_sys::History, delta: i32) {
                 {
                     // Attach no-op rejection handlers to `committed` and `finished`
                     // promises so an aborted traversal never fires `unhandledrejection`.
-                    let noop = js_sys::Function::new_no_args("");
-                    for field in ["committed", "finished"] {
-                        if let Ok(promise_val) =
-                            js_sys::Reflect::get(&result, &JsValue::from_str(field))
-                            && let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>()
-                        {
-                            let _ = promise.catch(&noop);
+                    NOOP_REJECTION.with(|noop| {
+                        let cb = noop.as_ref().unchecked_ref::<js_sys::Function>();
+                        for field in ["committed", "finished"] {
+                            if let Ok(promise_val) =
+                                js_sys::Reflect::get(&result, &JsValue::from_str(field))
+                                && let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>()
+                            {
+                                let _ = promise.catch(cb);
+                            }
                         }
-                    }
+                    });
                     return;
                 }
             }

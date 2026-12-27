@@ -184,10 +184,13 @@ impl BackGestureController {
                         .animate_to_curved(1.0, Some(duration), curve)
                 }
             };
-        } else if is_current && self.navigator.route_vetoes_pop(self.route) {
-            // A `PopScope(can_pop: false)` vetoes the completed swipe: deliver
-            // `PopOutcome::Refused` through `maybe_pop`, then settle the
-            // page back to full coverage unless the callback popped it itself.
+        } else if is_current
+            && (self.navigator.route_vetoes_pop(self.route)
+                || self.navigator.pops_internally(self.route))
+        {
+            // A `PopScope(can_pop: false)` or `LocalHistoryEntry` handles the
+            // completed swipe: deliver it through `maybe_pop`, then settle the
+            // page back to full coverage if the route stays active.
             let _ = self.navigator.maybe_pop();
             if self.navigator.route_is_active(self.route) && self.controller.value() < 1.0 {
                 let _ = self.controller.animate_to_curved(

@@ -15,8 +15,8 @@ use flui_view::{BoxedView, EventContext};
 
 use crate::navigator::lifecycle::Terminal;
 use crate::{
-    Action, ActionOutcome, Actions, ActivateLinkIntent, Focus, GestureDetector, Semantics,
-    Shortcuts, SingleActivator,
+    Action, ActionOutcome, Actions, ActivateIntent, ActivateLinkIntent, ActivationPressIntent,
+    Focus, GestureDetector, Semantics, Shortcuts, SingleActivator,
 };
 
 use super::handle::RouterError;
@@ -172,6 +172,36 @@ impl<R: Routable> View for RouteLink<R> {
     }
 }
 
+/// Declines button activation intents (`ActivateIntent`,
+/// `ActivationPressIntent`) on a focused link so Space neither activates the
+/// link nor bubbles to an enclosing control (matching `linked_text.rs`).
+#[derive(Clone, Copy)]
+struct DeclineActivation;
+
+impl Action<ActivateIntent> for DeclineActivation {
+    fn is_enabled(&self, _intent: &ActivateIntent) -> bool {
+        false
+    }
+
+    fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &ActivateIntent) -> ActionOutcome {
+        ActionOutcome::NotPerformed
+    }
+}
+
+impl Action<ActivationPressIntent> for DeclineActivation {
+    fn is_enabled(&self, _intent: &ActivationPressIntent) -> bool {
+        false
+    }
+
+    fn invoke(
+        &self,
+        _ctx: &mut EventContext<'_>,
+        _intent: &ActivationPressIntent,
+    ) -> ActionOutcome {
+        ActionOutcome::NotPerformed
+    }
+}
+
 impl<R: Routable> StatelessView for RouteLink<R> {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let router = Router::<R>::of(ctx).ok();
@@ -205,11 +235,13 @@ impl<R: Routable> StatelessView for RouteLink<R> {
 
         let open = |key| SingleActivator::named(key).allow_repeats(false);
         let focusable = Actions::new(
-            Shortcuts::new(Focus::new(gesture).include_semantics(false))
+            Shortcuts::new(Focus::new(gesture))
                 .shortcut(open(NamedKey::Enter), ActivateLinkIntent)
                 .shortcut(open(NamedKey::Select), ActivateLinkIntent),
         )
-        .action::<ActivateLinkIntent>(ActivateRouteLink { activate });
+        .action::<ActivateLinkIntent>(ActivateRouteLink { activate })
+        .action::<ActivateIntent>(DeclineActivation)
+        .action::<ActivationPressIntent>(DeclineActivation);
 
         Semantics::new()
             .role(SemanticsRole::Link)

@@ -1496,6 +1496,17 @@ pub(crate) fn predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unb
     handle.push(AppRoute::Note { id: 2 }).expect("push note 2");
     settle(&mut host);
 
+    // An extra Progressed frame after the push must mark the gesture Superseded
+    // (restoring Note(1) to 1.0) rather than dropping state to Idle.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.6,
+            touch_x: 120.0,
+            touch_y: 100.0,
+        }
+    ));
     // Committed must return true (no fallback pop of Note(2)), leave Note(2) on
     // top, and settle Note(1)'s animation back to 1.0.
     assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
@@ -1507,12 +1518,59 @@ pub(crate) fn predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unb
             AppRoute::Note { id: 1 },
             AppRoute::Note { id: 2 },
         ],
-        "a superseded predictive-back commit must not pop the newly pushed route"
+        "a superseded predictive-back commit after Progressed must not pop the newly pushed route"
     );
     assert!(
         (anim1.value() - 1.0).abs() < 1e-4,
         "superseded route animation must settle back to 1.0, got {}",
         anim1.value()
+    );
+
+    // Part 1b: Transitioning to Detached mid-gesture (without any further
+    // BackGestureEvent) must synthesize Cancelled, settle the route back to
+    // 1.0, and allow a fresh predictive-back gesture after returning to Running.
+    let anim2 = anims.borrow().last().cloned().expect("note 2 animation");
+    assert!((anim2.value() - 1.0).abs() < 1e-4);
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.4,
+            touch_x: 80.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!((anim2.value() - 0.6).abs() < 1e-4);
+    host.set_window_execution(window, flui_platform::WindowExecutionState::Detached);
+    host.set_window_execution(window, flui_platform::WindowExecutionState::Running);
+    settle(&mut host);
+    assert!(
+        (anim2.value() - 1.0).abs() < 1e-4,
+        "Detached mid-gesture must synthesize Cancelled and settle animation back to 1.0, got {}",
+        anim2.value()
+    );
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 1 }],
+        "a fresh predictive-back gesture after Detached -> Running must work cleanly"
     );
 
     // Part 2: Nested Outlet with inner PopScope(can_pop: false) must not fall

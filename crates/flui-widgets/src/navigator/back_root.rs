@@ -59,7 +59,19 @@ pub(super) struct BackStacks {
     /// joins traversal: it tells whether the focus is in this subtree.
     focus: Rc<FocusNode>,
     /// Active live predictive-back gesture hosted by this Back root (ADR-0547).
-    predictive_back: RefCell<Option<ActivePredictiveBack>>,
+    predictive_back: RefCell<PredictiveBackSession>,
+}
+
+#[derive(Default)]
+enum PredictiveBackSession {
+    #[default]
+    Idle,
+    Active(ActivePredictiveBack),
+    /// The route that started the gesture ceased to be current mid-gesture
+    /// (for example, another route was pushed over it). Its animation was
+    /// already restored; absorb remaining events so `Committed` does not fall
+    /// back to popping the newly pushed route.
+    Superseded,
 }
 
 struct ActivePredictiveBack {
@@ -122,7 +134,7 @@ impl BackStacks {
             activations: IdMint::new(),
             hidden: Cell::new(false),
             focus,
-            predictive_back: RefCell::new(None),
+            predictive_back: RefCell::new(PredictiveBackSession::Idle),
         }
     }
 
@@ -133,9 +145,9 @@ impl BackStacks {
 
     /// Leave the descent: the navigator is disposed.
     pub(super) fn unplace(&self) {
-        let active = self.predictive_back.borrow_mut().take();
+        let active = std::mem::take(&mut *self.predictive_back.borrow_mut());
         let mut first = flui_foundation::panic::FirstPanic::new();
-        if let Some(active) = active {
+        if let PredictiveBackSession::Active(active) = active {
             first.contain(|| active.navigator.did_stop_user_gesture());
         }
         let place = self.place.replace(BackPlace::Unplaced);
@@ -326,23 +338,24 @@ impl BackParticipant for BackRoot {
         }
         match event {
             PredictiveBackEvent::Started => {
-                let stale = root.back().predictive_back.borrow_mut().take();
-                if let Some(stale) = stale {
+                let stale = std::mem::take(&mut *root.back().predictive_back.borrow_mut());
+                if let PredictiveBackSession::Active(stale) = stale {
                     finish_stale_predictive_back(stale);
                 }
                 let Some((navigator, route, controller)) = find_predictive_target(&root) else {
                     return false;
                 };
-                *root.back().predictive_back.borrow_mut() = Some(ActivePredictiveBack {
-                    navigator: navigator.clone(),
-                    route,
-                    controller,
-                });
+                *root.back().predictive_back.borrow_mut() =
+                    PredictiveBackSession::Active(ActivePredictiveBack {
+                        navigator: navigator.clone(),
+                        route,
+                        controller,
+                    });
                 let mut first = flui_foundation::panic::FirstPanic::new();
                 first.contain(|| navigator.did_start_user_gesture());
                 if first.is_held() {
-                    let active = root.back().predictive_back.borrow_mut().take();
-                    if let Some(active) = active {
+                    let active = std::mem::take(&mut *root.back().predictive_back.borrow_mut());
+                    if let PredictiveBackSession::Active(active) = active {
                         first.contain(|| active.navigator.did_stop_user_gesture());
                     }
                     first.resume();
@@ -352,27 +365,34 @@ impl BackParticipant for BackRoot {
             PredictiveBackEvent::Progressed(progress) => {
                 let target = {
                     let guard = root.back().predictive_back.borrow();
-                    guard
-                        .as_ref()
-                        .map(|a| (a.navigator.clone(), a.route, a.controller.clone()))
+                    match &*guard {
+                        PredictiveBackSession::Idle => return false,
+                        PredictiveBackSession::Superseded => return true,
+                        PredictiveBackSession::Active(a) => {
+                            (a.navigator.clone(), a.route, a.controller.clone())
+                        }
+                    }
                 };
-                let Some((navigator, route, controller)) = target else {
-                    return false;
-                };
+                let (navigator, route, controller) = target;
                 if !navigator.is_mounted() || !navigator.is_route_current(route) {
-                    let stale = root.back().predictive_back.borrow_mut().take();
-                    if let Some(stale) = stale {
+                    let stale = std::mem::replace(
+                        &mut *root.back().predictive_back.borrow_mut(),
+                        PredictiveBackSession::Superseded,
+                    );
+                    if let PredictiveBackSession::Active(stale) = stale {
                         finish_stale_predictive_back(stale);
                     }
-                    return false;
+                    return true;
                 }
                 let value = (1.0 - f64::from(progress.clamp(0.0, 1.0))).clamp(0.0, 1.0);
                 let _ = controller.set_value(value);
                 true
             }
             PredictiveBackEvent::Cancelled => {
-                let Some(active) = root.back().predictive_back.borrow_mut().take() else {
-                    return false;
+                let active = match std::mem::take(&mut *root.back().predictive_back.borrow_mut()) {
+                    PredictiveBackSession::Idle => return false,
+                    PredictiveBackSession::Superseded => return true,
+                    PredictiveBackSession::Active(active) => active,
                 };
                 let mut first = flui_foundation::panic::FirstPanic::new();
                 if active.navigator.route_is_active(active.route) {
@@ -385,8 +405,10 @@ impl BackParticipant for BackRoot {
                 true
             }
             PredictiveBackEvent::Committed => {
-                let Some(active) = root.back().predictive_back.borrow_mut().take() else {
-                    return false;
+                let active = match std::mem::take(&mut *root.back().predictive_back.borrow_mut()) {
+                    PredictiveBackSession::Idle => return false,
+                    PredictiveBackSession::Superseded => return true,
+                    PredictiveBackSession::Active(active) => active,
                 };
                 let mut first = flui_foundation::panic::FirstPanic::new();
                 if !active.navigator.is_mounted()

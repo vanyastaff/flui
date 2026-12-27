@@ -315,7 +315,9 @@ impl PageHandle {
     /// The popup goes on this route's navigator. From a page inside an `Outlet`
     /// it goes on the outer navigator of the Router, above the shell, so its
     /// barrier covers the shell's own bars too, as `showDialog` does by default
-    /// (`useRootNavigator`).
+    /// (`useRootNavigator`). Because the popup sits above the shell, a child
+    /// route handle `Router::<C>::of(ctx)` is not in scope inside the popup
+    /// (capture the handle before opening it if needed).
     ///
     /// # Errors
     ///

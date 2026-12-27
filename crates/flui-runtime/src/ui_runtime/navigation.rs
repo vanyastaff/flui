@@ -195,8 +195,12 @@ impl UiRuntime {
             return false;
         };
         if state.closing_requested.get()
-            || self.host_lifecycle.get()
-                == super::HostLifecycle::Observed(flui_scheduler::AppLifecycleState::Detached)
+            || matches!(
+                self.host_lifecycle.get(),
+                super::HostLifecycle::Stopping
+                    | super::HostLifecycle::Observed(flui_scheduler::AppLifecycleState::Detached)
+            )
+            || state.window_execution.get() == flui_platform::WindowExecutionState::Detached
         {
             if state.predictive_back_active.replace(None).is_some() {
                 let slot = state.url_owner.clone();

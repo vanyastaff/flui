@@ -249,6 +249,12 @@ struct MountedBlocker<R: Routable> {
     id: BlockerId,
 }
 
+impl<R: Routable> Drop for MountedBlocker<R> {
+    fn drop(&mut self) {
+        self.core.unregister_blocker(self.id);
+    }
+}
+
 /// Persistent state for [`NavigationBlocker`]. Opaque: public only because
 /// [`StatefulView::State`] names it.
 pub struct NavigationBlockerState<R: Routable> {
@@ -292,9 +298,7 @@ impl<R: Routable> NavigationBlockerState<R> {
         if same_core {
             return;
         }
-        if let Some(prev) = self.mounted.take() {
-            prev.core.unregister_blocker(prev.id);
-        }
+        drop(self.mounted.take());
         if let Some(core) = next_core {
             let id = core.register_blocker(
                 Rc::clone(&self.predicate),
@@ -358,8 +362,6 @@ impl<R: Routable> ViewState<NavigationBlocker<R>> for NavigationBlockerState<R> 
     }
 
     fn dispose(&mut self) {
-        if let Some(mounted) = self.mounted.take() {
-            mounted.core.unregister_blocker(mounted.id);
-        }
+        drop(self.mounted.take());
     }
 }

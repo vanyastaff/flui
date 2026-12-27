@@ -185,10 +185,10 @@ impl<R: Routable> StatelessView for AdaptiveRouterScene<R> {
         let Ok(router) = Router::<R>::of(ctx) else {
             return SizedBox::shrink().boxed();
         };
+        router.watch(ctx);
         if crate::PageHandle::of(ctx).is_some_and(|page| !page.is_current()) {
             return SizedBox::shrink().boxed();
         }
-        router.watch(ctx);
         let stack = router.stack();
         let strategy = Rc::clone(&self.strategy);
         let page = Rc::clone(&self.page);

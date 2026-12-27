@@ -211,6 +211,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     });
     let head_binding = reads_head.then(|| quote!(let #head = #read.head();));
     let is_root_route = is_root_route(name, &routes, &widgets);
+    let is_catch_all = is_catch_all(name, &routes, &widgets);
     let same_page = same_page(name, &routes, &widgets);
     let back_stack_canonical = back_stack_canonical(name, &routes, &widgets);
     let result_type = result_type(name, &routes, &widgets);
@@ -252,6 +253,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #nest_site
 
                 #is_root_route
+
+                #is_catch_all
 
                 #same_page
 
@@ -330,6 +333,55 @@ fn is_root_route(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> TokenStr
     });
     quote! {
         fn __is_root_route(&self) -> bool {
+            match self {
+                #(#arms)*
+            }
+        }
+    }
+}
+
+/// `fn __is_catch_all`: whether a variant is a trailing `:..name` catch-all
+/// or delegates to its nested child, so `back_stack` does not synthesize
+/// catch-all pages as intermediate ancestors.
+fn is_catch_all(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> TokenStream {
+    if !routes
+        .iter()
+        .any(|r| pattern::is_catch_all(&r.segments) || r.child.is_some())
+    {
+        return TokenStream::new();
+    }
+    let child = local("child");
+    let arms = routes.iter().map(|route| {
+        let variant = &route.variant.ident;
+        if let Some(Child { member, .. }) = &route.child {
+            let marker = nest::marker(name, route);
+            let pat = match member {
+                Member::Unnamed(_) => quote!(Self::#variant(#child)),
+                Member::Named(_) => quote!(Self::#variant { #member: #child, .. }),
+            };
+            quote! {
+                #pat => #widgets::__derive::child_is_catch_all::<Self, #marker>(
+                    ::core::ops::Deref::deref(#child),
+                ),
+            }
+        } else if pattern::is_catch_all(&route.segments) {
+            let pat = if route.named {
+                quote!(Self::#variant { .. })
+            } else {
+                quote!(Self::#variant)
+            };
+            quote!(#pat => true,)
+        } else {
+            let pat = if route.named {
+                quote!(Self::#variant { .. })
+            } else {
+                quote!(Self::#variant)
+            };
+            quote!(#pat => false,)
+        }
+    });
+    quote! {
+        fn __is_catch_all(&self) -> bool {
             match self {
                 #(#arms)*
             }

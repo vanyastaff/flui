@@ -2483,12 +2483,23 @@ impl ViewState<Navigator> for NavigatorState {
 
         // `HeroControllerScope::none`: a nested navigator under this one must not pick up this navigator's controller. It resolves the
         // `.none` in its own `init_state` and attaches nothing.
-        // `CapturedThemes::boundary`: resets the captured-theme chain at the
-        // overlay boundary so themes mounted *above* this navigator stay live
-        // through normal inheritance instead of being frozen onto popups.
-        HeroControllerScope::none(crate::app::CapturedThemes::boundary(Overlay::new(
-            self.shared.overlay.clone(),
-        )))
+        // `CapturedThemes::boundary`: reset the captured-theme chain only on
+        // navigators that host their own popups so themes mounted *above* this
+        // navigator stay live through normal inheritance instead of being
+        // frozen onto popups, while nested `Outlet` navigators delegate
+        // `popup_host()` to an outer navigator and preserve local themes
+        // mounted on their shell page for popups opened inside.
+        let overlay = Overlay::new(self.shared.overlay.clone());
+        let hosts_own_popups = self
+            .handle()
+            .popup_host()
+            .is_none_or(|host| Rc::ptr_eq(&host.shared, &self.shared));
+        let content = if hosts_own_popups {
+            crate::app::CapturedThemes::boundary(overlay)
+        } else {
+            overlay.boxed()
+        };
+        HeroControllerScope::none(content)
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {

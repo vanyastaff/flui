@@ -1610,6 +1610,7 @@ fn router_and_widgets_app() {
             ("router_nextgen::adaptive_router_scene_switches_single_pane_and_list_detail_over_one_flat_stack", crate::router_nextgen::adaptive_router_scene_switches_single_pane_and_list_detail_over_one_flat_stack),
             ("router_nextgen::adaptive_router_scene_and_route_link_react_to_live_stack_changes_and_keyboard_activation", crate::router_nextgen::adaptive_router_scene_and_route_link_react_to_live_stack_changes_and_keyboard_activation),
             ("router_nextgen::navigation_blocker_guards_system_back_page_handle_ignores_covered_and_parked_and_preserves_target", crate::router_nextgen::navigation_blocker_guards_system_back_page_handle_ignores_covered_and_parked_and_preserves_target),
+            ("router_nextgen::review_regression_contracts", crate::router_nextgen::review_regression_contracts),
         ],
     );
 }

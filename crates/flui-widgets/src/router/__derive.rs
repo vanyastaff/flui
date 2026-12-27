@@ -464,3 +464,11 @@ pub fn child_same_page<R: Nest<M>, M>(a: &R::Child, b: &R::Child) -> bool {
 pub fn child_back_stack_canonical<R: Nest<M>, M>() -> bool {
     R::Child::__back_stack_canonical()
 }
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` matched a
+/// `:..name` catch-all route.
+#[inline]
+#[must_use]
+pub fn child_is_catch_all<R: Nest<M>, M>(child: &R::Child) -> bool {
+    child.__is_catch_all()
+}

@@ -99,6 +99,9 @@ pub trait Routable: Clone + PartialEq + 'static {
             .filter(|prefix| prefix != &target_path)
         {
             if let Ok(route) = Self::from_path(&prefix) {
+                if route.__is_catch_all() {
+                    continue;
+                }
                 if route.__same_page(&full)
                     || stack.last().is_some_and(|prev| prev.__same_page(&route))
                 {
@@ -172,6 +175,14 @@ pub trait Routable: Clone + PartialEq + 'static {
     /// have no redirects; hand-written impls default to `false`.
     #[doc(hidden)]
     fn __back_stack_canonical() -> bool {
+        false
+    }
+
+    /// Whether `self` is a trailing `:..name` catch-all route (or a `#[nest]`
+    /// wrapping one), which [`back_stack`](Self::back_stack) skips when
+    /// synthesizing ancestor prefixes.
+    #[doc(hidden)]
+    fn __is_catch_all(&self) -> bool {
         false
     }
 

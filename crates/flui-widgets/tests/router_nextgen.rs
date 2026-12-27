@@ -851,3 +851,348 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
         Some("/tabs/b/sub")
     );
 }
+
+/// Regression contracts from review:
+/// 1. `Routable::back_stack` never synthesizes catch-all (`/:..name`) routes
+///    as intermediate ancestors (even when marked `root` or nested).
+/// 2. `AdaptiveRouterScene` inside a memoized `StatelessView` keeps its
+///    `stack_signal` subscription while covered and re-renders after `pop`.
+/// 3. `NavigationBlockerState` unregisters on `Drop` even if a sibling panics
+///    during mount before `dispose` runs.
+/// 4. Local `InheritedThemeCapture` on a shell page survives the inner `Outlet`
+///    navigator boundary and reaches popups opened from inside `Outlet`.
+/// 5. `PageHandle::{push_popup_with_handle, dismiss, dismiss_with}` target a
+///    specific popup (top, covered, wrong result type, already dismissed).
+/// 6. `RouteLink` exposes focusable semantics and declines Space (`ActivateIntent`)
+///    so Space neither activates the link nor bubbles to an enclosing control.
+pub(crate) fn review_regression_contracts() {
+    use flui_protocol::wire::Role;
+    use flui_testing::scenario::matcher::{exists, focused};
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+    use flui_widgets::{
+        Action, ActionOutcome, Actions, ActivateIntent, DefaultFocusTraversal, InheritedTheme,
+        InheritedThemeCapture, Nested, Outlet, PageError, PageHandle, PopupRoute, Shortcuts,
+        SingleActivator,
+    };
+
+    // --- 1. Catch-all routes are never synthesized as back_stack ancestors ---
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum WithCatchAll {
+        #[route("/")]
+        Home,
+        #[route("/articles/:id")]
+        Article { id: u32 },
+        #[route("/:..segments")]
+        NotFound { segments: Vec<String> },
+    }
+    assert_eq!(
+        WithCatchAll::back_stack(&RoutePath::parse("/articles/42").unwrap()).unwrap(),
+        vec![WithCatchAll::Home, WithCatchAll::Article { id: 42 }],
+        "/articles prefix must not synthesize NotFound([\"articles\"])"
+    );
+    assert_eq!(
+        WithCatchAll::back_stack(&RoutePath::parse("/does/not/exist").unwrap()).unwrap(),
+        vec![
+            WithCatchAll::Home,
+            WithCatchAll::NotFound {
+                segments: vec!["does".into(), "not".into(), "exist".into()],
+            },
+        ],
+        "multi-segment unknown path must keep only one NotFound entry"
+    );
+
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum WithRootCatchAll {
+        #[route("/")]
+        Home,
+        #[route("/articles/:id")]
+        Article { id: u32 },
+        #[route("/:..segments", root)]
+        NotFound { segments: Vec<String> },
+    }
+    assert_eq!(
+        WithRootCatchAll::back_stack(&RoutePath::parse("/articles/42").unwrap()).unwrap(),
+        vec![WithRootCatchAll::Home, WithRootCatchAll::Article { id: 42 }],
+        "a root catch-all prefix must not clear Home from back_stack"
+    );
+
+    // --- 2. Memoized AdaptiveRouterScene recovers after push -> pop ---
+    #[derive(Clone, PartialEq, StatelessView)]
+    struct MemoizedScenePage;
+
+    impl StatelessView for MemoizedScenePage {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            AdaptiveRouterScene::new(SinglePaneStrategy, |route: &AppRoute, _ctx| match route {
+                AppRoute::Home => Text::new("MemoHome").boxed(),
+                AppRoute::Article { id } => Text::new(format!("MemoArticle {id}")).boxed(),
+                _ => SizedBox::shrink().boxed(),
+            })
+        }
+    }
+
+    let scene_router_handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+    let srh = Rc::clone(&scene_router_handle);
+    let scene_router = Router::new(AppRoute::Home, move |route: &AppRoute, ctx| {
+        *srh.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        match route {
+            AppRoute::Home => MemoizedScenePage.boxed(),
+            _ => Text::new("PushedDetail").boxed(),
+        }
+    });
+    let mut scene_t = Tester::mount_in(scene_router, TestWindow::new(WindowSpec::new(400, 400)));
+    scene_t.wait_settled();
+    scene_t.expect(&find::text("MemoHome"), exists());
+    let sr = scene_router_handle.borrow().clone().expect("scene router");
+    sr.push(AppRoute::Article { id: 9 }).expect("push article");
+    scene_t.wait_settled();
+    scene_t.expect(&find::text("PushedDetail"), exists());
+    assert_eq!(sr.pop(), Ok(true));
+    scene_t.wait_settled();
+    scene_t.expect(&find::text("MemoHome"), exists());
+    scene_t.finish();
+
+    // --- 3. NavigationBlockerState unregisters on Drop when mount unwinds ---
+    #[derive(Clone, StatelessView)]
+    struct PanicInBuild {
+        arm: bool,
+    }
+
+    impl StatelessView for PanicInBuild {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            assert!(!self.arm, "simulated sibling mount panic");
+            SizedBox::shrink()
+        }
+    }
+
+    let panic_handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+    let ph = Rc::clone(&panic_handle);
+    let trigger_panic_child = Rc::new(Cell::new(true));
+    let tpc = Rc::clone(&trigger_panic_child);
+    let unwind_router = Router::new(AppRoute::Home, move |route: &AppRoute, ctx| {
+        *ph.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        match route {
+            AppRoute::Home => Text::new("Home").boxed(),
+            AppRoute::Article { .. } if tpc.get() => {
+                // Mounts NavigationBlocker (create_state registers blocker)
+                // followed by a panicking sibling in the same Row.
+                Row::new((
+                    NavigationBlocker::<AppRoute>::new(Text::new("B")).when(true),
+                    PanicInBuild { arm: true },
+                ))
+                .boxed()
+            }
+            _ => Text::new("Recovered").boxed(),
+        }
+    });
+    let mut unwind_laid = mount_sized(unwind_router, 400.0, 400.0);
+    settle(&mut unwind_laid);
+    let ur = panic_handle.borrow().clone().expect("unwind router");
+    assert_eq!(ur.push(AppRoute::Article { id: 1 }), Ok(()));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        unwind_laid.pump_for(FRAME);
+    }));
+    trigger_panic_child.set(false);
+    // If NavigationBlocker leaked on unwind, pushing another route would return
+    // Err(RouterError::Blocked).
+    assert_eq!(
+        ur.push(AppRoute::Article { id: 2 }),
+        Ok(()),
+        "blocker dropped during mount unwind must be unregistered"
+    );
+
+    // --- 4. Local InheritedThemeCapture on shell page reaches Outlet popups ---
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+    struct AccentToken(u8);
+
+    #[derive(Clone)]
+    struct AccentTheme {
+        token: AccentToken,
+        child: BoxedView,
+    }
+
+    flui_view::impl_inherited_view!(AccentTheme);
+
+    impl flui_view::InheritedView for AccentTheme {
+        type Data = AccentToken;
+
+        fn data(&self) -> &Self::Data {
+            &self.token
+        }
+
+        fn update_should_notify(&self, old: &Self) -> bool {
+            self.token != old.token
+        }
+
+        fn child(&self) -> &BoxedView {
+            &self.child
+        }
+    }
+
+    impl InheritedTheme for AccentTheme {
+        fn wrap(&self, _ctx: &dyn BuildContext, child: BoxedView) -> BoxedView {
+            Self {
+                token: self.token,
+                child,
+            }
+            .boxed()
+        }
+    }
+
+    impl AccentTheme {
+        fn provide(token: AccentToken, child: impl IntoView) -> BoxedView {
+            let inner = Self {
+                token,
+                child: child.into_view().boxed(),
+            };
+            InheritedThemeCapture::new::<Self, AccentToken>(
+                Rc::new(token),
+                |tok, _ctx, child| {
+                    Self {
+                        token: **tok,
+                        child,
+                    }
+                    .boxed()
+                },
+                inner,
+            )
+            .boxed()
+        }
+
+        fn of(ctx: &dyn BuildContext) -> AccentToken {
+            ctx.depend_on::<Self, _>(|t| t.token).unwrap_or_default()
+        }
+    }
+
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum OutletSub {
+        #[route("/")]
+        Index,
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum ShellApp {
+        #[nest("/shell")]
+        Shell(Nested<OutletSub>),
+    }
+
+    let inner_page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let ip = Rc::clone(&inner_page);
+    let outlet_router = Router::new(
+        ShellApp::Shell(Nested::new(OutletSub::Index)),
+        move |_route: &ShellApp, _ctx| {
+            let ip = Rc::clone(&ip);
+            // Shell page mounts a local AccentTheme(42) around its Outlet.
+            AccentTheme::provide(
+                AccentToken(42),
+                Outlet::<OutletSub>::new(move |_: &OutletSub, ctx| {
+                    *ip.borrow_mut() = PageHandle::of(ctx);
+                    Text::new("Inside Outlet").boxed()
+                }),
+            )
+        },
+    );
+    let root_themed = AccentTheme::provide(AccentToken(1), outlet_router);
+    let vsync = Vsync::new();
+    let mut outlet_laid = lay_out_animated(
+        VsyncScope::new(vsync.clone(), root_themed),
+        tight(400.0, 400.0),
+        vsync,
+    );
+    settle(&mut outlet_laid);
+    let page_in_outlet = inner_page.borrow().clone().expect("inner page handle");
+    let seen_token = Rc::new(Cell::new(AccentToken(0)));
+    let st = Rc::clone(&seen_token);
+    let (popup1_handle, popup1_result) = page_in_outlet
+        .push_popup_with_handle(PopupRoute::<u32>::new(move |ctx, _, _| {
+            st.set(AccentTheme::of(ctx));
+            Text::new("Popup 1").boxed()
+        }))
+        .expect("push popup 1");
+    settle(&mut outlet_laid);
+    assert_eq!(
+        seen_token.get(),
+        AccentToken(42),
+        "popup opened from inside Outlet must inherit shell page's local theme"
+    );
+
+    // --- 5. PageHandle::{push_popup_with_handle, dismiss, dismiss_with} ---
+    let (popup2_handle, popup2_result) = page_in_outlet
+        .push_popup_with_handle(PopupRoute::<()>::new(|_, _, _| {
+            Text::new("Popup 2").boxed()
+        }))
+        .expect("push popup 2");
+    settle(&mut outlet_laid);
+
+    // Wrong result type is refused with PageError::ResultType without closing popup 1.
+    assert!(matches!(
+        popup1_handle.dismiss_with("wrong_type"),
+        Err(PageError::ResultType { .. })
+    ));
+    // Dismiss covered popup 1 by handle with its typed result while popup 2 stays open.
+    assert_eq!(popup1_handle.dismiss_with(77_u32), Ok(true));
+    settle(&mut outlet_laid);
+    assert_eq!(popup1_result.try_take(), Some(Some(77_u32)));
+    assert_eq!(popup2_result.try_take(), None, "popup 2 stays open");
+    // Dismissing already-dismissed popup 1 reports PageError::Gone.
+    assert_eq!(popup1_handle.dismiss(), Err(PageError::Gone));
+    // Dismiss top popup 2 via dismiss().
+    assert_eq!(popup2_handle.dismiss(), Ok(true));
+    settle(&mut outlet_laid);
+    assert_eq!(popup2_result.try_take(), Some(Some(())));
+    assert_eq!(popup2_handle.dismiss(), Err(PageError::Gone));
+
+    // --- 6. RouteLink exposes focusable semantics and declines Space ---
+    let outer_activated = Rc::new(Cell::new(false));
+    struct OuterActivate(Rc<Cell<bool>>);
+    impl Action<ActivateIntent> for OuterActivate {
+        fn invoke(
+            &self,
+            _ctx: &mut flui_view::EventContext<'_>,
+            _intent: &ActivateIntent,
+        ) -> ActionOutcome {
+            self.0.set(true);
+            ActionOutcome::Performed
+        }
+    }
+
+    let oa = Rc::clone(&outer_activated);
+    let link_router_handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+    let lrh = Rc::clone(&link_router_handle);
+    let link_app = Actions::new(
+        Shortcuts::new(Router::new(AppRoute::Home, move |route: &AppRoute, ctx| {
+            *lrh.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            match route {
+                AppRoute::Home => RouteLink::new(AppRoute::Article { id: 5 }, Text::new("Read"))
+                    .mode(flui_widgets::LinkMode::Push)
+                    .boxed(),
+                _ => Text::new("Article 5").boxed(),
+            }
+        }))
+        .shortcut(SingleActivator::character(" "), ActivateIntent),
+    )
+    .action::<ActivateIntent>(OuterActivate(oa));
+
+    let mut link_t = Tester::mount_in(
+        DefaultFocusTraversal::new(link_app),
+        TestWindow::new(WindowSpec::new(400, 400)),
+    );
+    link_t.wait_settled();
+    // Focus the link via Tab: verify its semantics node reports focused
+    // (proving Focus semantics were not suppressed), then press Space and
+    // confirm neither the link nor the enclosing OuterActivate fires.
+    link_t.press_keys(&["Tab"]);
+    link_t.wait_settled();
+    link_t.expect(&find::role(Role::Link).all().nth(0), focused());
+    link_t.press_keys(&[" "]);
+    link_t.wait_settled();
+    let lr = link_router_handle.borrow().clone().expect("link router");
+    assert_eq!(
+        lr.stack(),
+        vec![AppRoute::Home],
+        "Space must not activate RouteLink"
+    );
+    assert!(
+        !outer_activated.get(),
+        "RouteLink must decline ActivateIntent so Space does not bubble to outer control"
+    );
+    link_t.finish();
+}
