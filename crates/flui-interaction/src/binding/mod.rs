@@ -1383,6 +1383,11 @@ impl GestureBinding {
         }
         let moves = self.moves.drain();
         let swipes = self.touchpad_swipes.drain();
+        let sync_preserved = |failure: &mut ClosePanic| {
+            if self.close.tombstone().preserved() {
+                failure.adopt(CloseMode::PreservingFailure);
+            }
+        };
         let mut native_tickets = self.owed_pan_zoom_tickets.take();
         native_tickets.extend(
             native_sequences
@@ -1390,27 +1395,19 @@ impl GestureBinding {
                 .flat_map(|sequence| sequence.take_staged()),
         );
         for (_, ticket) in native_tickets {
-            if self.close.tombstone().preserved() {
-                failure.adopt(CloseMode::PreservingFailure);
-            }
+            sync_preserved(&mut failure);
             failure.run(|| (ticket.0)());
-            if self.close.tombstone().preserved() {
-                failure.adopt(CloseMode::PreservingFailure);
-            }
+            sync_preserved(&mut failure);
             failure.retire(ticket.0);
         }
-        if self.close.tombstone().preserved() {
-            failure.adopt(CloseMode::PreservingFailure);
-        }
+        sync_preserved(&mut failure);
         let arena_mode = if failure.preserving() {
             CloseMode::PreservingFailure
         } else {
             CloseMode::Ordinary
         };
         failure.invoke(|| self.arena.drain(arena_mode));
-        if self.close.tombstone().preserved() {
-            failure.adopt(CloseMode::PreservingFailure);
-        }
+        sync_preserved(&mut failure);
         // The regions are told where the arena's members are, in the mode its drain ran in:
         // an ordinary close tells `Cancel` until its first failure or preserving escalation,
         // and one that preserves a failure tells nobody.
@@ -1429,9 +1426,7 @@ impl GestureBinding {
         } else {
             drop(owed_taps);
         }
-        if self.close.tombstone().preserved() {
-            failure.adopt(CloseMode::PreservingFailure);
-        }
+        sync_preserved(&mut failure);
         let router_mode = if failure.preserving() {
             CloseMode::PreservingFailure
         } else {
@@ -2195,11 +2190,6 @@ impl GestureBinding {
         let contact =
             self.drive_scroll_contact(surface, scroll, &sequence, &fresh_result, &mut first_panic);
         if self.close.withholds_delivery() {
-            if let ScrollAdmission::Terminal(Some(latch)) = &sequence
-                && let Some(contact) = latch.contact.borrow_mut().take()
-            {
-                scroll_contact::retire_contacts(vec![contact], &mut first_panic);
-            }
             first_panic.resume();
             return;
         }
@@ -2290,7 +2280,7 @@ impl GestureBinding {
                 None => self.publish_dispatched(DispatchedInput::Contactless(session.id)),
             }
         }
-        pan_zoom_sequences::retire_tickets_capturing_panic(replaced, incoming, false);
+        self.retire_pan_zoom_tickets(replaced, incoming);
         let mut first_panic = std::mem::take(incoming);
         if self.close.withholds_delivery() {
             if let PanZoomAdmission::Terminal(Some(sequence)) = admission {
@@ -2937,14 +2927,12 @@ impl GestureBinding {
     /// Retire staged pan-zoom tickets while delivery is open, parking any
     /// remaining tickets in `self.owed_pan_zoom_tickets` once a close
     /// withholds delivery so `retire_closed` settles them in the close's mode.
-    fn retire_pan_zoom_sequences(
+    fn retire_pan_zoom_tickets(
         &self,
-        sequences: Vec<Rc<pan_zoom_sequences::PanZoomSequence>>,
+        tickets: impl IntoIterator<Item = pan_zoom_sequences::StagedTicket>,
         first: &mut FirstPanic,
     ) {
-        let mut iter = sequences
-            .into_iter()
-            .flat_map(|sequence| sequence.take_staged());
+        let mut iter = tickets.into_iter();
         while let Some((route, ticket)) = iter.next() {
             if self.close.withholds_delivery() {
                 let mut parked = self.owed_pan_zoom_tickets.borrow_mut();
@@ -2954,6 +2942,19 @@ impl GestureBinding {
             }
             pan_zoom_sequences::retire_tickets_capturing_panic(vec![(route, ticket)], first, false);
         }
+    }
+
+    fn retire_pan_zoom_sequences(
+        &self,
+        sequences: Vec<Rc<pan_zoom_sequences::PanZoomSequence>>,
+        first: &mut FirstPanic,
+    ) {
+        self.retire_pan_zoom_tickets(
+            sequences
+                .into_iter()
+                .flat_map(|sequence| sequence.take_staged()),
+            first,
+        );
     }
 
     /// Detach and clean every interrupted pointer transaction.

@@ -211,6 +211,10 @@ impl GestureBinding {
                 // callbacks cannot observe or close this new sequence.
                 let displaced = self.touchpad_swipes.take_displaced(pointer);
                 for earlier in displaced {
+                    if self.close.withholds_delivery() {
+                        earlier.path.retire_metadata(&mut first_panic);
+                        continue;
+                    }
                     self.cancel_touchpad_swipe(earlier, &mut first_panic);
                 }
                 if self.close.is_closed() {
@@ -223,6 +227,10 @@ impl GestureBinding {
                 // reentrancy still leaves the pointer occupied or the table full.
                 let displaced_after = self.touchpad_swipes.take_displaced(pointer);
                 for earlier in displaced_after {
+                    if self.close.withholds_delivery() {
+                        earlier.path.retire_metadata(&mut first_panic);
+                        continue;
+                    }
                     self.cancel_touchpad_swipe(earlier, &mut first_panic);
                 }
                 if self.close.is_closed()

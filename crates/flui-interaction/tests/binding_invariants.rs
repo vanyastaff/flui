@@ -9,7 +9,7 @@ use std::{
 
 use flui_foundation::{
     IdMint, ManualClock, MonotonicClock, PopupId,
-    geometry::{Offset, Point},
+    geometry::{Axis, Offset, Point},
     panic::payload_text,
 };
 use flui_interaction::{
@@ -34,8 +34,9 @@ use flui_interaction::{
 use flui_platform::{
     EventTime, PlatformWindow,
     input::pointer::{
-        CancelReason, PointerButtons, PointerMove, PointerPosition, PointerSample, PointerSource,
-        SmartZoomEvent, TouchpadSwipeEvent, TouchpadSwipePhase,
+        CancelReason, PanZoomEvent, PanZoomPhase, PointerButtons, PointerMove, PointerPosition,
+        PointerSample, PointerSource, ScrollPhase, ScrollPrecision, SmartZoomEvent, SwipeOffset,
+        TouchpadSwipeEvent, TouchpadSwipePhase,
     },
 };
 
@@ -85,6 +86,30 @@ fn smart_zoom_event(id: u64) -> PointerEvent {
         source,
         EventTime::from_nanos(1_000_000),
         PointerPosition::try_new(Point::new(10.0, 10.0)).expect("finite"),
+    ))
+}
+
+fn phased_scroll(phase: ScrollPhase, dy: f64, nanos: u64) -> PointerEvent {
+    let PointerEvent::Scroll(mut scroll) =
+        make_scroll_event(Offset::new(50.0, 60.0), Offset::new(0.0, dy)).expect("scroll")
+    else {
+        unreachable!()
+    };
+    scroll.pointer.device = Some(DeviceId::try_from(9_u64).expect("device"));
+    scroll.phase = Some(phase);
+    scroll.precision = ScrollPrecision::Precise;
+    scroll.time = EventTime::from_nanos(nanos);
+    PointerEvent::Scroll(scroll)
+}
+
+fn pan_zoom_event(id: u64, phase: PanZoomPhase) -> PointerEvent {
+    let source = PointerSource::new(pid(id), PointerKind::Trackpad)
+        .with_device(DeviceId::try_from(1_u64).expect("device"));
+    PointerEvent::PanZoom(PanZoomEvent::new(
+        source,
+        EventTime::from_nanos(0),
+        PointerPosition::try_new(Point::new(10.0, 10.0)).expect("pos"),
+        phase,
     ))
 }
 
@@ -569,6 +594,177 @@ fn ephemeral_dispatch_and_claims_respect_withholds_delivery_after_close() {
             claimed.get(),
             0,
             "PanZoom claim must not run after observer closed binding with PreservingFailure"
+        );
+    }
+
+    // Subcase B3: Phased touchpad scroll whose feed closes the binding during `ScrollPhase::Ended`
+    // synthetic `Up` while arbitration is still pending (`ContactOutcome::Replay`) must not replay
+    // buffered scroll packets to the scroll target once delivery is withheld.
+    {
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
+        let scroll_hits = Rc::new(Cell::new(0_u32));
+        let binding_cb = Rc::clone(&binding);
+        let scroll_hits_cb = Rc::clone(&scroll_hits);
+
+        let path = lane.enter(|| {
+            let handle = lane.dispatch_handle();
+            let drag =
+                DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+                    .on_start(|_| {})
+                    .build();
+            let mut set = flui_interaction::gesture::RecognizerSet::default();
+            set.attach(&drag);
+            let feed = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(dispatch.local, PointerEvent::Up(_)) {
+                        close_gestures(&binding_cb, CloseMode::PreservingFailure);
+                    } else {
+                        set.dispatch(dispatch);
+                    }
+                })
+                .expect("feed");
+            handle
+                .declare_scroll_contact_feed(feed.clone())
+                .expect("declare feed");
+            let scroll = handle
+                .register_scroll(move |_| {
+                    scroll_hits_cb.set(scroll_hits_cb.get() + 1);
+                    EventPropagation::Stop
+                })
+                .expect("scroll");
+            handle
+                .declare_scroll_target_axis(scroll.clone(), Axis::Vertical, || true)
+                .expect("declare axis");
+            let mut hit = HitTestResult::new();
+            hit.add(
+                HitTestEntry::new(RenderId::new(1))
+                    .pointer_target(feed)
+                    .scroll_target(scroll),
+            );
+            hit
+        });
+
+        lane.enter(|| {
+            binding
+                .handle_pointer_event(&phased_scroll(ScrollPhase::Began, 0.0, 1), |_| path.clone());
+            binding.handle_pointer_event(&phased_scroll(ScrollPhase::Changed, 2.0, 2), |_| {
+                path.clone()
+            });
+            binding
+                .handle_pointer_event(&phased_scroll(ScrollPhase::Ended, 0.0, 3), |_| path.clone());
+        });
+        assert_eq!(
+            scroll_hits.get(),
+            0,
+            "buffered scroll packets must not replay after feed Up closed the binding"
+        );
+    }
+
+    // Subcase C2: Phased PanZoom with staged `on_retirement` tickets:
+    // - Closing inside `PanZoomPhase::End`'s raw observer parks the detached terminal sequence's
+    //   staged ticket in `owed_pan_zoom_tickets`, so `PreservingFailure` skips it (`retired == 0`)
+    //   while `Ordinary` runs it once during `retire_closed` (`retired == 1`).
+    // - Closing inside the first of two staged tickets during `cancel_active_pointers()`
+    //   (`retire_pan_zoom_sequences`) parks the remaining ticket so `PreservingFailure` skips it.
+    for mode in [CloseMode::PreservingFailure, CloseMode::Ordinary] {
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
+        let retired = Rc::new(Cell::new(0_u32));
+        let binding_cb = Rc::clone(&binding);
+        let retired_cb = Rc::clone(&retired);
+
+        let path = lane.enter(|| {
+            let handle = lane.dispatch_handle();
+            let obs = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(
+                        dispatch.local,
+                        PointerEvent::PanZoom(pz) if pz.phase == PanZoomPhase::End
+                    ) {
+                        close_gestures(&binding_cb, mode);
+                    }
+                })
+                .expect("obs");
+            let pz = handle
+                .register_pan_zoom(move |dispatch| {
+                    if dispatch.local.phase == PanZoomPhase::Start {
+                        let count = Rc::clone(&retired_cb);
+                        assert!(dispatch.on_retirement(move || {
+                            count.set(count.get() + 1);
+                        }));
+                    }
+                    EventPropagation::Continue
+                })
+                .expect("pz");
+            let mut hit = HitTestResult::new();
+            hit.add(
+                HitTestEntry::new(RenderId::new(1))
+                    .pointer_target(obs)
+                    .pan_zoom_target(pz),
+            );
+            hit
+        });
+
+        lane.enter(|| {
+            binding.handle_pointer_event(&pan_zoom_event(7, PanZoomPhase::Start), |_| path.clone());
+            binding.handle_pointer_event(&pan_zoom_event(7, PanZoomPhase::End), |_| path.clone());
+        });
+        let expected = u32::from(mode == CloseMode::Ordinary);
+        assert_eq!(
+            retired.get(),
+            expected,
+            "detached PanZoom End staged ticket must settle according to close mode {mode:?}"
+        );
+    }
+    {
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
+        let retired = Rc::new(Cell::new(0_u32));
+        let binding_cb = Rc::clone(&binding);
+        let retired_first = Rc::clone(&retired);
+        let retired_second = Rc::clone(&retired);
+
+        let path = lane.enter(|| {
+            let handle = lane.dispatch_handle();
+            let pz1 = handle
+                .register_pan_zoom(move |dispatch| {
+                    if dispatch.local.phase == PanZoomPhase::Start {
+                        let count = Rc::clone(&retired_first);
+                        let b = Rc::clone(&binding_cb);
+                        assert!(dispatch.on_retirement(move || {
+                            count.set(count.get() + 1);
+                            close_gestures(&b, CloseMode::PreservingFailure);
+                        }));
+                    }
+                    EventPropagation::Continue
+                })
+                .expect("pz1");
+            let pz2 = handle
+                .register_pan_zoom(move |dispatch| {
+                    if dispatch.local.phase == PanZoomPhase::Start {
+                        let count = Rc::clone(&retired_second);
+                        assert!(dispatch.on_retirement(move || {
+                            count.set(count.get() + 1);
+                        }));
+                    }
+                    EventPropagation::Continue
+                })
+                .expect("pz2");
+            let mut hit = HitTestResult::new();
+            hit.add(HitTestEntry::new(RenderId::new(1)).pan_zoom_target(pz1));
+            hit.add(HitTestEntry::new(RenderId::new(2)).pan_zoom_target(pz2));
+            hit
+        });
+
+        lane.enter(|| {
+            binding.handle_pointer_event(&pan_zoom_event(8, PanZoomPhase::Start), |_| path.clone());
+            binding.cancel_active_pointers();
+        });
+        assert_eq!(
+            retired.get(),
+            1,
+            "retire_pan_zoom_sequences must park remaining tickets once first ticket closes binding with PreservingFailure"
         );
     }
 
@@ -1482,10 +1678,279 @@ fn touchpad_swipes_displacement_cross_surface_sequence_and_metadata_retirement()
         );
     }
 
-    // Subcase D: Closing inside `TouchpadSwipe(Start)` skips `arena.close(pointer)`, closing
-    // inside `TouchpadSwipe(End)` or `PointerEvent::Up` defers detached arena settlement (no
-    // `accept_gesture` on a closed binding), and an orphan `TouchpadSwipe(Update)` sharing a
-    // `PointerId` with an active contact reports `sequence() == None`.
+    // Subcase D: Closing inside `TouchpadSwipe(Start)` or replacing the swipe inside `Start`
+    // skips `arena.close(pointer)` for stale/closed contests; closing inside `TouchpadSwipe(End)`
+    // or `PointerEvent::Up` defers detached arena settlement; reentrant displacement beyond two
+    // passes and `MAX_SIMULTANEOUS_POINTERS` refuse admission without overwriting open swipes;
+    // orphan `Update`/`End` report `sequence() == None`; and unused `hit_test_fn` drops stay
+    // contained behind earlier callback panics.
+    {
+        // D1a: Closing inside `TouchpadSwipe(Start)` does not accept or reject the member.
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
+        let member = ArenaClaimant::new();
+        let arena_cb = binding.arena().clone();
+        let member_cb = Rc::clone(&member);
+        let binding_cb = Rc::clone(&binding);
+        let target = lane.enter(|| {
+            lane.dispatch_handle()
+                .register_pointer(move |dispatch| {
+                    if matches!(
+                        dispatch.local,
+                        PointerEvent::TouchpadSwipe(s) if s.phase == TouchpadSwipePhase::Start
+                    ) {
+                        let _ = arena_cb.add(pid(1), &member_cb);
+                        close_gestures(&binding_cb, CloseMode::PreservingFailure);
+                    }
+                })
+                .expect("target")
+        });
+        let mut path = HitTestResult::new();
+        path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+        lane.enter(|| {
+            binding
+                .handle_pointer_event(&swipe_event(1, TouchpadSwipePhase::Start), |_| path.clone());
+        });
+        assert_eq!(
+            member.accepted.get(),
+            0,
+            "TouchpadSwipe Start must not resolve member after closing binding"
+        );
+        assert_eq!(member.rejected.get(), 0);
+    }
+    {
+        // D1b: Ending the swipe inside `TouchpadSwipe(Start)` and opening a fresh arena contest on
+        // the same pointer means `is_current` is false, so outer `Start` must not call
+        // `arena.close(pointer)` on the fresh contest.
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
+        let fresh_member = ArenaClaimant::new();
+        let arena_cb = binding.arena().clone();
+        let fresh_cb = Rc::clone(&fresh_member);
+        let binding_cb = Rc::clone(&binding);
+        let target = lane.enter(|| {
+            lane.dispatch_handle()
+                .register_pointer(move |dispatch| {
+                    if matches!(
+                        dispatch.local,
+                        PointerEvent::TouchpadSwipe(s) if s.phase == TouchpadSwipePhase::Start
+                    ) {
+                        binding_cb
+                            .handle_pointer_event(&swipe_event(1, TouchpadSwipePhase::End), |_| {
+                                HitTestResult::new()
+                            });
+                        let _ = arena_cb.add(pid(1), &fresh_cb);
+                    }
+                })
+                .expect("target")
+        });
+        let mut path = HitTestResult::new();
+        path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+        lane.enter(|| {
+            binding
+                .handle_pointer_event(&swipe_event(1, TouchpadSwipePhase::Start), |_| path.clone());
+        });
+        assert_eq!(
+            fresh_member.accepted.get(),
+            0,
+            "outer TouchpadSwipe Start must not close a fresh arena contest after sequence changed"
+        );
+    }
+    {
+        // D2a: Reentrant displacement beyond two passes refuses admission rather than overwriting
+        // the active reentrant swipe on the same pointer.
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
+        let swipe2_hits = Rc::new(Cell::new(0_u32));
+        let swipe4_updates = Rc::new(Cell::new(0_u32));
+        let binding_1 = Rc::clone(&binding);
+        let binding_3 = Rc::clone(&binding);
+        let swipe2_cb = Rc::clone(&swipe2_hits);
+        let swipe4_cb = Rc::clone(&swipe4_updates);
+
+        let (path1, path2) = lane.enter(|| {
+            let handle = lane.dispatch_handle();
+            let t4 = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(
+                        dispatch.local,
+                        PointerEvent::TouchpadSwipe(s)
+                            if matches!(s.phase, TouchpadSwipePhase::Update(_))
+                    ) {
+                        swipe4_cb.set(swipe4_cb.get() + 1);
+                    }
+                })
+                .expect("t4");
+            let mut p4 = HitTestResult::new();
+            p4.add(HitTestEntry::new(RenderId::new(4)).pointer_target(t4));
+
+            let t3 = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(
+                        dispatch.local,
+                        PointerEvent::TouchpadSwipe(s) if s.phase == TouchpadSwipePhase::Cancelled
+                    ) {
+                        binding_3.handle_pointer_event(
+                            &swipe_event(1, TouchpadSwipePhase::Start),
+                            |_| p4.clone(),
+                        );
+                    }
+                })
+                .expect("t3");
+            let mut p3 = HitTestResult::new();
+            p3.add(HitTestEntry::new(RenderId::new(3)).pointer_target(t3));
+
+            let t1 = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(
+                        dispatch.local,
+                        PointerEvent::TouchpadSwipe(s) if s.phase == TouchpadSwipePhase::Cancelled
+                    ) {
+                        binding_1.handle_pointer_event(
+                            &swipe_event(1, TouchpadSwipePhase::Start),
+                            |_| p3.clone(),
+                        );
+                    }
+                })
+                .expect("t1");
+            let mut p1 = HitTestResult::new();
+            p1.add(HitTestEntry::new(RenderId::new(1)).pointer_target(t1));
+
+            let t2 = handle
+                .register_pointer(move |_| {
+                    swipe2_cb.set(swipe2_cb.get() + 1);
+                })
+                .expect("t2");
+            let mut p2 = HitTestResult::new();
+            p2.add(HitTestEntry::new(RenderId::new(2)).pointer_target(t2));
+            (p1, p2)
+        });
+
+        lane.enter(|| {
+            binding.handle_pointer_event(&swipe_event(1, TouchpadSwipePhase::Start), |_| {
+                path1.clone()
+            });
+            // Swipe 2 triggers pass 1 (cancels 1 -> opens 3) and pass 2 (cancels 3 -> opens 4),
+            // then sees `contains_pointer(1)` is still true and refuses admission.
+            binding.handle_pointer_event(&swipe_event(1, TouchpadSwipePhase::Start), |_| {
+                path2.clone()
+            });
+            binding.handle_pointer_event(
+                &swipe_event(
+                    1,
+                    TouchpadSwipePhase::Update(
+                        SwipeOffset::try_new(Offset::new(3.0, 0.0)).expect("swipe offset"),
+                    ),
+                ),
+                |_| HitTestResult::new(),
+            );
+            binding.handle_pointer_event(&swipe_event(1, TouchpadSwipePhase::End), |_| {
+                HitTestResult::new()
+            });
+        });
+        assert_eq!(
+            swipe2_hits.get(),
+            0,
+            "displacing Start must be refused when reentrancy still leaves pointer occupied"
+        );
+        assert_eq!(
+            swipe4_updates.get(),
+            1,
+            "refused Start must not overwrite the reentrantly opened swipe on the same pointer"
+        );
+    }
+    {
+        // D2b: When `MAX_SIMULTANEOUS_POINTERS` (32) swipes are open and both evicted swipes
+        // reentrantly refill the table to 32, the incoming `Start` sees `len() >= 32` after
+        // `displaced_after` and refuses admission without exceeding the cap.
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
+        let overflow_hits = Rc::new(Cell::new(0_u32));
+        let overflow_cb = Rc::clone(&overflow_hits);
+        let binding_101 = Rc::clone(&binding);
+        let binding_102 = Rc::clone(&binding);
+        let (path_101, path_102, overflow_path) = lane.enter(|| {
+            let handle = lane.dispatch_handle();
+            let t101 = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(
+                        dispatch.local,
+                        PointerEvent::TouchpadSwipe(s) if s.phase == TouchpadSwipePhase::Cancelled
+                    ) {
+                        binding_101.handle_pointer_event(
+                            &swipe_event(133, TouchpadSwipePhase::Start),
+                            |_| HitTestResult::new(),
+                        );
+                    }
+                })
+                .expect("t101");
+            let mut p101 = HitTestResult::new();
+            p101.add(HitTestEntry::new(RenderId::new(101)).pointer_target(t101));
+
+            let t102 = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(
+                        dispatch.local,
+                        PointerEvent::TouchpadSwipe(s) if s.phase == TouchpadSwipePhase::Cancelled
+                    ) {
+                        binding_102.handle_pointer_event(
+                            &swipe_event(134, TouchpadSwipePhase::Start),
+                            |_| HitTestResult::new(),
+                        );
+                    }
+                })
+                .expect("t102");
+            let mut p102 = HitTestResult::new();
+            p102.add(HitTestEntry::new(RenderId::new(102)).pointer_target(t102));
+
+            let t = handle
+                .register_pointer(move |_| {
+                    overflow_cb.set(overflow_cb.get() + 1);
+                })
+                .expect("overflow target");
+            let mut p = HitTestResult::new();
+            p.add(HitTestEntry::new(RenderId::new(99)).pointer_target(t));
+            (p101, p102, p)
+        });
+
+        let (end_200, end_134) = lane.enter(|| {
+            binding.handle_pointer_event(&swipe_event(101, TouchpadSwipePhase::Start), |_| {
+                path_101.clone()
+            });
+            binding.handle_pointer_event(&swipe_event(102, TouchpadSwipePhase::Start), |_| {
+                path_102.clone()
+            });
+            for id in 103_u64..=132 {
+                binding.handle_pointer_event(&swipe_event(id, TouchpadSwipePhase::Start), |_| {
+                    HitTestResult::new()
+                });
+            }
+            binding.handle_pointer_event(&swipe_event(200, TouchpadSwipePhase::Start), |_| {
+                overflow_path.clone()
+            });
+            let end_200 = binding.dispatch_pointer_on(
+                InputSurface::Window,
+                &swipe_event(200, TouchpadSwipePhase::End),
+                |_| HitTestResult::new(),
+            );
+            let end_134 = binding.dispatch_pointer_on(
+                InputSurface::Window,
+                &swipe_event(134, TouchpadSwipePhase::End),
+                |_| HitTestResult::new(),
+            );
+            (end_200, end_134)
+        });
+        assert_eq!(
+            overflow_hits.get(),
+            0,
+            "TouchpadSwipe Start must be refused when reentrant eviction refills MAX_SIMULTANEOUS_POINTERS"
+        );
+        assert_eq!(end_200.sequence(), None);
+        assert!(
+            end_134.sequence().is_some(),
+            "reentrantly opened swipe filling the cap must remain open"
+        );
+    }
     {
         let lane = InteractionLane::try_new().expect("lane");
         let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
@@ -1560,25 +2025,97 @@ fn touchpad_swipes_displacement_cross_surface_sequence_and_metadata_retirement()
         assert_eq!(member.rejected.get(), 0);
     }
     {
+        // D3a: Orphan `TouchpadSwipe(Update)` and `TouchpadSwipe(End)` sharing a `PointerId` with
+        // an active contact both report `sequence() == None`.
         let lane = InteractionLane::try_new().expect("lane");
         let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
-        let outcome = lane.enter(|| {
+        let (update_outcome, end_outcome) = lane.enter(|| {
             let down_out = binding.dispatch_pointer_on(
                 InputSurface::Window,
                 &down(1, Offset::new(5.0, 5.0)),
                 |_| HitTestResult::new(),
             );
             assert!(down_out.sequence().is_some());
-            binding.dispatch_pointer_on(
+            let upd = binding.dispatch_pointer_on(
+                InputSurface::Window,
+                &swipe_event(
+                    1,
+                    TouchpadSwipePhase::Update(
+                        SwipeOffset::try_new(Offset::new(2.0, 0.0)).expect("swipe offset"),
+                    ),
+                ),
+                |_| HitTestResult::new(),
+            );
+            let end = binding.dispatch_pointer_on(
                 InputSurface::Window,
                 &swipe_event(1, TouchpadSwipePhase::End),
                 |_| HitTestResult::new(),
-            )
+            );
+            (upd, end)
         });
         assert_eq!(
-            outcome.sequence(),
+            update_outcome.sequence(),
             None,
-            "unadmitted TouchpadSwipe must not report an active contact's InputSequenceId"
+            "orphan TouchpadSwipe Update must not report an active contact's InputSequenceId"
         );
+        assert_eq!(
+            end_outcome.sequence(),
+            None,
+            "orphan TouchpadSwipe End must not report an active contact's InputSequenceId"
+        );
+    }
+    {
+        // D3b: Unused `hit_test_fn` whose `Drop` panics on `TouchpadSwipe(Update)` and
+        // `TouchpadSwipe(End)` stays contained behind an earlier callback panic without aborting.
+        struct PanicOnDrop(&'static str);
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("{}", self.0);
+            }
+        }
+
+        for phase in [
+            TouchpadSwipePhase::Update(
+                SwipeOffset::try_new(Offset::new(4.0, 0.0)).expect("swipe offset"),
+            ),
+            TouchpadSwipePhase::End,
+        ] {
+            let lane = InteractionLane::try_new().expect("lane");
+            let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+            let target = lane.enter(|| {
+                lane.dispatch_handle()
+                    .register_pointer(move |dispatch| {
+                        assert!(
+                            matches!(
+                                dispatch.local,
+                                PointerEvent::TouchpadSwipe(s)
+                                    if s.phase == TouchpadSwipePhase::Start
+                            ),
+                            "swipe-callback-first"
+                        );
+                    })
+                    .expect("target")
+            });
+            let mut path = HitTestResult::new();
+            path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+            let failure = lane.enter(|| {
+                binding.handle_pointer_event(&swipe_event(1, TouchpadSwipePhase::Start), |_| {
+                    path.clone()
+                });
+                let guard = PanicOnDrop("unused-hittest-drop");
+                catch_unwind(AssertUnwindSafe(move || {
+                    binding.handle_pointer_event(&swipe_event(1, phase), move |_| {
+                        let _ = &guard;
+                        HitTestResult::new()
+                    });
+                }))
+            });
+            let err = failure.expect_err("earlier swipe callback panic must propagate");
+            assert_eq!(
+                payload_text(err.as_ref()),
+                Some("swipe-callback-first"),
+                "panicking drop of unused hit_test_fn on {phase:?} must stay contained"
+            );
+        }
     }
 }
