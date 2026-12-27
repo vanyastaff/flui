@@ -370,9 +370,18 @@ impl KeepAliveHandle {
 /// impl StatefulView for Editor {
 ///     type State = EditorState;
 ///
-///     fn create_state(&self, ctx: &dyn LifecycleContext) -> EditorState {
-///         EditorState { keep_alive: Some(ctx.keep_alive_lease()) }
+///     fn create_state(&self, _ctx: &dyn LifecycleContext) -> EditorState {
+///         EditorState { keep_alive: None }
 ///     }
+/// }
+///
+/// impl ViewState<Editor> for EditorState {
+///     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+///         self.keep_alive = Some(ctx.keep_alive_lease());
+///     }
+/// #     fn build(&self, _view: &Editor, _ctx: &dyn BuildContext) -> impl IntoView {
+/// #         flui_view::ErrorView::new("editor")
+/// #     }
 /// }
 ///
 /// impl EditorState {
@@ -381,11 +390,6 @@ impl KeepAliveHandle {
 ///         self.keep_alive = None;
 ///     }
 /// }
-/// # impl ViewState<Editor> for EditorState {
-/// #     fn build(&self, _view: &Editor, _ctx: &dyn BuildContext) -> impl IntoView {
-/// #         flui_view::ErrorView::new("editor")
-/// #     }
-/// # }
 /// ```
 #[must_use = "dropping the lease immediately releases the keep-alive hold; \
               store it in your ViewState for as long as the child must survive"]
