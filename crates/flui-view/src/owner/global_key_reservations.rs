@@ -610,7 +610,7 @@ mod tests {
     /// A host that lets one child go keeps what it recorded for its others, on both ledgers, and
     /// leaves another parent's records alone; one that lets its last child go leaves the ledger.
     #[test]
-    fn a_band_release_drops_that_childs_records_and_no_others() {
+    fn a_band_release_drops_that_child_and_no_other_records() {
         let (host, other) = (ElementId::new(1), ElementId::new(2));
         let (gone, stays) = (ElementId::new(10), ElementId::new(11));
         let mut ledgers = GlobalKeyReservations::new();
