@@ -532,7 +532,7 @@ impl X11Ime {
             Some((held.text.client()?, Rc::clone(&held.wire)))
         });
         if let Some((client, wire)) = target {
-            failure.contain(|| client.window_moved(&*wire));
+            failure.contain(|| client.surface_moved(&*wire));
         }
     }
 

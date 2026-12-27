@@ -1128,9 +1128,9 @@ impl SelectionGesturesState {
                     let Some(model) = tapped.upgrade() else {
                         return;
                     };
-                    model
-                        .writer
-                        .write(|ctx| model.secondary_tapped(ctx, details.global_position));
+                    model.writer.write_for_press(details.press, |ctx| {
+                        model.secondary_tapped(ctx, details.global_position);
+                    });
                 })
                 .build()
         };

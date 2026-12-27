@@ -535,6 +535,7 @@ impl<T: 'static> PopupRoute<T> {
             anchor,
             placement,
             direction,
+            opened_by: None,
         });
         self
     }

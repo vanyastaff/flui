@@ -1,7 +1,7 @@
 //! Owner-local held-press recognition, driven by the arena's frame clock.
 
 use super::{
-    ArenaMembership, CancelOutcome, ContactEnd, ContactId, PrimaryContact,
+    ArenaMembership, CancelOutcome, ContactEnd, ContactId, ContactSnapshot, PrimaryContact,
     callback_containment::{CallbackSequence, finish_containment, retire_callbacks},
     recognizer::{
         EventTimeline, GestureRecognizer, event_time, is_primary_down, measured_positions,
@@ -19,7 +19,7 @@ use crate::{
     gesture::{PositionSmoother, VelocityTracker},
     pointer::PointerDispatch,
 };
-use flui_foundation::geometry::Offset;
+use flui_foundation::{PressId, geometry::Offset};
 use flui_platform::EventTime;
 use flui_platform::input::capabilities::PointerKindSet;
 use std::{
@@ -51,6 +51,9 @@ pub struct LongPressDownDetails {
     pub local_position: Offset<f64>,
     /// Admitted device kind.
     pub kind: PointerKind,
+    /// The press the gesture was recognized from, as the host named it; `None` for one
+    /// no host decoded.
+    pub press: Option<PressId>,
 }
 /// Contact at recognition time.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +65,9 @@ pub struct LongPressStartDetails {
     pub local_position: Offset<f64>,
     /// Admitted device kind.
     pub kind: PointerKind,
+    /// The press the gesture was recognized from, as the host named it; `None` for one
+    /// no host decoded.
+    pub press: Option<PressId>,
 }
 /// Latest contact position at release or cancellation.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +79,9 @@ pub struct LongPressDetails {
     pub local_position: Offset<f64>,
     /// Admitted device kind.
     pub kind: PointerKind,
+    /// The press the gesture was recognized from, as the host named it; `None` for one
+    /// no host decoded.
+    pub press: Option<PressId>,
 }
 
 #[derive(Default)]
@@ -239,12 +248,13 @@ impl LongPressGestureRecognizer {
             allowed_devices: PointerKindSet::all(),
         }
     }
-    fn details(&self, kind: PointerKind) -> LongPressDetails {
+    fn details(&self, contact: &ContactSnapshot) -> LongPressDetails {
         let state = self.state.borrow();
         LongPressDetails {
             global_position: state.global,
             local_position: state.local,
-            kind,
+            kind: contact.kind,
+            press: contact.press,
         }
     }
     fn clock_for(&self, id: ContactId) -> Option<EventTime> {
@@ -286,7 +296,7 @@ impl LongPressGestureRecognizer {
         let Some(contact) = self.contact.current() else {
             return CancelOutcome::Idle;
         };
-        let details = self.details(contact.kind);
+        let details = self.details(&contact);
         let notify = {
             let mut state = self.state.borrow_mut();
             let notify = state.phase != LongPressPhase::Ready;
@@ -358,7 +368,7 @@ impl LongPressGestureRecognizer {
             if !self.contact.is_current(contact.id) {
                 return;
             }
-            let details = self.details(contact.kind);
+            let details = self.details(&contact);
             let mut state = self.state.borrow_mut();
             if state.phase != LongPressPhase::Possible {
                 return;
@@ -420,6 +430,7 @@ impl LongPressGestureRecognizer {
                     global_position: details.global_position,
                     local_position: details.local_position,
                     kind: details.kind,
+                    press: details.press,
                 });
             });
         }
@@ -541,6 +552,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                 global_position: contact.global,
                 local_position: contact.local,
                 kind: contact.kind,
+                press: contact.press,
             });
         });
         keep_first(
@@ -722,7 +734,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     };
                     (phase_before, claiming_origin, velocity)
                 };
-                let details = self.details(contact.kind);
+                let details = self.details(&contact);
                 let end = LongPressEndDetails {
                     global_position: details.global_position,
                     local_position: details.local_position,
@@ -750,6 +762,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                             global_position,
                             local_position,
                             kind: contact.kind,
+                            press: contact.press,
                         },
                     );
                     self.pending_ups.borrow_mut().push(PendingLongPressUp {
@@ -860,6 +873,7 @@ impl GestureArenaMember for LongPressGestureRecognizer {
                     global_position: start_details.global_position,
                     local_position: start_details.local_position,
                     kind: start_details.kind,
+                    press: start_details.press,
                 });
             });
             notices.call(self.callbacks.on_long_press_up.clone(), |callback| {
@@ -909,6 +923,7 @@ impl GestureArenaMember for LongPressGestureRecognizer {
                         global_position: start_global,
                         local_position: start_local,
                         kind: contact.kind,
+                        press: contact.press,
                     };
                     let move_update = moved.then_some(LongPressMoveUpdateDetails {
                         global_position: published_global,
