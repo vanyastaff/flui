@@ -242,8 +242,8 @@ impl KeepAliveHolds {
 /// context, `did_change_dependencies` is not guaranteed to run, and acquiring
 /// from `build` is forbidden by the frame-capability rule. So the *capability*
 /// is acquired once, in `create_state` or `init_state`, and the holds are
-/// taken from it whenever the answer changes — the same shape `RebuildHandle`
-/// uses for the same reason.
+/// taken from it whenever the answer changes. `RebuildHandle` has the same
+/// shape for the same reason.
 ///
 /// ```rust
 /// use flui_view::{
