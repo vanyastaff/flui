@@ -156,12 +156,20 @@ impl TextPainter {
     }
 
     /// Returns the computed width after layout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
     pub fn width(&self) -> f64 {
         self.size().width
     }
 
     /// Returns the computed height after layout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](Self::layout) has not been called.
     #[must_use]
     pub fn height(&self) -> f64 {
         self.size().height
