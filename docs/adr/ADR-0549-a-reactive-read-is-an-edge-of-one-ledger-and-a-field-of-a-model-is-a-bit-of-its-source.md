@@ -49,7 +49,8 @@ keeps both and leaves their unification open. The facts below are read at `ef77d
 | A signal write with no reader asks for no frame and moves no build premise | `owner/external_build_inbox.rs:296-301`, `:375-378` |
 | `depend_on_field(mask, f)` hands `f` the whole provider, so the mask and the read agree only by the author's care, in 13 accessors of `MediaQuery` alone; its doc says no field can be read without depending on it | `context/build_context.rs:808-809`, `:845-851`, `environment/media_query.rs:250-404` |
 | A write to a signal of 600 readers and its frame take 0.68 ms against 0.64 for one `setState` on the readers' parent (release, 2026-12-25): about 70 ns of scheduling a reader | ADR-0074 §5.10, §8.1 |
-| No catalog widget takes a signal as an input yet: the matches are doc examples, one private state and one test | `git grep 'Signal<' -- crates/flui-widgets/src 'packages/*/src'` |
+| Which sources an element owns is a third table, a hash map from the element to its slots, hashed when a slot is created for an element and when one is released | `reactive/mod.rs:213`, `:445`, `:637-641`, `:846-852` |
+| No catalog widget takes a signal as an input yet: the four matches are three doc examples and one private state | `git grep 'Signal<' -- crates/flui-widgets/src 'packages/*/src'` |
 
 Two more records wait on the same structure. ADR-0085 §4, which its own note marks as not
 accepted, asks for readers typed by phase (element, layout, paint). ADR-0075 (Proposed) asks for
@@ -77,8 +78,9 @@ readers, and a field read is a dependency on that field by type?
 - A write costs the same for 6 readers and for 600. One turn often writes a source more than
   once (the fields of a form, a stream of pointer moves, a loop in a handler), and the readers
   are computed once per drain, where the tree is at hand.
-- No hash of a reader or of a source, and no allocation, in a read, a write or a fan-out whose
-  shape did not change, and a model of F fields is one allocation.
+- No hash of a reader or of a source, and no allocation, in a read, a write or the ledger's walk
+  of a fan-out whose shape did not change. The ledger holds no table that is keyed by a hash,
+  and a model of F fields is one allocation.
 - A write nobody reads costs no frame, as today.
 - The compiler holds that reading a field depends on that field, and that writing a field marks
   it. A mask passed beside a closure holds neither.
@@ -157,7 +159,8 @@ struct Source {
     marks: u32,
     /// An edge of the reader being applied: see "After the build half".
     hint: EdgeAt,
-    /// Whether what a reader finds depends on where the reader stands.
+    /// Whether what a reader finds depends on where the reader stands: see "Where the kind of
+    /// source decides".
     positional: bool,
     /// Whether the dirty list holds this slot. A release leaves it set.
     listed: bool,
@@ -176,6 +179,9 @@ struct Edge {
     next_of_reader: EdgeAt,
     previous_of_source: EdgeAt,
     next_of_source: EdgeAt,
+    /// For a positional or an absent source: whether the latest build, and whether a lifecycle
+    /// hook, looked it up, whatever fields each then asked for. Empty for a signal or a model.
+    looked: Lookups,           // u8: BUILD, LIFECYCLE
 }
 const _: () = assert!(size_of::<Edge>() <= 48);
 
@@ -183,68 +189,118 @@ const _: () = assert!(size_of::<Edge>() <= 48);
 struct Read {
     /// `None` for a lookup that found no provider.
     source: Option<SignalSlot>,
+    /// Empty for a positional lookup that asked for no field.
     fields: FieldSet,
     /// The source's `marks` when the read was recorded.
     seen: u32,
-    /// Recorded by a lifecycle hook.
+    /// Recorded inside a hook window.
     lifecycle: bool,
 }
 ```
 
-`Source` slots are minted through `GenSlots` (ADR-0313), as signal slots are today. A reader's
-list starts at its element's slot in a dense table of `EdgeAt`, where the edge names the element
-(a slot another element took since is no answer), and a source's list starts at the source: a
-read, a write and a fan-out hash no reader and no source. A positional lookup still finds its
-provider by type in the node's inherited scope, which this record leaves as it is.
-`InheritedDependencies` with its `DependentRecord`,
-`Membership`, `Inner::element_reads`, `Node::element_readers` and `Inner::previous_reads` are
-deleted. `BuildOwner::dirty_reasons`, the hash map the absorb and the pop consult for every woken
-reader, becomes entries reached through `flui_foundation::SlotIndex<ElementId>`, which compares
-the whole key at the slot.
+`Source` slots are minted through `GenSlots` (ADR-0313), as signal slots are today. Every list of
+the ledger is entered by a slot and none by a hash. A source's list of readers starts at the
+source. A reader's list of edges and an owner's list of sources start at the element's slot of
+one dense table, eight bytes an element slot (`EdgeAt` and `SourceAt`), where the edge names its
+reader and the source its owner, so a slot another element took since is no answer. A positional
+lookup still finds its provider by type in the node's inherited scope, which this record leaves
+as it is.
 
-The edge is 44 bytes of fields in 48. The kind of a layout or paint reader goes into the four
+`InheritedDependencies` with its `DependentRecord`, `Membership`, `Inner::element_reads`,
+`Node::element_readers` and `Inner::previous_reads` are deleted. So is
+`Inner::owned_by_element`: `Source::owner` already names the element, and the sources of one
+owner are a list whose two links stand beside the source slots, eight bytes a source, as the
+generation of `GenSlots` stands beside them. Creating a source for an element, releasing one, and
+releasing all of an unmounted element's sources cost O(1) a source and hash nothing, where the
+table hashes the element each time and scans its entry to release one. A publishing element's
+source is on its element's list and leaves with it. `crates/flui-view/src/reactive/` then holds
+no hash table. `BuildOwner::dirty_reasons`, the hash map the absorb and the pop consult for every
+woken reader, becomes entries reached through `flui_foundation::SlotIndex<ElementId>`, which
+compares the whole key at the slot.
+
+`Ledger::release_room` gives back the room the arenas grew beyond what they hold, moving each
+edge past the held count into a free place before it without changing the order of a list, as
+`InheritedDependencies::release_room` does. `BuildOwner::reclaim` calls it through the graph
+under memory pressure, and the test `the_ledger_of_reads_gives_back_the_page_that_left` keeps
+its name and asserts the same two things through the ledger: the bytes given back and the order
+of the readers left. `BuildOwner::inherited_dependents`, which `flui-testing`,
+`tests/inherited_dependency.rs` and `tests/provided_values.rs` read, answers from the list of
+the positional source its element owns.
+
+The edge is 45 bytes of fields in 48. The kind of a layout or paint reader goes into the three
 spare bytes when the render drivers of ADR-0085 §3 exist: a `u8` beside the reader's id, with one
 more arm of the fan-out. An enum of two ids has no niche for its tag and would make the edge 56
 bytes.
 
+**A build half has one reader, and the read buffer names it.** The drain opens a half with
+`Ledger::begin(reader)` and ends it with `Ledger::apply(completed)`. Between the two the sink of
+that element appends to the ledger's read buffer, which keeps its room between builds and holds
+the reads of one half. A buffer that no `apply` took still names its reader, so whoever meets it
+finishes it: a `begin` and a fan-out first apply it as a half that unwound, and an unmount of
+the reader it names clears it. An unwind that leaves the drain between a build and its apply
+therefore loses no read and stops no later frame
+(`a_read_buffer_left_by_an_unwind_is_applied_as_an_unwound_half`).
+
 **A read** in `build`, or in the `provide` that opens a build (ADR-0322 §5), is recorded, not
-applied. The sink of the building element appends a `Read` to the ledger's read buffer under one
-borrow of the graph, takes `seen` from the source's `marks`, and adds the fields to the source's
-`read`. A read of the source just read, by the same kind of caller, adds its fields to that
-record. A lookup of a positional source is recorded through the same buffer, with the source its
-provider answered. The buffer keeps its room between builds and holds the reads of one build half.
-A signal read names `FieldSet::ALL`.
+applied. The sink appends a `Read` under one borrow of the graph, takes `seen` from the source's
+`marks`, and adds the fields to the source's `read`. A read of the source just read, by the same
+kind of caller, adds its fields to that record. A signal read names `FieldSet::ALL`. A read of a
+model that asked for no field (`Model::read` whose closure calls no `Fields::get`) records
+nothing: no write changes what it returned.
 
-A lookup of a positional source is recorded before its value is returned. For a signal or a
-model, no mark can fall between the loan of the value and the record of the read: a write to a
-source inside its own read is `SignalError::Reentrant`, and a read that records runs only while
-an element builds, when every write is refused (ADR-0074 §5.2).
+A lookup of a positional source is recorded through the same buffer when its provider answers,
+before the caller's closure runs, with the source that provider answered and the fields the
+call names. `depend_on_fields`, whose closure names them, adds them when the closure returns or
+unwinds. The lookup is a dependency without them: what it finds depends on where the reader
+stands, so an edge of a positional source stands while its reader's latest build looked the
+source up (`Lookups::BUILD`), also when that build read no field of it, as
+`depend_on_fields(|_| ..)` and a caller that uses only the `Option` do. The mask this replaces
+could not name "no field" and followed every field (`view/inherited.rs:178-190`); a lookup that
+reads none is now woken by no field and by every change of what the lookup finds (§3).
 
-**A read in a lifecycle hook** (`init_state`, `did_update_view`, `apply_view`,
-`did_change_dependencies`, `activate`) is recorded by what a wake can do for it. A hook's lookup
-of a positional source is a `lifecycle` field: a change runs `did_change_dependencies`, the hook
-that reads again. A hook's read of a signal or a model returns the value and records nothing, as
-`peek` does: the context a hook receives hands `ReadScope::scope` no sink. No hook runs again for
-a signal, so the wake would be a build that reads nothing new. This is the last rule of ADR-0074
-§5.2 (`a_signal_read_in_a_lifecycle_hook_subscribes_nothing`); `main` reaches it by subscribing
-at the read and forgetting at the build that follows.
+For a signal or a model, no mark can fall between the loan of the value and the record of the
+read: a write to a source inside its own read is `SignalError::Reentrant`, and a read that
+records runs only while its element's build is armed, when every write is refused (ADR-0074
+§5.2).
 
-**After the build half** `Ledger::apply(reader, completed)` moves the buffer onto the reader's
-edges, in one place for every kind of source, before any other element builds:
+**A read in a lifecycle hook.** Four calls of a state receive a context before the build is
+armed, and can read: `create_state`, `init_state`, `apply_view` and `did_change_dependencies`.
+`did_update_view` and `activate` receive none. `apply_view` receives the `BuildContext` that
+`provide` and `build` receive, so the type of the context does not tell a hook's read from a
+build's. The two routines that run these calls do, `first_state` and `armed_state_hook`
+(`element/behavior.rs`): each holds the ledger's hook window open for the call, through a guard
+that closes it when the call returns or unwinds, in place of the tag they put today on the
+records a hook pushed. A read made inside the window is a hook's. A render element's
+`create_render_object` and `update_render_object` are its build and run outside a window: their
+lookups are build reads, as today.
 
-- A build that completed leaves `build` on each of the reader's edges holding what this build
-  read, and drops each edge left with no field. A read is matched to the edge after the last one
-  matched, so a build that reads what its last build read, in that order, walks its list once.
+A hook's read is recorded by what a wake can do for it. A hook's lookup of a positional source
+is a `Lookups::LIFECYCLE` lookup with its `lifecycle` fields: a change runs
+`did_change_dependencies`, the hook that reads again. A hook's read of a signal or a model
+returns the value and records nothing, as `peek` does: no hook runs again for a signal, so the
+wake would be a build that reads nothing new. This is the last rule of ADR-0074 §5.2
+(`a_signal_read_in_a_lifecycle_hook_subscribes_nothing`); `main` reaches it by subscribing at
+the read and forgetting at the build that follows.
+
+**After the build half** `Ledger::apply(completed)` moves the buffer onto the edges of the
+reader the buffer names, in one place for every kind of source, before any other element builds:
+
+- A build that completed leaves `build`, and the build bit of `looked`, on each of the reader's
+  edges holding what this build read and looked up, and drops each edge left with no field and
+  no lookup. A read is matched to the edge after the last one matched, so a build that reads
+  what its last build read, in that order, walks its list once.
 - The first read that is not the next edge sets `hint`, on the source of every edge of the
   reader, matched or not, to that edge. From there a read finds its edge at its source's `hint`,
   accepted only when the edge there names this reader and this source; a miss adds an edge at the
-  end of both lists and hints it. A free place names `SourceAt::FREE`, so a hint left by another
-  reader, by a dropped edge or by a compaction of the arena matches nothing, and no stamp has
-  to say whose apply wrote it. An apply costs the reader's edges plus its reads in any order,
-  and a reader holds one edge a source, also when it reads A, then B, then A again. The edge of
-  the lookups that found no provider is noted by that same walk.
+  end of both lists and hints it. A free place names `SourceAt::FREE`, and a place past the end
+  of the arena is no edge, so a hint left by another reader, by a dropped edge or by
+  `release_room` matches nothing, and no stamp has to say whose apply wrote it. An apply costs
+  the reader's edges plus its reads in any order, and a reader holds one edge a source, also
+  when it reads A, then B, then A again. The edge of the lookups that found no provider is noted
+  by that same walk.
 - A build half that unwound, or whose build was recovered with an `ErrorView`, says nothing about
-  what the element reads: its reads are added, and nothing is reset or dropped.
+  what the element reads: its reads and its lookups are added, and nothing is reset or dropped.
+  A buffer that a `begin` or a fan-out found is applied this way.
 - An edge whose fields all come from this apply takes the `seen` of its first read. An edge that
   keeps earlier fields (a `lifecycle` field, the reads an unwound build did not replace) keeps
   the smaller of the two.
@@ -252,22 +308,41 @@ edges, in one place for every kind of source, before any other element builds:
 
 An edge of a signal or a model ends when its reader completes a build that does not read it, when
 the reader unmounts, or when the source is released. A positional edge, with its `lifecycle`
-fields, also ends when its reader is deactivated: what the reader finds depends on where it stands
-next. The element remembers that its deactivation ended one (a flag of its `ElementCore`, dropped
-with the element), and its activation takes the flag: `did_change_dependencies` runs before the
-build that follows (`a_reader_activated_again_runs_did_change_dependencies`).
-`InheritedDependencies::inactive`, the hash set that holds this on `main`, goes with its ledger.
-A signal or model edge stands through a deactivation. Its reader, woken while inactive, cannot
-build and keeps its dirty flag for its activation, as an inbox id does today.
+fields and its lookups, also ends when its reader is deactivated: what the reader finds depends
+on where it stands next. The element remembers that its deactivation ended one (a flag of its
+`ElementCore`, dropped with the element), and its activation takes the flag:
+`did_change_dependencies` runs before the build that follows
+(`a_reader_activated_again_runs_did_change_dependencies`). `InheritedDependencies::inactive`,
+the hash set that holds this on `main`, goes with its ledger. A signal or model edge stands
+through a deactivation. Its reader, woken while inactive, cannot build: the fan-out has set its
+dirty flag, the pop drops the entry of an element that cannot build
+(`owner/build_owner/build_pass.rs:513-517`), and its activation schedules a dirty element
+(`tree/element_tree/activation.rs:33-50`), as it does for an inbox id today
+(`a_reader_woken_while_inactive_builds_when_it_is_activated`).
+
+**Where the kind of source decides.** `Source::positional` is read in four places, each for the
+one reason that what a reader finds from a positional source depends on where the reader stands,
+and that a state has a hook, `did_change_dependencies`, which reads it again:
+
+- a hook's read is recorded for a positional source and not for a signal or a model;
+- the lookup holds an edge of a positional source, whatever fields it read (`looked`), where an
+  edge of a signal or a model stands by its fields;
+- a positional edge ends when its reader is deactivated, and a change of what an element
+  publishes wakes the readers below it that hold one (§3);
+- a reader woken through a positional edge takes `DependencyChange` and a pending
+  `did_change_dependencies`, and one woken through a signal or a model takes `SignalChange`.
+
+The record of a build's read, the apply, a mark and the walk of a fan-out do not ask.
 
 **A source's readers stand in the order each first read it**, and an edge its reader reads again
 keeps its place. The fan-out wakes them in that order, which is the order peers of one depth
-build in, and `Reactive::readers_of` lists them in it. This is the inherited registry's rule. It reverses the signal registry's, where the
-order of peers depends on which of them last built alone: an order that follows from the history
-of rebuilds, not from the tree or from the code. Keeping the place costs no write to the source's
-list when a reader builds. `changing_read_sets_preserves_peer_rebuild_order` asserts the old rule
-(the reader that built goes last); it keeps its name and is rewritten to assert that the peers
-build in their first order after every round.
+build in, and `Reactive::readers_of` lists them in it. This is the inherited registry's rule. It
+reverses the signal registry's, where the order of peers depends on which of them last built
+alone: an order that follows from the history of rebuilds, not from the tree or from the code.
+Keeping the place costs no write to the source's list when a reader builds.
+`changing_read_sets_preserves_peer_rebuild_order` asserts the old rule (the reader that built
+goes last); it keeps its name and is rewritten to assert that the peers build in their first
+order after every round.
 
 **A write** marks its source and schedules nobody:
 
@@ -328,10 +403,17 @@ whether its element was newly queued: a burst of writes to one source asks once.
 marks through `ElementOwner::mark_published`, which follows the pass's `FrameWake` as
 `ElementOwner::schedule_build_for` does: asked now outside a pass, owed to the end of the pass
 inside one. Whether a wake is owed stays in one place, `WakeLedger::owed` behind the inbox's
-`current_wake` lock (`owner/external_build_inbox.rs:36-39`): `admitted` takes that lock once a
-mark, as every `schedule_build_for` does, and the ledger keeps no copy of it. So a write copies
-no reader and hashes nothing, and the one lock it takes is the wake's, whatever the number of
-its readers.
+`current_wake` lock (`owner/external_build_inbox.rs:36-39`), and the ledger keeps no copy of it.
+
+So a write copies no reader, hashes nothing and takes no lock that depends on its readers. The
+locks it takes are the frame request's (`ExternalBuildInbox::request_frame_if_needed`,
+`owner/external_build_inbox.rs:364-419`), as an owner-thread `schedule_build_for` outside a pass
+takes them today:
+
+- a mark that is fresh, which asks for a frame, takes the inbox's two wake locks around the
+  hook: `current_wake` twice and `wake_state` three times;
+- a later mark of the turn takes `current_wake` once, to learn whether a wake is still owed;
+- a mark where no frame hook is installed, and a provider's mark inside a pass, take none.
 
 **The fan-out** is the first step of the drain's absorb (`BuildOwner::absorb_mid_drain_inbox`),
 which already runs before every pop. It takes each slot off the dirty list in the order listed
@@ -354,9 +436,34 @@ reasons merged (`SignalChange` for a signal or a model, `DependencyChange` and a
 already touches, and the re-entry budget for an element that built in this drain. The edge
 carries no depth, so a reader moved by a `GlobalKey` is queued where it stands.
 
-The read buffer is empty at every fan-out: a build half and its apply are one step of the drain,
-which holds `&mut BuildOwner` as the fan-out does, and the fan-out refuses a buffer that is not
-empty with a `BUG:` panic (`the_fan_out_refuses_a_read_buffer_that_was_not_applied`).
+**The order a woken reader builds in.** The depth orders the queue first, so no reader builds
+before an ancestor, and elements of one depth build in the order each was first queued
+(`owner/dirty_queue.rs:10-24`). A woken reader is queued by the fan-out: after every element
+queued before that absorb, by source in the order the sources were first marked, inside a source
+in the order its readers first read it, and before the inbox ids the same absorb takes. On
+`main` a provider's dependents are queued where the provider changes
+(`element/provided.rs:311-312`, `element/behavior.rs:1606`), and a signal's readers pass through
+the inbox among the ids other requests put there, in the order of arrival
+(`owner/external_build_inbox.rs:91-119`). So the place of a woken reader among peers of its
+depth changes in these cases:
+
+- A provider's dependent is queued after what was queued between the change and the fan-out. A
+  dependent that is the provider's own child builds first among its siblings today
+  (`tree/id_reconcile.rs:467-478` queues them after the build half); it builds at its place in
+  child order when the reconcile queued it too, and after the siblings the reconcile queued when
+  it did not. When the same build changed the set of types the element publishes, its dependents
+  build in the tree order the scope refresh queues readers in, not ahead of them. A provider
+  changed outside a drain has its dependents queued behind what the rest of the turn scheduled.
+- A signal's readers are queued ahead of the inbox ids of the same absorb, where today each
+  stands among them by the time of its write.
+- Readers of one signal keep the order of their first reads, where today the one that last
+  built alone goes last ("A source's readers stand in the order each first read it").
+
+The walk needs every read as an edge. A build half and its apply are one step of the drain,
+which holds `&mut BuildOwner` as the fan-out does, so the read buffer is empty at a fan-out
+unless an unwind left the drain between the two. That buffer names its reader, and the fan-out
+applies it as a half that unwound before it takes the first slot off the dirty list: the edge
+it writes carries the `seen` of its read, and a mark made since wakes it in the same walk.
 
 **What the next absorb takes has one predicate.** `BuildOwner::has_unabsorbed_work` answers for
 the inbox and the dirty list, and the three places that ask `ExternalBuildInbox::has_pending`
@@ -493,9 +600,15 @@ The rules:
   `Signal` is by slot: a `Model` by its slot, a `Field` and a `ReadSignal` by the slot and the
   field's bit, with `ALL` for a signal. Neither compares the address of a `FieldOf` or of a
   function, which a `const` of reference type does not keep the same across crates.
-- **A model crosses a thread as its `ModelSender`.** The closure of a `UiCommand::SignalWrite`,
-  which is addressed by slot, attaches it on the owner thread and names the field there:
-  `sender.attach().field(Form::FIELD_NAME)`. `Model`, `Field` and `ReadSignal` are `!Send`.
+- **A model crosses a thread as its `ModelSender`.** `Model`, `Field` and `ReadSignal` are
+  `!Send`. The door is the one a signal has, with the same reach:
+  `UiCommandSender::send_model_write<M: Observable>(target: ModelSender<M>, apply: impl
+  FnMut(Model<M>, &mut EventContext<'_>) + Send + 'static)` beside `send_signal_write`
+  (`crates/flui-runtime/src/ui_runtime/commands.rs:377-386`), private to `flui-runtime` as that
+  one is until the runtime vends both. It sends the same `UiCommand::SignalWrite`, addressed by
+  the sender's slot, and `apply` receives the model attached on the owner thread and names the
+  field there: `model.name().set(ctx, value)`
+  (`a_field_written_from_a_worker_marks_that_field_alone`).
 
 The form of ADR-0074 §5.6, as an application author writes it. `Greeting` and `SaveButton` are
 the application's own views:
@@ -551,9 +664,28 @@ provider of a type is found in the node's inherited scope.
   `ElementOwner::notify_dependents` is deleted. The dependents are woken by the fan-out before
   the next pop, which is before any of them that existed builds: they stand below the provider.
   One that mounts in the same pop reads the new value inside the window and is not woken.
+  A dependent is queued at that fan-out and not where the provider changed, which moves it
+  among its peers as §1 says under "The order a woken reader builds in".
 - **A lookup that finds no provider** is an edge whose source is `SourceAt::ABSENT`, on the
   reader's list alone (ADR-0187). No mark reaches it; deactivation and the refresh of a
   subtree's scope treat it as they treat any edge of a positional source.
+- **A lookup that reads no field** of the provider it found is an edge with no field (§1). It
+  arises for an inherited view's data, whose fields the caller names; a lookup of a type an
+  element publishes through `provide` records that type's bit whatever the caller asks
+  (`context/live_build_context.rs:59-61`). No mark wakes its reader, and what moves the lookup
+  does: an element above the reader that starts or stops publishing the type, through the
+  refresh below, and the reader's own deactivation, through the flag of §1
+  (`a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves`).
+- **A change of the set of types an element publishes** wakes the readers below it that looked
+  a provider up, since the provider a lookup finds may have moved.
+  `BuildOwner::refresh_provided_scope` asks
+  `Ledger::looks_up_a_provider(reader)` for each descendant where it asks `reads_inherited`
+  today, and wakes it with `DependencyChange`. On `main` that question is "the element has a
+  first edge"; in a list that also holds signal and model edges it is "an edge of the reader
+  has a lookup", answered by a walk of the reader's edges that stops at the first one whose
+  `looked` is not empty. The refresh costs its subtree's elements plus the edges walked, at
+  most the edges of the subtree's readers, and a reader of signals alone is not woken
+  (`a_scope_refresh_wakes_the_readers_that_looked_a_provider_up`).
 - **A field of a provider's data is read through its `FieldOf`:**
 
 ```rust
@@ -580,8 +712,8 @@ fn depend_on_fields<P: InheritedView, R>(
 - **The mapping decisions of ADR-0074 §5.5 are stated once, in §1:** the fields of a build stand
   until the element's next completed build (Flutter keeps them until the element is deactivated,
   `flutter/flutter@ae9b586f packages/flutter/lib/src/widgets/framework.dart:4826-4830`), the
-  fields of a lifecycle hook until the element is deactivated or unmounts, and a build that
-  unwound keeps what it had.
+  fields and the lookups of a lifecycle hook until the element is deactivated or unmounts, and
+  a build that unwound keeps what it had.
 
 ### §4 Failure paths
 
@@ -606,6 +738,16 @@ fn depend_on_fields<P: InheritedView, R>(
   raises `marks` past the read's `seen`, so the edge the apply writes is woken by the next
   fan-out (`a_write_between_a_read_and_the_end_of_its_build_half_wakes_the_reader`). No rule
   about where the apply stands holds this.
+- **An unwind between a build half and its apply.** The calls that stand there are contained
+  today, and the half that unwinds applies before it returns
+  (`owner/build_owner/build_pass.rs:806-812`), so no exit is known. A call added there later
+  that unwinds out of the drain leaves the buffer filled. The buffer names its reader, and the
+  next `begin` or fan-out applies it as a half that unwound (§1): the reads become edges with
+  the `seen` each took, nothing of the reader's earlier reads is dropped, and an unmount of
+  that reader in between clears the buffer. No state is left that refuses a later frame. A
+  buffer met this way means a call in that place was left uncontained: the ledger reports it
+  with an error event, emitted as the fan-out's events are: after the state is committed, with
+  no borrow of the graph held.
 - **A frame request that panics** is contained where it is today
   (`ExternalBuildInbox::request_frame_contained`): the source stays on the dirty list, the wake
   stays owed in the inbox, and the next mark or request retries it.
@@ -653,7 +795,7 @@ on request.
 | A build that reads in another order, or one source twice with another between | one edge a source, and the apply's instructions linear in edges plus reads | `a_reader_that_read_out_of_order_keeps_one_edge_a_source` |
 | Twenty fields of one model read by one element | 1 edge; the model is 1 allocation, a field none | `twenty_fields_of_one_model_are_one_edge_and_one_allocation` |
 | The 20-field form, one keystroke | 4 elements built, as with twenty signals (ADR-0074 §8.1); the Save cell holds 1 edge where it held 20 | `perf_a_keystroke_in_a_form_of_twenty_fields_builds_its_field_and_its_reader` |
-| 10 000 rows, each reading its own signal | at most 48 bytes of ledger an edge, 64 a source and 4 an element slot, and no hash table that grows with the rows; one changed row builds 2 elements | `a_read_keeps_one_edge_of_room`; existing `perf_scaling_a_rebuild_of_one_element_costs_the_same_on_any_tree_size` |
+| 10 000 rows, each owning and reading its own signal | after `release_room` the graph's live heap bytes, less the values, are at most 48 an edge, 76 a source (64 in the arena, 4 of its generation and 8 of its owner's links beside it) and 8 an element slot, which a table keyed by a row would exceed; one changed row builds 2 elements | `ten_thousand_rows_keep_the_ledger_within_its_bytes`, which reads `flui_testing::heap::HeapCounts`; existing `perf_scaling_a_rebuild_of_one_element_costs_the_same_on_any_tree_size` |
 | A clean frame over 10 000 mounted readers | no element built, 0 allocations, and the same instructions over 100 readers and over 10 000 (`hold_scaling`'s 5%) | `perf_scaling_a_clean_frame_costs_the_same_over_any_number_of_readers`; the bench's idle row (4.14 µs in ADR-0074 §8.1) |
 | Sizes | `Edge` at most 48 bytes, `Source` 64, `Model<M>` and `ModelSender<M>` 12, `Field<M, T>` 24, `ReadSignal<T>` 24 | a `const` assertion beside each type |
 | A provider that changed | the work counts of the two existing scenarios equal their files | `perf_scaling_an_inherited_change_rebuilds_only_its_dependents`, `perf_scaling_a_published_value_change_rebuilds_only_its_readers` |
@@ -665,18 +807,33 @@ on request.
 Each replaced form goes with all of its users in the change that replaces it ("A replacement
 finishes in its own change").
 
-- **The two registries.** `InheritedDependencies`, `DependentRecord` and the drain's record
-  buffer; `Membership`, `Node::element_readers`, `Inner::element_reads` and
-  `Inner::previous_reads`; `Inner::scheduler`, which becomes a `FrameRequest`;
-  `ElementOwner::notify_dependents`; the hash map `BuildOwner::dirty_reasons`; the three reads
-  of `ExternalBuildInbox::has_pending` named in §1. `ReaderSink::subscribe` takes a second
-  argument, in `flui-view`'s sinks and `flui-foundation`'s tests. Two tests are rewritten with
-  their names kept: `changing_read_sets_preserves_peer_rebuild_order` (§1) and the unit test
-  `a_build_that_unwinds_keeps_its_previous_read_set`, which drives `begin_element_build` and
-  `register_element_reader` and reads the inbox after a write, none of which this decision
-  keeps, and asserts the same thing through `Ledger::apply` and a fan-out. The tests of
-  `packages/flui-material/tests/text_field.rs` that read `pending_external_builds` to say that
-  nothing was queued ask `has_dirty_elements`.
+- **The two registries and the table of owners.** `InheritedDependencies`, `DependentRecord`
+  and the drain's record buffer; `Membership`, `Node::element_readers`, `Inner::element_reads`
+  and `Inner::previous_reads`; `Inner::owned_by_element`; `Inner::scheduler`, which becomes a
+  `FrameRequest`; `ElementOwner::notify_dependents`; the hash map `BuildOwner::dirty_reasons`;
+  the three reads of `ExternalBuildInbox::has_pending` named in §1; and the tag
+  `first_state` and `armed_state_hook` put on a hook's records (`lifecycle_sink_len`,
+  `mark_lifecycle_records`), which becomes the hook window. `ReaderSink::subscribe` takes a
+  second argument, in `flui-view`'s sinks and `flui-foundation`'s tests.
+- **The callers that stay and are answered by the ledger.** `BuildOwner::refresh_provided_scope`
+  (`Ledger::looks_up_a_provider` for `reads_inherited`, §3), `BuildOwner::reclaim`
+  (`Ledger::release_room`) and `BuildOwner::inherited_dependents`, with its readers in
+  `crates/flui-testing/src/widgets.rs`, `tests/inherited_dependency.rs` and
+  `tests/provided_values.rs`.
+- **Tests that keep their names and take another body.**
+  `changing_read_sets_preserves_peer_rebuild_order` asserts the new order (§1).
+  `the_ledger_of_reads_gives_back_the_page_that_left` drives the graph's ledger. The unit tests
+  of `reactive/` that call `register_element_reader` or `begin_element_build`, or read the inbox
+  after a write through `scheduled(&inbox)` (`reactive/mod.rs`, `reactive/writer.rs`), assert
+  the same things through `Ledger::apply` and a fan-out, since a write no longer reaches the
+  inbox. Three of them are pinned by records: `a_build_that_unwinds_keeps_its_previous_read_set`
+  (ADR-0074 §5.5), `unmounting_an_element_releases_what_it_owned_and_its_reads` (ADR-0313) and
+  `a_failing_wake_during_an_update_is_reported_not_unwound`
+  (`crates/flui-view/ARCHITECTURE.md`).
+  `release_prunes_owned_by_element_without_waiting_for_unmount` names the deleted table and
+  goes with it; `releasing_an_owned_source_takes_it_off_its_owners_list` holds what it held.
+  The tests of `packages/flui-material/tests/text_field.rs` that read `pending_external_builds`
+  to say that nothing was queued ask `has_dirty_elements`.
 - **`InheritedData`, `field_mask_diff`, the `FieldMask`-typed `FIELD_*` constants and
   `depend_on_field(mask, f)`.** In `flui-view`: the trait and its re-exports (`view/mod.rs`,
   `lib.rs` and its prelude), the 13 accessors and `depend_on_fields` of
@@ -709,12 +866,15 @@ These records and documents keep their decisions and name a replaced form:
 - ADR-0322 §5 (the values a `provide` replaced are dropped after "their dependents scheduled",
   which becomes after their source is marked; "`InheritedDependencies` in the build owner"),
   ADR-0187 (the ledger a missing lookup is an edge of), ADR-0448 §2 (the handles compared by
-  identity gain three), and the passage of ADR-0085 §5 that measures `element_reads`.
-- `crates/flui-view/ARCHITECTURE.md` (the sections on the two registries, on field masks and on
-  the two tests named above), `crates/flui-foundation/ARCHITECTURE.md` (`ReaderSink::subscribe`),
-  the `flui-macros` documents above, `docs/gaps.md` (the bytes a dashboard row keeps in "the
-  build owner's ledger of inherited reads"), and the fragments of `changelog.d/` that name the
-  derive or `depend_on_field`.
+  identity gain three), and the passage of ADR-0085 §5 that measures `element_reads` and
+  `owned_by_element`.
+- `crates/flui-view/ARCHITECTURE.md` (the sections on the two registries and on field masks,
+  and the passages that cite `changing_read_sets_preserves_peer_rebuild_order` and
+  `a_failing_wake_during_an_update_is_reported_not_unwound`),
+  `crates/flui-foundation/ARCHITECTURE.md` (`ReaderSink::subscribe`), the `flui-macros`
+  documents above, `docs/gaps.md` (the bytes a dashboard row keeps in "the build owner's ledger
+  of inherited reads", and the spare room of that ledger a memory-pressure notice gives back),
+  and the fragments of `changelog.d/` that name the derive or `depend_on_field`.
 
 ### Consequences
 
@@ -722,33 +882,46 @@ These records and documents keep their decisions and name a replaced form:
   inherited value, and the next kind of reader or source adds a variant.
 - Good, because a mark is three stores and a push: no allocation, no copy of the readers, no
   hash, and nothing for a panic to interrupt.
-- Good, because the three rules the registries disagree on have one answer each: the order of
-  peers, a hook's read, and a write between a read and its apply.
+- Good, because the three rules the registries disagree on each follow from one stated rule: the
+  order of peers, a write between a read and its apply, and a hook's read, whose two answers
+  are one of the four places where `Source::positional` decides (§1).
+- Good, because which element owns a source is recorded once, on the source, and `reactive/`
+  holds no hash table: a row that owns and reads one signal costs 124 bytes of ledger and an
+  element slot's 8, where today the table of owners alone adds an entry a row.
 - Good, because a model of twenty fields is one allocation and one source, and a reader of all
   twenty holds one edge.
 - Good, because a field read and a field write are tied to their bit by `FieldOf`, where today
   13 accessors pair a mask with a closure by hand.
+- Good, because a lookup that reads no field is a dependency on what the lookup finds and on no
+  field, which a mask could not say.
 - Good, because the catalogs can take `ReadSignal<T>` inputs that cannot write.
 - Bad, because a read is applied after its build half, not at the read: the ledger does not show
   a build's reads as edges until then. A write in between is served by `Source::read` and the
   count of marks: two fields that a design applying each read at the read would not carry.
-- Bad, because readers of one signal at one depth build in the order each first read it, where
-  today the one that last built alone goes last. An application that leaned on the old order
-  sees another.
+- Bad, because the order among peers of one depth changes in the cases §1 lists under "The order
+  a woken reader builds in": readers of one signal build in the order each first read it, a
+  signal's readers ahead of the inbox ids of their absorb, and a provider's dependent after what
+  was queued between the change and the fan-out, which for the provider's own child is its
+  siblings. An application that leaned on an old order sees another.
 - Bad, because a provider's dependents are queued at the next pop of the drain and not inside
-  the provider's update, and one that had built earlier in the same drain is counted by the
-  re-entry budget from its second re-entry, as an inbox id is. The order of builds is the same;
-  a reader of the code finds the wake in the absorb.
+  the provider's update: a reader of the code finds the wake in the absorb, and a dependent that
+  had built earlier in the same drain is counted by the re-entry budget from its second
+  re-entry, as an inbox id is.
 - Bad, because `Source::read` is exact only after a fan-out: the first write to a field whose
   last reader left asks for one frame in which nobody builds. The second asks for none.
-- Bad, because a write still takes the inbox's wake lock, once a mark, to ask for a frame or to
-  learn that one is owed.
+- Bad, because a write outside a pass still goes through the inbox's wake locks: five
+  acquisitions of two locks for the mark that asks for a frame, one for each later mark of the
+  turn.
+- Bad, because the element table of the ledger is 8 bytes for every element slot, also for the
+  elements that read nothing and own nothing.
+- Bad, because a change of the set of types an element publishes walks the edges of the readers
+  below it up to each one's first lookup, where today it reads one table entry a reader.
 - Bad, because `depend_on_field` and the `FIELD_*` constants change type before 0.2.0, and every
   caller moves in one change.
 - Bad, because an application imports `<Type>Fields` to write `form.name()`.
-- Neutral, because a lifecycle hook's read is recorded for a positional source and not for a
-  signal or a model. It is the one place where the kind of source decides, and it decides in the
-  hook's context, not in the ledger.
+- Neutral, because a drain scoped by a mounted layout builder still hashes each element it pops
+  into `ScopeMemo` (`owner/dirty_queue.rs:112-120`), a table of the drain that this record
+  leaves: "no hash of a reader" is the ledger's and the absorb's, not that pop's.
 - Neutral, because a keyed collection inside one model is not tracked per key. A row is its own
   source.
 - Neutral, because ADR-0075's derived value is a source that is also a reader. This record gives
@@ -768,9 +941,12 @@ These records and documents keep their decisions and name a replaced form:
   `const` size assertions of the Targets table.
 - **Clippy.** `FieldMask::erase` under `disallowed-methods` in `clippy.toml`.
 - **The graph has no path to a reader's queue.** `Inner::scheduler` is a `FrameRequest`, which
-  has no `schedule`, so a write cannot reach `ExternalBuildInbox::admit_batch`; no table of
-  `reactive/` or of the fan-out is keyed by a hash of a reader; the scaling scenario of the first
-  row fails on any work that grows with the readers.
+  has no `schedule`, so a write cannot reach `ExternalBuildInbox::admit_batch`, and the scaling
+  scenario of the first row fails on any work of a write that grows with the readers.
+- **No table of the ledger is keyed by a hash.** Costs hold this, not a reading of the code: the
+  bytes of the 10 000-row row leave no room for a table that grows with the rows, the 600-reader
+  row holds the instructions a woken reader costs from the mark to its build, and the two
+  zero-allocation rows hold a read and a write.
 - **Tests of `flui-view`** (`tests/signal_reads.rs`, `tests/provided_values.rs`,
   `tests/inherited_dependency.rs`, and unit tests of the ledger where a count has to be set),
   beside the rows of the table:
@@ -784,21 +960,38 @@ These records and documents keep their decisions and name a replaced form:
   other reads for the first time, both out of order, no write between),
   `a_write_between_a_read_and_the_end_of_its_build_half_wakes_the_reader` (from the tree
   observer after a build, and from the error view of a build that read and then panicked),
-  `a_signal_read_in_a_lifecycle_hook_subscribes_nothing` (also for a hook that reads a signal
-  and then writes it: nobody is woken, and the build that follows reads the new value),
+  `a_signal_read_in_a_lifecycle_hook_subscribes_nothing` (in `create_state`, `init_state`,
+  `apply_view` and `did_change_dependencies`, and for a hook that reads a signal and then writes
+  it: nobody is woken, and the build that follows reads the new value),
+  `a_lookup_in_apply_view_stands_until_its_reader_is_deactivated` (the hook that receives the
+  build's own context),
+  `a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves` (a closure that asks for no
+  field of an inherited view's data, and a caller that uses only the `Option`: an element
+  between the two starts publishing the type, and the reader is deactivated and activated
+  where no provider stands; a change of a field wakes neither),
+  `a_scope_refresh_wakes_the_readers_that_looked_a_provider_up` (and not a reader of signals
+  alone in the same subtree),
   `a_reader_activated_again_runs_did_change_dependencies`,
+  `a_reader_woken_while_inactive_builds_when_it_is_activated`,
+  `a_provider_change_builds_its_dependents_after_the_siblings_its_reconcile_queued`,
   `a_source_released_while_marked_wakes_nobody`,
   `a_slot_released_minted_and_marked_in_one_turn_is_listed_once`,
+  `releasing_an_owned_source_takes_it_off_its_owners_list` (the first, a middle and the last of
+  sixteen, then the rest, and an unmount of the owner after each),
   `a_write_before_a_frame_request_that_panics_is_built_by_the_next_frame`,
   `a_source_marked_to_saturation_wakes_every_reader_of_the_marked_fields`,
-  `the_fan_out_refuses_a_read_buffer_that_was_not_applied`,
+  `a_read_buffer_left_by_an_unwind_is_applied_as_an_unwound_half` (met by the next `begin` and
+  by a fan-out, with a write in between that the reader is then woken by, and cleared by an
+  unmount of its reader),
   `a_pending_mark_is_pending_build_work` (at the frame gate, at the drain's early return and at
   the build after a frame's disposals).
+- **A test of `flui-runtime`** (`ui_runtime/tests/signal_write_routing.rs`):
+  `a_field_written_from_a_worker_marks_that_field_alone`, through `send_model_write`.
 - **Tests that keep their names and their assertions:**
   `an_element_is_woken_by_what_its_last_build_read`,
   `what_a_state_read_when_created_wakes_its_element_after_later_builds`,
   `a_build_that_panics_before_reading_keeps_its_dependency` and
-  `a_read_in_build_subscribes_through_the_production_context`. The two that keep a name and take
+  `a_read_in_build_subscribes_through_the_production_context`. Those that keep a name and take
   another body are under "The forms and the records this decision replaces".
 - **CI.** The fixed gate runs the tests and the counts; `gh workflow run Perf --ref <branch>`
   counts the instructions of the scaling and fan-out rows, and `gh workflow run CI --ref <branch>`
@@ -862,8 +1055,10 @@ These records and documents keep their decisions and name a replaced form:
   count of marks.
 - Bad, because that second point holds only where an edge exists from the moment of its read.
   With reads applied after the build half, a write in between walks a list its reader is not on
-  yet, so this option needs either the count option 6 has, or an apply at the read with a copy of
-  the previous read set for a build that unwinds (`Inner::previous_reads` today).
+  yet. The reads not yet applied are those of the one half in progress, in the ledger's buffer,
+  so the cost is small and still a second place a write looks: a scan of that buffer for its
+  source, which wakes the reader the buffer names. It needs no count and no copy of a previous
+  read set.
 - Bad, because every write walks every edge of its source. A form that sets its twenty fields in
   one handler walks the model's readers twenty times; a pointer stream walks them once an event.
   A walk skipped when its fields are already pending needs the dirty list, and a rule for an
