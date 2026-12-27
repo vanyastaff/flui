@@ -500,6 +500,7 @@ fn text_editing() {
             ("editable_text_clipboard::paste_rechecks_focus_after_committing_composition", crate::editable_text_clipboard::paste_rechecks_focus_after_committing_composition),
             ("editable_text_clipboard::copy_then_paste_round_trips_text_in_an_editable_text", crate::editable_text_clipboard::copy_then_paste_round_trips_text_in_an_editable_text),
             ("editable_text_clipboard::a_read_only_field_selects_and_copies_but_takes_no_edit", crate::editable_text_clipboard::a_read_only_field_selects_and_copies_but_takes_no_edit),
+            ("editable_text_clipboard::a_field_made_editable_and_disabled_at_once_asks_for_no_input_method", crate::editable_text_clipboard::a_field_made_editable_and_disabled_at_once_asks_for_no_input_method),
             ("editable_text_clipboard::a_field_follows_the_platform_convention_it_is_built_under", crate::editable_text_clipboard::a_field_follows_the_platform_convention_it_is_built_under),
             ("editable_text_clipboard::a_field_selection_is_offered_lazily_as_the_primary_selection", crate::editable_text_clipboard::a_field_selection_is_offered_lazily_as_the_primary_selection),
             ("editable_text_clipboard::a_middle_press_pastes_the_primary_selection_where_it_lands", crate::editable_text_clipboard::a_middle_press_pastes_the_primary_selection_where_it_lands),

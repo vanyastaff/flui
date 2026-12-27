@@ -345,16 +345,10 @@ impl ViewState<EditableText> for EditableTextState {
         // reconciled below, once the controller is the replacement's too, so
         // no backend sees the new flag with the old controller's text.
         let mut reclaim = was_obscured != new_view.obscure_text;
-        // A focused field that turns read-only lets its input method go, and
-        // one that turns editable asks for it.
-        let was_read_only = self.read_only.replace(new_view.read_only);
-        if was_read_only != new_view.read_only
-            && self.observed_focus_node.borrow().has_primary_focus()
-            && let Some(transition) = self.ime_focus_transition.clone()
-        {
-            calls.run(|| transition(false));
-            calls.run(|| transition(true));
-        }
+        // The flag is read by the input method's focus transition, so it is
+        // set first; the session it decides is reconciled below, once the
+        // controller, the focus node and `enabled` are the new view's too.
+        let read_only_changed = self.read_only.replace(new_view.read_only) != new_view.read_only;
         let was_text_input = self.text_input.replace(new_view.text_input);
         let was_lines = self.lines.replace(new_view.shown_lines());
         if (was_obscured != new_view.obscure_text
@@ -412,6 +406,9 @@ impl ViewState<EditableText> for EditableTextState {
             calls.run(|| claim_primary(&self.primary, &controller, &self.obscure));
         }
 
+        // Whether the focus node's replacement already started or ended the
+        // input method's session against the new view.
+        let mut ime_reconciled = false;
         if !Rc::ptr_eq(&self.focus_node, &new_view.focus_node) {
             let replacement = Rc::clone(&new_view.focus_node);
             replacement.set_can_request_focus(new_view.enabled);
@@ -506,6 +503,7 @@ impl ViewState<EditableText> for EditableTextState {
                     calls.run(|| self.rebuild_notifier.notify_listeners());
                     if let Some(transition) = &self.ime_focus_transition {
                         calls.run(|| transition(true));
+                        ime_reconciled = true;
                     }
                 } else if !notified && let Some(transition) = &self.ime_focus_transition {
                     // The notifications were cut short before this field heard
@@ -522,6 +520,16 @@ impl ViewState<EditableText> for EditableTextState {
         // call alone covers the unfocus — no separate `has_primary_focus` check needed.
         //
         calls.run(|| self.focus_node.set_can_request_focus(new_view.enabled));
+        // A field that still holds the focus once the rest is the new view's
+        // lets its input method go as it turns read-only, and asks for it, with
+        // the new controller and settings, as it turns editable.
+        if read_only_changed
+            && !ime_reconciled
+            && self.focus_node.has_primary_focus()
+            && let Some(transition) = self.ime_focus_transition.clone()
+        {
+            calls.run(|| transition(!new_view.read_only));
+        }
         // Last, behind every other change: the request runs focus listeners.
         self.autofocus = new_view.autofocus;
         calls.run(|| self.try_autofocus());
@@ -556,6 +564,7 @@ impl ViewState<EditableText> for EditableTextState {
             focus_node: Rc::clone(&self.observed_focus_node),
             attachment: Rc::clone(&self.focus_attachment),
             enabled: Rc::clone(&self.accepts_semantics_actions),
+            read_only: Rc::clone(&self.read_only),
             lines: Rc::clone(&self.lines),
             edits: self.edit_observer(),
             store: self.text_store.clone(),

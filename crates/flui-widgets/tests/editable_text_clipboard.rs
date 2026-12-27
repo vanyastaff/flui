@@ -911,9 +911,10 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
     for key in [NamedKey::Backspace, NamedKey::Delete] {
         assert!(unconsumed(named_key(key)), "{key:?}");
     }
-    // Enter breaks no line; the field keeps the key from an enclosing control,
-    // as it keeps a space.
-    let _ = keys.dispatch_key_event(&named_key(NamedKey::Enter));
+    // Enter breaks no line. The field's key handler leaves it, and the field's
+    // own activation binding keeps it from an enclosing control, as it keeps a
+    // space.
+    assert!(!unconsumed(named_key(NamedKey::Enter)), "Enter is kept");
     assert_eq!(controller.text(), "abc", "nothing was typed or deleted");
 
     assert!(
@@ -948,6 +949,11 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
     assert_eq!(controller.text(), "abcd");
 
     harness.swap_root(field(true));
+    harness.tick();
+    assert!(
+        harness.active_text_store().is_none(),
+        "read-only again, it lets it go"
+    );
     assert!(
         unconsumed_undo(&harness),
         "read-only, an undo of the typed letter is off"
@@ -963,9 +969,35 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
         harness.active_text_store().is_none(),
         "made editable without the focus, it asks for none"
     );
+}
+
+/// A focused read-only field rebuilt editable and disabled at once never asks for an input
+/// method: the session is reconciled once the field's other settings are the new view's.
+///
+/// Red-check: reconcile before `enabled` is applied, and the field asks for one and drops it.
+pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_method() {
+    use flui_testing::text_store_host::StoreHostCall;
+
+    let controller = TextEditingController::with_text("abc");
+    let node = FocusNode::with_debug_label("field");
+    let field = |read_only, enabled| {
+        EditableText::new(controller.clone(), Rc::clone(&node))
+            .read_only(read_only)
+            .enabled(enabled)
+    };
+    let mut harness = crate::common::harness::mount_with_ime(field(true, true));
+    let _ = node.request_focus();
+    harness.tick();
+    assert!(node.has_primary_focus(), "precondition: focused");
+    harness.swap_root(field(false, false));
     harness.tick();
     assert!(
-        harness.active_text_store().is_none(),
-        "read-only again, it lets it go"
+        !harness
+            .store_host_calls()
+            .iter()
+            .any(|call| matches!(call, StoreHostCall::Focus)),
+        "no input method was asked for: {:?}",
+        harness.store_host_calls()
     );
+    assert!(harness.active_text_store().is_none());
 }
