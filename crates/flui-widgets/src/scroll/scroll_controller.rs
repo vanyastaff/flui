@@ -204,16 +204,20 @@ struct CommandSlot {
 ///
 /// # Creating a controller
 ///
-/// ```rust,ignore
+/// ```rust
+/// use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView, SizedBox};
+///
 /// let controller = ScrollController::new();
-/// SingleChildScrollView::new()
+/// let view = SingleChildScrollView::new()
 ///     .controller(controller.clone())
-///     .child(/* … */)
+///     .child(SizedBox::new(300.0, 1400.0));
 /// ```
 ///
 /// # Reading the position
 ///
-/// ```rust,ignore
+/// ```rust
+/// # use flui_widgets::ScrollController;
+/// # let controller = ScrollController::new();
 /// let offset_pixels = controller.pixels();
 /// let scrollable_range = controller.max_scroll_extent() - controller.min_scroll_extent();
 /// ```
