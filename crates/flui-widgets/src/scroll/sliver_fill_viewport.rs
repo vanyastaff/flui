@@ -14,9 +14,10 @@ use crate::__private::generic_render_view_element;
 /// A sliver that sizes each of its eagerly-attached box children to
 /// `viewport_fraction × viewport_main_axis_extent`.
 ///
-/// With the default `viewport_fraction = 1.0` each child fills exactly one
-/// full viewport page, making this the backing primitive for page-view style
-/// layouts. Set a smaller fraction (e.g. `0.9`) to peek at adjacent children.
+/// [`new`](Self::new) takes the fraction, and there is no default. At `1.0`
+/// each child fills exactly one full viewport page, making this the backing
+/// primitive for page-view style layouts. A smaller fraction (e.g. `0.9`)
+/// lets the adjacent children show at the edges.
 ///
 /// Backed by `RenderSliverFillViewport`. Lives inside a
 /// [`Viewport`](crate::Viewport).
