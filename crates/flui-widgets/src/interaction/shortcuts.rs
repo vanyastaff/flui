@@ -830,6 +830,42 @@ pub(crate) fn reserved_key(
     }
 }
 
+/// Whether `activator` moves the focus, activates, dismisses or types on
+/// `platform`: a key no command may have, a menu bar's either.
+pub(crate) fn works_the_interface(platform: TargetPlatform, activator: &SingleActivator) -> bool {
+    match reserved_key(platform, activator) {
+        None | Some(ReservedKey::Back | ReservedKey::Close) => false,
+        Some(ReservedKey::Traversal | ReservedKey::Escape) => true,
+        Some(ReservedKey::TextEditing) => {
+            matches!(activator.trigger, Key::Character(_)) && !activator.control && !activator.meta
+        }
+    }
+}
+
+/// Offer `event`, a chord that edits text on `platform`, to what answers it at
+/// `node`, as [`DefaultFocusTraversal`] would: for a menu bar, which hears the
+/// chord before those bindings do. `None` where nothing there is bound to it:
+/// an action that cannot run now keeps the chord, so that undo in a field with
+/// nothing left to undo does not go on to undo something else.
+pub(crate) fn offer_text_chord(
+    ctx: &mut EventContext<'_>,
+    node: &FocusNode,
+    platform: TargetPlatform,
+    event: &KeyEvent,
+) -> Option<KeyEventResult> {
+    let chain = chain_at(node)?;
+    let platform = platform_at(node).unwrap_or(platform);
+    let (_, intent) = text_bindings(platform)
+        .into_iter()
+        .find(|(activator, _)| activator.matches(event))?;
+    let intent: &dyn Any = &*intent;
+    let _bound = chain.get(intent.type_id())?;
+    Some(match resolve(&chain, intent) {
+        Some(action) => action.invoke_for_key(ctx, intent),
+        None => KeyEventResult::Ignored,
+    })
+}
+
 fn same_modifiers(a: &SingleActivator, b: &SingleActivator) -> bool {
     a.control == b.control
         && a.alt == b.alt
@@ -883,16 +919,22 @@ impl ConventionBindings {
 /// context menu.
 fn convention_bindings(platform: TargetPlatform) -> Vec<Binding> {
     let once = |activator: SingleActivator| activator.allow_repeats(false);
-    let mut bindings: Vec<Binding> = vec![(
-        command_activator(platform, "a"),
-        Rc::new(SelectAllTextIntent),
-    )];
+    let mut bindings = text_bindings(platform);
     for activator in back_activators(platform) {
         bindings.push((once(activator), Rc::new(BackIntent)));
     }
     for activator in ShowContextMenuIntent::default_keys(platform) {
         bindings.push((activator, Rc::new(ShowContextMenuIntent)));
     }
+    bindings
+}
+
+/// The chords that edit text on `platform`.
+fn text_bindings(platform: TargetPlatform) -> Vec<Binding> {
+    let mut bindings: Vec<Binding> = vec![(
+        command_activator(platform, "a"),
+        Rc::new(SelectAllTextIntent),
+    )];
     for (activator, binding) in clipboard_activators(platform) {
         let intent: Rc<dyn Intent> = match binding {
             ClipboardBinding::Copy => Rc::new(CopySelectionTextIntent::Copy),

@@ -1054,6 +1054,14 @@ fn track_damage() {
                 d::corners_damage_their_boxes_alone,
             ),
             (
+                "sides_damage_strips_along_their_way",
+                d::sides_damage_strips_along_their_way,
+            ),
+            (
+                "corners_that_differ_damage_their_own_places",
+                d::corners_that_differ_damage_their_own_places,
+            ),
+            (
                 "a_tick_closes_over_the_backdrops_it_meets",
                 d::a_tick_closes_over_the_backdrops_it_meets,
             ),

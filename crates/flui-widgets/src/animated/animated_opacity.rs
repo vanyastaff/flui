@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
 use flui_layer::MotionTrack;
-use flui_objects::{RenderAnimatedOpacity, ValueTrack};
+use flui_objects::RenderAnimatedOpacity;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{
@@ -123,7 +123,7 @@ impl ViewState<AnimatedOpacity> for AnimatedOpacityState {
 #[derive(Clone)]
 struct AnimatedOpacityRenderView {
     source: Rc<dyn Animation<f64>>,
-    track: Option<ValueTrack>,
+    track: Option<MotionTrack>,
     child: Child,
 }
 
@@ -131,15 +131,6 @@ impl std::fmt::Debug for AnimatedOpacityRenderView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimatedOpacityRenderView")
             .finish_non_exhaustive()
-    }
-}
-
-impl AnimatedOpacityRenderView {
-    fn fade(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
     }
 }
 
@@ -154,7 +145,7 @@ impl ConfiguredView for AnimatedOpacityRenderView {
     ) -> RenderAnimatedOpacity {
         // `AnimatedOpacity` has no setting for the semantics of a child at zero opacity: they are
         // left out.
-        RenderAnimatedOpacity::new(Rc::clone(&self.source)).with_track(self.fade())
+        RenderAnimatedOpacity::new(Rc::clone(&self.source)).with_track(self.track)
     }
 
     flui_view::single_child_view_children!();

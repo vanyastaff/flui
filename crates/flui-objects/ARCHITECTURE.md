@@ -161,6 +161,10 @@ Every region of a paragraph is in that list, with children or without, so the fi
 gains moves no node before it to another identity. The highlight of a selection is painted once more
 over a selected child, which would cover the one behind the glyphs.
 
+One answer (`RenderParagraph::reading`) says whether the paragraph is read as nothing, as a label or by
+regions, and its configuration, its regions and its runs go by it. One that routes a link is read by
+regions also where it says nothing (`harness_paragraph_reads_a_routed_link_that_says_nothing`).
+
 A selectable paragraph whose words every span silences publishes no runs, and its children are read
 (`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
 clips the text, so `set_overflow` asks for semantics again when there are any
@@ -804,8 +808,8 @@ step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
 `RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
 paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
-`RenderAnimatedClip` does it for the radius of the corners it cuts its child to, by arcs or by a superellipse; both blurs and it
-keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
+`RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
+and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket
