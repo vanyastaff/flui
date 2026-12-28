@@ -683,7 +683,10 @@ mod tests {
         };
         assert_eq!(declared, 0);
         for region in &segment.rect_scissors {
-            assert_eq!(region.scissor.map(|cut| cut.bounds()), Some(scroll_rect));
+            assert_eq!(
+                region.scissor.map(crate::pixel_space::RootRect::bounds),
+                Some(scroll_rect)
+            );
         }
     }
 
