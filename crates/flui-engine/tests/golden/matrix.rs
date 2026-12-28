@@ -536,10 +536,7 @@ fn matrix_shadow() {
                 Box::new(|canvas| canvas.draw_shadow(&contour, shade, 2.0)),
             ),
             ("outside its box", Box::new(cast(BoxShadowSide::Outer))),
-            (
-                "inside its box",
-                Box::new(cast(BoxShadowSide::inset(0.0))),
-            ),
+            ("inside its box", Box::new(cast(BoxShadowSide::inset(0.0)))),
         ],
     );
 }
