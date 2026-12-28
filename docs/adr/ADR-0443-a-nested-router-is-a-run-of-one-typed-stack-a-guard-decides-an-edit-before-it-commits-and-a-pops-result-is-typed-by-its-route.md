@@ -527,9 +527,12 @@ enum TabRoute {
   that run, parked or not; none of a slot not shown is current. A parked run is never on the flat
   stack, so Back never reaches it, and its handle answers `NotCurrent` (§2). The entries a
   `recheck` cuts from a parked run take their pages with them at once, without an exit transition.
+  A `PopScope` in a slot's shell is asked and told of the pops of its branch alone, though its page
+  is the one around `Branches` (`a_scope_of_a_shell_answers_for_its_own_branch`).
 - **A branch whose prefix has parameters** may hold two runs on the stack, `/user/7` under
   `/user/3`. Each has its slot, the upper one shown. No page stands for the upper one, so a pop of
-  its last entry is the Router's own: it asks the pages in the slot, takes the entry off the stack
+  its last entry is the Router's own: it asks the pages in the slot and the scopes in the slot's
+  shell, takes the entry off the stack
   and completes its result (`a_pop_goes_back_to_the_shell_below_in_the_branch`).
 - **Restoration carries the parked runs as untrusted input.**
 

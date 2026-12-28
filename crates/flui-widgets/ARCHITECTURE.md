@@ -3805,7 +3805,7 @@ kept has a new `RecordId`, and mounts again, since the `Outlet` registered in th
 old record is in none. The navigators of parked runs are mounted here, so a sync
 brings those into step too. No page stands for a slot, so a pop that leaves the
 upper of two shells of one branch is `pop_slot`, and `is_shown_on_top` asks the
-Router whether a page is in a slot out of sight. The `PopScope`s in a slot'"'"'s shell
+Router whether a page is in a slot out of sight. The `PopScope`s in a slot's shell
 register with a part of the enclosing page (`PopEntryRegistry::part`), which that
 page asks and tells while the slot is shown and `pop_slot` when it leaves alone.
 A sync that shows or hides a slot builds the entries of its pages again, so a
