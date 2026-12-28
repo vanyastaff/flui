@@ -12,7 +12,7 @@ impl BuildOwner {
     /// with the owner.
     ///
     /// ```
-    /// use flui_view::__runtime::BuildOwner;
+    /// use flui_view::BuildOwner;
     ///
     /// let mut owner = BuildOwner::new();
     /// // … build, and remove elements …
