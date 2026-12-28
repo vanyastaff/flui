@@ -281,8 +281,8 @@ fn shown_range(text: &impl LaidOutText, range: &Range<usize>) -> Option<Range<us
         end = end.max(hidden.end);
     }
     let beside_hidden = after > marked.start;
-    shown |= glyphs(after, marked.end)
-        .contains(|c: char| !(is_line_break(c) || beside_hidden && c.is_whitespace()));
+    // Without an ellipsis the range starts with a glyph: its first line breaks are cut off above.
+    shown |= glyphs(after, marked.end).contains(|c: char| !(beside_hidden && c.is_whitespace()));
     shown.then_some(start..end)
 }
 
