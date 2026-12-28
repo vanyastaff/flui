@@ -114,6 +114,7 @@ mod layout;
 mod localization;
 mod magnifier;
 mod menu_anchor;
+mod menu_bar;
 mod motion;
 // The route stack beneath `Navigator` (ADR-0019, ADR-0330 §4): the pages,
 // routes and heroes an application names are re-exported below, and the stack,
@@ -249,6 +250,7 @@ pub use form::{
     FormState, RawTextFormField, RawTextFormFieldState,
 };
 pub use menu_anchor::{MenuAnchor, MenuAnchorState, MenuHandle};
+pub use menu_bar::{MenuBar, MenuBarState, MenuBarStyle, StandardMenu};
 pub use motion::particles;
 pub use navigator::{
     FlightDirection, Hero, HeroController, HeroControllerScope, HeroMode, MaybePopped, PageError,
@@ -373,10 +375,10 @@ pub use text::{
 };
 pub use transitions::{
     AlignTransition, AlignTransitionState, AnimatedBuilder, AnimatedBuilderState,
-    DecoratedBoxTransition, DecoratedBoxTransitionState, FadeTransition, FadeTransitionState,
-    PositionedTransition, PositionedTransitionState, RotationTransition, RotationTransitionState,
-    ScaleTransition, ScaleTransitionState, SizeTransition, SizeTransitionState, SlideTransition,
-    SlideTransitionState, SliverFadeTransition, SliverFadeTransitionState,
+    DecoratedBoxTransition, DecoratedBoxTransitionState, FadeTransition, PositionedTransition,
+    PositionedTransitionState, RotationTransition, RotationTransitionState, ScaleTransition,
+    ScaleTransitionState, SizeTransition, SizeTransitionState, SlideTransition,
+    SlideTransitionState, SliverFadeTransition,
 };
 pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilderState};
 // The interactive-state vocabulary a widget's visual properties can vary

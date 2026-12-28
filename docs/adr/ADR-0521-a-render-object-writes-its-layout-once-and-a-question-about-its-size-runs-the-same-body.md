@@ -288,13 +288,23 @@ compile. The replaced values stay in `next`, which the element drops after it re
 the tree and applied the impact. A `by` field is swapped whatever the function answers, since two
 delegates cannot be compared. Only the derive implements the trait: its method is `#[doc(hidden)]`.
 
-- **`Tracked<V>`** is a listened value in a field, **`Watched<T>`** a listened object without a value;
-  either may stand in an `Option` or a `Vec`. It holds its subscription while the node is mounted.
-  An update keeps the subscription and the sample of a source that stays, and subscribes to and samples
-  one that is new. A tick only marks. The value is sampled when its mark is drained, by the drain that
-  serves the mark, and a value that affects layout only by a drain before a layout: a body that runs
-  twice in a pass reads one sample. A sample that is not usable (`Sampled::usable`), or whose source
-  panics, leaves the last one.
+- **`Watched<T>`** is a listened object without a value, alone in a field, in an `Option` or in a `Vec`.
+  It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
+- **`Tracked<V, T>`** is the value of an animation in a field, with the same subscription, and where the
+  raster may draw the motion alone the track `T` of it (ADR-0439). A tick only marks. The value is read
+  when its mark is drained: before the layout of a frame, once for all the ticks until then, and before
+  the paint or the semantics for a tick inside it, whose marks for a phase already past wait for the next
+  frame. It is also read when the animation is first listened to, and never as the field is made. So a
+  rebuild that brings the same animation keeps the subscription and the value and runs none of its code,
+  and a listener that a source kept after its subscription ended finds nothing changed. A value that is
+  not usable (`Sampled::is_usable`) leaves the last one, of another animation too; so does a read that
+  panics, and the panic goes on. The read is user code inside the frame, as a layout or a paint is: it may
+  not ask the pipeline. What a change marks is asked about a `Reading` before and one after, the value with
+  the track drawn in its place: the same rule answers an update, a tick and a track that has settled. The
+  track is left out once it has settled at the value the animation holds, and the same track stated again is
+  not drawn again. A value that affects layout is to be read only by a drain before a layout, so that a body
+  that runs twice in a pass reads one value: until that drain is told apart `#[affects(layout)]` is refused
+  on such a field, and a `by` function that answers a layout panics.
 - **`Hooks<T>`** is a constant built from `NONE`. A hook that is not set costs no call: the table is a
   constant of the type.
 
@@ -321,7 +331,6 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area`, `bounds_no_hits` or `asks_child_outside_size` |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: the anchor (`SubtreeAnchor`) that names the node while it is mounted, and an update of the configuration that brings another moves the name |
-| `track` | `track_settled`: the motion the raster may draw alone |
 | `reassemble` | `reassemble`: what a development reload clears in the memory |
 
 The rest have no hook. `Arity`, `ParentData` and the sliver's
@@ -411,7 +420,7 @@ The families, each with its sliver twins and its users outside the catalog, move
 
 | Family | With it |
 |---|---|
-| Through: opacity, pointer and semantics wrappers, tap regions, leaders and followers; with them the listeners | the `identity`, `targets`, `track` and `effects` hooks |
+| Through: opacity, pointer and semantics wrappers, tap regions, leaders and followers; with them the listeners | the `identity`, `targets` and `effects` hooks |
 | One child: padding, alignment, limits, fitting, rotation, `AnimatedSize` | |
 | Many children: flex, wrap, stack, table, grid, `Flow` | `present`, `order` |
 | Delegates and builders: custom layouts, custom paint, `LayoutBuilder`, persistent headers | the public delegate traits, `PersistentHeaderRenderObject`, `flui-material`'s scaffold |

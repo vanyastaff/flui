@@ -16,6 +16,8 @@
 //! ```
 
 pub mod heap;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod schedules;
 pub mod seam;
 
 use std::any::Any;

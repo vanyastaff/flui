@@ -75,6 +75,8 @@ impl PendingWait {
             settled: false,
             events: self.events,
             input: super::agent_journal::counts(state),
+            // Its dialog ended ahead of the window.
+            dialog: false,
         };
         let placement = Placement::new(DevicePixelRatio::ONE, window);
         let answer = if self.watch.holds(None, facts, placement) {
@@ -283,6 +285,7 @@ impl UiRuntime {
             settled,
             events: wait.events,
             input: super::agent_journal::counts(state),
+            dialog: self.dialog_over(state).is_some(),
         };
         let holds = state.pipeline().with(|pipeline| {
             let placement = Placement::new(pipeline.device_pixel_ratio(), window);

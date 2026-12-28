@@ -917,3 +917,25 @@ fn a_panic_of_the_last_window_s_end_ends_a_headless_app() {
     assert_eq!(*exit, Some(101), "{ended:?}");
     assert!(message.contains("it would not go"), "{message}");
 }
+
+/// A call longer than an app reads is refused unsent: sent, it would end the conversation.
+#[test]
+fn a_call_longer_than_an_app_reads_is_not_sent() {
+    let probe = Probe::default();
+    let mut driver = Driver::launch(counter(&probe)).expect("the headless app starts");
+    let window = driver.windows().expect("the windows")[0];
+    let answering = |bytes: usize| {
+        let file = json!({ "name": "a", "contents": "A".repeat(bytes) });
+        json!({ "window": window, "dialog": "d1", "answer": { "files": [file] } })
+    };
+
+    let long = driver.call_value("dialog.answer", answering(1 << 20));
+    assert!(
+        matches!(&long, Err(Error::InvalidArgument { .. })),
+        "{long:?}"
+    );
+    // One that fits is read, and refused for the dialog that is not there.
+    let read = driver.call_value("dialog.answer", answering(1 << 18));
+    let refused = read.expect_err("no dialog is open");
+    assert_eq!(refused.code(), Some(ErrorCode::Gone), "{refused}");
+}

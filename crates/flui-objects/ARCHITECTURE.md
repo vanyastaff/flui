@@ -161,6 +161,10 @@ Every region of a paragraph is in that list, with children or without, so the fi
 gains moves no node before it to another identity. The highlight of a selection is painted once more
 over a selected child, which would cover the one behind the glyphs.
 
+One answer (`RenderParagraph::reading`) says whether the paragraph is read as nothing, as a label or by
+regions, and its configuration, its regions and its runs go by it. One that routes a link is read by
+regions also where it says nothing (`harness_paragraph_reads_a_routed_link_that_says_nothing`).
+
 A selectable paragraph whose words every span silences publishes no runs, and its children are read
 (`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
 clips the text, so `set_overflow` asks for semantics again when there are any
@@ -794,7 +798,7 @@ drops the drawn copy once the track rests at the reported time on the sample its
 rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
 the widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
-`RenderAnimatedOpacity::set_track` does the same for an alpha: the node owns an `OpacityLayer` that
+`RenderAnimatedOpacity::with_track` does the same for an alpha: the node owns an `OpacityLayer` that
 carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
 sample (`harness_animated_opacity_states_its_fade`).
 `RenderAnimatedBlur` does it for the standard deviation of a blur. Its layer stays at a deviation of
@@ -802,10 +806,10 @@ zero, which the engine draws with no group and a tick's damage does not widen fo
 of the motion, so the enclosing boundary is painted once as a motion starts and once as it rests, where the
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
-`RenderAnimatedBackdropBlur` shares its `BlurMotion` and records a backdrop scope in its paint, so it is stated and settled by a
+`RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
 paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
-`RenderAnimatedClip` does it for the radius of the corners it cuts its child to, by arcs or by a superellipse; both blurs and it
-keep the sample, the track and its settling in one `ScalarMotion` (`harness_animated_clip_states_its_sample_and_its_track`).
+`RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
+and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket
@@ -1750,7 +1754,7 @@ Flutter's `RenderProxyBox` is a base class that sizes itself to its child and fo
 query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
 over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
 passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderAnimatedOpacity`, `RenderPhysicalModel` and others of `src/proxy/`, whose
+(`RenderAnimatedTransform`, `RenderPhysicalModel` and others of `src/proxy/`, whose
 leaves and sliver anchor are not proxies) and passes them through
 `flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of

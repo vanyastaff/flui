@@ -8,11 +8,12 @@ use flui_animation::{
     AnimatedValueView, AnimationVector, MotionSpec, MotionValue, SharedCurve, SpringDescription,
     Vsync,
 };
+use flui_foundation::geometry::{Corners, Edges};
 use flui_layer::{
-    CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackError, TrackSample,
-    TrackTime,
+    ClipMotion, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackError,
+    TrackSample, TrackTime,
 };
-use flui_objects::ValueTrack;
+use flui_objects::{InsetClip, TranslationFraction};
 use flui_scheduler::ClockSource;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::LifecycleContext;
@@ -23,7 +24,70 @@ use super::implicitly_animated::ImplicitMotion;
 /// draws it at rest within half a device pixel of its own size instead.
 const TRACK_REST: f64 = 1e-4;
 
-/// The owner of one implicitly animated value of one or two components, for a widget over
+/// A value whose run the raster side draws by a [`MotionTrack`] a component.
+pub(crate) trait TrackedValue: MotionValue<Vector: std::fmt::Debug> + 'static {
+    /// The tracks, as the render object takes them.
+    type Track: Clone + std::fmt::Debug;
+
+    /// The tracks `lay` states, asked for each component of the vector in order.
+    fn lay(
+        lay: impl FnMut(usize) -> Result<MotionTrack, TrackError>,
+    ) -> Result<Self::Track, TrackError>;
+
+    /// Hands out the track of each component with its index.
+    fn read(track: &Self::Track, each: impl FnMut(usize, &MotionTrack));
+}
+
+impl TrackedValue for f64 {
+    type Track = MotionTrack;
+
+    fn lay(
+        mut lay: impl FnMut(usize) -> Result<MotionTrack, TrackError>,
+    ) -> Result<Self::Track, TrackError> {
+        lay(0)
+    }
+
+    fn read(track: &Self::Track, mut each: impl FnMut(usize, &MotionTrack)) {
+        each(0, track);
+    }
+}
+
+impl TrackedValue for TranslationFraction {
+    /// Across and down.
+    type Track = (MotionTrack, MotionTrack);
+
+    fn lay(
+        mut lay: impl FnMut(usize) -> Result<MotionTrack, TrackError>,
+    ) -> Result<Self::Track, TrackError> {
+        Ok((lay(0)?, lay(1)?))
+    }
+
+    fn read((across, down): &Self::Track, mut each: impl FnMut(usize, &MotionTrack)) {
+        each(0, across);
+        each(1, down);
+    }
+}
+
+impl TrackedValue for InsetClip {
+    type Track = ClipMotion;
+
+    fn lay(
+        mut lay: impl FnMut(usize) -> Result<MotionTrack, TrackError>,
+    ) -> Result<Self::Track, TrackError> {
+        Ok(ClipMotion::new(
+            Edges::new(lay(0)?, lay(1)?, lay(2)?, lay(3)?),
+            Corners::new(lay(4)?, lay(5)?, lay(6)?, lay(7)?),
+        ))
+    }
+
+    fn read(track: &Self::Track, mut each: impl FnMut(usize, &MotionTrack)) {
+        for (component, track) in track.tracks().enumerate() {
+            each(component, track);
+        }
+    }
+}
+
+/// The owner of one implicitly animated value, for a widget over
 /// `RenderAnimatedTransform`, `RenderAnimatedOpacity`, `RenderAnimatedBlur`,
 /// `RenderAnimatedBackdropBlur` or `RenderAnimatedClip`.
 ///
@@ -34,49 +98,44 @@ const TRACK_REST: f64 = 1e-4;
 /// reduced motion lands at once, a paused or slowed clock moves the value as it moves, and a
 /// muted subtree draws nothing new.
 #[derive(Debug)]
-pub(crate) struct TrackedMotion<T: MotionValue + 'static> {
+pub(crate) struct TrackedMotion<T: TrackedValue> {
     animation: ImplicitMotion<T>,
     /// The UI runtime's clock, whose epoch a track's times count from; `None` in a tree bound
     /// to no runtime.
     clock: Option<ClockSource>,
     vsync: Option<Vsync>,
     /// The run stated last, kept after it settles until the animation runs instead.
-    run: Option<TrackedRun<T::Vector>>,
+    run: Option<TrackedRun<T>>,
 }
 
 /// A run stated as a track.
 #[derive(Debug)]
-struct TrackedRun<V> {
-    track: ValueTrack,
+struct TrackedRun<T: TrackedValue> {
+    track: T::Track,
     motion: MotionSpec,
     start: TrackTime,
-    reversal: Reversal<V>,
+    reversal: Reversal<T::Vector>,
 }
 
-impl<V: AnimationVector> TrackedRun<V> {
+impl<T: TrackedValue> TrackedRun<T> {
     fn settles_at(&self) -> TrackTime {
-        match &self.track {
-            ValueTrack::Scalar(track) => track.settles_at(),
-            ValueTrack::Pair(first, second) => first.settles_at().max(second.settles_at()),
-        }
+        let mut rests = TrackTime::ZERO;
+        T::read(&self.track, |_, track| {
+            rests = rests.max(track.settles_at());
+        });
+        rests
     }
 
     /// The run as it stands at `now`.
-    fn underway(&self, now: TrackTime) -> Underway<'_, V> {
-        let (mut value, mut velocity, mut target) = (V::ZERO, V::ZERO, V::ZERO);
-        let mut read = |component: usize, track: &MotionTrack| {
+    fn underway(&self, now: TrackTime) -> Underway<'_, T::Vector> {
+        let zero = T::Vector::ZERO;
+        let (mut value, mut velocity, mut target) = (zero, zero, zero);
+        T::read(&self.track, |component, track| {
             let sample = track.evaluate(now);
             value.as_mut()[component] = sample.value;
             velocity.as_mut()[component] = sample.velocity;
             target.as_mut()[component] = track.rest();
-        };
-        match &self.track {
-            ValueTrack::Scalar(track) => read(0, track),
-            ValueTrack::Pair(first, second) => {
-                read(0, first);
-                read(1, second);
-            }
-        }
+        });
         let rests = self.settles_at();
         Underway {
             value,
@@ -92,7 +151,7 @@ impl<V: AnimationVector> TrackedRun<V> {
     }
 }
 
-impl<T: MotionValue + 'static> TrackedMotion<T> {
+impl<T: TrackedValue> TrackedMotion<T> {
     /// At rest at `initial`, as [`ImplicitMotion::new`].
     pub(crate) fn new(
         label: &'static str,
@@ -127,8 +186,8 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
 
     /// The track that draws the value in place of [`stream`](Self::stream), for the render
     /// object.
-    pub(crate) fn track(&self) -> Option<ValueTrack> {
-        self.run.as_ref().map(|run| run.track)
+    pub(crate) fn track(&self) -> Option<T::Track> {
+        self.run.as_ref().map(|run| run.track.clone())
     }
 
     /// The animation's value: what is shown where no track draws it, and otherwise the value
@@ -197,7 +256,7 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
         goal: T::Vector,
         motion: &MotionSpec,
         now: TrackTime,
-    ) -> Option<TrackedRun<T::Vector>> {
+    ) -> Option<TrackedRun<T>> {
         if !self.runs_in_real_time() {
             return None;
         }
@@ -208,18 +267,13 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
             }
             _ => return None,
         };
-        let track = |component: usize| {
+        let track = T::lay(|component| {
             let from = TrackSample {
                 value: turn.value.as_ref()[component],
                 velocity: turn.velocity.as_ref()[component],
             };
             form.track(now, from, goal.as_ref()[component])
-        };
-        let track = match T::Vector::COMPONENTS {
-            1 => track(0).map(ValueTrack::Scalar),
-            2 => track(0).and_then(|first| Ok(ValueTrack::Pair(first, track(1)?))),
-            _ => return None,
-        };
+        });
         match track {
             Ok(track) => Some(TrackedRun {
                 track,

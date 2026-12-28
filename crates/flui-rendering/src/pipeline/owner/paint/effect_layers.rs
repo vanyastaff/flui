@@ -4,8 +4,8 @@
 use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, Effect, EntryIndex, LeaderLayer, MeshSurfaceLayer, OpacityLayer,
-    PopupLayer, ShaderMaskLayer, TransformLayer,
+    ClipSuperellipseLayer, Effect, EntryIndex, MeshSurfaceLayer, OpacityLayer, PopupLayer,
+    ShaderMaskLayer, TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -162,14 +162,8 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         FragmentScope::AnnotatedRegion { value, bounds } => Effect::from(
             AnnotatedRegionLayer::from_value(bounds.translate_offset(origin), value),
         ),
-        // Oracle `LeaderLayer(link: link, offset: offset)` — `offset` is
-        // this node's own accumulated position, exactly what `origin`
-        // already is at this call site (`:270`). Unlike the clip/mask
-        // variants above, `size` is NOT shifted by `origin` — it is a
-        // pure dimension, not a position.
-        FragmentScope::Leader { link, size } => {
-            Effect::from(LeaderLayer::with_offset(link, size, origin))
-        }
+        // A leader's size, ends and boxes are in its own space, so its offset alone moves.
+        FragmentScope::Leader(leader) => Effect::from(leader.translate_offset(origin)),
         // `Layer::Follower` carries no resolved transform at all — its
         // anchors and offsets are inputs to the composite-time
         // `SceneVersion::follower_transform`. `target_offset` is

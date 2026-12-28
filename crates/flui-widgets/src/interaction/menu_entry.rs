@@ -1,6 +1,7 @@
-//! [`MenuEntry`]: what a menu is written from (ADR-0555 §1), and the items a
+//! [`MenuEntry`]: what a menu is written from (ADR-0557 §1), and the items a
 //! presenter shows for it.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -8,6 +9,7 @@ use flui_platform::TargetPlatform;
 
 use super::actions::ActionChain;
 use super::gesture_alternatives::{GestureCommand, MenuItem};
+use super::shortcuts::SingleActivator;
 
 /// One entry of a menu, in the order the menu shows them: a command, or a
 /// line between two groups of them.
@@ -70,13 +72,10 @@ impl fmt::Debug for MenuEntry {
     }
 }
 
-/// The items `entries` show, performing their commands through `chain`, with
-/// the keys that perform them on `platform`. A separator is no item: the one
-/// after it starts a group. A key belongs to the first command that has it.
 pub(crate) fn menu_items<'a>(
     entries: impl IntoIterator<Item = &'a MenuEntry>,
     chain: Option<&ActionChain>,
-    platform: TargetPlatform,
+    keys: impl Fn(&GestureCommand) -> Vec<SingleActivator>,
 ) -> Rc<[MenuItem]> {
     let mut items: Vec<MenuItem> = Vec::new();
     let mut separated = false;
@@ -84,7 +83,7 @@ pub(crate) fn menu_items<'a>(
         match &entry.0 {
             Entry::Separator => separated = !items.is_empty(),
             Entry::Command(command) => {
-                let keys = command.keys(platform).filter(|key| {
+                let keys = keys(command).into_iter().filter(|key| {
                     let mut taken = items.iter().flat_map(MenuItem::keys);
                     !taken.any(|earlier| earlier.overlaps(key))
                 });
@@ -98,4 +97,64 @@ pub(crate) fn menu_items<'a>(
         }
     }
     items.into()
+}
+
+/// The place of the next of `labels` after `at` that begins with `typed`,
+/// without case, going round to the first; `at` itself where it is the only
+/// one.
+pub(crate) fn begins_with<'a>(
+    labels: impl Iterator<Item = &'a str>,
+    at: Option<usize>,
+    typed: &str,
+) -> Option<usize> {
+    let typed = typed.to_lowercase();
+    if typed.trim().is_empty() {
+        return None;
+    }
+    let mut first = None;
+    for (place, label) in labels.enumerate() {
+        if !label.to_lowercase().starts_with(&typed) {
+            continue;
+        }
+        if at.is_none_or(|at| place > at) {
+            return Some(place);
+        }
+        first = first.or(Some(place));
+    }
+    first
+}
+
+/// The keys of a menu's commands that perform nothing: the platform has the
+/// key, or an earlier command does. Each is reported once, not at every build.
+#[derive(Default)]
+pub(crate) struct UnboundKeys(RefCell<Vec<SingleActivator>>);
+
+impl UnboundKeys {
+    /// Report the keys on `platform` that are new since the last call, given
+    /// each command with the keys bound to it.
+    pub(crate) fn report<'a>(
+        &self,
+        commands: impl Iterator<Item = (&'a GestureCommand, Vec<SingleActivator>)>,
+        platform: TargetPlatform,
+    ) {
+        let already = self.0.take();
+        let mut unbound = Vec::new();
+        for (command, bound) in commands {
+            for key in command.resolved_keys(platform) {
+                if bound.contains(&key) {
+                    continue;
+                }
+                if !already.contains(&key) {
+                    tracing::warn!(
+                        target: "flui.a11y",
+                        command = command.label(),
+                        ?key,
+                        "a menu command's key does not perform it: the platform reserves it, or an earlier command has it"
+                    );
+                }
+                unbound.push(key);
+            }
+        }
+        self.0.replace(unbound);
+    }
 }

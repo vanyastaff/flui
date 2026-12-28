@@ -22,6 +22,7 @@ and a request past the bound is refused at once with `Unavailable`, never queued
 number something else bounds (a window's one dialog, a shortcut binding's watch, the launcher
 entry's one sender) takes none. On Windows the count is the shell threads', which may also reclaim
 the place of a request past its deadline; on Linux it is the portal's.
+A digest of a long save, which waits on nothing, takes one of as many places of its own.
 
 ## Handles and backends
 
@@ -63,6 +64,12 @@ have them:
   time, whichever handle asked: `FileDialogs` and `MessageBoxes` share the runtime's
   `OpenDialogs` table, and a `Dialog` ends the system's dialog through the backend's
   `DialogHold` when it is dropped, its window closes or the runtime retires.
+- An open dialog is a question a development client may read and answer (ADR-0558): `OpenDialogs` keeps the
+  request, a number and the caller's resolver, implements `questions::Asks`, and is the one table of them. The
+  first answer resolved, the provider's or the client's, is the caller's, and both pass one check. A provider
+  that cannot close its dialog says so with `DialogHold::standing`, one that still works on what the person chose
+  with `DialogHold::answered_once`, and one that shows it only from a person's
+  gesture with `FileDialogBackend::needs_gesture`.
 - `GlobalShortcuts` delivers a stream through `ShortcutFeed`, the one cross-thread queue here: at
   most `ShortcutFeed::MAX_QUEUED` presses and releases (past it the oldest goes, counted by
   `ShortcutBinding::dropped`), one whole binding (a newer `Bound` or `Changed` takes the place of

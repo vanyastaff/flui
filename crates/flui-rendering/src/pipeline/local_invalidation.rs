@@ -14,6 +14,8 @@ use std::{
 
 use flui_foundation::{RenderId, SlotSet, generation::Generation};
 
+use crate::RenderUpdateImpact;
+
 use super::{
     handle::{AttachmentEpoch, DirtyKind, SendError},
     notifier::SharedNotifier,
@@ -51,6 +53,28 @@ pub(crate) struct DrainedMarks {
     pub(crate) id: RenderId,
     pub(crate) epoch: AttachmentEpoch,
     pub(crate) marks: u8,
+}
+
+/// The mark of an animation the node listens to: what it changes is known once it is read.
+pub(crate) const SAMPLE: u8 = 16;
+
+/// Every phase `impact` asks for.
+pub(crate) fn bits(impact: RenderUpdateImpact) -> u8 {
+    let mut marks = 0;
+    for (needed, kind) in [
+        (impact.needs_layout(), DirtyKind::Layout),
+        (impact.needs_paint(), DirtyKind::Paint),
+        (impact.needs_semantics_update(), DirtyKind::Semantics),
+        (
+            impact.needs_composited_layer_update(),
+            DirtyKind::CompositedLayerUpdate,
+        ),
+    ] {
+        if needed {
+            marks |= bit(kind);
+        }
+    }
+    marks
 }
 
 pub(crate) fn bit(kind: DirtyKind) -> u8 {
@@ -208,7 +232,7 @@ impl LocalDirtyInbox {
     /// Retains `marks` for `epoch` of `id`. Returns `false`, retaining
     /// nothing, when the slot no longer holds that attachment or it was
     /// withdrawn.
-    fn retain(&self, id: RenderId, epoch: AttachmentEpoch, marks: u8) -> bool {
+    pub(crate) fn retain(&self, id: RenderId, epoch: AttachmentEpoch, marks: u8) -> bool {
         let mut attachments = self.attachments.borrow_mut();
         let Some(attachment) = attachments
             .get_mut(slot_index(id))
@@ -334,25 +358,17 @@ impl LocalRenderInvalidationHandle {
     ///
     /// # Errors
     /// Returns [`SendError::OwnerGone`] after detach or owner release.
-    pub fn request_update(&self, impact: crate::RenderUpdateImpact) -> Result<(), SendError> {
-        let mut marks = 0;
-        for (needed, kind) in [
-            (impact.needs_layout(), DirtyKind::Layout),
-            (impact.needs_paint(), DirtyKind::Paint),
-            (impact.needs_semantics_update(), DirtyKind::Semantics),
-            (
-                impact.needs_composited_layer_update(),
-                DirtyKind::CompositedLayerUpdate,
-            ),
-        ] {
-            if needed {
-                marks |= bit(kind);
-            }
-        }
+    pub fn request_update(&self, impact: RenderUpdateImpact) -> Result<(), SendError> {
+        let marks = bits(impact);
         if marks == 0 {
             return Ok(());
         }
         self.retain(marks)
+    }
+
+    /// Asks the next drain to read the animations of the node, and requests a frame.
+    pub(crate) fn request_sample(&self) -> Result<(), SendError> {
+        self.retain(SAMPLE)
     }
 
     pub(crate) fn withdraw(&self) {

@@ -25,7 +25,9 @@ use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, FilterLength, FilterQuality, ImageFilter, Shader, TextureId,
 };
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan, TextSpan, TextStyle};
+use flui_painting::typography::{
+    PlaceholderAlignment, PlaceholderSpan, TextPosition, TextSpan, TextStyle,
+};
 use flui_painting::{Alignment, BoxFit, ImagePlacement, PaintRecord, PaintValue};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
@@ -90,6 +92,13 @@ fn header(sliver: impl flui_rendering::traits::RenderSliver + 'static) -> TreeNo
 /// An animation that stays at `value`.
 fn held<T: Clone + 'static>(value: T) -> ProxyAnimation<T> {
     super::held(value)
+}
+
+fn inset_clip() -> InsetClip {
+    InsetClip {
+        insets: EdgeInsets::new(1.0, 2.0, 3.0, 4.0),
+        ..InsetClip::ZERO
+    }
 }
 
 fn size_motion() -> SizeMotionHandle {
@@ -244,22 +253,29 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderVisibility::new(true))).child(leaf())
     }),
     ("RenderAnimatedOpacity", || {
-        box_node(RenderAnimatedOpacity::new(held(0.5), false)).child(leaf())
+        box_node(super::fading(held(0.5), false)).child(leaf())
     }),
     ("RenderAnimatedBackdropBlur", || {
-        box_node(RenderAnimatedBackdropBlur::new(held(2.0))).child(leaf())
+        box_node(Mounted::new(RenderAnimatedBackdropBlur::new(Rc::new(
+            held(2.0),
+        ))))
+        .child(leaf())
     }),
     ("RenderAnimatedBlur", || {
-        box_node(RenderAnimatedBlur::new(held(2.0))).child(leaf())
+        box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(2.0))))).child(leaf())
     }),
     ("RenderAnimatedClipRRect", || {
-        box_node(RenderAnimatedClipRRect::new(held(8.0), Clip::AntiAlias)).child(leaf())
+        box_node(Mounted::new(RenderAnimatedClipRRect::new(
+            Rc::new(held(inset_clip())),
+            Clip::AntiAlias,
+        )))
+        .child(leaf())
     }),
     ("RenderAnimatedClipRSuperellipse", || {
-        box_node(RenderAnimatedClipRSuperellipse::new(
-            held(8.0),
+        box_node(Mounted::new(RenderAnimatedClipRSuperellipse::new(
+            Rc::new(held(inset_clip())),
             Clip::AntiAlias,
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedTransform", || {
@@ -688,11 +704,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderSliverOffstage", || {
         in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
     }),
-    ("RenderSliverAnimatedOpacity", || {
-        in_viewport(
-            sliver_node(RenderSliverAnimatedOpacity::new(held(0.5), false)).child(adapter()),
-        )
-    }),
     ("RenderViewport", || {
         box_node(RenderViewport::with_offset(
             AxisDirection::TopToBottom,
@@ -1010,48 +1021,53 @@ fn a_sliver_layout_builder_describes_what_it_is_built_from() {
     }
 }
 
-/// A column of a paragraph and an editable field, each publishing both selection handles on
-/// links of its own.
-fn handled() -> TreeNode {
+/// A column of a paragraph and an editable field, each publishing two carets on links of its own.
+fn led() -> TreeNode {
+    let ends = || {
+        [0, 4].map(|at| {
+            let caret = AnchoredText::Caret(TextPosition::downstream(at));
+            TextLeader::new(LayerLink::new(), caret)
+        })
+    };
     let mut paragraph = RenderParagraph::new(TextSpan::new("selected"), TextDirection::Ltr);
-    let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let _ = paragraph.set_leaders(&ends());
     let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
-    let _ = editable.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let _ = editable.set_leaders(&ends());
     box_node(RenderFlex::column())
         .child(box_node(paragraph))
         .child(box_node(editable))
 }
 
-/// A selection handle names its link by the order the record met it in, as a leader's link
+/// A place in a text names its link by the order the record met it in, as a leader's link
 /// does: the process minted the link, so two mounts print one record.
 ///
-/// Fails if a handle prints the id the process minted, or prints nothing for a link it holds.
+/// Fails if a text prints the id the process minted, or prints nothing for a link it holds.
 #[test]
-fn a_selection_handle_names_its_link_by_where_it_was_met() {
+fn a_text_names_the_links_of_its_leaders_by_where_they_were_met() {
     let [first, _] = constraints();
-    let records = [handled(), handled()].map(|tree| {
+    let records = [led(), led()].map(|tree| {
         let run = RenderTester::mount(tree)
             .with_constraints(first)
             .run_mount();
         seam::configuration(run.owner())
     });
     assert_eq!(records[0], records[1]);
-    let handles = |kind: &str| {
+    let leaders = |kind: &str| {
         line_of(&records[0], kind).map(|line| {
             line.split("  ")
-                .filter(|field| field.contains("_handle="))
+                .filter(|field| field.starts_with("leaders="))
                 .collect::<Vec<&str>>()
         })
     };
     assert_eq!(
-        handles("RenderParagraph"),
-        Some(vec!["start_handle=LayerLink#1", "end_handle=LayerLink#2"]),
+        leaders("RenderParagraph"),
+        Some(vec!["leaders=[LayerLink#1, LayerLink#2]"]),
         "{}",
         records[0]
     );
     assert_eq!(
-        handles("RenderEditable"),
-        Some(vec!["start_handle=LayerLink#3", "end_handle=LayerLink#4"]),
+        leaders("RenderEditable"),
+        Some(vec!["leaders=[LayerLink#3, LayerLink#4]"]),
         "{}",
         records[0]
     );

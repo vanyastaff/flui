@@ -10,6 +10,7 @@
 //! in a window: it is the conversation's cursor in the app's log.
 
 use crate::act::JournalSpan;
+use crate::dialog::DialogEvent;
 use crate::input::JournalEntry;
 use crate::log::LogEntryAdded;
 use crate::record::{RecordEvent, RecordNativeEvent};
@@ -42,6 +43,12 @@ vocabulary! {
         /// An announcement joined the journal `window.announcements` reads.
         #[cfg_attr(feature = "serde", serde(rename = "window.announcement_added"))]
         WindowAnnouncementAdded => "window.announcement_added",
+        /// A dialog of the window opened (`window.dialog`).
+        #[cfg_attr(feature = "serde", serde(rename = "window.dialog_opened"))]
+        WindowDialogOpened => "window.dialog_opened",
+        /// A dialog of the window ended.
+        #[cfg_attr(feature = "serde", serde(rename = "window.dialog_closed"))]
+        WindowDialogClosed => "window.dialog_closed",
         /// An entry joined the journal `window.log` reads: a panic in a view or a callback, or a
         /// dropped frame.
         #[cfg_attr(feature = "serde", serde(rename = "window.log_entry_added"))]
@@ -373,6 +380,12 @@ pub enum Event {
     /// An announcement was spoken.
     #[cfg_attr(feature = "serde", serde(rename = "window.announcement_added"))]
     WindowAnnouncementAdded(AnnouncementEvent),
+    /// A dialog opened.
+    #[cfg_attr(feature = "serde", serde(rename = "window.dialog_opened"))]
+    WindowDialogOpened(DialogEvent),
+    /// A dialog ended.
+    #[cfg_attr(feature = "serde", serde(rename = "window.dialog_closed"))]
+    WindowDialogClosed(DialogEvent),
     /// An entry joined the window's log journal.
     #[cfg_attr(feature = "serde", serde(rename = "window.log_entry_added"))]
     WindowLogEntryAdded(Box<LogEntryAdded>),
@@ -403,6 +416,8 @@ impl Event {
             Self::WindowClosed(_) => EventName::WindowClosed,
             Self::WindowSnapshotChanged(_) => EventName::WindowSnapshotChanged,
             Self::WindowAnnouncementAdded(_) => EventName::WindowAnnouncementAdded,
+            Self::WindowDialogOpened(_) => EventName::WindowDialogOpened,
+            Self::WindowDialogClosed(_) => EventName::WindowDialogClosed,
             Self::WindowLogEntryAdded(_) => EventName::WindowLogEntryAdded,
             Self::InputEntryAdded(_) => EventName::InputEntryAdded,
             Self::EventsGap(_) => EventName::EventsGap,

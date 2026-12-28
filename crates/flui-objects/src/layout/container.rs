@@ -128,7 +128,7 @@ pub struct RenderContainer {
     /// (0 = alphabetic, 1 = ideographic).
     child_baselines: [Option<f64>; 2],
     /// The inset of the content from the decorated area that the last layout used: `padding`
-    /// plus the decoration border's resolved widths ([`Self::padding_at`]).
+    /// plus what of the decoration border lies inside the box ([`Self::padding_at`]).
     layout_padding: EdgeInsets,
 }
 
@@ -149,8 +149,8 @@ impl RenderContainer {
     }
 
     /// The inset of the content from the decorated area: `padding`, zero when unset, plus the
-    /// decoration border's widths resolved at the ratio `ratio` answers (ADR-0425 §5), so the
-    /// child meets the inner edge of the band `paint` draws. `ratio` is asked only when the
+    /// part of the decoration border inside the box at the ratio `ratio` answers (ADR-0425 §5), so
+    /// the child meets the inner edge of the band `paint` draws. `ratio` is asked only when the
     /// decoration has a border, so a container without one is not laid out again when the
     /// ratio changes. Layout geometry does not depend on whether `padding` was ever set; only
     /// [`hit_test`](RenderBox::hit_test) does.

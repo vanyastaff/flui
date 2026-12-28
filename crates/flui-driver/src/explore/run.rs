@@ -9,7 +9,7 @@ use flui_protocol::error::Retry;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
 use flui_protocol::method::{self, Method as _};
-use flui_protocol::session::Empty;
+use flui_protocol::session::{Empty, WindowParams};
 use flui_protocol::trail::{TrailEntry, TrailEntryId, TrailKind, TrailParams};
 use flui_protocol::tree::{ElementRef, Node, Tree, WindowId};
 
@@ -73,7 +73,8 @@ pub(super) enum Came {
     Missed(Option<Violation>),
     /// The app refused the values it was given, and nothing was done.
     Refused,
-    /// The app ended as an app does, or left what the exploration stays within.
+    /// The app ended as an app does, opened a dialog of the system, or left what the exploration stays
+    /// within.
     Left,
     /// Something is wrong.
     Wrong(Violation),
@@ -198,7 +199,7 @@ impl<'r, 'a> Run<'r, 'a> {
         match taken {
             Err(error) => self.refuse(error, step),
             Ok(()) if step.hurried && !is_last => Ok(self.glance()),
-            Ok(()) => self.look(),
+            Ok(()) => self.judge(),
         }
     }
 
@@ -241,10 +242,27 @@ impl<'r, 'a> Run<'r, 'a> {
             }
         });
         match taken.flatten() {
-            Ok(true) => self.look(),
+            Ok(true) => self.judge(),
             Ok(false) => Ok(Came::Barred),
             Err(error) => self.refuse(error, step),
         }
+    }
+
+    /// See what the step just taken came to. One that opened a dialog left the app: it is said of that
+    /// step, not of the one the dialog would refuse next.
+    fn judge(&mut self) -> Result<Came> {
+        Ok(match self.look()? {
+            Came::Taken { .. } if self.is_under_a_dialog() => Came::Left,
+            came => came,
+        })
+    }
+
+    /// Whether the window asks a person something. What cannot be read now is met by the next step.
+    fn is_under_a_dialog(&mut self) -> bool {
+        let window = WindowParams::new(self.window);
+        self.driver.serves(method::WindowDialog::NAME)
+            && (self.driver.call::<method::WindowDialog>(window))
+                .is_ok_and(|dialog| dialog.open.is_some())
     }
 
     /// What `error`, answered to `step` or to what was asked before it, comes to.

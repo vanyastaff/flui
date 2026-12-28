@@ -7,6 +7,8 @@ mod android_dex;
 mod capability;
 mod conformance;
 mod dialogs;
+mod dialogs_answered;
+mod dialogs_driven;
 mod grants;
 mod launcher;
 mod notifications;

@@ -15,20 +15,55 @@ use flui_platform::{WindowMode, WindowState};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
 use flui_view::{
-    BoxedView, Child, ConfiguredView, RebuildReason, RenderObjectContext, WindowPopup,
-    WindowSubscription,
+    BoxedView, Child, ConfiguredView, RebuildHandle, RebuildReason, RenderObjectContext,
+    WindowPopup, WindowSubscription,
 };
 
 use super::page_handle::PageHandle;
 use crate::overlay::PopupRoom;
 use crate::{AnchoredLayout, CustomSingleChildLayout, PlacementArea, PlacementMemory};
 
+/// The rectangle a page belongs to, in the navigator overlay's coordinates.
+/// Clones share it, so whoever pushed the page moves it while it is shown.
+#[derive(Clone)]
+pub(crate) struct AnchorRect(Rc<SharedRect>);
+
+struct SharedRect {
+    rect: Cell<Rect>,
+    /// The page that hangs from it, once it is built.
+    page: RefCell<Option<RebuildHandle>>,
+}
+
+impl AnchorRect {
+    pub(crate) fn new(rect: Rect) -> Self {
+        Self(Rc::new(SharedRect {
+            rect: Cell::new(rect),
+            page: RefCell::new(None),
+        }))
+    }
+
+    /// Hang the page from `rect` from the next frame on, on the popup it is on.
+    pub(crate) fn move_to(&self, rect: Rect) {
+        if self.0.rect.replace(rect) != rect
+            && let Some(page) = &*self.0.page.borrow()
+        {
+            page.schedule(RebuildReason::StateChange);
+        }
+    }
+}
+
+impl std::fmt::Debug for AnchorRect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("AnchorRect")
+            .field(&self.0.rect.get())
+            .finish()
+    }
+}
+
 /// Where a popup route's page hangs from.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct PageAnchor {
-    /// The rectangle the page belongs to, in the navigator overlay's
-    /// coordinates.
-    pub(crate) anchor: Rect,
+    pub(crate) anchor: AnchorRect,
     pub(crate) placement: PopupPlacement,
     /// The reading direction the placement's sides follow.
     pub(crate) direction: TextDirection,
@@ -129,6 +164,8 @@ impl StatefulView for AnchoredPage {
     type State = AnchoredPageState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let page = Some(ctx.rebuild_handle());
+        drop(self.anchor.anchor.0.page.replace(page));
         AnchoredPageState {
             memory: PlacementMemory::new(),
             on_popup: (!self.inside_window)
@@ -146,11 +183,11 @@ impl ViewState<AnchoredPage> for AnchoredPageState {
 
     fn build(&self, view: &AnchoredPage, ctx: &dyn BuildContext) -> impl IntoView {
         let PageAnchor {
-            anchor,
             placement,
             direction,
             ..
         } = *view.anchor;
+        let anchor = view.anchor.anchor.0.rect.get();
         let layout = AnchoredLayout::new(
             placement,
             anchor,
