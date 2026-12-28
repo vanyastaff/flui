@@ -317,10 +317,14 @@ pub(super) struct EditableTextStore {
     /// does not keep the one it had, nor what its value holds.
     diffed: RefCell<Option<(WeakController, u64)>>,
     status_dirty: Cell<bool>,
-    /// What sessions that wrote the controller back owe its listeners and
+    /// What writing sessions left, those written back with what they owe the
+    /// controller's listeners and
     /// `on_changed`, in commit order: delivered in [`Self::settle`], once
     /// the lock is released.
     owed: RefCell<Vec<Owed>>,
+    /// The contents a session was the last to hold: their `Drop` is application
+    /// code, so it runs in [`Self::settle`] too, after the owner heard.
+    orphans: RefCell<Orphans>,
     /// The presentation's text input, whose closing detaches the store.
     /// Whether commits are allowed is the gate it installs on attach, which
     /// the arbiter reads; with no presentation IME the arbiter's own gate
@@ -360,19 +364,21 @@ impl Drop for EditableTextStore {
             Rc::new(RefCell::new(TextEditingController::new())),
         );
         let owed = std::mem::take(self.owed.get_mut());
+        let orphans = std::mem::take(self.orphans.get_mut());
         let mut calls = OwnerCalls::new();
         calls.retire(commands);
         calls.retire(observer);
         for Owed {
             controller,
-            change,
-            orphans,
+            written,
         } in owed
         {
             calls.retire(controller);
-            calls.retire(change);
-            orphans.retire(&mut calls);
+            if let Some(Written { change }) = written {
+                calls.retire(change);
+            }
         }
+        orphans.retire(&mut calls);
         self.edits.retire(&mut calls);
         calls.retire(controller);
         if !std::thread::panicking() {
@@ -412,6 +418,7 @@ impl EditableTextStore {
             diffed: RefCell::new(None),
             status_dirty: Cell::new(false),
             owed: RefCell::new(Vec::new()),
+            orphans: RefCell::default(),
             handle: parts.handle,
             pipeline: parts.pipeline,
             inner_anchor: parts.inner_anchor,
@@ -597,21 +604,25 @@ impl EditableTextStore {
     /// observer.
     fn report_app_changes(&self, calls: &mut OwnerCalls) {
         let now = self.read_doc();
-        let observer = self.observer.borrow().clone();
         let (changed, moved, composition_changed) = {
             let Told(old) = &*self.reported.borrow();
             // The platform's document holds the characters: another placeholder at
             // the same character is no change of it.
-            let changed = old.text != now.text && old.text.as_str() != now.text.as_str();
+            let changed = !old.text.reads_as(&now.text);
             let moved = changed || (old.anchor, old.caret) != (now.anchor, now.caret);
             let composition_changed = old.composing != now.composing || old.origin != now.origin;
             (changed, moved, composition_changed)
         };
-        if (moved || composition_changed)
-            && let Some(observer) = &observer
-        {
+        let told = (moved || composition_changed).then(|| Told::of(&now));
+        // The value goes before the observer hears: application code that clears the field then
+        // would leave this the last to hold its contents, to drop outside `calls`.
+        Orphans::retire_value(now.text, calls);
+        let Some(now) = told else {
+            return;
+        };
+        let observer = self.observer.borrow().clone();
+        if let Some(observer) = &observer {
             let old = self.reported.borrow().clone();
-            let now = Told::of(&now);
             let change = if changed {
                 TextStoreChange::Text(TextChange::between(
                     old.0.text.as_str(),
@@ -670,8 +681,8 @@ impl EditableTextStore {
             }
             publish(calls);
             self.publish_as(Publication::Idle);
-        } else if moved || composition_changed {
-            *self.reported.borrow_mut() = Told::of(&now);
+        } else {
+            *self.reported.borrow_mut() = now;
         }
         calls.run(|| drop(observer));
     }
@@ -684,13 +695,15 @@ impl EditableTextStore {
                     Publication::Idle | Publication::Settling => self.read_doc(),
                 };
                 let ledger = doc.ledger();
-                body(&Session {
+                let session = Session {
                     store: self,
                     doc,
                     ledger,
                     replaced: Replaced::default(),
                     breaks: false,
-                });
+                };
+                body(&session);
+                self.orphans.borrow_mut().let_go(session.doc.text);
             }
             LockGrant::ReadWrite(body) => {
                 let (controller, original, generation) = self.snapshot();
@@ -711,9 +724,19 @@ impl EditableTextStore {
                 } = session;
                 doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
                 doc.text = replaced.apply(&original.text, doc.text);
-                if doc != original {
-                    self.write_back(&controller, generation, doc, breaks, original);
-                }
+                let written = if doc == original {
+                    drop(doc);
+                    None
+                } else {
+                    self.write_back(&controller, generation, doc, breaks, &original)
+                };
+                // Every content the session held is one of `original`'s, so this is where its
+                // last holder can let go, also of a session that is dropped.
+                self.orphans.borrow_mut().let_go(original.text);
+                self.owed.borrow_mut().push(Owed {
+                    controller,
+                    written,
+                });
             }
         }
     }
@@ -728,29 +751,26 @@ impl EditableTextStore {
     /// not take.
     ///
     /// The listeners and `on_changed` are owed, not called: they run in
-    /// [`Self::settle`], after the lock is released.
+    /// [`Self::settle`], after the lock is released. `None` for a session that
+    /// is dropped.
     fn write_back(
         &self,
         controller: &TextEditingController,
         generation: EditGeneration,
         mut doc: Doc,
         breaks: bool,
-        original: Doc,
-    ) {
+        original: &Doc,
+    ) -> Option<Written> {
         // A grant that unmounted the field (its owner code detached the
         // store) is dropped: a detached store writes nothing.
-        if !self.alive.get() {
-            return;
-        }
-        let current = self.controller.borrow().clone();
-        if !current.is_same_controller(controller) {
-            return;
+        if !self.alive.get() || !self.controller.borrow().is_same_controller(controller) {
+            return None;
         }
         // The platform holds what it wrote; the settle tells it of a break the
         // field did not take, as of any other change it did not make.
         let reported = Told::of(&doc);
         if breaks {
-            doc.admit_breaks(&original, self.lines.get());
+            doc.admit_breaks(original, self.lines.get());
         }
         // A session that moved only the selection leaves the committed text
         // as it was; building it twice is the cost of a long field.
@@ -772,29 +792,25 @@ impl EditableTextStore {
                 origin,
             }),
         };
-        let Some(mut orphans) = controller.write_session(generation, write) else {
-            return;
-        };
+        let orphans = controller.write_session(generation, write)?;
+        self.orphans.borrow_mut().append(orphans);
         *self.reported.borrow_mut() = reported;
         // The `on_changed` owed is the one installed now, when the session is
         // accepted, as for a key edit: owner code that runs before settle
         // (an earlier obligation's listeners) may rebuild the field.
-        let change = committed_after
-            .filter(|after| *after != original.committed())
-            .and_then(|after| self.edits.accept().map(|on_changed| (after, on_changed)));
-        orphans.let_go(original.text);
-        self.owed.borrow_mut().push(Owed {
-            controller: controller.clone(),
-            change,
-            orphans,
-        });
+        Some(Written {
+            change: committed_after
+                .filter(|after| *after != original.committed())
+                .and_then(|after| self.edits.accept().map(|on_changed| (after, on_changed))),
+        })
     }
 
     /// Deliver what a finished grant owes, now that its lock is released and
     /// before the next grant runs: for each session written back, in commit
     /// order, the `on_changed` installed when it was written back, with the
     /// committed text that session produced (when it changed), then the
-    /// controller's listeners; then the observer's notifications.
+    /// controller's listeners; then the contents the sessions let go of are
+    /// dropped, and the observer hears its notifications.
     ///
     /// Every obligation and its value is taken before any owner code runs,
     /// so a session that code opens owes, and settles, its own, after the
@@ -804,24 +820,26 @@ impl EditableTextStore {
     /// resumed for the arbiter to park.
     fn settle(&self, calls: &mut OwnerCalls) {
         let owed = std::mem::take(&mut *self.owed.borrow_mut());
-        for owed in owed {
-            let Owed {
-                controller,
-                change,
-                orphans,
-            } = owed;
-            if let Some((committed, on_changed)) = change {
-                if self.alive.get() {
-                    self.edits.deliver(on_changed, committed.as_str(), calls);
-                } else {
-                    calls.retire(on_changed);
+        let orphans = std::mem::take(&mut *self.orphans.borrow_mut());
+        for Owed {
+            controller,
+            written,
+        } in owed
+        {
+            if let Some(Written { change }) = written {
+                if let Some((committed, on_changed)) = change {
+                    if self.alive.get() {
+                        self.edits.deliver(on_changed, committed.as_str(), calls);
+                    } else {
+                        calls.retire(on_changed);
+                    }
+                    Orphans::retire_value(committed, calls);
                 }
-                Orphans::retire_value(committed, calls);
+                calls.run(|| controller.notify_changed());
             }
-            calls.run(|| controller.notify_changed());
-            orphans.retire(calls);
             calls.retire(controller);
         }
+        orphans.retire(calls);
         self.flush_notifications(calls);
     }
 
@@ -910,16 +928,19 @@ impl EditableTextStore {
     }
 }
 
-/// What one session written back owes, fixed when it was written: the
-/// controller whose listeners hear of it, and, when the committed text
-/// changed, the text it produced with the `on_changed` installed then, which
-/// receives it.
+/// What one writing session leaves for the time its lock is released: the
+/// controller it opened on, which it may be the last to hold, and what it
+/// wrote there, unless it was dropped.
 struct Owed {
     controller: TextEditingController,
+    written: Option<Written>,
+}
+
+/// What a session written back owes besides the controller's listeners, fixed
+/// when it was written: when the committed text changed, the text it produced
+/// with the `on_changed` installed then, which receives it.
+struct Written {
     change: Option<(EditingSnapshot, TextChanged)>,
-    /// The contents whose last holder the session replaced, dropped after the
-    /// owner heard of the change.
-    orphans: Orphans,
 }
 
 impl TextStore for EditableTextStore {

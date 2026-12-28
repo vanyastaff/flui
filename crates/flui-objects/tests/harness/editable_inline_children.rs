@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
-use flui_objects::{FieldLines, RenderEditable};
+use flui_objects::{FieldLines, RenderEditable, RenderTransform};
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{PlaceholderSpan, TextPosition, TextStyle};
@@ -392,6 +392,42 @@ pub(super) fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll()
     assert_eq!(painted(&asked), [false, true]);
     assert!(near(rect_of(&run, "c1").top(), top - furthest));
     assert_eq!(laid_out(), before, "a scroll lays no child out");
+}
+
+/// A child scrolled out of the field takes no press on what of it reaches outside its box, as it
+/// paints none of it, and takes one there while its box is in view.
+pub(super) fn harness_editable_child_scrolled_out_takes_no_press_it_reaches_for() {
+    let words = "some words that fill a field of this width";
+    let moved = Chip::new(30.0, 10.0);
+    let asked = moved.asked();
+    let field = box_node(field(&format!("*{words}"), FieldLines::ONE))
+        .label("field")
+        .child(box_node(RenderTransform::translate(50.0, 0.0)).child(box_node(moved).label("c0")));
+    let mut run = RenderTester::mount(field)
+        .with_constraints(room(100.0))
+        .run_frame();
+    let reached = |run: &FrameRun| {
+        let at = rect_of(run, "c0").center();
+        let field = Rect::from_origin_size(
+            flui_foundation::geometry::Point::ZERO,
+            run.box_geometry(run.id("field")),
+        );
+        assert!(field.contains(at), "{at:?} is in the field");
+        run.hit(at.x, at.y).contains(&run.id("c0"))
+    };
+    assert!(reached(&run), "in view");
+    assert!(asked.paints.take() > 0);
+
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    set(&mut run, |field| {
+        field.set_lines(FieldLines::ONE, Some(position))
+    });
+    run.pump();
+    asked.paints.take();
+    writer.set_pixels(35.0, OffsetWriteCause::Programmatic);
+    run.pump();
+    assert_eq!(asked.paints.take(), 0);
+    assert!(!reached(&run), "scrolled out");
 }
 
 /// A field of one line shares its scroll as one of many does: whoever holds the position moves the

@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_painting::paint::Paint;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{BoxHitTestContext, BoxLayoutContext, PaintContext};
@@ -66,15 +66,22 @@ impl RenderEditable {
             })
     }
 
-    /// Whether an inline child takes the hit, the topmost first. One scrolled out of the field is
-    /// under no point of it.
+    /// The slot and box of each inline child of which a field of `size` shows a part, in text
+    /// order. The others are neither painted nor hit, whatever of them reaches outside their boxes.
+    fn places_in_view(&self, size: Size) -> impl DoubleEndedIterator<Item = (usize, Rect)> {
+        let field = Rect::from_origin_size(Point::ZERO, size);
+        self.shown_places()
+            .filter(move |(_, place)| place.overlaps(&field))
+    }
+
+    /// Whether an inline child in view takes the hit, the topmost first.
     pub(super) fn hit_test_inline_children(
         &self,
         ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>,
     ) -> bool {
         self.text.has_layout()
             && self
-                .shown_places()
+                .places_in_view(ctx.own_size())
                 .rev()
                 .any(|(slot, place)| ctx.hit_test_child_at_offset(slot, origin(place)))
     }
@@ -91,18 +98,14 @@ impl RenderEditable {
         inline_children::between_children(range, self.shown_children())
     }
 
-    /// Paints the inline children of which the field shows a part, in the order of the text, then the
-    /// highlight over each that is selected: behind it, a child that paints a background would hide
-    /// it. The others are not painted, whatever they would paint outside their boxes.
+    /// Paints the inline children in view, in the order of the text, then the highlight over each
+    /// that is selected: behind it, a child that paints a background would hide it.
     pub(super) fn paint_inline_children(&self, ctx: &mut PaintContext<'_, Variable>) {
         if ctx.child_count() == 0 {
             return;
         }
-        let field = Rect::from_origin_size(Point::ZERO, ctx.size());
-        for (slot, place) in self.shown_places() {
-            if place.overlaps(&field) {
-                ctx.paint_child_at(slot, origin(place));
-            }
+        for (slot, place) in self.places_in_view(ctx.size()) {
+            ctx.paint_child_at(slot, origin(place));
         }
         let Some(selected) = self.highlighted() else {
             return;

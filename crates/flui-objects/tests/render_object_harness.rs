@@ -20598,6 +20598,10 @@ fn family_editable_inline_children() {
                 editable_inline_children::harness_editable_offsets_agree_beside_a_multi_unit_character,
             ),
             (
+                "editable_child_scrolled_out_takes_no_press_it_reaches_for",
+                editable_inline_children::harness_editable_child_scrolled_out_takes_no_press_it_reaches_for,
+            ),
+            (
                 "editable_moves_and_clips_an_inline_child_with_its_scroll",
                 editable_inline_children::harness_editable_moves_and_clips_an_inline_child_with_its_scroll,
             ),

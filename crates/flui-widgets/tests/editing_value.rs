@@ -563,6 +563,96 @@ fn a_placeholders_content_runs_with_the_controller_released() {
     assert_eq!(written(&field.controller), "abc", "the next edit");
 }
 
+/// A lock whose field lets a chip go while it is held may be the last to hold the content, whether
+/// it reads, writes nothing or has its write refused. The content goes once the lock is released:
+/// it can take the next one, and its panic does not come out of the lock that was granted.
+#[test]
+fn a_content_a_lock_was_last_to_hold_goes_when_the_lock_is_released() {
+    #[derive(Clone, Copy, Debug)]
+    enum Lock {
+        Reads,
+        WritesNothing,
+        IsRefused,
+    }
+    for lock in [Lock::Reads, Lock::WritesNothing, Lock::IsRefused] {
+        let controller = TextEditingController::with_text("a");
+        let store: Rc<RefCell<Option<Rc<dyn TextStore>>>> = Rc::default();
+        let (asked, taken) = (Rc::clone(&store), Rc::new(Cell::new(None)));
+        let answer = Rc::clone(&taken);
+        let chip = Chip::dropping(0, move || {
+            let store = asked.borrow().clone().expect("the field is mounted");
+            answer.set(Some(store.read_now(|_| ()).is_ok()));
+            if !std::thread::panicking() {
+                panic!("the content's drop failed");
+            }
+        });
+        controller.insert_placeholder(chip).expect("an id is left");
+        let mut field = Field::of(controller.clone());
+        *store.borrow_mut() = Some(field.store());
+        let held = Rc::clone(&taken);
+        let let_go = move || {
+            controller.set_text("plain");
+            assert_eq!(held.get(), None, "{lock:?}: the lock holds the content");
+        };
+        match lock {
+            Lock::Reads => field
+                .store()
+                .read_now(move |_| let_go())
+                .expect("a free store reads at once"),
+            Lock::WritesNothing => field.edit(move |_| let_go()),
+            Lock::IsRefused => field.edit(move |session| {
+                session.insert_at_selection("b").expect("in range");
+                let_go();
+            }),
+        }
+        assert_eq!(taken.get(), Some(true), "{lock:?}");
+        assert_eq!(written(&field.controller), "plain", "{lock:?}");
+        assert!(raised(|| field.harness.tick()), "{lock:?}: kept for later");
+        *store.borrow_mut() = None;
+        field.edit(|session| {
+            session.insert_at_selection("!").expect("in range");
+        });
+        assert_eq!(written(&field.controller), "plain!", "{lock:?}: the next");
+    }
+}
+
+/// The store holds no content while it tells an input method of an edit: a chip that goes as the
+/// platform hears goes then, where its failure is the failure of what let it go, and not after.
+#[test]
+fn a_content_let_go_as_the_platform_hears_goes_at_once() {
+    struct Clears {
+        own: TextEditingController,
+        dropped: Rc<Cell<bool>>,
+        gone: Rc<Cell<Option<bool>>>,
+    }
+    impl TextStoreObserver for Clears {
+        fn text_changed(&self, _change: TextChange) {
+            if self.gone.get().is_none() {
+                self.own.set_text("");
+                self.gone.set(Some(self.dropped.get()));
+            }
+        }
+        fn selection_changed(&self) {}
+        fn layout_changed(&self) {}
+        fn status_changed(&self) {}
+    }
+    let mut field = Field::new("a");
+    let own = field.controller.clone();
+    let (dropped, gone) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let drops = Rc::clone(&dropped);
+    own.insert_placeholder(Chip::dropping(0, move || drops.set(true)))
+        .expect("an id is left");
+    field.store().set_observer(Some(Rc::new(Clears {
+        own: own.clone(),
+        dropped,
+        gone: Rc::clone(&gone),
+    })));
+    own.insert_str("b");
+    field.harness.tick();
+    assert_eq!(gone.get(), Some(true));
+    assert_eq!(written(&own), "");
+}
+
 // ============================================================================
 // What a write makes of a chip
 // ============================================================================

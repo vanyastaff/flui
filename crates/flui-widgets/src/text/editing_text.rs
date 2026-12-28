@@ -837,6 +837,11 @@ impl EditingSnapshot {
         value
     }
 
+    /// Whether both hold the same characters, whatever placeholders stand at their U+FFFC.
+    pub(super) fn reads_as(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.as_str() == other.as_str()
+    }
+
     /// The text with no placeholder, each U+FFFC a character; the same value, shared, where it
     /// holds none.
     pub(super) fn text_alone(&self) -> Self {
@@ -864,6 +869,11 @@ impl Orphans {
         if let Some(value) = Rc::into_inner(snapshot.0) {
             self.take_apart(value);
         }
+    }
+
+    /// Takes over what `other` keeps.
+    pub(super) fn append(&mut self, mut other: Self) {
+        self.0.append(&mut other.0);
     }
 
     /// [`Self::let_go`] for a value that is not shared.
