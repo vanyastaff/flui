@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Size};
 use flui_layer::{Effect, OffsetLayer, SceneWriter, TransformLayer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -595,9 +595,12 @@ impl PipelineOwner {
             self.place_boundary(
                 composer,
                 root_id,
-                Offset::ZERO,
-                Some(Offset::ZERO),
-                None,
+                ChildSlot {
+                    origin: Offset::ZERO,
+                    offset_override: Some(Offset::ZERO),
+                    space: Offset::ZERO,
+                    anchor: None,
+                },
                 Cull::Open,
                 inputs,
             );
@@ -697,7 +700,9 @@ impl PipelineOwner {
         // Outermost first: the frame that reaches the slot of the innermost.
         let mut frame: Option<AnchorFrame> = None;
         for (depth, placed) in chain.iter().enumerate().rev() {
-            let at_slot = placed.slot_anchor.or(frame);
+            let at_slot = placed
+                .slot_anchor
+                .or_else(|| frame.map(|anchor| anchor.moved(placed.space)));
             if depth == 0 {
                 return at_slot;
             }
@@ -779,6 +784,7 @@ impl PipelineOwner {
     ) -> Walked {
         let PaintSite {
             origin,
+            space,
             anchor,
             placed_as_before,
             cull,
@@ -956,46 +962,75 @@ impl PipelineOwner {
                 };
                 // Authoritative child position: RenderState.offset,
                 // committed by the layout walk; paint_child_at
-                // overrides it explicitly.
-                let child_offset = offset_override.unwrap_or_else(|| child_node.offset());
-                let cull = reach.cull();
-                if child_node.is_repaint_boundary() {
-                    // Left out when a clip open here hides its content whole (ADR-0490 §6).
-                    reach.add_child(self.place_boundary(
-                        composer,
-                        child_id,
+                // overrides it explicitly. A child placed under a transform
+                // paints at the origin of a layer of its own that holds both,
+                // so its recording holds neither and is kept when they change.
+                let transform = self.render_tree.child_transform(child_id, child_node);
+                let slot = match transform {
+                    None => ChildSlot {
                         origin,
+                        space,
                         offset_override,
                         anchor,
-                        cull,
-                        inputs,
-                    ));
-                    continue;
-                }
-                let site = PaintSite {
-                    origin: origin + child_offset,
-                    anchor,
-                    placed_as_before: children_placed_as_before && !repeated,
-                    cull,
+                    },
+                    Some(transform) => {
+                        let place = origin + offset_override.unwrap_or_else(|| child_node.offset());
+                        let matrix = Matrix4::translation(place.dx, place.dy, 0.0) * transform;
+                        // Non-finite geometry is never published (ADR-0054).
+                        if !matrix.m.iter().all(|entry| entry.is_finite()) {
+                            continue;
+                        }
+                        reach.open_transform();
+                        composer.push_layer(node_id, Effect::from(TransformLayer::at_rest(matrix)));
+                        ChildSlot {
+                            origin: Offset::ZERO,
+                            space: space + place,
+                            offset_override: Some(Offset::ZERO),
+                            anchor: anchor.map(|frame| frame.moved(place)),
+                        }
+                    }
                 };
-                // Inline children paint in the parent's layer space,
-                // origin baked in, into pictures of their own.
-                let painted = if leaves_out && cull != Cull::Open {
-                    self.paint_or_leave_out(composer, child_id, child_node, site, inputs)
+                let cull = reach.cull();
+                let painted = if child_node.is_repaint_boundary() {
+                    // Left out when a clip open here hides its content whole (ADR-0490 §6).
+                    self.place_boundary(composer, child_id, slot, cull, inputs)
                 } else {
-                    // Forgotten under every parent: a reach kept while the
-                    // parent had several children is not the reach of a
-                    // paint made while the child was its only one.
-                    composer.work.reach.forget(child_id);
-                    self.paint_subtree(composer, child_id, site, inputs)
+                    let site = PaintSite {
+                        origin: slot.position_of(child_node),
+                        space: slot.space,
+                        anchor: slot.anchor,
+                        placed_as_before: children_placed_as_before && !repeated,
+                        cull,
+                    };
+                    // Inline children paint in the parent's layer space,
+                    // origin baked in, into pictures of their own.
+                    if leaves_out && cull != Cull::Open {
+                        self.paint_or_leave_out(composer, child_id, child_node, site, inputs)
+                    } else {
+                        // Forgotten under every parent: a reach kept while the
+                        // parent had several children is not the reach of a
+                        // paint made while the child was its only one.
+                        composer.work.reach.forget(child_id);
+                        self.paint_subtree(composer, child_id, site, inputs)
+                    }
                 };
+                // A block is judged by where its children stand under no transform of their
+                // own, and a boundary is asked each time.
                 if let Some(blocks) = &mut blocks
                     && offset_override.is_none()
+                    && transform.is_none()
+                    && !child_node.is_repaint_boundary()
                     && composer.work.reach.holds(child_id, false)
                 {
                     blocks.learn(index, painted);
                 }
                 reach.add_child(painted);
+                if transform.is_some() {
+                    composer.pop_layer();
+                    reach.close();
+                    // A measure stops at it.
+                    reach.only_a_paint_answers();
+                }
             }
         }
         if let Some(blocks) = blocks {
@@ -1163,51 +1198,35 @@ impl PipelineOwner {
     /// whose content the clips open there (`cull`) hide whole is served and
     /// left out: it is not slotted, and the pass takes back what serving it
     /// did (ADR-0490 §6).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the slot's values a walk hands a child, as paint_subtree's PaintSite carries them"
-    )]
     fn place_boundary(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         child_id: RenderId,
-        origin: Offset,
-        offset_override: Option<Offset>,
-        anchor: Option<AnchorFrame>,
+        slot: ChildSlot,
         cull: Cull,
         inputs: &PaintInputs<'_>,
     ) -> Walked {
-        ensure_stack(|| {
-            self.place_boundary_impl(
-                composer,
-                child_id,
-                origin,
-                offset_override,
-                anchor,
-                cull,
-                inputs,
-            )
-        })
+        ensure_stack(|| self.place_boundary_impl(composer, child_id, slot, cull, inputs))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the slot's values a walk hands a child, as paint_subtree's PaintSite carries them"
-    )]
     fn place_boundary_impl(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         child_id: RenderId,
-        origin: Offset,
-        offset_override: Option<Offset>,
-        anchor: Option<AnchorFrame>,
+        slot: ChildSlot,
         cull: Cull,
         inputs: &PaintInputs<'_>,
     ) -> Walked {
+        let ChildSlot {
+            origin,
+            space,
+            offset_override,
+            anchor,
+        } = slot;
         let Some(child_node) = self.render_tree.get(child_id) else {
             return Walked::of(Reach::Nothing, cull).painted_only();
         };
-        let computed = origin + offset_override.unwrap_or_else(|| child_node.offset());
+        let computed = slot.position_of(child_node);
         let committed = self.boundary_records.get(&child_id);
         // Non-finite geometry is never published (ADR-0054): the boundary stays
         // where its slot last put it, at its parent's origin when it has never
@@ -1292,6 +1311,7 @@ impl PipelineOwner {
             // region being painted; an inherited one is derived again from the
             // parent's record.
             slot_anchor: anchor.filter(|frame| frame.local),
+            space,
             parent: composer.current_boundary(),
             placement,
             clipped: cull != Cull::Open,
@@ -1429,14 +1449,46 @@ impl AnchorFrame {
             local: false,
         }
     }
+
+    /// The frame for a layer space of the same region whose origin is at
+    /// `origin` in this one.
+    fn moved(self, origin: Offset) -> Self {
+        Self {
+            base: self.base + origin,
+            ..self
+        }
+    }
+}
+
+/// Where a parent splices one child into its content.
+#[derive(Clone, Copy, Debug)]
+struct ChildSlot {
+    /// The parent's origin in the layer space the child is painted in.
+    origin: Offset,
+    /// The offset from it the parent named in place of the child's own.
+    offset_override: Option<Offset>,
+    /// Where that layer space begins in the content, see [`PaintSite::space`].
+    space: Offset,
+    /// The paint-anchor frame of that layer space.
+    anchor: Option<AnchorFrame>,
+}
+
+impl ChildSlot {
+    /// Where `child` stands in the layer space.
+    fn position_of(&self, child: &crate::storage::RenderNode) -> Offset {
+        self.origin + self.offset_override.unwrap_or_else(|| child.offset())
+    }
 }
 
 /// Where a node is painted in the content being built, and what the content has around it
 /// there.
 #[derive(Clone, Copy, Debug)]
 struct PaintSite {
-    /// The node's origin in the content's space.
+    /// The node's origin in the layer space it is painted in.
     origin: Offset,
+    /// Where the layer space begins in the content: the places of the children painted under a
+    /// transform around the node, each in a layer space of its own.
+    space: Offset,
     /// The paint-anchor frame in force.
     anchor: Option<AnchorFrame>,
     /// Whether the node is painted where the content's previous paint painted it
@@ -1452,6 +1504,7 @@ impl PaintSite {
     fn root(anchor: Option<AnchorFrame>) -> Self {
         Self {
             origin: Offset::ZERO,
+            space: Offset::ZERO,
             anchor,
             placed_as_before: true,
             cull: Cull::Open,

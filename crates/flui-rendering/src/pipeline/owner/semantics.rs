@@ -834,7 +834,7 @@ fn present_child<'a>(
     {
         return None;
     }
-    let child_transform = child_transform(node, child, child_slot, transform)?;
+    let child_transform = child_transform(tree, node, (child_id, child), child_slot, transform)?;
     // A popup is shown whole on a surface of its own: no clip above it takes anything from it
     // (ADR-0536 §6).
     if child.is_popup_boundary() {
@@ -1824,12 +1824,13 @@ fn node_semantics_rect(node: &RenderNode, transform: Matrix4) -> Option<Rect<f64
 
 /// Compose the same committed mapping used by paint and coordinate queries.
 fn child_transform(
+    tree: &RenderTree,
     parent: &RenderNode,
-    child: &RenderNode,
+    child: (RenderId, &RenderNode),
     slot: usize,
     mut transform: Matrix4,
 ) -> Option<Matrix4> {
-    parent.apply_paint_transform(slot, child.offset(), &mut transform)?;
+    transform *= tree.child_step(parent, slot, child, None)?;
     transform
         .to_col_major_array()
         .iter()

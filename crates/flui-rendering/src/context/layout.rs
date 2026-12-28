@@ -42,10 +42,11 @@
 use std::marker::PhantomData;
 
 use flui_foundation::Arity;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Size};
 
 use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
+    error::NonFinitePlacement,
     lazy::{DemandPass, LazyDemand, LazyKey},
     parent_data::ParentData,
     protocol::{BoxChildSize, BoxProtocol, ErasedLayoutContext, Protocol, SliverProtocol},
@@ -533,5 +534,45 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
     #[must_use]
     pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
         self.walk.served_child_constraints(index)
+    }
+
+    /// The presentation's device pixel ratio, for a sliver whose placement depends on it. Reading
+    /// it records the node: a change of ratio lays the sliver out again.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        self.walk.device_pixel_ratio()
+    }
+
+    /// Positions child `index` at `offset` and places it under `transform`, a map of the child's
+    /// plane about its own origin, applied before the offset (ADR-0544 §1).
+    ///
+    /// The transform is placement, decided with the offset and committed with it when this
+    /// layout succeeds, so paint, hit testing, semantics, input regions and every other reader of
+    /// where the child stands answer from the one matrix. A child whose transform alone changed
+    /// is drawn again from its recording. [`position_child`](Self::position_child) places a child
+    /// under none, a child it placed under one before included.
+    ///
+    /// The matrix acts on the plane the child is drawn on, so its depth is dropped
+    /// ([`Matrix4::flattened`]). A child under a matrix with no inverse on that plane is drawn
+    /// as a line or not at all, and never hit.
+    ///
+    /// # Errors
+    ///
+    /// [`NonFinitePlacement`] when the offset or an entry of the matrix is not finite. The child
+    /// is then not placed by this pass: it is neither painted, hit nor published, until a later
+    /// call here or to `position_child` places it.
+    pub fn place_child_under(
+        &mut self,
+        index: usize,
+        offset: Offset,
+        transform: Matrix4,
+    ) -> Result<(), NonFinitePlacement> {
+        let finite = offset.is_finite() && transform.m.iter().all(|entry| entry.is_finite());
+        if !finite {
+            self.walk.unplace_child(index);
+            return Err(NonFinitePlacement { index });
+        }
+        self.walk.place_child_under(index, offset, transform);
+        Ok(())
     }
 }

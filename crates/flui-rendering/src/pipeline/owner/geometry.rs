@@ -132,15 +132,16 @@ impl PipelineOwner {
                 .render_tree
                 .child_index(parent, child)
                 .expect("BUG: render tree parent link has no matching child link");
-            let child_offset = self
+            let child_node = self
                 .render_tree
                 .get(child)
-                .expect("BUG: transform_to walked through a node that is not in the render tree")
-                .offset();
+                .expect("BUG: transform_to walked through a node that is not in the render tree");
             // `None` when `parent` has not been laid out. Not "no transform":
             // a size-dependent object produces a different, plausible matrix at
-            // `Size::ZERO`. See `RenderNode::apply_paint_transform`.
-            parent_node.apply_paint_transform(child_index, child_offset, &mut transform)?;
+            // `Size::ZERO`. See `RenderTree::child_step`.
+            transform *=
+                self.render_tree
+                    .child_step(parent_node, child_index, (child, child_node), None)?;
             self.compose_follower_placement(child, &mut transform);
             parent = child;
         }

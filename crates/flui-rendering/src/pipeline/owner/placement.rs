@@ -228,13 +228,9 @@ impl PipelineOwner {
             clip = clip.intersect(&mapped).unwrap_or(Rect::ZERO);
         }
         let mut transform = placement.transform;
-        if let Some(tracked) = tracked {
-            let offset = child.offset();
-            // A layer is drawn on the plane of the one around it, as `apply_paint_transform` has it.
-            transform *= tracked.flattened() * Matrix4::translation(offset.dx, offset.dy, 0.0);
-        } else {
-            parent.apply_paint_transform(slot, child.offset(), &mut transform)?;
-        }
+        transform *= self
+            .render_tree
+            .child_step(parent, slot, (child_id, child), tracked)?;
         self.compose_follower_placement(child_id, &mut transform);
         if transform
             .to_col_major_array()

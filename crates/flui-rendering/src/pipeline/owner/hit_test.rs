@@ -398,7 +398,12 @@ impl PipelineOwner {
                             return if let Some(position) = override_pos {
                                 let child_position =
                                     Self::sliver_hit_position_from_offset(child_node, position);
-                                self.hit_test_sliver_subtree(child_id, child_position, result, walk)
+                                self.hit_test_sliver_child(
+                                    (child_id, child_node),
+                                    child_position,
+                                    result,
+                                    walk,
+                                )
                             } else {
                                 if !Self::sliver_child_is_visible(child_node) {
                                     return false;
@@ -581,6 +586,81 @@ impl PipelineOwner {
         MainAxisPosition::new(main_axis, cross_axis)
     }
 
+    /// The inverse of [`Self::sliver_hit_position_from_paint_offset`]: where `position`, in the
+    /// sliver's own main and cross axes, is in the space the sliver is painted in.
+    fn sliver_paint_offset_from_hit_position(
+        constraints: &SliverConstraints,
+        geometry: &SliverGeometry,
+        position: MainAxisPosition,
+    ) -> Offset {
+        let main = if constraints
+            .growth_direction
+            .apply_to_axis_direction(constraints.axis_direction)
+            .is_reversed()
+        {
+            geometry.paint_extent - position.main_axis
+        } else {
+            position.main_axis
+        };
+        match constraints.axis_direction {
+            crate::constraints::AxisDirection::LeftToRight
+            | crate::constraints::AxisDirection::RightToLeft => {
+                Offset::new(main, position.cross_axis)
+            }
+            crate::constraints::AxisDirection::TopToBottom
+            | crate::constraints::AxisDirection::BottomToTop => {
+                Offset::new(position.cross_axis, main)
+            }
+        }
+    }
+
+    /// Visits a sliver's child in its own space, given `position` where the child would stand if
+    /// its parent had only offset it: carried through the inverse of the transform it was placed
+    /// under, which goes onto the result for the entries below. A child whose transform has no
+    /// admitted inverse, or whose plane the position's ray never meets, is missed.
+    fn hit_through_child_transform(
+        transform: Matrix4,
+        position: Offset,
+        result: &mut flui_interaction::pointer::HitTestResult,
+        visit: impl FnOnce(&mut flui_interaction::pointer::HitTestResult, Offset) -> bool,
+    ) -> bool {
+        let Some(inverse) = transform.try_inverse() else {
+            return false;
+        };
+        let Some((x, y)) = inverse.unproject_to_plane(position.dx, position.dy) else {
+            return false;
+        };
+        result.with_inverse_transform(inverse, |result| visit(result, Offset::new(x, y)))
+    }
+
+    /// Visits `child_node`, a sliver child of a sliver, at `position` in its own axes before the
+    /// transform it was placed under.
+    fn hit_test_sliver_child(
+        &self,
+        (child_id, child_node): (RenderId, &RenderNode),
+        position: MainAxisPosition,
+        result: &mut flui_interaction::pointer::HitTestResult,
+        walk: &mut HitWalk,
+    ) -> bool {
+        let Some(transform) = self.render_tree.child_transform(child_id, child_node) else {
+            return self.hit_test_sliver_subtree(child_id, position, result, walk);
+        };
+        let Some(state) = child_node
+            .as_sliver()
+            .map(crate::storage::RenderEntry::state)
+        else {
+            return false;
+        };
+        let (Some(constraints), Some(geometry)) = (state.constraints(), state.geometry()) else {
+            return false;
+        };
+        let painted = Self::sliver_paint_offset_from_hit_position(constraints, &geometry, position);
+        Self::hit_through_child_transform(transform, painted, result, |result, point| {
+            let position = Self::sliver_hit_position_from_paint_offset(child_node, point);
+            self.hit_test_sliver_subtree(child_id, position, result, walk)
+        })
+    }
+
     fn sliver_child_is_visible(node: &RenderNode) -> bool {
         node.as_sliver()
             .and_then(|entry| entry.state().geometry())
@@ -737,9 +817,9 @@ impl PipelineOwner {
         let entries_before = result.len();
         let mut hit_child = |index: usize,
                              override_pos: Option<MainAxisPosition>,
-                             // A sliver places its children along the main axis and
-                             // opens no transform of its own, so this is always `None`:
-                             // the shared `RenderObject::hit_test_raw` carries it for boxes.
+                             // The transform a sliver places a child under is committed with the
+                             // child's offset, not handed over by the hit hook, so this is always
+                             // `None`: the shared `RenderObject::hit_test_raw` carries it for boxes.
                              _local_transform: Option<Matrix4>|
          -> bool {
             if hole {
@@ -781,7 +861,7 @@ impl PipelineOwner {
                          supplier with a nonzero offset must route through the non-override \
                          path so the offset gets pushed"
                     );
-                    self.hit_test_sliver_subtree(child_id, child_position, result, walk)
+                    self.hit_test_sliver_child((child_id, child_node), child_position, result, walk)
                 } else {
                     let child_offset = child_node.offset();
                     let child_position = Self::sliver_hit_position_minus_paint_offset(
@@ -793,7 +873,12 @@ impl PipelineOwner {
                     );
                     result
                         .with_paint_offset(child_offset, |result| {
-                            self.hit_test_sliver_subtree(child_id, child_position, result, walk)
+                            self.hit_test_sliver_child(
+                                (child_id, child_node),
+                                child_position,
+                                result,
+                                walk,
+                            )
                         })
                         .unwrap_or(false)
                 }
@@ -815,7 +900,18 @@ impl PipelineOwner {
                 );
                 result
                     .with_paint_offset(child_offset, |result| {
-                        self.hit_test_subtree(child_id, child_position, result, walk)
+                        let transform = self.render_tree.child_transform(child_id, child_node);
+                        match transform {
+                            None => self.hit_test_subtree(child_id, child_position, result, walk),
+                            Some(transform) => Self::hit_through_child_transform(
+                                transform,
+                                child_position,
+                                result,
+                                |result, position| {
+                                    self.hit_test_subtree(child_id, position, result, walk)
+                                },
+                            ),
+                        }
                     })
                     .unwrap_or(false)
             } else {
