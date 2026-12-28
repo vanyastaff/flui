@@ -69,11 +69,11 @@ pub type ShortcutCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 /// usable with AltGraph. A source-composing key never matches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SingleActivator {
-    trigger: Key,
-    control: bool,
-    shift: Option<bool>,
-    alt: bool,
-    meta: bool,
+    pub(super) trigger: Key,
+    pub(super) control: bool,
+    pub(super) shift: Option<bool>,
+    pub(super) alt: bool,
+    pub(super) meta: bool,
     include_repeats: bool,
     on_release: bool,
 }
