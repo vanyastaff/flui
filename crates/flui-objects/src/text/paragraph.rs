@@ -32,7 +32,7 @@ pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{FieldValue, Fields, Inspect, Payload, Seq, Untyped, Value};
 use flui_foundation::{RenderId, TextDirection, Variable};
 use flui_interaction::events::CursorIcon;
@@ -40,16 +40,16 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextOverflow, TextPosition,
-    TextSpan,
+    InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextBox, TextOverflow,
+    TextPosition, TextSpan,
 };
 use flui_painting::{
     Invalidation, TextConstraints, TextPainter, paint::Paint,
     typography::TextBaseline as PainterBaseline,
 };
 
+use super::leaders::{LaidOutText, TextLeader};
 use flui_interaction::{events::Cursor, pointer::CursorRequest};
-use flui_layer::LayerLink;
 use flui_rendering::{
     RenderResult,
     constraints::BoxConstraints,
@@ -59,7 +59,7 @@ use flui_rendering::{
     },
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{PaintTransform, RenderBox, TextBaseline},
+    traits::{RenderBox, TextBaseline},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
@@ -263,67 +263,37 @@ impl RenderParagraph {
         self.interaction().selection_color
     }
 
-    /// Publishes where the selection's ends sit, for handles that follow
-    /// them: a zero-width leader one line tall at the caret before the
-    /// first selected byte under `start`, and after the last under `end`.
-    /// The links come from whatever owns the handles; `None` publishes
-    /// nothing for that end, and a paragraph without a selection publishes
-    /// neither.
-    pub fn set_selection_handles(
-        &mut self,
-        start: Option<LayerLink>,
-        end: Option<LayerLink>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.interaction().start_handle == start && self.interaction().end_handle == end {
+    /// Publishes `leaders`, places in the text that a selection handle, a marker or an observer
+    /// follows, in place of the ones it published. Each has a link of its own.
+    ///
+    /// A caret stands where [`shown_caret`](Self::shown_caret) has it, and a range where its glyphs
+    /// are, as far as the box shows them. The clip around the leaders of a paragraph that clips its
+    /// text hides the follower of a place the box does not show.
+    pub fn set_leaders(&mut self, leaders: &[TextLeader]) -> flui_rendering::RenderUpdateImpact {
+        if self.interaction().leaders.iter().eq(leaders) {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.interaction_mut().start_handle = start;
-        self.interaction_mut().end_handle = end;
+        self.interaction_mut().leaders.set(leaders);
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
-    fn publishes_handles(&self) -> bool {
-        self.interaction().start_handle.is_some() || self.interaction().end_handle.is_some()
+    /// What the box shows of the text is other than at the last paint.
+    fn leaders_moved(&mut self) {
+        if !self.interaction().leaders.is_empty() {
+            self.interaction_mut().leaders.laid_out();
+        }
     }
 
-    /// Pushes a leader at each selection end that has a link. The start
-    /// sits on the line after it (downstream) and the end on the line it
-    /// ends (upstream), so an end at a soft wrap stays with its glyphs.
-    ///
-    /// Each stands where [`shown_caret`](Self::shown_caret) has it; the clip around the leaders of a
-    /// paragraph that clips its text hides the handle of one the box does not show.
-    fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Variable>) {
-        let Some(range) = self.interaction().selection.as_ref() else {
-            return;
-        };
-        // The ends sit where the highlight ends: on the grapheme boundaries
-        // of the current text.
-        let text = self.plain_text();
-        let floor = |byte: usize| text_boundaries::grapheme_floor(&text, byte);
-        let ends = [
-            (
-                self.interaction().start_handle,
-                TextPosition::downstream(floor(range.start)),
-            ),
-            (
-                self.interaction().end_handle,
-                TextPosition::upstream(floor(range.end)),
-            ),
-        ];
-        let lines = self.painter.line_metrics();
+    fn paint_leaders(&self, ctx: &mut PaintContext<'_, Variable>) {
         let within = self.keeps_within(ctx.size());
-        for (link, position) in ends {
-            let Some(link) = link else {
-                continue;
-            };
-            let caret = self.caret_on(&lines, position, within);
-            ctx.with_transform(
-                PaintTransform::at_rest(Matrix4::translation(caret.left(), caret.top(), 0.0)),
-                |ctx| {
-                    ctx.with_leader(link, caret.size(), |_| {});
-                },
-            );
-        }
+        self.interaction()
+            .leaders
+            .paint(ctx, Offset::ZERO, || ShownText {
+                paragraph: self,
+                text: self.plain_text(),
+                lines: self.painter.line_metrics(),
+                within,
+            });
     }
 
     /// The selected bytes that are highlighted, their ends on grapheme boundaries of the current
@@ -726,6 +696,7 @@ impl RenderParagraph {
         if invalidation == Invalidation::None {
             return impact;
         }
+        self.leaders_moved();
         if self.interaction().runs.link_count() > 0 || self.embeds_children() {
             impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
         }
@@ -971,8 +942,7 @@ impl Inspect for RenderParagraph {
             &self.interaction().selection.as_ref().map(|range| range.end),
         );
         out.field("selection_color", &self.interaction().selection_color);
-        out.field("start_handle", &self.interaction().start_handle);
-        out.field("end_handle", &self.interaction().end_handle);
+        out.field("leaders", &self.interaction().leaders);
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         // The plain text lets a test find a paragraph by its content without walking the
@@ -997,6 +967,41 @@ impl Inspect for RenderParagraph {
             )]
             out.value("style", Value::Debug(Untyped::new(&span.style())));
         }
+    }
+}
+
+/// A laid-out paragraph as its box shows it, read once for all of its leaders.
+struct ShownText<'a> {
+    paragraph: &'a RenderParagraph,
+    text: Rc<str>,
+    lines: Vec<LineMetrics>,
+    within: Option<Rect>,
+}
+
+impl LaidOutText for ShownText<'_> {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn direction(&self) -> TextDirection {
+        self.paragraph
+            .painter
+            .text_direction()
+            .unwrap_or(TextDirection::Ltr)
+    }
+
+    fn caret(&self, position: TextPosition) -> Rect {
+        self.paragraph.caret_on(&self.lines, position, self.within)
+    }
+
+    fn boxes(&self, range: std::ops::Range<usize>) -> Vec<TextBox> {
+        self.paragraph
+            .painter
+            .boxes_for_selection(range.start, range.end)
+    }
+
+    fn shown(&self) -> Option<Rect> {
+        self.within
     }
 }
 
@@ -1072,6 +1077,7 @@ impl RenderBox for RenderParagraph {
         self.place_inline_children(ctx);
         // The text's own size, then clamped into the box constraints.
         let size = constraints.constrain(self.painter.size());
+        self.leaders_moved();
         self.publish_shown_links(size);
         Ok(size)
     }
@@ -1197,7 +1203,7 @@ impl RenderBox for RenderParagraph {
                 ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
                     self.paint_text(ctx);
                     self.paint_inline_children(ctx);
-                    self.paint_handle_leaders(ctx);
+                    self.paint_leaders(ctx);
                 });
             }
             Some(rect) => {
@@ -1206,16 +1212,16 @@ impl RenderBox for RenderParagraph {
                 self.paint_selection(ctx);
                 self.painter.paint(ctx.canvas(), Offset::ZERO);
                 ctx.canvas().restore();
-                if self.publishes_handles() {
+                if !self.interaction().leaders.is_empty() {
                     ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
-                        self.paint_handle_leaders(ctx);
+                        self.paint_leaders(ctx);
                     });
                 }
             }
             None => {
                 self.paint_text(ctx);
                 self.paint_inline_children(ctx);
-                self.paint_handle_leaders(ctx);
+                self.paint_leaders(ctx);
             }
         }
         // The ring follows each line of the focused link, just outside its

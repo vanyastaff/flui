@@ -874,7 +874,9 @@ pub(crate) fn a_row_a_track_moves_is_painted_wherever_it_is_laid_out() {
 pub(crate) fn a_measure_stops_at_what_the_scene_reads() {
     let mut strips = Strips::default();
     let led = drawn(|ctx| {
-        ctx.with_leader(LayerLink::new(), Size::ZERO, |ctx| ctx.paint_child(0));
+        ctx.with_leader(LeaderLayer::new(LayerLink::new(), Size::ZERO), |ctx| {
+            ctx.paint_child(0)
+        });
     })
     .child(strips.next());
     let root = box_node(far())
