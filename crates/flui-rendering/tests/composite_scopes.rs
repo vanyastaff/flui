@@ -107,7 +107,7 @@ fn a_child_drawn_in_a_dst_in_scope_is_presented_at_zero() {
     }
 }
 
-/// A child its parent paints twice lies where its last paint put it: it is presented once, at the
+/// A child its parent paints twice counts once, at its last paint: it is presented once, at the
 /// opacity it has there, reports its input region once, after the sibling it lies over, and counts as
 /// painted after that sibling.
 ///

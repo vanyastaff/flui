@@ -194,9 +194,10 @@ impl RenderTree {
    from the paint order as today. It stays with what the object shows until `present` (point 9) carries
    both: a part of `SliverParts` gains an opacity, and consecutive parts of one opacity share a group.
 8. **A slot is visited once.** `last_child_paint_orders` holds a slot once, at its *last* paint, the one
-   that lies on top, with that paint's opacity, so the input-region walk, the presented-node walk and
-   `painted_before` need no rule of their own. A child without a second paint is unaffected. Nothing in
-   this record paints a child twice; the rule serves whatever does.
+   that lies on top, with that paint's opacity (the last paint that shows, where a later one is at an
+   opacity of 0), so the input-region walk, the presented-node walk and `painted_before` need no rule of
+   their own. A child without a second paint is unaffected. Nothing in this record paints a child twice;
+   the rule serves whatever does.
 9. **It is the record of ADR-0521 §6, begun for slivers.** That record gives a parent a hook `present`,
    which answers "the matrix and the opacity each child is seen through" and is kept for every reader. The
    entry of point 2 is its matrix. Slivers are the last family to move to that form; until then a sliver
