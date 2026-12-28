@@ -2336,6 +2336,10 @@ fn golden_store_contract() {
                 gs::a_record_that_is_missing_or_misspelled_is_refused,
             ),
             (
+                "a_store_begins_with_the_adapter_of_its_first_run",
+                gs::a_store_begins_with_the_adapter_of_its_first_run,
+            ),
+            (
                 "a_reference_that_does_not_decode_is_an_error",
                 gs::a_reference_that_does_not_decode_is_an_error,
             ),

@@ -11,7 +11,7 @@ use super::counts::{Counts, counts_nothing, llvm_profdata};
 use super::harness_args::HarnessArgs;
 use super::instrumentation::Instrumentation;
 use super::programs::{Build, Program, Project, Scope};
-use super::{DEFAULT_TIMEOUT_SECS, Of, Request, TestOptions, revision};
+use super::{DEFAULT_TIMEOUT_SECS, GoldenPolicy, Of, Request, TestOptions, revision};
 
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::interrupt::{self, Stop};
@@ -62,6 +62,7 @@ pub(crate) fn train(lesson: &Lesson<'_>) -> CliResult<Vec<u8>> {
         fail_fast: true,
         shard: None,
         capture: false,
+        goldens: GoldenPolicy::Verified,
         harness_args: Vec::new(),
         watch: false,
         junit: None,
