@@ -11,7 +11,7 @@ use std::sync::Arc;
 use flui_engine::HeadlessRenderer;
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius, Rect};
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, FontCollection, TextPainter, VertexMesh,
+    BlurSigma, BoxShadowSide, Canvas, FontCollection, VertexMesh,
     paint::{
         BlendMode, BlurStyle, Clip, ClipOp, ColorFilter, ColorMatrix, FilterQuality, ImageRepeat,
         MaskFilter, Paint, Path, PointMode, Shader, StrokeCap, TileMode, VertexBlendMode,
@@ -430,10 +430,7 @@ fn matrix_image() {
             "multiplied",
             white.clone().with_blend_mode(BlendMode::Multiply),
         ),
-        (
-            "overlaid",
-            white.clone().with_blend_mode(BlendMode::Overlay),
-        ),
+        ("overlaid", white.with_blend_mode(BlendMode::Overlay)),
     ];
     let mut rows = painted(paints, |canvas, paint| {
         canvas.draw_image(image.clone(), BOX, Some(paint));
@@ -466,7 +463,7 @@ fn matrix_image() {
 fn matrix_text() {
     let fonts = FontCollection::new();
     let style = TextStyle::new().with_font_size(15.0).with_color(INK);
-    let word = |style: TextStyle| -> Arc<TextPainter> { Arc::new(laid_out(&fonts, "Rg", style)) };
+    let word = |style: TextStyle| laid_out(&fonts, "Rg", style);
     let gradient =
         LinearGradient::horizontal([Color::rgb(20, 90, 200), Color::rgba(250, 60, 40, 200)]);
     let rows: Vec<Row<'_>> = [
