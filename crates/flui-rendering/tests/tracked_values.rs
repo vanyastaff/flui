@@ -20,7 +20,7 @@ use flui_rendering::layout::{Hooks, Mounted, Reading, Render, RenderConfig, Thro
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::inspect::opacity_alphas_at;
-use flui_rendering::testing::{RenderTester, SceneHost, box_node};
+use flui_rendering::testing::{Probe, RenderTester, SceneHost, box_node};
 use flui_rendering::traits::{PaintEffects, PaintOpacity, RenderObject};
 
 /// An animation moved by hand, which counts who reads it and who listens.
@@ -172,7 +172,7 @@ fn with<R>(
     read: impl FnOnce(&mut Mounted<Fading>) -> R,
 ) -> R {
     let mut answer = None;
-    owner
+    let _ = owner
         .update_render_object::<Mounted<Fading>>(node, |shown| {
             answer = Some(read(shown));
             Impact::NONE
@@ -194,8 +194,7 @@ fn track(rest: f64) -> MotionTrack {
     .into()
 }
 
-/// An animation that ticks more than once before a frame is read once, by the drain, and a tick
-/// that left the value where it was marks nothing.
+/// An animation that ticks more than once before a frame is read once, by the drain.
 #[test]
 fn a_value_is_read_once_for_all_the_ticks_before_a_frame() {
     let (opacity, told) = (Dial::at(0.5), Dial::at(1.0));
@@ -211,10 +210,86 @@ fn a_value_is_read_once_for_all_the_ticks_before_a_frame() {
     owner.drain_pending_dirty();
     assert_eq!(opacity.reads(), 1);
     assert_eq!(values(&mut owner, node), (0.7, 1.0));
+}
 
-    opacity.turn(0.7);
+/// A tick that left the value where it was marks nothing after the read it asked for.
+#[test]
+fn a_tick_without_a_change_marks_nothing() {
+    let (opacity, told) = (Dial::at(0.5), Dial::at(1.0));
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(fading(&opacity, &told)))
+            .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .with_semantics_enabled()
+    .run_frame();
+    let owner = run.owner_mut();
+    let _ = opacity.reads();
+    opacity.turn(0.5);
     owner.drain_pending_dirty();
-    assert_eq!(values(&mut owner, node), (0.7, 1.0));
+    assert_eq!(opacity.reads(), 1);
+    assert!(!owner.has_dirty_nodes());
+    opacity.turn(0.6);
+    owner.drain_pending_dirty();
+    assert!(owner.has_dirty_nodes());
+}
+
+/// A rebuild over the same animation runs no code of it, and another animation that has no usable
+/// value yet leaves the one shown.
+#[test]
+fn an_update_reads_no_animation_it_already_shows_and_shows_no_value_it_cannot_use() {
+    let (opacity, told) = (Dial::at(0.5), Dial::at(1.0));
+    let shared: Rc<dyn Animation<f64>> = Rc::new(opacity.clone());
+    let heard: Rc<dyn Animation<f64>> = Rc::new(told);
+    let of = |opacity: &Rc<dyn Animation<f64>>| Fading {
+        opacity: Tracked::new(Rc::clone(opacity)),
+        told: Tracked::new(Rc::clone(&heard)),
+    };
+    let mut owner = owner();
+    let node = mounted(&mut owner, of(&shared));
+    opacity.0.read_fails.set(true);
+    let impact = with(&mut owner, node, |node| node.update(&mut of(&shared)));
+    assert_eq!(impact, Impact::NONE);
+    assert_eq!(values(&mut owner, node), (0.5, 1.0));
+
+    let unusable = Dial::at(f64::NAN);
+    let other: Rc<dyn Animation<f64>> = Rc::new(unusable.clone());
+    let impact = with(&mut owner, node, |node| node.update(&mut of(&other)));
+    assert_eq!(impact, Impact::NONE);
+    assert_eq!(values(&mut owner, node), (0.5, 1.0));
+    unusable.turn(0.8);
+    owner.drain_pending_dirty();
+    assert_eq!(values(&mut owner, node), (0.8, 1.0));
+}
+
+/// A value may be read after the layout of a frame, so none may move one.
+#[test]
+#[should_panic(expected = "a change of a tracked field marks a layout")]
+fn a_change_that_marks_a_layout_is_refused() {
+    #[derive(RenderConfig)]
+    struct Widening {
+        #[affects(by = widen)]
+        width: Tracked<f64>,
+    }
+    fn widen(
+        _: Reading<'_, f64, std::convert::Infallible>,
+        _: Reading<'_, f64, std::convert::Infallible>,
+    ) -> Impact {
+        Impact::LAYOUT
+    }
+    impl Inspect for Widening {
+        fn kind(&self) -> &'static str {
+            "Widening"
+        }
+
+        fn inspect(&self, _out: &mut Fields<'_>) {}
+    }
+    impl Render for Widening {
+        type Children = Through;
+        const HOOKS: Hooks<Self> = Hooks::<Self>::NONE;
+    }
+    let width = Tracked::new(Rc::new(Dial::at(2.0)) as Rc<dyn Animation<f64>>);
+    let _ = owner().insert::<BoxProtocol>(Box::new(Mounted::new(Widening { width })));
 }
 
 /// What a node answers the drain: the marks of the fields whose value changed, and of no other.
@@ -230,6 +305,7 @@ fn a_changed_value_marks_what_its_field_affects() {
         assert!(!failure.is_held());
         impact
     };
+    let _ = sample(0.5, 1.0);
     assert_eq!(sample(0.5, 1.0), Impact::NONE);
     assert_eq!(sample(0.6, 1.0), Impact::COMPOSITED_LAYER_UPDATE);
     assert_eq!(sample(0.6, 0.0), Impact::SEMANTICS);
@@ -372,7 +448,7 @@ fn a_tick_inside_a_frame_is_read_before_the_next_phase() {
 /// not drawn again when it is stated again, under that animation or under another.
 #[test]
 fn a_settled_track_is_not_drawn_again() {
-    let (opacity, told) = (Dial::at(0.0), Dial::at(1.0));
+    let (opacity, told) = (Dial::at(0.0), Dial::at(0.0));
     let shared: Rc<dyn Animation<f64>> = Rc::new(opacity.clone());
     let other: Rc<dyn Animation<f64>> = Rc::new(Dial::at(0.0));
     let heard: Rc<dyn Animation<f64>> = Rc::new(told);

@@ -395,12 +395,9 @@ impl RevealMap {
         let leading = at(window.offset - window.cache_before);
         let end = at(paint_end);
         let trailing = at(paint_end + window.cache_after);
-        ScrollWindow {
-            offset,
-            main_extent: span(offset, end),
-            cache_before: span(leading, offset),
-            cache_after: span(end, trailing),
-        }
+        ScrollWindow::new(offset, span(offset, end))
+            .with_cache_before(span(leading, offset))
+            .with_cache_after(span(end, trailing))
     }
 }
 

@@ -57,19 +57,24 @@ impl<V> Track<V> for Infallible {
 /// The value of an animation in a field of a configuration, and the track that draws its motion
 /// in its place, where there is one.
 ///
-/// While the node is mounted the field listens to the animation. A tick only asks for a frame: the
-/// value is read once, before that frame lays out, and one that differs marks what the field's
-/// `#[affects(..)]` names. So all that reads it in a frame reads the same value. An update that
-/// brings the same animation keeps the subscription and the value; another animation is listened to
-/// in its place. An animation whose value is not [usable](Sampled::is_usable), or that panics,
-/// leaves the last value.
+/// While the node is mounted the field listens to the animation, and reads its value as it begins
+/// to. A tick only asks for a frame: the value is read once for all of them, before that frame lays
+/// out, and one that differs marks what the field's `#[affects(..)]` names. A tick inside the frame
+/// is read before the paint or the semantics that follow it. An update that brings the same
+/// animation keeps the subscription and the value; another animation is listened to in its place,
+/// and an animation whose value is not [usable](Sampled::is_usable) leaves the last one shown. A
+/// read that panics leaves it too, and the panic goes on.
+///
+/// The animation is read inside the frame, as a layout or a paint runs: [`Animation::value`] may
+/// not ask the pipeline that reads it, for a size or a place.
 ///
 /// A track of type `T` stands in place of the value until the raster side reports it settled at the
 /// value the animation holds. The same track stated again after that is not drawn again.
 ///
 /// A change is a new value or a new state of the track. `#[affects(paint)]`, `layer` or `semantics`
 /// marks each. `#[affects(by = path)]` asks a `fn(Reading<'_, V, T>, Reading<'_, V, T>) ->
-/// RenderUpdateImpact` about each, for the reading before and the one after.
+/// RenderUpdateImpact` about each, for the reading before and the one after; one that answers a
+/// layout panics, as `#[affects(layout)]` does not compile.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -93,8 +98,7 @@ impl<V> Track<V> for Infallible {
 ///     });
 /// }
 ///
-/// let dimmed = RenderDimmed { light: Tracked::new(Rc::new(ConstantAnimation::new(0.5))) };
-/// assert_eq!(*dimmed.light.value(), 0.5);
+/// let _ = RenderDimmed { light: Tracked::new(Rc::new(ConstantAnimation::new(0.5))) };
 /// ```
 pub struct Tracked<V: Sampled, T = Infallible> {
     source: Rc<dyn Animation<V>>,
@@ -106,15 +110,13 @@ pub struct Tracked<V: Sampled, T = Infallible> {
 }
 
 impl<V: Sampled, T: Track<V>> Tracked<V, T> {
-    /// The value of `source`, to be listened to from the mount of its configuration on.
+    /// `source`, to be read and listened to from the mount of its configuration on. Until then its
+    /// value is the [`Default`].
     #[must_use]
     pub fn new(source: Rc<dyn Animation<V>>) -> Self {
-        let value = Some(source.value())
-            .filter(Sampled::is_usable)
-            .unwrap_or_default();
         Self {
             source,
-            value,
+            value: V::default(),
             track: None,
             settled: false,
             subscription: None,
@@ -163,6 +165,7 @@ impl<V: Sampled + fmt::Debug, T: Track<V> + fmt::Debug> fmt::Debug for Tracked<V
 
 /// What a [`Tracked`] field shows at one time.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Reading<'a, V, T> {
     /// The value of the animation, where a drawn track rests.
     pub value: &'a V,
@@ -209,27 +212,30 @@ where
 
     fn judge(&self, shown: Reading<'_, V, T>, next: Reading<'_, V, T>) -> RenderUpdateImpact {
         if shown == next {
-            RenderUpdateImpact::NONE
-        } else {
-            (self.change)(shown, next)
-        }
-    }
-
-    /// Takes over the animation and the track of `next`, and answers what that marks. What was
-    /// replaced is left in `next`.
-    pub fn update(&mut self, next: &mut Tracked<V, T>) -> RenderUpdateImpact {
-        let same_track = self.field.track == next.track;
-        // A track drawn to its end is not drawn again under another animation either.
-        next.settled = same_track && self.field.settled;
-        if !Rc::ptr_eq(&self.field.source, &next.source) {
-            let impact = self.judge(self.field.reading(), next.reading());
-            std::mem::swap(self.field, next);
-            return impact;
-        }
-        if same_track {
             return RenderUpdateImpact::NONE;
         }
-        // The value stays the one last read: a tick since then has asked for the next read.
+        let impact = (self.change)(shown, next);
+        // A value may be read between the layout and the paint of a frame, which would then draw it
+        // over the layout made with the last one.
+        assert!(
+            !impact.needs_layout(),
+            "BUG: a change of a tracked field marks a layout"
+        );
+        impact
+    }
+
+    /// Takes over the animation and the track of `next`, and answers what the track marks. The
+    /// value stays the one shown, until another animation is listened to and read. What was
+    /// replaced is left in `next`.
+    pub fn update(&mut self, next: &mut Tracked<V, T>) -> RenderUpdateImpact {
+        if !Rc::ptr_eq(&self.field.source, &next.source) {
+            std::mem::swap(&mut self.field.source, &mut next.source);
+            std::mem::swap(&mut self.field.subscription, &mut next.subscription);
+        }
+        // A track drawn to its end is not drawn again, under another animation either.
+        if self.field.track == next.track {
+            return RenderUpdateImpact::NONE;
+        }
         let impact = self.judge(
             self.field.reading(),
             Reading {

@@ -30,8 +30,8 @@
   `#[affects(..)]` of the field names, and an update keeps the subscription of a source that stays.
   `layout::Source` is what can be watched.
 - **`flui-rendering`**: `layout::Tracked`, the value of an animation in a field of a configuration,
-  with the motion track that may draw it alone. The animation is read once a frame, however often it
-  ticks, and a changed value marks what `#[affects(..)]` of the field names. `layout::Sampled` is a
+  with the motion track that may draw it alone. All the ticks before a frame cost one read of the
+  animation, and a changed value marks what `#[affects(..)]` of the field names. `layout::Sampled` is a
   value that can be read so and `layout::Track` a track; `RenderObject::sample_animations` reads them.
 - **`flui-foundation`**: `ChangeNotifier::is_same`, whether two notifiers are clones of one.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to

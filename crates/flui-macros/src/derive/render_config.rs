@@ -342,7 +342,7 @@ fn names(ty: &Type, name: &str) -> bool {
     struct Names<'a>(&'a str, bool);
     impl<'ast> Visit<'ast> for Names<'_> {
         fn visit_path_segment(&mut self, segment: &'ast PathSegment) {
-            self.1 |= segment.ident == self.0;
+            self.1 |= segment.ident.unraw() == self.0;
             syn::visit::visit_path_segment(self, segment);
         }
 

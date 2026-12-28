@@ -19,6 +19,7 @@ use crate::typography::{PlaceholderAlignment, PlaceholderDimensions, TextStyle};
 
 /// One box of a paragraph's text, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct InlineBoxSpec {
     /// The byte offset of its U+FFFC in the spans' joined text.
     pub offset: usize,
@@ -33,6 +34,32 @@ pub struct InlineBoxSpec {
 }
 
 impl InlineBoxSpec {
+    /// A box of `width` by `height` for the U+FFFC at byte `offset`, its bottom edge on the baseline.
+    #[must_use]
+    pub const fn new(offset: usize, width: f32, height: f32) -> Self {
+        Self {
+            offset,
+            width,
+            height,
+            baseline_offset: None,
+            alignment: PlaceholderAlignment::Baseline,
+        }
+    }
+
+    /// Sets [`Self::baseline_offset`].
+    #[must_use]
+    pub fn baseline_offset(mut self, baseline_offset: impl Into<Option<f32>>) -> Self {
+        self.baseline_offset = baseline_offset.into();
+        self
+    }
+
+    /// Sets [`Self::alignment`].
+    #[must_use]
+    pub const fn alignment(mut self, alignment: PlaceholderAlignment) -> Self {
+        self.alignment = alignment;
+        self
+    }
+
     /// The box of `dimensions` at byte `offset`; refused where a length of it is negative or
     /// no finite `f32`.
     #[expect(

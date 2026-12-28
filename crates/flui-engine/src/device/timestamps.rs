@@ -364,6 +364,7 @@ impl PassStamp {
 /// pass scopes).
 #[cfg(feature = "testing")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PassTime {
     /// The pass's label.
     pub label: &'static str,

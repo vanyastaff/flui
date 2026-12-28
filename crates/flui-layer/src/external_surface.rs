@@ -395,6 +395,10 @@ impl SurfaceFormat {
 /// One plane of a DMA-BUF: the buffer and where the plane lies in it.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a plane of a DMA-BUF is a file, an offset in it and a stride"
+)]
 pub struct DmaBufPlane {
     /// The DMA-BUF. Two planes of one buffer each hold a descriptor of it.
     pub fd: std::os::fd::OwnedFd,
@@ -469,6 +473,7 @@ impl DxgiSharedHandle {
 /// `generation` or assigns a new `buffer_id` so the raster side discards the
 /// stale import and imports the new backing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct SurfaceBufferKey {
     /// Producer-chosen identifier for a buffer in its pool.
     pub buffer_id: u64,

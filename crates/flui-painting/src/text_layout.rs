@@ -54,6 +54,7 @@ pub(crate) fn drawn_fill(
 
 /// Text layout result containing computed metrics.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TextLayoutResult {
     /// Total width of the laid out text.
     pub width: f64,

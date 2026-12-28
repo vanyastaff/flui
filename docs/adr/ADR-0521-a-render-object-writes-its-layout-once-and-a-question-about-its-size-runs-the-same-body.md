@@ -292,17 +292,19 @@ delegates cannot be compared. Only the derive implements the trait: its method i
   It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
 - **`Tracked<V, T>`** is the value of an animation in a field, with the same subscription, and where the
   raster may draw the motion alone the track `T` of it (ADR-0439). A tick only marks. The value is read
-  when its mark is drained, by the drain that serves the mark: before the layout of a frame, and before
-  the paint and the semantics for a tick inside it. So an animation that ticks more than once is read
-  once, all of a frame reads one value, and a listener that a source kept after its subscription ended
-  finds nothing changed. A value is also read when its field is made and when it is first listened to. An
-  update that brings the same animation keeps the subscription and the value. A value that is not usable
-  (`Sampled::is_usable`), or whose animation panics, leaves the last one. What a change marks is asked
-  about a `Reading` before and one after, the value with the track drawn in its place: the same rule
-  answers an update, a tick and a track that has settled. The track is left out once it has settled at
-  the value the animation holds, and the same track stated again is not drawn again. A value that affects
-  layout is to be read only by a drain before a layout, so that a body that runs twice in a pass reads
-  one value; `#[affects(layout)]` is refused on such a field until that drain is told apart.
+  when its mark is drained: before the layout of a frame, once for all the ticks until then, and before
+  the paint or the semantics for a tick inside it, whose marks for a phase already past wait for the next
+  frame. It is also read when the animation is first listened to, and never as the field is made. So a
+  rebuild that brings the same animation keeps the subscription and the value and runs none of its code,
+  and a listener that a source kept after its subscription ended finds nothing changed. A value that is
+  not usable (`Sampled::is_usable`) leaves the last one, of another animation too; so does a read that
+  panics, and the panic goes on. The read is user code inside the frame, as a layout or a paint is: it may
+  not ask the pipeline. What a change marks is asked about a `Reading` before and one after, the value with
+  the track drawn in its place: the same rule answers an update, a tick and a track that has settled. The
+  track is left out once it has settled at the value the animation holds, and the same track stated again is
+  not drawn again. A value that affects layout is to be read only by a drain before a layout, so that a body
+  that runs twice in a pass reads one value: until that drain is told apart `#[affects(layout)]` is refused
+  on such a field, and a `by` function that answers a layout panics.
 - **`Hooks<T>`** is a constant built from `NONE`. A hook that is not set costs no call: the table is a
   constant of the type.
 

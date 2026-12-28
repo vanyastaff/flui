@@ -418,8 +418,8 @@ fn has_baked_form(batch: &ResidentMeshBatch) -> bool {
 /// The group that binds the stops of a path's gradient (`PATH_FILL_GRADIENT`).
 const STOPS_GROUP: u32 = 2;
 
-/// The group of `path_tiles.wgsl` that binds the sheet of a page's pieces.
-const SHEET_GROUP: u32 = 3;
+/// The group that binds the sheet of a page's pieces (`include/path_coverage.wgsl`).
+pub(super) const SHEET_GROUP: u32 = 3;
 
 /// Whose vertices and indices are bound, by the pages they lie in. Tiles bind
 /// their sheet beside them.

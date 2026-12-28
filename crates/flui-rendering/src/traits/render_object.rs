@@ -62,6 +62,7 @@ use flui_semantics::SemanticsConfiguration;
 /// sibling traversal behind it. `HitTestBehavior::Translucent` relies on that
 /// split: it contributes an entry but can still let lower siblings be tested.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HitTestOutcome {
     /// Whether the pipeline should append this render object to the global
     /// hit-test path.
@@ -112,6 +113,20 @@ impl HitTestOutcome {
             pointer_target: None,
             cursor: None,
         }
+    }
+
+    /// This outcome with `target` as the pointer target of the hit.
+    #[must_use]
+    pub fn with_pointer_target(mut self, target: PointerTarget) -> Self {
+        self.pointer_target = Some(target);
+        self
+    }
+
+    /// This outcome with `cursor` as the cursor the hit asks for.
+    #[must_use]
+    pub fn with_cursor(mut self, cursor: CursorRequest) -> Self {
+        self.cursor = Some(cursor);
+        self
     }
 }
 

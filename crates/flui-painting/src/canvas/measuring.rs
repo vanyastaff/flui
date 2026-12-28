@@ -55,6 +55,7 @@ pub struct MeasuringCanvas {
 /// What a [`MeasuringCanvas`] learned of one recording.
 #[derive(Debug)]
 #[must_use = "dropping `held` can run a caller's code"]
+#[non_exhaustive]
 pub struct Measured {
     /// The [`damage_extent`](DisplayList::damage_extent) a drawing of the recording has, or one
     /// that holds it. `None` when it draws nothing.

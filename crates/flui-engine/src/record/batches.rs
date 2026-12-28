@@ -39,7 +39,8 @@ use flui_painting::paint::BlendMode;
 use crate::{
     record::budget::RecordingBudget,
     record::command_ir::{
-        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, SealedSegment, TessEdges, TessellatedBatch,
+        AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, PlacedPath, SealedSegment, TessEdges,
+        TessellatedBatch,
     },
     record::path_cache::PathCache,
     record::ramps::Ramps,
@@ -316,6 +317,13 @@ fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSe
             DrawItem::AdvancedShape(_) | DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
         }
     }
+}
+
+/// Visits every fill by an image or a program over the tiles of a path in `items`.
+pub(crate) fn for_each_shaded_path(items: &mut [DrawItem], visit: &mut impl FnMut(&PlacedPath)) {
+    for_each_segment(items, &mut |segment| {
+        segment.tiled_shader_fills().for_each(&mut *visit);
+    });
 }
 
 /// Owns the tessellator and per-frame geometry caches used during draw recording.

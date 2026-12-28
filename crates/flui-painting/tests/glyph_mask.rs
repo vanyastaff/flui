@@ -589,38 +589,17 @@ pub(crate) fn glyph_masks_are_one_channel() {
         ("plain", Synthesis::default()),
         (
             "synthetic bold",
-            Synthesis {
-                embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
-                skew_degrees: 0,
-            },
+            Synthesis::new(Synthesis::FULL_EMBOLDEN_WEIGHT, 0),
         ),
         (
             "max synthetic bold",
-            Synthesis {
-                embolden_weight: Synthesis::MAX_EMBOLDEN_WEIGHT,
-                skew_degrees: 0,
-            },
+            Synthesis::new(Synthesis::MAX_EMBOLDEN_WEIGHT, 0),
         ),
-        (
-            "synthetic oblique",
-            Synthesis {
-                embolden_weight: 0,
-                skew_degrees: 14,
-            },
-        ),
-        (
-            "reverse synthetic oblique",
-            Synthesis {
-                embolden_weight: 0,
-                skew_degrees: -14,
-            },
-        ),
+        ("synthetic oblique", Synthesis::new(0, 14)),
+        ("reverse synthetic oblique", Synthesis::new(0, -14)),
         (
             "synthetic bold oblique",
-            Synthesis {
-                embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
-                skew_degrees: 14,
-            },
+            Synthesis::new(Synthesis::FULL_EMBOLDEN_WEIGHT, 14),
         ),
     ];
 

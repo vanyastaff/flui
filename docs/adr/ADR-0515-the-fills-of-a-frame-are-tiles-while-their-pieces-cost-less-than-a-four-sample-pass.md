@@ -5,6 +5,8 @@
 - **Revised:** 2026-12-24 (§2: triangles cut in an earlier frame stay on the GPU from 16 vertices on, where
   only those of 256 did)
 - **Revised:** 2026-12-24 (an image over a path is named no more among the draws at four samples: it has always been at one)
+- **Revised:** 2026-12-28 (§2: an image and a program keep the tiles of their paths in a frame of triangles,
+  ADR-0555 §4)
 - **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
   §4 only (that a fill of more than eight pieces to a tile of its box is refused, and that a fill
   the tiles take is drawn as tiles whatever else its frame draws)
@@ -103,8 +105,8 @@ fill's anchor in tile units. A draw therefore changes its route and nothing else
 order and the generation stay, copies of one shape stay one draw, and a copy near the origin does not
 take the rounding of a far one that was drawn first. They are flattened for the largest scale of the
 entry's octave, so each scale of it has a finer curve than its own mesh would have. The sheets of the
-tiles are not asked for in such a frame: what waits for them is counted as memory the cache holds, and
-goes with its entry.
+tiles are not asked for in such a frame, but for those an image or a program shades (ADR-0555 §4): what
+waits for the rest is counted as memory the cache holds, and goes with its entry.
 
 A fill whose copies come to 256 vertices, or one in a gradient (ADR-0522 §4), is drawn by instance
 from the GPU at once, without the wait of ADR-0466. A fill an earlier frame cut is moved there from 16

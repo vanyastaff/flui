@@ -197,10 +197,7 @@ impl FramePainter {
                     .resources
                     .texture_cache_mut()
                     .retain(recording.image_placements())
-                && self
-                    .batcher
-                    .path_cache
-                    .retain(recording.resident_mesh_placements())
+                && self.batcher.path_cache.retain(recording.path_placements())
             {
                 let active_clip = self.state.active_clip();
                 let clip_full =
