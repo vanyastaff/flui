@@ -161,8 +161,9 @@ impl EmbeddedUi {
     ///
     /// # Panics
     ///
-    /// With the panic of a callback of the interface that nothing in it contained, once the turn's
-    /// own steps are done. The next turn goes on from there, and the wake asks for it.
+    /// With the first panic of a callback of the interface that nothing in it contained. The step that
+    /// ran it finishes its own work before it unwinds, and the steps after it are left to the next
+    /// turn, which the wake asks for.
     pub fn turn(&mut self, now: Instant) -> Turn {
         let turning = self.wake.turning();
         self.catch_up(now);

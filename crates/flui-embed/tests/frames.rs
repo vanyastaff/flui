@@ -7,7 +7,7 @@ use std::time::Duration;
 use flui_embed::NextTurn;
 use flui_foundation::geometry::Size;
 
-use crate::support::{Application, FRAME, Panel, SCALE, draw};
+use crate::support::{Application, FRAME, Panel, SCALE, WIDENS, draw};
 
 /// Dropping a frame wakes the application, whose turn offers it again; drawing it ends it.
 #[test]
@@ -141,7 +141,7 @@ fn a_turn_wakes_nobody_and_a_change_between_turns_does() {
 /// Two render threads may end in any order: the newer picture stays, and the older frame's end is
 /// no news.
 #[test]
-fn frames_that_end_out_of_order_leave_the_newer_picture() {
+fn frames_drawn_out_of_order_leave_the_newer_picture() {
     let panel = Panel::default();
     let mut app = Application::new(panel.clone());
     app.settle();
@@ -154,6 +154,26 @@ fn frames_that_end_out_of_order_leave_the_newer_picture() {
         app.turn_after(FRAME).frame.is_some(),
         "both places are free"
     );
+}
+
+/// The newer of two frames dropped leaves the older its answer: once that one is drawn, only what
+/// the dropped one held is offered again.
+#[test]
+fn the_newer_of_two_dropped_leaves_the_older_its_answer() {
+    let panel = Panel::default();
+    let mut app = Application::new(panel.clone());
+    app.settle();
+    app.begin_widening(&panel);
+    let older = app.turn_after(FRAME).frame.expect("the panel widens");
+    let newer = app.turn_after(WIDENS).frame.expect("the panel is wide");
+    drop(newer);
+    app.pointer(true);
+    draw(older);
+    let turn = app.turn();
+    assert_eq!(panel.presses.get(), 0, "the older one shows another tree");
+    draw(turn.frame.expect("the dropped picture is offered again"));
+    app.settle();
+    assert_eq!(panel.presses.get(), 1);
 }
 
 /// The interface's own code may hold a frame and let go of it inside a turn, where nothing wakes
