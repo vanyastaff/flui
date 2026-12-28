@@ -872,9 +872,14 @@ impl<R: Routable> RouterShared<R> {
                     }
                     continue;
                 }
+                let mut first = FirstPanic::new();
+                if self.popup_on_top(navigator) {
+                    self.dismiss_popups(navigator, &mut first);
+                }
                 // The scope of a page that leaves may move the stack, and the
                 // navigator with it: what stays is read at each pop.
-                navigator.pop_until(|id| self.stays(id));
+                first.contain(|| navigator.pop_until(|id| self.stays(id)));
+                first.resume();
                 continue;
             }
             let added = &desired[common..];

@@ -105,10 +105,10 @@ impl<R: Routable> RouterShared<R> {
     /// (ADR-0330 §2). One whose code panics keeps none of those under it; the
     /// first panic is `first`'s.
     pub(super) fn dismiss_popups(&self, navigator: &NavigatorHandle, first: &mut FirstPanic) {
-        let gone =
-            first.contain(|| navigator.pop_until(|id| self.pages.borrow().contains_key(&id)));
-        if gone.is_none() {
-            self.dismiss_each(navigator, first);
+        let popups = self.popups_on(navigator);
+        let is_page = |id| self.pages.borrow().contains_key(&id);
+        if first.contain(|| navigator.pop_until(is_page)).is_none() {
+            self.dismiss_those(navigator, &popups, first);
         }
     }
 

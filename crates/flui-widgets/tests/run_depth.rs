@@ -1173,3 +1173,32 @@ fn a_back_that_places_the_page_a_panic_kept_off_the_screen_takes_no_entry() {
         assert_eq!(app.current(), ["item 7", "overview", "shop 1"], "{carts}");
     }
 }
+
+#[test]
+fn a_popup_that_fails_above_the_outermost_shell_keeps_none_above_the_shell_inside_it() {
+    let mut app = App::open(deep());
+    let menu = menu(&mut app, "item 7");
+    drop(
+        app.seen
+            .built("shop 1")
+            .1
+            .push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
+                PopScope::new(square())
+                    .on_pop_invoked(|_ctx, _| fails())
+                    .boxed()
+            })),
+    );
+    app.settle();
+    let photos = handle(&app.seen.photos);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+    )]
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        photos.push(PhotoRoute::Photo { id: 4 })
+    }));
+    assert!(gone.is_err(), "the popup's panic reaches the caller");
+    app.settle();
+    assert!(menu.try_take().is_some(), "the popup inside goes as well");
+    assert_eq!(handle(&app.seen.app).stack(), deep());
+}
