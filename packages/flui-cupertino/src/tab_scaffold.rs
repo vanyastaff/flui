@@ -336,7 +336,8 @@ impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
 
         let (tab_focus, gone) = {
             let mut tabs = self.tab_focus.borrow_mut();
-            let gone = tabs.split_off(tab_count.min(tabs.len()));
+            let kept = tab_count.min(tabs.len());
+            let gone = tabs.split_off(kept);
             tabs.resize_with(tab_count, SlotFocus::new);
             (tabs.clone(), gone)
         };
