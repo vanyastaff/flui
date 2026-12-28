@@ -1000,3 +1000,69 @@ fn partial_frame_rect_sized_single_coverage_stroke() {
         "partial frame stroke crossing",
     );
 }
+
+/// A stroke isolated under a clip draws at four samples, and at one, counted as a downgrade, where
+/// the memory ledger has no room for them: its crossing is blended once either way (ADR-0454 §4).
+///
+/// Red-check: count no downgrade in `IsolationAttachments::take`.
+#[test]
+fn an_isolated_stroke_the_ledger_refuses_four_samples_draws_at_one() {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("isolation hard limit")
+    else {
+        return;
+    };
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "isolation hard limit target",
+        SIDE,
+        SIDE,
+        FORMAT,
+    );
+    // At 128x128 the four-sample colour, coverage and depth hold 458,752 B and the scratches
+    // 147,456 B: past the hard limit of 320,000 B, which has room for the scratches and the
+    // 32,768 B of a one-sample depth.
+    for (budget, multisample_passes, sample_downgrades) in [(None, 1, 0), (Some(80_000), 0, 1)] {
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            FORMAT,
+            (SIDE, SIDE),
+        );
+        painter.memory_mut().set_explicit_budget(budget);
+        painter.begin_frame().expect("frame begins");
+        painter.clip_rrect(
+            RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 128.0, 128.0), 16.0),
+            Clip::AntiAlias,
+        );
+        painter.draw_path(
+            &right_angle_crossing_path(),
+            &Paint::stroke(Color::rgba(255, 0, 0, 128), 20.0)
+                .with_shared_edges(true)
+                .with_blend_mode(BlendMode::Plus),
+        );
+        let mut encoder = FrameEncoder::new(&device, Some("isolation hard limit"));
+        painter
+            .render_to_texture_with_load(
+                &texture,
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                &mut encoder,
+            )
+            .expect("a refusal costs the samples, not the frame");
+        let work = encoder.work();
+        assert_eq!(
+            (work.multisample_passes, work.sample_downgrades),
+            (multisample_passes, sample_downgrades),
+            "budget {budget:?}"
+        );
+        painter.submit_encoder(encoder).expect("submit succeeds");
+        painter.finish_frame();
+        let pixels = crate::tests::support::readback_pixels(&device, &queue, &texture, SIDE, SIDE);
+        assert_channel_near(
+            pixels[(64 * SIDE + 64) as usize][0],
+            128,
+            2,
+            "the crossing of an isolated stroke",
+        );
+    }
+}

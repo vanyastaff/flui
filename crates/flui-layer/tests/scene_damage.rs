@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::testing::goals::Goals;
 use flui_foundation::{LayerId, RenderId, SurfaceGeneration, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
@@ -2228,7 +2229,8 @@ pub(crate) fn patch_damage_covers_diff_damage() {
 /// through its own chain, as it equals the damage of an effect update read
 /// from what the versions share.
 pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
-    let mut damaged = 0_u32;
+    let goals = Goals::new();
+    let damaged = goals.must("a patch damaged a region, so a chunk was landed");
     for case in 0..2_000_u64 {
         let seed = 0x6A09_E667_F3BC_C909 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let run = |unshared: bool| {
@@ -2248,16 +2250,12 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
         };
         let (shared, alone) = (run(false), run(true));
         assert_eq!(shared, alone, "case {case} (seed {seed:#x})");
-        damaged += u32::from(
+        damaged.reach_if(
             shared
                 .iter()
                 .any(|damage| matches!(damage, DamageRegion::Region(_))),
         );
     }
-    assert!(
-        damaged > 0,
-        "no case damaged a region, so no chunk was landed"
-    );
 }
 
 /// A node under a clip whose fractional edge covers a pixel in part is
