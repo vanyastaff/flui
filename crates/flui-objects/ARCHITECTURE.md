@@ -172,6 +172,26 @@ clips the text, so `set_overflow` asks for semantics again when there are any
 
 **Tests:** `harness/inline_children.rs`, and in `flui-widgets` `inline_content.rs`.
 
+### A field shows a child at each of its placeholders and scrolls it with the text
+
+`RenderEditable` is given its text with the byte offset of each placeholder's U+FFFC in it
+(`set_text`), and the n-th child stands at the n-th (ADR-0452 §5). It measures, places and records its
+children by the functions a paragraph does (`text/inline_children.rs`, `InlineParts`), each aligned to
+the baseline of the words, and no wider than its lines or, on the one line that does not break, than
+the field. A caret, a selection and a deletion count a child as the one character it stands for.
+
+A child's offset is its place in the laid-out text. The position of the field is moved between two
+layouts by what shares it, the scrollable of a field of many lines or the focus on a child, which
+repaints and lays nothing out, so paint, the hit test and `apply_paint_transform` take the scroll off
+when they read the place. The field answers its own box as the clip of each child, so one scrolled out
+of it is neither hit nor read, and paint leaves it out. The highlight of a selected child is painted
+over it, as in a paragraph.
+
+Offsets that name no placeholder's character place no child, and the layout then fails by the count.
+
+**Tests:** `harness/editable_inline_children.rs`, the shared row of `harness/shown.rs`, and in
+`flui-widgets` `field_chips.rs`.
+
 ### A paragraph's links are parts of its hit and nodes of their own
 
 A paragraph keeps its links and its selection in one `Interaction`, made by the first setter
@@ -1467,12 +1487,13 @@ rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
 it touches and the field paints the ones it shows
 ([ADR-0492](../../docs/adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)), and clips text, selection,
 composition and caret to the allocated viewport. A field of one line
-(`FieldLines::ONE`) displaces its text sideways by an offset of its own; a field
-of many wraps at its width and displaces it down its lines by the
-`ScrollPosition` it is lent, which `perform_layout` corrects (ADR-0485 §2, the
+(`FieldLines::ONE`) displaces its text sideways and a field of many, which wraps at
+its width, down its lines. Both do so by the `ScrollPosition` they are lent
+(`text/editable/text_scroll.rs`), which `perform_layout` corrects (ADR-0485 §2, the
 rows of `harness/editable_lines.rs`). Painting subtracts the displacement;
 pointer lookup adds it back. Caret movement reveals the active caret without
-changing the allocated size.
+changing the allocated size; a position written elsewhere stays, though the caret
+leaves the view, until the caret or the text changes.
 An absent caret-height override resolves to the shaped height of one line.
 Paint and collapsed-range/IME rectangles use that same resolved height;
 dry layout and intrinsics derive it from their own text measurement. Explicit

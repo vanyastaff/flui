@@ -180,6 +180,8 @@ mod child_sized_header;
 mod column_content;
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/editable_inline_children.rs"]
+mod editable_inline_children;
 #[path = "harness/editable_lines.rs"]
 mod editable_lines;
 #[path = "harness/filters.rs"]
@@ -16734,6 +16736,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     column_content,
     configuration,
+    editable_inline_children,
     editable_lines,
     filters,
     first_that_fits,
@@ -19720,6 +19723,10 @@ fn family_shown() {
                 shown::harness_paragraph_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "editable_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_editable_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -20550,6 +20557,75 @@ fn family_tree_sliver() {
             (
                 "tree_sliver_animates_at_most_its_limit_of_blocks",
                 tree_sliver::harness_tree_sliver_animates_at_most_its_limit_of_blocks,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_editable_inline_children() {
+    run_family(
+        "editable_inline_children",
+        &[
+            (
+                "editable_steps_the_caret_over_an_inline_child",
+                editable_inline_children::harness_editable_steps_the_caret_over_an_inline_child,
+            ),
+            (
+                "editable_caret_beside_an_inline_child_has_the_line_height",
+                editable_inline_children::harness_editable_caret_beside_an_inline_child_has_the_line_height,
+            ),
+            (
+                "editable_caret_reaches_the_end_after_a_trailing_inline_child",
+                editable_inline_children::harness_editable_caret_reaches_the_end_after_a_trailing_inline_child,
+            ),
+            (
+                "editable_steps_over_two_leading_inline_children",
+                editable_inline_children::harness_editable_steps_over_two_leading_inline_children,
+            ),
+            (
+                "editable_selection_shows_over_an_inline_child_with_a_background",
+                editable_inline_children::harness_editable_selection_shows_over_an_inline_child_with_a_background,
+            ),
+            (
+                "editable_backspace_removes_an_inline_child_whole",
+                editable_inline_children::harness_editable_backspace_removes_an_inline_child_whole,
+            ),
+            (
+                "editable_offsets_agree_beside_a_multi_unit_character",
+                editable_inline_children::harness_editable_offsets_agree_beside_a_multi_unit_character,
+            ),
+            (
+                "editable_child_scrolled_out_takes_no_press_it_reaches_for",
+                editable_inline_children::harness_editable_child_scrolled_out_takes_no_press_it_reaches_for,
+            ),
+            (
+                "editable_moves_and_clips_an_inline_child_with_its_scroll",
+                editable_inline_children::harness_editable_moves_and_clips_an_inline_child_with_its_scroll,
+            ),
+            (
+                "editable_of_one_line_scrolls_through_a_position_it_shares",
+                editable_inline_children::harness_editable_of_one_line_scrolls_through_a_position_it_shares,
+            ),
+            (
+                "editable_places_an_inline_child_in_a_field_of_many_lines",
+                editable_inline_children::harness_editable_places_an_inline_child_in_a_field_of_many_lines,
+            ),
+            (
+                "editable_bounds_an_expanding_child_by_the_fields_width",
+                editable_inline_children::harness_editable_bounds_an_expanding_child_by_the_fields_width,
+            ),
+            (
+                "editable_measures_itself_with_its_inline_children",
+                editable_inline_children::harness_editable_measures_itself_with_its_inline_children,
+            ),
+            (
+                "editable_refuses_children_that_differ_from_its_placeholders",
+                editable_inline_children::harness_editable_refuses_children_that_differ_from_its_placeholders,
+            ),
+            (
+                "editable_shows_no_child_whose_layout_failed",
+                editable_inline_children::harness_editable_shows_no_child_whose_layout_failed,
             ),
         ],
     );
