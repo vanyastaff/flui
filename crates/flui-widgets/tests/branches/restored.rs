@@ -211,6 +211,7 @@ fn a_restored_parked_run_leaves_with_its_branched_run() {
         });
         let host = HeadlessHost::new(HeadlessWindow::new(200, 200));
         host.attach(&router).expect("a fresh window");
+        let _ = host.pump(FRAME);
         let router = read.take().expect("a page was built");
         router.parked().len()
     };
