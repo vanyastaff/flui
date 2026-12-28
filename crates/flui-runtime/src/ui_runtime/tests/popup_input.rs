@@ -329,13 +329,16 @@ const ABOVE: f64 = 2.0;
 /// Where the page of [`Board`] stands: across the window's right edge.
 const PAGE: Point<f64> = Point::new(780.0, 100.0);
 
+/// The name of the target a drop landed on, and where in it.
+type Landed = (&'static str, Offset<f64>);
+
 /// A window of 800 by 600 with a target at its corner, under the page of a popup that reaches past
 /// its edge and holds a draggable and a target of its own.
 struct Board {
     ui_runtime: UiRuntime,
     popup: InputSurface,
-    /// The target of each drop and where it landed in it.
-    drops: Rc<RefCell<Vec<(&'static str, Offset<f64>)>>>,
+    /// The drops, in their order.
+    drops: Rc<RefCell<Vec<Landed>>>,
     /// How each drag that began on the page ended.
     ended: Rc<RefCell<Vec<DragOutcome>>>,
 }
@@ -343,7 +346,7 @@ struct Board {
 impl Board {
     fn mount() -> Self {
         let id = IdMint::<PopupId>::new().next().expect("an id");
-        let drops = Rc::<RefCell<Vec<(&'static str, Offset<f64>)>>>::default();
+        let drops = Rc::<RefCell<Vec<Landed>>>::default();
         let ended = Rc::<RefCell<Vec<DragOutcome>>>::default();
         let at = |left, top, child: BoxedView| {
             Positioned::new(child)
