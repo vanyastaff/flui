@@ -1,4 +1,4 @@
-//! What a menu shows of its entries (ADR-0555 §1, §8): the lines between
+//! What a menu shows of its entries (ADR-0557 §1, §8): the lines between
 //! groups, a command's key and mark, and a command that cannot run, which is
 //! dimmed, does nothing and comes back as its action says so.
 
