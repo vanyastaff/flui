@@ -1017,7 +1017,7 @@ pub(crate) struct StartedLoop {
     // lives.
     teardown: LoopTeardown,
     owner_guard: OwnerHostClearGuard,
-    // Last: the watch the teardown started ends once the owner platform is
+    // After it: the watch the teardown started ends once the owner platform is
     // gone too.
     watchdog: Rc<RefCell<Option<Rc<ExitWatchdog>>>>,
     fatal: Rc<RefCell<Option<LaunchError>>>,
@@ -1027,6 +1027,8 @@ pub(crate) struct StartedLoop {
     /// The clock `start_loop` installed, given back once the teardown above ran.
     #[cfg(any(test, feature = "testing"))]
     installed_clock: Option<super::run_clock::InstalledClock>,
+    /// Last: what the teardown above failed with is held until it ran.
+    terminal: super::terminal::TerminalOwner,
 }
 
 impl StartedLoop {
@@ -1049,12 +1051,15 @@ impl StartedLoop {
             fatal,
             result,
             disconnect,
+            terminal,
             ..
         } = self;
         drop(teardown);
         drop(owner_guard);
         drop(watchdog);
-        if let Some(payload) = super::terminal::take_terminal() {
+        let held = super::terminal::take_terminal();
+        drop(terminal);
+        if let Some(payload) = held {
             std::panic::resume_unwind(payload);
         }
         let failure = fatal.borrow_mut().take();
@@ -1269,6 +1274,7 @@ where
         disconnect,
         #[cfg(any(test, feature = "testing"))]
         installed_clock: None,
+        terminal: super::terminal::TerminalOwner,
     }))
 }
 

@@ -3,7 +3,8 @@
 - **Status:** Accepted (2026-10-06)
 - **Date:** 2026-10-06
 - **Revised:** 2026-12-23 (item 6: what the debt for a queued commit follows), 2026-12-24 (items 4 and 6:
-  what a store owes from before runs ahead of a completion, and a grant that fails holds nothing back)
+  what a store owes from before runs ahead of a completion, and a grant that fails holds nothing back),
+  2026-12-28 (item 6: a completion the host had put off before the close)
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where items 2 and 8 and the consequences retain a later failure or a failed scope's values
   per ADR-0127: a later payload goes to `discard_payload`, and the values are destroyed under the
@@ -134,7 +135,9 @@ framework does not control is contained.
    frame the close cuts short commits (item 4) before its store is retired. An accepted
    composition commit is completed and the rest of the queued tail is cancelled: a pull host's
    queued completion runs through the host (in place if it abandons it, or puts it off until a call
-   of its platform returns, which the close does not wait for), and a store in which the
+   of its platform returns, which the close does not wait for, also where the host answered so before
+   the close: the owner remembers such a store until an anchor finds it composing nothing or a later
+   completion ends there), and a store in which the
    commit waits (behind the shut gate, or behind a grant running on the store when the completion
    was asked for from inside it, which may fail and leave it queued; the owner asks the store
    how many grants wait in it (`TextStore::pending_grants`) and records the debt whoever queued

@@ -1,6 +1,10 @@
 //! A draw that its clip holds whole asks nothing of it, and looks as one that asks.
 
-use super::{clip_frames::Stage, *};
+use super::{
+    clip_frames::Stage,
+    external_texture::{external_descriptor, external_pixels},
+    *,
+};
 use crate::{
     record::command_ir::DrawItem,
     resources::external_textures::{ExternalAlpha, ExternalSampling},

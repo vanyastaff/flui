@@ -56,7 +56,9 @@
 //! assert_eq!(v.total_extent(), Extent::Estimated(24_000.0));
 //!
 //! // Which items intersect a 600px viewport scrolled to 1200px (+ cache)?
-//! let window = ScrollWindow { offset: 1200.0, main_extent: 600.0, cache_before: 100.0, cache_after: 100.0 };
+//! let window = ScrollWindow::new(1200.0, 600.0)
+//!     .with_cache_before(100.0)
+//!     .with_cache_after(100.0);
 //! let range = v.query(&window);
 //! assert!(range.first <= range.last);
 //! assert!(range.cache_first <= range.first && range.last <= range.cache_last);
@@ -81,6 +83,7 @@ use sumtree::ExtentTree;
 /// scroll/viewport state onto it (the `SliverConstraints → ScrollWindow` adapter
 /// lives outside this module).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ScrollWindow {
     /// Scroll offset of the leading visible edge, in main-axis pixels.
     pub offset: f64,
@@ -102,6 +105,20 @@ impl ScrollWindow {
             cache_before: 0.0,
             cache_after: 0.0,
         }
+    }
+
+    /// This window with `extent` more pixels kept built ahead of its leading edge.
+    #[must_use]
+    pub const fn with_cache_before(mut self, extent: f64) -> Self {
+        self.cache_before = extent;
+        self
+    }
+
+    /// This window with `extent` more pixels kept built past its trailing edge.
+    #[must_use]
+    pub const fn with_cache_after(mut self, extent: f64) -> Self {
+        self.cache_after = extent;
+        self
     }
 
     /// Leading edge of the cache region (`offset - cache_before`, floored at 0).
@@ -135,6 +152,7 @@ impl ScrollWindow {
 /// the cache band. All ranges are half-open and empty when `first == last`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
+#[non_exhaustive]
 pub struct VisibleRange {
     /// First item index intersecting the viewport (inclusive).
     pub first: usize,
@@ -177,6 +195,7 @@ impl VisibleRange {
 /// (ADR-0417; see [`Virtualizer::splice`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
+#[non_exhaustive]
 pub struct AnchorCorrection {
     /// Signed pixel delta to add to the scroll offset to keep the anchored
     /// content stationary.
@@ -197,6 +216,7 @@ pub struct AnchorCorrection {
 /// anchored position before the splice plus its `delta`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
+#[non_exhaustive]
 pub struct SplicedAnchor {
     /// The anchor `(index, sub_offset)` after the edit, which
     /// [`Virtualizer::anchor_item`] now also returns.
@@ -210,6 +230,7 @@ pub struct SplicedAnchor {
 /// changed: not the items, not the tally, not the anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("splice at {at} is past the end of a list of {len} items")]
+#[non_exhaustive]
 pub struct SpliceOutOfRangeError {
     /// The position the splice named.
     pub at: usize,

@@ -6,10 +6,12 @@ use std::time::Duration;
 use flui_foundation::geometry::{Matrix4, Rect, Size};
 use flui_foundation::{IdMint, PopupId, RenderId};
 use flui_layer::{
-    BoundaryContent, Chunk, ContentBuilder, CubicBezier, CubicBezierTrack, DamageRegion, Effect,
-    FollowerLayer, LayerLink, LeaderLayer, MotionTrack, PopupLayer, SceneBackground, SceneNodeId,
-    SceneOp, SceneOwner, SceneWriter, TrackTime, TransformLayer, TransformTrack,
+    BoundaryContent, Chunk, ClipRRectLayer, ContentBuilder, CornerTrack, CubicBezier,
+    CubicBezierTrack, DamageRegion, Effect, FollowerLayer, LayerLink, LeaderLayer, MotionTrack,
+    PopupLayer, SceneBackground, SceneNodeId, SceneOp, SceneOwner, SceneWriter, TrackTime,
+    TransformLayer, TransformTrack,
 };
+use flui_painting::paint::Clip;
 use flui_painting::styling::OpaqueColor;
 
 use crate::scene_damage::{SURFACE, chunk, place, publish};
@@ -299,12 +301,12 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
             .expect("a curve track")
             .into()
     };
-    let tracked = || {
-        TransformLayer::tracked(
-            Matrix4::IDENTITY,
-            TransformTrack::translation(slide(), slide()),
-        )
-    };
+    let slides = Effect::from(TransformLayer::tracked(
+        Matrix4::IDENTITY,
+        TransformTrack::translation(slide(), slide()),
+    ));
+    let corners = CornerTrack::new(AREA, slide());
+    let rounds = Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias));
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -315,13 +317,13 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
     writer.push(publish(leader, leading.finish()));
     let recording = recorded(&mut writer);
     // Where the track is: in the window, on the menu's page, on the submenu's, or nowhere.
-    let content = |follows: bool, track: [bool; 3]| {
+    let content = |follows: bool, tracked: &Effect, track: [bool; 3]| {
         let mut content = BoundaryContent::builder();
         content.slot(leader);
         let [window, on_menu, on_submenu] = track;
         let draw = |content: &mut ContentBuilder, moved: bool| {
             if moved {
-                under(content, tracked(), |content| {
+                under(content, tracked.clone(), |content| {
                     content.chunk(Arc::clone(&recording));
                 });
             }
@@ -340,7 +342,7 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
         });
         publish(root, content.finish())
     };
-    writer.push(content(true, [false; 3]));
+    writer.push(content(true, &slides, [false; 3]));
     owner.apply(SURFACE).expect("the window applies");
     let before = owner.current().popup_changed(submenu);
     owner.writer().push(place(leader, 30.0, 0.0));
@@ -349,14 +351,16 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
     assert_eq!(moved.popup_changed(menu), Some(moved.id()));
     assert_eq!(moved.popup_changed(submenu), before);
 
-    for (follows, track, expected) in [
-        (true, [false; 3], [false, false]),
-        (true, [true, false, false], [false, false]),
-        (false, [true, false, false], [false, false]),
-        (false, [false, true, false], [true, false]),
-        (false, [false, false, true], [false, true]),
+    for (follows, tracked, track, expected) in [
+        (true, &slides, [false; 3], [false, false]),
+        (true, &slides, [true, false, false], [false, false]),
+        (false, &slides, [true, false, false], [false, false]),
+        (false, &slides, [false, true, false], [true, false]),
+        (false, &slides, [false, false, true], [false, true]),
+        (false, &rounds, [true, false, false], [false, false]),
+        (false, &rounds, [false, true, false], [true, false]),
     ] {
-        owner.writer().push(content(follows, track));
+        owner.writer().push(content(follows, tracked, track));
         owner.apply(SURFACE).expect("the window applies");
         let version = owner.current();
         assert_eq!(

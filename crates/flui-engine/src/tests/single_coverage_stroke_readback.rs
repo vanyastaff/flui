@@ -164,9 +164,13 @@ fn self_looping_path() {
         texels.extend_from_slice(&[255, 0, 0, 128]);
     }
     let img = Image::from_rgba8(4, 4, texels);
-    let img_paint = Paint::stroke(Color::WHITE, 20.0).with_shader(Shader::image(
-        ImageShader::from_image(img, TileMode::Repeat, TileMode::Repeat),
-    ));
+    let img_paint = Paint::stroke(Color::WHITE, 20.0)
+        .with_shared_edges(true)
+        .with_shader(Shader::image(ImageShader::from_image(
+            img,
+            TileMode::Repeat,
+            TileMode::Repeat,
+        )));
     let pixels = render_pixels(
         &renderer,
         &scene_from(|c| {
@@ -191,8 +195,9 @@ fn self_looping_path() {
         0,
     )
     .expect("valid fragment program");
-    let frag_paint =
-        Paint::stroke(Color::WHITE, 20.0).with_shader(Shader::fragment(program.shader()));
+    let frag_paint = Paint::stroke(Color::WHITE, 20.0)
+        .with_shared_edges(true)
+        .with_shader(Shader::fragment(program.shader()));
     let pixels = render_pixels(
         &renderer,
         &scene_from(|c| {

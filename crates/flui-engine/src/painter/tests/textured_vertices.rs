@@ -288,9 +288,10 @@ fn an_image_over_a_mesh_is_not_cut_by_the_box_of_its_bounds() {
         path.line_to(Point::from(corner));
     }
     path.close();
-    let filled = render(&mut painter(), |canvas| canvas.draw_path(&path, &paint));
+    let aliased = paint.with_anti_alias(false);
+    let filled = render(&mut painter(), |canvas| canvas.draw_path(&path, &aliased));
     let ends = [9, 10].map(|y| alpha(&filled, 25, y));
-    assert_eq!(ends, [0, 255], "a filled path");
+    assert_eq!(ends, [0, 255], "a path in triangles");
 }
 
 /// A mesh without texture coordinates samples the image at each vertex's position: under

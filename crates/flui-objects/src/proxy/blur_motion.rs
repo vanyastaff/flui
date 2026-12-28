@@ -7,19 +7,14 @@ use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::pipeline::LocalRenderInvalidationHandle;
 
-use crate::animation_sample::AnimationSample;
+use super::scalar_motion::ScalarMotion;
 
-/// The standard deviation of a blur: the value of an animation, or a track in its place until
-/// the raster side reports it settled (ADR-0439 §2).
+/// The standard deviation of a blur, and how the blur reads past the edges of its input.
 #[derive(Debug)]
 pub(super) struct BlurMotion {
-    sigma: AnimationSample<f64>,
-    /// The motion as [`set_track`](Self::set_track) stated it, kept after it settles, so the same
-    /// track stated again changes nothing.
-    track: Option<BlurTrack>,
-    /// Whether the node draws `track`: until the raster side reported it settled.
-    drawn: bool,
-    /// How the blur reads past the edges of its input.
+    sigma: ScalarMotion,
+    /// The blur of the track `sigma` was stated last.
+    blur: Option<BlurTrack>,
     edges: TileMode,
 }
 
@@ -28,38 +23,34 @@ impl BlurMotion {
     /// input as `edges` says.
     pub(super) fn new(sigma: ProxyAnimation<f64>, edges: TileMode) -> Self {
         Self {
-            sigma: AnimationSample::new(sigma, 0.0, |sigma| sigma.is_finite()),
-            track: None,
-            drawn: false,
+            sigma: ScalarMotion::new(sigma),
+            blur: None,
             edges,
         }
     }
 
     /// The deviation the animation states, where a drawn track rests.
     pub(super) fn sigma(&self) -> f64 {
-        self.sigma.get()
+        self.sigma.value()
     }
 
     /// Whether it blurs nothing: all along the drawn track, or at the animation's value.
     pub(super) fn is_clear(&self) -> bool {
-        let widest = self.drawn_track().map(|track| track.sigma().extent().1);
-        widest.unwrap_or_else(|| self.sigma()) <= 0.0
+        self.sigma.drawn_track().is_none() && self.sigma() <= 0.0
     }
 
-    /// States the whole motion, or takes it back with `None`; whether that changes what is drawn. A
-    /// motion that never blurs is not drawn: the animation's value shows the same.
+    /// As [`ScalarMotion::set_track`].
     pub(super) fn set_track(&mut self, track: Option<MotionTrack>) -> bool {
-        if self.track.as_ref().map(BlurTrack::sigma) == track.as_ref() {
-            return false;
+        let changed = self.sigma.set_track(track);
+        let drawn = self.sigma.drawn_track();
+        if self.blur.as_ref().map(BlurTrack::sigma) != drawn {
+            self.blur = drawn.map(|&sigma| BlurTrack::with_tile_mode(sigma, self.edges));
         }
-        let shown = self.drawn;
-        self.drawn = track.is_some_and(|track| track.extent().1 > 0.0);
-        self.track = track.map(|sigma| BlurTrack::with_tile_mode(sigma, self.edges));
-        shown || self.drawn
+        changed
     }
 
     pub(super) fn drawn_track(&self) -> Option<&BlurTrack> {
-        self.track.as_ref().filter(|_| self.drawn)
+        (self.blur.as_ref()).filter(|_| self.sigma.drawn_track().is_some())
     }
 
     /// What the node's layer filters by.
@@ -73,19 +64,13 @@ impl BlurMotion {
     /// The blur the animation states.
     fn still(&self) -> ImageFilter {
         // The sample is finite, and one below zero is no length: it blurs nothing.
-        let sigma = FilterLength::try_new(self.sigma.get()).unwrap_or(FilterLength::ZERO);
+        let sigma = FilterLength::try_new(self.sigma()).unwrap_or(FilterLength::ZERO);
         ImageFilter::blur_with_tile_mode(sigma, sigma, self.edges)
     }
 
-    /// Whether the raster side's report of `at` puts the animation's value in the place of the
-    /// track. The animation holds the value the track rests at; a track that rests elsewhere
-    /// stays drawn, or dropping it would change the picture.
+    /// As [`ScalarMotion::settle`].
     pub(super) fn settle(&mut self, at: TrackTime) -> bool {
-        let rests = self.drawn_track().is_some_and(|track| {
-            track.sigma().is_settled(at) && track.filter_at(TrackTime::REST) == self.still()
-        });
-        self.drawn &= !rests;
-        rests
+        self.sigma.settle(at)
     }
 
     /// Marks the node with `impact` at each new value of the animation.

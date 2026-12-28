@@ -1,14 +1,15 @@
 // Tiled and affine-transformed `Shader::Image` over a rounded quad, a mesh's
-// triangles, or a textured mesh whose vertices name the point the image is
+// triangles, the tiles of a path, or a textured mesh whose vertices name the point the image is
 // sampled at and a colour the sample is combined with (ADR-0457 §2).
 //
 // The image has a texture of its own, so the sampler tiles it: it wraps, mirrors
 // or clamps the texels it interpolates at every level (ADR-0501 §6).
 //
 // Prepended with `include/clip.wgsl` and what it reads, `cubic.wgsl`,
-// `include/vertex_blend.wgsl`, `include/cubic_fetch.wgsl`, `include/image_sample.wgsl`, whose range is bound at group 1,
-// bindings 3 and 4, and `include/coverage_premultiplied.wgsl`, and followed by the entry points
-// of `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`.
+// `include/cubic_fetch.wgsl`, `include/image_sample.wgsl`, whose range is bound at group 1,
+// bindings 3 and 4, and `include/coverage_premultiplied.wgsl`, followed by the entry points of
+// `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`, and beside
+// `image_shader_shape.wgsl` or `image_shader_tiles.wgsl`, which give the vertices and the coverage.
 struct Viewport {
     size: vec2<f32>,
     root_origin: vec2<f32>,
@@ -23,7 +24,9 @@ var<uniform> viewport: Viewport;
 
 struct ImageShaderUniforms {
     bounds: vec4<f32>,
-    // The box's, or of a textured mesh how its vertex colour is combined (`blendVertexColor`).
+    // The box's; of the tiles of a path, `[1 / units, x, y, 0]`: a point of tile space over the
+    // tile units, from where its origin lies in the bounds; or of a textured mesh how its vertex
+    // colour is combined (`blendVertexColor`).
     corner_radii: vec4<f32>,
     corner_radii_y: vec4<f32>,
     transform: vec4<f32>,
@@ -41,12 +44,6 @@ struct ImageShaderUniforms {
     // The shape that cuts the fill.
     clip: ClipShape,
 }
-
-// What the pipeline draws: the parts of `shadeFragment` its geometry has no use for are not in the
-// shader the card runs (`image_fill_constants`). A mesh's triangles are its coverage, so the
-// rounded box cuts a quad alone, and a textured mesh alone has vertex colours.
-override cut_by_box: bool = true;
-override may_have_vertex_colors: bool = true;
 
 // `FilterQuality::None`: the nearest texel, by `img_sampler`.
 const FLAG_NEAREST: u32 = 1u;
@@ -73,22 +70,6 @@ var img_tex: texture_2d<f32>;
 @group(2) @binding(0)
 var<uniform> img_u: ImageShaderUniforms;
 
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) world_pos: vec2<f32>,
-    // Where the fragment lies, relative to the bounds' origin: the rounded
-    // box's coverage reads it.
-    @location(1) local_pos: vec2<f32>,
-    // Where the image is sampled, in the same space: `local_pos`, or a
-    // textured mesh's interpolated texture coordinate.
-    @location(2) shader_pos: vec2<f32>,
-    // A textured mesh's interpolated vertex colour, premultiplied.
-    @location(3) vertex_color: vec4<f32>,
-    // The viewport's headroom, handed on so the fragment stage binds no uniform
-    // buffer for it: a device may allow only two per stage.
-    @location(4) @interpolate(flat) headroom: f32,
-}
-
 fn buildVertexOutput(local_pos: vec2<f32>) -> VertexOutput {
     let world_pos = mat2x2<f32>(img_u.transform.xy, img_u.transform.zw) * local_pos + img_u.transform_translate.xy;
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
@@ -98,40 +79,7 @@ fn buildVertexOutput(local_pos: vec2<f32>) -> VertexOutput {
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.world_pos = world_pos;
     out.local_pos = local_pos;
-    out.shader_pos = local_pos;
-    out.vertex_color = vec4<f32>(1.0);
     out.headroom = viewport.headroom;
-    return out;
-}
-
-@vertex
-fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
-    let ux = array<f32, 6>(0.0, 1.0, 0.0, 1.0, 1.0, 0.0);
-    let uy = array<f32, 6>(0.0, 0.0, 1.0, 0.0, 1.0, 1.0);
-    let unit = vec2<f32>(ux[vi], uy[vi]);
-    let fringe_device = 1.5;
-    let col0_len = max(length(img_u.transform.xy), 1e-6);
-    let col1_len = max(length(img_u.transform.zw), 1e-6);
-    let size_safe = max(img_u.bounds.zw, vec2<f32>(1e-6));
-    let expand = vec2<f32>(fringe_device / col0_len, fringe_device / col1_len) / size_safe;
-    let exp_pos = unit * (1.0 + 2.0 * expand) - expand;
-    return buildVertexOutput(exp_pos * img_u.bounds.zw);
-}
-
-@vertex
-fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
-    return buildVertexOutput(unit * img_u.bounds.zw);
-}
-
-@vertex
-fn vs_textured_mesh(
-    @location(0) unit: vec2<f32>,
-    @location(1) shader_point: vec2<f32>,
-    @location(2) color: vec4<f32>,
-) -> VertexOutput {
-    var out = buildVertexOutput(unit * img_u.bounds.zw);
-    out.shader_pos = shader_point;
-    out.vertex_color = color;
     return out;
 }
 
@@ -323,7 +271,7 @@ fn rangedImage(color: vec4<f32>, read: Footprint, headroom: f32) -> vec4<f32> {
 // What a pixel of the fill is, at the fill's opacity.
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
-    let canvas_pt = in.shader_pos + img_u.bounds.xy;
+    let canvas_pt = sampledPoint(in) + img_u.bounds.xy;
     let img_px = vec2<f32>(
         img_u.inv_row0.x * canvas_pt.x + img_u.inv_row0.y * canvas_pt.y + img_u.inv_row0.z,
         img_u.inv_row1.x * canvas_pt.x + img_u.inv_row1.y * canvas_pt.y + img_u.inv_row1.z,
@@ -337,16 +285,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let dpx_dy = dpdy(img_px);
     let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, img_u.clip);
     let bits = img_u.flags.w;
-    var coverage = clip_alpha;
-    if (cut_by_box) {
-        coverage = coverage * ellipticalRoundedBoxCoverage(
-            centered_pos,
-            box_derivatives,
-            img_u.bounds.zw * 0.5,
-            img_u.corner_radii,
-            img_u.corner_radii_y,
-        );
-    }
+    let coverage = clip_alpha * shapeCoverage(in, centered_pos, box_derivatives);
 
     let img_size = max(img_u.image_meta.xy, vec2<f32>(1.0));
     let uv = img_px / img_size;
@@ -362,9 +301,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     if ((bits & FLAG_RANGED) != 0u) {
         color = rangedImage(color, read, in.headroom);
     }
-    if (may_have_vertex_colors && (bits & FLAG_VERTEX_COLORS) != 0u) {
-        color = blendVertexColor(color, in.vertex_color, img_u.corner_radii, img_u.image_meta.w);
-    }
+    color = withVertexColor(in, color);
     var shaded: ShadedFragment;
     shaded.color = color * img_u.image_meta.z;
     shaded.coverage = coverage;

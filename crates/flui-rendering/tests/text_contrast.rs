@@ -69,7 +69,7 @@ impl ClipShape for At<RRect> {
 
     fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
         PaintClip::RRect {
-            rrect: self.0,
+            rrect: self.0.into(),
             behavior,
         }
     }
@@ -80,7 +80,7 @@ impl ClipShape for At<RSuperellipse> {
 
     fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
         PaintClip::RSuperellipse {
-            rsuperellipse: self.0,
+            rsuperellipse: self.0.into(),
             behavior,
         }
     }

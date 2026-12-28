@@ -7,6 +7,7 @@ use smallvec::SmallVec;
 
 use super::{TextBaseline, TextStyle};
 use crate::text_boundaries::OBJECT_REPLACEMENT;
+use flui_foundation::geometry::Size;
 
 /// Type-erased inline span wrapper.
 ///
@@ -313,6 +314,7 @@ impl std::fmt::Display for TextLink {
 /// unless a child sets its own.
 #[derive(Debug, Default, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextSpan {
     /// Text content.
     pub text: Option<String>,
@@ -548,6 +550,7 @@ pub enum PlaceholderSize {
 /// that holds it.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct PlaceholderSpan {
     /// Who gives the box its size.
     pub size: PlaceholderSize,
@@ -605,6 +608,7 @@ impl PlaceholderSpan {
 /// the alignment and the baseline it is read at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct PlaceholderDimensions {
     /// Width of the box.
     pub width: f64,
@@ -612,6 +616,25 @@ pub struct PlaceholderDimensions {
     pub height: f64,
     /// From the box's top down to its baseline; `None` is the bottom edge.
     pub baseline_offset: Option<f64>,
+}
+
+impl PlaceholderDimensions {
+    /// A box of `size`, whose baseline is its bottom edge.
+    #[must_use]
+    pub const fn new(size: Size<f64>) -> Self {
+        Self {
+            width: size.width,
+            height: size.height,
+            baseline_offset: None,
+        }
+    }
+
+    /// This box with its baseline `offset` down from its top, or at its bottom edge.
+    #[must_use]
+    pub fn with_baseline_offset(mut self, offset: impl Into<Option<f64>>) -> Self {
+        self.baseline_offset = offset.into();
+        self
+    }
 }
 
 /// The place of a measured placeholder among the measured placeholders of a span tree, in

@@ -253,10 +253,10 @@ impl PluginPipeline {
                         content: Arc::new(root.finish()),
                     });
                 }
-                let surface = SurfaceKey {
-                    size: (whole_pixels(size.width), whole_pixels(size.height)),
-                    generation: flui_foundation::SurfaceGeneration::ZERO,
-                };
+                let surface = SurfaceKey::new(
+                    (whole_pixels(size.width), whole_pixels(size.height)),
+                    flui_foundation::SurfaceGeneration::ZERO,
+                );
                 scene
                     .apply(surface)
                     .map_err(PluginFrameError::PatchRefused)?;

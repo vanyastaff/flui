@@ -165,14 +165,19 @@ impl ChunkRecording {
             .map(|draw| (&draw.key, draw.generation))
     }
 
-    /// The `(slot, generation)` of each GPU-resident path mesh the recording
-    /// references, checked against `PathCache` on splice (ADR-0466 §2).
-    pub(crate) fn resident_mesh_placements(
+    /// The `(slot, generation)` of the geometry of each path the recording draws from the
+    /// GPU, by a mesh or by tiles, checked against `PathCache` on splice (ADR-0466 §2).
+    pub(crate) fn path_placements(
         &self,
     ) -> impl Iterator<Item = (EntryId, Generation)> + Clone + '_ {
+        let tiled = self.shader_fills.iter().filter_map(|fill| {
+            let placed = fill.geometry.tiles()?;
+            Some((placed.slot, placed.generation))
+        });
         self.resident_mesh_batches
             .iter()
             .map(|batch| (batch.slot, batch.generation))
+            .chain(tiled)
     }
 
     /// The gradient stops this recording splices into a segment's stop table.

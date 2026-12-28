@@ -1,21 +1,13 @@
 //! The cursor a control on the interactive node shows (ADR-0322 §1, §2):
 //! its `ControlCursor` while it can be operated, over the cursor of the
 //! region behind it, and that region's cursor while it cannot.
-//!
-//! A host case: the scenario `Tester` reads no cursor, so these read the
-//! headless window the host presents into.
 
-use std::time::Duration;
-
-use flui_foundation::geometry::Offset;
-use flui_interaction::events::{
-    Cursor, CursorIcon, PointerButtons, PointerEvent, PointerKind, make_move_event_for_id,
-};
-use flui_interaction::ids::PointerId;
+use flui_interaction::events::{Cursor, CursorIcon};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::Alignment;
-use flui_platform::PlatformInput;
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::__private::node::{ControlCursor, ControlTap, InteractiveNode};
@@ -53,22 +45,17 @@ fn control(operable: bool, cursor: Option<ControlCursor>, states: bool) -> Inter
     node
 }
 
-fn host(view: &(impl View + Clone + 'static)) -> HeadlessHost {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
-    host.attach(view).expect("the tree attaches");
-    let _ = host.pump(Duration::from_millis(16));
-    host
+fn mount(view: impl IntoView) -> Tester {
+    Tester::mount_in(view, TestWindow::new(WindowSpec::new(100, 100)))
 }
 
 /// Move the mouse, with no button held, to `(x, y)`.
-fn hover(host: &mut HeadlessHost, x: f64, y: f64) {
-    let mouse = PointerId::try_from(1).expect("nonzero pointer id");
-    let mut event = make_move_event_for_id(mouse, Offset::new(x, y), PointerKind::Mouse)
-        .expect("a finite position");
-    if let PointerEvent::Move(update) = &mut event {
-        update.buttons = PointerButtons::NONE;
-    }
-    host.dispatch(PlatformInput::Pointer(event));
+fn hover(t: &mut Tester, x: f64, y: f64) {
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::mouse(LogicalPoint::new(x, y)))
+            .build(),
+    );
 }
 
 /// Each row mounts a control over a text region and hovers it.
@@ -122,19 +109,20 @@ fn a_control_shows_the_cursor_it_gives_for_whether_it_can_be_operated() {
         ),
     ];
     for (case, operable, cursor, states, shown) in rows {
-        let mut host = host(&over_text(control(operable, cursor, states)));
-        hover(&mut host, 80.0, 80.0);
+        let mut t = mount(over_text(control(operable, cursor, states)));
+        hover(&mut t, 80.0, 80.0);
         assert_eq!(
-            host.window().cursor(),
+            t.platform().cursor(),
             Cursor::Icon(BEHIND),
             "{case}: beside the control"
         );
-        hover(&mut host, 20.0, 20.0);
+        hover(&mut t, 20.0, 20.0);
         assert_eq!(
-            host.window().cursor(),
+            t.platform().cursor(),
             Cursor::Icon(shown),
             "{case}: over the control"
         );
+        t.finish();
     }
 }
 
@@ -187,7 +175,7 @@ impl ViewState<Switched> for SwitchedState {
 fn a_rebuild_changes_the_cursor_over_the_control() {
     let shown = SharedSignal::new((true, HAND, true));
     let states = WidgetStatesController::default();
-    let mut host = host(&Switched {
+    let mut t = mount(Switched {
         shown: shown.clone(),
         states: states.clone(),
     });
@@ -221,17 +209,18 @@ fn a_rebuild_changes_the_cursor_over_the_control() {
     ];
     for (step, (case, value, cursor, hovered)) in steps.into_iter().enumerate() {
         shown.set(value);
-        let _ = host.pump(Duration::from_millis(16));
+        t.pump();
         // The pointer stays from the second step on: the frame after the
         // rebuild hits it again where it stands.
         if step == 0 {
-            hover(&mut host, 20.0, 20.0);
+            hover(&mut t, 20.0, 20.0);
         }
-        assert_eq!(host.window().cursor(), Cursor::Icon(cursor), "{case}");
+        assert_eq!(t.platform().cursor(), Cursor::Icon(cursor), "{case}");
         assert_eq!(
             states.value().contains(WidgetStates::HOVERED),
             hovered,
             "{case}: hovered"
         );
     }
+    t.finish();
 }

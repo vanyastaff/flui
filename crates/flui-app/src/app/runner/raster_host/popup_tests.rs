@@ -125,10 +125,7 @@ impl Menu {
                 content: Arc::new(content.finish()),
             });
         }
-        let surface = SurfaceKey {
-            size: SIZE,
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(SIZE, SurfaceGeneration::ZERO);
         self.owner.apply(surface).expect("the scene applies");
         self.epoch = self.epoch.next();
         let (epoch, mut publication, now) = (self.epoch, self.owner.publication(), self.now);

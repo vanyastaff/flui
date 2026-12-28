@@ -13,6 +13,7 @@ use crate::styling::{BorderRadius, BorderRadiusExt, BorderSide};
 /// two interior sides (between rows, between columns).
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TableBorder {
     /// The top side of the outer border.
     pub top: BorderSide,
