@@ -4,6 +4,7 @@ use std::fmt;
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Subscription};
+use flui_layer::TrackTime;
 
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
@@ -111,86 +112,122 @@ impl<S: fmt::Debug> fmt::Debug for Watched<S> {
     }
 }
 
+/// A field that listens, with what a change it hears of marks, as `#[derive(RenderConfig)]` writes
+/// it.
+#[doc(hidden)]
+pub trait Watches {
+    /// Listens to each source that is not listened to yet, for `node`, and answers what a value
+    /// read by that marks.
+    fn listen(&mut self, node: &LocalRenderInvalidationHandle) -> RenderUpdateImpact;
+
+    /// Ends each subscription.
+    fn silence(&mut self, failure: &mut FirstPanic);
+
+    /// Reads the source again, and answers what a changed value marks. A field without a value has
+    /// nothing to read.
+    fn sample(&mut self, _failure: &mut FirstPanic) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    /// Leaves out the track that has been drawn to its end at `at`, and answers what that marks.
+    fn settle(&mut self, _at: TrackTime, _failure: &mut FirstPanic) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
 /// The type of a field that holds [`Watched`] sources.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a field of watched sources",
     note = "a `Watched` stands in a configuration by itself, in an `Option` or in a `Vec`"
 )]
 #[doc(hidden)]
-pub trait Watches {
+pub trait HoldsWatched: Sized {
+    type Source: Source;
+
+    fn watched(&mut self) -> &mut [Watched<Self::Source>];
+
     /// Hands the subscriptions of the sources that stay over to `next`, and answers whether
     /// `next` lists other sources. Where it does not, both are left as they are.
-    fn hand_over(&mut self, next: &mut Self) -> bool
-    where
-        Self: Sized;
+    fn hand_over(&mut self, next: &mut Self) -> bool {
+        let (shown, next) = (self.watched(), next.watched());
+        if shown.len() == next.len()
+            && shown
+                .iter()
+                .zip(next.iter())
+                .all(|(shown, next)| shown.source.is_same(&next.source))
+        {
+            return false;
+        }
+        for next in next {
+            // One listed twice is listened to twice: each subscription is handed over once.
+            next.subscription = shown
+                .iter_mut()
+                .filter(|shown| shown.subscription.is_some())
+                .find(|shown| shown.source.is_same(&next.source))
+                .and_then(|shown| shown.subscription.take());
+        }
+        true
+    }
 
-    /// Listens to each source that is not listened to yet.
-    fn listen(&mut self, node: &LocalRenderInvalidationHandle, impact: RenderUpdateImpact);
-
-    /// Ends each subscription.
-    fn silence(&mut self, failure: &mut FirstPanic);
+    /// The field, a change of whose sources marks `impact`.
+    fn marking(&mut self, impact: RenderUpdateImpact) -> Marking<'_, Self::Source> {
+        Marking {
+            watched: self.watched(),
+            impact,
+        }
+    }
 }
 
-fn hand_over<S: Source>(shown: &mut [Watched<S>], next: &mut [Watched<S>]) -> bool {
-    if shown.len() == next.len()
-        && shown
-            .iter()
-            .zip(next.iter())
-            .all(|(shown, next)| shown.source.is_same(&next.source))
-    {
-        return false;
+impl<S: Source> HoldsWatched for Watched<S> {
+    type Source = S;
+
+    fn watched(&mut self) -> &mut [Watched<S>] {
+        std::slice::from_mut(self)
     }
-    for next in next {
-        // One listed twice is listened to twice: each subscription is handed over once.
-        next.subscription = shown
-            .iter_mut()
-            .filter(|shown| shown.subscription.is_some())
-            .find(|shown| shown.source.is_same(&next.source))
-            .and_then(|shown| shown.subscription.take());
-    }
-    true
 }
 
-fn listen<S: Source>(
-    watched: &mut [Watched<S>],
-    node: &LocalRenderInvalidationHandle,
+impl<S: Source> HoldsWatched for Option<Watched<S>> {
+    type Source = S;
+
+    fn watched(&mut self) -> &mut [Watched<S>] {
+        self.as_mut_slice()
+    }
+}
+
+impl<S: Source> HoldsWatched for Vec<Watched<S>> {
+    type Source = S;
+
+    fn watched(&mut self) -> &mut [Watched<S>] {
+        self
+    }
+}
+
+/// The [`Watched`] sources of a field, with what a change of them marks.
+#[doc(hidden)]
+#[expect(
+    missing_debug_implementations,
+    reason = "lives for one expression of a derive"
+)]
+pub struct Marking<'a, S> {
+    watched: &'a mut [Watched<S>],
     impact: RenderUpdateImpact,
-) {
-    for watched in watched {
-        if watched.subscription.is_none() {
-            watched.subscription = Some(watched.source.mark_on_change(node, impact));
+}
+
+impl<S: Source> Watches for Marking<'_, S> {
+    fn listen(&mut self, node: &LocalRenderInvalidationHandle) -> RenderUpdateImpact {
+        for watched in &mut *self.watched {
+            if watched.subscription.is_none() {
+                watched.subscription = Some(watched.source.mark_on_change(node, self.impact));
+            }
+        }
+        RenderUpdateImpact::NONE
+    }
+
+    fn silence(&mut self, failure: &mut FirstPanic) {
+        for watched in &mut *self.watched {
+            if let Some(subscription) = watched.subscription.take() {
+                failure.contain(|| subscription.detach());
+            }
         }
     }
-}
-
-fn silence<S>(watched: &mut [Watched<S>], failure: &mut FirstPanic) {
-    for watched in watched {
-        if let Some(subscription) = watched.subscription.take() {
-            failure.contain(|| subscription.detach());
-        }
-    }
-}
-
-macro_rules! watches {
-    ($($field:ty: $sources:path;)+) => {$(
-        impl<S: Source> Watches for $field {
-            fn hand_over(&mut self, next: &mut Self) -> bool {
-                hand_over($sources(self), $sources(next))
-            }
-
-            fn listen(&mut self, node: &LocalRenderInvalidationHandle, impact: RenderUpdateImpact) {
-                listen($sources(self), node, impact);
-            }
-
-            fn silence(&mut self, failure: &mut FirstPanic) {
-                silence($sources(self), failure);
-            }
-        }
-    )+};
-}
-
-watches! {
-    Watched<S>: std::slice::from_mut;
-    Option<Watched<S>>: Option::as_mut_slice;
-    Vec<Watched<S>>: Vec::as_mut_slice;
 }

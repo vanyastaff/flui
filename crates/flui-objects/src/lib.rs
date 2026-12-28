@@ -50,7 +50,6 @@ mod dynamic_type;
 mod image;
 mod interaction;
 mod layout;
-mod opacity_sample;
 mod paint_subscriptions;
 mod proxy;
 mod scene3d;
@@ -148,13 +147,13 @@ pub use sliver::{
 };
 pub use sliver::{
     FloatingHeaderSnapConfiguration, OverScrollHeaderStretchConfiguration,
-    RenderShrinkWrappingViewport, RenderSingleChildViewport, RenderSliverAnimatedOpacity,
-    RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup, RenderSliverFillRemaining,
-    RenderSliverFillRemainingAndOverscroll, RenderSliverFillRemainingWithScrollable,
-    RenderSliverFillViewport, RenderSliverFixedExtentList, RenderSliverFloatingPersistentHeader,
-    RenderSliverFloatingPinnedPersistentHeader, RenderSliverFractionalPadding, RenderSliverGrid,
-    RenderSliverLayoutBuilder, RenderSliverList, RenderSliverMainAxisGroup, RenderSliverOffstage,
-    RenderSliverPadding, RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
+    RenderShrinkWrappingViewport, RenderSingleChildViewport, RenderSliverConstrainedCrossAxis,
+    RenderSliverCrossAxisGroup, RenderSliverFillRemaining, RenderSliverFillRemainingAndOverscroll,
+    RenderSliverFillRemainingWithScrollable, RenderSliverFillViewport, RenderSliverFixedExtentList,
+    RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
+    RenderSliverFractionalPadding, RenderSliverGrid, RenderSliverLayoutBuilder, RenderSliverList,
+    RenderSliverMainAxisGroup, RenderSliverOffstage, RenderSliverPadding,
+    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
     RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderViewport,
     SliverCrossAxisExtentError, SliverPaddingFractionError, SnapAction, SnapCommand,
     StretchTrigger,
