@@ -16,12 +16,16 @@ pub(crate) struct ResolvedSide {
     pub(crate) color: Color,
     /// [`StrokeWidth::ZERO`] for a side that paints nothing.
     pub(crate) width: StrokeWidth,
+    /// How much of the width lies outside the box, in logical pixels: a whole number of device
+    /// pixels, as what is left inside is.
+    outside: f64,
 }
 
 impl ResolvedSide {
     const NONE: Self = Self {
         color: Color::TRANSPARENT,
         width: StrokeWidth::ZERO,
+        outside: 0.0,
     };
 
     /// A side paints when it is solid and has a positive finite width; such a side takes at least one
@@ -30,9 +34,11 @@ impl ResolvedSide {
     fn resolve(side: Option<BorderSide>, ratio: DevicePixelRatio) -> Self {
         match side {
             Some(side) if side.style.is_solid() && side.width > 0.0 && side.width.is_finite() => {
+                let width = resolve_stroke_width(side.width, ratio);
                 Self {
                     color: side.color,
-                    width: resolve_stroke_width(side.width, ratio),
+                    width,
+                    outside: outside(width, side.stroke_align, ratio),
                 }
             }
             _ => Self::NONE,
@@ -44,9 +50,44 @@ impl ResolvedSide {
         self.width.get()
     }
 
+    /// How much of the width lies outside the box.
+    pub(crate) fn outside(self) -> f64 {
+        self.outside
+    }
+
+    /// How much of the width lies inside the box, where it covers what is under it.
+    pub(crate) fn inside(self) -> f64 {
+        if self.outside == 0.0 {
+            self.logical()
+        } else {
+            (self.logical() - self.outside).max(0.0)
+        }
+    }
+
     /// Whether the side paints a band.
     pub(crate) fn paints(self) -> bool {
         self.width.get() > 0.0
+    }
+}
+
+/// The part of `width` that `align` puts outside the box, in whole device pixels: the nearest
+/// number of them, and of a half the lower.
+fn outside(width: StrokeWidth, align: f64, ratio: DevicePixelRatio) -> f64 {
+    // Not a number is taken as inside, where a side stands by default.
+    if align.is_nan() || align <= 0.0 {
+        return 0.0;
+    }
+    if align >= 1.0 {
+        return width.get();
+    }
+    let device = (width.get() * ratio.get()).round();
+    let whole = (device * align - 0.5).ceil();
+    if whole <= 0.0 {
+        0.0
+    } else if whole >= device {
+        width.get()
+    } else {
+        whole / ratio.get()
     }
 }
 
@@ -85,15 +126,16 @@ impl Border {
 }
 
 impl ResolvedBorder {
-    /// The width of each side in logical pixels: where the band each side paints ends inside
-    /// the box, and so where a child inset by the border starts.
+    /// How far the band of each side reaches into the box, in logical pixels, and so where a child
+    /// inset by the border starts: the width of a side, less what of it lies outside
+    /// ([`BorderSide::stroke_align`]).
     #[must_use]
     pub fn insets(&self) -> EdgeInsets {
         EdgeInsets::new(
-            self.top.logical(),
-            self.right.logical(),
-            self.bottom.logical(),
-            self.left.logical(),
+            self.top.inside(),
+            self.right.inside(),
+            self.bottom.inside(),
+            self.left.inside(),
         )
     }
 
@@ -115,11 +157,41 @@ impl ResolvedBorder {
         painting.all(|side| side.color == first).then_some(first)
     }
 
-    /// The inner edge of the band this border paints inside `outer`: each side moved in by its
-    /// width, each corner's radii shrunk by the widths of the sides beside it, to zero at least.
+    /// The outer edge of the band this border paints about `shape`: each side moved out by what of
+    /// its width lies outside the box, each round corner grown by the sides beside it. A square
+    /// corner stays square.
+    pub(crate) fn outer_edge(&self, shape: &RRect) -> RRect {
+        let [left, top, right, bottom] = self.sides().map(ResolvedSide::outside);
+        if [left, top, right, bottom] == [0.0; 4] {
+            return *shape;
+        }
+        let grow = |radius: Radius<f64>, x: f64, y: f64| {
+            if radius.x == 0.0 || radius.y == 0.0 {
+                radius
+            } else {
+                Radius::new(radius.x + x, radius.y + y)
+            }
+        };
+        RRect::from_rect_and_corners(
+            Rect::from_ltrb(
+                shape.rect.left() - left,
+                shape.rect.top() - top,
+                shape.rect.right() + right,
+                shape.rect.bottom() + bottom,
+            ),
+            grow(shape.top_left, left, top),
+            grow(shape.top_right, right, top),
+            grow(shape.bottom_right, right, bottom),
+            grow(shape.bottom_left, left, bottom),
+        )
+    }
+
+    /// The inner edge of the band this border paints about `shape`: each side moved in by what of
+    /// its width lies inside the box, each corner's radii shrunk by the sides beside it, to zero at
+    /// least.
     /// A radius that is not a number stays one, so the draw it reaches is refused.
-    pub(crate) fn inner_edge(&self, outer: &RRect) -> RRect {
-        let [left, top, right, bottom] = self.sides().map(ResolvedSide::logical);
+    pub(crate) fn inner_edge(&self, shape: &RRect) -> RRect {
+        let [left, top, right, bottom] = self.sides().map(ResolvedSide::inside);
         let shrink = |radius: Radius<f64>, x: f64, y: f64| {
             let axis = |radius: f64, width: f64| {
                 let left_over = radius - width;
@@ -129,15 +201,15 @@ impl ResolvedBorder {
         };
         RRect::from_rect_and_corners(
             Rect::from_ltrb(
-                outer.rect.left() + left,
-                outer.rect.top() + top,
-                outer.rect.right() - right,
-                outer.rect.bottom() - bottom,
+                shape.rect.left() + left,
+                shape.rect.top() + top,
+                shape.rect.right() - right,
+                shape.rect.bottom() - bottom,
             ),
-            shrink(outer.top_left, left, top),
-            shrink(outer.top_right, right, top),
-            shrink(outer.bottom_right, right, bottom),
-            shrink(outer.bottom_left, left, bottom),
+            shrink(shape.top_left, left, top),
+            shrink(shape.top_right, right, top),
+            shrink(shape.bottom_right, right, bottom),
+            shrink(shape.bottom_left, left, bottom),
         )
     }
 }
