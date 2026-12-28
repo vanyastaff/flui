@@ -538,7 +538,7 @@ fn matrix_shadow() {
             ("outside its box", Box::new(cast(BoxShadowSide::Outer))),
             (
                 "inside its box",
-                Box::new(cast(BoxShadowSide::Inset { spread: 0.0 })),
+                Box::new(cast(BoxShadowSide::inset(0.0))),
             ),
         ],
     );
