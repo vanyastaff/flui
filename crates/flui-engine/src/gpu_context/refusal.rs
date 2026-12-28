@@ -73,6 +73,9 @@ impl GpuContext {
             drop(scopes);
             window.close_unwound();
             self.after_unwound_fault(slot, &mut caught);
+            if self.unwound_with_the_device(&mut caught) {
+                return Err(Error::DeviceLost);
+            }
             caught.resume();
             unreachable!("BUG: a contained call that did not return holds its panic")
         };
@@ -134,6 +137,21 @@ impl GpuContext {
         if let Some(fault) = self.domain.frame_errors().unwound() {
             let _settled = caught.contain(|| self.after_fault(slot, fault));
         }
+    }
+
+    /// Whether the frame that unwound with `caught` did so because the
+    /// application's device is lost, of which no callback told: wgpu panics
+    /// where the engine maps a buffer of a device that is gone. The panic is
+    /// then logged and the frame answers [`Error::DeviceLost`]; `caught` keeps
+    /// any other.
+    pub(super) fn unwound_with_the_device(&self, caught: &mut FirstPanic) -> bool {
+        if !self.domain.finds_a_loss() {
+            return false;
+        }
+        if let Some(caught) = std::mem::take(caught).into_caught() {
+            crate::error::log_contained(caught, "a frame panicked on a device that is lost");
+        }
+        true
     }
 
     /// Runs once the painter is let go, on every exit of a refused frame:

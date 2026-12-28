@@ -291,6 +291,7 @@ impl EngineCaller {
 
     /// The call this thread runs, for a thread that works for it to
     /// [`enter`](Self::enter); `None` on the engine's own device.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn current() -> Option<Self> {
         CALLING.with_borrow(Clone::clone)
     }

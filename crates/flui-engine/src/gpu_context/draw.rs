@@ -82,6 +82,20 @@ impl GpuContext {
         {
             record.poisoned.begin_frame();
         }
+        let drawn = self.draw_until_answered(slot, scene, draw);
+        // Work wgpu finds invalid may be so because the device is gone.
+        if matches!(drawn, Err(Error::Gpu { .. })) && self.domain.finds_a_loss() {
+            return Err(Error::DeviceLost);
+        }
+        drawn
+    }
+
+    fn draw_until_answered(
+        &mut self,
+        slot: SlotId,
+        scene: &Scene,
+        draw: SlotDraw,
+    ) -> Result<PresentOutcome> {
         loop {
             if let Some(outcome) = self.draw_once(slot, scene, draw)? {
                 return Ok(outcome);
@@ -202,6 +216,9 @@ impl GpuContext {
             clean &= self.domain.frame_errors().unwound().is_none();
             if wrote {
                 clean &= caught.contain(|| self.flush_texture_writes()).is_some();
+            }
+            if self.unwound_with_the_device(&mut caught) {
+                return Err(Error::DeviceLost);
             }
             if clean
                 && matches!(draw, SlotDraw::Frame { .. })

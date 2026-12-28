@@ -298,25 +298,31 @@ fn a_host_device_that_turns_the_warm_up_off_starts_none() {
 
 /// A loss the application's callback told no one of is found by the next
 /// frame: the device refuses its submission, and an empty one after it.
-/// Every context on the device learns of it from the one that asked.
+/// Every context on the device learns of it from the one that asked. It is found
+/// by the first frame of a context too, which sets its painter up.
 ///
-/// Red-check: take a refused submission for a fault without the empty one in
-/// `DeviceDomain::explain_refusal`; or mark the asking domain alone.
+/// Red-check: note a refused submission as a fault without `finds_a_loss` in
+/// `DeviceDomain::submit`; mark the asking domain alone; or resume the panic
+/// wgpu answers a mapping with (`GpuContext::unwound_with_the_device`).
 #[test]
 fn a_loss_no_callback_passed_on_is_answered_by_the_next_draw() {
-    let made = Made::new();
-    Application::default().keeps_to_itself(&made.device);
-    let watch = DeviceWatch::forwarded();
-    let (mut asks, slot) = drawn_on(made.lent(&watch));
-    let (rests, _) = drawn_on(made.lent(&watch));
-    draw(&mut asks, slot).expect("a frame before the loss");
+    for has_drawn in [true, false] {
+        let made = Made::new();
+        Application::default().keeps_to_itself(&made.device);
+        let watch = DeviceWatch::forwarded();
+        let (mut asks, slot) = drawn_on(made.lent(&watch));
+        let (rests, _) = drawn_on(made.lent(&watch));
+        if has_drawn {
+            draw(&mut asks, slot).expect("a frame before the loss");
+        }
 
-    made.lose();
-    assert!(!asks.is_device_lost(), "nobody told the engine");
-    let drawn = draw(&mut asks, slot);
-    assert!(matches!(drawn, Err(Error::DeviceLost)), "{drawn:?}");
-    assert!(asks.is_device_lost());
-    assert!(rests.is_device_lost(), "the other context on the device");
+        made.lose();
+        assert!(!asks.is_device_lost(), "nobody told the engine");
+        let drawn = draw(&mut asks, slot);
+        assert!(matches!(drawn, Err(Error::DeviceLost)), "{drawn:?}");
+        assert!(asks.is_device_lost());
+        assert!(rests.is_device_lost(), "the other context on the device");
+    }
 }
 
 /// A loss the watch heard marks every context lost before any wake runs,

@@ -661,18 +661,25 @@ impl DeviceDomain {
         self.errors.displaced() || self.watch.as_ref().is_some_and(DeviceWatch::is_displaced)
     }
 
-    /// Learns why the device of an application did not take a submission,
-    /// with no word of either of its handlers (ADR-0554 §6). A lost device
-    /// refuses an empty submission too; one that takes it found the work
-    /// invalid, which is the open frame's fault.
-    fn explain_refusal(&self, watch: &DeviceWatch) -> Result<(), DomainError> {
-        if self.queue.submit(std::iter::empty()).is_some() {
-            self.errors.note_refused_submission();
-            return Ok(());
+    /// Whether the device of an application is lost, asked of the device
+    /// where neither of its handlers said so (ADR-0554 §6): it refuses an
+    /// empty submission, which a device that is there takes. The loss is then
+    /// every context's on the device. `false` on a device of the engine's
+    /// own, whose callback tells, and in a browser, which numbers no
+    /// submission.
+    pub(crate) fn finds_a_loss(&self) -> bool {
+        let Some(watch) = &self.watch else {
+            return false;
+        };
+        if self.is_lost() {
+            return true;
+        }
+        if self.uses_error_scopes || self.queue.submit(std::iter::empty()).is_some() {
+            return false;
         }
         watch.lost();
         self.mark_lost();
-        Err(DomainError::Lost)
+        true
     }
 
     /// Whether managed slot frames on this domain push the three WebGPU error
@@ -825,11 +832,12 @@ impl DeviceDomain {
             || self.queue.submit(prepared.buffers),
             |hold| self.queue.on_submitted_work_done(move || hold.complete()),
         )?;
-        if index.is_none()
-            && !self.uses_error_scopes
-            && let Some(watch) = &self.watch
-        {
-            self.explain_refusal(watch)?;
+        if index.is_none() && !self.uses_error_scopes && self.watch.is_some() {
+            if self.finds_a_loss() {
+                return Err(DomainError::Lost);
+            }
+            // A device that is there found the work invalid.
+            self.errors.note_refused_submission();
         }
         Ok(index)
     }
