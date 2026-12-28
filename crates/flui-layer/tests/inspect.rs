@@ -482,4 +482,9 @@ fn a_follower_reports_the_part_of_its_leader() {
             name: "End",
         })
     );
+    assert!(
+        follower(LeaderPart::Whole)
+            .get::<Variant<'_>>("leader_part")
+            .is_err()
+    );
 }
