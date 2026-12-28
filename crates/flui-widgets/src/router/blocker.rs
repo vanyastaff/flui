@@ -124,6 +124,11 @@ pub(super) struct RegisteredBlocker {
 /// [`BlockerDecision::Block`], the edit returns
 /// [`RouterError::Blocked`](super::RouterError::Blocked) (or refuses the pop)
 /// and each blocking widget's `on_blocked` callback runs outside all borrows.
+/// For work a user would lose by any way out of the page. A page that only asks
+/// before a Back takes a [`PopScope`](crate::PopScope), which is asked first and
+/// holds no edit of a [`RouterHandle`](super::RouterHandle); who may enter an entry is
+/// [`Router::guard`](super::Router::guard)'s to say, asked last.
+///
 /// Each blocker unregisters automatically in `dispose`, leaving zero stale
 /// state across unmounts or hot reloads.
 pub struct NavigationBlocker<R: Routable> {

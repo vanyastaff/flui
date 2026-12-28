@@ -3787,6 +3787,20 @@ location nobody took.
 (`tests/url_owner.rs`), through `HeadlessHost::navigate` and
 `HeadlessHost::open_url`.
 
+A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
+`Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
+it in `dispose` or `Drop`. It is asked of every edit while its page is current
+and in no hidden subtree, before the guard and before a page is built; an edit it
+blocks answers `RouterError::Blocked` and moves nothing. The predicates and
+`on_blocked` run with nothing borrowed, so the edit reads the stack again after
+them. A pop a navigator makes asks it through `PageStack::blocks_pop`, after the
+scopes of the page: a `PopScope` that refuses ends the Back first. A
+`PopScope` speaks for its page and hears its pops; it holds no edit of a
+`RouterHandle`.
+
+**Pinned by:** `a_scope_a_blocker_and_the_guard_refuse_in_that_order` and the
+blocker's cases of `tests/router_nextgen.rs`.
+
 ### A nested route is a run of the one stack, shown by an `Outlet`
 
 **Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
