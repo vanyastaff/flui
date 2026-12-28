@@ -5,9 +5,7 @@ use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{
-        BlendMode, Clip, ClipOp, DashPattern, Image, Paint, Path, PathFillType, Shader, TileMode,
-    },
+    paint::{BlendMode, Clip, ClipOp, DashPattern, Paint, Path, PathFillType, Shader, TileMode},
     styling::Color,
 };
 
@@ -234,53 +232,6 @@ fn path_edges_match_the_coverage_oracle() {
     assert!(
         dashed_fractional >= 12,
         "17 deg dashed stroke must have antialiased edge pixels, got {dashed_fractional}"
-    );
-
-    // 5. A rotated image quad in a pass holding a path matches the oracle at
-    // its edge (ADR-0454 §6).
-    let img_white = Image::from_rgba8(16, 16, vec![255; 16 * 16 * 4]);
-    let (img_cx, img_cy) = (64.0_f32, 64.0_f32);
-    let (img_hw, img_hh) = (24.0_f32, 16.0_f32);
-    let rotated_img_rgba = render_canvas(&renderer, (128, 128), |canvas| {
-        canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, 128.0, 128.0),
-            &Paint::fill(Color::BLACK),
-        );
-        // A small path in the corner promotes the pass to four samples.
-        let mut corner = Path::new();
-        corner.move_to(Point::new(2.0, 2.0));
-        corner.line_to(Point::new(10.0, 3.0));
-        corner.line_to(Point::new(3.0, 10.0));
-        corner.close();
-        canvas.draw_path(&corner, &Paint::fill(Color::BLUE).with_shared_edges(true));
-
-        canvas.save();
-        canvas.translate(f64::from(img_cx), f64::from(img_cy));
-        canvas.rotate(f64::from(fill_angle));
-        canvas.draw_image(
-            img_white,
-            Rect::from_xywh(
-                f64::from(-img_hw),
-                f64::from(-img_hh),
-                f64::from(img_hw * 2.0),
-                f64::from(img_hh * 2.0),
-            ),
-            None,
-        );
-        canvas.restore();
-    });
-    assert_four_sample_levels_and_oracle(
-        &rotated_img_rgba,
-        128,
-        128,
-        "17 deg rotated image in path pass",
-        |px, py| {
-            // Restrict the check away from the corner path (x < 16, y < 16).
-            if px < 16.0 && py < 16.0 {
-                return false;
-            }
-            inside_rotated_rect(px - img_cx, py - img_cy, img_hw, img_hh, fill_angle)
-        },
     );
 }
 

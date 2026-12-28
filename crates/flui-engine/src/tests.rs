@@ -81,6 +81,7 @@ mod gradient_tiles_readback;
 mod hdr_readback;
 #[cfg(feature = "testing")]
 mod image_range_readback;
+mod image_sides_readback;
 #[cfg(feature = "testing")]
 mod in_place_retained_readback;
 #[cfg(feature = "testing")]
