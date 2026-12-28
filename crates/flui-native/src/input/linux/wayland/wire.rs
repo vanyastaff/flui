@@ -795,6 +795,7 @@ impl SeatAssembly {
                 Out::new()
             }
             SeatEvent::KeyboardLeft(seat) => {
+                self.presses.keyboard_left(|named| named.seat == seat);
                 self.modifiers.retain(|(held, _)| *held != seat);
                 Out::new()
             }

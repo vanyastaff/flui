@@ -480,6 +480,7 @@ fn text_editing() {
             ("editable_text::text_store::on_changed_runs_after_the_lock_is_released", crate::editable_text::text_store::on_changed_runs_after_the_lock_is_released),
             ("editable_text::text_store::the_owner_reads_the_controller_from_its_callbacks", crate::editable_text::text_store::the_owner_reads_the_controller_from_its_callbacks),
             ("editable_text::text_store::a_commit_left_waiting_is_written_as_the_window_closes", crate::editable_text::text_store::a_commit_left_waiting_is_written_as_the_window_closes),
+            ("editable_text::text_store::a_word_put_off_as_the_window_closes_is_heard", crate::editable_text::text_store::a_word_put_off_as_the_window_closes_is_heard),
             ("editable_text::text_store::an_app_edit_during_a_lock_is_not_overwritten", crate::editable_text::text_store::an_app_edit_during_a_lock_is_not_overwritten),
             ("editable_text::text_store::a_no_layout_answer_is_followed_by_a_layout_notification", crate::editable_text::text_store::a_no_layout_answer_is_followed_by_a_layout_notification),
             ("editable_text::text_store::focus_gain_and_loss_reach_the_store_host", crate::editable_text::text_store::focus_gain_and_loss_reach_the_store_host),
@@ -2600,6 +2601,10 @@ fn motion_tracks() {
             (
                 "motion_tracks::glass_that_clears_is_drawn_with_no_frame_of_the_tree",
                 crate::motion_tracks::glass_that_clears_is_drawn_with_no_frame_of_the_tree,
+            ),
+            (
+                "motion_tracks::corners_are_drawn_with_no_frame_of_the_tree",
+                crate::motion_tracks::corners_are_drawn_with_no_frame_of_the_tree,
             ),
             (
                 "motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track",

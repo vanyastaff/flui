@@ -274,7 +274,7 @@ impl DrawBatcher {
                 };
                 let placed = vertices.iter().zip(shader_points).enumerate().map(vertex);
                 let drawn = segment.append_textured_mesh(placed, indices)?;
-                Some(ShaderFillShape::mesh(ShaderFillGeometry::TexturedMesh {
+                Some(ShaderFillShape::of(ShaderFillGeometry::TexturedMesh {
                     indices: drawn,
                     blend: colors.map(|_| blend_mode),
                 }))

@@ -19,11 +19,35 @@ use super::{
 /// not draw it, in another blend mode or as another form: the paint's colour,
 /// whatever else its shader says.
 fn solid_fill_of(paint: &Paint) -> Paint {
-    Paint {
-        anti_alias: paint.anti_alias,
-        shares_edges: paint.shares_edges,
-        ..Paint::fill(paint.color).with_blend_mode(paint.blend_mode)
+    Paint::fill(paint.color)
+        .with_blend_mode(paint.blend_mode)
+        .with_anti_alias(paint.anti_alias)
+        .with_shared_edges(paint.shares_edges)
+}
+
+/// Whether an arc of the ellipse in `rect` over `sweep_angle` has anything to draw.
+pub(crate) fn arc_draws(rect: Rect<f64>, sweep_angle: f32) -> bool {
+    rect.max.x > rect.min.x && rect.max.y > rect.min.y && sweep_angle != 0.0
+}
+
+/// The arc of the ellipse in `rect` from `start_angle` over `sweep_angle`, both in radians, as
+/// a path: closed through the centre with `use_center`, a segment under its chord as a fill
+/// without it.
+pub(crate) fn arc_path(
+    rect: Rect<f64>,
+    start_angle: f32,
+    sweep_angle: f32,
+    use_center: bool,
+) -> flui_painting::paint::Path {
+    let (start, sweep) = (f64::from(start_angle), f64::from(sweep_angle));
+    if !use_center {
+        return flui_painting::paint::Path::arc(rect, start, sweep);
     }
+    let mut sector = flui_painting::paint::Path::new();
+    sector.move_to(rect.center());
+    sector.add_arc(rect, start, sweep);
+    sector.close();
+    sector
 }
 
 // Preserve local extents before f32 packing, including reflected geometry.
@@ -676,7 +700,7 @@ impl DrawBatcher {
         state: &GpuStateStack,
         centre: Point<f64>,
         radii: [f64; 2],
-        color: flui_painting::styling::Color,
+        paint: &Paint,
         context: &'static str,
     ) {
         use crate::{error::GeometryError, record::command_ir::RecordError};
@@ -703,8 +727,15 @@ impl DrawBatcher {
             m.y_axis.y * ry,
         ];
         let device = m * glam::dvec4(centre.x, centre.y, 0.0, 1.0);
-        match crate::record::instancing::RectInstance::disc(columns, [device.x, device.y], color) {
-            Some(instance) => Self::push_rect_instance(target, state, instance),
+        match crate::record::instancing::RectInstance::disc(
+            columns,
+            [device.x, device.y],
+            paint.color,
+        ) {
+            Some(instance) if paint.anti_alias => {
+                Self::push_rect_instance(target, state, instance);
+            }
+            Some(instance) => Self::push_rect_instance(target, state, instance.aliased()),
             None => target.segment.budget.record_error(RecordError::Geometry(
                 GeometryError::Unrepresentable { context },
             )),
@@ -790,8 +821,6 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-            let color = paint.color;
-
             // The instanced path has one pipeline, of `SrcOver`. Another mode draws
             // the path of the shape, whose pipeline is the mode's
             // (`PipelineKey::from_paint`).
@@ -802,7 +831,7 @@ impl DrawBatcher {
                     state,
                     center,
                     [r, r],
-                    color,
+                    paint,
                     "circle affine packing",
                 );
             } else {
@@ -891,7 +920,7 @@ impl DrawBatcher {
                 state,
                 center,
                 [rx, ry],
-                color,
+                paint,
                 "oval affine packing",
             );
         } else if paint.style == PaintStyle::Fill {
@@ -909,9 +938,9 @@ impl DrawBatcher {
     /// else an `EllipticalRectInstance` ring when the inner shape nests in the
     /// outer one. A concentric band the `RectInstance` refuses (fitted sides
     /// of unequal width, sides too thin to stay apart), a gradient and any
-    /// other ring are the ring's path ([`super::rings::ring_path`]), filled whatever
-    /// the paint's style. The two shapes' bounds go through the grid as a ring (ADR-0425 §4); the
-    /// corner curves stay as recorded.
+    /// other ring are the ring's path ([`super::rings::ring_path`]). The two shapes' bounds go
+    /// through the grid as a ring (ADR-0425 §4); the corner curves stay as recorded. A stroke and a
+    /// mask blur never come here: the painter draws them as paths ([`super::rings::stroked_or_blurred_ring`]).
     pub(crate) fn draw_drrect(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -963,11 +992,9 @@ impl DrawBatcher {
             return;
         };
         let fill = if Self::shades_with_gradient_pipeline(paint) {
-            Paint {
-                style: PaintStyle::Fill,
-                mask_filter: None,
-                ..paint.clone()
-            }
+            let mut fill = paint.clone().with_style(PaintStyle::Fill);
+            fill.mask_filter = None;
+            fill
         } else {
             solid_fill_of(paint)
         };
@@ -1016,23 +1043,13 @@ impl DrawBatcher {
                 ));
             return;
         }
-        if !(rect.max.x > rect.min.x && rect.max.y > rect.min.y) || sweep_angle == 0.0 {
+        if !arc_draws(rect, sweep_angle) {
             return;
         }
 
-        let path = || {
-            let (start, sweep) = (f64::from(start_angle), f64::from(sweep_angle));
-            if !use_center {
-                return flui_painting::paint::Path::arc(rect, start, sweep);
-            }
-            let mut sector = flui_painting::paint::Path::new();
-            sector.move_to(rect.center());
-            sector.add_arc(rect, start, sweep);
-            sector.close();
-            sector
-        };
+        let path = || arc_path(rect, start_angle, sweep_angle, use_center);
         // No instanced arc carries a shader: a gradient paints the path's fill
-        // or stroke, whatever the blend mode.
+        // or stroke, whatever the blend mode. The painter draws a mask blur as the path.
         if Self::shades_with_gradient_pipeline(paint) {
             self.draw_path(target, state, &path(), paint);
             return;

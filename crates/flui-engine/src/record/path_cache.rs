@@ -46,7 +46,7 @@ use mesh_pages::{MeshPages, MeshPlacement};
 
 use crate::record::gpu_pages::PageUploads;
 use crate::record::path_tiles::{
-    PathTiler, TileScale, contours,
+    MAX_HALF_BOX, PathTiler, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
     stroke::{Stroke, StrokeOutliner},
 };
@@ -98,6 +98,15 @@ pub(crate) struct TileHit {
     /// Where the drawn path's first contour starts, in the path's own space:
     /// the origin of the tile space its instance places.
     pub(crate) anchor: [f64; 2],
+}
+
+impl TileHit {
+    /// The box of the path's contour, `[left, top, right, bottom]` in tile space.
+    pub(crate) fn contour(&self) -> [f64; 4] {
+        let grown = f64::from(MAX_HALF_BOX);
+        let [left, top, right, bottom] = self.bounds.map(f64::from);
+        [left + grown, top + grown, right - grown, bottom - grown]
+    }
 }
 
 /// Whether pages of `bytes` more may be made. What needs none has room in a
@@ -912,6 +921,26 @@ impl<S: BuildHasher> PathCache<S> {
         sheet_layout: &wgpu::BindGroupLayout,
     ) -> crate::error::Result<u64> {
         self.tile_pages.prepare(uploads, sheet_layout)
+    }
+
+    /// [`Self::prepare_tiles`] of the tiles at `(slot, generation)` alone, for a frame that draws
+    /// its other paths from triangles. Nothing where the slot holds another generation.
+    pub(crate) fn prepare_tiles_at(
+        &mut self,
+        slot: EntryId,
+        generation: Generation,
+        uploads: &mut PageUploads<'_>,
+        sheet_layout: &wgpu::BindGroupLayout,
+    ) -> crate::error::Result<u64> {
+        let placement = match self.recency.peek(slot) {
+            Some(entry) if entry.generation == Some(generation) => match &entry.tiles {
+                Some(TileFill::Placed { placement, .. }) => placement,
+                _ => return Ok(0),
+            },
+            _ => return Ok(0),
+        };
+        self.tile_pages
+            .prepare_placed(placement, uploads, sheet_layout)
     }
 
     /// What a draw of the tiles at `(slot, generation)` binds, if the slot

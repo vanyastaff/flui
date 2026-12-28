@@ -699,10 +699,7 @@ mod tests {
     use super::field_edge_bias;
 
     fn bold(embolden_weight: u16) -> Synthesis {
-        Synthesis {
-            embolden_weight,
-            skew_degrees: 0,
-        }
+        Synthesis::new(embolden_weight, 0)
     }
 
     const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];

@@ -231,8 +231,8 @@ match with no wildcard:
 | `SaveLayer` | recorded with `bounds: None`, so the layer opens and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | recorded under the identity: they hold no geometry, and every scope stays balanced |
 
-Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas, a vertex mesh, an
-arc or a double rounded rectangle whose paint holds a mask filter, which no engine route blurs
+Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas or a vertex mesh
+whose paint holds a mask filter, which no engine route blurs
 (ADR-0455 §2), is no refusal: the list records it whole, it draws sharp, and it counts in
 `dropped_mask_filters` (`DrawOp::drops_mask_filter`, exhaustive like `is_finite`). `append` sums
 the counts, `Canvas::finish` emits

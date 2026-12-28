@@ -103,6 +103,7 @@ impl fmt::Debug for ImageRequest {
 /// the box the full one would (ADR-0422 §6), and draws `pixels` over the
 /// rectangle the full source would fill.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct DecodedImage {
     /// The decoded pixels, at most `source_size` on each axis.
     pub pixels: Image,
@@ -112,6 +113,16 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
+    /// `pixels` decoded from a source of `source_size` pixels, which a provider that answers
+    /// for the display size makes smaller.
+    #[must_use]
+    pub const fn new(pixels: Image, source_size: (u32, u32)) -> Self {
+        Self {
+            pixels,
+            source_size,
+        }
+    }
+
     /// `pixels` decoded at the source's own size: what a provider that
     /// cannot choose a size answers.
     #[must_use]

@@ -1,34 +1,24 @@
 //! Runtime validation for `SliverGeometry` layout results.
 
 use flui_foundation::Leaf;
-use flui_rendering::constraints::AxisDirection;
 use flui_rendering::{
-    constraints::{GrowthDirection, SliverConstraints, SliverGeometry},
+    constraints::{SliverConstraints, SliverGeometry},
     context::{SliverHitTestContext, SliverLayoutContext},
     error::RenderError,
     parent_data::SliverParentData,
     pipeline::PipelineOwner,
     traits::RenderSliver,
-    view::ScrollDirection,
 };
 
 use crate::common::BoxedSliverObject;
 
 fn sliver_constraints() -> SliverConstraints {
-    SliverConstraints {
-        axis_direction: AxisDirection::TopToBottom,
-        cross_axis_direction: AxisDirection::LeftToRight,
-        growth_direction: GrowthDirection::Forward,
-        user_scroll_direction: ScrollDirection::Idle,
-        scroll_offset: 0.0,
-        preceding_scroll_extent: 0.0,
-        overlap: 0.0,
-        remaining_paint_extent: 100.0,
-        cross_axis_extent: 300.0,
-        viewport_main_axis_extent: 100.0,
-        remaining_cache_extent: 120.0,
-        cache_origin: -20.0,
-    }
+    SliverConstraints::default()
+        .with_remaining_paint_extent(100.0)
+        .with_cross_axis_extent(300.0)
+        .with_viewport_main_axis_extent(100.0)
+        .with_remaining_cache_extent(120.0)
+        .with_cache_origin(-20.0)
 }
 
 /// Violates a PIPELINE-SAFETY rule (negative paint extent) — the class

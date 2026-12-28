@@ -273,11 +273,11 @@ fn a_branch_with_no_outlet_is_reported_once() {
         let router = Router::new(at("/"), |_: &AppRoute, _: &dyn BuildContext| {
             Branches::new(|_: &TabRoute, _: &dyn BuildContext| SizedBox::shrink().boxed()).boxed()
         });
-        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-        host.attach(&router).expect("a fresh window");
+        let mut t = Tester::mount_in(router, TestWindow::new(WindowSpec::new(200, 200)));
         for _ in 0..10 {
-            let _ = host.pump(FRAME);
+            t.pump_for(FRAME);
         }
+        t.finish();
     });
     assert_eq!(
         log.to_string().matches("mounted no `Outlet").count(),
@@ -443,14 +443,20 @@ fn branches_moved_under_another_run_leave_their_pages() {
         let key = flui_view::GlobalKey::<()>::new();
         let router = move |second: bool, location: &str| {
             let (seen, on_second, key) = (Rc::clone(&seen), Rc::clone(&on_second), key.clone());
-            Router::new(at(location), move |_: &AppRoute, _: &dyn BuildContext| {
-                if on_second.get() == second {
-                    let (key, seen) = (key.clone(), Rc::clone(&seen));
-                    Keyed { key, seen }.boxed()
-                } else {
-                    SizedBox::new(10.0, 10.0).boxed()
-                }
-            })
+            Router::new(
+                at(location),
+                move |route: &AppRoute, _: &dyn BuildContext| {
+                    // The second router has the tabs' page under the settings: a
+                    // global key is in one place at a time.
+                    let settings = matches!(route, AppRoute::Settings(_));
+                    if on_second.get() == second && settings == second {
+                        let (key, seen) = (key.clone(), Rc::clone(&seen));
+                        Keyed { key, seen }.boxed()
+                    } else {
+                        SizedBox::new(10.0, 10.0).boxed()
+                    }
+                },
+            )
         };
         ValueListenableBuilder::new(
             Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
@@ -463,11 +469,10 @@ fn branches_moved_under_another_run_leave_their_pages() {
             },
         )
     };
-    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-    host.attach(&app).expect("a fresh window");
+    let mut t = Tester::mount_in(app, TestWindow::new(WindowSpec::new(200, 200)));
     let mut settle = || {
         for _ in 0..10 {
-            let _ = host.pump(FRAME);
+            t.pump_for(FRAME);
         }
     };
     settle();
@@ -625,11 +630,7 @@ fn a_pointer_reaches_the_branch_shown_alone() {
     app.go("/search");
     for (location, name) in [("/", "feed/"), ("/search", "search/")] {
         app.go(location);
-        let at = Offset::new(5.0, 5.0);
-        let down = make_down_event(at, PointerKind::Touch).expect("a position");
-        let up = make_up_event(at, PointerKind::Touch).expect("a position");
-        app.host.dispatch(PlatformInput::Pointer(down));
-        app.host.dispatch(PlatformInput::Pointer(up));
+        app.t.perform(&tap_at(LogicalPoint::new(5.0, 5.0)));
         assert_eq!(app.seen.pressed.take(), [name]);
     }
 }

@@ -88,15 +88,16 @@ impl ProgramDraws {
         self
     }
 
-    /// Whether the program fills a path; `false` unless set.
+    /// Whether the program fills a path, drawn as tiles or, where they refuse it, as triangles;
+    /// `false` unless set.
     #[must_use]
     pub fn mesh(mut self, mesh: bool) -> Self {
         self.mesh = mesh;
         self
     }
 
-    /// Whether the program strokes a path mesh with single-coverage depth
-    /// testing (ADR-0481 §4); `false` unless set.
+    /// Whether the program strokes a path, drawn as tiles or, where they refuse it, as triangles
+    /// with single-coverage depth testing (ADR-0481 §4); `false` unless set.
     #[must_use]
     pub fn stroked_mesh(mut self, stroked: bool) -> Self {
         self.stroked_mesh = stroked;
@@ -161,6 +162,7 @@ impl ProgramDraws {
     pub(crate) fn pipelines(&self) -> SmallVec<[(FillOutput, ProgramGeometry, ProgramUse); 4]> {
         let geometries = [
             (self.quad, ProgramGeometry::Quad),
+            (self.mesh || self.stroked_mesh, ProgramGeometry::Tiles),
             (self.mesh, ProgramGeometry::Mesh),
             (self.stroked_mesh, ProgramGeometry::StrokedMesh),
             (self.vertex_mesh, ProgramGeometry::VertexMesh),
@@ -238,7 +240,7 @@ struct RegisteredPrograms {
     /// Every pipeline `list` asks for.
     wanted: Arc<FxHashSet<ProgramPipelineKey>>,
     pipelines: FxHashMap<(wgpu::TextureFormat, ProgramPipelineKey), PipelinePlace>,
-    /// By the program's id and its module: one shader serves every pipeline of the two.
+    /// By the program's id and the module: one shader serves every pipeline of that module.
     shaders: FxHashMap<(u64, ProgramModule), Shader>,
 }
 
@@ -518,7 +520,11 @@ mod tests {
                 FillOutput::Isolated,
                 FillOutput::Folded(BlendMode::SrcOver),
             ]
-            .map(|output| (output, ProgramGeometry::Mesh, ProgramUse::Paint)),
+            .map(|output| {
+                [ProgramGeometry::Tiles, ProgramGeometry::Mesh]
+                    .map(|geometry| (output, geometry, ProgramUse::Paint))
+            })
+            .as_flattened(),
         );
         assert_eq!(
             ProgramDraws::new(program("default")).pipelines().as_slice(),
@@ -548,7 +554,7 @@ mod tests {
                     .mesh(true),
             )
             .expect("an empty list takes a program");
-        assert_eq!(list.pipeline_keys().len(), 4);
+        assert_eq!(list.pipeline_keys().len(), 6);
         let narrow = list
             .with(ProgramDraws::new(wide.clone()))
             .expect("a replacement is taken");

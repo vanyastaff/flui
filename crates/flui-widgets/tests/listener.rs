@@ -36,7 +36,7 @@ pub(crate) fn presentation_resampling_uses_the_owner_frame_clock() {
     };
     use flui_platform::{EventTime, PlatformInput};
     use flui_runtime::presentation::PointerResampling;
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_testing::scenario::{TestWindow, WindowSpec};
     use std::cell::RefCell;
     use std::time::Duration;
     for enabled in [false, true] {
@@ -57,13 +57,12 @@ pub(crate) fn presentation_resampling_uses_the_owner_frame_clock() {
                 ));
             })
             .on_pointer_up(move |_, _| ends.set(ends.get() + 1));
-        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
+        let mut t = Tester::mount_in(view, TestWindow::new(WindowSpec::new(200, 200)));
         if enabled {
-            host.set_pointer_resampling(host.primary_window(), PointerResampling::FrameAligned)
+            t.platform()
+                .set_pointer_resampling(PointerResampling::FrameAligned)
                 .expect("idle presentation admits opt-in");
         }
-        host.attach(&view).expect("mount Listener");
-        let _ = host.pump(Duration::from_millis(16));
         let pointer = PointerSource::new(
             PointerId::try_from(1_u64).expect("nonzero contact"),
             PointerKind::Touch,
@@ -75,73 +74,86 @@ pub(crate) fn presentation_resampling_uses_the_owner_frame_clock() {
                     .expect("finite measured position"),
             )
         };
-        host.dispatch(PlatformInput::Pointer(PointerEvent::Down(
-            PointerPress::new(
-                pointer,
-                PointerButton::PRIMARY,
-                PointerButtons::only(PointerButton::PRIMARY),
-                sample(10.0, 0),
-            ),
-        )));
+        t.platform()
+            .deliver(PlatformInput::Pointer(PointerEvent::Down(
+                PointerPress::new(
+                    pointer,
+                    PointerButton::PRIMARY,
+                    PointerButtons::only(PointerButton::PRIMARY),
+                    sample(10.0, 0),
+                ),
+            )));
         if enabled {
             assert!(
-                host.set_pointer_resampling(host.primary_window(), PointerResampling::Disabled)
+                t.platform()
+                    .set_pointer_resampling(PointerResampling::Disabled)
                     .is_err(),
                 "an active sequence keeps its admitted policy"
             );
-            host.set_pointer_resampling(host.primary_window(), PointerResampling::FrameAligned)
+            t.platform()
+                .set_pointer_resampling(PointerResampling::FrameAligned)
                 .expect("idempotent policy is allowed");
         }
-        host.dispatch(PlatformInput::Pointer(PointerEvent::Move(
-            PointerMove::new(
-                pointer,
-                PointerButtons::only(PointerButton::PRIMARY),
-                sample(10.0, 0),
-            ),
-        )));
-        host.advance(Duration::from_millis(100));
-        host.dispatch(PlatformInput::Pointer(PointerEvent::Move(
-            PointerMove::new(
-                pointer,
-                PointerButtons::only(PointerButton::PRIMARY),
-                sample(110.0, 100),
-            ),
-        )));
+        t.platform()
+            .deliver(PlatformInput::Pointer(PointerEvent::Move(
+                PointerMove::new(
+                    pointer,
+                    PointerButtons::only(PointerButton::PRIMARY),
+                    sample(10.0, 0),
+                ),
+            )));
+        t.platform()
+            .deliver(PlatformInput::Pointer(PointerEvent::Move(
+                PointerMove::new(
+                    pointer,
+                    PointerButtons::only(PointerButton::PRIMARY),
+                    sample(110.0, 100),
+                ),
+            )));
         if enabled {
             assert!(
                 observed.borrow().is_empty(),
                 "resampling waits for the owner's frame"
             );
-            let _ = host.pump(Duration::ZERO);
+            t.pump_for(Duration::from_millis(200));
             let emitted = observed.borrow();
-            assert_eq!(emitted.len(), 2);
-            assert_eq!(emitted[0], (10.0, 0));
-            assert!(
-                (emitted[1].0 - 72.0).abs() < 1e-9,
-                "38 ms lookback samples 62 percent of the measured segment: {emitted:?}"
-            );
-            assert_eq!(emitted[1].1, 62_000_000);
-            drop(emitted);
-            let _ = host.pump(Duration::from_millis(38));
+            assert_eq!(emitted.first(), Some(&(10.0, 0)));
             assert_eq!(
-                observed.borrow().last(),
+                emitted.last(),
                 Some(&(110.0, 100_000_000)),
-                "accepted sample debt survives to the next owner frame"
+                "the accepted samples reach the listener in later frames"
+            );
+            let between = &emitted[1..emitted.len() - 1];
+            assert!(
+                between.len() >= 2
+                    && between
+                        .windows(2)
+                        .all(|pair| pair[1].1 - pair[0].1 == 16_000_000),
+                "each frame's sample is a frame after the last one's: {emitted:?}"
+            );
+            assert!(
+                emitted
+                    .iter()
+                    .all(|&(x, time)| (x - 10.0 - time as f64 / 1e6).abs() < 1e-6),
+                "each sample lies on the measured segment: {emitted:?}"
             );
         } else {
             assert_eq!(&*observed.borrow(), &[(10.0, 0), (110.0, 100_000_000)]);
         }
-        host.dispatch(PlatformInput::Pointer(PointerEvent::Up(
-            PointerRelease::new(
-                pointer,
-                PointerButton::PRIMARY,
-                PointerButtons::NONE,
-                sample(110.0, 101),
-            ),
-        )));
+        t.platform()
+            .deliver(PlatformInput::Pointer(PointerEvent::Up(
+                PointerRelease::new(
+                    pointer,
+                    PointerButton::PRIMARY,
+                    PointerButtons::NONE,
+                    sample(110.0, 101),
+                ),
+            )));
         assert_eq!(terminal.get(), 1, "Up remains synchronous");
-        host.set_pointer_resampling(host.primary_window(), PointerResampling::Disabled)
+        t.platform()
+            .set_pointer_resampling(PointerResampling::Disabled)
             .expect("terminal releases policy admission");
+        t.finish();
     }
 }
 

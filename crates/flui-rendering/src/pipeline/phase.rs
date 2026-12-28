@@ -96,6 +96,10 @@ pub trait PipelinePhase: sealed::Sealed + 'static {
 // ---------------------------------------------------------------------------
 /// Layout phase: `run_layout` may execute.
 #[derive(Debug, Default, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a phase, with no state"
+)]
 pub struct Layout;
 
 /// Paint phase: `run_paint` may execute.
@@ -104,10 +108,18 @@ pub struct Layout;
 /// `flui_painting::paint::Paint` (the canvas paint style type) that is
 /// re-exported from `flui_rendering::pipeline::*`.
 #[derive(Debug, Default, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a phase, with no state"
+)]
 pub struct PaintPhase;
 
 /// Semantics phase: `run_semantics` may execute.
 #[derive(Debug, Default, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a phase, with no state"
+)]
 pub struct Semantics;
 
 impl sealed::Sealed for Layout {}

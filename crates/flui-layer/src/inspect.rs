@@ -14,8 +14,8 @@
 
 use flui_foundation::inspect::{Fields, Inspect, Level, Shared, Unit, Untyped, Value};
 
-use crate::Layer;
 use crate::track::TrackTime;
+use crate::{Layer, LeaderPart};
 
 impl Inspect for Layer {
     fn kind(&self) -> &'static str {
@@ -43,7 +43,10 @@ impl Inspect for Layer {
             }
             Layer::ClipRRect(layer) => {
                 #[expect(deprecated, reason = "a rounded rectangle has no typed value")]
-                out.value("clip_rrect", Value::Debug(Untyped::new(layer.clip_rrect())));
+                out.value(
+                    "clip_rrect",
+                    Value::Debug(Untyped::new(&layer.clip_rrect())),
+                );
                 out.field("clip_behavior", &layer.clip_behavior());
             }
             Layer::ClipPath(layer) => {
@@ -55,7 +58,7 @@ impl Inspect for Layer {
                 #[expect(deprecated, reason = "a superellipse has no typed value")]
                 out.value(
                     "clip_superellipse",
-                    Value::Debug(Untyped::new(layer.clip_superellipse())),
+                    Value::Debug(Untyped::new(&layer.clip_superellipse())),
                 );
                 out.field("clip_behavior", &layer.clip_behavior());
             }
@@ -101,12 +104,21 @@ impl Inspect for Layer {
             Layer::Leader(layer) => {
                 out.field("link", &layer.link());
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
+                out.field("size", &layer.size()).unit(Unit::LogicalPx);
+                if let Some(parts) = layer.parts() {
+                    out.field("start", &parts.start.rect).unit(Unit::LogicalPx);
+                    out.field("start_direction", &parts.start.direction);
+                    out.field("end", &parts.end.rect).unit(Unit::LogicalPx);
+                    out.field("end_direction", &parts.end.direction);
+                }
             }
             Layer::Follower(layer) => {
                 out.field("link", &layer.link());
                 out.field("target_offset", &layer.target_offset())
                     .unit(Unit::LogicalPx);
                 out.field("show_when_unlinked", &layer.show_when_unlinked());
+                out.field("leader_part", &layer.leader_part())
+                    .default(&LeaderPart::Whole);
                 out.field("leader_anchor", &layer.leader_anchor())
                     .unit(Unit::Fraction);
                 out.field("follower_anchor", &layer.follower_anchor())

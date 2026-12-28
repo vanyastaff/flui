@@ -297,6 +297,10 @@ impl PaintFragment {
 /// nodes recorded, so a painter that depends on this offset is correct on
 /// the frames it repaints; one that animates repaints every frame anyway.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a box stands at an offset and has a size"
+)]
 pub struct PaintAnchor {
     /// The painting node's origin in the anchor's coordinates; zero for the
     /// anchor itself.
@@ -830,7 +834,13 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         behavior: Clip,
         f: impl FnOnce(&mut Self),
     ) {
-        self.with_clip(PaintClip::RRect { rrect, behavior }, f);
+        self.with_clip(
+            PaintClip::RRect {
+                rrect: rrect.into(),
+                behavior,
+            },
+            f,
+        );
     }
 
     /// Clips everything recorded inside `f` to an arbitrary path

@@ -600,7 +600,7 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
             let _ = writeln!(
                 out,
                 "ClipRRect rrect={} clip={}",
-                fmt_rrect(c.clip_rrect()),
+                fmt_rrect(&c.clip_rrect()),
                 fmt_clip(c.clip_behavior()),
             );
         }

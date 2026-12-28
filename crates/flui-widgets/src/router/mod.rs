@@ -30,6 +30,7 @@ mod handle;
 mod level;
 mod link;
 mod nested;
+mod opening;
 mod outlet;
 mod page_stack;
 mod parked;
@@ -68,7 +69,7 @@ pub use link::{LinkMode, RouteLink};
 pub use nested::Nested;
 pub use outlet::{Outlet, OutletState};
 pub use recheck::Recheck;
-pub use restore::Restore;
+pub use restore::{ParkedRun, ParkedRunError, Restore};
 pub use routable::Routable;
 pub use router::{Router, RouterState};
 pub use scene::{

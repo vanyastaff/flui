@@ -16,10 +16,6 @@
 //! pop itself. A remounted `Outlet` takes its run over; a second `Outlet`
 //! for one run, one of another child type and one under no shell show
 //! nothing.
-//!
-//! The deep link and the system Back run on a `HeadlessHost`: the first
-//! claims the first frame, which `Tester::mount` presents with a second, and
-//! the tester has no verb for a system Back yet.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -29,9 +25,8 @@ use std::time::Duration;
 
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{ChangeNotifier, Listenable, ValueListenable, ValueNotifier};
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::log_capture;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::GlobalKey;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
@@ -445,18 +440,6 @@ fn open_laid_out(stack: Vec<AppRoute>, layout: u8) -> (Tester, Rc<Seen>, Rc<Valu
     (t, seen, rebuild)
 }
 
-/// A host showing a Router opened on `stack`.
-fn open_on_host(stack: Vec<AppRoute>) -> (HeadlessHost, Rc<Seen>) {
-    let seen = Rc::new(Seen::default());
-    let router = Router::new(AppRoute::Home, pages(&seen)).restore(Restore::new(stack));
-    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-    host.attach(&router).expect("a fresh window");
-    for _ in 0..10 {
-        let _ = host.pump(FRAME);
-    }
-    (host, seen)
-}
-
 /// A popup that shows a square.
 fn popup() -> PopupRoute<()> {
     PopupRoute::new(|_ctx, _animation, _secondary| SizedBox::new(10.0, 10.0).boxed())
@@ -556,9 +539,9 @@ fn a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame() {
     let seen = Rc::new(Seen::default());
     let router =
         Router::from_location("/settings/privacy", pages(&seen)).expect("a location that parses");
-    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-    host.attach(&router).expect("a fresh window");
-    let _ = host.pump(FRAME);
+    let window = TestWindow::new(WindowSpec::new(200, 200));
+    // One frame: the window has no agent, which would take a second.
+    let t = Tester::mount_unobserved(router, window);
     assert_eq!(seen.outer_pages(), 2);
     assert_eq!(seen.inner_pages(), 2);
     assert!(seen.built(&SettingsRoute::Index));
@@ -571,6 +554,7 @@ fn a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame() {
             settings(SettingsRoute::Privacy)
         ]
     );
+    t.finish();
 }
 
 #[test]
@@ -652,19 +636,13 @@ fn a_router_pop_takes_a_popup_on_the_outlets_navigator_first() {
 
 #[test]
 fn back_pops_the_run_top_entry() {
-    let (mut host, seen) = open_on_host(vec![
+    let (mut t, seen, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let window = host.primary_window();
-    let settle = |host: &mut HeadlessHost| {
-        for _ in 0..10 {
-            let _ = host.pump(FRAME);
-        }
-    };
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(
         seen.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
@@ -672,8 +650,8 @@ fn back_pops_the_run_top_entry() {
     assert_eq!(seen.outer_pages(), 2, "the shell stays");
     assert_eq!(seen.inner_pages(), 1);
     // The run's last entry leaves with its shell.
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(seen.stack(), [AppRoute::Home]);
     assert_eq!(seen.outer_pages(), 1);
 }
