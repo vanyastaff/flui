@@ -356,8 +356,10 @@ pub mod painting {
     pub use flui_painting::AlignmentDirectional;
     pub use flui_painting::AlignmentGeometry;
     pub use flui_painting::BlurSigma;
+    pub use flui_painting::BoxShadowSide;
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
+    pub use flui_painting::EdgePlacement;
     pub use flui_painting::LiveValue;
     pub use flui_painting::PaintField;
     pub use flui_painting::PaintRecord;
@@ -365,7 +367,6 @@ pub mod painting {
     pub use flui_painting::PaintValue;
     pub use flui_painting::RecordField;
     pub use flui_painting::TextSizing;
-    pub use flui_painting::{BoxShadowSide, EdgePlacement};
     pub use flui_painting::{paint, scene3d, styling, typography};
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;

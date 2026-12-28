@@ -12,7 +12,7 @@ use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp,
-    MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
+    EdgePlacement, MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
 };
 
 pub(crate) fn save_restore_tracks_the_save_count() {
@@ -2266,6 +2266,19 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         (
             "spread",
             shadow(BoxShadowSide::inset(2.0), 4.0, 1.0, 3.0, Color::BLACK),
+        ),
+        (
+            "cut",
+            shadow(
+                BoxShadowSide::Inset {
+                    spread: 0.0,
+                    cut: EdgePlacement::AsRecorded,
+                },
+                4.0,
+                1.0,
+                3.0,
+                Color::BLACK,
+            ),
         ),
         ("silhouette", shadow(inset, 5.0, 1.0, 3.0, Color::BLACK)),
         ("offset", shadow(inset, 4.0, 2.0, 3.0, Color::BLACK)),
