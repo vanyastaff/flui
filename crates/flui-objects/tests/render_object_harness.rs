@@ -9480,23 +9480,26 @@ fn harness_follower_layer_follows_the_newest_claim() {
     ))))
     .with_size(Size::new(300.0, 300.0))
     .run_frame();
-    let mut followed = || {
-        run.pump();
+    let followed = |run: &FrameRun| {
         let tree = run.layer_tree().expect("the follower is painted");
         tree.iter().find_map(|(_, node)| match node.layer() {
             Layer::Follower(follower) => Some(follower.link()),
             _ => None,
         })
     };
-    let vacant = followed();
+    let vacant = followed(&run);
     let older = claims.claim();
-    assert_eq!(followed(), Some(older.link()));
+    run.pump();
+    assert_eq!(followed(&run), Some(older.link()));
     let newer = claims.claim();
-    assert_eq!(followed(), Some(newer.link()));
+    run.pump();
+    assert_eq!(followed(&run), Some(newer.link()));
     drop(newer);
-    assert_eq!(followed(), Some(older.link()), "the older stands");
+    run.pump();
+    assert_eq!(followed(&run), Some(older.link()), "the older stands");
     drop(older);
-    assert_eq!(followed(), vacant, "nothing claims the name");
+    run.pump();
+    assert_eq!(followed(&run), vacant, "nothing claims the name");
 }
 
 /// Under `LeaderClip::Hide` a follower whose leader is scrolled out of the
