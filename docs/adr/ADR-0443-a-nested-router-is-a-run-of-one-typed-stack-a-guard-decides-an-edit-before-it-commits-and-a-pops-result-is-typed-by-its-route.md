@@ -1000,6 +1000,7 @@ pub enum PopOutcome { Popped, Refused }
   `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel` on every host. A
   Router in a live browser is owed
   ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)). The deletion of
+  `register_back` is held by the compiler.
 - §4, `crates/flui-widgets/tests/branches.rs`:
   `a_branch_switch_parks_the_leaving_run_and_restores_it`,
   `a_link_into_a_parked_branch_replaces_its_run`, `a_parked_entry_keeps_its_result`,
