@@ -7,6 +7,10 @@
   drives a `Gesture`.
 - **Superseded-by:** [ADR-0526](ADR-0526-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md) for the clause of §3 that
   every path invokes the same `Intent` only: every path a person has does, and an agent may set the fields the intent opens.
+- **Superseded-by:** [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
+  for §4's clause that labels the revealed control
+  `WidgetsLocalizations::context_menu_button_label(target)` only: it resolves
+  `WidgetsMessages::actions_for(target)`.
 - **Amended:** 2026-10-18 — §1 names `AnchoredDrag`, `PageView` and `RefreshIndicator` as
   behavioural widgets and scroll views whose motion operates nothing as not behavioural.
 - **Amended:** 2026-10-18 — §1 and §4: the single-pointer path may be drawn by a companion widget

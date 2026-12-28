@@ -1,7 +1,31 @@
 # ADR-0548: A render id carries its owner's seal above its count and resolves in no other owner
 
-- **Status:** Proposed (2026-12-27)
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-27
+- **Supersedes:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2 only
+  (`GenSlots` as the one ledger, and a slot's first and last value: a sealed arena keeps a
+  `SealedGenSlots`, mints from its lease's floor and closes a slot at `Count::LAST`), §3 only for
+  the row of the render tree's slab (it holds a `SealedGenSlots` and a resolve compares seal and
+  count), and §1 only for the upper half of a sealed key, which is a seal and a `Count`, not a
+  `Generation`
+- **Supersedes:** [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md) item 1 of its
+  decision only, its `GenSlots` ledger and the generation the ledger holds, with the two lines of
+  "Slots and lease" that repeat them (the ledger is a `SealedGenSlots` that holds a slot's count)
+- **Supersedes:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md)
+  §1 only for a sealed key (63 bits are a seal, a 25-bit `Count` and a 26-bit slot), the
+  context's sentence that a render-backed `AccessibilityNodeId` is the packed `RenderId` (it is
+  the packed `SlotName`), and §2 only for "and `RenderId::from_u64` refuses a synthetic value"
+  (a `RenderId` has no `from_u64`; `SlotName::from_u64` refuses one)
+- **Supersedes:** [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) only for the context's
+  sentence that an `AccessibilityNodeId` is a packed `RenderId` (a render-backed one is the
+  packed `SlotName` of the render object)
+- **Supersedes:** [ADR-0097](ADR-0097-no-process-global-state-gate.md) §2's list of permanent
+  global state only (it gains the seal table of a sealed id domain)
+- **Supersedes:** [ADR-0238](ADR-0238-flui-driver-protocol.md) §4 only for the sentence on a
+  handle's suffix (the suffix is the element's count, where that is not 1)
+- **Supersedes:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
+  §3 only for "`PipelineOwner::new` and `new_with_capacity` take the handle" (`try_new` and
+  `try_new_with_capacity` take it, and the two named there exist in a testing build)
 - **Related:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) (the `GenSlots`
   ledger; its §2 ledger, base and close and the render row of §3 are restated here for a sealed
   arena),
@@ -978,9 +1002,9 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   `crates/flui-cli/README.md`, `crates/flui-driver/ARCHITECTURE.md`). They stay true: a new
   process starts every floor at 0.
 
-**The pairs the accepting change writes.** A proposed record supersedes nothing; each row names
-the old record and the clause a pair of header links covers, and the rest of each section
-stands.
+**The clauses this record supersedes.** Each row names the old record and the clause that the
+pair of header links, `Supersedes` here and `Superseded-by` there, covers; the rest of each
+section stands.
 
 | Superseded | By | For |
 |---|---|---|

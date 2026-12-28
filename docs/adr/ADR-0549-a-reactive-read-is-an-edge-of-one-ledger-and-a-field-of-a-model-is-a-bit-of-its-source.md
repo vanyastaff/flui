@@ -1,7 +1,16 @@
 # ADR-0549: A reactive read is an edge of one ledger, and a field of a model is a bit of its source
 
-- **Status:** Proposed (2026-12-27)
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-27
+- **Supersedes:** [ADR-0074](ADR-0074-realm-scoped-signals.md) §5.2 only for its first two
+  bullets (how a read is recorded and where reader sets are kept); §5.3 only for how a write
+  reaches its readers (the diagram, the first two bullets, the re-entrancy bullet for a read
+  inside a read, and "durably enqueued as one batch" in the unwind bullet); §5.5 in full; §5.10
+  and §8.1 only for the account of how readers are scheduled; and the first Negative of §6
+- **Supersedes:** [ADR-0085](ADR-0085-reactive-core-placement-and-phase-subscribers.md) §2 only
+  for `ReaderSink::subscribe`, which takes a second argument, and for the list of handles in
+  `read_scope`, which gains `FieldSet`, `FieldMask`, `Observable`, `FieldOf`, `Model`,
+  `ModelSender`, `Field`, `ReadSignal` and `Fields`
 - **Related:** [ADR-0074](ADR-0074-realm-scoped-signals.md) (signals: §5.2, §5.3 and §5.5 state
   the rules this record restates for reads), [ADR-0085](ADR-0085-reactive-core-placement-and-phase-subscribers.md)
   (§2 the read contract this record widens by one argument; §4 the phase-typed readers this
@@ -1136,9 +1145,8 @@ finishes in its own change").
   `depend_on_field_takes_its_own_providers_mask`, `inherited_data_field_is_not_partial_eq` and
   `field_mask_erase_is_private`, whose rule moves to the three checks of §1.
 
-**The pairs the accepting change writes.** This record is `Proposed` and supersedes nothing. The
-change that accepts it writes `Supersedes` here and `Superseded-by` on the old record for each
-of these, and no other:
+**The clauses this record supersedes.** Each has its pair of header links, `Supersedes` here and
+`Superseded-by` on the old record, and no other clause does:
 
 - ADR-0074 §5.2, its first two bullets only (how a read is recorded and where reader sets are
   kept). The build-time refusals of §5.2 and its rule that a read outside build subscribes

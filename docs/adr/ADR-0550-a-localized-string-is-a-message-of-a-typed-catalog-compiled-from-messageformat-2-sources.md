@@ -1,7 +1,26 @@
 # ADR-0550: A localized string is a message of a typed catalog compiled from MessageFormat 2 sources
 
-- **Status:** Proposed (2026-12-27)
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-27
+- **Supersedes:** [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
+  §4 only for the item `WidgetsLocalizations` of the row of "Go, with what replaces them" that
+  begins with `LocalizationsDelegate::Resources` (the rest of the row stands)
+- **Supersedes:** [ADR-0020](ADR-0020-transition-modal-route-seam.md) §6 only for the clause that
+  names a barrier by a string of the `WidgetsLocalizations` above the navigator (the barrier
+  resolves `WidgetsMessages::DISMISS` or `DISMISS_MENU` where it is built)
+- **Supersedes:** [ADR-0216](ADR-0216-gesture-alternatives.md) §4 only for the clause that labels
+  the revealed control `WidgetsLocalizations::context_menu_button_label(target)` (it resolves
+  `WidgetsMessages::actions_for(target)`)
+- **Supersedes:** [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
+  §2 only for a locale file: the Restart row's clause on a file the build read and the tool does
+  not parse, and the Process restart row's "Anything else the build's dependency information
+  names" (a locale file is placed at Reassemble; both clauses stand for every other file)
+- **Supersedes:** [ADR-0278](ADR-0278-regional-formats-are-the-unicode-locale-extension-keys.md)
+  §1 only for "`apply_to` adds the formats to `locale` as `u` keywords" (every field but the
+  numeric region); §2 only for its second and fourth sentences, for a number's reader and
+  formatter (a reader of a number depends on `preferred_locales` too, and its formatter is built
+  from parts); and §3 only for the cell "the region of `LC_TIME`" of the Linux row under
+  "Numbering, region" (the Linux host also reports `LC_NUMERIC`'s region as the numeric region)
 - **Related:** [ADR-0028](ADR-0028-design-system-decoupling-contract.md) (the localizations
   substrate lives below both design systems),
   [ADR-0173](ADR-0173-complete-locale-identity-and-resource-selection.md) (the locale a
@@ -1333,8 +1352,8 @@ The change rewrites every record that teaches the trait, so that a search of the
   documentation of `WidgetsApp::localizations_delegates`, which promises that a caller's
   `WidgetsLocalizations` delegate decides the direction.
 
-The pairs the accepting change writes, `Supersedes` here and `Superseded-by` there, each for
-the one clause named:
+The clauses this record supersedes, each with its pair of header links, `Supersedes` here and
+`Superseded-by` there, for the one clause named:
 
 - ADR-0323 §4, in the table "Go, with what replaces them", the item `WidgetsLocalizations` of the
   row that begins with `LocalizationsDelegate::Resources`. The rest of the row stands.

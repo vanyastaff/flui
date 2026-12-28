@@ -2,6 +2,13 @@
 
 - **Status:** Implemented (2026-10-31)
 - **Date:** 2026-10-31
+- **Superseded-by:** [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
+  for §1's sentence "`apply_to` adds the formats to `locale` as `u` keywords" (every field but
+  the numeric region), §2's second and fourth sentences for a number's reader and formatter (a
+  reader of a number depends on `preferred_locales` too, and its formatter is built from parts),
+  and §3's cell "the region of `LC_TIME`" of the Linux row under "Numbering, region" only (the
+  Linux host also reports `LC_NUMERIC`'s region as the numeric region). The rest of each section
+  stands
 - **Related:** [ADR-0172](ADR-0172-host-owned-system-preferences.md)
   (system preferences are a host observation the runtime accepts as one snapshot),
   [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) (recordings mirror every

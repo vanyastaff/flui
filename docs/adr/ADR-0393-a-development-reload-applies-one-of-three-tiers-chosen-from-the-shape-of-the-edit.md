@@ -5,6 +5,11 @@
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md)
   §1, §2 and §7 only, in part: `ReloadEvent`'s two variants, the rule that a reported reload is
   always a reassemble, and the sentence that a restart event arrives with a code patcher's record
+- **Superseded-by:** [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
+  for §2's table of tiers, for a locale file only: the Restart row's clause "a file of one that
+  the build read and the tool does not parse changed" and the Process restart row's "Anything
+  else the build's dependency information names". A locale file is placed at Reassemble; both
+  clauses stand for every other file
 - **Related:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the
   hook that reports a reload);
   [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) (the
