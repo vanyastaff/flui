@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use cursor_icon::CursorIcon;
+use flui_foundation::{IdMint, PressId};
 use flui_native::testing::keyboard_layout;
 use flui_native::testing::x11::run_for;
 use flui_platform::input::keyboard::{
@@ -820,21 +821,42 @@ fn xtest_pointer_buttons_and_wheel_reach_the_window() {
                 PointerEvent::DeviceAdded(_) | PointerEvent::DeviceRemoved(_)
             )
         };
-        let replayed: Vec<String> = recording
+        // A key takes an id of a press too, and this journal holds no key: the presses are the same,
+        // not their numbers.
+        let numbered = |events: Vec<PointerEvent>| -> Vec<String> {
+            let (mint, mut presses) = (IdMint::<PressId>::new(), Vec::new());
+            let mut renamed = |press: PressId| {
+                if let Some((_, name)) = presses.iter().find(|(told, _)| *told == press) {
+                    return *name;
+                }
+                let name = mint.next().expect("a fresh mint");
+                presses.push((press, name));
+                name
+            };
+            let events = events.into_iter().filter(|event| contact(&event));
+            let events = events.map(|event| match event {
+                PointerEvent::Down(down) => PointerEvent::Down(match down.press() {
+                    Some(press) => down.with_press(renamed(press)),
+                    None => down,
+                }),
+                PointerEvent::Up(up) => PointerEvent::Up(match up.press() {
+                    Some(press) => up.with_press(renamed(press)),
+                    None => up,
+                }),
+                other => other,
+            });
+            events.map(|event| format!("{event:?}")).collect()
+        };
+        let replayed = (recording
             .replay()
             .expect("a registry's recording replays")
-            .iter()
-            .filter_map(PlatformInput::as_pointer)
-            .filter(contact)
-            .map(|event| format!("{event:?}"))
-            .collect();
-        let delivered: Vec<String> = delivered
-            .iter()
-            .filter(contact)
-            .map(|event| format!("{event:?}"))
-            .collect();
+            .iter())
+        .filter_map(PlatformInput::as_pointer)
+        .cloned()
+        .collect();
         assert_eq!(
-            replayed, delivered,
+            numbered(replayed),
+            numbered(delivered),
             "the journal replays to what the window delivered"
         );
         crate::native_recording::capture::hold_against_golden(
