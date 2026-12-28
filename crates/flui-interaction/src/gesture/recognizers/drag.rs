@@ -156,7 +156,7 @@ pub struct DragEndDetails {
     pub global_position: Offset<f64>,
     /// Final receiving-node position.
     pub local_position: Offset<f64>,
-    /// The press of the contact that ended the drag, as its host names it; `None` where none did.
+    /// The press of the contact the drag followed last, as its host names it; `None` where none did.
     pub press: Option<flui_foundation::PressId>,
     /// Exact axis component, or the vector magnitude for a free drag.
     /// An unrepresentable free-drag magnitude uses the finite scalar ceiling

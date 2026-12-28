@@ -1073,7 +1073,7 @@ fn a_menu_names_the_key_that_opened_it() {
     assert_eq!(shown(&host).opened_by, None, "no key opened it");
 }
 
-/// A menu names the press of the gesture that opened it: a drag as it starts and ends, a tap of
+/// A menu names the press of the gesture that opened it: a drag as its contact lands, as it starts and as it ends, a tap of
 /// several fingers, whose first contact stands for it, and a tap a region hears.
 ///
 /// Red-check: run one of these callbacks under no press, or take a tap's newest contact.
@@ -1085,7 +1085,15 @@ fn a_menu_names_the_gesture_that_opened_it() {
     let two = MultiTapCount::TWO;
     let opaque = move || GestureDetector::new().behavior(HitTestBehavior::Opaque);
     type Page = Box<dyn Fn(Opener) -> BoxedView>;
-    let cases: [(&str, usize, Page); 4] = [
+    let cases: [(&str, usize, Page); 5] = [
+        (
+            "a drag's contact",
+            1,
+            Box::new(move |opens| {
+                let slot = DragSlot::horizontal().on_down(move |_ctx, _| opens.push());
+                opaque().drag(slot).child(surface()).boxed()
+            }),
+        ),
         (
             "a drag's start",
             1,

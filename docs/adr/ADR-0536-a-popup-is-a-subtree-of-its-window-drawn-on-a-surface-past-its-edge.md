@@ -198,8 +198,9 @@ hands placement to the system.
    application grabs at a time, whatever window it is of: Wayland ends the connection for a second grab
    that is not of the first one's popup. A popup shown again after its page had no area names no press,
    since the compositor answered that one. A menu opened by no press (a timer, a screen reader's
-   action) does not grab. A tap, a double tap, a long press, the start and the end of a drag, a tap
-   of several fingers (its first contact), a tap a `TapRegion` hears and a pointer event name their press. A
+   action) does not grab. A tap, a double tap, a long press, the contact, the start and the end of a drag, a tap
+   of several fingers (its first contact), what a `TapRegion` hears and a pointer event name their press;
+   a movement of a drag, a scale and a force press name none, so a menu opened by one does not grab. A
    key is a press too: the host names it as it goes down (`KeyEvent::press`), and its repeats and its
    release name the same one, since a menu opens at either end; the runtime holds it as the press
    answered while the focus is told of the key. The window system knows it by the key-down, and by its

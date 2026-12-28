@@ -5,5 +5,6 @@
 
 ### Fixed
 
-- **`flui-widgets`**: a menu opened by a drag, a tap of several fingers or a `TapRegion` takes the pointer
-  and the keyboard on X11 and Wayland, so a press in another application closes it (ADR-0536).
+- **`flui-widgets`**: a menu opened as a drag begins or ends, by a tap of several fingers or by a
+  `TapRegion` takes the pointer and the keyboard on X11 and Wayland, so a press in another application
+  closes it (ADR-0536).
