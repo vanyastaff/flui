@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! RenderTree
-//!   └─ nodes: Slab<RenderNode>
+//!   └─ nodes: NodeSlab
 //!        └─ RenderNode::Box(RenderEntry<BoxProtocol>)
 //!             ├─ render_object: Box<dyn RenderObject<P>>  (owned by value, no lock)
 //!             ├─ state: RenderState<BoxProtocol>

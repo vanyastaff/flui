@@ -25,6 +25,9 @@ mod frame_arena;
 #[path = "generation.rs"]
 mod generation;
 
+#[path = "paged.rs"]
+mod paged;
+
 #[path = "slot_index.rs"]
 mod slot_index;
 

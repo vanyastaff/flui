@@ -1,9 +1,10 @@
-//! Storage for the slots of a tree, which grows a page at a time and moves nothing to do it:
-//! [`PagedVec`], and [`PagedSlab`] over it.
+//! Storage for the slots of a tree, which grows a page at a time: [`PagedVec`], and [`PagedSlab`]
+//! over it.
 //!
 //! A `Vec` that doubles holds, just past a doubling, as much empty room as it holds values, and
-//! while it doubles it holds both copies. A tree of seventy thousand elements stood in room for
-//! 131 072. Pages keep the empty room below one page and an index costs one load more.
+//! while it doubles it holds both copies: a tree of seventy thousand elements stood in room for
+//! 131 072. Pages keep the empty room below one page and copy nothing past the first; an index
+//! costs one load more.
 
 use std::fmt;
 use std::ops::{Index, IndexMut};
@@ -18,7 +19,8 @@ const fn split(index: usize) -> (usize, usize) {
     (index / PAGE, index % PAGE)
 }
 
-/// A vector in pages of 256 values. A value keeps its address until it is removed.
+/// A vector in pages of 256 values. Once its page is full a value keeps its address until it is
+/// removed or room is given back.
 ///
 /// The first page grows as a `Vec` does, so a small one pays for what it holds; each later page is
 /// asked for whole.
@@ -90,12 +92,20 @@ impl<T> PagedVec<T> {
     }
 
     /// Drops the values from `len` on, and gives back the pages that leaves empty.
+    ///
+    /// # Panics
+    ///
+    /// With the panic of a value's `Drop`. The vector is then whole, and longer than `len` where
+    /// pages were left to drop.
     pub fn truncate(&mut self, len: usize) {
+        let kept = len.div_ceil(PAGE);
+        while self.pages.len() > kept {
+            drop(self.pages.pop());
+        }
         let (page, place) = split(len);
         if let Some(last) = self.pages.get_mut(page) {
             last.truncate(place);
         }
-        self.pages.truncate(len.div_ceil(PAGE));
     }
 
     /// Gives back the room of the last page and of the list of pages.

@@ -51,7 +51,7 @@ pub(crate) use render_place::RenderPlace;
 ///
 /// ```text
 /// ElementTree {
-///     nodes: PagedSlab<ElementNode>,  // Contiguous storage
+///     nodes: PagedSlab<ElementNode>,  // In pages
 ///     root: Option<ElementId>,   // Root element
 /// }
 /// ```

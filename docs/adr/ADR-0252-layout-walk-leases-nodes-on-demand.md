@@ -8,6 +8,8 @@
   generations are exhausted, instead of panicking after the slot was already freed; removal and
   `clear` take nodes out before any destructor runs, so a panicking one cannot leave a stale id
   resolving or the owner's bookkeeping undone
+- **Revised:** 2026-12-28: §1 and §2: the slots stand in pages, so a tree grows without a copy of its
+  nodes, and a lease reads them through a shared borrow in place of a base pointer
 
 ## Context
 
@@ -30,7 +32,7 @@ parent can hand a clean boundary new constraints.
 
 ## Decision
 
-1. **Own the slot storage.** `RenderTree` keeps nodes in a `NodeSlab`: a `Vec` of slots, each
+1. **Own the slot storage.** `RenderTree` keeps nodes in a `NodeSlab`: a `PagedVec` of slots, each
    `{ occupied: bool, in_flight: Cell<bool>, parent: Cell<Option<RenderId>>,
    index_in_parent: Cell<u16>, state: UnsafeCell<SlotState> }` with
    `enum SlotState { Vacant { next_free: Option<u32> }, Occupied(RenderNode), Retired }`, and a
@@ -62,10 +64,11 @@ parent can hand a clean boundary new constraints.
    the state is read, and that check is all a lease needs; `acquire` checks `Occupied` as a second
    guard. The `slab` dependency leaves `flui-rendering`.
 
-2. **One lease per walk.** `RenderTree::lease(&mut self) -> TreeLease<'_>` takes the slot base
-   pointer once (from `Vec::as_mut_ptr`, so every slot pointer has whole-allocation provenance)
-   and holds the exclusive borrow of the tree for the walk. No `&mut Slab` is formed again until
-   the lease drops, so the Miri objection above cannot arise.
+2. **One lease per walk.** `RenderTree::lease(&mut self) -> TreeLease<'_>` holds the exclusive borrow
+   of the tree for the walk and lends the slots out of it as shared: a header is made of `Cell`s and
+   a bit nothing writes meanwhile, and a node sits in an `UnsafeCell`, so a `&Slot` made while
+   another node's `&mut` is live covers nothing that borrow claims. The Miri objection above was to
+   a `&mut Slab`, which nothing forms until the lease drops.
 
 3. **Acquire along edges.** `TreeLease::acquire(parent, child) -> Result<NodeGuard, RenderError>`:
    resolves `child` with the existing generation check (O(1)), rejects an id whose header
@@ -98,7 +101,7 @@ parent can hand a clean boundary new constraints.
  dirty root R                             dirty root R
    |                                        |
    v  O(subtree) + O(slab)                  v  O(1)
- collect ids -> HashSet                   lease(&mut tree)  -- base ptr taken once
+ collect ids -> HashSet                   lease(&mut tree)  -- slots lent as shared
  resolve ids -> HashMap                     |
  iterate whole slab                         v  per layout_child(parent, child)
  build by_id HashMap                      acquire: resolve gen  -> edge check
@@ -139,7 +142,7 @@ parent can hand a clean boundary new constraints.
 
 ```
  RenderTree
- +-- NodeSlab: Vec<Slot>      base ptr taken ONCE by lease()      id = (index, generation)
+ +-- NodeSlab: PagedVec<Slot>   lent as shared by lease()      id = (index, generation)
        slot i: +-------------------------------+-------------------------------------+
                | occupied, in_flight, parent   | state: UnsafeCell<SlotState>        |
                +-------------------------------+-------------------------------------+
@@ -159,7 +162,7 @@ parent can hand a clean boundary new constraints.
 
 `NodeSlab` is a module of `flui-rendering`, not a crate. Every `unsafe` block carries a `SAFETY:`
 comment naming the lease invariant it relies on: the tree is exclusively borrowed for the lease,
-the slot base pointer outlives no insert or remove, and at most one live `&mut` per slot, enforced
+no slot is emptied while a lease lives, and at most one live `&mut` per slot, enforced
 by `in_flight`. The lease and acquire tests run under the `pipeline::owner` Miri job, including a
 double acquire and a non-child acquire, both of which must be refused.
 

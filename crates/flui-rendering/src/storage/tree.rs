@@ -719,7 +719,7 @@ impl RenderTree {
 // `PipelineOwner`, checked out through exactly one `PipelineCell` on
 // exactly one thread, so there is no cross-thread mutable access left to
 // guard. `Box<dyn RenderObject<P>>` auto-propagates `!Send`/`!Sync` up
-// through `RenderNode`/`Slab<RenderNode>` to `RenderTree` itself -- no
+// through `RenderNode`/`NodeSlab` to `RenderTree` itself -- no
 // `unsafe impl` needed in either direction; Rust's auto-trait
 // non-derivation does the right thing.
 //

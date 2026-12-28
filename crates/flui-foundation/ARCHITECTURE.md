@@ -358,7 +358,7 @@ typed protocol tree rather than this diagnostics representation (ADR-0095).
 | Error handling | `thiserror` + `anyhow` |
 | Identity | `Key` trait + impls |
 | IDs | `Id<T: Marker>` (wgpu-style) |
-| Tree storage | `Slab` with typed IDs |
+| Tree storage | A slab with typed IDs; the element and render trees in pages (`PagedVec`, `PagedSlab`) |
 | Platform channels | `bytes` crate |
 | Binding system | Trait composition; every binding-shaped value is constructed and owned per `UiRuntime`/`AppRuntime`, never process-global |
 

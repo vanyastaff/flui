@@ -1,6 +1,6 @@
 //! Slot storage for the render tree, with a lease for the layout walk.
 //!
-//! A [`NodeSlab`] is a `Vec` of slots with a free list and a [`GenSlots`] ledger beside it, and
+//! A [`NodeSlab`] is a [`PagedVec`] of slots with a free list and a [`GenSlots`] ledger beside it, and
 //! the only place that mints a [`RenderId`] or empties a slot. Each slot has a header (an
 //! occupancy bit, an in-flight bit, the parent link and where it last sat among its siblings, all
 //! outside the `UnsafeCell`) and a state: vacant, occupied by a [`RenderNode`], or retired. The
@@ -21,25 +21,23 @@
 //!
 //! # Lease invariants
 //!
-//! 1. A lease holds the slab's exclusive borrow for its whole life, so nothing inserts, removes or
-//!    reallocates while it exists, every slot pointer stays valid, and neither the ledger nor an
-//!    occupancy bit changes. The lease reads the ledger through a shared borrow split from that
+//! 1. A lease holds the slab's exclusive borrow for its whole life, so nothing inserts or removes
+//!    while it exists, every slot stays in place, and neither the ledger nor an occupancy bit
+//!    changes. The lease reads the slots and the ledger through shared borrows split from that
 //!    exclusive one.
-//! 2. Every slot pointer derives from the one base pointer taken from `Vec::as_mut_ptr`, so each
-//!    carries whole-allocation provenance.
-//! 3. A reference into a slot's node exists only through an [`EnteredNode`]. [`TreeLease::enter`]
+//! 2. A reference into a slot's node exists only through an [`EnteredNode`]. [`TreeLease::enter`]
 //!    makes one only after setting the slot's in-flight bit and refuses a slot whose bit is set,
 //!    and the entry clears the bit when it drops, so at most one entry, and through it at most
 //!    one `&mut RenderNode`, is live per slot.
-//! 4. The headers are read and written through field projections of the raw slot pointer, never
-//!    through a reference to the whole slot, so reading the header of a slot whose node is borrowed
-//!    up the call stack touches no memory that borrow covers.
+//! 3. The state sits in an `UnsafeCell` and the headers outside it, so a `&Slot`, or the shared
+//!    borrow of a page it is reached through, made while the slot's node is borrowed up the call
+//!    stack claims no memory that borrow covers.
 //!
 //! [`Generation::LAST`]: flui_foundation::generation::Generation::LAST
 
 #![expect(
     unsafe_code,
-    reason = "slots are `UnsafeCell`s reached through raw pointers under the invariants in the module docs"
+    reason = "a node is lent out of its `UnsafeCell` under the invariants in the module docs"
 )]
 
 use std::cell::{Cell, UnsafeCell};
@@ -317,7 +315,6 @@ impl NodeSlab {
         TreeLease {
             slots,
             generations,
-            _slab: PhantomData,
         }
     }
 }
@@ -326,9 +323,8 @@ impl NodeSlab {
 /// with no per-walk collection of the subtree. See the module docs for the invariants.
 pub(crate) struct TreeLease<'a> {
     slots: &'a PagedVec<Slot>,
-    /// The slab's ledger, borrowed beside `base` from the lease's exclusive borrow of the slab.
+    /// The slab's ledger, borrowed beside `slots` from the lease's exclusive borrow of the slab.
     generations: &'a GenSlots,
-    _slab: PhantomData<&'a mut NodeSlab>,
 }
 
 /// Why [`TreeLease::enter`] lent no node.
@@ -367,9 +363,9 @@ impl<'tree> TreeLease<'tree> {
         if slot.in_flight.replace(true) {
             return Err(EnterRefusal::InFlight);
         }
-        // SAFETY: the state cell is a field projection of a slot inside the leased allocation
-        // (invariants 1 and 2). The bit was clear and is now set, so no entry of this slot is
-        // live and no reference into its state exists (invariant 3); the `&mut` to the payload
+        // SAFETY: nothing but an entry reaches a state while the lease holds the slab (invariant 1).
+        // The bit was clear and is now set, so no entry of this slot is
+        // live and no reference into its state exists (invariant 2); the `&mut` to the payload
         // taken here becomes the entry's pointer at once.
         let node = unsafe {
             match *slot.state.get() {
@@ -423,8 +419,8 @@ impl EnteredNode<'_, '_> {
     #[inline]
     pub(crate) fn node(&self) -> &RenderNode {
         // SAFETY: the pointer came from the lease, whose slab borrow outlives this entry
-        // (invariant 1), with the allocation's provenance (invariant 2). This entry holds the
-        // slot's in-flight bit, so it is the only way to the node (invariant 3), and `&self`
+        // (invariant 1). This entry holds the
+        // slot's in-flight bit, so it is the only way to the node (invariant 2), and `&self`
         // excludes the `&mut` that `node_mut` lends.
         unsafe { self.node.as_ref() }
     }
