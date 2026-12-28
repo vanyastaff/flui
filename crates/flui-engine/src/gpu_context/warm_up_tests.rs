@@ -1093,7 +1093,7 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
         crate::shaders::FRAGMENT_PROGRAM_PREFIX,
         crate::shaders::FRAGMENT_PROGRAM_TILES_PREFIX,
     ]
-    .map(|prefix| prefix.wgsl());
+    .map(crate::shaders::ShaderText::wgsl);
     compiled.retain(|text| !modules.iter().any(|module| text.starts_with(&**module)));
     let texts: rustc_hash::FxHashSet<_> = compiled.iter().collect();
     assert_eq!(compiled.len(), texts.len(), "a shader compiled twice");

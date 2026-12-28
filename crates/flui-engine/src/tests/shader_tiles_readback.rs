@@ -194,6 +194,11 @@ fn a_shaded_path_blends_under_every_mode_by_the_coverage_of_its_tiles() {
     for (name, shader) in flat(source) {
         for below in [Color::rgb(200, 120, 60), Color::rgba(200, 120, 60, 150)] {
             for mode in ALL_BLEND_MODES {
+                // What the mode makes where the path covers a pixel whole, which the target
+                // stores before the coverage weighs it.
+                let [over, under] = [1.0, 0.0].map(|share| {
+                    coverage_correct(mode, source, below, share).map(|channel| channel.min(1.0))
+                });
                 let paint = Paint::fill(Color::WHITE)
                     .with_shader(shader.clone())
                     .with_blend_mode(mode);
@@ -205,15 +210,15 @@ fn a_shaded_path_blends_under_every_mode_by_the_coverage_of_its_tiles() {
                 });
                 for (at, (drawn, share)) in drawn.iter().zip(&share).enumerate() {
                     let share = f32::from(share[3]) / 255.0;
-                    let expected = coverage_correct(mode, source, below, share);
+                    let expected: [f32; 4] = std::array::from_fn(|channel| {
+                        255.0 * (under[channel] + share * (over[channel] - under[channel]))
+                    });
                     for channel in 0..4 {
-                        let stored = expected[channel].min(1.0) * 255.0;
-                        let away = (f32::from(drawn[channel]) - stored).abs();
+                        let away = (f32::from(drawn[channel]) - expected[channel]).abs();
                         assert!(
                             away <= 3.0,
                             "{name}, {mode:?} over {below:?}: pixel {at}, covered {share}, is \
-                             {drawn:?} and not {:?}",
-                            expected.map(|channel| channel * 255.0),
+                             {drawn:?} and not {expected:?}",
                         );
                     }
                 }
