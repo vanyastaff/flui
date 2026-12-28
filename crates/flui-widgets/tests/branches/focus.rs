@@ -1,0 +1,189 @@
+//! Where the focus goes as [`Branches`] shows another branch.
+
+use flui_interaction::focus::FocusNode;
+use flui_testing::scenario::Tester;
+
+use super::*;
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum HomeRoute {
+    #[nest("/", branches)]
+    Tabs(Nested<HomeTab>),
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum HomeTab {
+    #[nest("/")]
+    Feed(Nested<TabPage>),
+    #[nest("/search")]
+    Search(Nested<TabPage>),
+    /// Its pages hold nothing that takes the focus.
+    #[nest("/empty")]
+    Empty(Nested<TabPage>),
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum TabPage {
+    #[route("/")]
+    Index,
+    #[route("/detail")]
+    Detail,
+}
+
+/// The nodes of the application, by where they stand.
+#[derive(Clone)]
+struct Nodes {
+    bar: Rc<FocusNode>,
+    feed: [Rc<FocusNode>; 2],
+    detail: Rc<FocusNode>,
+    search: [Rc<FocusNode>; 2],
+}
+
+impl Nodes {
+    fn new() -> Self {
+        let node = FocusNode::with_debug_label;
+        Self {
+            bar: node("bar"),
+            feed: [node("feed 1"), node("feed 2")],
+            detail: node("detail"),
+            search: [node("search 1"), node("search 2")],
+        }
+    }
+
+    /// Which of them holds the focus.
+    fn focused(&self) -> Option<&str> {
+        let nodes = [&self.bar, &self.detail];
+        let mut nodes = nodes.into_iter().chain(&self.feed).chain(&self.search);
+        nodes
+            .find(|node| node.has_primary_focus())
+            .and_then(|node| node.debug_label())
+    }
+}
+
+fn field(node: &Rc<FocusNode>) -> BoxedView {
+    Focus::new(SizedBox::new(40.0, 20.0))
+        .focus_node(Rc::clone(node))
+        .boxed()
+}
+
+fn fields(nodes: &[Rc<FocusNode>]) -> BoxedView {
+    Column::new(nodes.iter().map(field).collect::<Vec<_>>()).boxed()
+}
+
+struct Home {
+    tester: Tester,
+    router: RouterHandle<HomeRoute>,
+    nodes: Nodes,
+}
+
+impl Home {
+    /// The feed's page, with a tab bar above the branches.
+    fn open() -> Self {
+        let nodes = Nodes::new();
+        let held: Rc<RefCell<Option<RouterHandle<HomeRoute>>>> = Rc::default();
+        let (shown, all) = (Rc::clone(&held), nodes.clone());
+        let feed = HomeTab::Feed(Nested::new(TabPage::Index));
+        let router = Router::new(
+            HomeRoute::Tabs(Nested::new(feed)),
+            move |_: &HomeRoute, ctx: &dyn BuildContext| {
+                *shown.borrow_mut() = Router::<HomeRoute>::of(ctx).ok();
+                let nodes = all.clone();
+                let branches = Branches::new(move |tab: &HomeTab, _| {
+                    let nodes = nodes.clone();
+                    let tab = tab.clone();
+                    Outlet::new(move |page: &TabPage, _| match (&tab, page) {
+                        (HomeTab::Empty(_), _) => SizedBox::shrink().boxed(),
+                        (_, TabPage::Detail) => field(&nodes.detail),
+                        (HomeTab::Feed(_), TabPage::Index) => fields(&nodes.feed),
+                        (HomeTab::Search(_), TabPage::Index) => fields(&nodes.search),
+                    })
+                    .boxed()
+                });
+                Column::new((field(&all.bar), Expanded::new(branches))).boxed()
+            },
+        );
+        let mut tester = Tester::mount(router);
+        tester.settle();
+        let router = held.take().expect("the page read its router");
+        Self {
+            tester,
+            router,
+            nodes,
+        }
+    }
+
+    fn focus(&mut self, node: impl Fn(&Nodes) -> &Rc<FocusNode>) {
+        node(&self.nodes).request_focus();
+        self.tester.settle();
+    }
+
+    /// What has the focus once `location` is shown.
+    fn go(&mut self, location: &str) -> Option<&str> {
+        self.router.go(location).expect("the location is known");
+        self.tester.settle();
+        self.nodes.focused()
+    }
+
+    fn press(&mut self, keys: &str) -> Option<&str> {
+        self.tester.press_keys(&[keys]);
+        self.tester.settle();
+        self.nodes.focused()
+    }
+}
+
+#[test]
+fn a_branch_that_comes_back_has_the_focus_it_had() {
+    let mut home = Home::open();
+    home.focus(|nodes| &nodes.feed[1]);
+
+    assert_eq!(
+        home.go("/search"),
+        Some("search 1"),
+        "as a pushed page does"
+    );
+    home.focus(|nodes| &nodes.search[1]);
+    assert_eq!(home.go("/"), Some("feed 2"));
+    assert_eq!(home.go("/search"), Some("search 2"));
+
+    assert_eq!(home.go("/empty"), None, "nothing there takes it");
+    assert_eq!(home.go("/"), Some("feed 2"), "and it is not lost");
+    home.tester.finish();
+}
+
+#[test]
+fn a_focus_outside_the_branches_stays_as_they_switch() {
+    let mut home = Home::open();
+    assert_eq!(home.go("/search"), None, "nothing had it");
+    assert_eq!(home.go("/"), None);
+
+    home.focus(|nodes| &nodes.feed[1]);
+    home.focus(|nodes| &nodes.bar);
+    assert_eq!(home.go("/search"), Some("bar"));
+    assert_eq!(home.go("/"), Some("bar"));
+    home.tester.finish();
+}
+
+/// A page that came to the branch while it was out of sight covers the one the
+/// user left, so it has the focus.
+#[test]
+fn a_page_new_in_a_branch_that_comes_back_takes_the_focus() {
+    let mut home = Home::open();
+    home.focus(|nodes| &nodes.feed[1]);
+    home.go("/search");
+
+    assert_eq!(home.go("/detail"), Some("detail"));
+    assert_eq!(home.router.pop(), Ok(true));
+    home.tester.settle();
+    assert_eq!(home.nodes.focused(), Some("feed 2"));
+    home.tester.finish();
+}
+
+#[test]
+fn tab_goes_from_a_branch_to_what_is_around_it() {
+    let mut home = Home::open();
+    home.focus(|nodes| &nodes.feed[1]);
+    assert_eq!(home.press("Tab"), Some("bar"));
+    assert_eq!(home.press("Tab"), Some("feed 1"));
+    assert_eq!(home.press("Shift+Tab"), Some("bar"));
+    home.tester.finish();
+}
