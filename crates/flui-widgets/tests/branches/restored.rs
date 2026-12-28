@@ -235,9 +235,8 @@ fn a_restored_parked_run_leaves_with_its_branched_run() {
                 Guard::Allow
             }
         });
-        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-        host.attach(&router).expect("a fresh window");
-        let _ = host.pump(FRAME);
+        let window = TestWindow::new(WindowSpec::new(200, 200));
+        let _t = Tester::mount_unobserved(router, window);
         let router = read.take().expect("a page was built");
         router.save().parked().len()
     };

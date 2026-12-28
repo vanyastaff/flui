@@ -356,7 +356,7 @@ impl<R: Routable> std::fmt::Debug for ParkedRun<R> {
         f.debug_struct("ParkedRun")
             .field("at", &self.at)
             .field("depth", &self.depth)
-            .field("entries", &paths(self.entries().iter()))
+            .field("entries", &paths(self.holds.routes.0.iter()))
             .field("run_starts", &self.run_starts())
             .field("parked", &self.parked())
             .finish()

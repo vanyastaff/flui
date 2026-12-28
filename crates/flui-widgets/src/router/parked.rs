@@ -544,7 +544,7 @@ pub(super) fn branched_run<R: Routable>(
     // Whether the entry at `place` is in one run with the shown one `below` it.
     let continues = |below: usize, place: usize| {
         let apart = (below + 1..=place).filter_map(|place| starts.at(place));
-        !apart.min().is_some_and(|apart| apart <= depth)
+        apart.min().is_none_or(|apart| apart > depth)
             && in_one_run(&routes[place], &routes[below], depth)
     };
     if shown(0..at)
@@ -632,8 +632,9 @@ impl LevelRoutes {
             routes.0.push(value(route));
         }
         let mut starts = Vec::new();
-        for RunStart { at, depth } in self.changes {
-            let depth = depth - above;
+        for change in self.changes {
+            let at = change.at();
+            let depth = change.depth() - above;
             // Of another variant or prefix, it starts a run in any case.
             if in_one_run(&routes.0[at], &routes.0[at - 1], depth) {
                 starts.push(RunStart::new(at, depth));

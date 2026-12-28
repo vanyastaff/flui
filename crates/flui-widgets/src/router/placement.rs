@@ -185,12 +185,11 @@ impl<R: Routable> RouterShared<R> {
         while let Some(child) = value.child() {
             let depth = runs.len();
             let theirs = below.and_then(|below| below.runs.get(depth).copied());
-            let continued = match held.get(depth) {
-                Some(&run) => theirs == Some(run),
-                None => {
-                    let apart = starts.is_some_and(|starts| depth + 1 >= starts);
-                    !apart && under.is_some_and(|under| value.continues(under))
-                }
+            let continued = if let Some(&run) = held.get(depth) {
+                theirs == Some(run)
+            } else {
+                let apart = starts.is_some_and(|starts| depth + 1 >= starts);
+                !apart && under.is_some_and(|under| value.continues(under))
             };
             under = under.filter(|_| continued).and_then(NestedValue::child);
             let run = held.get(depth).copied().or(theirs.filter(|_| continued));
