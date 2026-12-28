@@ -16,6 +16,7 @@ use flui_foundation::geometry::{Matrix4, Rect};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 
 mod blur;
+mod border_band;
 mod box_shadow;
 mod clip_box;
 mod command;
@@ -29,6 +30,7 @@ mod paragraph;
 mod payload;
 
 pub use blur::BlurSigma;
+pub use border_band::BorderBand;
 pub use box_shadow::{BoxShadowSide, EdgePlacement};
 pub(crate) use clip_box::ClipBox;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};

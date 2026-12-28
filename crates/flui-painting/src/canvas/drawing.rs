@@ -15,8 +15,8 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Re
 
 use super::Canvas;
 use crate::display_list::{
-    BlendMode, ColorFilter, DrawOp, FilterQuality, ImageRegionPlacement, ImageRepeat, NestedRRects,
-    Paint, PointMode, TextureId,
+    BlendMode, BorderBand, ColorFilter, DrawOp, FilterQuality, ImageRegionPlacement, ImageRepeat,
+    NestedRRects, Paint, PointMode, TextureId,
 };
 use crate::display_list::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
 
@@ -342,6 +342,11 @@ impl Canvas {
             rrects,
             paint,
         });
+    }
+
+    /// Draws the band of a border whose sides differ.
+    pub(crate) fn draw_border(&mut self, band: BorderBand) {
+        self.record_with(band, |band| DrawOp::Border { band });
     }
 
     /// Draws a sequence of points with the specified mode.

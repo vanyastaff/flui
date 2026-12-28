@@ -103,6 +103,9 @@ lyon_tessellation = { version = "1.0.23" }
 # Math for GPU rendering — GPU uploads and serialization need the optional integrations here.
 glam = { workspace = true, features = ["bytemuck", "serde"] }
 
+# A border's four colours as half floats in one instance.
+half = { workspace = true }
+
 # === Utilities ===
 smallvec = { workspace = true }
 thiserror = { workspace = true }
