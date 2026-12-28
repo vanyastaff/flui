@@ -10,6 +10,7 @@
 use std::rc::Rc;
 
 use flui_interaction::focus::FocusNode;
+use flui_painting::typography::TextAlign;
 use flui_platform::text::store::TextInputOptions;
 use flui_view::prelude::*;
 
@@ -48,6 +49,10 @@ pub struct TextFormFieldConfig {
     pub force_error_text: Option<String>,
     /// Whether every character shows as a bullet.
     pub obscure_text: bool,
+    /// How each line of the input is aligned.
+    pub text_align: TextAlign,
+    /// Whether the input takes no edit.
+    pub read_only: bool,
     /// How many lines the input shows.
     pub lines: FieldLines,
     /// What the field asks of the input method.
@@ -67,6 +72,8 @@ impl std::fmt::Debug for TextFormFieldConfig {
             .field("enabled", &self.enabled)
             .field("autovalidate_mode", &self.autovalidate_mode)
             .field("obscure_text", &self.obscure_text)
+            .field("text_align", &self.text_align)
+            .field("read_only", &self.read_only)
             .field("lines", &self.lines)
             .finish_non_exhaustive()
     }
@@ -97,6 +104,8 @@ impl TextFormFieldConfig {
             autovalidate_mode: AutovalidateMode::Disabled,
             force_error_text: None,
             obscure_text: false,
+            text_align: TextAlign::Start,
+            read_only: false,
             lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             focus_node: None,
@@ -120,6 +129,10 @@ pub struct TextFormFieldInput {
     pub autofocus: bool,
     /// Whether every character shows as a bullet.
     pub obscure_text: bool,
+    /// How each line of the input is aligned.
+    pub text_align: TextAlign,
+    /// Whether the input takes no edit.
+    pub read_only: bool,
     /// How many lines the input shows.
     pub lines: FieldLines,
     /// What the field asks of the input method.
@@ -221,6 +234,8 @@ impl TextFormFieldCore {
         let enabled = config.enabled;
         let autofocus = config.autofocus;
         let obscure_text = config.obscure_text;
+        let text_align = config.text_align;
+        let read_only = config.read_only;
         let lines = config.lines;
         let text_input = config.text_input;
         let focus_node = config.focus_node.clone();
@@ -234,6 +249,8 @@ impl TextFormFieldCore {
                 enabled,
                 autofocus,
                 obscure_text,
+                text_align,
+                read_only,
                 lines,
                 text_input,
                 focus_node: focus_node.clone(),

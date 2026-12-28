@@ -178,9 +178,8 @@ impl State {
             } = self.dimension_policy
             {
                 debug_assert!(
-                    viewport_fraction > 0.0,
-                    "BUG: DimensionChangePolicy::KeepFractionalPage.viewport_fraction \
-                     must be > 0.0"
+                    viewport_fraction.is_finite() && viewport_fraction > 0.0,
+                    "BUG: set_dimension_policy admitted an unusable viewport_fraction"
                 );
                 // The three-way branch on the *old* dimension:
                 // never established (null) is handled entirely by this
@@ -408,13 +407,12 @@ pub enum DimensionChangePolicy {
     /// deferred pieces.
     ///
     /// `viewport_fraction` is the fraction of the viewport one logical page
-    /// occupies (`1.0` = one page per viewport). Must be `> 0.0` —
-    /// `flui-widgets`' `PageController` asserts this at its own construction, but
-    /// `set_dimension_policy`'s caller is responsible when constructing this
-    /// policy directly (checked with a `debug_assert!` in the recompute).
+    /// occupies (`1.0` = one page per viewport). It must be finite and above
+    /// zero, and `initial_page` finite: `set_dimension_policy` refuses this
+    /// policy otherwise.
     KeepFractionalPage {
         /// Fraction of the viewport one logical page occupies. Must be
-        /// `> 0.0`.
+        /// finite and `> 0.0`.
         viewport_fraction: f64,
         /// The page to seed `pixels` from on the very first
         /// `apply_viewport_dimension` call. `None` leaves `pixels`
@@ -742,7 +740,28 @@ impl ScrollPosition {
 
     /// Sets how a future `apply_viewport_dimension` call reconciles `pixels`
     /// when the viewport's dimension changes. See [`DimensionChangePolicy`].
+    ///
+    /// A [`DimensionChangePolicy::KeepFractionalPage`] whose
+    /// `viewport_fraction` isn't a finite number above zero, or whose
+    /// `initial_page` isn't finite, would turn `pixels` into NaN or infinity.
+    /// It is refused with a warning, and the policy before it stays.
     pub fn set_dimension_policy(&self, policy: DimensionChangePolicy) {
+        if let DimensionChangePolicy::KeepFractionalPage {
+            viewport_fraction,
+            initial_page,
+        } = policy
+        {
+            let usable_fraction = viewport_fraction.is_finite() && viewport_fraction > 0.0;
+            if !usable_fraction || initial_page.is_some_and(|page| !page.is_finite()) {
+                tracing::warn!(
+                    viewport_fraction,
+                    ?initial_page,
+                    "refused a page-keeping scroll policy whose fraction isn't finite and above \
+                     zero, or whose initial page isn't finite"
+                );
+                return;
+            }
+        }
         self.inner.state.borrow_mut().dimension_policy = policy;
     }
 
@@ -752,9 +771,10 @@ impl ScrollPosition {
     /// dimension to recompute `pixels` against. Returns `true` if the
     /// overwrite took effect.
     ///
-    /// A no-op (returns `false`) when the policy isn't `KeepFractionalPage`,
-    /// the viewport isn't currently collapsed, or — the guard that keeps this
-    /// method's name honest — there is no page *already* cached to overwrite:
+    /// A no-op (returns `false`) when `page` isn't finite, the policy isn't
+    /// `KeepFractionalPage`, the viewport isn't currently collapsed, or there
+    /// is no page *already* cached to overwrite (the guard that keeps this
+    /// method's name honest):
     /// this method replaces an existing cache entry, it never establishes one
     /// from nothing. In practice a genuinely collapsed `KeepFractionalPage`
     /// position always has one already (every branch of
@@ -777,6 +797,9 @@ impl ScrollPosition {
     /// case.
     #[must_use]
     pub fn set_cached_page_while_collapsed(&self, page: f64) -> bool {
+        if !page.is_finite() {
+            return false;
+        }
         let mut state = self.inner.state.borrow_mut();
         if !matches!(
             state.dimension_policy,

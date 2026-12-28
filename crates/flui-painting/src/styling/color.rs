@@ -320,19 +320,20 @@ impl Color {
     /// ```
     #[inline]
     pub fn from_hex(hex: &str) -> Result<Self, ParseColorError> {
-        let hex = hex.trim_start_matches('#');
-
-        match hex.len() {
-            6 => {
-                let rgb = u32::from_str_radix(hex, 16).map_err(|_| ParseColorError::InvalidHex)?;
-                Ok(Self::from_argb((0xFF << 24) | rgb))
-            }
-            8 => {
-                let argb = u32::from_str_radix(hex, 16).map_err(|_| ParseColorError::InvalidHex)?;
-                Ok(Self::from_argb(argb))
-            }
-            _ => Err(ParseColorError::InvalidLength),
+        let hex = hex.strip_prefix('#').unwrap_or(hex);
+        if !matches!(hex.len(), 6 | 8) {
+            return Err(ParseColorError::InvalidLength);
         }
+        // `from_str_radix` takes a leading `+` as well.
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ParseColorError::InvalidHex);
+        }
+        let value = u32::from_str_radix(hex, 16).map_err(|_| ParseColorError::InvalidHex)?;
+        Ok(Self::from_argb(if hex.len() == 6 {
+            (0xFF << 24) | value
+        } else {
+            value
+        }))
     }
 
     /// A Display P3 colour (sRGB transfer, D65 white), kept outside sRGB as extended-range

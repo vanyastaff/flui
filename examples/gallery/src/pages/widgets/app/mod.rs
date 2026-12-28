@@ -2,6 +2,7 @@
 
 use crate::page::{Family, Page};
 
+mod inherited_theme_capture;
 mod keep_screen_on;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
@@ -10,4 +11,4 @@ pub(super) const FAMILY: Family = Family {
     pages: PAGES,
 };
 
-const PAGES: &[&Page] = &[&keep_screen_on::PAGE];
+const PAGES: &[&Page] = &[&keep_screen_on::PAGE, &inherited_theme_capture::PAGE];

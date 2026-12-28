@@ -785,10 +785,11 @@ impl TextInputClient {
         }
     }
 
-    /// The window `wire` reaches moved on the screen: the input method hears
-    /// where the caret is now, which its window-local place does not tell.
-    #[cfg(x11_host)]
-    pub(crate) fn window_moved(&self, wire: &dyn TextInputWire) {
+    /// The surface `wire` is in moved, on the screen or on the window's content: the
+    /// input method hears where the caret is now, which its window-local place does
+    /// not tell.
+    #[cfg(linux_host)]
+    pub(crate) fn surface_moved(&self, wire: &dyn TextInputWire) {
         if self.serves(wire) {
             self.resend_caret();
         }

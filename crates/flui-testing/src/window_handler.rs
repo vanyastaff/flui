@@ -55,6 +55,10 @@ pub enum HandlerCall {
     PopupSurfaceChanged(PopupId, PopupSurfaceChange),
     /// [`WindowHandler::back_requested`].
     BackRequested,
+    /// [`WindowHandler::location_requested`], with the target location.
+    LocationRequested(String),
+    /// [`WindowHandler::back_gesture`], with the gesture event.
+    BackGesture(flui_platform::BackGestureEvent),
 }
 
 impl HandlerCall {
@@ -82,6 +86,8 @@ impl PartialEq for HandlerCall {
             (Self::PopupSurfaceChanged(id, a), Self::PopupSurfaceChanged(of, b)) => {
                 id == of && std::mem::discriminant(a) == std::mem::discriminant(b)
             }
+            (Self::LocationRequested(a), Self::LocationRequested(b)) => a == b,
+            (Self::BackGesture(a), Self::BackGesture(b)) => a == b,
             (Self::StateChanged, Self::StateChanged)
             | (Self::CloseRequested, Self::CloseRequested)
             | (Self::Closed, Self::Closed)
@@ -102,6 +108,8 @@ struct Reactions {
     closed: Option<Reaction<(), ()>>,
     surface_changed: Option<Reaction<SurfaceChange, ()>>,
     back_requested: Option<Reaction<(), ()>>,
+    location_requested: Option<Reaction<String, ()>>,
+    back_gesture: Option<Reaction<flui_platform::BackGestureEvent, ()>>,
     popup_input: Option<Reaction<(PopupId, PlatformInput), DispatchEventResult>>,
     popup: Option<Reaction<(PopupId, PopupEvent), ()>>,
     popup_surface: Option<Reaction<(PopupId, PopupSurfaceChange), ()>>,
@@ -321,6 +329,23 @@ impl WindowHandler for RecordingWindowHandler {
             &reactions.back_requested
         }) {
             reaction(());
+        }
+    }
+
+    fn location_requested(&self, location: String) {
+        if let Some(reaction) = self.record(
+            HandlerCall::LocationRequested(location.clone()),
+            |reactions| &reactions.location_requested,
+        ) {
+            reaction(location);
+        }
+    }
+
+    fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
+        if let Some(reaction) = self.record(HandlerCall::BackGesture(event), |reactions| {
+            &reactions.back_gesture
+        }) {
+            reaction(event);
         }
     }
 }

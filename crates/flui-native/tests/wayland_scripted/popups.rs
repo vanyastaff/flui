@@ -6,20 +6,25 @@ use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::PopupId;
-use flui_foundation::geometry::{DeviceSize, Point, Rect, Size};
-use flui_native::testing::wayland::{present_popup, run_for};
-use flui_native::testing::wayland_compositor::{AskedPopup, Ended, Offer, Step};
+use flui_foundation::geometry::{DeviceSize, Offset, Point, Rect, Size};
+use flui_foundation::{PopupId, PressId};
+use flui_native::Platform as _;
+use flui_native::testing::wayland::{present_popup, run_for, text_store_host};
+use flui_native::testing::wayland_compositor::{AskedPopup, Ended, KEY_A, Offer, Step};
+use flui_platform::input::keyboard::{KeyPress, KeyState};
 use flui_platform::input::pointer::PointerEvent;
+
 use flui_platform::popup::{
     NoFit, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent,
     PopupGeneration, PopupPage, PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
+use flui_platform::text::store::TextStore;
 use flui_platform::{
     CloseDecision, PlatformInput, WindowCapability, WindowCommand, WindowExtent, WindowOptions,
 };
+use flui_testing::text_store_kit::InMemoryTextStore;
 use flui_testing::window_commands::AdmitAndApply as _;
-use flui_testing::window_handler::HandlerCall;
+use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use crate::cases::{Session, apply};
 
@@ -494,6 +499,164 @@ pub(crate) fn an_old_shell_keeps_popups_in_the_window() {
         state.capabilities.popups(),
         WindowCapability::Absent(_)
     ));
+    no_errors(&session);
+}
+
+/// The press of each pointer event that began one, in order.
+fn presses(session: &Session) -> Vec<PressId> {
+    (session.handler.calls().into_iter())
+        .filter_map(|call| match call {
+            HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Show popup `id`, which `press` opened.
+fn show_opened_by(session: &Session, id: u64, press: PressId) {
+    let show = PopupShow::new(popup(id), menu(100.0, 50.0)).opened_by(press);
+    let command = PopupCommand::Show(Box::new(show));
+    apply(session, WindowCommand::Popup(command));
+}
+
+/// A menu takes the seat with the serial of the press that opened it, though that press ended and
+/// another came since. One menu of the application does: the compositor would end it for a second
+/// grab beside the first. One no press opened takes nothing.
+///
+/// Red-check: grab with the seat's latest serial, after the first commit, or for each popup.
+pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
+    let session = open(Offer::default().seat(5));
+    let enter = Step::PointerEnter { x: 5.0, y: 6.0 };
+    session.compositor.play(enter);
+    for down in [true, false, true, false] {
+        session.compositor.play(Step::PointerButton { down });
+    }
+    session.turn_until("two presses", |session| presses(session).len() == 2);
+    let pressed = presses(&session);
+    let serials = session.compositor.heard().presses;
+    let grab = |number| asked(&session, number, |_| true).grab;
+
+    show(&session, 1, 1, menu(100.0, 50.0));
+    assert_eq!(grab(0), None, "no press opened it");
+    show_opened_by(&session, 2, pressed[0]);
+    assert_eq!(grab(1), Some(serials[0]));
+    show_opened_by(&session, 3, pressed[1]);
+    assert_eq!(grab(2), None, "beside one that has the seat");
+
+    apply(
+        &session,
+        WindowCommand::Popup(PopupCommand::Close(popup(3))),
+    );
+    apply(
+        &session,
+        WindowCommand::Popup(PopupCommand::Close(popup(2))),
+    );
+    session.heard_until("the end of both", |heard| heard.ended.len() == 2);
+    show_opened_by(&session, 4, pressed[1]);
+    assert_eq!(grab(3), Some(serials[1]), "the seat is free again");
+    no_errors(&session);
+}
+
+/// Two windows of one application with a menu each, both opened by presses that came before either
+/// did: the second grabs nothing, since the compositor would end the connection of both.
+///
+/// Red-check: count the grabs of one window alone.
+pub(crate) fn one_menu_of_the_application_grabs() {
+    let session = open(Offer::default().seat(5));
+    session
+        .compositor
+        .play(Step::PointerEnter { x: 5.0, y: 6.0 });
+    for down in [true, false, true, false] {
+        session.compositor.play(Step::PointerButton { down });
+    }
+    session.turn_until("two presses", |session| presses(session).len() == 2);
+    let pressed = presses(&session);
+    show_opened_by(&session, 1, pressed[0]);
+    assert!(asked(&session, 0, |_| true).grab.is_some());
+
+    let handler = RecordingWindowHandler::new();
+    let window = session
+        .platform
+        .open_window(
+            WindowOptions::default().title("another"),
+            Rc::clone(&handler) as _,
+        )
+        .expect("a window opens");
+    let other = Session {
+        window,
+        handler,
+        ..session
+    };
+    other.compositor.play(Step::Enter(0));
+    other.turn_until("the other window on the screen", |other| {
+        matches!(
+            other.window.state().popup_area,
+            PopupArea::Compositor { .. }
+        )
+    });
+    show_opened_by(&other, 2, pressed[1]);
+    assert_eq!(asked(&other, 1, |_| true).grab, None);
+    no_errors(&other);
+}
+
+/// A menu that grabs has the keyboard of the seat: its keys are its window's, which has them as it
+/// had before.
+///
+/// Red-check: take the keyboard on a popup for one on no window.
+pub(crate) fn the_keys_of_a_menu_that_grabs_are_its_windows() {
+    let session = open(Offer::default().seat(5));
+    let enter = Step::PointerEnter { x: 5.0, y: 6.0 };
+    session.compositor.play(Step::KeyboardEnter);
+    session.compositor.play(enter);
+    session.compositor.play(Step::PointerButton { down: true });
+    session.turn_until("the press", |session| presses(session).len() == 1);
+    show_opened_by(&session, 1, presses(&session)[0]);
+    asked(&session, 0, |asked| asked.grab.is_some());
+    session
+        .compositor
+        .play(Step::KeyboardEnterPopup { popup: 0 });
+    for down in [true, false] {
+        session.compositor.play(Step::Key { code: KEY_A, down });
+    }
+    session.turn_until("the key", |session| session.keys().len() == 2);
+    assert_eq!(
+        session.keys(),
+        [KeyState::Down(KeyPress::First), KeyState::Up]
+    );
+    no_errors(&session);
+}
+
+/// The seat's text input goes with the keyboard to a menu that grabs: what the input method writes
+/// there reaches the window's field, and the caret is told from the corner of the popup's surface.
+///
+/// Red-check: tell the text inputs of no popup, or not where it is.
+pub(crate) fn an_input_method_writes_on_a_popup() {
+    let session = open(Offer::default().seat(5).text_input());
+    let store = InMemoryTextStore::new("");
+    let host = text_store_host(session.window.as_ref());
+    let host = host.expect("the compositor offers text input");
+    host.focus_store(Some(Rc::clone(&store) as Rc<dyn TextStore>));
+    show(&session, 1, 1, menu(100.0, 50.0));
+    asked(&session, 0, |_| true);
+    place(&session, 0, (20, 58, 100, 50));
+    session.turn_until("its place", |session| !events(session).is_empty());
+    let Some((_, PopupEvent::Placed { rect, .. })) = events(&session).pop() else {
+        panic!("the popup has a place");
+    };
+
+    let enter = Step::TextInputEnterPopup { popup: 0 };
+    session.compositor.play(enter);
+    let heard = session.heard_until("the caret", |heard| !heard.carets.is_empty());
+    let from_the_corner =
+        Offset::new(f64::from(SHADOW), f64::from(SHADOW)) - Offset::from(rect.origin());
+    let told = heard
+        .carets
+        .last()
+        .map(|&(x, y)| Offset::new(f64::from(x), f64::from(y)));
+    assert_eq!(told, Some(from_the_corner));
+
+    session.compositor.play(Step::InputMethodWrites("a"));
+    session.turn_until("the text", |_| store.text() == "a");
     no_errors(&session);
 }
 

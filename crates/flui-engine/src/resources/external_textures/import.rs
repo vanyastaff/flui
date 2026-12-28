@@ -1061,7 +1061,8 @@ mod android_hardware_buffer {
             rfu1: 0,
         };
         // SAFETY: `ahb_ptr` is a live `AHardwareBuffer*` whose reference the
-        // producer holds until `ExternalSurface::ended` runs.
+        // producer holds until `ExternalSurface::ended` runs, as the caller of
+        // the `unsafe` `AndroidHardwareBuffer::from_raw_addr` vouched.
         unsafe { AHardwareBuffer_describe(ahb_ptr.cast_const(), &raw mut ahb_desc) };
         let shape = AndroidBufferShape {
             width: ahb_desc.width,

@@ -6,6 +6,7 @@
 //! positions use logical units; device kinds are frozen on contact admission.
 //! Drag and scale payloads remain next to their recognizers.
 
+use flui_foundation::PressId;
 use flui_foundation::geometry::Offset;
 
 use crate::{gesture::Velocity, ids::PointerId};
@@ -33,6 +34,11 @@ pub struct TapDownDetails {
     /// The contact that pressed: the one a later up or cancel of the same
     /// press names
     pub pointer: PointerId,
+
+    /// The press the gesture was recognized from, as the host named it; `None` for one
+    /// no host decoded.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub press: Option<PressId>,
 }
 
 impl TapDownDetails {
@@ -48,6 +54,7 @@ impl TapDownDetails {
             local_position,
             kind: PointerKind::Touch,
             pointer,
+            press: None,
         }
     }
 
@@ -76,6 +83,11 @@ pub struct TapUpDetails {
 
     /// The contact that lifted
     pub pointer: PointerId,
+
+    /// The press the gesture was recognized from, as the host named it; `None` for one
+    /// no host decoded.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub press: Option<PressId>,
 }
 
 impl TapUpDetails {
@@ -91,6 +103,7 @@ impl TapUpDetails {
             local_position,
             kind: PointerKind::Touch,
             pointer,
+            press: None,
         }
     }
 

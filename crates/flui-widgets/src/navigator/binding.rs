@@ -66,6 +66,9 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+use flui_foundation::PressId;
+use flui_view::WriterSource;
+
 use flui_animation::{
     Animation, AnimationController, AnimationError, AnimationRunFuture, Curve, Vsync,
 };
@@ -354,6 +357,9 @@ pub(crate) struct RouteRegistries {
     /// page again only when this moved since it last did, so a push, a pop or
     /// an offstage change rebuilds its transitions and keeps its page.
     page_generation: Cell<u64>,
+    /// Says which press the callback that pushes a route answers. `None` before the navigator is
+    /// mounted.
+    pub(super) writer: RefCell<Option<WriterSource>>,
 }
 
 /// What a route finds when it looks for its page-transition hook at install.
@@ -419,6 +425,7 @@ impl RouteRegistries {
             transition_hooks: RefCell::new(None),
             awaiting_hooks: super::lifecycle::TerminalVec::default(),
             page_generation: Cell::new(0),
+            writer: RefCell::new(None),
         }
     }
 
@@ -490,8 +497,10 @@ impl Drop for RouteRegistries {
         // The hooks own user builders; `AdoptedTransitions` retires each slot on
         // its own, so a panicking builder `Drop` cannot reach the other slot.
         let hooks = self.transition_hooks.get_mut().take();
+        let writer = self.writer.get_mut().take();
         drop((peers, entries, subtrees, modals, pop_pacing));
         drop(hooks);
+        drop(writer);
     }
 }
 
@@ -579,6 +588,12 @@ impl RouteBinding {
         if let Some(entry) = self.entry() {
             entry.set_maintain_state(maintain_state);
         }
+    }
+
+    /// The press the callback that runs now answers: what a route it pushes was opened by.
+    pub(crate) fn answered_press(&self) -> Option<PressId> {
+        let registries = self.active_registries()?;
+        registries.writer.borrow().as_ref()?.answered_press()
     }
 
     /// The navigator's page generation (`RouteRegistries::rebuild_pages`), or

@@ -13,10 +13,14 @@
 //! descent the system Back runs, and a request no
 //! navigator handles is reported unperformed, so the key reaches the host.
 
-use flui_view::element::ElementKind;
-use flui_view::{BoxedView, BuildContext, EventContext, IntoView, StatelessView, View, ViewExt};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use flui_view::prelude::*;
+use flui_view::{BoxedView, EventContext};
 
 use super::navigator::NavigatorHandle;
+use crate::interaction::actions::{Bindings, erased_action};
 use crate::interaction::{Action, ActionOutcome, Actions, BackIntent, DismissIntent};
 
 /// Takes the Back through the presentation's Back root (ADR-0443 §3), as a
@@ -50,7 +54,7 @@ impl Action<DismissIntent> for PopOnDismiss {
 /// (an `ErrorView` in place of a page whose build failed, a page of plain
 /// text) leaves the focus on the route's scope itself, and the key's actions
 /// are looked up from the focused node outward.
-#[derive(Clone)]
+#[derive(Clone, StatefulView)]
 pub(super) struct RouteKeys {
     /// The route is a dismissible modal, so `DismissIntent` pops it.
     pub(super) dismissible: bool,
@@ -58,22 +62,63 @@ pub(super) struct RouteKeys {
     pub(super) scope: BoxedView,
 }
 
-impl View for RouteKeys {
-    fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
-        ElementKind::stateless(self)
+/// The bindings of a route on `navigator`.
+struct RouteBindings {
+    navigator: NavigatorHandle,
+    dismissible: bool,
+    bindings: Bindings,
+}
+
+/// Keeps the route's bindings while what they do is the same: the route is built again as another
+/// comes above it, and new bindings would close the menu that did, which offers the old ones.
+#[derive(Default)]
+pub(super) struct RouteKeysState {
+    bound: RefCell<Option<RouteBindings>>,
+}
+
+impl StatefulView for RouteKeys {
+    type State = RouteKeysState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> RouteKeysState {
+        RouteKeysState::default()
     }
 }
 
-impl StatelessView for RouteKeys {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+impl RouteKeysState {
+    fn bindings(&self, navigator: NavigatorHandle, dismissible: bool) -> Bindings {
+        let held = self.bound.borrow().as_ref().and_then(|bound| {
+            let same = bound.dismissible == dismissible && bound.navigator.is_same(&navigator);
+            same.then(|| Rc::clone(&bound.bindings))
+        });
+        if let Some(held) = held {
+            return held;
+        }
+        let mut own = vec![erased_action::<BackIntent>(PopOnBack(navigator.clone()))];
+        if dismissible {
+            own.push(erased_action::<DismissIntent>(PopOnDismiss(
+                navigator.clone(),
+            )));
+        }
+        let bindings: Bindings = Rc::new(own);
+        let outgoing = self.bound.replace(Some(RouteBindings {
+            navigator,
+            dismissible,
+            bindings: Rc::clone(&bindings),
+        }));
+        drop(outgoing);
+        bindings
+    }
+}
+
+impl ViewState<RouteKeys> for RouteKeysState {
+    fn build(&self, view: &RouteKeys, ctx: &dyn BuildContext) -> impl IntoView {
         // Without a navigator in context there is nothing to pop.
         let Some(navigator) = NavigatorHandle::maybe_of(ctx) else {
-            return self.scope.clone();
+            return view.scope.clone();
         };
-        let mut actions = Actions::new(self.scope.clone()).action(PopOnBack(navigator.clone()));
-        if self.dismissible {
-            actions = actions.action(PopOnDismiss(navigator));
-        }
-        actions.into_view().boxed()
+        let bindings = self.bindings(navigator, view.dismissible);
+        Actions::sharing(bindings, view.scope.clone())
+            .into_view()
+            .boxed()
     }
 }

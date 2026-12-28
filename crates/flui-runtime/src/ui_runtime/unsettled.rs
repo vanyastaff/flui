@@ -69,8 +69,10 @@ impl UiRuntime {
             }
             // A gesture deadline armed and not yet come is its own `Timer` below: a frame before
             // it serves nothing.
-            let has_motion =
-                |presentation: &PresentationState| presentation.gestures().has_pending_motion();
+            let has_motion = |presentation: &PresentationState| {
+                !presentation.closing_requested.get()
+                    && presentation.gestures().has_pending_motion()
+            };
             if self.has_pending_due_work() {
                 // Due work is the runtime's (a task's deadline) or a presentation's (a retry, a
                 // gesture's deadline, a haptic delivery, a hold); it is named for none.

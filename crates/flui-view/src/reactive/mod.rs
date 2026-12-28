@@ -91,7 +91,8 @@ pub use flui_foundation::read_scope::{
 };
 use flui_foundation::trail::{Place, Ran, TRAIL_TARGET, WindowTrail};
 use flui_foundation::{
-    AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, RebuildReason,
+    AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, PressId,
+    RebuildReason,
 };
 use smallvec::SmallVec;
 
@@ -228,6 +229,8 @@ struct Inner {
     /// A refused value's destructor is running: a refusal it causes leaks
     /// its value instead of running another destructor.
     destroying_refused: bool,
+    /// The press whose callback runs now ([`WriterSource::write_for_press`]).
+    answered_press: Option<PressId>,
 }
 
 /// The reactive graph of one `BuildOwner` (one UI runtime). Cheap to clone (an
@@ -546,7 +549,9 @@ impl Reactive {
     ///
     /// # Errors
     ///
-    /// [`SignalError::CreatedDuringBuild`] while an element is building.
+    /// [`SignalError::CreatedDuringBuild`] while an element is building;
+    /// [`SignalError::OwnerClosed`] once the graph has closed with its
+    /// presentation (a clone of this handle can outlive the window).
     pub fn try_signal<T: 'static>(&self, value: T) -> Result<Signal<T>, SignalError> {
         self.alloc(value, None)
             .map(Signal::from_slot)
@@ -558,7 +563,8 @@ impl Reactive {
     /// # Panics
     ///
     /// If called while an element is building (see
-    /// [`SignalError::CreatedDuringBuild`]).
+    /// [`SignalError::CreatedDuringBuild`]), or once the graph has closed (see
+    /// [`SignalError::OwnerClosed`]).
     #[must_use]
     pub fn signal<T: 'static>(&self, value: T) -> Signal<T> {
         match self.try_signal(value) {
@@ -583,7 +589,8 @@ impl Reactive {
     /// [`SignalError::CreatedDuringBuild`] while an element is building;
     /// [`SignalError::Released`] while `owner` is releasing its signals (a
     /// destructor of one of them creating another), since the slot would
-    /// outlive its owner.
+    /// outlive its owner; [`SignalError::OwnerClosed`] once the graph has
+    /// closed with its presentation.
     pub fn try_signal_owned_by<T: 'static>(
         &self,
         owner: ElementId,
@@ -601,8 +608,8 @@ impl Reactive {
     ///
     /// # Panics
     ///
-    /// If called while an element is building, or while `owner` is releasing
-    /// its signals.
+    /// If called while an element is building, while `owner` is releasing its
+    /// signals, or once the graph has closed.
     #[must_use]
     pub fn signal_owned_by<T: 'static>(&self, owner: ElementId, value: T) -> Signal<T> {
         match self.alloc(value, Some(owner)) {

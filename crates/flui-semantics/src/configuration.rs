@@ -2031,7 +2031,11 @@ impl SemanticsConfiguration {
             mine.live_atomic = *live_atomic;
         }
         keep(&mut mine.identifier, identifier.as_ref());
-        keep(&mut mine.value, value.as_ref());
+        // An empty value is no claim, as in `can_absorb`: it conflicts with none, and so it must
+        // not stand in the way of one.
+        if mine.value.as_deref().is_none_or(str::is_empty) && value.is_some() {
+            mine.value.clone_from(value);
+        }
         keep(&mut mine.text_direction, text_direction.as_ref());
         keep(&mut mine.text, text.as_ref());
         keep(&mut mine.heading_level, heading_level.as_ref());

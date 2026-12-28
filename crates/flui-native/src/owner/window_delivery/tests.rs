@@ -41,6 +41,52 @@ fn key() -> PlatformInput {
     ))
 }
 
+/// A host whose default for a key can wait is told once the handler left the key:
+/// at once, or after the running method for a key raised inside it. A key the
+/// handler takes, or one the window's close drops, has no default.
+fn a_keys_default_waits_for_its_answer() {
+    fn dispatch(delivery: &WindowDelivery, done: &Rc<Cell<u32>>) {
+        let PlatformInput::Keyboard(key) = key() else {
+            unreachable!("BUG: a key is a keyboard input");
+        };
+        let done = Rc::clone(done);
+        delivery.dispatch_key(key, Box::new(move || done.set(done.get() + 1)));
+    }
+    for takes in [false, true] {
+        let (delivery, handler) = window();
+        let left = Rc::new(Cell::new(0));
+        let (nested, seen) = (Rc::downgrade(&delivery), Rc::clone(&left));
+        handler.react_to_input(move |event| {
+            if matches!(event, PlatformInput::Ime(_)) {
+                dispatch(&nested.upgrade().expect("live delivery"), &seen);
+                assert_eq!(seen.get(), 0, "it waits for the handler");
+            }
+            let is_key = matches!(event, PlatformInput::Keyboard(_));
+            DispatchEventResult::resolved(false, takes && is_key)
+        });
+        delivery.dispatch_input(ime());
+        assert_eq!(left.get(), u32::from(!takes), "raised inside a method");
+        dispatch(&delivery, &left);
+        assert_eq!(left.get(), 2 * u32::from(!takes), "raised outside of one");
+    }
+
+    let (delivery, handler) = window();
+    let left = Rc::new(Cell::new(0));
+    let (nested, seen) = (Rc::downgrade(&delivery), Rc::clone(&left));
+    handler.react_to_input(move |event| {
+        if matches!(event, PlatformInput::Ime(_)) {
+            let delivery = nested.upgrade().expect("live delivery");
+            delivery.dispatch_close();
+            dispatch(&delivery, &seen);
+        }
+        DispatchEventResult::default()
+    });
+    delivery.dispatch_input(ime());
+    assert_eq!(left.get(), 0, "raised behind the close");
+    dispatch(&delivery, &left);
+    assert_eq!(left.get(), 0, "raised after it");
+}
+
 fn snapshot() -> HandlerCall {
     HandlerCall::Input(PlatformInput::Capabilities(InputCapabilities::UNAVAILABLE))
 }
@@ -633,6 +679,8 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn closed(&self) {}
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
+        fn location_requested(&self, _: String) {}
+        fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
         fn popup_input(
             &self,
@@ -784,6 +832,19 @@ fn the_run_hook_follows_every_run_an_unwinding_one_too() {
     assert_eq!(runs(), 3, "a run that unwinds");
 }
 
+/// A predictive back gesture delivered through `WindowDelivery` reaches the
+/// handler in FIFO order.
+fn a_back_gesture_reaches_the_handler_in_order() {
+    let (delivery, handler) = window();
+    let event = flui_platform::BackGestureEvent::Started {
+        edge: flui_platform::BackGestureEdge::Left,
+        touch_x: 4.0,
+        touch_y: 120.0,
+    };
+    delivery.dispatch_back_gesture(event);
+    assert_eq!(handler.take_calls(), [HandlerCall::BackGesture(event)]);
+}
+
 /// The run hook follows each run whatever it delivered: input alone, a state
 /// change, a surface change, a declined, a failed and an unwound frame, once
 /// each; a run that delivers input and the state change raised inside it ends
@@ -805,6 +866,8 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         fn closed(&self) {}
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
+        fn location_requested(&self, _: String) {}
+        fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
         fn popup_input(
             &self,
@@ -976,6 +1039,10 @@ fn window_handler_obligation_table() {
             a_revision_a_read_published_is_announced_at_the_owners_turn,
         ),
         (
+            "a key's default waits for its answer",
+            a_keys_default_waits_for_its_answer,
+        ),
+        (
             "an input is answered with its own result",
             an_input_is_answered_with_its_own_result,
         ),
@@ -1038,6 +1105,10 @@ fn window_handler_obligation_table() {
         (
             "a clear settles the native window after the release",
             a_clear_settles_the_native_window_after_the_release,
+        ),
+        (
+            "a back gesture reaches the handler in order",
+            a_back_gesture_reaches_the_handler_in_order,
         ),
     ];
     let mut failures = Vec::new();

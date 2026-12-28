@@ -32,6 +32,7 @@ fn whole_text(store: &dyn TextStore) -> String {
 #[derive(Default)]
 struct Platform {
     allowed: RefCell<Vec<bool>>,
+    discards: Cell<usize>,
 }
 
 impl PlatformTextInput for Platform {
@@ -42,7 +43,9 @@ impl PlatformTextInput for Platform {
     fn set_ime_cursor_area(&self, _: Bounds<f64>) {}
     fn set_field_status(&self, _status: flui_platform::text::store::TextStoreStatus) {}
 
-    fn discard_composition(&self) {}
+    fn discard_composition(&self) {
+        self.discards.set(self.discards.get() + 1);
+    }
 }
 
 struct OnDrop(Box<dyn Fn()>);
@@ -1184,4 +1187,344 @@ fn preserving_close_destroys_the_store_and_releases_the_platform() {
     );
     assert_eq!(handle.ensure_open(), Err(TextInputError::Closed));
     drop(owner);
+}
+
+/// A store that runs a callback inside `set_commit_gate` and optionally runs a probe on drop.
+struct GateHookStore {
+    inner: Rc<InMemoryTextStore>,
+    on_gate: RefCell<Option<Box<dyn FnOnce()>>>,
+    _on_drop: Option<OnDrop>,
+}
+
+impl TextStore for GateHookStore {
+    fn status(&self) -> TextStoreStatus {
+        self.inner.status()
+    }
+    fn press_target_at(
+        &self,
+        point: flui_foundation::geometry::Point<f64>,
+    ) -> Result<flui_platform::text::store::PressTarget, TextStoreError> {
+        self.inner.press_target_at(point)
+    }
+    fn request_lock(
+        &self,
+        grant: LockGrant,
+        timing: LockTiming,
+    ) -> Result<LockOutcome, TextStoreError> {
+        self.inner.request_lock(grant, timing)
+    }
+    fn run_deferred_grants(&self) -> usize {
+        self.inner.run_deferred_grants()
+    }
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
+    fn set_commit_gate(&self, gate: CommitGate) {
+        self.inner.set_commit_gate(gate);
+        if let Some(hook) = self.on_gate.borrow_mut().take() {
+            hook();
+        }
+    }
+    fn set_observer(&self, observer: Option<Rc<dyn TextStoreObserver>>) {
+        self.inner.set_observer(observer);
+    }
+}
+
+/// If `set_commit_gate` re-entrantly attaches a superseding client `B` that starts composing,
+/// the superseded outer `attach` must not call `complete_in_place` / `discard_composition` on `B`.
+#[test]
+fn set_commit_gate_reentry_does_not_clobber_superseding_clients_composition() {
+    let (owner, platform) = owner();
+    let handle = owner.handle();
+    let initial = InMemoryTextStore::new("a");
+    handle
+        .attach(TextInputClient::new(initial))
+        .expect("initial attach");
+
+    let superseding = InMemoryTextStore::new("b");
+    let superseding_for_hook = Rc::clone(&superseding);
+    let handle_for_hook = handle.clone();
+    let owner_for_hook = Rc::clone(&owner);
+    let outer_store: Rc<dyn TextStore> = Rc::new(GateHookStore {
+        inner: InMemoryTextStore::new("outer"),
+        on_gate: RefCell::new(Some(Box::new(move || {
+            handle_for_hook
+                .attach(TextInputClient::new(superseding_for_hook))
+                .expect("superseding attach");
+            owner_for_hook.dispatch(&flui_platform::ImeEvent::Preedit {
+                text: "かな".to_owned(),
+                cursor: Some((0, 0)),
+            });
+        }))),
+        _on_drop: None,
+    });
+
+    assert_eq!(
+        handle.attach(TextInputClient::new(outer_store)),
+        Err(TextInputError::Superseded)
+    );
+    assert!(
+        superseding.composition().is_some(),
+        "superseded attach must not commit or discard the superseding client's composition"
+    );
+    assert_eq!(
+        platform.discards.get(),
+        1,
+        "only the replaced initial client's composition should be discarded, not B's"
+    );
+}
+
+/// In the `Superseded` branch of `attach_entered`, if retirement closes the owner and raises a
+/// failure, that failure must resume out of `attach` rather than being lost in a closed gate.
+#[test]
+fn superseded_attach_propagates_failure_when_owner_closed_during_retirement() {
+    let (owner, _platform) = owner();
+    let handle = owner.handle();
+    handle.attach(client()).expect("initial attach");
+
+    let handle_for_hook = handle.clone();
+    let owner_for_drop = Rc::downgrade(&owner);
+    let outer_store: Rc<dyn TextStore> = Rc::new(GateHookStore {
+        inner: InMemoryTextStore::new("outer"),
+        on_gate: RefCell::new(Some(Box::new(move || {
+            handle_for_hook.attach(client()).expect("superseding");
+        }))),
+        _on_drop: Some(OnDrop(Box::new(move || {
+            if let Some(owner) = owner_for_drop.upgrade() {
+                owner.close();
+            }
+            panic!("retired superseded store failed after close");
+        }))),
+    });
+
+    let failure = catch_unwind(AssertUnwindSafe(|| {
+        handle.attach(TextInputClient::new(outer_store))
+    }))
+    .expect_err("failure raised during superseded retirement of a closed owner must propagate");
+    assert_eq!(
+        flui_foundation::panic::payload_text(failure.as_ref()),
+        Some("retired superseded store failed after close")
+    );
+    flui_foundation::panic::discard_payload(failure);
+}
+
+/// When `set_commit_gate` panics, `store` and `on_session_start` must be retired separately under
+/// containment so a panic in both destructors does not abort the process.
+#[test]
+fn failed_gate_install_retires_store_and_callback_separately() {
+    let (owner, _platform) = owner();
+    let handle = owner.handle();
+    let callback_dropped = Arc::new(AtomicUsize::new(0));
+    let cb_count = Arc::clone(&callback_dropped);
+
+    let store: Rc<dyn TextStore> = Rc::new(GateHookStore {
+        inner: InMemoryTextStore::new("outer"),
+        on_gate: RefCell::new(Some(Box::new(|| {
+            panic!("gate install failed");
+        }))),
+        _on_drop: Some(OnDrop(Box::new(|| {
+            panic!("store drop also panicked");
+        }))),
+    });
+    let cb_drop = OnDrop(Box::new(move || {
+        cb_count.fetch_add(1, Ordering::Relaxed);
+        panic!("callback drop also panicked");
+    }));
+    let rejected = TextInputClient::new(store).on_session_start(move || {
+        let _keep = &cb_drop;
+    });
+
+    let failure = catch_unwind(AssertUnwindSafe(|| handle.attach(rejected)))
+        .expect_err("original gate install panic propagates");
+    assert_eq!(
+        flui_foundation::panic::payload_text(failure.as_ref()),
+        Some("gate install failed")
+    );
+    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(
+        callback_dropped.load(Ordering::Relaxed),
+        1,
+        "callback destructor must still run separately without double-panic abort"
+    );
+}
+
+/// When `complete_in_place` on the outgoing store closes the owner and panics, the incoming
+/// rejected client's `store` and `on_session_start` must also be retired separately under
+/// containment without double-panic abort.
+#[test]
+fn failed_outgoing_complete_closing_owner_retires_incoming_client_separately() {
+    struct ClosingPanickingStore {
+        inner: Rc<InMemoryTextStore>,
+        owner: std::rc::Weak<TextInputOwner>,
+    }
+
+    impl TextStore for ClosingPanickingStore {
+        fn status(&self) -> TextStoreStatus {
+            self.inner.status()
+        }
+        fn press_target_at(
+            &self,
+            point: flui_foundation::geometry::Point<f64>,
+        ) -> Result<flui_platform::text::store::PressTarget, TextStoreError> {
+            self.inner.press_target_at(point)
+        }
+        fn request_lock(
+            &self,
+            grant: LockGrant,
+            timing: LockTiming,
+        ) -> Result<LockOutcome, TextStoreError> {
+            self.inner.request_lock(grant, timing)
+        }
+        fn run_deferred_grants(&self) -> usize {
+            if let Some(owner) = self.owner.upgrade() {
+                owner.close();
+            }
+            panic!("outgoing complete failed after close");
+        }
+        fn pending_grants(&self) -> usize {
+            self.inner.pending_grants()
+        }
+        fn set_commit_gate(&self, gate: CommitGate) {
+            self.inner.set_commit_gate(gate);
+        }
+        fn set_observer(&self, observer: Option<Rc<dyn TextStoreObserver>>) {
+            self.inner.set_observer(observer);
+        }
+    }
+
+    let (owner, _platform) = owner();
+    let handle = owner.handle();
+    let outgoing: Rc<dyn TextStore> = Rc::new(ClosingPanickingStore {
+        inner: InMemoryTextStore::new("outgoing"),
+        owner: Rc::downgrade(&owner),
+    });
+    handle
+        .attach(TextInputClient::new(outgoing))
+        .expect("attach outgoing");
+
+    let callback_dropped = Arc::new(AtomicUsize::new(0));
+    let cb_count = Arc::clone(&callback_dropped);
+    let incoming_store: Rc<dyn TextStore> = Rc::new(DroppingStore {
+        inner: InMemoryTextStore::new("incoming"),
+        _probe: OnDrop(Box::new(|| panic!("incoming store drop panicked"))),
+    });
+    let cb_drop = OnDrop(Box::new(move || {
+        cb_count.fetch_add(1, Ordering::Relaxed);
+        panic!("incoming callback drop panicked");
+    }));
+    let incoming = TextInputClient::new(incoming_store).on_session_start(move || {
+        let _keep = &cb_drop;
+    });
+
+    let failure = catch_unwind(AssertUnwindSafe(|| handle.attach(incoming)))
+        .expect_err("outgoing complete panic propagates");
+    assert_eq!(
+        flui_foundation::panic::payload_text(failure.as_ref()),
+        Some("outgoing complete failed after close")
+    );
+    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(
+        callback_dropped.load(Ordering::Relaxed),
+        1,
+        "incoming callback destructor must run separately without abort"
+    );
+}
+
+/// When `set_commit_gate` closes the owner and also parks a failure into the gate before
+/// returning normally, `attach` must resume that failure instead of stranding it in the closed
+/// gate.
+#[test]
+fn set_commit_gate_closing_owner_and_parking_failure_resumes_it() {
+    struct ClosingParkingGateStore {
+        inner: Rc<InMemoryTextStore>,
+        owner: std::rc::Weak<TextInputOwner>,
+    }
+
+    impl TextStore for ClosingParkingGateStore {
+        fn status(&self) -> TextStoreStatus {
+            self.inner.status()
+        }
+        fn press_target_at(
+            &self,
+            point: flui_foundation::geometry::Point<f64>,
+        ) -> Result<flui_platform::text::store::PressTarget, TextStoreError> {
+            self.inner.press_target_at(point)
+        }
+        fn request_lock(
+            &self,
+            grant: LockGrant,
+            timing: LockTiming,
+        ) -> Result<LockOutcome, TextStoreError> {
+            self.inner.request_lock(grant, timing)
+        }
+        fn run_deferred_grants(&self) -> usize {
+            self.inner.run_deferred_grants()
+        }
+        fn pending_grants(&self) -> usize {
+            self.inner.pending_grants()
+        }
+        fn set_commit_gate(&self, gate: CommitGate) {
+            self.inner.set_commit_gate(gate.clone());
+            if let Some(owner) = self.owner.upgrade() {
+                owner.close();
+            }
+            gate.defer_failure(Box::new("parked-after-close-in-gate"));
+        }
+        fn set_observer(&self, observer: Option<Rc<dyn TextStoreObserver>>) {
+            self.inner.set_observer(observer);
+        }
+    }
+
+    let (owner, _platform) = owner();
+    let handle = owner.handle();
+    let store: Rc<dyn TextStore> = Rc::new(ClosingParkingGateStore {
+        inner: InMemoryTextStore::new("a"),
+        owner: Rc::downgrade(&owner),
+    });
+
+    let failure = catch_unwind(AssertUnwindSafe(|| {
+        handle.attach(TextInputClient::new(store))
+    }))
+    .expect_err("failure parked after closing owner in set_commit_gate must resume");
+    assert_eq!(
+        flui_foundation::panic::payload_text(failure.as_ref()),
+        Some("parked-after-close-in-gate")
+    );
+    flui_foundation::panic::discard_payload(failure);
+    assert!(!owner.holds_failure());
+}
+
+/// Rejecting a client on `TextInputBackend::Unsupported` must retire `store` and
+/// `on_session_start` separately so panics in both destructors do not abort.
+#[test]
+fn unsupported_backend_retires_store_and_callback_separately() {
+    let owner = TextInputOwner::new(TextInputBackend::Unsupported);
+    let handle = owner.handle();
+    let callback_dropped = Arc::new(AtomicUsize::new(0));
+    let cb_count = Arc::clone(&callback_dropped);
+
+    let store: Rc<dyn TextStore> = Rc::new(DroppingStore {
+        inner: InMemoryTextStore::new("u"),
+        _probe: OnDrop(Box::new(|| panic!("unsupported store drop panicked"))),
+    });
+    let cb_drop = OnDrop(Box::new(move || {
+        cb_count.fetch_add(1, Ordering::Relaxed);
+        panic!("unsupported callback drop panicked");
+    }));
+    let rejected = TextInputClient::new(store).on_session_start(move || {
+        let _keep = &cb_drop;
+    });
+
+    let failure = catch_unwind(AssertUnwindSafe(|| handle.attach(rejected)))
+        .expect_err("first destructor panic propagates");
+    assert_eq!(
+        flui_foundation::panic::payload_text(failure.as_ref()),
+        Some("unsupported store drop panicked")
+    );
+    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(
+        callback_dropped.load(Ordering::Relaxed),
+        1,
+        "callback destructor must still run separately without abort"
+    );
 }

@@ -22,7 +22,7 @@
 //! `crate::icon_button`'s own `default_style` already applies for the
 //! identical reason (see that module's `default_style`).
 
-use flui_sdk::foundation::CreationSite;
+use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
@@ -31,12 +31,14 @@ use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Column, ConstrainedBox, DefaultTextStyle, Expanded, IconTheme, Padding, Row, SafeArea, SizedBox,
+    Column, ConstrainedBox, DefaultTextStyle, Directionality, Expanded, IconTheme, Padding, Row,
+    SafeArea, SizedBox,
 };
 
 use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::widgets::__private::node::Description;
 
+use crate::horizontal_side::horizontal_insets;
 use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
@@ -529,7 +531,11 @@ fn resolve_content_color(
 /// Resolve `ListTile`'s M3 defaults through the widget → theme → default
 /// cascade — see the module docs' token table and "State-color cascade"
 /// section.
-fn resolve_style(theme: &ThemeData, view: &ListTile) -> ResolvedListTileStyle {
+fn resolve_style(
+    theme: &ThemeData,
+    view: &ListTile,
+    direction: TextDirection,
+) -> ResolvedListTileStyle {
     let tile_theme = theme.list_tile_theme.as_ref();
     let colors = theme.color_scheme;
     let disabled_content = colors.on_surface.with_opacity(DISABLED_CONTENT_OPACITY);
@@ -661,7 +667,9 @@ fn resolve_style(theme: &ThemeData, view: &ListTile) -> ResolvedListTileStyle {
     let content_padding = view
         .content_padding
         .or_else(|| tile_theme.and_then(|t| t.content_padding))
-        .unwrap_or_else(|| EdgeInsets::new(0.0, CONTENT_PADDING_END, 0.0, CONTENT_PADDING_START));
+        .unwrap_or_else(|| {
+            horizontal_insets(CONTENT_PADDING_START, CONTENT_PADDING_END, direction)
+        });
 
     let horizontal_title_gap = view
         .horizontal_title_gap
@@ -771,7 +779,8 @@ impl StatelessView for ListTile {
         );
 
         let theme = Theme::of(ctx);
-        let resolved = resolve_style(&theme, self);
+        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+        let resolved = resolve_style(&theme, self, direction);
 
         // An `IconTheme.merge` over the ambient theme,
         // not a replacement: only `color` is overridden, every other field

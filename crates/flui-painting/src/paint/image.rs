@@ -738,6 +738,13 @@ impl Image {
     ///
     /// Useful for creating empty image buffers or placeholders.
     ///
+    /// # Panics
+    ///
+    /// Panics if `width * height * 4` overflows `usize`, as
+    /// [`solid_color`](Self::solid_color) does. Use
+    /// [`try_solid_color`](Self::try_solid_color) with
+    /// [`Color::TRANSPARENT`] when the dimensions come from outside the program.
+    ///
     /// # Examples
     ///
     /// ```

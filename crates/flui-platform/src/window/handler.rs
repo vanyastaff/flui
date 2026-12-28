@@ -157,6 +157,20 @@ pub trait WindowHandler {
     /// (ADR-0254 §4).
     fn back_requested(&self);
 
+    /// The platform shell navigated to `location` via browser Forward or
+    /// multi-step history jump (ADR-0546).
+    ///
+    /// Delivered in the window's causal FIFO alongside input and state changes
+    /// (ADR-0254 §4).
+    fn location_requested(&self, location: String);
+
+    /// Live predictive-back gesture update from the platform shell (Android 14+
+    /// `OnBackAnimationCallback`, ADR-0547).
+    ///
+    /// Delivered in the window's causal FIFO alongside input and state changes
+    /// (ADR-0254 §4).
+    fn back_gesture(&self, event: crate::BackGestureEvent);
+
     /// The window system placed or took away popup `id`, which this window
     /// was asked to show ([`WindowCommand::Popup`](crate::WindowCommand::Popup),
     /// ADR-0536).

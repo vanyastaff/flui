@@ -117,7 +117,8 @@ fn track_around(spans: &[(f64, f64)], gap: f64) -> impl Iterator<Item = (f64, f6
 }
 
 /// A linear indicator's flat parts: the track pieces around `spans` in `track`, each `height`
-/// tall and centred, and, for a determinate indicator, the stop dot at the track's end.
+/// tall and centred, and, for a determinate indicator, the stop dot at the track's end. The
+/// spans, at most the two bars of an indeterminate indicator, come in any order.
 ///
 /// `rtl` mirrors every span about the centre, so progress starts at the right edge.
 fn paint_linear_track(
@@ -130,10 +131,17 @@ fn paint_linear_track(
     rtl: bool,
 ) {
     let gap = GAP / width;
+    // The second bar of an indeterminate run follows the first, so it starts before it.
+    let ordered = match *spans {
+        [first, second] if second.0 < first.0 => [second, first],
+        [first, second] => [first, second],
+        [only] => [only, (0.0, 0.0)],
+        _ => [(0.0, 0.0); 2],
+    };
     let mut last = None;
     let top = (height - STROKE.min(height)) / 2.0;
     let thickness = STROKE.min(height);
-    for (start, end) in track_around(spans, gap) {
+    for (start, end) in track_around(&ordered, gap) {
         last = Some((start, end));
         let left = if rtl { 1.0 - end } else { start };
         canvas.draw_rect(

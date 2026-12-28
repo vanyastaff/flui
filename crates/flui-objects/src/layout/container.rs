@@ -901,19 +901,10 @@ impl RenderBox for RenderContainer {
                     && position.dy >= content_rect.min.y
                     && position.dy < content_rect.max.y
             };
-            if inner_gate && content_gate {
-                let child_local = Offset::new(
-                    position.dx - self.child_offset.dx,
-                    position.dy - self.child_offset.dy,
-                );
-                let hit = if self.child_offset == Offset::ZERO {
-                    ctx.hit_test_child(0, child_local)
-                } else {
-                    ctx.with_offset(self.child_offset, |ctx| ctx.hit_test_child(0, child_local))
-                };
-                if hit {
-                    return true;
-                }
+            // The point is in the container's own frame, mapped through its transform by the
+            // walk, and the child is tested at the offset its layout committed.
+            if inner_gate && content_gate && ctx.hit_test_child_at_layout_offset(0) {
+                return true;
             }
         }
 

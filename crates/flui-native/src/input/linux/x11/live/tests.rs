@@ -47,6 +47,8 @@ impl WindowHandler for ResetsTheCursor {
     fn surface_changed(&self, _change: SurfaceChange) {}
 
     fn back_requested(&self) {}
+    fn location_requested(&self, _: String) {}
+    fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
     fn popup_input(
         &self,
@@ -303,6 +305,8 @@ impl WindowHandler for KeysHeard {
     fn surface_changed(&self, _change: SurfaceChange) {}
 
     fn back_requested(&self) {}
+    fn location_requested(&self, _: String) {}
+    fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
     fn popup_input(
         &self,

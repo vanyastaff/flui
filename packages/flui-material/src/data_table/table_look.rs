@@ -23,6 +23,7 @@ use super::{CellTapCallback, DataCell, DataColumn, DataRow, RowColorProperty, Ro
 use crate::ambient_strings::localized;
 use crate::checkbox::{CHECKBOX_EDGE_SIZE, Checkbox};
 use crate::color_scheme::ColorScheme;
+use crate::horizontal_side::horizontal_insets;
 use crate::ink_well::InkWell;
 use crate::theme::Theme;
 use crate::theme_data::{DataTableThemeData, ThemeData};
@@ -499,14 +500,6 @@ fn column_table_width(
 /// margin.
 fn checkbox_column_width(margin_start: f64, margin_end: f64) -> f64 {
     margin_start + CHECKBOX_EDGE_SIZE + margin_end
-}
-
-/// Horizontal insets of `start` and `end` on the reading edges of `direction`.
-fn horizontal_insets(start: f64, end: f64, direction: TextDirection) -> EdgeInsets {
-    match direction {
-        TextDirection::Rtl => EdgeInsets::new(0.0, start, 0.0, end),
-        TextDirection::Ltr => EdgeInsets::new(0.0, end, 0.0, start),
-    }
 }
 
 /// A cell's content alignment: vertically centered against the end edge of

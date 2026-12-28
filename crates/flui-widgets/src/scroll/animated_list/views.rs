@@ -178,6 +178,10 @@ where
 
     /// The extent assumed for an item not yet measured — see
     /// [`SliverAnimatedList::item_extent_estimate`].
+    ///
+    /// # Panics
+    ///
+    /// Unless `estimate` is finite and positive.
     #[must_use]
     pub fn item_extent_estimate(mut self, estimate: f64) -> Self {
         self.sliver = self.sliver.item_extent_estimate(estimate);

@@ -250,10 +250,12 @@ impl Localizations {
     ///
     /// # Panics
     ///
-    /// In debug builds, panics if no delegate produces
+    /// In debug builds, panics here if no delegate produces
     /// [`BoxedWidgetsLocalizations`].
     /// [`text_direction`](WidgetsLocalizations::text_direction) has nothing
-    /// to resolve without it.
+    /// to resolve without it. A release build panics when the view builds
+    /// instead. The view's build also panics, in debug and release alike, when
+    /// no delegate that produces it supports `locale`.
     #[must_use]
     #[track_caller]
     pub fn new(

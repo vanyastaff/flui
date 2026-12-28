@@ -4273,7 +4273,10 @@ a gate rather than a direct conversion: while no field has focus
 it hands the event to the view's input exactly as before; while one does it
 hands the event to `interpretKeyEvents:` and emits nothing itself, with
 `doCommandBySelector:` handing the events the input method declines back to
-the input. The methods turn AppKit's arguments into Rust values and call the
+the input. `performKeyEquivalent:`, which AppKit asks before the menu bar and
+before `keyDown:`, takes the same route and then offers the bar what is left;
+`owner::apple::key_route` keeps the order, so that no key is acted on twice
+(ADR-0535). The methods turn AppKit's arguments into Rust values and call the
 view's `TextView` (`text::apple::macos`), which answers them from the focused
 field's store through `text::apple::client::TextClient`, the window's
 `TextStoreHost` (ADR-0090): a query runs under a synchronous read lock and an
@@ -4646,6 +4649,14 @@ status icon keeps its state this way, which a closed window's runtime does not.
   scale and paced by the window's frames: it waits for no callback of its own.
 - **Popups go topmost first and before the window's role**, each after its renderer let go of the
   surface (`PopupSurfaceChange::Release`). A closed window reports none of it to their owners.
+- **A popup grabs under the press that opened it** (ADR-0536 §8). The seat assembly keeps the serial of
+  the newest 32 presses by their `PressId` (`wire::presses`), past their end; `PopupShow::opened_by` names
+  one, and `xdg_popup.grab` is asked before the first commit, as the shell requires. A press the host no
+  longer keeps, or none, grabs nothing. One popup of the application grabs at a time
+  (`WaylandInput::popup_grabs`): every popup's parent is a window, and a second grab would need the
+  first as its parent, or the compositor ends the connection. The compositor moves the keyboard and the
+  seat's text input to the popup that grabs, and the seats read both as in its window; the caret is told
+  from the popup's corner (`SeatText::popup_placed`).
 - A shell before version 3 cannot place a popup again: there a window reports `PopupArea::Inside`, and
   menus stay in it.
 

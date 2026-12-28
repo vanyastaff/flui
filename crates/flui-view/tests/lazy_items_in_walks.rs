@@ -76,6 +76,7 @@ fn shown_list() -> (WidgetsBinding, Rc<Cell<usize>>) {
         (index < ITEMS).then(|| item.clone().boxed())
     });
     let viewport = LazyViewport {
+        pixels: 0.0,
         slivers: vec![SliverList::new(ITEMS, ITEM_EXTENT, delegate)],
     };
     let pipeline = PipelineCell::new(PipelineOwner::new(

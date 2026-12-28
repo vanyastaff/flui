@@ -13,14 +13,15 @@
 //! round the band's outer corners: a border whose sides share one colour is
 //! painted as one rounded ring.
 
-use flui_sdk::foundation::CreationSite;
+use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::{
     Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, Color,
 };
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Center, Container, SizedBox};
+use flui_sdk::widgets::{Center, Container, Directionality, SizedBox};
 
+use crate::horizontal_side::horizontal_insets;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
 
@@ -160,15 +161,16 @@ impl StatelessView for Divider {
             self.radius,
         );
 
+        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+
         SizedBox::height(resolved.space).child(
             Center::new().child(
                 Container::new()
                     .height(resolved.thickness)
-                    .margin(EdgeInsets::new(
-                        0.0,
-                        resolved.end_indent,
-                        0.0,
+                    .margin(horizontal_insets(
                         resolved.indent,
+                        resolved.end_indent,
+                        direction,
                     ))
                     .decoration(decoration(
                         DividerSide::Bottom,
