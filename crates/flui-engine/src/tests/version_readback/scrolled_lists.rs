@@ -26,10 +26,10 @@ impl ScrolledList {
         use flui_painting::paint::Clip;
 
         let height = visible as f64 * ROW_HEIGHT;
-        let surface = SurfaceKey {
-            size: (LIST_WIDTH, (height + 2.0 * CLIP_TOP) as u32),
-            generation: flui_foundation::SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(
+            (LIST_WIDTH, (height + 2.0 * CLIP_TOP) as u32),
+            flui_foundation::SurfaceGeneration::ZERO,
+        );
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let root = writer.current().root();

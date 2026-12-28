@@ -3,6 +3,7 @@
 /// An effect parameter was NaN or infinite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("an effect parameter is NaN or infinite")]
+#[expect(clippy::exhaustive_structs, reason = "the error states one fact")]
 pub struct NonFiniteParameter;
 
 /// A filter's sigma or radius: finite and not negative. Zero filters nothing.

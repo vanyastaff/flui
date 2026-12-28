@@ -7,6 +7,10 @@ use super::mesh::Vertex3d;
 
 /// Normalized 3D ray `P(t) = origin + t * direction` (`t >= 0.0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a ray is an origin and a direction"
+)]
 pub struct Ray3d {
     /// Ray origin in 3D space.
     pub origin: [f64; 3],
@@ -66,6 +70,7 @@ impl Ray3d {
 
 /// Ray hit in a [`Mesh3d`](super::mesh::Mesh3d)'s local object space.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MeshHit {
     /// Parametric distance `t` along the local-space ray.
     pub distance: f64,
@@ -81,6 +86,7 @@ pub struct MeshHit {
 
 /// World-space hit result returned by [`Scene3d::raycast`](super::scene::Scene3d::raycast).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SceneHit {
     /// World-space distance from the camera ray origin.
     pub distance: f64,
@@ -104,6 +110,7 @@ pub struct SceneHit {
 /// Hit result returned by [`CardScene3d::raycast`](super::scene::CardScene3d::raycast)
 /// against 3D-projected 2D UI cards.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct CardHit {
     /// World-space ray distance (nearest card wins under perspective depth test).
     pub distance: f64,

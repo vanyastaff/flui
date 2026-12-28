@@ -21,10 +21,9 @@ use std::time::Duration;
 
 use flui_foundation::Listenable;
 use flui_protocol::geometry::LogicalPoint;
-use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_testing::log_capture;
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
@@ -198,6 +197,15 @@ impl Seen {
         self.built(name).1.route_ids().len()
     }
 
+    /// The names of the pages on top at every level, each current.
+    fn current(&self) -> Vec<String> {
+        let pages = self.pages.borrow();
+        let current = pages
+            .iter()
+            .filter(|(_, built)| built.iter().any(|(page, _)| page.is_current()));
+        current.map(|(name, _)| name.clone()).collect()
+    }
+
     fn paths(&self) -> Vec<String> {
         let app = handle(&self.app);
         app.stack()
@@ -347,8 +355,7 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
 
 /// The app under test in its one window.
 struct App {
-    host: HeadlessHost,
-    window: HeadlessWindowId,
+    t: Tester,
     seen: Rc<Seen>,
 }
 
@@ -358,40 +365,27 @@ impl App {
     }
 
     fn open_seen(stack: Vec<AppRoute>, seen: Rc<Seen>) -> Self {
-        Self::open_for(stack, seen, 10)
-    }
-
-    /// The app `frames` frames after it opened on `stack`.
-    fn open_for(stack: Vec<AppRoute>, seen: Rc<Seen>, frames: u32) -> Self {
-        let router = router(stack, &seen);
-        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-        host.attach(&router).expect("a fresh window");
-        let window = host.primary_window();
-        for _ in 0..frames {
-            let _ = host.pump(FRAME);
-        }
-        Self { host, window, seen }
+        let window = TestWindow::new(WindowSpec::new(200, 200));
+        let t = Tester::mount_in(router(stack, &seen), window);
+        let mut app = Self { t, seen };
+        app.settle();
+        app
     }
 
     fn settle(&mut self) {
         for _ in 0..10 {
-            let _ = self.host.pump(FRAME);
+            self.t.pump_for(FRAME);
         }
     }
 
     fn back(&mut self) -> bool {
-        let handled = self.host.simulate_system_back(self.window);
+        let handled = self.t.platform().system_back();
         self.settle();
         handled
     }
 
-    /// The names of the pages on top at every level, each current.
     fn current(&self) -> Vec<String> {
-        let pages = self.seen.pages.borrow();
-        let current = pages
-            .iter()
-            .filter(|(_, built)| built.iter().any(|(page, _)| page.is_current()));
-        current.map(|(name, _)| name.clone()).collect()
+        self.seen.current()
     }
 }
 
@@ -408,20 +402,20 @@ fn deep() -> Vec<AppRoute> {
 
 #[test]
 fn a_deep_stack_shows_one_shell_for_each_run_and_each_entry_in_the_innermost_outlet() {
-    let app = App::open_for(deep(), Rc::new(Seen::default()), 1);
-    assert_eq!(app.current(), ["item 7", "photo 3", "photos", "shop 1"]);
-    assert_eq!(app.seen.siblings("shop 1"), 2, "Home and the shop's shell");
+    let seen = Rc::new(Seen::default());
+    let window = TestWindow::new(WindowSpec::new(200, 200));
+    // One frame: the window has no agent, which would take a second.
+    let t = Tester::mount_unobserved(router(deep(), &seen), window);
+    assert_eq!(seen.current(), ["item 7", "photo 3", "photos", "shop 1"]);
+    assert_eq!(seen.siblings("shop 1"), 2, "Home and the shop's shell");
+    assert_eq!(seen.siblings("item 7"), 2, "the front and the item's shell");
     assert_eq!(
-        app.seen.siblings("item 7"),
-        2,
-        "the front and the item's shell"
-    );
-    assert_eq!(
-        app.seen.siblings("photos"),
+        seen.siblings("photos"),
         2,
         "the overview and the photos' shell"
     );
-    assert_eq!(app.seen.siblings("photo 3"), 2, "the grid and the photo");
+    assert_eq!(seen.siblings("photo 3"), 2, "the grid and the photo");
+    t.finish();
 }
 
 /// A way to go back that takes one entry.

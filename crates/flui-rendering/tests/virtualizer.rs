@@ -5,8 +5,7 @@
 //! stay beside it, in `src/virtualization/tests.rs`.
 
 use flui_rendering::virtualization::{
-    AnchorCorrection, Extent, ItemExtent, ScrollWindow, SpliceOutOfRangeError, SplicedAnchor,
-    Virtualizer,
+    Extent, ItemExtent, ScrollWindow, SplicedAnchor, Virtualizer,
 };
 
 const EPS: f64 = 1e-3;
@@ -102,13 +101,7 @@ fn a_splice_keeps_the_extents_on_both_sides() {
     // item, stays at the seed with no correction.
     let mut v = Virtualizer::new(0, 10.0);
     let result = spliced(&mut v, 0, 0, 3, (0, 0.0));
-    assert_eq!(
-        result,
-        SplicedAnchor {
-            anchor: (0, 0.0),
-            correction: None
-        }
-    );
+    assert_eq!((result.anchor, result.correction), ((0, 0.0), None));
     assert_eq!(v.anchor_item(), (0, 0.0));
     assert_eq!(v.len(), 3);
     assert_eq!(v.extent_of(2), unmeasured);
@@ -153,13 +146,7 @@ fn a_splice_moves_the_anchor_with_its_item() {
     // Before the edit: the anchor stays.
     let mut v = measured_ten();
     let result = spliced(&mut v, 2, 3, 7, (1, 4.0));
-    assert_eq!(
-        result,
-        SplicedAnchor {
-            anchor: (1, 4.0),
-            correction: None
-        }
-    );
+    assert_eq!((result.anchor, result.correction), ((1, 4.0), None));
 
     // The caller's anchor wins over a stale one the virtualizer stored: an
     // earlier pass anchored item 3, the list has since scrolled to item 200,
@@ -168,23 +155,14 @@ fn a_splice_moves_the_anchor_with_its_item() {
     let _ = v.set_measured(3, 24.0, (3, 0.0));
     let result = spliced(&mut v, 100, 0, 5, (200, 0.0));
     assert_eq!(result.anchor, (205, 0.0));
-    assert_eq!(
-        result.correction,
-        Some(AnchorCorrection { delta: 5.0 * 24.0 })
-    );
+    assert_eq!(result.correction.map(|moved| moved.delta), Some(5.0 * 24.0));
 
     // An out-of-range anchor names no content: the stored anchor still
     // moves with its item, and there is no correction.
     let mut v = measured_ten();
     let _ = spliced(&mut v, 0, 0, 0, (6, 0.0));
     let result = spliced(&mut v, 2, 0, 3, (10, 0.0));
-    assert_eq!(
-        result,
-        SplicedAnchor {
-            anchor: (9, 0.0),
-            correction: None
-        }
-    );
+    assert_eq!((result.anchor, result.correction), ((9, 0.0), None));
 }
 
 #[test]
@@ -204,23 +182,15 @@ fn a_splice_above_the_anchor_returns_its_correction() {
     let result = spliced(&mut v, 0, 2, 0, result.anchor);
     assert_eq!(result.anchor, (6, 0.0));
     assert_eq!(
-        result.correction,
-        Some(AnchorCorrection {
-            delta: -(11.0 + 12.0)
-        })
+        result.correction.map(|moved| moved.delta),
+        Some(-(11.0 + 12.0))
     );
     assert_eq!(v.offset_of(6) - before, -(11.0 + 12.0));
 
     // Below the anchor: no correction, and the anchor's offset is unchanged.
     let before = v.offset_of(6);
     let result = spliced(&mut v, 7, 2, 5, result.anchor);
-    assert_eq!(
-        result,
-        SplicedAnchor {
-            anchor: (6, 0.0),
-            correction: None
-        }
-    );
+    assert_eq!((result.anchor, result.correction), ((6, 0.0), None));
     assert_eq!(v.offset_of(6), before);
 }
 
@@ -243,13 +213,7 @@ fn a_splice_that_moves_no_content_returns_no_correction() {
     let mut v = build();
     let before = v.offset_of(8);
     let result = spliced(&mut v, 8, 1, 0, (8, 0.0));
-    assert_eq!(
-        result,
-        SplicedAnchor {
-            anchor: (8, 0.0),
-            correction: None
-        }
-    );
+    assert_eq!((result.anchor, result.correction), ((8, 0.0), None));
     assert_ne!(
         v.offset_of(8) - before,
         0.0,
@@ -260,13 +224,7 @@ fn a_splice_that_moves_no_content_returns_no_correction() {
     // the anchor: the same extent leaves and arrives.
     let mut v = build();
     let result = spliced(&mut v, 2, 1, 1, (15, 0.0));
-    assert_eq!(
-        result,
-        SplicedAnchor {
-            anchor: (15, 0.0),
-            correction: None
-        }
-    );
+    assert_eq!((result.anchor, result.correction), ((15, 0.0), None));
     assert_eq!(
         v.extent_of(2),
         Some(ItemExtent::Unmeasured { hint: extents[2] })
@@ -296,10 +254,8 @@ fn a_splice_of_a_removed_anchor_lands_on_the_edit() {
     let result = spliced(&mut v, 3, 4, 2, (5, 3.0));
     assert_eq!(result.anchor, (3, 0.0));
     assert_eq!(
-        result.correction,
-        Some(AnchorCorrection {
-            delta: -(14.0 + 15.0 + 3.0)
-        })
+        result.correction.map(|moved| moved.delta),
+        Some(-(14.0 + 15.0 + 3.0))
     );
     lands(&v, result, before, "the middle");
 
@@ -308,20 +264,14 @@ fn a_splice_of_a_removed_anchor_lands_on_the_edit() {
     let mut v = measured_ten();
     let before = v.offset_of(3);
     let result = spliced(&mut v, 3, 2, 0, (3, 0.0));
-    assert_eq!(
-        result,
-        SplicedAnchor {
-            anchor: (3, 0.0),
-            correction: None
-        }
-    );
+    assert_eq!((result.anchor, result.correction), ((3, 0.0), None));
     lands(&v, result, before, "at the anchor's leading edge");
 
     // The same, 1 px into it: the landing drops the pixel.
     let mut v = measured_ten();
     let before = v.offset_of(3) + 1.0;
     let result = spliced(&mut v, 3, 2, 0, (3, 1.0));
-    assert_eq!(result.correction, Some(AnchorCorrection { delta: -1.0 }));
+    assert_eq!(result.correction.map(|moved| moved.delta), Some(-1.0));
     lands(&v, result, before, "inside the anchor");
 
     // Removed with the whole tail: the anchor lands on the last item left,
@@ -331,10 +281,8 @@ fn a_splice_of_a_removed_anchor_lands_on_the_edit() {
     let result = spliced(&mut v, 7, 3, 0, (8, 2.0));
     assert_eq!(result.anchor, (6, 0.0));
     assert_eq!(
-        result.correction,
-        Some(AnchorCorrection {
-            delta: -(17.0 + 18.0 + 2.0)
-        })
+        result.correction.map(|moved| moved.delta),
+        Some(-(17.0 + 18.0 + 2.0))
     );
     lands(&v, result, before, "the tail");
 
@@ -345,10 +293,8 @@ fn a_splice_of_a_removed_anchor_lands_on_the_edit() {
     let result = spliced(&mut v, 0, 10, 0, (5, 4.0));
     assert_eq!(result.anchor, (0, 0.0));
     assert_eq!(
-        result.correction,
-        Some(AnchorCorrection {
-            delta: -(11.0 + 12.0 + 13.0 + 14.0 + 15.0 + 4.0)
-        })
+        result.correction.map(|moved| moved.delta),
+        Some(-(11.0 + 12.0 + 13.0 + 14.0 + 15.0 + 4.0))
     );
     lands(&v, result, before, "every item");
 }
@@ -401,8 +347,10 @@ fn a_splices_anchor_correction_shifts_the_anchored_item_to_its_post_splice_offse
     let wrong = stale.query(&ScrollWindow::new(scroll, viewport));
     assert_eq!(wrong.first, 200);
     assert_eq!(
-        stale.set_measured(197, 74.0, (wrong.first, 0.0)),
-        Some(AnchorCorrection { delta: 50.0 })
+        stale
+            .set_measured(197, 74.0, (wrong.first, 0.0))
+            .map(|moved| moved.delta),
+        Some(50.0)
     );
 }
 
@@ -412,8 +360,9 @@ fn a_splice_or_a_measure_past_the_end_changes_nothing() {
     let _ = v.set_measured(0, 11.0, (4, 1.0));
     let total = v.total_extent();
     assert_eq!(
-        v.splice(11, 0, 1, (6, 0.0)),
-        Err(SpliceOutOfRangeError { at: 11, len: 10 })
+        v.splice(11, 0, 1, (6, 0.0))
+            .map_err(|refused| (refused.at, refused.len)),
+        Err((11, 10))
     );
     assert_eq!(v.len(), 10);
     assert_eq!(v.measured_count(), 10);

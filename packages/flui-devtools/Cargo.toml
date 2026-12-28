@@ -96,6 +96,7 @@ full = ["profiling", "timeline", "inspector"]
 # `log_capture::disarm_interest_cache`, which this crate's tracing-capturing
 # tests call so a sibling test cannot poison their callsites' cached interest,
 # and the headless UI runtime the end-to-end tests drive real frames through.
+flui-protocol = { workspace = true }
 flui-testing = { workspace = true }
 # The display whose refresh period the jank test puts its window on, as a runner does.
 flui-platform = { workspace = true }

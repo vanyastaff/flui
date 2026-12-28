@@ -14,7 +14,10 @@ use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
+use super::parked::ParkedRoutes;
+use super::placement::OWN_TYPE;
 use super::recheck::Recheck;
+use super::restore::ParkedRun;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
 use super::run::NestLevel;
@@ -34,6 +37,9 @@ pub(super) trait StackCore<R: Routable> {
 
     /// The routes, bottom to top.
     fn stack(&self) -> Vec<R>;
+
+    /// The stacks of the branches the runs of this one do not show.
+    fn parked(&self) -> Vec<ParkedRun<R>>;
 
     /// The top route; `None` for a stack that holds none.
     fn current(&self) -> Option<R>;
@@ -107,6 +113,15 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
 
     fn stack(&self) -> Vec<R> {
         clone_routes(self.routes().0.iter().map(|route| &**route))
+    }
+
+    fn parked(&self) -> Vec<ParkedRun<R>> {
+        let (parked, above) = self.parked_routes(None);
+        let route = |route: &RouteValue| {
+            let route = route.downcast_ref::<R>();
+            route.expect(OWN_TYPE).clone()
+        };
+        ParkedRoutes::read(parked, above, &route)
     }
 
     fn current(&self) -> Option<R> {
@@ -244,6 +259,14 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
 
     fn stack(&self) -> Vec<P::Child> {
         clone_routes(self.routes().0.iter().map(|route| self.child(route)))
+    }
+
+    fn parked(&self) -> Vec<ParkedRun<P::Child>> {
+        let Some(router) = self.host.router().upgrade() else {
+            return Vec::new();
+        };
+        let (parked, above) = router.parked_in(self.run);
+        ParkedRoutes::read(parked, above, &|route| self.child(route).clone())
     }
 
     fn current(&self) -> Option<P::Child> {

@@ -207,7 +207,7 @@ impl ExecutorSlot {
     /// keep a settled track in every scene from then on.
     pub(super) fn tracks_rest(&mut self, frame: FrameStamp, at: TrackTime, settles: TrackTime) {
         if self.rest_told.replace(settles) != Some(settles) {
-            self.inbox.lock().track_settled = Some(TrackSettled { frame, at });
+            self.inbox.lock().track_settled = Some(TrackSettled::new(frame, at));
         }
     }
 

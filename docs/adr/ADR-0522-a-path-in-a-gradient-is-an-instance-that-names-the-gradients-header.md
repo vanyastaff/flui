@@ -4,6 +4,8 @@
 - **Date:** 2026-12-24
 - **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
   §4 only, and only its rule that a gradient over a path is drawn as before
+- **Superseded-by:** [ADR-0555](ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md)
+  for §3 only, and only for its rule that an image and a program over a path are drawn as before
 - **Related:** [ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
   §5 (the header, which a glyph in a gradient names the same way),
   [ADR-0515](ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)
@@ -67,7 +69,8 @@ backdrop, and the sheet of the tiles stays at group 3.
 
 Linear, radial and sweep gradients under `SrcOver`, over every fill and stroke that would be tiles in a
 colour. In another blend mode a gradient over a path is drawn as before: each mode would add six
-pipelines to every warm-up for a draw next to none make. So are an image and a fragment program over a path.
+pipelines to every warm-up for a draw next to none make. An image and a fragment program over a path are
+ADR-0555.
 `Shader::Solid` is its colour.
 
 ### §4 In a frame drawn from triangles

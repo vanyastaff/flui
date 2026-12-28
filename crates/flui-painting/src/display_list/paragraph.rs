@@ -94,6 +94,7 @@ impl FontFace {
 
 /// One glyph of a run.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ShapedGlyph {
     /// The glyph index inside the run's face.
     pub id: u16,

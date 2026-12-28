@@ -238,7 +238,7 @@ pub(crate) struct CoverageShaderSources {
 }
 
 /// Geometry input layout for a shader fill: a quad over bounds, a tessellated
-/// mesh of positions, or a textured mesh, whose vertex entry and buffer
+/// mesh of positions, the tiles of a path, or a textured mesh, whose vertex entry and buffer
 /// layout differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ShaderGeometryKind {
@@ -246,6 +246,8 @@ pub(crate) enum ShaderGeometryKind {
     Quad,
     /// Positions in the bounds (`vs_mesh`).
     Mesh,
+    /// The tiles of a path, whose pieces are its coverage (`vs_tiles`, ADR-0555).
+    Tiles,
     /// Positions, points the shader is read at and colours (`vs_textured_mesh`).
     TexturedMesh,
 }

@@ -90,8 +90,8 @@ fn paint_shadow(canvas: &mut Canvas, card: Rect<f64>) {
     );
 }
 
-/// What a shader fills in each way it can: a box, a path and a textured mesh by an image, and a
-/// stroke by a program.
+/// What a shader fills in each way it can: a box, a textured mesh and a path by an image, and a
+/// stroke by a program, each path as its tiles and as its triangles.
 fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
     use flui_foundation::geometry::Point;
     use flui_painting::{
@@ -119,6 +119,9 @@ fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
     triangle.line_to(corner(20.0, 10.0));
     triangle.close();
     canvas.draw_path(&triangle, &tiled);
+    let in_triangles = tiled.clone().with_shared_edges(true);
+    let below = Offset::new(0.0, 4.0);
+    canvas.draw_path(&triangle.translate(below), &in_triangles);
 
     let quad = VertexMesh::new(
         VertexMode::TriangleFan,
@@ -170,10 +173,10 @@ fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
     hook.move_to(corner(18.0, 14.0));
     hook.line_to(corner(30.0, 14.0));
     hook.line_to(corner(22.0, 22.0));
-    canvas.draw_path(
-        &hook,
-        &Paint::stroke(Color::WHITE, 3.0).with_shader(Shader::fragment(program.shader())),
-    );
+    let programmed =
+        Paint::stroke(Color::WHITE, 3.0).with_shader(Shader::fragment(program.shader()));
+    canvas.draw_path(&hook, &programmed);
+    canvas.draw_path(&hook.translate(below), &programmed.with_shared_edges(true));
 }
 
 /// Pairs of rectangles that lie over each other, which a rounded clip at the corner cuts, each
@@ -1631,10 +1634,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         target,
     } in rows
     {
-        let surface = SurfaceKey {
-            size: target,
-            generation: flui_foundation::SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(target, flui_foundation::SurfaceGeneration::ZERO);
         let place = |writer: &mut SceneWriter<'_>, node, (x, y): Move| {
             writer.push(SceneOp::Place {
                 node,
