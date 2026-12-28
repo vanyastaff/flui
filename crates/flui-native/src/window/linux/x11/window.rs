@@ -1092,6 +1092,10 @@ impl X11Window {
             // window managers take (`_GTK_SHOW_WINDOW_MENU`); the press stays
             // the application's.
             ChromePress::App | ChromePress::WindowMenu => return false,
+            _ if self.input.dismiss_menu() => {
+                self.chrome.borrow_mut().presses.released();
+                return true;
+            }
             ChromePress::Move => {}
             ChromePress::Resize(edge) => {
                 let Some(direction) = moveresize_direction(edge) else {

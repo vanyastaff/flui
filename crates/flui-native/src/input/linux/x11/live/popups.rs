@@ -4,7 +4,8 @@
 
 use flui_foundation::PressId;
 use flui_foundation::geometry::Bounds;
-use flui_platform::EventTime;
+use flui_platform::popup::PopupDismissal;
+use flui_platform::{CursorGrab, EventTime};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
@@ -47,8 +48,20 @@ impl ServerPress {
 pub(super) struct PopupGrab {
     xid: xproto::Window,
     pointer: xinput::DeviceId,
-    keyboard: xinput::DeviceId,
+    /// `None` once an OS drag took it.
+    pub(super) keyboard: Option<xinput::DeviceId>,
 }
+
+/// Where a master pointer's buttons were pressed and are held.
+pub(super) struct HeldPress {
+    pub(super) xid: xproto::Window,
+    /// The corner of that X window on the root window at the press.
+    pub(super) corner: (f64, f64),
+    pub(super) press: XiEvent,
+}
+
+/// The device the server did not give, and its answer.
+type GrabRefusal = (xinput::DeviceId, Option<GrabStatus>);
 
 impl State {
     /// The surface X id `xid` is, a window's or one of its popups'.
@@ -91,7 +104,7 @@ impl State {
         let along = |at: f64, extent: i32| (0.0..f64::from(extent)).contains(&at);
         let on_page =
             along(event.position.0, page.size.width) && along(event.position.1, page.size.height);
-        if heard.popup.pressed_outside.get() {
+        if heard.popup.taken_away.get().is_some() {
             return None;
         }
         let takes = on_page
@@ -107,10 +120,62 @@ impl State {
             XiAction::TouchBegin => true,
             _ => false,
         };
-        if presses {
-            heard.popup.pressed_outside.set(true);
+        if presses && self.popup_grabs.iter().any(|grab| grab.xid == xid) {
+            heard
+                .popup
+                .taken_away
+                .set(Some(PopupDismissal::PressOutside));
         }
         None
+    }
+
+    /// `event`, reported on X id `xid` whose corner is at `corner` of the root window, on the
+    /// surface it is of: while a button is held, the one it was pressed on, wherever the pointer
+    /// goes. The server keeps to that by itself (the implicit grab of a press) but while a menu
+    /// holds the pointer. `None` for the crossing of another surface meanwhile.
+    pub(super) fn where_held(
+        &self,
+        xid: xproto::Window,
+        corner: (f64, f64),
+        mut event: XiEvent,
+    ) -> Option<(xproto::Window, (f64, f64), XiEvent)> {
+        let held = self.held_presses.get(&event.master);
+        let Some(held) = held.filter(|held| held.xid != xid && self.is_held(held, &event)) else {
+            return Some((xid, corner, event));
+        };
+        match event.action {
+            XiAction::Enter | XiAction::Leave { .. } => None,
+            XiAction::Motion | XiAction::ButtonPress | XiAction::ButtonRelease => {
+                event.position.0 += corner.0 - held.corner.0;
+                event.position.1 += corner.1 - held.corner.1;
+                Some((held.xid, held.corner, event))
+            }
+            _ => Some((xid, corner, event)),
+        }
+    }
+
+    /// Whether the contact `event` is of is pressed where `held` says.
+    fn is_held(&self, held: &HeldPress, event: &XiEvent) -> bool {
+        (self.place(held.xid)).is_some_and(|on| self.pointers.is_pressed(on.surface, event))
+    }
+
+    /// The popup of X id `xid` goes, as its window reads itself next.
+    fn take_popup_away(&self, xid: xproto::Window, why: PopupDismissal) {
+        if let Some(heard) = self.popups.get(&xid) {
+            heard.popup.taken_away.set(Some(why));
+        }
+    }
+
+    /// The master pointer `gone` is no more: the menu it opened, which nothing could take away now,
+    /// goes, and no press of it is named again.
+    pub(super) fn master_removed(&mut self, gone: xinput::DeviceId) {
+        self.presses.retain(|press| press.master.0 != gone);
+        self.held_presses.remove(&XiMaster(gone));
+        for grab in self.popup_grabs.extract_if(.., |grab| grab.pointer == gone) {
+            if let Some(heard) = self.popups.get(&grab.xid) {
+                heard.popup.taken_away.set(Some(PopupDismissal::System));
+            }
+        }
     }
 }
 
@@ -152,74 +217,157 @@ impl X11Input {
     /// The pointer of `press` and the keyboard paired with it are the popup's, from the time of
     /// that press: a press outside the application is reported to the popup, one on a window of
     /// the application to that window, and the keys to the window that has the focus. A popup that
-    /// held them before lets go of them to this one.
+    /// held them before has them back once this one goes.
     fn grab_for_popup(
         &self,
         xid: xproto::Window,
         press: ServerPress,
     ) -> Result<(), PopupGrabRefused> {
-        // A hold a window asked for ends: the server takes one grab of a pointer.
-        self.let_go();
-        let xcb = self.connection.xcb();
         let pointer = press.master.0;
-        let paired = xcb.xinput_xi_query_device(pointer).ok();
-        let keyboard = (paired.and_then(|cookie| cookie.reply().ok()))
-            .and_then(|reply| {
-                (reply.infos.into_iter()).find(|info| {
-                    info.deviceid == pointer && info.type_ == xinput::DeviceType::MASTER_POINTER
-                })
+        let paired = self.connection.xcb().xinput_xi_query_device(pointer).ok();
+        let paired = (paired.and_then(|cookie| cookie.reply().ok())).and_then(|reply| {
+            (reply.infos.into_iter()).find(|info| {
+                info.deviceid == pointer && info.type_ == xinput::DeviceType::MASTER_POINTER
             })
-            .map(|info| info.attachment);
-        let keyboard = keyboard.ok_or(PopupGrabRefused)?;
-        let grab = |device: xinput::DeviceId, events: &[u16]| {
-            let mask: Vec<u32> = event_mask(events).into_iter().map(u32::from).collect();
-            let answer = xcb
-                .xinput_xi_grab_device(
-                    xid,
-                    press.time,
-                    x11rb::NONE,
-                    device,
-                    GrabMode::ASYNC,
-                    GrabMode::ASYNC,
-                    xinput::GrabOwner::OWNER,
-                    &mask,
-                )
-                .ok()
-                .and_then(|cookie| cookie.reply().ok());
-            let status = answer.map(|reply| reply.status);
-            if status != Some(GrabStatus::SUCCESS) {
-                tracing::debug!(device, ?status, "the X server refused a menu its grab");
-            }
-            status == Some(GrabStatus::SUCCESS)
-        };
-        if !grab(pointer, &self.pointer_events()) {
-            return Err(PopupGrabRefused);
-        }
-        let keys = [xinput::KEY_PRESS_EVENT, xinput::KEY_RELEASE_EVENT];
-        let held = PopupGrab {
+        });
+        let keyboard = paired.map(|info| info.attachment).ok_or(PopupGrabRefused)?;
+        let grab = PopupGrab {
             xid,
             pointer,
-            keyboard,
+            keyboard: Some(keyboard),
         };
-        let before = self.popup_grab.replace(Some(held));
-        if let Some(before) = before.filter(|before| before.pointer != pointer) {
-            self.let_go_of_devices(before);
+        let answer = self.grab_devices(grab, press.time);
+        if answer.is_ok() {
+            self.with_state(|state| state.popup_grabs.push(grab));
+            self.press_hold.set(None);
         }
-        if !grab(keyboard, &keys) {
-            self.popup_grab.set(None);
-            self.let_go_of_devices(held);
-            return Err(PopupGrabRefused);
+        // The hold a window asked for went with the grab the server took for this one: it takes
+        // one of a pointer from a client.
+        if let Some(held) = self.held.take()
+            && held.grab == CursorGrab::Locked
+        {
+            self.select_root_events(false);
         }
-        Ok(())
+        answer.map_err(|refused| {
+            self.give_back(grab);
+            tracing::debug!(?refused, "the X server refused a menu its grab");
+            PopupGrabRefused
+        })
     }
 
-    fn let_go_of_devices(&self, grab: PopupGrab) {
-        for device in [grab.keyboard, grab.pointer] {
-            let sent = (self.connection.xcb()).xinput_xi_ungrab_device(x11rb::CURRENT_TIME, device);
-            if let Err(error) = sent.map(x11rb::cookie::VoidCookie::ignore_error) {
-                tracing::debug!(%error, "cannot let go of a device a menu held");
+    /// Take the devices of `grab` for its popup at `time`.
+    fn grab_devices(&self, grab: PopupGrab, time: xproto::Timestamp) -> Result<(), GrabRefusal> {
+        let keys = [xinput::KEY_PRESS_EVENT, xinput::KEY_RELEASE_EVENT];
+        let owner = xinput::GrabOwner::OWNER;
+        self.grab_device(grab.xid, grab.pointer, owner, &self.pointer_events(), time)?;
+        grab.keyboard.map_or(Ok(()), |keyboard| {
+            self.grab_device(grab.xid, keyboard, owner, &keys, time)
+        })
+    }
+
+    fn grab_device(
+        &self,
+        xid: xproto::Window,
+        device: xinput::DeviceId,
+        owner: xinput::GrabOwner,
+        events: &[u16],
+        time: xproto::Timestamp,
+    ) -> Result<(), GrabRefusal> {
+        let mask: Vec<u32> = event_mask(events).into_iter().map(u32::from).collect();
+        let grab = |time| {
+            let (mode, cursor) = (GrabMode::ASYNC, x11rb::NONE);
+            let xcb = self.connection.xcb();
+            xcb.xinput_xi_grab_device(xid, time, cursor, device, mode, mode, owner, &mask)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .map(|reply| reply.status)
+        };
+        let mut status = grab(time);
+        if status == Some(GrabStatus::INVALID_TIME) {
+            // A press a window manager held back to focus the window, then let through, grabbed
+            // for its window later than it says it was made. Another client's grab still refuses.
+            status = grab(x11rb::CURRENT_TIME);
+        }
+        match status {
+            Some(GrabStatus::SUCCESS) => Ok(()),
+            status => Err((device, status)),
+        }
+    }
+
+    /// What `gone` held is the older menu's again, or nobody's. A button still down on a window
+    /// keeps the pointer that window's until it is up, as the press's own grab would have.
+    fn give_back(&self, gone: PopupGrab) {
+        while let Some(older) = self.with_state(|state| {
+            let mut grabs = state.popup_grabs.iter().rev();
+            grabs.find(|grab| grab.pointer == gone.pointer).copied()
+        }) {
+            if self.grab_devices(older, x11rb::CURRENT_TIME).is_ok() {
+                return;
+            }
+            self.with_state(|state| {
+                state.popup_grabs.retain(|grab| grab.xid != older.xid);
+                state.take_popup_away(older.xid, PopupDismissal::System);
+            });
+        }
+        let pressed = self.with_state(|state| {
+            let held = state.held_presses.get(&XiMaster(gone.pointer))?;
+            let on_window = state.windows.contains_key(&held.xid);
+            (on_window && state.is_held(held, &held.press)).then_some(held.xid)
+        });
+        let kept = pressed.is_some_and(|xid| {
+            let owner = xinput::GrabOwner::NO_OWNER;
+            let events = self.pointer_events();
+            let time = x11rb::CURRENT_TIME;
+            self.grab_device(xid, gone.pointer, owner, &events, time)
+                .is_ok()
+        });
+        if kept {
+            self.press_hold.set(Some(gone.pointer));
+        } else {
+            self.ungrab(gone.pointer);
+        }
+        if let Some(keyboard) = gone.keyboard {
+            self.ungrab(keyboard);
+        }
+    }
+
+    fn ungrab(&self, device: xinput::DeviceId) {
+        let sent = (self.connection.xcb()).xinput_xi_ungrab_device(x11rb::CURRENT_TIME, device);
+        if let Err(error) = sent.map(x11rb::cookie::VoidCookie::ignore_error) {
+            tracing::debug!(%error, "cannot let go of a device a menu held");
+        }
+    }
+
+    /// The last button of a press that outlived its menu is up: the pointer is nobody's again.
+    pub(super) fn end_press_hold(&self, release: &xinput::ButtonReleaseEvent) {
+        if self.press_hold.get() != Some(release.deviceid) {
+            return;
+        }
+        let down = (release.button_mask.iter().zip(0_u32..)).any(|(bits, word)| {
+            let up = match release.detail.checked_sub(word * 32) {
+                Some(bit) if bit < 32 => 1 << bit,
+                _ => 0,
+            };
+            bits & !up != 0
+        });
+        if !down {
+            self.press_hold.set(None);
+            self.ungrab(release.deviceid);
+            if let Err(error) = self.connection.xcb().flush() {
+                tracing::debug!(%error, "cannot let go of the pointer of a press");
             }
         }
+    }
+
+    /// Take away the menu that holds a pointer, if one does.
+    pub(super) fn dismiss_grabbing_menu(&self) -> bool {
+        self.with_state(|state| {
+            let Some(grab) = state.popup_grabs.last() else {
+                return false;
+            };
+            state.take_popup_away(grab.xid, PopupDismissal::PressOutside);
+            true
+        })
     }
 
     pub(super) fn move_popup_page(&self, xid: xproto::Window, page: Bounds<i32>) {
@@ -232,17 +380,21 @@ impl X11Input {
 
     /// The popup goes, and with it what was pressed on it: nobody is told of that.
     pub(super) fn forget_popup(&self, xid: xproto::Window) {
-        let held = self.popup_grab.get().filter(|grab| grab.xid == xid);
-        if let Some(held) = held {
-            self.popup_grab.set(None);
-            self.let_go_of_devices(held);
-        }
-        self.with_state(|state| {
+        let held = self.with_state(|state| {
             if let Some(heard) = state.popups.remove(&xid) {
                 let time = EventTime::from_nanos(event_timestamp_ns());
                 drop((state.pointers).cancel_surface(heard.surface, NativeCancel::FocusLost, time));
             }
+            let at = state.popup_grabs.iter().position(|grab| grab.xid == xid)?;
+            let gone = state.popup_grabs.remove(at);
+            let newer = &state.popup_grabs[at..];
+            // A newer menu of the same pointer has it.
+            let taken_over = newer.iter().any(|grab| grab.pointer == gone.pointer);
+            (!taken_over).then_some(gone)
         });
+        if let Some(held) = held {
+            self.give_back(held);
+        }
         if let Err(error) = self.connection.xcb().flush() {
             tracing::debug!(%error, "cannot let go of what a menu held");
         }

@@ -11,19 +11,22 @@ use flui_foundation::{PopupId, PressId};
 use flui_native::testing::x11::run_for;
 use flui_platform::input::keyboard::KeyState;
 use flui_platform::input::pointer::PointerEvent;
+use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
-use flui_platform::{PlatformInput, WindowCommand, WindowExtent};
+use flui_platform::{
+    AppTitleBar, CursorGrab, PlatformInput, WindowCommand, WindowExtent, WindowFrame, WindowOptions,
+};
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::WindowFixture as _;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, CreateWindowAux,
-    EventMask, GrabMode, GrabStatus, MapState, WindowClass,
+    Allow, AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ButtonIndex, ConnectionExt as _,
+    CreateWindowAux, EventMask, GrabMode, GrabStatus, InputFocus, MapState, ModMask, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -58,6 +61,30 @@ pub(crate) const CASES: &[(&str, fn())] = &[
     (
         "a_press_on_the_shadow_of_an_x11_popup_falls_through",
         a_press_on_the_shadow_of_an_x11_popup_falls_through,
+    ),
+    (
+        "a_press_under_an_x11_menu_ends_where_it_began",
+        a_press_under_an_x11_menu_ends_where_it_began,
+    ),
+    (
+        "an_x11_menu_opens_by_a_press_a_window_manager_held_back",
+        an_x11_menu_opens_by_a_press_a_window_manager_held_back,
+    ),
+    (
+        "an_x11_menu_refused_the_keyboard_keeps_no_pointer",
+        an_x11_menu_refused_the_keyboard_keeps_no_pointer,
+    ),
+    (
+        "an_older_x11_menu_has_the_grab_back",
+        an_older_x11_menu_has_the_grab_back,
+    ),
+    (
+        "the_focus_that_leaves_under_an_x11_menu_ends_the_keys",
+        the_focus_that_leaves_under_an_x11_menu_ends_the_keys,
+    ),
+    (
+        "a_press_on_the_title_bar_takes_an_x11_menu_away",
+        a_press_on_the_title_bar_takes_an_x11_menu_away,
     ),
 ];
 
@@ -454,9 +481,10 @@ fn an_x11_window_closes_its_popups_before_itself() {
 }
 
 /// Under a compositing manager a popup has room for its shadow, which is seen through and takes no
-/// press.
+/// press. It goes as that manager does.
 ///
-/// Red-check: leave out the input region, or the room for the shadow from its place.
+/// Red-check: leave out the input region, or the room for the shadow from its place, or keep the popup
+/// as the manager goes.
 fn a_press_on_the_shadow_of_an_x11_popup_falls_through() {
     let (server, _) = RustConnection::connect(None).expect("the X server answers");
     let owner = server.generate_id().expect("an id");
@@ -519,4 +547,227 @@ fn a_press_on_the_shadow_of_an_x11_popup_falls_through() {
         ]
     );
     assert_eq!(of_popups(&handler), []);
+
+    // The compositing manager goes: nothing blends the room for the shadow any more.
+    let gone = server.set_selection_owner(x11rb::NONE, selection, x11rb::CURRENT_TIME);
+    gone.expect("request").check().expect("given up");
+    run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+    assert_eq!(
+        of_popups(&handler),
+        [released(1), dismissed(1, PopupDismissal::System)]
+    );
+}
+
+/// The menu the click at `(30, 40)` opened, as popup 7, past the edge of the window.
+fn open_menu(fixture: &X11Fixture, xtest: &Xtest<'_>, handler: &RecordingWindowHandler) {
+    let press = click(xtest, handler);
+    let menu = PopupShow::new(popup(7), page((420.0, 10.0), (100.0, 60.0))).opened_by(press);
+    show(fixture, menu);
+    assert!(fixture.pointer_grabbed_elsewhere(), "the menu holds it");
+    handler.take_calls();
+}
+
+/// Under a menu the server starts no grab of its own for a press, so the host keeps each to the
+/// surface it was made on, as it is elsewhere: the release is that surface's wherever the pointer
+/// went, and one still down as the menu goes keeps the pointer until it is up.
+///
+/// Red-check: deliver each event where the server reports it, or let go of the pointer with the
+/// menu.
+fn a_press_under_an_x11_menu_ends_where_it_began() {
+    let (fixture, handler) = focused("dragged under a menu");
+    let xtest = Xtest::new(&fixture);
+    let origin = xtest.origin();
+    open_menu(&fixture, &xtest, &handler);
+    let past = Point::new(1000.0 - f64::from(origin.0), 900.0 - f64::from(origin.1));
+    let on = Some(popup(7));
+
+    xtest.move_to(50, 60);
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    xtest.move_to(430, 30);
+    xtest.move_to_root(1000, 900);
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    assert_eq!(
+        pressed(&handler),
+        [(None, "down", Point::new(50.0, 60.0)), (None, "up", past)]
+    );
+    handler.take_calls();
+    xtest.move_to(430, 30);
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    xtest.move_to(50, 60);
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    assert_eq!(
+        pressed(&handler),
+        [
+            (on, "down", Point::new(10.0, 20.0)),
+            (on, "up", Point::new(-370.0, 50.0)),
+        ]
+    );
+    assert_eq!(of_popups(&handler), []);
+
+    handler.take_calls();
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    apply(&fixture, PopupCommand::Close(popup(7)));
+    xtest.move_to_root(1000, 900);
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    assert_eq!(
+        pressed(&handler),
+        [(None, "down", Point::new(50.0, 60.0)), (None, "up", past)]
+    );
+    assert!(!fixture.pointer_grabbed_elsewhere(), "let go of at the end");
+}
+
+/// A window manager that focuses a window by its click holds the press back and lets it through
+/// later, which grabs for the window at a time past the press's own.
+///
+/// Red-check: grab at the time of the press alone.
+fn an_x11_menu_opens_by_a_press_a_window_manager_held_back() {
+    let (fixture, handler) = focused("clicked to focus");
+    let (other, _) = RustConnection::connect(None).expect("the X server answers");
+    other
+        .grab_button(
+            true,
+            fixture.root(),
+            EventMask::BUTTON_PRESS,
+            GrabMode::SYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            ButtonIndex::M1,
+            ModMask::ANY,
+        )
+        .expect("request")
+        .check()
+        .expect("the button is the other client's first");
+    let xtest = Xtest::new(&fixture);
+    handler.take_calls();
+    xtest.move_to(30, 40);
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    assert_eq!(pressed(&handler), [], "held back");
+    other
+        .allow_events(Allow::REPLAY_POINTER, x11rb::CURRENT_TIME)
+        .expect("request")
+        .check()
+        .expect("let through");
+    run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
+    let press = |call| match call {
+        HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
+        _ => None,
+    };
+    let press = handler.take_calls().into_iter().find_map(press);
+    let menu = PopupShow::new(popup(1), page((420.0, 10.0), (100.0, 60.0)))
+        .opened_by(press.expect("the press"));
+    show(&fixture, menu);
+    assert!(matches!(
+        of_popups(&handler)[..],
+        [HandlerCall::PopupSurfaceChanged(
+            _,
+            PopupSurfaceChange::Shown(_)
+        )]
+    ));
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+}
+
+/// The keyboard is another client's, and the pointer the menu got first is let go of again.
+///
+/// Red-check: leave the pointer grabbed as the keyboard is refused.
+fn an_x11_menu_refused_the_keyboard_keeps_no_pointer() {
+    let (fixture, handler) = focused("beside a keyboard grab");
+    let xtest = Xtest::new(&fixture);
+    let press = click(&xtest, &handler);
+    let (other, _) = RustConnection::connect(None).expect("the X server answers");
+    let (mode, now) = (GrabMode::ASYNC, x11rb::CURRENT_TIME);
+    let grabbed = other
+        .grab_keyboard(false, fixture.root(), now, mode, mode)
+        .expect("request")
+        .reply()
+        .expect("the grab's answer");
+    assert_eq!(grabbed.status, GrabStatus::SUCCESS);
+    let menu = PopupShow::new(popup(1), page((420.0, 10.0), (100.0, 60.0))).opened_by(press);
+    show(&fixture, menu);
+    assert_eq!(of_popups(&handler), [dismissed(1, PopupDismissal::System)]);
+    assert!(!fixture.pointer_grabbed_elsewhere());
+}
+
+/// Red-check: let go of the grab as the newer menu goes, or let the window hold a pointer a menu
+/// has.
+fn an_older_x11_menu_has_the_grab_back() {
+    let (fixture, handler) = focused("with a menu over a menu");
+    let xtest = Xtest::new(&fixture);
+    open_menu(&fixture, &xtest, &handler);
+    let press = click(&xtest, &handler);
+    let newer = PopupShow::new(popup(8), page((420.0, 100.0), (100.0, 60.0))).opened_by(press);
+    show(&fixture, newer);
+    apply(&fixture, PopupCommand::Close(popup(8)));
+    assert!(fixture.pointer_grabbed_elsewhere(), "the older has it");
+    let confine = WindowCommand::SetCursorGrab(CursorGrab::Confined);
+    let confined = fixture.window.admit_and_apply(confine);
+    assert!(confined.is_err(), "a menu holds the pointer");
+    handler.take_calls();
+    xtest.move_to_root(1000, 900);
+    xtest.click(1);
+    assert_eq!(
+        of_popups(&handler),
+        [released(7), dismissed(7, PopupDismissal::PressOutside)]
+    );
+    assert!(!fixture.pointer_grabbed_elsewhere());
+}
+
+/// Another client takes the focus while the menu has the keyboard: the key held then ends, as it
+/// does with no menu.
+///
+/// Red-check: follow the focus only where no grab is on.
+fn the_focus_that_leaves_under_an_x11_menu_ends_the_keys() {
+    let (fixture, handler) = focused("that loses the focus");
+    let xtest = Xtest::new(&fixture);
+    open_menu(&fixture, &xtest, &handler);
+    xtest.key(keycode::A, true);
+    assert_eq!(keys(&handler), 1);
+    handler.take_calls();
+    (fixture.server)
+        .set_input_focus(InputFocus::NONE, fixture.root(), x11rb::CURRENT_TIME)
+        .expect("request")
+        .check()
+        .expect("the focus moves");
+    run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
+    let up = |call: &HandlerCall| matches!(call, HandlerCall::Input(PlatformInput::Keyboard(key)) if key.state == KeyState::Up);
+    assert_eq!(handler.calls().iter().filter(|call| up(call)).count(), 1);
+    xtest.key(keycode::A, false);
+}
+
+/// A press on the title bar the application draws takes the menu away and moves nothing.
+///
+/// Red-check: let the chrome take the press before the menu.
+fn a_press_on_the_title_bar_takes_an_x11_menu_away() {
+    park_pointer();
+    let handler = RecordingWindowHandler::new();
+    let size = WindowExtent::try_new(Size::new(400.0, 300.0)).expect("an extent");
+    let mut fixture = X11Fixture::open_with_options(
+        WindowOptions::default()
+            .size(size)
+            .frame(WindowFrame::AppTitleBar(AppTitleBar::new())),
+        Rc::clone(&handler) as Rc<dyn flui_platform::WindowHandler>,
+    );
+    let bar = InputRegion::new(
+        InputRegionKind::WindowMove,
+        Rect::from_ltrb(0.0, 0.0, 400.0, 32.0),
+    );
+    (fixture.window)
+        .set_input_regions(&[bar])
+        .expect("the X11 host takes chrome regions");
+    fixture.settle();
+    let xtest = Xtest::new(&fixture);
+    open_menu(&fixture, &xtest, &handler);
+    let origin = xtest.origin();
+    xtest.move_to(100, 10);
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    xtest.move_to_root(1000, 900);
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    xtest.move_to(150, 60);
+    assert_eq!(
+        of_popups(&handler),
+        [released(7), dismissed(7, PopupDismissal::PressOutside)]
+    );
+    assert_eq!(pressed(&handler), []);
+    fixture.settle();
+    assert_eq!(Xtest::new(&fixture).origin(), origin, "no move began");
 }

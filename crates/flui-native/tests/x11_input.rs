@@ -668,7 +668,7 @@ impl<'a> Xtest<'a> {
         self.send(BUTTON_RELEASE_EVENT, button, (0, 0));
     }
 
-    fn key(&self, keycode: u8, pressed: bool) {
+    pub(crate) fn key(&self, keycode: u8, pressed: bool) {
         let kind = if pressed {
             KEY_PRESS_EVENT
         } else {

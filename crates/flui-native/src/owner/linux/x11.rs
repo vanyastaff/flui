@@ -82,6 +82,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_platform::capability::WayBack;
 use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::popup::PopupDismissal;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
 use std::sync::{Arc, Weak};
 
@@ -98,6 +99,7 @@ use rustix::io::Errno;
 use x11rb::connection::{Connection as _, RequestConnection};
 use x11rb::cookie::VoidCookie;
 use x11rb::errors::ReplyError;
+use x11rb::protocol::xinput;
 use x11rb::protocol::xproto::{ConnectionExt as _, EventMask};
 use x11rb::protocol::{ErrorKind, Event, xproto};
 use x11rb::xcb_ffi::XCBConnection;
@@ -478,6 +480,14 @@ pub(crate) trait LoopInput: KeyTypist {
     /// pointer and the keyboard is let go of.
     fn popup_closed(&self, xid: xproto::Window);
 
+    /// A button is up, whoever takes the event: a press that outlived the menu it closed holds the
+    /// pointer no more.
+    fn button_released(&self, release: &xinput::ButtonReleaseEvent);
+
+    /// A press on the chrome of a window is a press outside for the menu that holds the pointer,
+    /// and is spent on it. `false` when no menu holds it.
+    fn dismiss_menu(&self) -> bool;
+
     /// An event the server sent, other than a pointer's motion; `true` when
     /// it was input's alone, `false` when the windows hear it too (a focus
     /// change the input also follows).
@@ -668,9 +678,10 @@ pub(crate) struct LoopPopup {
     pub(crate) xid: xproto::Window,
     /// Where on its X window the page is, in device pixels: the shadow around it takes no input.
     pub(crate) page: Bounds<i32>,
-    /// Set by the input as a press lands outside every window of the application while the popup
-    /// holds the pointer. The window takes the popup away at the turn's read.
-    pub(crate) pressed_outside: Rc<Cell<bool>>,
+    /// Set by the input as the popup is to go: a press landed outside every window of the
+    /// application while it held the pointer, or that pointer is no more. The window takes it away
+    /// at the turn's read.
+    pub(crate) taken_away: Rc<Cell<Option<PopupDismissal>>>,
 }
 
 /// The server refused a popup the grab its press asked for: another client holds the pointer or
@@ -1159,6 +1170,9 @@ impl X11Loop {
             // read racing a close): the request's own reply says so too.
             tracing::debug!(?error, "the X server refused a request");
             return;
+        }
+        if let Event::XinputButtonRelease(release) = event {
+            self.input.button_released(release);
         }
         let mut failure = FirstPanic::new();
         // A peer's window that is gone takes what the features heard of it,

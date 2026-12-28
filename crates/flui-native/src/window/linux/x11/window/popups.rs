@@ -18,7 +18,7 @@ use flui_platform::popup::{
     PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupPage, PopupShow, PopupSurface,
     PopupSurfaceChange, ShownPopups,
 };
-use flui_platform::{CursorGrab, DisplaySnapshot, MAX_SURFACE_EXTENT};
+use flui_platform::{CursorGrab, DisplaySnapshot, MAX_SURFACE_EXTENT, WindowMode};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, WindowHandle,
     XcbWindowHandle,
@@ -61,7 +61,7 @@ struct Shown {
     placed: Placed,
     /// The scale the renderer was told of with the size of `placed`.
     told: Option<(Size<i32>, DevicePixelRatio)>,
-    pressed_outside: Rc<Cell<bool>>,
+    taken_away: Rc<Cell<Option<PopupDismissal>>>,
 }
 
 /// Where a popup is, in device pixels: its X window on the root window, the shadow counted in.
@@ -132,7 +132,10 @@ impl X11Window {
 
     /// Whether the window is on the screen, where its popups may be.
     fn viewable(&self) -> bool {
-        !self.closed.get() && self.mapped.get() && self.record.borrow().viewable
+        let record = self.record.borrow();
+        // A window manager may keep a minimized window mapped.
+        let minimized = record.mode == WindowMode::Minimized;
+        !self.closed.get() && self.mapped.get() && record.viewable && !minimized
     }
 
     /// Where a popup of the window may go, its content starting at `content` of the root window.
@@ -156,7 +159,7 @@ impl X11Window {
         } else {
             self.take_popups(&mut failure);
         }
-        self.dismiss_pressed_outside(&mut failure);
+        self.dismiss_taken_away(&mut failure);
         // Only now is the state published that says why.
         let left = self.popups.asked.borrow_mut().take_left();
         for popup in left {
@@ -176,15 +179,38 @@ impl X11Window {
         failure.resume();
     }
 
-    /// A press past every window of the application takes away the popup that held the pointer.
-    fn dismiss_pressed_outside(&self, failure: &mut FirstPanic) {
-        let pressed: Vec<PopupId> = (self.popups.shown.borrow().iter().rev())
-            .filter(|shown| shown.pressed_outside.get())
-            .map(|shown| shown.id)
+    /// A popup the input took away goes, as one past every window's press does, and one whose
+    /// room for a shadow is no longer what a popup has: the compositing manager came or went, or
+    /// the scale changed, and an X window keeps the visual it was made with.
+    fn dismiss_taken_away(&self, failure: &mut FirstPanic) {
+        let shadow = self.shadow().map(|(_, room)| room);
+        let away: Vec<(PopupId, PopupDismissal)> = (self.popups.shown.borrow().iter().rev())
+            .filter_map(|shown| {
+                let outdated = shadow != Some(shown.shadow);
+                let why = shown.taken_away.get();
+                Some((
+                    shown.id,
+                    why.or(outdated.then_some(PopupDismissal::System))?,
+                ))
+            })
             .collect();
-        for popup in pressed {
-            self.dismiss_popup(popup, PopupDismissal::PressOutside, failure);
+        for (popup, why) in away {
+            self.dismiss_popup(popup, why, failure);
         }
+    }
+
+    /// The visual a popup of the window is made with, and the room around its page in device
+    /// pixels: the shadow is seen through only where a compositing manager blends the popup.
+    fn shadow(&self) -> Option<(Option<xproto::Visualid>, i32)> {
+        let visual = (self.support().composited)
+            .then(|| argb_visual(&self.connection))
+            .flatten();
+        let scale = self.record.borrow().scale;
+        let room = match visual {
+            Some(_) => i32::from(device_extent(SHADOW, scale)?),
+            None => 0,
+        };
+        Some((visual, room))
     }
 
     /// Popup `id` goes for `why`, which its owner hears.
@@ -275,29 +301,27 @@ impl X11Window {
         content: Point<i32>,
         scale: DevicePixelRatio,
     ) -> Option<(Shown, bool)> {
-        // A shadow is seen through only where a compositing manager blends the popup.
-        let visual = (self.support().composited)
-            .then(|| argb_visual(&self.connection))
-            .flatten();
-        let shadow = match visual {
-            Some(_) => i32::from(device_extent(SHADOW, scale)?),
-            None => 0,
-        };
+        let (visual, shadow) = self.shadow()?;
         let placed = Placed::of(&show.page, content, scale, shadow)?;
         let native = PopupWindow::open(self, visual, placed).ok()?;
-        let pressed_outside = Rc::new(Cell::new(false));
+        let taken_away = Rc::new(Cell::new(None));
         let heard = LoopPopup {
             window: self.window_ref(),
             id: show.id,
             xid: native.xid.get(),
             page: placed.page,
-            pressed_outside: Rc::clone(&pressed_outside),
+            taken_away: Rc::clone(&taken_away),
         };
-        let held = self.input.pointer_grab(self.window_ref()) != CursorGrab::None;
+        // The menu ends the hold of the pointer a window has, this one or another.
+        let windows = self.windows.upgrade();
+        let holder = windows.as_ref().and_then(|windows| {
+            let holds = |window: &X11Window| self.input.pointer_grab(window.window_ref());
+            (windows.roster.walk()).find(|window| holds(window) != CursorGrab::None)
+        });
         let stays = self.input.popup_opened(heard, show.opened_by).is_ok();
-        if held {
-            // The menu may have ended the hold: the next turn reads the window again.
-            self.mark_stale();
+        if let Some(holder) = holder {
+            // The next turn reads that window again.
+            holder.mark_stale();
             let _: Result<(), crate::PlatformError> = self.doorbell.ring();
         }
         let shown = Shown {
@@ -306,7 +330,7 @@ impl X11Window {
             shadow,
             placed,
             told: None,
-            pressed_outside,
+            taken_away,
         };
         Some((shown, stays))
     }
