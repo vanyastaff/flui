@@ -37,6 +37,10 @@ pub(super) struct TracksStated {
     interval: Duration,
     /// When its last track settles.
     settles: TrackTime,
+    /// The time of the frame that submitted it.
+    submitted_at: TrackTime,
+    /// Whether frames alone move them (`RuntimeHostServices::with_tracks_in_frames`).
+    in_frames: bool,
 }
 
 impl PresentationState {
@@ -48,6 +52,7 @@ impl PresentationState {
         scene: &SceneVersion,
         frame_time: TrackTime,
         interval: Duration,
+        in_frames: bool,
     ) -> Option<TrackCadence> {
         let cadence = TrackCadence::try_new(frame_time, interval).map(|cadence| {
             let seen = self.frame_seen_at.get();
@@ -55,18 +60,29 @@ impl PresentationState {
                 cadence.seen_at(TrackTime::from_nanos(at.as_nanos()))
             })
         });
-        self.tracks_shown
-            .set(cadence.map_or(TracksShown::AtRest, TracksShown::On));
+        // Where frames move them they stand where the last one drawn left them until this one is
+        // (`tracks_drawn_at`).
+        if !in_frames {
+            self.tracks_shown
+                .set(cadence.map_or(TracksShown::AtRest, TracksShown::On));
+        }
         let settles = cadence.and_then(|_| scene.tracks_settle_at());
-        self.tracks_stated
-            .set(settles.map(|settles| TracksStated { interval, settles }));
+        self.tracks_stated.set(settles.map(|settles| TracksStated {
+            interval,
+            settles,
+            submitted_at: frame_time,
+            in_frames,
+        }));
         cadence
     }
 
     /// The interval the scene submitted last stated for its tracks, while one of them is still
-    /// on its way.
+    /// on its way there by itself.
     pub(crate) fn tracks_move_each(&self) -> Option<Duration> {
-        let stated = self.tracks_stated.get()?;
+        let stated = self
+            .tracks_stated
+            .get()
+            .filter(|stated| !stated.in_frames)?;
         let moves = TrackTime::now(self.clock().source()) < stated.settles;
         moves.then_some(stated.interval)
     }
@@ -74,11 +90,32 @@ impl PresentationState {
     /// When the last track of the scene submitted last comes to rest, while it is still on its
     /// way: until then what the window shows moves, though the tree asks for no frame.
     pub(crate) fn tracks_rest_at(&self) -> Option<Instant> {
-        let stated = self.tracks_stated.get()?;
+        let stated = self
+            .tracks_stated
+            .get()
+            .filter(|stated| !stated.in_frames)?;
         let clock = self.clock().source();
         let moves = TrackTime::now(clock) < stated.settles;
         let rest = Duration::from_nanos(stated.settles.as_nanos());
         moves.then(|| clock.epoch().checked_add(rest)).flatten()
+    }
+
+    /// Whether frames alone move the tracks and the one submitted last left some on their way, so
+    /// the next publishes the scene again. The one that shows them all at rest is the last: if it
+    /// is not drawn, its verdict owes it (ADR-0554 §4).
+    pub(crate) fn owes_tracks(&self) -> bool {
+        self.tracks_stated
+            .get()
+            .is_some_and(|stated| stated.in_frames && stated.submitted_at < stated.settles)
+    }
+
+    /// A frame of `at` was drawn, on a host whose frames alone move the tracks: they stand there
+    /// until the next one is. Answers whether every track of the scene submitted last rests there.
+    pub(crate) fn tracks_drawn_at(&self, at: TrackTime) -> bool {
+        self.tracks_shown.set(TracksShown::At(at));
+        self.tracks_stated
+            .get()
+            .is_some_and(|stated| stated.settles <= at)
     }
 
     /// The window's frame at `at` ran, on a host whose frames move the tracks: they stand there

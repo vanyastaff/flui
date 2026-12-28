@@ -54,6 +54,8 @@ flui-foundation = { workspace = true, features = ["testing"] }
 flui-interaction = { workspace = true, features = ["testing"] }
 # `DrawList`, what a scene draws.
 flui-rendering = { workspace = true, features = ["testing"] }
+# The fraction a slide is stated in.
+flui-objects = { workspace = true }
 # The headless host the embedded run is compared with, and the counting allocator.
 flui-testing = { path = "../flui-testing" }
 static_assertions = { workspace = true }

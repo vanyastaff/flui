@@ -22,6 +22,7 @@ impl UiRuntime {
             scene,
             self.track_time(frame_time),
             track_interval_of(presentation),
+            self.tracks_in_frames,
         )
     }
 
@@ -51,6 +52,30 @@ impl UiRuntime {
         }
     }
 
+    /// A frame of `frame_time` was drawn: where frames alone move the tracks, those of
+    /// `presentation` stand at that time from now on, and once they all rest their render objects
+    /// are told, as [`settle_tracks`](Self::settle_tracks) tells them for a raster side with a
+    /// clock of its own.
+    pub(super) fn tracks_drawn_with(
+        &self,
+        presentation: &PresentationState,
+        frame_time: web_time::Instant,
+    ) {
+        let at = self.track_time(frame_time);
+        if self.tracks_in_frames && presentation.tracks_drawn_at(at) {
+            Self::tell_settled(presentation, at);
+        }
+    }
+
+    /// Tells the render objects of `presentation` whose tracks rest at `at`.
+    fn tell_settled(presentation: &PresentationState, at: TrackTime) {
+        let told = presentation
+            .renderer()
+            .root_pipeline_owner()
+            .with_mut(|owner| owner.settle_tracks(at));
+        tracing::trace!(target: "flui.frame", told, "tracks settled");
+    }
+
     /// The raster side drew presentation `address`'s scene with every track settled at `at`
     /// (the `at` of the engine's `TrackSettled` report, or the tick a headless sink reached):
     /// each render object whose layer carries a track settled by then is told, drops what it
@@ -69,11 +94,7 @@ impl UiRuntime {
             let Some(presentation) = ui_runtime.presentations.get(address.presentation_id) else {
                 return Settled::Stale;
             };
-            let told = presentation
-                .renderer()
-                .root_pipeline_owner()
-                .with_mut(|owner| owner.settle_tracks(at));
-            tracing::trace!(target: "flui.frame", told, "tracks settled");
+            Self::tell_settled(presentation, at);
             Settled::Applied
         })
     }
