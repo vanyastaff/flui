@@ -221,7 +221,9 @@ impl super::FramePainter {
         );
 
         // No instance blurs an arc: its path does, a shader through the blur included.
-        if paint.mask_filter.is_some() && arc_draws(rect, sweep_angle) {
+        // `DrawBatcher::draw_arc` refuses an arc that is not finite, blurred or not.
+        let is_finite = rect.is_finite() && start_angle.is_finite() && sweep_angle.is_finite();
+        if paint.mask_filter.is_some() && is_finite && arc_draws(rect, sweep_angle) {
             let arc = arc_path(rect, start_angle, sweep_angle, use_center);
             self.draw_path(&arc, paint);
             return;
