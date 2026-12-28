@@ -3,14 +3,15 @@
 use std::any::TypeId;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
+use flui_layer::TrackTime;
 use flui_painting::paint::Clip;
 use flui_semantics::SemanticsConfiguration;
 
 use super::hooks::Outside;
 use super::{Boundary, Hit, Line, Mounted, Render, Shown, Targets, Through};
-use crate::RenderResult;
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::proxy_queries::{
     forward_dry_baseline, forward_dry_layout, forward_max_intrinsic_height,
@@ -26,6 +27,7 @@ use crate::pipeline::{LocalRenderInvalidationHandle, TextSource};
 use crate::protocol::{BoxProtocol, ChildRects, MainAxisPosition, Protocol, SliverProtocol};
 use crate::storage::IntrinsicDimension;
 use crate::traits::{HitTestOutcome, PaintClip, PaintEffects, RenderObject, TextBaseline};
+use crate::{RenderResult, RenderUpdateImpact};
 
 impl<T: Render> Mounted<T> {
     const fn shown(&self, size: Size) -> Shown<'_, T> {
@@ -183,6 +185,14 @@ macro_rules! answers_of_both_protocols {
 
         fn detach(&mut self) {
             self.unmount();
+        }
+
+        fn sample_animations(&mut self, failure: &mut FirstPanic) -> RenderUpdateImpact {
+            self.sample(failure)
+        }
+
+        fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
+            self.settle(at)
         }
 
         fn excludes_semantics_subtree(&self) -> bool {
