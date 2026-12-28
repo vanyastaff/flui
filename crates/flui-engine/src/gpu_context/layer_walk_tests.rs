@@ -186,8 +186,10 @@ fn a_panic_inside_a_faulting_lists_scope_costs_the_list_alone() {
     let raised_in = caught
         .location()
         .map(flui_foundation::panic::PanicLocation::file);
-    let subscriber = "crates/flui-engine/src/tests/support.rs";
-    assert_eq!(raised_in, cfg!(debug_assertions).then_some(subscriber));
+    assert_eq!(
+        raised_in,
+        cfg!(debug_assertions).then_some(crate::tests::support::SOURCE_FILE)
+    );
     drop(caught);
     window.assert_next_frame_draws();
 }

@@ -130,7 +130,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
                 // no code the executor does not own; a panic here left no
                 // executor to answer the sends, so it is dead, not stopped.
                 if let Some(caught) = caught.into_caught() {
-                    served.die(ExecutorFailure::of_panic(&caught));
+                    served.die(ExecutorFailure::of_panic(caught));
                     wake_owner(&*wake, &served);
                 }
                 // The wake is the host's: its destructor runs before the stop is
@@ -214,7 +214,7 @@ fn serve<B: RasterBackend>(
 /// newly held, so the owner is owed a wake.
 fn hand_over(caught: FirstPanic, shared: &SharedState) -> bool {
     (caught.into_caught())
-        .is_some_and(|caught| shared.hold_failure(ExecutorFailure::of_panic(&caught)))
+        .is_some_and(|caught| shared.hold_failure(ExecutorFailure::of_panic(caught)))
 }
 
 /// Wake the owner for a failure it has to take, contained. A wake that panics

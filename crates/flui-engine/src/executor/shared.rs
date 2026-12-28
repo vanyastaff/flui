@@ -325,7 +325,7 @@ impl SharedState {
             let mut caught = FirstPanic::new();
             caught.contain(|| wait.notify());
             if let Some(caught) = caught.into_caught() {
-                return self.hold_failure(ExecutorFailure::of_panic(&caught));
+                return self.hold_failure(ExecutorFailure::of_panic(caught));
             }
         }
         false
@@ -441,7 +441,7 @@ impl SharedState {
                 tracing::error!(%cause, "the raster executor died; rendering stopped for every window");
             });
             if let Some(caught) = logged.into_caught() {
-                let _kept = self.hold_failure(ExecutorFailure::of_panic(&caught));
+                let _kept = self.hold_failure(ExecutorFailure::of_panic(caught));
             }
         }
     }
