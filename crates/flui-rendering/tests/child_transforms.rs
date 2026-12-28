@@ -966,56 +966,108 @@ fn a_sliver_past_the_clip_is_painted_when_a_transform_brings_its_child_in() {
     assert_eq!(rig.drawn(1), shown, "painted again");
 }
 
+/// The places of a run of 80 children, 20 apart, of which the 51st is brought to the start of the
+/// run by its transform where `brought_in` says so.
+fn long_run(brought_in: bool) -> Vec<Place> {
+    (0..80u8)
+        .map(|index| {
+            let offset = Offset::new(0.0, f64::from(index) * 20.0);
+            if brought_in && index == 50 {
+                Place::Under(offset, Matrix4::translation(100.0, -offset.dy, 0.0))
+            } else {
+                Place::At(offset)
+            }
+        })
+        .collect()
+}
+
+/// A viewport over a sliver that places [`long_run`].
+fn long_viewport(brought_in: bool) -> TreeNode {
+    let tiles = (0..80).map(|index| box_node(Tile::new(index)));
+    viewport(
+        AxisDirection::TopToBottom,
+        placer(&long_run(brought_in)).children(tiles),
+    )
+}
+
+/// The tiles of a [`long_viewport`] the scene draws, each with where.
+fn drawn_of_long_run(rig: &Rig) -> Vec<(u8, Vec<Rect>)> {
+    (0..80)
+        .map(|index| (index, rig.drawn(index)))
+        .filter(|(_, rects)| !rects.is_empty())
+        .collect()
+}
+
 /// Of a long run of children past the clip, which a repaint steps over a block at a time, the one
 /// a transform brings in is painted, and the scene is a first paint's.
 #[test]
 fn a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in() {
-    const COUNT: u8 = 80;
-    const SHOWN: usize = 50;
-    let mount = |place: Placement| {
-        let sliver = sliver_node(Placer::new(place)).label("placer");
-        let tiles = (0..COUNT).map(|index| box_node(Tile::new(index)));
-        Rig::mount(viewport(AxisDirection::TopToBottom, sliver.children(tiles)))
-    };
-    let places = |brought_in: bool| {
-        let places: Vec<Place> = (0..usize::from(COUNT))
-            .map(|index| {
-                let offset =
-                    Offset::new(0.0, f64::from(u8::try_from(index).expect("a few")) * 20.0);
-                if brought_in && index == SHOWN {
-                    Place::Under(offset, Matrix4::translation(100.0, -offset.dy, 0.0))
-                } else {
-                    Place::At(offset)
-                }
-            })
-            .collect();
-        placing(places, false)
-    };
-    let drawn = |rig: &Rig| -> Vec<(u8, Vec<Rect>)> {
-        (0..COUNT)
-            .map(|index| (index, rig.drawn(index)))
-            .filter(|(_, rects)| !rects.is_empty())
-            .collect()
-    };
-    let [plain, brought_in] = [false, true].map(|brought_in| drawn(&mount(places(brought_in))));
+    let [plain, brought_in] =
+        [false, true].map(|brought_in| drawn_of_long_run(&Rig::mount(long_viewport(brought_in))));
     assert_eq!(
         brought_in.len(),
         plain.len() + 1,
         "premise: the transform brings one in"
     );
 
-    let mut rig = mount(places(false));
+    let mut rig = Rig::mount(long_viewport(false));
     let sliver = rig.id("placer");
     for (brought, expected) in [(true, &brought_in), (false, &plain), (true, &brought_in)] {
-        rig.place_by("placer", places(brought));
-        assert_eq!(&drawn(&rig), expected, "brought in: {brought}");
+        rig.place(&long_run(brought));
+        assert_eq!(&drawn_of_long_run(&rig), expected, "brought in: {brought}");
         // Without a layout between them, so that the blocks kept are read.
         for _ in 0..2 {
             rig.owner.mark_needs_paint(sliver);
             rig.frame();
-            assert_eq!(&drawn(&rig), expected, "painted again: {brought}");
+            assert_eq!(
+                &drawn_of_long_run(&rig),
+                expected,
+                "painted again: {brought}"
+            );
         }
     }
+}
+
+/// A run painted where nothing shows learns the reach of every child, one under a transform
+/// included. Moved to where it shows, with no layout of its own, it does not step over that child
+/// by a reach the transform is not in.
+///
+/// Red-check: let a block learn the reach of a child under a transform.
+#[test]
+fn a_block_learned_where_nothing_shows_holds_no_child_under_a_transform() {
+    let outer = |at: f64| {
+        placing(
+            [
+                Place::At(Offset::new(0.0, 500.0)),
+                Place::At(Offset::new(0.0, at)),
+            ],
+            false,
+        )
+    };
+    let mount = |at: f64| {
+        let outer = sliver_node(Placer::new(outer(at)))
+            .label("outer")
+            .child(box_node(Tile::new(90)))
+            .child(long_viewport(true));
+        Rig::mount(
+            box_node(RenderViewport::with_offset(
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                ScrollPosition::fixed(0.0),
+            ))
+            .child(outer),
+        )
+    };
+    let expected = drawn_of_long_run(&mount(0.0));
+    assert!(
+        expected.iter().any(|(index, _)| *index == 50),
+        "premise: the transform brings one in"
+    );
+
+    let mut rig = mount(150.0);
+    assert_eq!(drawn_of_long_run(&rig), [], "premise: nothing shows");
+    rig.place_by("outer", outer(0.0));
+    assert_eq!(drawn_of_long_run(&rig), expected);
 }
 
 /// A node under a transformed child measures its paint anchor from where the child is placed, its

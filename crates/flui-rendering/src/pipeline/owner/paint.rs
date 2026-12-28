@@ -1014,10 +1014,11 @@ impl PipelineOwner {
                         self.paint_subtree(composer, child_id, site, inputs)
                     }
                 };
-                // A boundary is asked each time, and a child under a transform is painted where no
-                // clip is open, so no reach is kept of it and its block is not learned.
+                // A boundary is asked each time. The reach of a child under a transform is in the space
+                // of its layer, and a block is judged by reaches in the parent's.
                 if let Some(blocks) = &mut blocks
                     && offset_override.is_none()
+                    && transform.is_none()
                     && !child_node.is_repaint_boundary()
                     && composer.work.reach.holds(child_id, false)
                 {
