@@ -1,5 +1,5 @@
 //! Test and benchmark support for code that drives the raster executor without
-//! a GPU (ADR-0243: the fake sits beside its contract, [`RasterBackend`]), plus
+//! a GPU (ADR-0243: the fake sits beside its contract, [`RasterBackend`](crate::executor::RasterBackend)), plus
 //! internal renderer types re-exported strictly for benches and allocation tests.
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
@@ -681,8 +681,8 @@ impl raw_window_handle::HasDisplayHandle for NoDisplay {
 impl flui_platform::DisplayConnection for NoDisplay {}
 
 /// The report of a device on `backend`, named `adapter`, of `kind`, that
-/// lowered `reduced_limits`: what a [`RasterBackend`] a test drives answers
-/// from [`RasterBackend::device_report`], since no adapter stands behind it.
+/// lowered `reduced_limits`: what a [`RasterBackend`](crate::executor::RasterBackend) a test drives answers
+/// from [`RasterBackend::device_report`](crate::executor::RasterBackend::device_report), since no adapter stands behind it.
 #[must_use]
 pub fn device_report(
     backend: crate::device::GpuBackend,
