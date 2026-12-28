@@ -150,6 +150,9 @@ pub(super) struct FieldAppearance {
     pub(super) selection_style: SelectionStyle,
     pub(super) text_style: Option<TextStyle>,
     pub(super) text_align: TextAlign,
+    /// The field takes no edit: no caret, and no value from assistive
+    /// technology.
+    pub(super) read_only: bool,
     /// Paint each source character as [`Self::obscuring_character`].
     pub(super) obscure_text: bool,
     pub(super) obscuring_character: char,
@@ -236,6 +239,9 @@ pub(super) fn build_field_view(
         .required(appearance.semantics.required)
         .identifier_if(appearance.semantics.identifier.as_ref())
         .value(&*text);
+    if appearance.read_only {
+        semantics = semantics.read_only(true);
+    }
     if let Some(label) = &appearance.semantics.label {
         semantics = semantics.label(label.as_str());
     }
@@ -245,9 +251,14 @@ pub(super) fn build_field_view(
     if let Some(hint) = &appearance.semantics.hint {
         semantics = semantics.hint(hint.as_str());
     }
-    if enabled {
+    if enabled && !appearance.read_only {
         let edit = actions.clone();
         semantics = semantics.on_set_value(move |ctx, text| edit.set_text(ctx, text));
+        let replace = actions.clone();
+        semantics = semantics
+            .on_replace_selected_text(move |ctx, text| replace.replace_selected_text(ctx, text));
+    }
+    if enabled {
         let obscuring = appearance
             .obscure_text
             .then_some(appearance.obscuring_character);
@@ -255,9 +266,6 @@ pub(super) fn build_field_view(
         semantics = semantics.on_set_text_selection(move |ctx, selection| {
             select.set_selection(ctx, selection, obscuring);
         });
-        let replace = actions.clone();
-        semantics = semantics
-            .on_replace_selected_text(move |ctx, text| replace.replace_selected_text(ctx, text));
         // Focus eligibility is independent of the enabled document's value
         // mutability. A queued focus request rechecks eligibility at delivery.
         if focus_node.can_request_focus() {
@@ -281,7 +289,10 @@ pub(super) fn build_field_view(
             lines: mount.lines,
             scroll: mount.scroll,
             reveals_caret: focused && mount.reveals_caret,
-            show_caret: focused && !controller.caret_hidden_by_ime() && !platform_draws,
+            show_caret: focused
+                && !appearance.read_only
+                && !controller.caret_hidden_by_ime()
+                && !platform_draws,
             // Composing-region underline gated on the same `focused` check
             // as `show_caret`: an unfocused field must not keep painting a
             // stale composing underline for text it no longer owns input

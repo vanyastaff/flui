@@ -3916,6 +3916,42 @@ pub(crate) fn the_raw_fields_pass_their_alignment_on() {
     }
 }
 
+/// A read-only field tells assistive technology that it is read-only and gives it no way
+/// to set its value or replace its selected text, while an editable one offers both; both
+/// can be focused.
+pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
+    use flui_testing::a11y::{Action, Role};
+
+    for read_only in [false, true] {
+        let field = EditableText::new(
+            TextEditingController::with_text("abc"),
+            FocusNode::with_debug_label("field"),
+        )
+        .read_only(read_only);
+        let mut harness = crate::common::harness::mount(field);
+        harness.enable_semantics();
+        harness.tick();
+        let tree = harness.a11y_tree().expect("semantics are on");
+        let node = tree.find(Role::TextInput).expect("the field");
+        assert_eq!(
+            node.raw().is_read_only(),
+            read_only,
+            "read-only {read_only}"
+        );
+        for edit in [Action::SetValue, Action::ReplaceSelectedText] {
+            assert_eq!(
+                node.supports_action(edit),
+                !read_only,
+                "{edit:?}, read-only {read_only}"
+            );
+        }
+        assert!(
+            node.supports_action(Action::Focus),
+            "read-only {read_only}: the field can still be focused"
+        );
+    }
+}
+
 /// Left and Right step the caret toward the side of the line they name: in a
 /// left-to-right field Left steps toward the text's start, in a right-to-left
 /// field, whose start is on the right, toward its end, by character or, with
@@ -3995,6 +4031,47 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// `RawTextField` and `RawTextFormField` pass `read_only` on to their field: the field is
+/// marked read-only for assistive technology and offers no way to set its value.
+pub(crate) fn the_raw_fields_pass_read_only_on() {
+    use flui_testing::a11y::{Action, Role};
+    use flui_view::ViewExt;
+    use flui_widgets::{RawTextField, RawTextFormField};
+
+    let named = [
+        format!(
+            "{:?}",
+            RawTextField::new(TextEditingController::new()).read_only(true)
+        ),
+        format!(
+            "{:?}",
+            RawTextFormField::new(TextEditingController::new()).read_only(true)
+        ),
+    ];
+    for debug in named {
+        assert!(debug.contains("read_only: true"), "{debug}");
+    }
+    for read_only in [false, true] {
+        let fields = [
+            RawTextField::new(TextEditingController::with_text("abc"))
+                .read_only(read_only)
+                .boxed(),
+            RawTextFormField::new(TextEditingController::with_text("abc"))
+                .read_only(read_only)
+                .boxed(),
+        ];
+        for field in fields {
+            let mut harness = crate::common::harness::mount(field);
+            harness.enable_semantics();
+            harness.tick();
+            let tree = harness.a11y_tree().expect("semantics are on");
+            let node = tree.find(Role::TextInput).expect("the field");
+            assert_eq!(node.raw().is_read_only(), read_only);
+            assert_eq!(node.supports_action(Action::SetValue), !read_only);
         }
     }
 }

@@ -85,8 +85,13 @@ impl<R: Routable> RouterShared<R> {
         if let Some(covered) = self.covering_popup() {
             return Ok(covered.ask_to_pop(request));
         }
-        if self.pop_unplaced(&mut request.value) {
-            return Ok(PopAnswer::Popped);
+        if self.top_is_unplaced() {
+            if self.blocks_navigator_pop() {
+                return Ok(PopAnswer::Stayed);
+            }
+            if self.pop_unplaced(&mut request.value) {
+                return Ok(PopAnswer::Popped);
+            }
         }
         let top = self.top_key();
         let answer = self
@@ -231,5 +236,9 @@ impl<R: Routable> PageStack for RouterShared<R> {
 
     fn popup_host(&self) -> Option<NavigatorHandle> {
         self.navigator().ok()
+    }
+
+    fn blocks_pop(&self) -> bool {
+        self.blocks_navigator_pop()
     }
 }

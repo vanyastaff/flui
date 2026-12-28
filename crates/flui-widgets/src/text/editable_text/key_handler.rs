@@ -139,6 +139,8 @@ pub(super) struct KeyRules {
     pub(super) direction: Rc<Cell<TextDirection>>,
     /// Whether the field shows a mask in place of its text.
     pub(super) obscure: Rc<Cell<bool>>,
+    /// Whether the field takes no edit: its keys move and select only.
+    pub(super) read_only: Rc<Cell<bool>>,
     /// The keys that act by the lines of the field.
     pub(super) line_keys: LineKeys,
 }
@@ -151,6 +153,10 @@ impl KeyRules {
         key: NamedKey,
         modifiers: Modifiers,
     ) -> KeyEventResult {
+        // A field that takes no edit leaves its deleting keys to its ancestors.
+        if self.read_only.get() && matches!(key, NamedKey::Backspace | NamedKey::Delete) {
+            return KeyEventResult::Ignored;
+        }
         // The platform the field followed at its last build.
         let platform = self.platform.get();
         let direction = self.direction.get();
@@ -333,6 +339,11 @@ pub(super) fn build_key_handler(
             // Scoped to character insertion ON PURPOSE: a named key the rules
             // below bind for a caret has no ancestor to fall through to.
             Key::Character(_) if modifiers.is_command() => KeyEventResult::Ignored,
+            // A field that takes no edit types nothing and breaks no line, and
+            // leaves the key to its ancestors.
+            Key::Character(_) | Key::Named(NamedKey::Enter) if rules.read_only.get() => {
+                KeyEventResult::Ignored
+            }
             Key::Character(character_string) => {
                 // Suppression contract (`ImeEvent`'s doc): suppress
                 // `Key::Character` insertion ONLY while a composition is

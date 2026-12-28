@@ -85,8 +85,7 @@ impl GestureBinding {
                             },
                             first_panic,
                         );
-                        let retired = caught(|| drop(enclosing));
-                        keep_first(first_panic, retired, "embedded surface hit metadata");
+                        DownHit::retire_enclosing_metadata(enclosing, first_panic);
                         (path, record)
                     }
                     Err(panic) => {

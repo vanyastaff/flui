@@ -1,0 +1,23 @@
+error: a `:..name` catch-all must be the final segment of the pattern
+  --> tests/routable_ui/fail/catchall_and_root_invalid.rs:11:13
+   |
+11 |     #[route("/files/:..rest/tail")]
+   |             ^^^^^^^^^^^^^^^^^^^^^
+
+error: catch-all `:..slug` requires a `Vec<_>` field, found `String`
+  --> tests/routable_ui/fail/catchall_and_root_invalid.rs:14:20
+   |
+14 |     NonVec { slug: String },
+   |                    ^^^^^^
+
+error: a `#[nest]` prefix cannot contain a `:..name` catch-all
+  --> tests/routable_ui/fail/catchall_and_root_invalid.rs:15:12
+   |
+15 |     #[nest("/sub/:..rest")]
+   |            ^^^^^^^^^^^^^^
+
+error: `root` is given twice
+  --> tests/routable_ui/fail/catchall_and_root_invalid.rs:17:27
+   |
+17 |     #[route("/dup", root, root)]
+   |                           ^^^^

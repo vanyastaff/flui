@@ -840,9 +840,12 @@ impl HitTestResult {
 
     /// Clears all entries and transforms.
     pub fn clear(&mut self) {
-        self.path.clear();
         self.transforms.clear();
         self.local_transforms.clear();
+        let mut first = FirstPanic::new();
+        self.retire_entries(&mut first);
+        self.path.clear();
+        first.resume();
     }
 
     /// Dispatches a pointer event to every entry, leaf-first, through the
@@ -1006,7 +1009,7 @@ impl HitTestResult {
                         ?error,
                         "smart zoom dispatch skipped without an active owner lane"
                     );
-                    return false;
+                    continue;
                 }
             };
             let local = match entry.transform {
