@@ -1970,6 +1970,16 @@ fn a_blurred_or_stroked_shape_is_judged_as_far_as_it_reaches() {
         );
         ctx.canvas().draw_rect(left, &blurred());
     };
+    let line: Draw = |ctx, inner| {
+        // A line is as wide as the stroke whatever the style, 10 here, and the blur is past it.
+        let paint = blurred().with_stroke_width(10.0);
+        let x = inner.left();
+        ctx.canvas().draw_line(
+            Point::new(x, inner.top()),
+            Point::new(x, inner.bottom()),
+            &paint,
+        );
+    };
     let frame: Draw = |ctx, inner| {
         // The audit takes a stroke for its whole width, 6 local units, 12 at this scale.
         let stroke = Paint::stroke(Color::RED, 6.0);
@@ -1990,6 +2000,8 @@ fn a_blurred_or_stroked_shape_is_judged_as_far_as_it_reaches() {
         ("a blurred ring", ring, 7.0, Expect::Meets(4.5)),
         ("a blurred fill", beside, 5.0, backdrop),
         ("a blurred fill", beside, 7.0, Expect::Meets(4.5)),
+        ("a blurred line", line, 10.5, backdrop),
+        ("a blurred line", line, 17.0, Expect::Meets(4.5)),
         ("a scaled stroke", frame, 11.0, backdrop),
         ("a scaled stroke", frame, 13.0, Expect::Meets(4.5)),
     ] {

@@ -74,8 +74,8 @@ fn sideDepth(distance: f32, width: f32, inward: vec2<f32>, packed: vec2<u32>) ->
     let straight = vec4<f32>(unpack2x16float(packed.x), unpack2x16float(packed.y));
     var side = SideDepth(NO_DEPTH, vec2<f32>(0.0), vec4<f32>(0.0));
     if (width > 0.0) {
-        // On the fringe outside the box a point mirrors one inside it.
-        side.depth = abs(distance) / width;
+        // A point of the fringe outside the box is as deep as the edge beside it.
+        side.depth = max(distance, 0.0) / width;
         side.slope = inward / width;
         side.color = vec4<f32>(straight.rgb * straight.a, straight.a);
     }

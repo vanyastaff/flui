@@ -1888,3 +1888,15 @@ pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
         assert_eq!(half.stroke_align, middle, "{from} to {to}");
     }
 }
+
+/// A side of a width below zero takes nothing from the hole, which stays in its box.
+///
+/// Red-check: move the hole out by the width.
+pub(crate) fn a_side_below_zero_leaves_the_hole_in_its_box() {
+    let outer = RRect::from_rect(square_rect());
+    let colors = [Color::RED; 4];
+    let hole =
+        |left: f64| BorderBand::new(outer, EdgeInsets::new(4.0, 4.0, 4.0, left), colors).hole();
+    assert_eq!(hole(-6.0), hole(0.0));
+    assert_eq!(hole(0.0).expect("a hole").rect.left(), outer.rect.left());
+}

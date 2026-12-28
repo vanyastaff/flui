@@ -1954,6 +1954,10 @@ fn decoration_contract() {
                 decoration_unit::a_circle_border_of_sides_that_differ_is_one_band,
             ),
             (
+                "a_side_below_zero_leaves_the_hole_in_its_box",
+                decoration_unit::a_side_below_zero_leaves_the_hole_in_its_box,
+            ),
+            (
                 "a_border_of_several_colors_is_one_band_where_its_sides_meet",
                 decoration_unit::a_border_of_several_colors_is_one_band_where_its_sides_meet,
             ),

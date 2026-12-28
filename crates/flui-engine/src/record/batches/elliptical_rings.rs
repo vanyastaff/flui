@@ -246,7 +246,7 @@ impl DrawBatcher {
             right,
             bottom,
             left,
-        } = band.widths;
+        } = band.drawn_widths();
         let widths = [left, top, right, bottom];
         let hole_within = |outer: RRect, [left, top, right, bottom]: [f64; 4]| {
             let widths = EdgeInsets::new(top, right, bottom, left);

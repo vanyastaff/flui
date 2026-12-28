@@ -705,7 +705,8 @@ impl Walk<'_> {
                     );
                 }
                 DrawOp::Line { p1, p2, paint } => {
-                    let reach = reach(paint).max(paint.stroke_width.abs());
+                    // A line is stroked whatever the style.
+                    let reach = paint.stroke_width.abs() + blur_reach(paint);
                     let local = Rect::from_points(*p1, *p2).inflate(reach, reach);
                     self.paint_other(Some(transform.transform_rect(&local)), &current);
                 }
@@ -1041,10 +1042,14 @@ fn reach(paint: &Paint) -> f64 {
         PaintStyle::Stroke => paint.stroke_width.abs(),
         PaintStyle::Fill => 0.0,
     };
-    let blur = paint
+    stroke + blur_reach(paint)
+}
+
+/// How far past its ink the blur of a mask filter of `paint` spreads.
+fn blur_reach(paint: &Paint) -> f64 {
+    paint
         .mask_filter
-        .map_or(0.0, |filter| SHADOW_SPREAD_PER_SIGMA * filter.sigma().abs());
-    stroke + blur
+        .map_or(0.0, |filter| SHADOW_SPREAD_PER_SIGMA * filter.sigma().abs())
 }
 
 /// The colour `paint` fills with when it is one solid colour composited source-over.

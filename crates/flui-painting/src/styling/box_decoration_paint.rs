@@ -416,7 +416,7 @@ pub(super) fn fitted_rrect(rect: Rect<f64>, radius: BorderRadius) -> RRect {
 /// full disc in the border colour; a wider one would need a stroke centre of negative radius, and
 /// at zero it would paint a disc outside the fill, so it paints nothing.
 ///
-/// Sides that differ are one [`BorderBand`], whose edges are placed as the fill's, at `edges`.
+/// Sides that differ are one [`BorderBand`](crate::BorderBand), whose edges are placed as the fill's, at `edges`.
 fn paint_circle_border(
     canvas: &mut Canvas,
     circle: Circle<f64>,
@@ -562,7 +562,7 @@ fn paint_decoration_image(
 /// the two edges of every band that many pixels apart. A uniform border, and one under a radius
 /// whose painted sides share one colour, is one ring (`draw_drrect`) between
 /// [`ResolvedBorder::outer_edge`] and [`ResolvedBorder::inner_edge`]. One whose sides differ in
-/// colour under a radius, or where two of them meet in a corner, is one [`BorderBand`]. The rest,
+/// colour under a radius, or where two of them meet in a corner, is one [`BorderBand`](crate::BorderBand). The rest,
 /// straight sides that share no corner or their colour, are filled rectangles, the cheapest draw.
 /// `rrect`'s radii are already fitted ([`fitted_rrect`]).
 ///

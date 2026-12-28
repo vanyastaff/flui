@@ -66,7 +66,8 @@ pub struct BorderBand {
 - **The shape.** The band is `outer` less the hole its widths leave, each corner of the hole less the
   widths beside it; a hole without area leaves the whole of `outer`. The hole is derived
   (`BorderBand::hole`), never recorded, so it cannot leave its box. The engine covers a hole that an
-  arc cuts and that is under two device pixels on both axes, as it does for a ring (ADR-0427 §1).
+  arc cuts and that is under two device pixels on both axes; a ring with such a hole is cut as a path
+  (ADR-0427 §1), which has no colours by side.
 - **The colour.** A point has the colour of the side in which its depth, the distance from that side
   of `outer` over the side's width, is least. A joint is therefore the line through the corner of
   the box and the corner of the hole, where browsers draw it, and a side without a width takes no point.

@@ -26,7 +26,7 @@ use crate::styling::Color;
 pub struct BorderBand {
     /// The edge the band ends at outside.
     pub outer: RRect,
-    /// The width of each side.
+    /// The width of each side; one below zero is none.
     pub widths: EdgeInsets,
     /// The colours of the left, the top, the right and the bottom side.
     pub colors: [Color; 4],
@@ -47,6 +47,18 @@ impl BorderBand {
         }
     }
 
+    /// The widths as they are drawn: none below zero.
+    #[must_use]
+    pub fn drawn_widths(&self) -> EdgeInsets {
+        let EdgeInsets {
+            top,
+            right,
+            bottom,
+            left,
+        } = self.widths;
+        EdgeInsets::new(top.max(0.0), right.max(0.0), bottom.max(0.0), left.max(0.0))
+    }
+
     /// What the widths leave of `outer`: moved in by each side, a corner's radii shrunk by the sides
     /// beside it, square where that leaves nothing on an axis. `None` where no area is left, and
     /// the band is the whole of `outer`.
@@ -57,7 +69,7 @@ impl BorderBand {
             right,
             bottom,
             left,
-        } = self.widths;
+        } = self.drawn_widths();
         let RRect {
             rect,
             top_left,
