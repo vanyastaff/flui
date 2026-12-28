@@ -36,6 +36,8 @@ use flui_widgets::{
 
 #[path = "branches/kept.rs"]
 mod kept;
+#[path = "branches/restored.rs"]
+mod restored;
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -374,6 +376,11 @@ struct App {
 impl App {
     /// The application on `stack`, over the feed's front page as its floor.
     fn open(stack: &[&str]) -> Self {
+        Self::restoring(Restore::new(stack.iter().map(|it| at(it)).collect()))
+    }
+
+    /// [`open`](Self::open) with what `restore` holds.
+    fn restoring(restore: Restore<AppRoute>) -> Self {
         let seen = Rc::new(Seen::default());
         seen.keeps.set(KEEPS.get());
         let (built, asked) = (Rc::clone(&seen), Rc::clone(&seen));
@@ -392,7 +399,7 @@ impl App {
                 }
             }
         })
-        .restore(Restore::new(stack.iter().map(|it| at(it)).collect()))
+        .restore(restore)
         .guard(move |navigation| {
             let to = navigation.to().to_path().to_string();
             asked.asked.borrow_mut().push(to.clone());

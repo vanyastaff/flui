@@ -9,6 +9,7 @@ use std::rc::Rc;
 use flui_view::navigation::RoutePath;
 
 use super::handle::RouterError;
+use super::opening::{OpeningRoute, unrestored};
 use super::parked::of_one_branch;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, stack_of};
@@ -284,10 +285,10 @@ impl<R: Routable> RouterShared<R> {
     /// it does not admit the floor either, which is reported.
     pub(super) fn admit_opening(
         &self,
-        opening: Vec<R>,
+        opening: Vec<OpeningRoute<R>>,
         cause: NavigationCause,
         floor: impl FnOnce() -> Vec<R>,
-    ) -> Vec<R> {
+    ) -> Vec<OpeningRoute<R>> {
         let opening = of_one_branch::<R, _>(opening);
         let Some(guard) = self.guard() else {
             return opening;
@@ -309,7 +310,7 @@ impl<R: Routable> RouterShared<R> {
                     tracing::debug!(?cause, %refused, "a Router opens on its floor");
                 }
             }
-            of_one_branch::<R, _>(floor())
+            of_one_branch::<R, _>(unrestored(floor()))
         });
         match self.open_guarded(&guard, std::mem::take(&mut floor.0), NavigationCause::Floor) {
             Ok(admitted) => admitted,
@@ -336,13 +337,14 @@ impl<R: Routable> RouterShared<R> {
     fn open_guarded(
         &self,
         guard: &GuardFn<R>,
-        opening: Vec<R>,
+        opening: Vec<OpeningRoute<R>>,
         cause: NavigationCause,
-    ) -> Result<Vec<R>, RouterError> {
+    ) -> Result<Vec<OpeningRoute<R>>, RouterError> {
         let mut stack = RetiredValues(opening);
         let mut redirects = Redirects::default();
         loop {
-            let Some(stopped) = self.decide(guard, None, &stack.0, cause) else {
+            let routes = stack.0.iter().map(|opening| &opening.route);
+            let Some(stopped) = self.decide(guard, None, routes, cause) else {
                 return Ok(std::mem::take(&mut stack.0));
             };
             if stopped.at == 0 && leaves_out_root::<R>(&stack.0) {
@@ -356,7 +358,7 @@ impl<R: Routable> RouterShared<R> {
                     redirect: None,
                 } => {
                     return Err(RouterError::Refused {
-                        to: stack.0[0].to_path(),
+                        to: stack.0[0].route.to_path(),
                     });
                 }
                 Stopped { at, redirect: None } => {
@@ -367,9 +369,10 @@ impl<R: Routable> RouterShared<R> {
                 Stopped {
                     redirect: Some(to), ..
                 } => {
-                    let at = || stack.0.last().map_or_else(RoutePath::root, R::to_path);
+                    let top = stack.0.last();
+                    let at = || top.map_or_else(RoutePath::root, |top| top.route.to_path());
                     redirects.follow(at, to.to_path())?;
-                    stack = RetiredValues(of_one_branch::<R, _>(stack_of(&to)));
+                    stack = RetiredValues(of_one_branch::<R, _>(unrestored(stack_of(&to))));
                 }
             }
         }

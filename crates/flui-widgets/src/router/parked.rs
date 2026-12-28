@@ -9,9 +9,11 @@
 //! stack, so no Back reaches them, and they leave with the branched run.
 
 use std::borrow::Borrow;
+use std::ops::Range;
 use std::rc::Rc;
 
-use super::level::NestedValue;
+use super::level::{NestedValue, RouteValue};
+use super::restore::ParkedRun;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
 use super::run::{EntryKey, RunKey, RunPath, Shown};
@@ -51,7 +53,7 @@ impl<R> Parked<R> {
 impl<R: Routable> RouterEntry<R> {
     /// The branch this entry is of in `run`, when that run holds it and is
     /// branched.
-    fn branch_in(&self, run: RunKey) -> Option<usize> {
+    pub(super) fn branch_in(&self, run: RunKey) -> Option<usize> {
         let depth = self.runs.iter().position(|held| *held == run)?;
         let mut value: &dyn NestedValue = &*self.route;
         for _ in 0..depth {
@@ -457,8 +459,113 @@ impl<R: Routable> RouterShared<R> {
 }
 
 /// The branch `route` is of at `level`. Runs no user code.
-fn branch_of<R: Routable>(route: &R, level: usize) -> Option<usize> {
+pub(super) fn branch_of<R: Routable>(route: &R, level: usize) -> Option<usize> {
     std::iter::successors(Some(route as &dyn NestedValue), |value| value.child())
         .nth(level)?
         .branch()
+}
+
+/// Whether `route` and `other`, placed one on the other, are in one run at each
+/// of the first `depth` levels. Prints the prefixes that have parameters.
+pub(super) fn in_one_run<R: Routable>(route: &R, other: &R, depth: usize) -> bool {
+    let mut values: Option<(&dyn NestedValue, &dyn NestedValue)> = Some((route, other));
+    (0..depth).all(|_| {
+        let Some((value, other)) = values.filter(|(value, other)| value.continues(*other)) else {
+            return false;
+        };
+        values = value.child().zip(other.child());
+        true
+    })
+}
+
+/// Where in `routes`, bottom to top, the run of a branched variant at `depth`
+/// is whose bottom entry is the one `at`. `None` when none starts there.
+pub(super) fn branched_run<R: Routable>(
+    routes: &[R],
+    at: usize,
+    depth: usize,
+) -> Option<Range<usize>> {
+    let bottom = routes.get(at)?;
+    branch_of(bottom, depth.checked_sub(1)?)?;
+    let starts = at == 0 || !in_one_run(&routes[at - 1], bottom, depth);
+    let above = || routes[at + 1..].iter();
+    starts.then(|| {
+        let held = above().take_while(|route| in_one_run(*route, bottom, depth));
+        at..at + 1 + held.count()
+    })
+}
+
+/// A parked branch as a handle at any level reads it: see
+/// [`ParkedRun`](super::ParkedRun).
+pub(super) struct ParkedRoutes {
+    pub(super) at: usize,
+    pub(super) depth: usize,
+    pub(super) routes: RetiredValues<RouteValue>,
+    pub(super) inside: Vec<Self>,
+}
+
+impl ParkedRoutes {
+    /// What of `parked` is parked in the runs of `parent` below its first
+    /// `above`, each with what is parked inside it. Runs no user code.
+    fn inside<R: Routable>(
+        parked: &[Parked<R>],
+        parent: &[RouterEntry<R>],
+        above: usize,
+    ) -> Vec<Self> {
+        let place = |run: &Parked<R>| {
+            let in_run =
+                |entry: &RouterEntry<R>| entry.runs.iter().position(|held| *held == run.branched);
+            let places = parent.iter().map(in_run).enumerate();
+            let (at, level) = { places }.find_map(|(at, level)| Some((at, level?)))?;
+            let depth = level + 1;
+            (depth > above).then(|| Self {
+                at,
+                depth,
+                routes: RetiredValues(
+                    run.entries
+                        .iter()
+                        .map(|entry| Rc::clone(&entry.route) as RouteValue)
+                        .collect(),
+                ),
+                inside: Self::inside(parked, &run.entries, depth),
+            })
+        };
+        parked.iter().filter_map(place).collect()
+    }
+
+    /// `runs` as a level `above` levels down the Router's type, whose value in a
+    /// route `value` copies, names them.
+    pub(super) fn read<C: Routable>(
+        runs: Vec<Self>,
+        above: usize,
+        value: &dyn Fn(&RouteValue) -> C,
+    ) -> Vec<ParkedRun<C>> {
+        let read = |run: Self| {
+            let mut entries = RetiredValues(Vec::with_capacity(run.routes.0.len()));
+            for route in &run.routes.0 {
+                entries.0.push(value(route));
+            }
+            ParkedRun::new(run.at, run.depth - above, std::mem::take(&mut entries.0))
+                .holding(Self::read(run.inside, above, value))
+        };
+        runs.into_iter().map(read).collect()
+    }
+}
+
+impl<R: Routable> RouterShared<R> {
+    /// What is parked in the runs of the stack, or in those inside `run`, whose
+    /// depth is the second answer: 0 for the stack.
+    pub(super) fn parked_routes(&self, run: Option<RunKey>) -> (Vec<ParkedRoutes>, usize) {
+        let parent = match run {
+            Some(run) => RouterRetiredValues(self.entries_in(run)),
+            None => self.entries(),
+        };
+        let above = run.and_then(|run| {
+            let runs = &parent.0.first()?.runs;
+            Some(runs.iter().position(|held| *held == run)? + 1)
+        });
+        let above = above.unwrap_or(0);
+        let parked = ParkedRoutes::inside(&self.parked.borrow(), &parent.0, above);
+        (parked, above)
+    }
 }
