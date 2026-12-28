@@ -339,3 +339,35 @@ impl ViewState<SwitchedTile> for SwitchedTileState {
             })
     }
 }
+
+/// The default insets are stated by the reading edge, 16 before the leading widget and 24 after
+/// the trailing one: under RTL the tile is the mirror image of itself. Insets the caller states
+/// are physical and stay on their sides.
+pub fn the_default_insets_follow_the_reading_direction() {
+    use flui_sdk::foundation::TextDirection;
+    use flui_sdk::foundation::geometry::EdgeInsets;
+    use flui_sdk::widgets::{Directionality, SizedBox};
+
+    let physical = EdgeInsets::new(0.0, 8.0, 0.0, 40.0);
+    for (direction, padding, leading_x, trailing_x) in [
+        (TextDirection::Ltr, None, 16.0, 400.0 - 24.0 - 30.0),
+        (TextDirection::Rtl, None, 400.0 - 16.0 - 24.0, 24.0),
+        (TextDirection::Ltr, Some(physical), 40.0, 400.0 - 8.0 - 30.0),
+        (TextDirection::Rtl, Some(physical), 400.0 - 8.0 - 24.0, 40.0),
+    ] {
+        let mut tile = ListTile::new()
+            .leading(SizedBox::new(24.0, 24.0).child(Text::new("L")))
+            .title(Text::new("Inbox"))
+            .trailing(SizedBox::new(30.0, 24.0).child(Text::new("T")));
+        if let Some(padding) = padding {
+            tile = tile.content_padding(padding);
+        }
+        let mut t = Tester::mount_in(Directionality::new(direction, themed(tile)), tile_window());
+        let case = format!("{direction:?} with {padding:?}");
+        let leading = t.rect(&find::text("L"));
+        assert_eq!((leading.x, leading.width), (leading_x, 24.0), "{case}");
+        let trailing = t.rect(&find::text("T"));
+        assert_eq!((trailing.x, trailing.width), (trailing_x, 30.0), "{case}");
+        t.finish();
+    }
+}

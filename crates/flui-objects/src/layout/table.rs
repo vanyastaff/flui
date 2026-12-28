@@ -270,7 +270,8 @@ impl RenderTable {
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
-    /// Updates the default vertical alignment; returns `true` if changed.
+    /// Updates the default vertical alignment; the impact is `NONE` when it is
+    /// unchanged.
     pub fn set_default_vertical_alignment(
         &mut self,
         alignment: TableCellVerticalAlignment,

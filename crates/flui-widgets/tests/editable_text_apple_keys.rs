@@ -298,3 +298,32 @@ pub(crate) fn a_field_elsewhere_keeps_its_own_keys() {
     assert_eq!(scene.controller.selection(), 0..7);
     scene.t.finish();
 }
+
+/// A read-only field takes none of the editing chords: Ctrl+K, Ctrl+Y, Ctrl+T, Ctrl+O, Ctrl+H
+/// and Ctrl+D leave its text as it was, while Ctrl+E still moves the caret.
+pub(crate) fn a_read_only_field_takes_no_editing_chord() {
+    let mut scene = Scene::with(
+        "ab\ncd",
+        Some(TargetPlatform::MacOS),
+        |field| field.lines(FieldLines::many(..)).read_only(true),
+        ViewExt::boxed,
+    )
+    .focused()
+    .caret_at(1);
+    scene.t.press_keys(&[
+        "Control+k",
+        "Control+y",
+        "Control+t",
+        "Control+o",
+        "Control+h",
+        "Control+d",
+    ]);
+    assert_eq!(scene.controller.text(), "ab\ncd");
+    scene.t.press_keys(&["Control+e"]);
+    assert_eq!(
+        scene.controller.caret_byte_offset(),
+        2,
+        "a motion still moves"
+    );
+    scene.t.finish();
+}

@@ -238,7 +238,8 @@ impl PresentationState {
     /// window is asked for (ADR-0389, the host's half of ADR-0400 §3), a full sink's for the
     /// settlement that frees a place (ADR-0305 §5), an abandoned device's for a new rebuild.
     pub(crate) fn has_frame_work_for_next_frame(&self) -> bool {
-        !self.clock().is_hidden()
+        !self.closing_requested.get()
+            && !self.clock().is_hidden()
             && !self.frames_in_flight().is_saturated()
             && !self.device_abandoned()
             && self.has_frame_work()

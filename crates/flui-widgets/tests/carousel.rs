@@ -317,6 +317,39 @@ fn a_second_carousel_runs_on_its_own_controller() {
     t.finish();
 }
 
+/// A controller swapped in on a rebuild knows the active item before anything scrolls, and hears
+/// no change of it: the item stayed where it was.
+#[test]
+fn a_swapped_in_controller_knows_the_active_item() {
+    for swapped_from_one in [true, false] {
+        let first = CarouselController::new();
+        let second = CarouselController::new();
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        {
+            let heard = Rc::clone(&heard);
+            second.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
+        }
+        let seen = Seen::default();
+        let sized = |carousel: Carousel| Constrain::tight(Size::new(WIDTH, HEIGHT)).child(carousel);
+        let mut t = if swapped_from_one {
+            let mut t = Tester::mount(sized(seen.carousel(10).controller(first.clone())));
+            first.jump_to_item(3).expect("no build is running");
+            t.settle();
+            t
+        } else {
+            Tester::mount(sized(seen.carousel(10)))
+        };
+
+        t.replace_root(sized(seen.carousel(10).controller(second.clone())));
+        t.pump();
+        let active = if swapped_from_one { 3 } else { 0 };
+        assert_eq!(second.index(), Some(active), "from one: {swapped_from_one}");
+        assert_eq!(first.index(), None, "a controller let go knows no item");
+        assert!(heard.borrow().is_empty(), "heard {:?}", heard.borrow());
+        t.finish();
+    }
+}
+
 #[test]
 fn index_changes_are_heard_once_each() {
     let controller = CarouselController::new();

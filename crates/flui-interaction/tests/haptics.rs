@@ -1089,3 +1089,608 @@ fn removing_an_observer_releases_the_head_it_held() {
         .collect();
     assert_eq!(*healthy.borrow(), expected);
 }
+
+#[test]
+fn two_level_reentrant_resolve_preserves_outer_ticket() {
+    struct ReentrantActuator {
+        host: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>>,
+        cut: Rc<Cell<Option<flui_interaction::haptics::HapticCut>>>,
+        calls: Rc<Cell<usize>>,
+    }
+
+    impl PlatformHaptics for ReentrantActuator {
+        fn perform(&self, _: HapticFeedback) {
+            let n = self.calls.get() + 1;
+            self.calls.set(n);
+            let Some(host) = self.host.get().and_then(std::rc::Weak::upgrade) else {
+                return;
+            };
+            if n == 1 {
+                // Level 2: while T1 is playing, re-entrantly play T2.
+                if let Some(cut) = self.cut.get() {
+                    host.frame_presented(cut);
+                }
+            } else if n == 2 {
+                // Level 3: while T2 is playing (nested inside T1), hide the window -> suppress_queued.
+                host.set_visible(false);
+            }
+        }
+    }
+
+    let clock = ManualClock::new();
+    let binding = GestureBinding::with_clock(Rc::new(clock));
+    let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
+    let cut_slot = Rc::new(Cell::new(None));
+    let calls = Rc::new(Cell::new(0));
+    let actuator: Rc<dyn PlatformHaptics> = Rc::new(ReentrantActuator {
+        host: Rc::clone(&host_slot),
+        cut: Rc::clone(&cut_slot),
+        calls: Rc::clone(&calls),
+    });
+    let host = Rc::new(
+        HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator)))
+            .refresh_period(|| Some(PERIOD))
+            .build(),
+    );
+    let _ = host_slot.set(Rc::downgrade(&host));
+    let handle = host.handle();
+    let delivered: Delivered = Rc::default();
+    let sink = Rc::clone(&delivered);
+    let _reg = handle.observe(move |ticket, outcome| sink.borrow_mut().push((ticket, outcome)));
+
+    let t1 = match handle.perform(HapticFeedback::LightImpact, FRAME) {
+        HapticOutcome::Queued(t) => t,
+        other => panic!("expected queued, got {other:?}"),
+    };
+    let t2 = match handle.perform(HapticFeedback::LightImpact, FRAME) {
+        HapticOutcome::Queued(t) => t,
+        other => panic!("expected queued, got {other:?}"),
+    };
+    let t3 = match handle.perform(HapticFeedback::LightImpact, FRAME) {
+        HapticOutcome::Queued(t) => t,
+        other => panic!("expected queued, got {other:?}"),
+    };
+    let cut = host.frame_cut();
+    cut_slot.set(Some(cut));
+
+    host.frame_presented(cut);
+    RecoveryScope::boundary(|recovery| host.service(recovery));
+
+    assert_eq!(calls.get(), 2, "T1 and T2 must each play exactly once");
+    assert_eq!(
+        *delivered.borrow(),
+        [
+            (t1, HapticOutcome::Submitted),
+            (t2, HapticOutcome::Submitted),
+            (t3, HapticOutcome::Suppressed),
+        ],
+        "level-3 suppress_queued must not steal T1 while T2 is nested inside T1"
+    );
+}
+
+#[test]
+fn reentrant_close_inside_deliver_finishes_final_delivery_for_all_observers() {
+    let clock = ManualClock::new();
+    let binding = GestureBinding::with_clock(Rc::new(clock));
+    let fake = Rc::new(FakeHaptics::new());
+    let actuator: Rc<dyn PlatformHaptics> = fake;
+    let host = Rc::new(
+        HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator)))
+            .refresh_period(|| Some(PERIOD))
+            .build(),
+    );
+    let handle = host.handle();
+
+    let obs1_seen: Delivered = Rc::default();
+    let obs2_seen: Delivered = Rc::default();
+    let obs1_dropped = Rc::new(Cell::new(false));
+    let obs2_dropped = Rc::new(Cell::new(false));
+    let obs1_flag = DropFlag(Rc::clone(&obs1_dropped));
+    let obs2_flag = DropFlag(Rc::clone(&obs2_dropped));
+    let host_for_obs1 = Rc::clone(&host);
+    let obs1_sink = Rc::clone(&obs1_seen);
+    let closed_once = Rc::new(Cell::new(false));
+    let _reg1 = handle.observe(move |ticket, outcome| {
+        let _ = &obs1_flag;
+        obs1_sink.borrow_mut().push((ticket, outcome));
+        if !closed_once.replace(true) {
+            RecoveryScope::boundary(|recovery| host_for_obs1.close(recovery));
+        }
+    });
+    let obs2_sink = Rc::clone(&obs2_seen);
+    let _reg2 = handle.observe(move |ticket, outcome| {
+        let _ = &obs2_flag;
+        obs2_sink.borrow_mut().push((ticket, outcome));
+    });
+
+    let t1 = match handle.perform(HapticFeedback::LightImpact, FRAME) {
+        HapticOutcome::Queued(t) => t,
+        other => panic!("expected queued, got {other:?}"),
+    };
+    let t2 = match handle.perform(HapticFeedback::LightImpact, FRAME) {
+        HapticOutcome::Queued(t) => t,
+        other => panic!("expected queued, got {other:?}"),
+    };
+    host.frame_presented(host.frame_cut());
+    // Queue a third request that close() will suppress into the mailbox.
+    let t3 = match handle.perform(HapticFeedback::LightImpact, FRAME) {
+        HapticOutcome::Queued(t) => t,
+        other => panic!("expected queued, got {other:?}"),
+    };
+
+    RecoveryScope::boundary(|recovery| host.service(recovery));
+
+    let expected = [
+        (t1, HapticOutcome::Submitted),
+        (t2, HapticOutcome::Submitted),
+        (t3, HapticOutcome::Suppressed),
+    ];
+    assert_eq!(
+        *obs1_seen.borrow(),
+        expected,
+        "observer 1 must receive the entire final delivery pass"
+    );
+    assert_eq!(
+        *obs2_seen.borrow(),
+        expected,
+        "observer 2 must not be wiped before receiving the final delivery pass"
+    );
+    assert!(
+        obs1_dropped.get() && obs2_dropped.get(),
+        "finish_close must retire both observers while their registrations still live"
+    );
+    assert!(!host.has_pending_delivery());
+
+    // Subcase 2: observer calls `close()` inside `deliver()` and then panics -> `finish_close`
+    // still reports undelivered entries and retires all observers.
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock));
+        let fake = Rc::new(FakeHaptics::new());
+        let actuator: Rc<dyn PlatformHaptics> = fake;
+        let host = Rc::new(
+            HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator)))
+                .refresh_period(|| Some(PERIOD))
+                .build(),
+        );
+        let handle = host.handle();
+        let obs1_dropped = Rc::new(Cell::new(false));
+        let obs2_dropped = Rc::new(Cell::new(false));
+        let obs1_flag = DropFlag(Rc::clone(&obs1_dropped));
+        let obs2_flag = DropFlag(Rc::clone(&obs2_dropped));
+        let host_for_obs = Rc::clone(&host);
+        let _r1 = handle.observe(move |_, _| {
+            let _ = &obs1_flag;
+            RecoveryScope::boundary(|recovery| host_for_obs.close(recovery));
+            panic!("observer panicked after reentrant close");
+        });
+        let _r2 = handle.observe(move |_, _| {
+            let _ = &obs2_flag;
+        });
+        let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
+        host.frame_presented(host.frame_cut());
+
+        let (result, log) = flui_testing::log_capture::capture(|| {
+            catch_unwind(AssertUnwindSafe(|| {
+                RecoveryScope::boundary(|recovery| host.service(recovery));
+            }))
+        });
+        let failure = result.expect_err("observer panic propagates");
+        assert_eq!(
+            panic_text(failure.as_ref()),
+            "observer panicked after reentrant close"
+        );
+        assert!(
+            obs1_dropped.get() && obs2_dropped.get(),
+            "finish_close must retire observers after panic following reentrant close"
+        );
+        assert_eq!(
+            log.count_containing("not delivered before its presentation closed"),
+            1
+        );
+    }
+
+    // Subcase 3: observer calls `withdraw()` inside `deliver()` and its own Drop panics ->
+    // second observer is never called, and the active observer's Drop panic is discarded under
+    // containment rather than raised through `recovery`.
+    {
+        struct PanickingDrop(Rc<Cell<bool>>);
+        impl Drop for PanickingDrop {
+            fn drop(&mut self) {
+                self.0.set(true);
+                panic!("withdrawn observer drop panicked");
+            }
+        }
+
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock));
+        let fake = Rc::new(FakeHaptics::new());
+        let actuator: Rc<dyn PlatformHaptics> = fake;
+        let host = Rc::new(
+            HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator)))
+                .refresh_period(|| Some(PERIOD))
+                .build(),
+        );
+        let handle = host.handle();
+        let obs1_dropped = Rc::new(Cell::new(false));
+        let obs2_called = Rc::new(Cell::new(false));
+        let obs1_guard = PanickingDrop(Rc::clone(&obs1_dropped));
+        let host_for_obs = Rc::clone(&host);
+        let _r1 = handle.observe(move |_, _| {
+            let _ = &obs1_guard;
+            host_for_obs.withdraw();
+        });
+        let obs2_called_cb = Rc::clone(&obs2_called);
+        let _r2 = handle.observe(move |_, _| {
+            obs2_called_cb.set(true);
+        });
+        let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
+        host.frame_presented(host.frame_cut());
+
+        // Must NOT unwind from `obs1_guard`'s panicking Drop because `withdraw` discards
+        // observer destructor panics under containment.
+        RecoveryScope::boundary(|recovery| host.service(recovery));
+        assert!(obs1_dropped.get());
+        assert!(
+            !obs2_called.get(),
+            "withdraw inside deliver must stop further observer calls"
+        );
+    }
+
+    // Subcase 4: nested `deliver()` -> `frame_presented()` -> actuator calls `close()` and
+    // panics -> playing ticket must not strand in `queue` (`next_wake() == None`).
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock));
+        let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
+        let close_and_panic = Rc::new(Cell::new(false));
+        let host = {
+            let host_slot = Rc::clone(&host_slot);
+            let close_and_panic = Rc::clone(&close_and_panic);
+            let fake = Rc::new(FakeHaptics::new());
+            Rc::new(
+                HapticsHost::builder(&binding, move || {
+                    if close_and_panic.replace(false) {
+                        if let Some(host) = host_slot.get().and_then(std::rc::Weak::upgrade) {
+                            RecoveryScope::boundary(|recovery| host.close(recovery));
+                        }
+                        panic!("actuator panicked after deferred close");
+                    }
+                    Some(Rc::clone(&fake) as Rc<dyn PlatformHaptics>)
+                })
+                .refresh_period(|| Some(PERIOD))
+                .build(),
+            )
+        };
+        let _ = host_slot.set(Rc::downgrade(&host));
+        let handle = host.handle();
+
+        // Put t0 into mailbox, then queue t1.
+        let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
+        host.frame_presented(host.frame_cut());
+        let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
+        let cut1 = host.frame_cut();
+
+        let host_for_obs = Rc::clone(&host);
+        let close_and_panic_for_obs = Rc::clone(&close_and_panic);
+        let _r = handle.observe(move |_, _| {
+            close_and_panic_for_obs.set(true);
+            host_for_obs.frame_presented(cut1);
+        });
+
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            RecoveryScope::boundary(|recovery| host.service(recovery));
+        }))
+        .expect_err("actuator panic propagates");
+        assert_eq!(
+            panic_text(failure.as_ref()),
+            "actuator panicked after deferred close"
+        );
+        assert_eq!(
+            host.next_wake(),
+            None,
+            "ticket playing when deferred close panicked must not remain stranded in queue"
+        );
+    }
+
+    // Subcase 5: `frame_presented()` -> actuator calls `close()` -> observer calls `withdraw()`
+    // -> `finish_close` must not overwrite `WITHDRAWN_UNDELIVERED` with `CLOSED_UNDELIVERED`.
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock));
+        let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
+        let close_on_second = Rc::new(Cell::new(false));
+        let host = {
+            let host_slot = Rc::clone(&host_slot);
+            let close_on_second = Rc::clone(&close_on_second);
+            let fake = Rc::new(FakeHaptics::new());
+            Rc::new(
+                HapticsHost::builder(&binding, move || {
+                    if close_on_second.replace(false)
+                        && let Some(host) = host_slot.get().and_then(std::rc::Weak::upgrade)
+                    {
+                        RecoveryScope::boundary(|recovery| host.close(recovery));
+                    }
+                    Some(Rc::clone(&fake) as Rc<dyn PlatformHaptics>)
+                })
+                .refresh_period(|| Some(PERIOD))
+                .build(),
+            )
+        };
+        let _ = host_slot.set(Rc::downgrade(&host));
+        let handle = host.handle();
+
+        // Put t0 into mailbox so `close()` invokes observer during `deliver()`.
+        let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
+        host.frame_presented(host.frame_cut());
+        let host_for_obs = Rc::clone(&host);
+        let _r = handle.observe(move |_, _| {
+            host_for_obs.withdraw();
+        });
+
+        let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
+        close_on_second.set(true);
+        let ((), log) = flui_testing::log_capture::capture(|| {
+            host.frame_presented(host.frame_cut());
+        });
+        assert_eq!(
+            log.count_containing("withdrawn with its failed presentation"),
+            2,
+            "withdraw inside close must keep WITHDRAWN_UNDELIVERED reason for both tickets: {log}"
+        );
+        assert_eq!(
+            log.count_containing("not delivered before its presentation closed"),
+            0,
+            "finish_close must not overwrite withdraw's reason: {log}"
+        );
+    }
+}
+
+#[test]
+fn submit_rechecks_state_after_refresh_period_and_rolls_back_on_request_frame_panic() {
+    // Subcase 1: `refresh_period` closes the host -> submit must return Suppressed and not queue.
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock));
+        let fake = Rc::new(FakeHaptics::new());
+        let actuator: Rc<dyn PlatformHaptics> = fake;
+        let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
+        let host_slot_cb = Rc::clone(&host_slot);
+        let host = Rc::new(
+            HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator)))
+                .refresh_period(move || {
+                    if let Some(host) = host_slot_cb.get().and_then(std::rc::Weak::upgrade) {
+                        RecoveryScope::boundary(|recovery| host.close(recovery));
+                    }
+                    Some(PERIOD)
+                })
+                .build(),
+        );
+        let _ = host_slot.set(Rc::downgrade(&host));
+        let outcome = host.handle().perform(HapticFeedback::LightImpact, FRAME);
+        assert_eq!(outcome, HapticOutcome::Suppressed);
+        assert_eq!(
+            host.next_wake(),
+            None,
+            "a request suppressed during refresh_period must not remain queued in a closed host"
+        );
+    }
+
+    // Subcase 2: `refresh_period` fills the queue to MAILBOX_CAPACITY -> outer submit plays now.
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock));
+        let fake = Rc::new(FakeHaptics::new());
+        let actuator: Rc<dyn PlatformHaptics> = fake.clone();
+        let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
+        let host_slot_cb = Rc::clone(&host_slot);
+        let filling = Rc::new(Cell::new(false));
+        let filling_cb = Rc::clone(&filling);
+        let host = Rc::new(
+            HapticsHost::builder(&binding, move || Some(Rc::clone(&actuator)))
+                .refresh_period(move || {
+                    if !filling_cb.replace(true)
+                        && let Some(host) = host_slot_cb.get().and_then(std::rc::Weak::upgrade)
+                    {
+                        let handle = host.handle();
+                        for _ in 0..MAILBOX_CAPACITY {
+                            assert!(matches!(
+                                handle.perform(HapticFeedback::LightImpact, FRAME),
+                                HapticOutcome::Queued(_)
+                            ));
+                        }
+                    }
+                    Some(PERIOD)
+                })
+                .build(),
+        );
+        let _ = host_slot.set(Rc::downgrade(&host));
+        let outcome = host.handle().perform(HapticFeedback::LightImpact, FRAME);
+        assert_eq!(
+            outcome,
+            HapticOutcome::Submitted,
+            "if refresh_period filled MAILBOX_CAPACITY, outer submit must play immediately"
+        );
+        assert_eq!(fake.calls().len(), 1);
+    }
+
+    // Subcase 3: `request_frame` panics -> queued request is rolled back and never plays.
+    {
+        let f = fixture_with(|builder| builder.frame_requester(|| panic!("request_frame failed")));
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _ = f.handle.perform(HapticFeedback::LightImpact, FRAME);
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(
+            f.host.next_wake(),
+            None,
+            "a request whose request_frame panicked must be rolled back from the queue"
+        );
+        f.host.frame_presented(f.host.frame_cut());
+        assert_eq!(f.played(), 0, "rolled-back request must never play");
+    }
+}
+
+#[test]
+fn panicking_tracing_subscriber_in_close_withdraw_and_staged_drop_is_contained() {
+    struct PanickingWarnSubscriber;
+
+    impl tracing::Subscriber for PanickingWarnSubscriber {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            assert_ne!(
+                *event.metadata().level(),
+                tracing::Level::WARN,
+                "tracing warn subscriber panicked"
+            );
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    flui_testing::log_capture::disarm_interest_cache();
+    let dispatch = tracing::Dispatch::new(PanickingWarnSubscriber);
+
+    // Subcase 1: `withdraw()` under a panicking tracing subscriber must not panic and must retire
+    // all observers.
+    {
+        let f = fixture();
+        let dropped = Rc::new(Cell::new(false));
+        let capture = DropFlag(Rc::clone(&dropped));
+        let _reg = f.handle.observe(move |_, _| {
+            let _ = &capture;
+        });
+        let _ = resolved(&f, 1);
+        tracing::dispatcher::with_default(&dispatch, || {
+            f.host.withdraw();
+        });
+        assert!(
+            dropped.get(),
+            "withdraw must still retire observers when tracing::warn panics"
+        );
+    }
+
+    // Subcase 2: `close()` under a panicking tracing subscriber preserves an earlier observer
+    // failure and still retires observers.
+    {
+        let f = fixture();
+        let dropped = Rc::new(Cell::new(false));
+        let capture = DropFlag(Rc::clone(&dropped));
+        let _reg = f.handle.observe(move |_, _| {
+            let _ = &capture;
+            panic!("observer failed in close");
+        });
+        let _ = resolved(&f, 1);
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            tracing::dispatcher::with_default(&dispatch, || {
+                f.close();
+            });
+        }))
+        .expect_err("close preserves earlier observer failure");
+        assert_eq!(panic_text(failure.as_ref()), "observer failed in close");
+        assert!(
+            dropped.get(),
+            "close must still retire observers when tracing::warn panics"
+        );
+    }
+
+    // Subcase 2b: `close()` with undelivered entries and no earlier observer failure reports the
+    // tracing subscriber panic through `recovery` while attempting every entry.
+    {
+        let f = fixture();
+        let _ = resolved(&f, 2);
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            tracing::dispatcher::with_default(&dispatch, || {
+                f.close();
+            });
+        }))
+        .expect_err("close reports tracing warn panic through recovery");
+        assert!(
+            panic_text(failure.as_ref()).contains("tracing warn subscriber panicked"),
+            "unexpected panic text: {}",
+            panic_text(failure.as_ref())
+        );
+    }
+
+    // Subcase 4: `retire_outside_delivery` (dropping a panicking observer outside delivery)
+    // under a subscriber that panics on `Level::ERROR` must not unwind.
+    {
+        struct PanickingErrorSubscriber;
+        impl tracing::Subscriber for PanickingErrorSubscriber {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                *metadata.level() == tracing::Level::ERROR
+            }
+            fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {
+            }
+            fn event(&self, event: &tracing::Event<'_>) {
+                assert_ne!(
+                    *event.metadata().level(),
+                    tracing::Level::ERROR,
+                    "tracing error subscriber panicked"
+                );
+            }
+            fn enter(&self, _span: &tracing::span::Id) {}
+            fn exit(&self, _span: &tracing::span::Id) {}
+        }
+        struct PanickingObserverDrop;
+        impl Drop for PanickingObserverDrop {
+            fn drop(&mut self) {
+                panic!("observer drop failed outside delivery");
+            }
+        }
+
+        let err_dispatch = tracing::Dispatch::new(PanickingErrorSubscriber);
+        let f = fixture();
+        let guard = PanickingObserverDrop;
+        let reg = f.handle.observe(move |_, _| {
+            let _ = &guard;
+        });
+        tracing::dispatcher::with_default(&err_dispatch, || {
+            drop(reg);
+        });
+    }
+
+    // Subcase 3: `StagedOutcomes::drop` during an actuator unwind under a panicking tracing
+    // subscriber must not double-panic abort.
+    {
+        let clock = ManualClock::new();
+        let binding = GestureBinding::with_clock(Rc::new(clock));
+        let host_slot: Rc<std::cell::OnceCell<std::rc::Weak<HapticsHost>>> = Rc::default();
+        let host_slot_cb = Rc::clone(&host_slot);
+        let host = Rc::new(
+            HapticsHost::builder(&binding, move || {
+                if let Some(host) = host_slot_cb.get().and_then(std::rc::Weak::upgrade) {
+                    host.withdraw();
+                }
+                panic!("actuator panicked after withdraw");
+            })
+            .refresh_period(|| Some(PERIOD))
+            .build(),
+        );
+        let _ = host_slot.set(Rc::downgrade(&host));
+        let handle = host.handle();
+        let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
+        let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            tracing::dispatcher::with_default(&dispatch, || {
+                host.frame_presented(host.frame_cut());
+            });
+        }))
+        .expect_err("actuator panic must propagate cleanly without double-panic abort");
+        assert_eq!(
+            panic_text(failure.as_ref()),
+            "actuator panicked after withdraw"
+        );
+    }
+}

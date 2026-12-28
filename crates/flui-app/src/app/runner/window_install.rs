@@ -344,10 +344,24 @@ impl WindowInstall {
 
         let window = Rc::clone(self.window.native());
         let dispatcher = self.dispatcher();
+        let location_dispatcher = self.dispatcher();
+        let gesture_dispatcher = self.dispatcher();
         WindowRoutes::of(&*window).route_back_requested(move || {
             let _ = dispatch_platform_ui_runtime(
                 dispatcher,
                 RuntimeTask::Event(RuntimeEvent::SystemBack),
+            );
+        });
+        WindowRoutes::of(&*window).route_location_requested(move |location| {
+            let _ = dispatch_platform_ui_runtime(
+                location_dispatcher,
+                RuntimeTask::Event(RuntimeEvent::SystemLocation(location)),
+            );
+        });
+        WindowRoutes::of(&*window).route_back_gesture(move |event| {
+            let _ = dispatch_platform_ui_runtime(
+                gesture_dispatcher,
+                RuntimeTask::Event(RuntimeEvent::BackGesture(event)),
             );
         });
         WindowRoutes::of(&*window).route_popup(move |id, event| {

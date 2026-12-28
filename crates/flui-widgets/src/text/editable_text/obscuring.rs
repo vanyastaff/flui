@@ -139,28 +139,21 @@ pub(super) fn source_position_at_global(
 /// word-jump can therefore land on different boundaries of the same
 /// segments, such as for a caret sitting exactly on a segment boundary.
 ///
-/// `source_text` must be the CONTROLLER's own source string — see
-/// [`source_position_at_global`]'s doc for why `RenderEditable::plain_text()`
-/// (the masked string on an obscured field) is the wrong input here too.
+/// `obscured_text` is the CONTROLLER's own source string on an obscured field
+/// and `None` on any other. The whole of it is one word: a range inside it
+/// would show where the words of a password begin and end.
 pub(super) fn source_word_range_at_global(
     owner: &PipelineCell,
     inner_anchor: &flui_objects::SubtreeAnchor,
     global: Offset<f64>,
-    obscuring: Option<char>,
-    source_text: &str,
+    obscured_text: Option<&str>,
 ) -> Option<Range<usize>> {
     with_editable_global(owner, inner_anchor, |editable, to_root| {
         let (x, y) = to_root
             .try_inverse()?
             .unproject_to_plane(global.dx, global.dy)?;
-        let masked = editable.word_range_at_local_offset(Offset::new(x, y))?;
-        Some(match obscuring {
-            Some(mask) => {
-                source_offset_for_masked_offset(source_text, masked.start, mask)
-                    ..source_offset_for_masked_offset(source_text, masked.end, mask)
-            }
-            None => masked,
-        })
+        let word = editable.word_range_at_local_offset(Offset::new(x, y))?;
+        Some(obscured_text.map_or(word, |source| 0..source.len()))
     })
 }
 

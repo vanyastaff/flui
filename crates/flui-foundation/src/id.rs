@@ -289,6 +289,10 @@ impl<T: Marker> Id<T> {
     // =========================================================================
 
     /// Alias for `zip` - creates an ID from an index.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is 0, as [`zip`](Self::zip) does.
     #[inline]
     #[track_caller]
     #[must_use]

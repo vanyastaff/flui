@@ -9,6 +9,7 @@ use flui_foundation::MutatedDuringBuild;
 use flui_view::navigation::{RouteParseError, RoutePath};
 use smallvec::SmallVec;
 
+use super::blocker::BlockerCause;
 use super::guard::{Admitted, NavigationCause, Redirects, Stopped, leaves_out_root};
 use super::handle::RouterError;
 use super::parked::of_one_branch;
@@ -167,6 +168,8 @@ impl<R: Routable> RouterShared<R> {
         let _told = self.announce_on_exit();
         self.forget_left();
         self.require_current(within)?;
+        self.check_blockers(|| Some(route.to_path()), BlockerCause::Push)?;
+        self.require_current(within)?;
         let awaited = result.is_some();
         let Admitted {
             route,
@@ -185,6 +188,7 @@ impl<R: Routable> RouterShared<R> {
             key: self.keys.entry(),
             route,
             runs: RunPath::new(),
+            revision: 0,
         };
         let mut dismissed = false;
         let mut given_back = 0;
@@ -313,6 +317,8 @@ impl<R: Routable> RouterShared<R> {
         let navigator = self.navigator()?;
         let _told = self.announce_on_exit();
         self.require_current(within)?;
+        self.check_blockers(|| Some(route.to_path()), BlockerCause::Replace)?;
+        self.require_current(within)?;
         let Admitted {
             route,
             mut returning,
@@ -364,6 +370,13 @@ impl<R: Routable> RouterShared<R> {
         if self.popup_on_top(&navigator) {
             return Ok(navigator.pop_erased(result.take()));
         }
+        let target = self.pop_target();
+        if matches!(target, PopTarget::Outer) && self.stack.borrow().len() <= 1 {
+            return Ok(false);
+        }
+        self.check_blockers(|| None, BlockerCause::Pop)?;
+        self.require_current(within)?;
+        let _suppress = self.suppress_nav_blockers();
         match self.pop_target() {
             PopTarget::Inner(inner) => Ok(inner.pop_erased(result.take())),
             PopTarget::Unplaced => Ok(self.pop_unplaced(result)),
@@ -510,6 +523,13 @@ impl<R: Routable> RouterShared<R> {
             }));
         }
         self.require_current(within)?;
+        if !self.blockers.borrow().is_empty() {
+            let (initial_kept, initial_matched, initial_current) = self.kept_by(&target.0, within);
+            if initial_matched != target.0.len() || initial_kept != initial_current {
+                self.check_blockers(|| Some(path.clone()), BlockerCause::Go)?;
+                self.require_current(within)?;
+            }
+        }
         let guard = self.guard();
         let from = self.top_entry().map(|top| top.route);
         // What the edit names, and what came back in place of its last one the
@@ -606,9 +626,43 @@ impl<R: Routable> RouterShared<R> {
             self.end_cut_syncs();
             return Ok(());
         }
+        // Entries whose page identity (`__same_page`) matches their target
+        // counterpart (differing only in `#[query]` fields) are updated in
+        // place without remounting or running a transition.
         let mut next = self.entries();
+        let mut kept = kept.min(next.0.len());
+        let mut matched = matched;
+        let mut in_place: Vec<(usize, Rc<R>)> = Vec::new();
+        while kept < next.0.len() && matched < target.0.len() {
+            if !next.0[kept].route.__same_page(&target.0[matched]) {
+                break;
+            }
+            // `__same_page` ran user code (`PartialEq` on path fields): verify
+            // the entry is still at this index before keeping it.
+            let still_there = self
+                .stack
+                .borrow()
+                .get(kept)
+                .is_some_and(|live| live.key == next.0[kept].key);
+            if !still_there {
+                break;
+            }
+            let next_route = Rc::clone(&target.0[matched]);
+            next.0[kept].route = Rc::clone(&next_route);
+            next.0[kept].revision = next.0[kept].revision.wrapping_add(1);
+            in_place.push((kept, next_route));
+            kept += 1;
+            matched += 1;
+        }
+        if !in_place.is_empty() {
+            self.update_in_place(in_place);
+        }
+        if matched == target.0.len() && kept == next.0.len() {
+            self.end_cut_syncs();
+            return Ok(());
+        }
         let held = held_within(next.0.last(), within);
-        let leaving = RouterRetiredValues(next.0.split_off(kept.min(next.0.len())));
+        let leaving = RouterRetiredValues(next.0.split_off(kept));
         let added = RouterRetiredValues(target.0.split_off(matched));
         let leaving = Leaving {
             entries: &leaving.0,
@@ -672,6 +726,7 @@ impl<R: Routable> RouterShared<R> {
                 runs: self.runs_for(&route, below, held, &mut started),
                 key: self.keys.entry(),
                 route,
+                revision: 0,
             });
             next.0.push(entry);
         }

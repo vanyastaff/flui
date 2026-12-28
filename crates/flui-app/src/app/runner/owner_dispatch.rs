@@ -180,6 +180,11 @@ pub(in crate::app) enum RuntimeEvent {
     /// The platform shell invoked system Back (Android's
     /// `OnBackInvokedCallback` or the browser's `popstate` listener).
     SystemBack,
+    /// The platform shell navigated to `location` via browser Forward or
+    /// history dropdown jump (ADR-0546).
+    SystemLocation(String),
+    /// A live predictive-back gesture update (ADR-0547).
+    BackGesture(flui_platform::BackGestureEvent),
     /// What the window system made of a popup of the window.
     Popup(flui_foundation::PopupId, flui_platform::popup::PopupEvent),
     /// The platform gave the window a surface again: the last one's picture went
@@ -324,6 +329,12 @@ impl RuntimeEvent {
             }
             Self::SystemBack => {
                 return target.system_back(host.effects());
+            }
+            Self::SystemLocation(location) => {
+                return target.system_location(location, host.effects());
+            }
+            Self::BackGesture(event) => {
+                return target.back_gesture(event, host.effects());
             }
             Self::Popup(id, event) => {
                 return target.popup(id, event, host.effects());

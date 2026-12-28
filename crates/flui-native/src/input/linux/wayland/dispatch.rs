@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{IdMint, PopupId};
+use flui_foundation::{IdMint, PopupId, PressId};
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::input::keyboard::{KeyEvent, KeyPress, KeyState};
 use flui_platform::input::pointer::{PointerEvent, PointerKind};
@@ -1342,10 +1342,31 @@ impl WaylandInput for SeatInput {
     }
 
     fn attach_popup(&self, popup: SeatPopup) {
+        self.texts.attach_popup(popup.window, &popup.surface);
         self.shared.attach_popup(popup);
     }
 
+    fn serial_of(&self, press: PressId) -> Option<(WlSeat, u32)> {
+        let named = self
+            .shared
+            .delivering
+            .borrow()
+            .assembly
+            .press_named(press)?;
+        Some((self.shared.seat_of(named.seat)?, named.serial))
+    }
+
+    fn popup_grabs(&self) -> bool {
+        let windows = self.shared.windows.borrow();
+        (windows.iter()).any(|window| window.popups.iter().any(|popup| popup.grabs))
+    }
+
+    fn popup_placed(&self, surface: &WlSurface, corner: (f64, f64)) {
+        self.texts.popup_placed(surface, corner);
+    }
+
     fn detach_popup(&self, surface: &WlSurface) {
+        self.texts.detach_popup(surface);
         self.shared.detach_popup(surface);
     }
 

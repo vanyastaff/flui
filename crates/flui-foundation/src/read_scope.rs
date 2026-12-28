@@ -201,8 +201,9 @@ pub trait ReadGraph {
     ///
     /// # Errors
     ///
-    /// [`SignalError::ForeignGraph`], [`SignalError::Released`] or
-    /// [`SignalError::Reentrant`]; `read` is not called then.
+    /// [`SignalError::ForeignGraph`], [`SignalError::Released`],
+    /// [`SignalError::Reentrant`] or [`SignalError::OwnerClosed`]; `read` is
+    /// not called then.
     fn read_erased(
         &self,
         slot: SignalSlot,
@@ -483,7 +484,8 @@ impl<T: 'static> Signal<T> {
     /// unmounted: a sliver band evicted, a route popped),
     /// [`SignalError::ForeignGraph`] for another graph's handle,
     /// [`SignalError::TypeMismatch`] for a handle of the wrong `T`,
-    /// [`SignalError::Reentrant`] from inside this slot's own closure.
+    /// [`SignalError::Reentrant`] from inside this slot's own closure,
+    /// [`SignalError::OwnerClosed`] once the graph has closed with its window.
     pub fn try_with<S: ReadScope + ?Sized, R>(
         self,
         ctx: &S,
@@ -511,8 +513,9 @@ impl<T: 'static> Signal<T> {
     /// # Panics
     ///
     /// On a stale handle (its owning element unmounted), a handle from
-    /// another graph, a handle of the wrong `T`, or a re-entrant read of this
-    /// same slot; see [`Signal::try_with`] for the non-panicking form.
+    /// another graph, a handle of the wrong `T`, a re-entrant read of this
+    /// same slot, or a graph that has closed; see [`Signal::try_with`] for the
+    /// non-panicking form.
     pub fn with<S: ReadScope + ?Sized, R>(self, ctx: &S, f: impl FnMut(&T) -> R) -> R {
         match self.try_with(ctx, f) {
             Ok(result) => result,

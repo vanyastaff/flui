@@ -14,7 +14,7 @@ use super::ParentData;
 /// Parent data for flex layouts (Row, Column).
 ///
 /// Stores flex factor and fit mode for flexible children.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct FlexParentData {
     /// Offset from parent's top-left corner.
     pub offset: Offset,
@@ -116,6 +116,17 @@ impl Hash for FlexParentData {
     }
 }
 
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for FlexParentData {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        crate::float_eq::same_offset(self.offset, other.offset)
+            && self.flex == other.flex
+            && self.fit == other.fit
+    }
+}
+
 impl Eq for FlexParentData {}
 
 // ============================================================================
@@ -192,7 +203,7 @@ impl Default for HorizontalInsets {
 /// - a [`HorizontalInsets`] pair, physical or directional, for horizontal
 ///   positioning
 /// - width/height for explicit sizing
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct StackParentData {
     /// Offset from parent (computed during layout).
     pub offset: Offset,
@@ -364,6 +375,37 @@ impl Hash for StackParentData {
         hash_opt_f32(second, state);
         hash_opt_f32(self.width, state);
         hash_opt_f32(self.height, state);
+    }
+}
+
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for StackParentData {
+    fn eq(&self, other: &Self) -> bool {
+        use crate::float_eq::{same_offset, same_opt};
+        let same_insets = match (self.horizontal, other.horizontal) {
+            (
+                HorizontalInsets::Physical { left, right },
+                HorizontalInsets::Physical {
+                    left: other_left,
+                    right: other_right,
+                },
+            ) => same_opt(left, other_left) && same_opt(right, other_right),
+            (
+                HorizontalInsets::Directional { start, end },
+                HorizontalInsets::Directional {
+                    start: other_start,
+                    end: other_end,
+                },
+            ) => same_opt(start, other_start) && same_opt(end, other_end),
+            _ => false,
+        };
+        same_offset(self.offset, other.offset)
+            && same_opt(self.top, other.top)
+            && same_opt(self.bottom, other.bottom)
+            && same_insets
+            && same_opt(self.width, other.width)
+            && same_opt(self.height, other.height)
     }
 }
 

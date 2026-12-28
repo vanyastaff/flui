@@ -31,13 +31,25 @@ use flui_foundation::geometry::Offset;
 
 /// A region whose commands are reached through a context menu.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::{ContextMenuArea, GestureAlternativesError, GestureCommand};
+/// # #[derive(Clone, Debug, flui_widgets::Intent)]
+/// # struct Delete(&'static str);
+/// # #[derive(Clone, Debug, flui_widgets::Intent)]
+/// # struct Archive(&'static str);
+/// # fn example(message_row: BoxedView) -> Result<(), GestureAlternativesError> {
+/// # let _ =
 /// ContextMenuArea::try_new(
 ///     GestureCommand::new("Delete Alice", Delete("Alice")),
 ///     [GestureCommand::new("Archive Alice", Archive("Alice"))],
 /// )?
 /// .target("Alice")
 /// .child(message_row)
+/// # ;
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// The menu opens on a secondary click, on a touch or pen long press, on the
@@ -76,7 +88,8 @@ impl ContextMenuArea {
     ///
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
     /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands
-    /// with one.
+    /// with one, [`GestureAlternativesError::DuplicateKey`] for two commands
+    /// with one key.
     #[track_caller]
     pub fn try_new(
         first: GestureCommand,

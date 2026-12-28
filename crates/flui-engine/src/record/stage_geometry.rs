@@ -261,3 +261,28 @@ pub(crate) fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f3
         [ic as f32, id as f32, ity as f32, 0.0],
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tight_attachment_bounds_rejects_empty_and_inverted_fractional_rects() {
+        let origin = AttachmentOrigin::ROOT;
+        let viewport = (100, 100);
+        assert_eq!(
+            tight_attachment_bounds(Rect::from_ltrb(10.6, 20.6, 10.4, 20.4), origin, viewport,),
+            None,
+            "inverted sub-pixel rect must not round outward to a 1x1 attachment"
+        );
+        assert_eq!(
+            tight_attachment_bounds(Rect::from_ltrb(10.3, 20.3, 10.3, 30.0), origin, viewport,),
+            None,
+            "zero-width fractional rect must not round outward to a 1px-wide attachment"
+        );
+        assert_eq!(
+            tight_attachment_bounds(Rect::from_ltrb(10.3, 20.3, 10.7, 20.7), origin, viewport,),
+            Some((AttachmentOrigin::new(10, 20), (1, 1))),
+        );
+    }
+}

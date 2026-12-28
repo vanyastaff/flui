@@ -1131,6 +1131,12 @@ mod tests {
             let reported = screen_reported(base, offered).into_parts();
             assert_eq!(reported.keeps_screen_on, screen, "inhibits: {offered}");
         }
+        let without_popups = base.into_parts().popups;
+        assert_ne!(without_popups, Native, "the base offers no popup surfaces");
+        for (offered, popups) in [(true, Native), (false, without_popups)] {
+            let reported = popups_reported(base, offered).into_parts();
+            assert_eq!(reported.popups, popups, "popup surfaces offered: {offered}");
+        }
     }
 
     /// The capabilities follow what the compositor announces, and a

@@ -157,9 +157,17 @@ struct State {
     observers: RefCell<Vec<Slot>>,
     registrations: IdMint<NonZeroU64>,
     delivering: Cell<bool>,
-    /// The queued request a resolution is playing: a resolution the backend
-    /// reenters leaves it to the one playing it.
-    resolving: Cell<Option<HapticTicket>>,
+    /// Whether `close` ran while a delivery pass was already active: that pass
+    /// completes the final delivery before reporting undelivered entries and
+    /// retiring observers.
+    pending_close: Cell<bool>,
+    /// Whether `withdraw` ran: an active delivery pass stops immediately
+    /// without invoking any further observers.
+    withdrawn: Cell<bool>,
+    /// Stack of queued requests currently playing on the call stack: a
+    /// resolution the backend reenters leaves every active ticket to the
+    /// frame playing it.
+    resolving: RefCell<Vec<HapticTicket>>,
     /// Outcomes a reentered resolution decided, waiting for the request
     /// being played to reach the mailbox first.
     staged: RefCell<Vec<Entry>>,
@@ -174,31 +182,31 @@ fn retire_outside_delivery(outgoing: Option<Observer>) {
     let mut released = FirstPanic::new();
     released.retire(outgoing);
     if let Some(payload) = released.held() {
-        tracing::error!(
-            message = flui_foundation::panic::payload_text(payload),
-            "a retired haptics observer panicked while it was dropped"
-        );
+        let _ = crate::containment::caught(|| {
+            tracing::error!(
+                message = flui_foundation::panic::payload_text(payload),
+                "a retired haptics observer panicked while it was dropped"
+            );
+        });
     }
 }
 
-/// The queued request a resolution plays, for as long as it plays: the
-/// resolution it nests in, if any, takes over again when it returns or
-/// unwinds.
+/// The queued request a resolution plays, for as long as it plays: popped
+/// when it returns or unwinds.
 struct Playing<'a> {
-    resolving: &'a Cell<Option<HapticTicket>>,
-    outer: Option<HapticTicket>,
+    resolving: &'a RefCell<Vec<HapticTicket>>,
 }
 
 impl<'a> Playing<'a> {
-    fn enter(resolving: &'a Cell<Option<HapticTicket>>, ticket: HapticTicket) -> Self {
-        let outer = resolving.replace(Some(ticket));
-        Self { resolving, outer }
+    fn enter(resolving: &'a RefCell<Vec<HapticTicket>>, ticket: HapticTicket) -> Self {
+        resolving.borrow_mut().push(ticket);
+        Self { resolving }
     }
 }
 
 impl Drop for Playing<'_> {
     fn drop(&mut self) {
-        self.resolving.set(self.outer);
+        let _ = self.resolving.borrow_mut().pop();
     }
 }
 
@@ -209,15 +217,37 @@ struct StagedOutcomes<'a>(&'a State);
 impl Drop for StagedOutcomes<'_> {
     fn drop(&mut self) {
         let state = self.0;
-        let staged = std::mem::take(&mut *state.staged.borrow_mut());
+        let mut staged = std::mem::take(&mut *state.staged.borrow_mut());
+        // If the host became suppressed while playing (including a close
+        // deferred behind an active `deliver`, or a visibility/preference
+        // change followed by an actuator panic), suppress every remaining
+        // queued request here and merge in ticket order so nothing strands in
+        // `queue`.
+        if state.suppressed() {
+            let queued = std::mem::take(&mut *state.queue.borrow_mut());
+            staged.extend(queued.into_iter().map(|entry| Entry {
+                ticket: entry.ticket,
+                outcome: HapticOutcome::Suppressed,
+                delivered: Vec::new(),
+            }));
+        }
+        staged.sort_by_key(|entry| entry.ticket);
         state.mailbox.borrow_mut().extend(staged);
         // The presentation closed while a request played: the request, and
         // what the close resolved behind it, reached the mailbox only now,
         // after the close reported what it held. They are reported too.
         if let Some(reason) = state.report_after_play.take() {
-            state.suppress_queued();
-            state.report_undelivered(reason);
+            state.report_undelivered_contained(reason);
         }
+    }
+}
+
+/// Clears `delivering` on every exit from `State::deliver`.
+struct Delivering<'a>(&'a Cell<bool>);
+
+impl Drop for Delivering<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 
@@ -283,10 +313,21 @@ impl State {
         if held >= MAILBOX_CAPACITY {
             return self.play_now(&play, &request);
         }
+        // `refresh_period` (invoked by `frame_deadline`) is host/user code and
+        // may close/hide the host or fill the mailbox; recheck before queueing.
+        let frame_deadline = self.frame_deadline();
+        if self.suppressed() {
+            return HapticOutcome::Suppressed;
+        }
+        let held =
+            self.queue.borrow().len() + self.staged.borrow().len() + self.mailbox.borrow().len();
+        if held >= MAILBOX_CAPACITY {
+            return self.play_now(&play, &request);
+        }
         // The terminal time has no later time to expire at.
         let Some(deadline) = self
             .now()
-            .checked_add(self.frame_deadline())
+            .checked_add(frame_deadline)
             .filter(|deadline| *deadline != EventTime::from_nanos(u64::MAX))
         else {
             return HapticOutcome::Suppressed;
@@ -301,7 +342,28 @@ impl State {
             request,
             play,
         });
+        struct RollbackQueued<'a> {
+            queue: &'a RefCell<VecDeque<Queued>>,
+            ticket: HapticTicket,
+            armed: bool,
+        }
+        impl Drop for RollbackQueued<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut queue = self.queue.borrow_mut();
+                    if let Some(pos) = queue.iter().position(|entry| entry.ticket == self.ticket) {
+                        queue.remove(pos);
+                    }
+                }
+            }
+        }
+        let mut rollback = RollbackQueued {
+            queue: &self.queue,
+            ticket,
+            armed: true,
+        };
         (self.request_frame)();
+        rollback.armed = false;
         HapticOutcome::Queued(ticket)
     }
 
@@ -327,15 +389,19 @@ impl State {
                 // A backend call resolved it already.
                 continue;
             };
-            // A resolution the backend reenters leaves the request being
-            // played to the resolution playing it.
-            if self.resolving.get() == Some(ticket) {
+            // A resolution the backend reenters leaves every request currently
+            // being played on the call stack to the resolution playing it.
+            if self.resolving.borrow().contains(&ticket) {
                 continue;
             }
-            // What a reentered resolution decides waits until the request
-            // being played is in the mailbox, so outcomes keep ticket order;
-            // it reaches the mailbox when that play returns or unwinds.
-            let _staged = self.resolving.get().is_none().then(|| StagedOutcomes(self));
+            // What a reentered resolution decides waits until the outermost
+            // request being played is in the mailbox, so outcomes keep ticket
+            // order; it reaches the mailbox when that play returns or unwinds.
+            let _staged = self
+                .resolving
+                .borrow()
+                .is_empty()
+                .then(|| StagedOutcomes(self));
             let outcome = {
                 let _playing = Playing::enter(&self.resolving, ticket);
                 resolve(&entry)
@@ -354,10 +420,10 @@ impl State {
                 outcome,
                 delivered: Vec::new(),
             };
-            if self.resolving.get().is_some() {
-                self.staged.borrow_mut().push(resolved);
-            } else {
+            if self.resolving.borrow().is_empty() {
                 self.mailbox.borrow_mut().push_back(resolved);
+            } else {
+                self.staged.borrow_mut().push(resolved);
             }
         }
     }
@@ -440,92 +506,141 @@ impl State {
             // The pass already running picks up whatever changed.
             return;
         }
-        loop {
-            let id = match self.head() {
-                Head::Waiting => break,
-                Head::Done => {
-                    self.mailbox.borrow_mut().pop_front();
-                    continue;
+        {
+            let _delivering = Delivering(&self.delivering);
+            loop {
+                if self.withdrawn.get() {
+                    break;
                 }
-                Head::Deliver(id) => id,
-            };
-            let Some((ticket, outcome)) = self
-                .mailbox
-                .borrow()
-                .front()
-                .map(|entry| (entry.ticket, entry.outcome))
-            else {
-                break;
-            };
-            let (generation, mut observer) = {
-                let mut observers = self.observers.borrow_mut();
-                let slot = observers
-                    .iter_mut()
-                    .find(|slot| slot.id == id)
-                    .expect("BUG: the head names a registered observer");
-                let observer = slot
-                    .observer
-                    .take()
-                    .expect("BUG: the head names an observer no pass holds");
-                (slot.generation, observer)
-            };
-            let returned = recovery.run_classified(FailureClass::Delivery, |_| {
-                observer(ticket, outcome);
-            });
-            if returned
-                && let Some(entry) = self
-                    .mailbox
-                    .borrow_mut()
-                    .front_mut()
-                    .filter(|entry| entry.ticket == ticket)
-            {
-                entry.delivered.push(id);
-            }
-            let restored = {
-                let mut observers = self.observers.borrow_mut();
-                match observers.iter_mut().find(|slot| slot.id == id) {
-                    Some(slot) if slot.generation == generation => {
-                        slot.failed_passes = if returned {
-                            0
-                        } else {
-                            slot.failed_passes.saturating_add(1)
-                        };
-                        slot.observer = Some(observer);
-                        None
+                let id = match self.head() {
+                    Head::Waiting => break,
+                    Head::Done => {
+                        self.mailbox.borrow_mut().pop_front();
+                        continue;
                     }
-                    // Replaced or removed during its call: the committed
-                    // replacement (or removal) wins, and a replacement takes
-                    // over the rest of the batch, starting with the head this
-                    // call kept if it panicked.
-                    _ => Some(observer),
+                    Head::Deliver(id) => id,
+                };
+                let Some((ticket, outcome)) = self
+                    .mailbox
+                    .borrow()
+                    .front()
+                    .map(|entry| (entry.ticket, entry.outcome))
+                else {
+                    break;
+                };
+                let (generation, mut observer) = {
+                    let mut observers = self.observers.borrow_mut();
+                    let slot = observers
+                        .iter_mut()
+                        .find(|slot| slot.id == id)
+                        .expect("BUG: the head names a registered observer");
+                    let observer = slot
+                        .observer
+                        .take()
+                        .expect("BUG: the head names an observer no pass holds");
+                    (slot.generation, observer)
+                };
+                let returned = recovery.run_classified(FailureClass::Delivery, |_| {
+                    observer(ticket, outcome);
+                });
+                if returned
+                    && let Some(entry) = self
+                        .mailbox
+                        .borrow_mut()
+                        .front_mut()
+                        .filter(|entry| entry.ticket == ticket)
+                {
+                    entry.delivered.push(id);
                 }
-            };
-            match restored {
-                Some(outgoing) => recovery.retire(outgoing),
-                None if !returned => break,
-                None => {}
+                let restored = {
+                    let mut observers = self.observers.borrow_mut();
+                    match observers.iter_mut().find(|slot| slot.id == id) {
+                        Some(slot) if slot.generation == generation => {
+                            slot.failed_passes = if returned {
+                                0
+                            } else {
+                                slot.failed_passes.saturating_add(1)
+                            };
+                            slot.observer = Some(observer);
+                            None
+                        }
+                        // Replaced or removed during its call: the committed
+                        // replacement (or removal) wins, and a replacement takes
+                        // over the rest of the batch, starting with the head this
+                        // call kept if it panicked.
+                        _ => Some(observer),
+                    }
+                };
+                match restored {
+                    Some(outgoing) if self.withdrawn.get() => {
+                        crate::containment::drop_contained(outgoing);
+                    }
+                    Some(outgoing) => recovery.retire(outgoing),
+                    None if !returned => break,
+                    None => {}
+                }
             }
         }
-        self.delivering.set(false);
+        if self.pending_close.get() && !self.withdrawn.get() {
+            self.finish_close(recovery);
+        }
+    }
+
+    fn finish_close(&self, recovery: &mut RecoveryScope<'_>) {
+        self.pending_close.set(false);
+        self.suppress_queued();
+        self.report_undelivered_in_recovery(CLOSED_UNDELIVERED, recovery);
+        if !self.withdrawn.get() {
+            self.report_after_the_play(CLOSED_UNDELIVERED);
+        }
+        let observers = std::mem::take(&mut *self.observers.borrow_mut());
+        for slot in observers {
+            if self.withdrawn.get() {
+                crate::containment::drop_contained(slot.observer);
+            } else {
+                recovery.retire(slot.observer);
+            }
+        }
     }
 
     /// A close running inside a play leaves that play's request, and what it
     /// resolved behind it, to be reported once the play returns.
     fn report_after_the_play(&self, reason: &'static str) {
-        if self.resolving.get().is_some() {
+        if !self.resolving.borrow().is_empty() {
             self.report_after_play.set(Some(reason));
         }
     }
 
-    fn report_undelivered(&self, reason: &'static str) {
+    fn report_undelivered_in_recovery(
+        &self,
+        reason: &'static str,
+        recovery: &mut RecoveryScope<'_>,
+    ) {
         let undelivered = std::mem::take(&mut *self.mailbox.borrow_mut());
         for entry in undelivered {
-            tracing::warn!(
-                ticket = entry.ticket.get().get(),
-                outcome = ?entry.outcome,
-                "{reason}"
-            );
+            let _ = recovery.run_classified(FailureClass::Delivery, |_| {
+                tracing::warn!(
+                    ticket = entry.ticket.get().get(),
+                    outcome = ?entry.outcome,
+                    "{reason}"
+                );
+            });
         }
+    }
+
+    fn report_undelivered_contained(&self, reason: &'static str) {
+        let undelivered = std::mem::take(&mut *self.mailbox.borrow_mut());
+        let mut failure = FirstPanic::new();
+        for entry in undelivered {
+            failure.contain(|| {
+                tracing::warn!(
+                    ticket = entry.ticket.get().get(),
+                    outcome = ?entry.outcome,
+                    "{reason}"
+                );
+            });
+        }
+        drop(failure);
     }
 }
 
@@ -644,7 +759,9 @@ impl HapticsHost {
                 observers: RefCell::new(Vec::new()),
                 registrations: IdMint::new(),
                 delivering: Cell::new(false),
-                resolving: Cell::new(None),
+                pending_close: Cell::new(false),
+                withdrawn: Cell::new(false),
+                resolving: RefCell::new(Vec::new()),
                 staged: RefCell::new(Vec::new()),
                 report_after_play: Cell::new(None),
             },
@@ -768,12 +885,16 @@ impl HapticsHost {
         for slot in state.observers.borrow_mut().iter_mut() {
             slot.failed_passes = 0;
         }
+        if state.delivering.get() {
+            // An outer delivery pass is already running; let it complete the
+            // final delivery pass before reporting undelivered entries and
+            // retiring observers.
+            state.pending_close.set(true);
+            return;
+        }
         state.deliver(recovery);
-        state.report_undelivered(CLOSED_UNDELIVERED);
-        state.report_after_the_play(CLOSED_UNDELIVERED);
-        let observers = std::mem::take(&mut *state.observers.borrow_mut());
-        for slot in observers {
-            recovery.retire(slot.observer);
+        if !state.withdrawn.get() {
+            state.finish_close(recovery);
         }
     }
 
@@ -785,8 +906,10 @@ impl HapticsHost {
     pub fn withdraw(&self) {
         let state = &*self.state;
         state.closed.set(true);
+        state.withdrawn.set(true);
+        state.pending_close.set(false);
         state.suppress_queued();
-        state.report_undelivered(WITHDRAWN_UNDELIVERED);
+        state.report_undelivered_contained(WITHDRAWN_UNDELIVERED);
         state.report_after_the_play(WITHDRAWN_UNDELIVERED);
         let observers = std::mem::take(&mut *state.observers.borrow_mut());
         for slot in observers {

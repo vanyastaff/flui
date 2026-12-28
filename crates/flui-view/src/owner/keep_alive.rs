@@ -241,24 +241,44 @@ impl KeepAliveHolds {
 /// lifecycle hook to ask from: `did_update_view` and `activate` receive no
 /// context, `did_change_dependencies` is not guaranteed to run, and acquiring
 /// from `build` is forbidden by the frame-capability rule. So the *capability*
-/// is acquired once, in `init_state`, and the holds are taken from it whenever
-/// the answer changes — the same shape `RebuildHandle` uses for the same
-/// reason.
+/// is acquired once, in `create_state` or `init_state`, and the holds are
+/// taken from it whenever the answer changes. `RebuildHandle` has the same
+/// shape for the same reason.
 ///
-/// ```rust,ignore
+/// ```rust
+/// use flui_view::{
+///     BuildContext, IntoView, KeepAliveHandle, KeepAliveLease, LifecycleContext, StatefulView,
+///     ViewState,
+/// };
+///
+/// #[derive(Clone)]
+/// struct Editor;
+///
 /// struct EditorState {
 ///     keep_alive: KeepAliveHandle,
 ///     lease: Option<KeepAliveLease>,
 /// }
 ///
-/// fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-///     self.keep_alive = ctx.keep_alive_handle();
+/// impl StatefulView for Editor {
+///     type State = EditorState;
+///
+///     // The capability is acquired once, with the state.
+///     fn create_state(&self, ctx: &dyn LifecycleContext) -> EditorState {
+///         EditorState { keep_alive: ctx.keep_alive_handle(), lease: None }
+///     }
 /// }
 ///
-/// fn on_text_changed(&mut self, dirty: bool) {
-///     // false -> true and true -> false, any number of times.
-///     self.lease = dirty.then(|| self.keep_alive.hold());
+/// impl EditorState {
+///     fn on_text_changed(&mut self, dirty: bool) {
+///         // false -> true and true -> false, any number of times.
+///         self.lease = dirty.then(|| self.keep_alive.hold());
+///     }
 /// }
+/// # impl ViewState<Editor> for EditorState {
+/// #     fn build(&self, _view: &Editor, _ctx: &dyn BuildContext) -> impl IntoView {
+/// #         flui_view::ErrorView::new("editor")
+/// #     }
+/// # }
 /// ```
 #[derive(Clone, Debug)]
 pub struct KeepAliveHandle {
@@ -336,20 +356,40 @@ impl KeepAliveHandle {
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```rust
+/// use flui_view::{BuildContext, IntoView, KeepAliveLease, LifecycleContext, StatefulView, ViewState};
+///
+/// #[derive(Clone)]
+/// struct Editor;
+///
 /// struct EditorState {
 ///     // Held for as long as there is unsaved text.
 ///     keep_alive: Option<KeepAliveLease>,
 /// }
 ///
-/// impl ViewState<Editor> for EditorState {
-///     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-///         self.keep_alive = ctx.keep_alive_lease();
+/// impl StatefulView for Editor {
+///     type State = EditorState;
+///
+///     fn create_state(&self, _ctx: &dyn LifecycleContext) -> EditorState {
+///         EditorState { keep_alive: None }
 ///     }
 /// }
 ///
-/// // Release it when the draft is saved:
-/// self.keep_alive = None;
+/// impl ViewState<Editor> for EditorState {
+///     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+///         self.keep_alive = Some(ctx.keep_alive_lease());
+///     }
+/// #     fn build(&self, _view: &Editor, _ctx: &dyn BuildContext) -> impl IntoView {
+/// #         flui_view::ErrorView::new("editor")
+/// #     }
+/// }
+///
+/// impl EditorState {
+///     // Release it when the draft is saved:
+///     fn saved(&mut self) {
+///         self.keep_alive = None;
+///     }
+/// }
 /// ```
 #[must_use = "dropping the lease immediately releases the keep-alive hold; \
               store it in your ViewState for as long as the child must survive"]

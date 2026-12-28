@@ -118,11 +118,13 @@ impl std::fmt::Debug for HeadlessWindow {
 #[derive(Default)]
 struct HeadlessSystemNavigation {
     state: RefCell<flui_platform::SystemNavigationState>,
+    deliveries: Cell<usize>,
 }
 
 impl flui_platform::PlatformSystemNavigation for HeadlessSystemNavigation {
     fn set_state(&self, state: &flui_platform::SystemNavigationState) {
         *self.state.borrow_mut() = state.clone();
+        self.deliveries.set(self.deliveries.get() + 1);
     }
 }
 
@@ -322,6 +324,13 @@ impl HeadlessWindow {
     #[must_use]
     pub fn system_navigation_state(&self) -> flui_platform::SystemNavigationState {
         self.system_navigation.state.borrow().clone()
+    }
+
+    /// How many times the runtime delivered a [`flui_platform::SystemNavigationState`]
+    /// snapshot to this window's system-navigation facet.
+    #[must_use]
+    pub fn system_navigation_delivery_count(&self) -> usize {
+        self.system_navigation.deliveries.get()
     }
 }
 impl HeadlessWindow {

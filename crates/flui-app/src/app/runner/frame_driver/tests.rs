@@ -1425,7 +1425,7 @@ use super::super::raster_host::tests::LoopRasterHost;
 /// wake reporting it would hand the platform a past instant that no wake
 /// moves. Its frames back on, the loop wakes for it again.
 ///
-/// Red-check: let `AppRuntime::next_wake` count every window's raster work
+/// Red-check: let `AppRuntime::raster_wake` count every window's raster work
 /// (`wake_deadline(|_| true)`) and the hidden window's deadline is reported.
 #[cfg(all(feature = "testing", not(target_os = "ios")))]
 fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
@@ -1469,7 +1469,20 @@ fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
     let (hidden, shown) = (installed[1].0.address, installed[0].0.address);
     let _window = attach_a_window(&shared, shown, 1);
     let owed = owe_a_surface(&shared, &slots, hidden, 2);
-    let earliest = || super::super::host::APP_RUNTIME.with(|slot| slot.borrow().next_wake());
+    // The loop's wake for raster work alone: the runtimes' own deadlines
+    // (a gesture's geometry bound, armed at install) can come before the
+    // owed surface's pace on a slow run and hide it from the loop's minimum.
+    let earliest = || {
+        super::super::host::APP_RUNTIME.with(|slot| {
+            let runtime = slot.borrow();
+            let raster = runtime.raster_wake();
+            assert!(
+                raster.is_none_or(|at| runtime.next_wake().is_some_and(|wake| wake <= at)),
+                "the loop's wake counts its raster work"
+            );
+            raster
+        })
+    };
     let lifecycle = |state| {
         installed[1]
             .0

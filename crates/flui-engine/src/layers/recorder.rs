@@ -29,7 +29,7 @@ use crate::{
 /// is left out inside its [`ChunkScope`] and counted in the answer
 /// (ADR-0463), and so is one the slot holds for a panic (ADR-0540 §2); every
 /// other error is the frame's.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(feature = "testing")]
 pub(crate) fn record_scene(
     scene: &SceneVersion,
     cull: Option<Rect<f64>>,

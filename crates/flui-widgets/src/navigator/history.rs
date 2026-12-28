@@ -705,6 +705,30 @@ impl RouteHistory {
         })
     }
 
+    /// The topmost present route eligible for live predictive-back scrubbing
+    /// (ADR-0547): not the sole route, not vetoed by `PopScope`, does not
+    /// consume pops via local history, and holds a settled forward animation
+    /// controller.
+    pub(crate) fn top_predictive_back_target(
+        &self,
+    ) -> Option<(RouteId, flui_animation::AnimationController)> {
+        if self.pop_disposition_of_top() != Some(RoutePopDisposition::Pop) {
+            return None;
+        }
+        let top = self
+            .entries
+            .iter()
+            .rfind(|entry| entry.state.is_present())?;
+        if top.route.will_handle_pop_internally() || top.route.vetoes_pop() {
+            return None;
+        }
+        let controller = top.route.predictive_back_controller()?;
+        if !flui_animation::Animation::status(&controller).is_forward_settled() {
+            return None;
+        }
+        Some((top.id(), controller))
+    }
+
     /// Tell the hook of the top present route that its pop, with `value`, was
     /// refused. The `PopScope`s of its page are the caller's to tell, once it
     /// has released the history: a callback may call back into the navigator.

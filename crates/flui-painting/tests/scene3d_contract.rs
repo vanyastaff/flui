@@ -698,3 +698,126 @@ pub fn content_hash_follows_equality_and_every_builder() {
         "a layer surface shown by a hashed clone"
     );
 }
+
+/// A `.glb` of one triangle in the `z = 0` plane facing `+z`, with `uvs` for its corners and
+/// `material` (a JSON object) unless that is `None`.
+fn triangle_glb(uvs: [[f32; 2]; 3], material: Option<&str>) -> Vec<u8> {
+    let positions = [[-1.0_f32, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+    let normals = [[0.0_f32, 0.0, 1.0]; 3];
+    let bin: Vec<u8> = positions
+        .iter()
+        .chain(&normals)
+        .flatten()
+        .chain(uvs.iter().flatten())
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let (materials, used) = material.map_or_default(|material| {
+        (
+            format!(r#""materials":[{material}],"#),
+            r#","material":0"#.to_owned(),
+        )
+    });
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],{materials}
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}}{used}}}]}}],
+        "buffers":[{{"byteLength":96}}],
+        "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":36}},{{"buffer":0,"byteOffset":72,"byteLength":24}}],
+        "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"}}]}}"#
+    );
+    build_glb(&json, &bin)
+}
+
+/// The mapping of an upright picture: `u` grows to the right, `v` down.
+const UPRIGHT: [[f32; 2]; 3] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+
+/// glTF 2.0 gives a factor a material leaves out the value 1, and so a primitive that names no
+/// material; an exporter leaves out what equals the default.
+pub fn a_glb_material_takes_gltfs_defaults() {
+    for (case, material, metallic, roughness) in [
+        ("no material", None, 1.0, 1.0),
+        ("an empty one", Some("{}"), 1.0, 1.0),
+        (
+            "a colour alone",
+            Some(r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}}"#),
+            1.0,
+            1.0,
+        ),
+        (
+            "both factors",
+            Some(r#"{"pbrMetallicRoughness":{"metallicFactor":0,"roughnessFactor":0.5}}"#),
+            0.0,
+            0.5,
+        ),
+    ] {
+        let scene = Scene3d::from_glb_bytes(&triangle_glb(UPRIGHT, material)).expect(case);
+        let material = &scene.instances()[0].material;
+        assert_eq!(
+            (material.metallic, material.roughness),
+            (metallic, roughness),
+            "{case}"
+        );
+    }
+}
+
+/// `baseColorFactor` is linear and [`PbrMaterial::base_color`] sRGB, which the shader decodes: a
+/// loaded factor of a half is shaded as a half, and an encoded colour is the one another viewer
+/// shows.
+pub fn a_glb_base_color_factor_is_linear() {
+    let near = |actual: &[f32], expected: &[f32]| {
+        actual.len() == expected.len()
+            && actual
+                .iter()
+                .zip(expected)
+                .all(|(a, e)| (a - e).abs() < 1e-3)
+    };
+    let half = r#"{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.5,0.5,0.25]}}"#;
+    let scene = Scene3d::from_glb_bytes(&triangle_glb(UPRIGHT, Some(half))).expect("parses");
+    let loaded = scene.instances()[0].material.base_color;
+    assert!(near(&loaded, &[0.7354, 0.7354, 0.7354, 0.25]), "{loaded:?}");
+
+    let color = PbrMaterial::from_color(Color::rgb(204, 102, 51), 0.4);
+    let bytes = Scene3d::encode_single_mesh_glb(&Mesh3d::quad(1.0, 1.0), &color, Matrix4::IDENTITY);
+    let text = String::from_utf8_lossy(&bytes);
+    let (_, factor) = text.split_once("\"baseColorFactor\":[").expect("a factor");
+    let (factor, _) = factor.split_once(']').expect("a closed list");
+    let written: Vec<f32> = factor
+        .split(',')
+        .map(|value| value.parse().expect("a number"))
+        .collect();
+    assert!(
+        near(&written, &[0.6038, 0.1329, 0.0331, 1.0]),
+        "{written:?}"
+    );
+
+    let back = Scene3d::from_glb_bytes(&bytes).expect("parses");
+    let back = back.instances()[0].material.base_color;
+    assert!(near(&back, &color.base_color), "{back:?}");
+}
+
+/// A primitive without tangents gets them with the handedness of its mapping, so that
+/// `cross(n, t) * w` points up the picture whether the mapping is mirrored or not.
+pub fn a_generated_tangent_knows_a_mirrored_mapping() {
+    for (case, uvs, tangent) in [
+        ("upright", UPRIGHT, [1.0, 0.0, 0.0, 1.0]),
+        (
+            "mirrored across",
+            [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0]],
+            [-1.0, 0.0, 0.0, -1.0],
+        ),
+        (
+            "upside down",
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            [1.0, 0.0, 0.0, -1.0],
+        ),
+        (
+            "turned half round",
+            [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0]],
+            [-1.0, 0.0, 0.0, 1.0],
+        ),
+    ] {
+        let mesh = Mesh3d::from_glb_bytes(&triangle_glb(uvs, None)).expect(case);
+        for vertex in mesh.vertices() {
+            assert_eq!(vertex.tangent, tangent, "{case}");
+        }
+    }
+}
