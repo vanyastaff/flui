@@ -750,7 +750,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     fn describe_semantics_configuration(&self, _config: &mut SemanticsConfiguration) {}
 
     /// Describes independently keyed accessible regions in committed local
-    /// geometry, before and after this object's actual children. Normal ancestor
+    /// geometry, before this object's actual children, among them and after them. Normal ancestor
     /// clipping, action blocking and merge/exclude policies apply to each region.
     fn semantics_regions(
         &self,
@@ -905,6 +905,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// is removed — but it is the point to drop a still-live
     /// `add_listener` subscription so a running notifier doesn't keep it
     /// alive for nothing.
+    ///
+    /// It is also the last call that comes on time: the render object itself is destroyed after
+    /// the frame (ADR-0541), so what must be released when the node leaves is released here and
+    /// not in a `Drop`.
     ///
     /// Default: no-op.
     fn detach(&mut self) {}

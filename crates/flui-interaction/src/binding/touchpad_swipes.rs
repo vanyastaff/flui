@@ -22,7 +22,7 @@ use crate::{
     events::{PointerEvent, PointerEventExt as _},
     gesture::{ContestCancel, arena::GestureArena},
     ids::{InputSurface, PointerId},
-    pointer::HitTestResult,
+    pointer::{DownHit, HitTestResult},
 };
 
 /// One open swipe.
@@ -185,7 +185,7 @@ impl GestureBinding {
         swipe: &TouchpadSwipeEvent,
         hit_test_fn: F,
     ) where
-        F: FnOnce(Offset<f64>) -> HitTestResult,
+        F: FnOnce(Offset<f64>) -> DownHit,
     {
         let pointer = swipe.pointer().id;
         let arena = self.arena.arena();
@@ -201,7 +201,7 @@ impl GestureBinding {
                 let position = event
                     .position()
                     .expect("BUG: TouchpadSwipe carries a checked position");
-                let path = hit_test_fn(position);
+                let path = hit_test_fn(position).into_path_retiring(&mut first_panic);
                 if self.close.is_closed() {
                     path.retire_metadata(&mut first_panic);
                     first_panic.resume();

@@ -500,13 +500,33 @@ impl ObserverHub {
         }
     }
 
+    fn drain_outgoing(&self, retire: &Retire) {
+        loop {
+            let outgoing = std::mem::take(&mut *self.outgoing.borrow_mut());
+            if outgoing.is_empty() {
+                break;
+            }
+            for observer in outgoing {
+                retire.retire(Some(observer));
+            }
+        }
+    }
+
     /// Run one delivery pass unless an owner holds delivery or a pass is
     /// already running.
     pub(crate) fn deliver(&self) {
+        struct DeliveringGuard<'a>(&'a Cell<bool>);
+        impl Drop for DeliveringGuard<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+
         if self.delivering.get() || self.holds.get() != 0 || self.queue.borrow().is_empty() {
             return;
         }
         self.delivering.set(true);
+        let delivering = DeliveringGuard(&self.delivering);
         let mut failures = Failures::default();
         let retire = Retire::new();
         let batch = self.queue.borrow().len();
@@ -524,16 +544,14 @@ impl ObserverHub {
                 // A listener's panic must not stop the remaining observers.
                 failures.contain(|| observer.observe(&observation));
                 retire.retire(Some(observer));
-                let outgoing = std::mem::take(&mut *self.outgoing.borrow_mut());
-                for observer in outgoing {
-                    retire.retire(Some(observer));
-                }
+                self.drain_outgoing(&retire);
             }
         }
         // Diagnostics are user code too: report while the pass still owns
         // delivery, so an observation they cause waits for the next pass.
         failures.report(&retire);
-        self.delivering.set(false);
+        self.drain_outgoing(&retire);
+        drop(delivering);
         if !self.queue.borrow().is_empty() {
             self.request_wake();
         }

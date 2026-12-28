@@ -22,7 +22,7 @@ const SESSION_KEY: &str = "__flui_session";
 const INDEX_KEY: &str = "__flui_index";
 const PATH_KEY: &str = "__flui_path";
 
-/// Resolve the cold-start browser location into an `origin + route_path` URL
+/// Resolve the cold-start browser location into an `origin + route_path + fragment` URL
 /// using the active [`WebUrlStrategy`] (`<base href>` or hash mode) so
 /// `OpenedUrl::parse` hands the router the exact route path on initial load.
 pub(crate) fn initial_route_url() -> Option<String> {
@@ -33,10 +33,15 @@ pub(crate) fn initial_route_url() -> Option<String> {
     let hash = location.hash().ok().unwrap_or_default();
     let strategy = detect_url_strategy();
     let route_path = strategy.parse_location(&pathname, &search, &hash);
+    // A hash URL carries its route there; any other fragment is the application's to read.
+    let fragment = match strategy {
+        WebUrlStrategy::Path { .. } => hash.as_str(),
+        WebUrlStrategy::Hash => "",
+    };
     if origin == "null" || origin.is_empty() {
         location.href().ok()
     } else {
-        Some(format!("{origin}{route_path}"))
+        Some(format!("{origin}{route_path}{fragment}"))
     }
 }
 
@@ -135,8 +140,7 @@ fn entry_kind_of(event: &web_sys::Event) -> HistoryEntryKind {
                 .ok()
                 .and_then(|v| v.as_f64())
                 .filter(|v| v.is_finite() && *v >= 0.0 && v.fract() == 0.0)
-                .map(|v| v as u64)
-                .unwrap_or(0);
+                .map_or(0, |v| v as u64);
             let index = js_sys::Reflect::get(&state, &JsValue::from_str(INDEX_KEY))
                 .ok()
                 .and_then(|v| v.as_f64())
@@ -278,13 +282,12 @@ fn traverse_delta(history: &web_sys::History, delta: i32) {
                     // Attach no-op rejection handlers to `committed` and `finished`
                     // promises so an aborted traversal never fires `unhandledrejection`.
                     NOOP_REJECTION.with(|noop| {
-                        let cb = noop.as_ref().unchecked_ref::<js_sys::Function>();
                         for field in ["committed", "finished"] {
                             if let Ok(promise_val) =
                                 js_sys::Reflect::get(&result, &JsValue::from_str(field))
                                 && let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>()
                             {
-                                let _ = promise.catch(cb);
+                                let _ = promise.catch(noop);
                             }
                         }
                     });

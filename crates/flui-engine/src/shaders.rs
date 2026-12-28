@@ -478,22 +478,6 @@ shader_texts! {
         BOX_PARTS,
         wgsl_source!("rect_rounded_z.wgsl")
     ];
-    /// Instanced circle rendering shader.
-    CIRCLE_INSTANCED = assembly![
-        CLIP_CARRIED,
-        CLIP_TABLE,
-        wgsl_source!("circle_instanced.wgsl")
-    ];
-    /// Instanced circle fast-path shader (no per-fragment clip evaluation).
-    CIRCLE_INSTANCED_UNCLIPPED = assembly![
-        CLIP_NONE,
-        wgsl_source!("circle_instanced.wgsl")
-    ];
-    /// Compact 32-byte uniform circle shader for Early-Z pass 2.
-    CIRCLE_COMPACT_Z = assembly![
-        SDF,
-        wgsl_source!("circle_compact_z.wgsl")
-    ];
     /// Instanced arc rendering shader.
     ARC_INSTANCED = assembly![
         CLIP_CARRIED,

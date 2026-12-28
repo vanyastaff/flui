@@ -171,12 +171,15 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Scenario, CliErro
     })
 }
 
-/// How the native launcher opens a scenario: in a window of the harness's size.
+/// How the native launcher opens a scenario: in a window of the size the harness uses, without a
+/// frame. The harness reads pixels from the top left corner of the window, and a compositor that
+/// leaves decorations to the client would put a title bar there.
 pub fn launch(scenario: Scenario) -> flui::Application {
     flui::Application::new().config(
         flui::app::AppConfig::new()
             .title(scenario.title())
-            .size(WINDOW.0, WINDOW.1),
+            .size(WINDOW.0, WINDOW.1)
+            .frame(flui::platform::WindowFrame::None),
     )
 }
 

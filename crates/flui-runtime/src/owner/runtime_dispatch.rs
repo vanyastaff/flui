@@ -17,6 +17,9 @@ pub enum RuntimeOperation {
     FontsChanged,
     /// Drain accepted commands and poll ready async work without producing a frame.
     Background,
+    /// Destroy a portion of what left the trees, and nothing else
+    /// ([`UiRuntime::free_retired`], ADR-0541 §3).
+    FreeRetired,
     /// Apply the host lifecycle to all presentations in this runtime.
     Lifecycle(AppLifecycleState),
     /// Deliver a system notice to every presentation in this runtime.
@@ -419,6 +422,9 @@ impl RuntimeWork {
             }
             Self::Runtime(id, RuntimeOperation::Background) => {
                 effects.background(id, runtime);
+            }
+            Self::Runtime(_, RuntimeOperation::FreeRetired) => {
+                let _: crate::ui_runtime::Freed = runtime.free_retired();
             }
             Self::Runtime(id, RuntimeOperation::Lifecycle(state)) => {
                 effects.runtime_lifecycle(id, state);

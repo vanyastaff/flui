@@ -557,6 +557,48 @@ pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
     no_errors(&session);
 }
 
+/// A key that opens a menu is a press too: the menu takes the seat with the serial of the key-down
+/// while the key is held, and of its release after, the newest event of the keyboard: Weston takes
+/// that one alone.
+///
+/// Red-check: keep the serial of the key-down, or give the key no press.
+pub(crate) fn a_wayland_menu_a_key_opened_grabs_with_its_serial() {
+    let session = open(Offer::default().seat(5));
+    session.compositor.play(Step::KeyboardEnter);
+    session
+        .compositor
+        .play(Step::PointerEnter { x: 5.0, y: 6.0 });
+    for down in [true, false] {
+        session.compositor.play(Step::PointerButton { down });
+    }
+    let of_the_key = |session: &Session| -> Vec<_> {
+        (session.handler.calls().into_iter())
+            .filter_map(|call| match call {
+                HandlerCall::Input(PlatformInput::Keyboard(key)) => Some(key.press()),
+                _ => None,
+            })
+            .collect()
+    };
+    for (number, down) in [(0, true), (1, false)] {
+        let step = number as usize;
+        session.compositor.play(Step::Key { code: KEY_A, down });
+        session.turn_until("the key", |session| of_the_key(session).len() > step);
+        let named = of_the_key(&session);
+        let press = named[0].expect("a key names its press");
+        assert_eq!(named[step], Some(press), "one press, down and up");
+        assert_ne!(presses(&session), [press], "a click is another");
+        let id = u64::from(down) + 1;
+        show_opened_by(&session, id, press);
+        // After the click's.
+        let serial = session.compositor.heard().presses[1 + step];
+        assert_eq!(asked(&session, number, |_| true).grab, Some(serial));
+        let close = PopupCommand::Close(popup(id));
+        apply(&session, WindowCommand::Popup(close));
+        session.heard_until("the end", |heard| heard.ended.len() > step);
+    }
+    no_errors(&session);
+}
+
 /// Two windows of one application with a menu each, both opened by presses that came before either
 /// did: the second grabs nothing, since the compositor would end the connection of both.
 ///
@@ -627,7 +669,8 @@ pub(crate) fn the_keys_of_a_menu_that_grabs_are_its_windows() {
 }
 
 /// The seat's text input goes with the keyboard to a menu that grabs: what the input method writes
-/// there reaches the window's field, and the caret is told from the corner of the popup's surface.
+/// there reaches the window's field, and the caret is told from the corner of the popup's surface once
+/// that has a place.
 ///
 /// Red-check: tell the text inputs of no popup, or not where it is.
 pub(crate) fn an_input_method_writes_on_a_popup() {
@@ -638,23 +681,21 @@ pub(crate) fn an_input_method_writes_on_a_popup() {
     host.focus_store(Some(Rc::clone(&store) as Rc<dyn TextStore>));
     show(&session, 1, 1, menu(100.0, 50.0));
     asked(&session, 0, |_| true);
+    // A compositor may move the text input at the grab, before it says where the popup is.
+    let enter = Step::TextInputEnterPopup { popup: 0 };
+    session.compositor.play(enter);
+    session.heard_until("the caret", |heard| !heard.carets.is_empty());
     place(&session, 0, (20, 58, 100, 50));
     session.turn_until("its place", |session| !events(session).is_empty());
     let Some((_, PopupEvent::Placed { rect, .. })) = events(&session).pop() else {
         panic!("the popup has a place");
     };
-
-    let enter = Step::TextInputEnterPopup { popup: 0 };
-    session.compositor.play(enter);
-    let heard = session.heard_until("the caret", |heard| !heard.carets.is_empty());
     let from_the_corner =
         Offset::new(f64::from(SHADOW), f64::from(SHADOW)) - Offset::from(rect.origin());
-    let told = heard
-        .carets
-        .last()
-        .map(|&(x, y)| Offset::new(f64::from(x), f64::from(y)));
-    assert_eq!(told, Some(from_the_corner));
-
+    session.heard_until("the caret at the place", |heard| {
+        let told = heard.carets.last();
+        told.map(|&(x, y)| Offset::new(f64::from(x), f64::from(y))) == Some(from_the_corner)
+    });
     session.compositor.play(Step::InputMethodWrites("a"));
     session.turn_until("the text", |_| store.text() == "a");
     no_errors(&session);

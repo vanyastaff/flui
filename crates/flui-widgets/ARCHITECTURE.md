@@ -802,8 +802,8 @@ the spring path of the motions that run as animations,
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
 
-`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur` and
-`AnimatedBackdropBlur` own a
+`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur`,
+`AnimatedBackdropBlur` and `AnimatedClip` own a
 `TrackedMotion` (`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
 animation at the new target and states the whole run from the value shown, its velocity kept, as a
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
@@ -2141,6 +2141,36 @@ before the focused one would move the focused node to another element. **Tests:*
 `links_keep_their_focus_when_links_before_them_change`,
 `a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.
+
+### What a selection area shows of a text, and what its selection covers of it, are derived
+
+A `SelectionArea` holds one selection, two ends that name a text and a byte, and the texts beneath
+it, a text inside a widget of another text among them (ADR-0452 §6). All else is derived from those
+and from the render tree, by one module for each question:
+
+- **What is shown, and where** (`text/selection_area/shown.rs`). The area's content shows a text
+  where no render object between the two leaves its subtree out of semantics and each shows the
+  child the text is in (`PipelineOwner::presents_to_semantics`), so a widget that an ellipsis hides
+  takes its texts with it under a `RichText` as under a `Text`, with semantics on or off. While
+  semantics is on the last publication answers, whose walk asks each render object the same and
+  leaves out more: what the last layout did not place, what a clip leaves nothing of and what a
+  later sibling blocks. The place of a text is its lines within the clip of each paragraph around it.
+- **The order** (`order.rs`). The texts of the area's own stand in reading order, and each nested one
+  after its host at the byte of its placeholder. A nested text that is not shown keeps its place, so
+  an end of the selection in it is a place of its host, and is in no copy, under no pointer and
+  stepped into by no key. A text of the area's own that is not shown has no place, and while it holds
+  an end each text keeps the part it has.
+- **The covered part of a text** (`covered_part.rs`), which its paragraph highlights. The entry of a
+  text keeps what bounds the part, not bytes alone: the text's own edge, the byte an end stands at,
+  or the place beside the nested text that holds the end. The bytes are derived again in the build
+  that rewords the text or moves the nested one, before the paragraph reads them. After a frame
+  that let a text in, moved one or reworded one with widgets, the parts are given anew from the
+  order of that frame.
+
+A change that is one of these adds its case to the module that owns the question. A test for "is it
+hidden" in the pointer, the copy or a key, or a byte range kept beside the part, is a second owner.
+
+**Tests:** `selection_area_nested.rs`, `selection_area_input.rs` and `selection_area.rs`.
 
 ## Forms
 
@@ -3757,6 +3787,21 @@ location nobody took.
 (`tests/url_owner.rs`), through `HeadlessHost::navigate` and
 `HeadlessHost::open_url`.
 
+A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
+`Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
+it in `dispose` or `Drop`. It is asked of every edit but `recheck` while its
+page is current, popups aside,
+and in no hidden subtree, before the guard and before a page is built; an edit it
+blocks answers `RouterError::Blocked` and moves nothing. The predicates and
+`on_blocked` run with nothing borrowed, so the edit reads the stack again after
+them. A pop a navigator makes asks it through `PageStack::blocks_pop`, after the
+scopes of the page: a `PopScope` that refuses ends the Back first. A
+`PopScope` speaks for its page and hears its pops; it holds no edit of a
+`RouterHandle`.
+
+**Pinned by:** `a_scope_a_blocker_and_the_guard_refuse_in_that_order` and the
+blocker's cases of `tests/router_nextgen.rs`.
+
 ### A nested route is a run of the one stack, shown by an `Outlet`
 
 **Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
@@ -3790,10 +3835,27 @@ before it builds a page, so a page that fails to build parks nothing; the commit
 drops what is parked for the branch it shows and for a run that left. An
 entry's `RunRecord` and awaited result stay while it is parked. The runs
 inside a parked run may be branched and have parked runs of their own: those
-are held by the entries of the outer one, and leave with them. Nothing on a
-navigator reads `parked`, so no Back, pop or `can_pop` sees it; a handle of a
+are held by the entries of the outer one, and leave with them. No Back and no
+pop takes a parked entry; a page `Branches` keeps for one answers `can_pop` as it
+will once its branch is shown, and `dismiss` takes its entry out; a handle of a
 parked run reads its entries and refuses edits as `NotCurrent`.
-**Pinned by:** `tests/branches.rs`.
+
+`Branches` takes a branched run as an `Outlet` does (`src/router/registration.rs`)
+with no navigator (`RunPlacement::places_slots`). It mounts a slot for each run
+one level inside, on the stack or parked (`src/router/slots.rs`), and shows that
+of the top entry. A sync compares the slots with those it was last built from
+and asks for a build when they differ. A slot's shell keeps its state for as long
+as its run's `RunRecord` stands: one that route code dropped and an edit then
+kept has a new `RecordId`, and mounts again, since the `Outlet` registered in the
+old record is in none. The navigators of parked runs are mounted here, so a sync
+brings those into step too. No page stands for a slot, so a pop that leaves the
+upper of two shells of one branch is `pop_slot`, and `is_shown_on_top` asks the
+Router whether a page is in a slot out of sight. The `PopScope`s in a slot's shell
+register with a part of the enclosing page (`PopEntryRegistry::part`), which that
+page asks and tells while the slot is shown and `pop_slot` when it leaves alone.
+A sync that shows or hides a slot builds the entries of its pages again, so a
+page reads its `is_current` and `can_pop` anew.
+**Pinned by:** `tests/branches.rs`, `tests/branches/kept.rs`.
 
 The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a
@@ -4598,6 +4660,21 @@ styles after `Text` merges them, and fixed spans not at all. The paragraph's
 intrinsics measure the same resolved sizes as its layout.
 `the_system_text_scale_grows_each_span_once` pins this under the runtime's root
 policy, with no provider of the test's own.
+
+A `Text` or a `RichText` holds a span tree and the widgets of its measured placeholders as one
+`InlineContent`, which only an `InlineContentBuilder` fills, so no caller pairs the two (ADR-0452 §8).
+The widgets are the children of the paragraph's own element: `Text` answers them from
+`RenderViewState::children`. Each reads the ambient sizing itself, so its text is scaled once
+(`text_inside_an_inline_widget_is_scaled_once`). A widget has no equality, so two texts are equal only
+where they hold the same list of widgets, and one whose widgets were built anew is rebuilt
+(`a_text_with_inline_children_is_rebuilt_when_its_children_are_built_anew`).
+
+Under a `SelectionArea` a `Text` puts a scope around each of its widgets that names the text and the
+widget's ordinal, and a `Text` inside registers with it. `ReadingOrder` (`text/selection_area/order.rs`)
+is the one owner of where two positions fall: a nested text stands in its placeholder's character, and
+what is covered, highlighted, copied, and stepped to by a key is read from that order (ADR-0452 §6;
+`tests/selection_area_nested.rs`). A text that a `GlobalKey` moves into an area or out of one gains or
+loses those scopes, so the widgets among its words are built anew.
 
 `Icon` resolves its square and glyph from one logical size. Its default stays
 fixed; `IconThemeData::apply_text_scaling` opts both into the nearest inherited

@@ -36,7 +36,7 @@ use crate::common::{lay_out_with_selection_ui_on, tight};
 
 /// What the mounted field's `RenderEditable` draws: its caret, its
 /// selection highlight and its composing underline.
-fn drawn(harness: &Harness) -> (bool, Option<std::ops::Range<usize>>, bool) {
+pub(crate) fn drawn(harness: &Harness) -> (bool, Option<std::ops::Range<usize>>, bool) {
     harness.pipeline_owner().with(|owner| {
         let tree = owner.render_tree();
         tree.iter()

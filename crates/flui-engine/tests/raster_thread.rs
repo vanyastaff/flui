@@ -756,6 +756,7 @@ fn an_executor_that_died_at_the_clock_asks_for_no_device() {
 /// second frame is never rendered.
 #[test]
 fn a_panic_in_the_hosts_wake_reaches_the_owner_and_the_thread_serves_on() {
+    flui_foundation::panic::location::install_hook();
     let panicked = Arc::new(AtomicBool::new(false));
     let (wake, woken) = mpsc::channel();
     let first = Arc::clone(&panicked);
@@ -779,12 +780,25 @@ fn a_panic_in_the_hosts_wake_reaches_the_owner_and_the_thread_serves_on() {
         failure = thread.sender.take_executor_failure();
         failure.is_some()
     });
-    let Some(ExecutorFailure::TurnPanicked { message }) = failure else {
+    let told = failure.as_ref().map(ToString::to_string);
+    let Some(ExecutorFailure::TurnPanicked { message, location }) = failure else {
         panic!("a turn's panic is reported as one: {failure:?}");
     };
     assert!(
         message.contains("the first wake fails on purpose"),
         "the panic's own text reaches the owner: {message}"
+    );
+    // Its text names a line in a debug build alone (ADR-0537).
+    assert_eq!(
+        location
+            .as_ref()
+            .map(flui_foundation::panic::PanicLocation::file),
+        cfg!(debug_assertions).then_some(file!())
+    );
+    let place = location.map_or_else(String::new, |place| format!(" at {place}"));
+    assert_eq!(
+        told,
+        Some(format!("a raster turn panicked{place}: {message}"))
     );
     assert_eq!(thread.sender.health(), ExecutorHealth::Running);
     let _first = settled(&thread, at.slot);
@@ -818,7 +832,7 @@ fn a_panic_in_a_turn_that_settles_nothing_wakes_the_owner() {
         .recv_timeout(PATIENCE)
         .expect("the owner is woken for the turn's panic");
     let failure = thread.sender.take_executor_failure();
-    let Some(ExecutorFailure::TurnPanicked { message }) = failure else {
+    let Some(ExecutorFailure::TurnPanicked { message, .. }) = failure else {
         panic!("the reclaim's panic is reported: {failure:?}");
     };
     assert!(message.contains("scripted reclaim panic"), "{message}");
@@ -878,7 +892,7 @@ fn a_clock_that_panics_is_reported_and_does_not_spin_the_raster_thread() {
         .recv_timeout(PATIENCE)
         .expect("the owner is woken for the first read's panic");
     let failure = thread.sender.take_executor_failure();
-    let Some(ExecutorFailure::TurnPanicked { message }) = failure else {
+    let Some(ExecutorFailure::TurnPanicked { message, .. }) = failure else {
         panic!("the clock's panic is reported: {failure:?}");
     };
     assert!(message.contains("the clock fails on purpose"), "{message}");
@@ -966,7 +980,7 @@ fn a_panic_in_the_stop_wakes_the_owner_and_reaches_it() {
         .recv_timeout(PATIENCE)
         .expect("the owner is woken for the stop's panic");
     let failure = thread.sender.take_executor_failure();
-    let Some(ExecutorFailure::TurnPanicked { message }) = failure else {
+    let Some(ExecutorFailure::TurnPanicked { message, .. }) = failure else {
         panic!("the detach's panic is reported: {failure:?}");
     };
     assert!(message.contains("scripted detach panic"), "{message}");
@@ -1641,7 +1655,7 @@ fn a_panic_in_the_platforms_wait_reaches_the_owner() {
         woken.recv_timeout(PATIENCE).is_ok(),
         "the owner is woken for the panic"
     );
-    let Some(ExecutorFailure::TurnPanicked { message }) = sender.take_executor_failure() else {
+    let Some(ExecutorFailure::TurnPanicked { message, .. }) = sender.take_executor_failure() else {
         panic!("the panic is held for the owner");
     };
     assert!(

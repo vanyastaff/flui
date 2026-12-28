@@ -460,6 +460,7 @@ pub mod hooks {
     pub use flui_rendering::pipeline::PaintPanicSite;
     pub use flui_rendering::pipeline::TakenPaintPanics;
     pub use flui_rendering::pipeline::TextContextHandle;
+    pub use plugin_pipeline::DestructorPanic;
     pub use plugin_pipeline::PluginFrameError;
     pub use plugin_pipeline::PluginPipeline;
 }

@@ -1,6 +1,6 @@
 # ADR-0426: A frame an input asks for after a vsync tick passed idle runs at once
 
-- **Status:** Proposed (2026-12-09)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-09
 - **Supersedes:** [ADR-0269](ADR-0269-the-choreographer-paces-android-frames.md) §2 for when a
   callback is posted and for the frame a turn's input asks for while none is posted, and
@@ -63,7 +63,8 @@ the input's frame aims at a refresh no other frame holds, with no copy to keep i
 period to know.
 
 1. **iOS.** A tick that finds no frame asked for pauses the link, and a tick that delivers a frame
-   leaves it running. Input the view hands the window (touches, the trackpad, the Pencil's hover,
+   leaves it running. Input the view hands the window (touches, the trackpad, the Pencil's hover, a hardware
+   keyboard's presses,
    a locked mouse) runs through `FluiView::with_input_frame`: when the link was paused before the
    input and the input asked for a frame, the frame runs at once with `frame_request_now()` and
    the link runs on, so its next tick serves a frame this one asked for or pauses it. Input UIKit
@@ -96,7 +97,7 @@ period to know.
 - Bad, because a frame run at once that misses the refresh it aimed at, or one run for a new size in
   a refresh a tick already served, shares the next one with the frame of the tick after it.
 - Bad, because the frame of a new size holds the main thread on iOS until Metal has scheduled it.
-- Neutral, because key and text input, and a frame asked for by anything but the pointer input
+- Neutral, because text an input method writes, and a frame asked for by anything but the input
   decision 1 lists or a new size (an animation), still wait for the tick on iOS; on Android any input
   event the looper hands the window counts.
 

@@ -1132,7 +1132,8 @@ trait depends on `flui-platform` instead.
   serves every deadline not later than that turn's own time, and an answer not
   later than the last time served is not armed again, so no answer spins a
   loop; work ready now asks for a turn through the signal instead of answering
-  a past instant. Every host asks it after every owner turn: the Win32 loop
+  a past instant, and work to run behind the input answers one instant planned
+  after the last turn (ADR-0541 §3). Every host asks it after every owner turn: the Win32 loop
   and its modal loops and the X11, Wayland and Android loops before each wait;
   AppKit, UIKit and the web after each turn, once the handler bootstrapped and
   where a window's request for a frame brings no turn, through one timer of the main
@@ -4650,7 +4651,7 @@ status icon keeps its state this way, which a closed window's runtime does not.
 - **Popups go topmost first and before the window's role**, each after its renderer let go of the
   surface (`PopupSurfaceChange::Release`). A closed window reports none of it to their owners.
 - **A popup grabs under the press that opened it** (ADR-0536 §8). The seat assembly keeps the serial of
-  the newest 32 presses by their `PressId` (`wire::presses`), past their end; `PopupShow::opened_by` names
+  the newest 32 presses of pointers by their `PressId`, and as many of keys (`input::presses`), past their end; `PopupShow::opened_by` names
   one, and `xdg_popup.grab` is asked before the first commit, as the shell requires. A press the host no
   longer keeps, or none, grabs nothing. One popup of the application grabs at a time
   (`WaylandInput::popup_grabs`): every popup's parent is a window, and a second grab would need the
@@ -5509,6 +5510,110 @@ with the host's own loop and window, XTest holding and moving the pointer:
 `an_xtest_drag_from_the_window_drops_on_another_client`, which also checks
 that the window's press ends cancelled and its next click arrives whole, and
 `an_xtest_escape_cancels_a_drag_after_the_focus_moved`.
+
+### A popup of an X11 window is an override-redirect window the owner's turn brings to the server
+
+`window::linux::x11::window::popups` holds what ADR-0536 §3, §5 and §9 ask of this host, and
+`input::linux::x11::live::popups` its input and its grab (§6, §8).
+
+- **A command changes only what the window is to show** (`ShownPopups`) and wakes the owner, whose turn
+  makes, moves and destroys the X windows (`settle_popups`), after the turn's reads. A window that is
+  not on the screen refuses a popup (`PopupDismissal::WindowChanged`), and one whose place X11's 16-bit
+  numbers do not hold is dismissed.
+- **The host moves a popup with its window's content**, since an override-redirect window follows
+  nothing. No window manager frames, places or focuses it.
+- **A shadow needs a compositing manager.** While one runs (`_NET_WM_CM_S<n>`), the popup has a 32-bit
+  visual and room for the shadow, which its SHAPE input region leaves out, so a press there reaches
+  what is behind. Without one the surface is the page: nothing would blend the room. An X window keeps
+  the visual it was made with, so a popup is dismissed as the manager comes or goes, or as the room it
+  has is another at a new scale.
+- **A menu holds the pointer and the keyboard paired with it from the press that opened it.** The input
+  keeps the newest 32 presses of pointers by their `PressId`, and as many of keys (`input::presses`), with the server time and the
+  master device of each, and grabs with `owner_events`: a press on the application's windows is
+  reported to them, one elsewhere to the popup, which takes it away
+  (`PopupDismissal::PressOutside`). A wheel turn outside dismisses nothing. A refused grab dismisses
+  the menu. A newer menu takes the grab over from an older one, which has it back as the newer goes. A
+  press on the title bar an application draws takes the menu away too. A window is refused a hold of the
+  pointer (`CursorGrab`) meanwhile.
+- **A press belongs to the surface it was made on until it is up.** The server sees to that with the
+  grab it starts for a press, but starts none while a menu holds the pointer: the input keeps where each
+  master pointer pressed (`HeldPress`) and hands its motion and release there. A button still down on a
+  window as the menu goes keeps the pointer that window's until the release (`press_holds`), taken at the
+  time of the press, so that the same press may open the next menu. An OS drag begun under a menu takes
+  the pointer the same way, and the menu goes.
+- **Keys stay the window's.** The focus does not move, and a key the grab reports on the popup goes to
+  its parent window.
+- **An X window lives as long as its last holder** (`PopupWindow`): a popup that goes is unmapped at
+  once and destroyed when the renderer let go of the surface, so a late present meets a live window.
+
+### A popup of a Win32 window is an owned window that never takes the activation
+
+`window::windows::popups` holds what ADR-0536 §3, §5, §6 and §9 ask of this host, and
+`input::windows::popups` its input. When a popup is made, moved and destroyed is the rule every host
+that places popups itself shares (`window::popups`).
+
+- **A command changes only what the window is to show** and posts `SETTLE_POPUPS`, on whose turn the
+  popups are brought up to date. That turn may come while a method of the handler runs (one that
+  opened a modal dialog of the system): `WindowDelivery::between_methods` then keeps the work until the
+  method returned, since the handler could not let go of a surface before.
+- **The keyboard and the activation stay with the window.** The popup is `WS_EX_NOACTIVATE`, shown
+  `SW_SHOWNOACTIVATE`, and answers `WM_MOUSEACTIVATE` and `WM_POINTERACTIVATE` with "do not". So it
+  needs no grab: a press in another application deactivates this one (`WM_ACTIVATEAPP`), one on the
+  system's frame is a `WM_NC*DOWN` of the window it is of, a modal dialog or the system menu sends
+  `WM_CANCELMODE` or `WM_ENTERMENULOOP`, and another window made active `WM_ACTIVATE`. Each takes the menus of every window
+  away, those asked for and not shown yet included. A menu a press opened, a key's included, is refused where the user left
+  the application before it showed. A menu ends the hold of the pointer (`CursorGrab`) any window of
+  the application has.
+- **A popup's pointer is its window's.** Its messages are read into the registry of the window, on a
+  surface named by the popup's `HWND`, so the mouse going from one to the other stays one pointer and
+  a press is named apart from every other of the window. A wheel turn goes to the popup under the
+  pointer, whatever window the system sent it to.
+- **The room for a shadow is seen through.** The popup has no redirection bitmap, and its swap chains
+  go on a `DirectComposition` tree. `WM_NCHITTEST` lets a press on that room through to the window
+  under it (`HTTRANSPARENT` reaches windows of the same thread alone, past any other); where one of
+  another application is next under it the popup takes the press itself, as one outside, and what is
+  there does not hear that press.
+- **A screen reader finds the page in the window's tree:** the popup hands `WM_GETOBJECT` to its window.
+- **The popup's window is destroyed with no method of the handler running**, since a renderer that draws
+  inside one lets go of the surface only as the method returns.
+- **A renderer that did not let go keeps the popup's window.** `keep_past_close` records it, and the
+  window is then hidden and given no owner, so that it outlives its window, and stays until the
+  process ends.
+
+### A popup of an AppKit window is a panel that never becomes key
+
+`window::apple::macos::popups` holds what ADR-0536 §3, §5, §6 and §9 ask of this host, and
+`owner::apple::macos::popup_view` its panel and its view. When a popup is made, moved and destroyed is
+the rule every host that places popups itself shares (`window::popups`).
+
+- **A command changes only what the window is to show** and asks for a turn of the main queue, on
+  which the popups are brought up to date, between two methods of the handler
+  (`WindowDelivery::between_methods`).
+- **The desktop is in points here, and a place asked for is in device pixels of its window.**
+  `window::apple::geometry::popup` holds the pure conversion: a popup is drawn at the scale of its window on
+  every display, so its view gives the layer that scale back when AppKit sets the display's.
+- **The keyboard stays with the window.** The panel is non-activating and is never key or main, a
+  child of its window at `NSPopUpMenuWindowLevel`. A child follows its parent's moves until the route
+  hears of them and goes.
+- **There is no grab, so monitors and notices stand for one** (`PressesElsewhere`), held only while a
+  window has a popup on the screen: a global monitor of mouse presses, which other applications get; a
+  local one, for a press on a window AppKit made in this application, as the title bar of a window in
+  full screen; `NSApplicationDidResignActiveNotification`; and `NSMenuDidBeginTrackingNotification`, for
+  the menu bar and every other menu of AppKit's. A press on the frame of a window is read in the window's
+  `sendEvent:`, as no view of the content hears it, one that only activates its window as AppKit asks
+  about it (`acceptsFirstMouse:`), and a window that is no longer key says the rest.
+  Each takes the menus of every window away. A menu may show while the application is not active, as a
+  secondary press does not activate it, so one that shows after the user left stays until the next press.
+  A menu ends the hold of the pointer (`CursorGrab`) any window of the application has.
+- **A popup's pointer is its window's.** The popup's view hands its events to the content view of its
+  window, read from the corner of the page, on a surface named by the `PopupId`; a press held as the
+  popup goes is cancelled there.
+- **The room for a shadow takes the press on it**, as one outside, and what is under it does not hear
+  that press: AppKit has no region of a window that presses fall through while the page takes them.
+- **A screen reader finds the page in the window's tree:** the popup's view answers
+  `accessibilityHitTest:` from its window's content view.
+- **The panel goes with no method of the handler running**, and a renderer that did not let go keeps
+  its view (`keep_past_close`), for it may still present to the view's layer.
 
 ### A Wayland window draws its own frame on subsurfaces, not through the engine
 

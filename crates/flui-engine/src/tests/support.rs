@@ -21,6 +21,10 @@ use std::sync::Arc;
 #[cfg(feature = "testing")]
 use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
 
+/// This file as the compiler names it, separators of the host included.
+#[cfg(feature = "testing")]
+pub(crate) const SOURCE_FILE: &str = file!();
+
 /// The same numbers on every run, for a test over random input (xorshift64).
 pub(crate) struct Numbers(u64);
 

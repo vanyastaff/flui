@@ -31,7 +31,7 @@ use super::ParentData;
 /// let data = BoxParentData::zero()
 ///     .with_offset(Offset::new(10.0, 20.0));
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct BoxParentData {
     /// Offset of child relative to parent's top-left corner.
     pub offset: Offset,
@@ -95,6 +95,15 @@ impl Hash for BoxParentData {
         // `-0.0`) hash equal.
         canonical_bits_f64(self.offset.dx).hash(state);
         canonical_bits_f64(self.offset.dy).hash(state);
+    }
+}
+
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for BoxParentData {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        crate::float_eq::same_offset(self.offset, other.offset)
     }
 }
 

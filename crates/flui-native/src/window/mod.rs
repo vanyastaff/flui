@@ -19,6 +19,8 @@ pub(crate) mod desktop;
 pub(crate) mod installation;
 #[cfg(x11_host)]
 pub(crate) mod plan;
+#[cfg(any(windows, x11_host, target_os = "macos"))]
+pub(crate) mod popups;
 #[cfg(any(
     windows,
     linux_host,
@@ -29,6 +31,7 @@ pub(crate) mod plan;
 ))]
 pub(crate) mod screen_on;
 pub(crate) mod state;
+pub(crate) mod work_areas;
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod activity;

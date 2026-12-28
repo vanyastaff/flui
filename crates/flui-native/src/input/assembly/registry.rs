@@ -579,6 +579,11 @@ impl ContactRegistry {
         Some(self.contacts[index].buttons.held())
     }
 
+    /// Mint the press of a key, named apart from every press of a pointer; `None` past the last id.
+    pub fn key_pressed(&mut self) -> Option<PressId> {
+        self.presses.next().ok()
+    }
+
     /// The reading that began the press sequence `press`, while that sequence
     /// is in progress, so a native drag starts from it; `None` once it ended,
     /// even when the same contact is pressed again.

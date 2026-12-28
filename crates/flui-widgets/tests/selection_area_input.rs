@@ -33,7 +33,9 @@ use flui_platform::input::pointer::{
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::replay::MouseScript;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{
+    Headless, Observed, Target, TestWindow, Tester, Unobserved, WindowSpec,
+};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, LifecycleContext, ViewExt};
 use flui_widgets::{Column, SelectionArea, SizedBox, Text, WidgetsApp};
@@ -47,10 +49,10 @@ const FIRST: &str = "Hello world";
 const SECOND: &str = "Second line";
 
 /// What `on_selection_changed` heard, in order.
-type Heard = Rc<RefCell<Vec<Option<String>>>>;
+pub(crate) type Heard = Rc<RefCell<Vec<Option<String>>>>;
 
 /// A 400 by 300 window.
-fn window() -> TestWindow {
+pub(crate) fn window() -> TestWindow {
     TestWindow::new(WindowSpec::new(400, 300))
 }
 
@@ -69,39 +71,74 @@ fn area(content: impl Into<BoxedView>, heard: &Heard) -> WidgetsApp {
     )
 }
 
-struct Scene {
-    t: Tester,
+pub(crate) struct Scene<S = Observed>
+where
+    Headless<S>: Target,
+{
+    pub(crate) t: Tester<Headless<S>>,
     heard: Heard,
 }
 
 impl Scene {
     /// An area over `content`, in an app that binds the platform shortcuts.
-    fn over(content: impl Into<BoxedView>) -> Self {
+    pub(crate) fn over(content: impl Into<BoxedView>) -> Self {
         let heard: Heard = Rc::default();
         let t = Tester::mount_in(area(content, &heard), window());
         Self { t, heard }
-    }
-
-    /// The same area over `content` instead, its state kept.
-    fn replace(&mut self, content: impl Into<BoxedView>) {
-        let app = area(content, &self.heard);
-        self.t.replace_root(app);
-        self.settle();
     }
 
     /// An area over [`FIRST`] above [`SECOND`].
     fn two_texts() -> Self {
         Self::over(Column::new((Text::new(FIRST), Text::new(SECOND))).boxed())
     }
+}
+
+impl Scene<Unobserved> {
+    /// [`over`](Scene::over) in a window that collects no semantics.
+    pub(crate) fn without_semantics(content: impl Into<BoxedView>) -> Self {
+        let heard: Heard = Rc::default();
+        let t = Tester::mount_unobserved(area(content, &heard), window());
+        Self { t, heard }
+    }
+}
+
+impl<S> Scene<S>
+where
+    Headless<S>: Target,
+{
+    /// The same area over `content` instead, its state kept.
+    pub(crate) fn replace(&mut self, content: impl Into<BoxedView>) {
+        self.replace_in_one_frame(content);
+        self.settle();
+    }
+
+    /// [`replace`](Self::replace), with the frame that builds `content` and no other.
+    pub(crate) fn replace_in_one_frame(&mut self, content: impl Into<BoxedView>) {
+        let app = area(content, &self.heard);
+        self.t.replace_root(app);
+    }
+
+    /// Press `chord` to the window's focused element.
+    pub(crate) fn key(&mut self, chord: &str) {
+        let mut keys = Keys::new();
+        for key in chord.split('+') {
+            keys = keys.down(key);
+        }
+        for key in chord.rsplit('+') {
+            keys = keys.up(key);
+        }
+        self.t.perform(&Gesture::new().keys(keys).build());
+        self.settle();
+    }
 
     /// The laid-out paragraphs, in tree order.
-    fn paragraphs(&mut self) -> Vec<Shown> {
+    pub(crate) fn paragraphs(&mut self) -> Vec<Shown> {
         paragraphs(&mut self.t)
     }
 
     /// The index in [`paragraphs`](Self::paragraphs) of the paragraph
     /// showing `words`.
-    fn index_of(&mut self, words: &str) -> usize {
+    pub(crate) fn index_of(&mut self, words: &str) -> usize {
         self.paragraphs()
             .iter()
             .position(|paragraph| paragraph.text.contains(words))
@@ -110,27 +147,27 @@ impl Scene {
 
     /// A point `fraction` of the way across paragraph `index`, at its
     /// vertical middle.
-    fn at(&mut self, index: usize, fraction: f64) -> LogicalPoint {
+    pub(crate) fn at(&mut self, index: usize, fraction: f64) -> LogicalPoint {
         self.paragraphs()[index].at(fraction)
     }
 
     /// The selected text the listener last heard of.
-    fn selected(&self) -> Option<String> {
+    pub(crate) fn selected(&self) -> Option<String> {
         self.heard.borrow().last().cloned().flatten()
     }
 
     /// The part of paragraph `index` that paints highlighted.
-    fn painted(&mut self, index: usize) -> Option<std::ops::Range<usize>> {
+    pub(crate) fn painted(&mut self, index: usize) -> Option<std::ops::Range<usize>> {
         self.paragraphs()[index].selection.clone()
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         for _ in 0..4 {
             self.t.pump_for(Duration::from_millis(16));
         }
     }
 
-    fn drag(&mut self, from: LogicalPoint, to: LogicalPoint) {
+    pub(crate) fn drag(&mut self, from: LogicalPoint, to: LogicalPoint) {
         self.t.perform(
             &Gesture::new()
                 .pointer(
@@ -147,7 +184,7 @@ impl Scene {
     /// `count` clicks at `at`, close enough together to count as one
     /// multi-click, then the double-click window closes so that the next
     /// click starts a count of its own.
-    fn clicks(&mut self, at: LogicalPoint, count: usize) {
+    pub(crate) fn clicks(&mut self, at: LogicalPoint, count: usize) {
         let mut mouse = Pointer::mouse(at);
         for _ in 0..count {
             mouse = mouse
@@ -163,7 +200,7 @@ impl Scene {
     }
 
     /// A primary click at `at` with Shift held.
-    fn shift_click(&mut self, at: LogicalPoint) {
+    pub(crate) fn shift_click(&mut self, at: LogicalPoint) {
         self.t.perform(
             &Gesture::new()
                 .pointer(
@@ -184,12 +221,6 @@ impl Scene {
         );
         self.settle();
     }
-
-    /// Press `chord` to the window's focused element.
-    fn key(&mut self, chord: &str) {
-        self.t.press_keys(&[chord]);
-        self.settle();
-    }
 }
 
 /// The platform's command chord for `key`, as the app's shortcuts bind it.
@@ -199,7 +230,7 @@ fn command(key: &str) -> String {
 }
 
 /// `at` moved by `dx` along the line.
-fn shifted(at: LogicalPoint, dx: f64) -> LogicalPoint {
+pub(crate) fn shifted(at: LogicalPoint, dx: f64) -> LogicalPoint {
     LogicalPoint::new(at.x + dx, at.y)
 }
 

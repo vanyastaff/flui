@@ -1311,3 +1311,21 @@ fn a_touchpad_pan_is_no_press_outside_a_region() {
         assert!(!bed.log.borrow().is_empty(), "the content takes the pan");
     }
 }
+
+/// Red-check: leave the press out of the record of the contact.
+#[test]
+fn every_event_of_a_contact_names_its_press() {
+    let bed = Bed::new();
+    let region = bed.region("region");
+    let mint = flui_foundation::IdMint::<flui_foundation::PressId>::new();
+    let press = mint.next().expect("a fresh mint");
+    let PointerEvent::Down(begins) = down(1, at(0.0, 0.0)) else {
+        unreachable!("a down builder builds a down")
+    };
+    bed.send(&PointerEvent::Down(begins.with_press(press)), &path([]));
+    bed.send(&up(1, at(0.0, 0.0)), &path([]));
+    let heard = region.heard();
+    let named = heard.iter().map(|(event, _)| (event.phase, event.press));
+    let expected = [Down, Up, Tap].map(|phase| (phase, Some(press)));
+    assert_eq!(named.collect::<Vec<_>>(), expected);
+}

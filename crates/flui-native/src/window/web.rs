@@ -50,7 +50,7 @@ use crate::owner::web::{
     HostSlots, PointerCustody,
 };
 
-mod history;
+pub(crate) mod history;
 mod root;
 mod screen;
 

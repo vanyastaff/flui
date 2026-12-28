@@ -79,6 +79,8 @@ pub struct RawTextField {
     obscure_text: bool,
     /// Forwarded to [`EditableText::text_align`].
     text_align: TextAlign,
+    /// Forwarded to [`EditableText::read_only`].
+    read_only: bool,
     /// Forwarded to [`EditableText::lines`].
     lines: FieldLines,
     /// Forwarded to [`EditableText::text_input`].
@@ -112,6 +114,7 @@ impl std::fmt::Debug for RawTextField {
             .field("content_padding", &self.content_padding)
             .field("obscure_text", &self.obscure_text)
             .field("text_align", &self.text_align)
+            .field("read_only", &self.read_only)
             .field("lines", &self.lines)
             .field("text_input", &self.text_input)
             .field("enabled", &self.enabled)
@@ -137,6 +140,7 @@ impl RawTextField {
             content_padding: EdgeInsets::symmetric(8.0, 12.0),
             obscure_text: false,
             text_align: TextAlign::Start,
+            read_only: false,
             lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             enabled: true,
@@ -211,6 +215,14 @@ impl RawTextField {
     #[must_use]
     pub fn text_align(mut self, align: TextAlign) -> Self {
         self.text_align = align;
+        self
+    }
+
+    /// Let the text be focused, selected and copied but not changed (default
+    /// `false`). Forwards to [`EditableText::read_only`].
+    #[must_use]
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 
@@ -330,6 +342,7 @@ impl ViewState<RawTextField> for RawTextFieldState {
             .caret_color(view.caret_color)
             .obscure_text(view.obscure_text)
             .text_align(view.text_align)
+            .read_only(view.read_only)
             .lines(view.lines)
             .text_input(view.text_input)
             .enabled(view.enabled)

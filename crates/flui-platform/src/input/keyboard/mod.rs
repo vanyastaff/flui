@@ -19,6 +19,8 @@ pub use code::Code;
 pub use modifiers::Modifiers;
 pub use named_key::NamedKey;
 
+use flui_foundation::PressId;
+
 use crate::EventTime;
 
 /// What a key means under the active layout: the W3C `key` value.
@@ -202,6 +204,7 @@ pub struct KeyEvent {
     pub composition: ImeComposition,
     /// When the platform observed the change.
     pub time: EventTime,
+    press: Option<PressId>,
 }
 
 impl KeyEvent {
@@ -217,6 +220,25 @@ impl KeyEvent {
             modifiers: Modifiers::NONE,
             composition: ImeComposition::Inactive,
             time,
+            press: None,
+        }
+    }
+
+    /// The press this change belongs to, as the host that decoded it minted it: the same id on the
+    /// key-down, on its repeats and on the release that ends it. `None` for an event no host decoded
+    /// (a synthesized or replayed one), for a release the host makes up as the keyboard leaves the
+    /// window and what comes of the key after it, and on a host that opens nothing by a press.
+    #[must_use]
+    pub const fn press(&self) -> Option<PressId> {
+        self.press
+    }
+
+    /// This event of the press `press`, which the host minted as the key went down.
+    #[must_use]
+    pub fn with_press(self, press: PressId) -> Self {
+        Self {
+            press: Some(press),
+            ..self
         }
     }
 

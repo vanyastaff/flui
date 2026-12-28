@@ -8,8 +8,8 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-#[cfg(all(debug_assertions, feature = "native-capture"))]
 use flui_foundation::geometry::Size;
+#[cfg(all(debug_assertions, feature = "native-capture"))]
 use flui_foundation::panic::catch;
 use flui_native::OwnerPlatform;
 use flui_native::journal::codec::{

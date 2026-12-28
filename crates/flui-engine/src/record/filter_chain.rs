@@ -270,7 +270,7 @@ fn packed(value: f64, context: &'static str) -> Result<f32, Refusal> {
 /// pass draws as `greatest`, is that already here, and one too small for an
 /// `f32` is zero, which filters nothing: a value at the end of an animation
 /// refuses no layer.
-fn pass_lengths(kernel: DeviceKernel, greatest: f64) -> [f32; 2] {
+pub(crate) fn pass_lengths(kernel: DeviceKernel, greatest: f64) -> [f32; 2] {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "each length is at most `greatest`, a small whole number"

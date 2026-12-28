@@ -500,8 +500,8 @@ records again; M3's defaults set them as constants, so a button's source is 128 
 After the first hover, a hover and a press allocate nothing on this path, the controller's real
 listener and the mounted surface's relay included
 (`a_hover_and_press_after_the_first_allocate_nothing`, counted by the lib test binary's
-`CountingAllocator` around each state change). This is the first step of ADR-0423, which is
-Proposed: §4 adds the label's foreground to the record and §5 returns the source from a painter's
+`CountingAllocator` around each state change). This is the first step of ADR-0423:
+§4 adds the label's foreground to the record and §5 returns the source from a painter's
 `repaint`, each with its first reader.
 One function resolves every painted and build field of the style against the controller's states
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in

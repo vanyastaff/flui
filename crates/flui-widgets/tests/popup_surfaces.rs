@@ -11,15 +11,16 @@ use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size, Vec2};
 use flui_foundation::{IdMint, PopupId, PressId, TextDirection};
 use flui_interaction::events::{
     PointerButton, PointerEvent, PointerKind, make_down_event_for_id,
-    make_down_event_for_id_with_button, make_move_event, make_up_event_for_id,
-    make_up_event_for_id_with_button,
+    make_down_event_for_id_with_button, make_move_event, make_move_event_for_id,
+    make_up_event_for_id, make_up_event_for_id_with_button,
 };
 use flui_interaction::focus::FocusNode;
+use flui_interaction::gesture::MultiTapCount;
 use flui_interaction::ids::{InputSurface, PointerId};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_painting::typography::TextSpan;
-use flui_platform::input::keyboard::{Code, Key, NamedKey};
+use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, NamedKey};
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
 use flui_platform::{PlatformInput, WindowExtent, WindowMode};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -27,10 +28,10 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
-    Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality,
-    EditableText, GestureCommand, Intent, LayoutBuilder, Listener, MenuAnchor, Padding, PageHandle,
-    PlacementSide, PopupPlacement, PopupRoute, RawButton, SelectionArea, SelectionController,
-    SizedBox, Stack, Text, TextEditingController, WidgetsApp,
+    Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality, DragSlot,
+    EditableText, GestureCommand, GestureDetector, Intent, LayoutBuilder, Listener, MenuAnchor,
+    Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton, SelectionArea,
+    SelectionController, SizedBox, Stack, TapRegion, Text, TextEditingController, WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -1031,4 +1032,127 @@ fn a_menu_names_the_press_that_opened_it() {
     }
     settle(&mut host);
     assert_eq!(shown(&host).opened_by, Some(press), "a link");
+}
+
+/// A menu names the key that opened it, as it went down or was let go, and none once the key was
+/// answered.
+///
+/// Red-check: dispatch a key without its press, or leave the press named after it.
+#[test]
+fn a_menu_names_the_key_that_opened_it() {
+    let mint = IdMint::<PressId>::new();
+    let keys = [
+        (Code::Enter, Key::Named(NamedKey::Enter)),
+        (Code::Space, Key::character(" ")),
+    ];
+    for (code, key) in keys {
+        let mut host = open(menu().0, Some(screen()));
+        let tab = KeyEventBuilder::new(Code::Tab).key(Key::Named(NamedKey::Tab));
+        let press = mint.next().expect("fresh mint");
+        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
+            let tab = tab.clone().state(state).build().with_press(press);
+            host.dispatch(PlatformInput::Keyboard(tab));
+        }
+        settle(&mut host);
+        let press = mint.next().expect("fresh mint");
+        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
+            let key = KeyEventBuilder::new(code).key(key.clone()).state(state);
+            host.dispatch(PlatformInput::Keyboard(key.build().with_press(press)));
+        }
+        settle(&mut host);
+        assert_eq!(shown(&host).opened_by, Some(press), "{key:?}");
+    }
+
+    let opener = Opener::new(|| sized(50.0, 50.0));
+    let mut host = open(opener.clone(), Some(screen()));
+    let key = KeyEventBuilder::new(Code::Enter).key(Key::Named(NamedKey::Enter));
+    let press = mint.next().expect("fresh mint");
+    host.dispatch(PlatformInput::Keyboard(key.build().with_press(press)));
+    opener.push();
+    settle(&mut host);
+    assert_eq!(shown(&host).opened_by, None, "no key opened it");
+}
+
+/// A menu names the press of the gesture that opened it: a drag as its contact lands, as it starts and as it ends, a tap of
+/// several fingers, whose first contact stands for it, and a tap a region hears.
+///
+/// Red-check: run one of these callbacks under no press, or take a tap's newest contact.
+#[test]
+fn a_menu_names_the_gesture_that_opened_it() {
+    const DRAG: [(f64, f64); 2] = [(20.0, 20.0), (120.0, 20.0)];
+    let mint = IdMint::<PressId>::new();
+    let surface = || SizedBox::new(200.0, 100.0);
+    let two = MultiTapCount::TWO;
+    let opaque = move || GestureDetector::new().behavior(HitTestBehavior::Opaque);
+    type Page = Box<dyn Fn(Opener) -> BoxedView>;
+    let cases: [(&str, usize, Page); 5] = [
+        (
+            "a drag's contact",
+            1,
+            Box::new(move |opens| {
+                let slot = DragSlot::horizontal().on_down(move |_ctx, _| opens.push());
+                opaque().drag(slot).child(surface()).boxed()
+            }),
+        ),
+        (
+            "a drag's start",
+            1,
+            Box::new(move |opens| {
+                let slot = DragSlot::horizontal().on_start(move |_ctx, _| opens.push());
+                opaque().drag(slot).child(surface()).boxed()
+            }),
+        ),
+        (
+            "a drag's end",
+            1,
+            Box::new(move |opens| {
+                let slot = DragSlot::horizontal().on_end(move |_ctx, _| opens.push());
+                opaque().drag(slot).child(surface()).boxed()
+            }),
+        ),
+        (
+            "a tap of two fingers",
+            2,
+            Box::new(move |opens| {
+                let taps = opaque().on_multi_tap(two, move |_ctx, _| opens.push());
+                taps.child(surface()).boxed()
+            }),
+        ),
+        (
+            "a tap outside a region",
+            0,
+            Box::new(move |opens| {
+                let region = TapRegion::new(SizedBox::new(10.0, 10.0));
+                region.on_tap_outside(move |_ctx, _| opens.push()).boxed()
+            }),
+        ),
+    ];
+    for (name, moves, page) in cases {
+        let opener = Opener::new(|| sized(50.0, 50.0));
+        let page = Stack::new((opener.clone(), page(opener)));
+        let mut host = open(
+            Directionality::new(TextDirection::Ltr, page),
+            Some(screen()),
+        );
+        let [press, second] = [(); 2].map(|()| mint.next().expect("fresh mint"));
+        named(&mut host, press, 4, DRAG[0], FINGER, true);
+        match moves {
+            1 => {
+                let id = PointerId::try_from(4_u64).expect("nonzero pointer");
+                let to = Offset::new(DRAG[1].0, DRAG[1].1);
+                let moved = make_move_event_for_id(id, to, PointerKind::Touch).expect("finite");
+                host.dispatch(PlatformInput::Pointer(moved));
+                named(&mut host, press, 4, DRAG[1], FINGER, false);
+            }
+            fingers => {
+                if fingers == 2 {
+                    named(&mut host, second, 5, DRAG[1], FINGER, true);
+                    named(&mut host, second, 5, DRAG[1], FINGER, false);
+                }
+                named(&mut host, press, 4, DRAG[0], FINGER, false);
+            }
+        }
+        settle(&mut host);
+        assert_eq!(shown(&host).opened_by, Some(press), "{name}");
+    }
 }

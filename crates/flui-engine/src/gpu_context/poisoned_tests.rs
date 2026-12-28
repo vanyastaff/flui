@@ -13,7 +13,7 @@ use flui_foundation::{
     FrameEpoch, FrameStamp, GpuFault, LayerFault, PresentationAddress, PresentationId, RenderId,
     SurfaceGeneration, UiRuntimeId,
     geometry::{DeviceSize, Matrix4, RRect, Rect},
-    panic::{FirstPanic, discard_payload, payload_text},
+    panic::{CaughtPanic, FirstPanic, discard_payload, payload_text},
 };
 use flui_layer::{
     BoundaryContent, Chunk, ClipRRectLayer, ContentBuilder, DamageRegion, Effect, FullReason,
@@ -283,7 +283,10 @@ impl Stage {
                 Some(SlotFailure::Refused(error)) => Some(error.to_string()),
                 None => None,
             },
-            left_out: self.sender.take_left_out_panic(slot).map(text_of),
+            left_out: self
+                .sender
+                .take_left_out_panic(slot)
+                .map(|caught| text_of(&caught)),
             owed: self.sender.take_redraw_owed(slot),
         }
     }
@@ -311,10 +314,8 @@ impl Stage {
 }
 
 /// What a caught panic said.
-fn text_of(payload: Box<dyn std::any::Any + Send>) -> String {
-    let text = payload_text(&*payload).unwrap_or_default().to_owned();
-    discard_payload(payload);
-    text
+fn text_of(caught: &CaughtPanic) -> String {
+    caught.text().unwrap_or_default().to_owned()
 }
 
 /// Runs `body` while the recording panics at every event of `marker`, counted into `panics`.
@@ -606,7 +607,7 @@ fn a_window_draws_the_region_of_a_held_list_whose_texture_came() {
     assert_eq!(rig.unchanged_window_frame(), None);
     assert_eq!(panics.load(Relaxed), 1);
     let told = rig.context.take_slot_left_out_panic(rig.window);
-    discard_payload(told.expect("the panic is told of"));
+    drop(told.expect("the panic is told of"));
 }
 
 /// A held effect layer that a partial frame draws again reaches past the frame's region, and the
@@ -637,7 +638,7 @@ fn a_window_draws_the_rest_of_an_effect_a_partial_frame_drew_again() {
     });
     assert!(matches!(first, Ok(PresentOutcome::Presented)), "{first:?}");
     let told = rig.context.take_slot_left_out_panic(rig.window);
-    discard_payload(told.expect("the panic is told of"));
+    drop(told.expect("the panic is told of"));
     let _released = scene.completed(Some(scene.current().id()));
 
     let damage = repainted(&mut rig, &mut scene);
@@ -821,7 +822,7 @@ fn a_contained_panic_costs_the_other_window_no_repaint() {
     assert!(answered.is_ok(), "{answered:?}");
     rig.scene = whole;
     let told = rig.context.take_slot_left_out_panic(rig.offscreen);
-    discard_payload(told.expect("the panic is told of"));
+    drop(told.expect("the panic is told of"));
 
     assert_eq!(corner(&mut rig), Some(1));
 }

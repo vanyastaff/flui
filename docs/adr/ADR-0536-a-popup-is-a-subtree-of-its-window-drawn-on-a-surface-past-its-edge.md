@@ -26,7 +26,7 @@ A menu (`MenuAnchor`) and a context menu (`ContextMenuArea`) are pages of a `Pop
 their window's overlay, placed by `flui_widgets::overlay::AnchoredLayout` over `PopupPlacement` against
 the overlay less the keyboard and the safe area (`PlacementArea::of`). A menu opened near the window's
 edge is moved inside it, shrunk or laid over its anchor, where every desktop toolkit shows it past the
-edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-leave-their-window-on-wayland-alone)).
+edge.
 
 Each desktop has a surface for this, and each differs in who places it, how it is dismissed and where its
 keys go:
@@ -160,7 +160,9 @@ hands placement to the system.
    surface to the renderer as it hands a window's, and destroys the native surface only after the slot
    released it, or at once on `popup_done`, which the protocol asks for, the slot then losing its surface
    as a window's does. The surface is transparent and larger than the page by the shadow it casts; its
-   input region is the page. This pipeline cannot show a popup without these rules, which is why this
+   input region is the page, but for Win32, which lets a press through to windows of the application
+   alone, and AppKit, which lets none through: elsewhere the room for the shadow takes it, as a press
+   outside. This pipeline cannot show a popup without these rules, which is why this
    record touches it while ADR-0304, ADR-0305 and ADR-0306 have gap entries.
 6. **A popup is an input surface of its window, named by its `PopupId`: `InputSurface::Popup` (ADR-0207
    §5).** It shows the page's subtree from the frame that commits the page to the one that commits a tree
@@ -189,17 +191,27 @@ hands placement to the system.
    from: a tap's up, a secondary tap's up and a long press's timer all name it. The gesture's callback
    runs under `WriterSource::write_for_press`; a route pushed in it takes the press from
    `WriterSource::answered_press`, and its popup carries it as `PopupShow::opened_by`. The host keeps
-   what its window system knows a press by (the serial and seat on Wayland, the server time on X11) for
+   what its window system knows a press by (the serial and seat on Wayland, the server time and device on X11) for
    the newest presses, past their end, since a menu opens as a click ends; nothing above the host
    sees a serial. Wayland grabs with that serial, never the seat's latest, and a serial the compositor
-   refuses is answered by `popup_done`, which pops the route (item 9). One menu of the application
-   grabs at a time, whatever window it is of: the compositor ends the connection for a second grab
+   refuses is answered by `popup_done`, which pops the route (item 9). One menu of the
+   application grabs at a time, whatever window it is of: Wayland ends the connection for a second grab
    that is not of the first one's popup. A popup shown again after its page had no area names no press,
    since the compositor answered that one. A menu opened by no press (a timer, a screen reader's
-   action) does not grab. A tap, a double tap, a long press and a pointer event name their press; a
-   key that opens a menu is a press too, and is to be named as one, as are the end of a drag, a tap
-   of several fingers and a tap a `TapRegion` hears. A menu opened while the one before it still leaves
-   does not grab.
+   action) does not grab. A tap, a double tap, a long press, the contact, the start and the end of a drag, a tap
+   of several fingers (its first contact), what a `TapRegion` hears and a pointer event name their press;
+   a movement of a drag, a scale and a force press name none, so a menu opened by one does not grab. A
+   key is a press too: the host names it as it goes down (`KeyEvent::press`), and its repeats and its
+   release name the same one, since a menu opens at either end; the runtime holds it as the press
+   answered while the focus is told of the key. The window system knows it by the key-down, and by its
+   release from then on, since Weston gives the seat for the newest event of a keyboard alone. A press
+   ends as its key goes up or the focus leaves it, and a key let go after that is of none. A key an
+   input method made up is of no press; one it kept whole and makes up later, with no button pressed
+   between, is taken for the key it kept. On Wayland a menu opened while the one before it
+   still leaves does not grab; on X11, where a client may take over a grab of its own, the newer menu
+   takes it, and the older has it back as that one goes. A menu whose grab the X server refuses is
+   dismissed (item 9), since nothing would tell it
+   of a press outside.
 9. **The route owns the surface, from its push to its page's disposal.** The surface closes when the
    route's page is disposed, whichever way the route left (a pop, `remove_route`, the navigator's
    teardown), after its reverse transition. A dismissal the system made pops the route with no reverse
@@ -208,14 +220,18 @@ hands placement to the system.
    (ADR-0330 §2): the route holds the `PopupId` and takes it out as it pops, so a second report finds
    nothing:
    - a press outside every window of the application: the grab on Wayland and X11, the parent's
-     `WM_ACTIVATEAPP` on Win32, `NSApplicationDidResignActiveNotification` and a local event monitor on
-     AppKit;
+     `WM_ACTIVATEAPP` on Win32; on AppKit the parent no longer key,
+     `NSApplicationDidResignActiveNotification` and, as a press may leave the application as it is, a
+     monitor of the presses other applications get, which no permission is needed for;
    - a press in another window of the application (ADR-0446), which the owner of the UI runtimes, seeing every window's
      input whatever runtime holds it, turns into a dismissal of every popup then open in the others, on every
      host;
-   - a press on the system's frame of the parent (`WM_NCLBUTTONDOWN`, the AppKit title bar through the
-     local monitor), which reaches no barrier;
-   - `popup_done`;
+   - a press on the system's frame of the parent (`WM_NCLBUTTONDOWN`, on AppKit one whose `hitTest:` finds
+     no part of the content, read in the window's `sendEvent:`), or that opens a menu of the system, which
+     reaches no barrier;
+   - `popup_done`; on X11 and AppKit, a press on a title bar the application draws; on X11, an OS drag
+     begun under the menu, and the compositing manager gone or come, or the shadow at another scale, as an X
+     window keeps the room for a shadow and the visual it was made with;
    - the parent moved, resized, hidden, minimized or closed, held by the runtime on every host by
      comparing the parent's snapshot with the one the placement read: a change of the display a
      position is measured on, with the window standing where it stood, is no move. An owned Win32 popup
@@ -237,7 +253,8 @@ hands placement to the system.
     `WM_MOUSEACTIVATE` answered `MA_NOACTIVATE`; AppKit, a borderless `NSPanel` that cannot become key,
     a child window at `NSPopUpMenuWindowLevel`; X11, an override-redirect window of type
     `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `WM_TRANSIENT_FOR`, and a pointer and keyboard grab at the press's
-    time; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
+    time, with room for a shadow, which its input region leaves out, only while a compositing manager
+    runs; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
     submenu) is not in FLUI yet; its popup's parent is a later record.
 
 ### Consequences
@@ -279,7 +296,8 @@ hands placement to the system.
   `a_resized_window_dismisses_its_menus`, `a_popup_opened_while_minimized_is_shown_on_return`,
   `a_popup_follows_the_monitors_around_its_window`, `a_window_minimized_and_back_dismisses_its_popups`,
   `a_page_kept_inside_its_window_opens_no_popup`,
-  `a_menu_names_the_press_that_opened_it`, `a_grown_page_asks_for_its_new_size` and
+  `a_menu_names_the_press_that_opened_it`, `a_menu_names_the_key_that_opened_it`,
+  `a_menu_names_the_gesture_that_opened_it`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
 - `flui-widgets`, over a headless host that places as a compositor does:
@@ -315,7 +333,7 @@ hands placement to the system.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
-  `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
+  `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `a_wayland_menu_a_key_opened_grabs_with_its_serial`, `popup_done_reaches_the_route`,
   `the_keys_of_a_menu_that_grabs_are_its_windows`, `one_menu_of_the_application_grabs`, `an_input_method_writes_on_a_popup`,
   `a_press_keeps_the_serial_it_was_reported_by`, `a_field_on_a_popup_keeps_its_input_method`,
   `a_popup_that_went_has_no_place`, `a_hidden_window_keeps_no_popup_asked_for_meanwhile`,
@@ -324,7 +342,19 @@ hands placement to the system.
   `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
   `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
-  nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside` under Xvfb.
+  nightly Wayland legs); `a_menu_a_key_opened_stays` over Weston; `the_x11_menu_grabs_and_is_dismissed_outside`, `an_x11_menu_a_key_opened_grabs`,
+  `an_x11_popup_no_press_opened_grabs_nothing`, `an_x11_popup_stands_by_its_window`,
+  `an_x11_menu_refused_its_grab_is_dismissed`, `a_newer_x11_menu_takes_the_grab_over`,
+  `an_x11_window_closes_its_popups_before_itself`, `a_press_under_an_x11_menu_ends_where_it_began`,
+  `an_x11_menu_opens_by_a_press_a_window_manager_held_back`,
+  `an_x11_menu_refused_the_keyboard_keeps_no_pointer`, `an_older_x11_menu_has_the_grab_back`,
+  `the_focus_that_leaves_under_an_x11_menu_ends_the_keys`,
+  `a_press_on_the_title_bar_takes_an_x11_menu_away`,
+  `the_press_that_closed_an_x11_menu_opens_the_next`, `the_hover_follows_a_press_across_an_x11_menu`,
+  `a_drag_begun_under_an_x11_menu_drops` and
+  `a_press_on_the_shadow_of_an_x11_popup_falls_through` under Xvfb and openbox.
+- `win32_popups` on Windows and the `popups::` cases of `appkit_window` on macOS (nightly), type-checked
+  elsewhere.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
   outside press, Narrator and VoiceOver exploring a menu by point.
 

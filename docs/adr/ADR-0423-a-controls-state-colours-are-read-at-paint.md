@@ -1,6 +1,6 @@
 # ADR-0423: A control's state colours are read at paint
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-08
 - **Revised:** 2026-12-24: the colour a style paints its glyphs with is its `fill` (ADR-0509 §1).
 - **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §3 (the

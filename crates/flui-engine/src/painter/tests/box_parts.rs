@@ -164,10 +164,11 @@ enum Pass {
 }
 
 fn put(painter: &mut FramePainter, form: Form, place: Place, pass: Pass) {
-    // The pass that tests depth draws a segment of two runs with a rectangle among them; a run
+    // The pass that tests depth draws a segment of four boxes, circles among them; a run
     // under another mode keeps the segment from it.
     let mut mark = Paint::fill(Color::BLACK);
     painter.draw_rect(Rect::from_xywh(6.0, 0.0, 2.0, 2.0), &mark);
+    painter.draw_rect(Rect::from_xywh(10.0, 0.0, 2.0, 2.0), &mark);
     if pass != Pass::Depth {
         mark = mark.with_blend_mode(BlendMode::Plus);
     }

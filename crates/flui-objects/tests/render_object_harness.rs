@@ -11,7 +11,7 @@
 //! | `RenderErrorBox` | `harness_render_error_box_*` | yes | — | — | yes | — |
 //! | `RenderCustomPaint` | `harness_custom_paint_*` | yes | yes | yes | yes | order, paint size, poison |
 //! | `RenderImage` | `harness_image_*` | yes | — | yes | yes | intrinsics before the image resolves |
-//! | `RenderParagraph` | `harness_paragraph_*` | yes | — | yes | yes | semantics runs |
+//! | `RenderParagraph` | `harness_paragraph_*` | yes | yes | yes | yes | queries with inline children, shown children, semantics runs |
 //! | `RenderIcon` | `harness_icon_*` | yes | — | yes | yes | — |
 //! | `RenderEditable` | `harness_editable_*` | yes | yes | yes | yes | — |
 //! | `RenderPadding` | `harness_padding_*` | yes | yes | — | yes | queries |
@@ -31,6 +31,8 @@
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
 //! | `RenderAnimatedBackdropBlur` | `harness_animated_backdrop_blur_*` | yes | yes | yes | yes | tick dirty-marking, track, group |
 //! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | — | yes | tick relayout, queries, refused sample |
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
@@ -197,6 +199,8 @@ mod grid;
 mod icon;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
+#[path = "harness/inline_children.rs"]
+mod inline_children;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
 #[path = "harness/lazy_demand.rs"]
@@ -347,6 +351,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedOpacity",
     "RenderAnimatedBackdropBlur",
     "RenderAnimatedBlur",
+    "RenderAnimatedClipRRect",
+    "RenderAnimatedClipRSuperellipse",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedInset",
@@ -5144,6 +5150,125 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     );
 }
 
+/// Rounded corners follow their animation, or a track in its place until it rests, by updates of
+/// the layer alone; a value that is not finite is not taken, and what the corners cut off is not
+/// hit unless the clip cuts nothing.
+fn harness_animated_clip_states_its_sample_and_its_track() {
+    use flui_layer::{CubicBezier, CubicBezierTrack, LayerTree, TrackTime};
+    use flui_objects::{AnimatedClipShape, RenderAnimatedClip};
+    use flui_rendering::RenderUpdateImpact as Impact;
+    use flui_rendering::testing::inspect::{clip_rrects_at, clip_superellipses_at};
+
+    fn check<S: AnimatedClipShape>(
+        cut_by: fn(ProxyAnimation<f64>, Clip) -> RenderAnimatedClip<S>,
+        shown: fn(&LayerTree, TrackTime) -> Vec<S>,
+    ) {
+        fn change<S: AnimatedClipShape>(
+            run: &mut FrameRun,
+            of: impl Fn(&mut RenderAnimatedClip<S>) -> Impact,
+        ) -> Impact {
+            let id = run.id("clip");
+            let impact = Cell::new(Impact::NONE);
+            update_render_object::<RenderAnimatedClip<S>>(run.owner_mut(), id, |node| {
+                impact.set(of(node));
+                impact.get()
+            });
+            run.pump();
+            impact.get()
+        }
+        let layer = Impact::COMPOSITED_LAYER_UPDATE;
+        let card = |radius| S::rounded(Rect::from_xywh(0.0, 0.0, 40.0, 30.0), radius);
+        let start = TrackTime::from_nanos(2_000_000_000);
+        let whole = Duration::from_millis(100);
+        let controller = AnimationController::builder(whole)
+            .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
+            .build();
+        controller.set_value(10.0).expect("no build is running");
+        let node = cut_by(animation_from(&controller), Clip::AntiAlias);
+        let mut run = RenderTester::mount(
+            box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
+                    box_node(node)
+                        .label("clip")
+                        .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+                ),
+            ),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let shapes = |run: &FrameRun, at| shown(run.layer_tree().expect("a painted frame"), at);
+        let child = run.id("child");
+        assert_eq!(run.box_geometry(run.id("clip")), Size::new(40.0, 30.0));
+        assert_eq!(shapes(&run, start), [card(10.0)]);
+        assert!(!run.hit(1.0, 1.0).contains(&child), "cut off");
+        assert!(run.hit(20.0, 1.0).contains(&child));
+        assert!(!run.hit(41.0, 15.0).contains(&child));
+        for (radius, drawn) in [(-4.0, 0.0), (5.0, 5.0)] {
+            controller.set_value(radius).expect("no build is running");
+            run.pump();
+            assert_eq!(shapes(&run, start), [card(drawn)], "a sample of {radius}");
+        }
+
+        let cut =
+            |behavior| move |node: &mut RenderAnimatedClip<S>| node.set_clip_behavior(behavior);
+        assert_eq!(change(&mut run, cut(Clip::None)), layer | Impact::SEMANTICS);
+        assert!(run.hit(0.0, 0.0).contains(&child), "nothing is cut");
+        assert_eq!(
+            change(&mut run, cut(Clip::HardEdge)),
+            layer | Impact::SEMANTICS
+        );
+        assert_eq!(change(&mut run, cut(Clip::AntiAlias)), layer);
+        assert_eq!(change(&mut run, cut(Clip::AntiAlias)), Impact::NONE);
+
+        let closes = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 15.0, 5.0);
+        let closes = Some(closes.expect("a track").into());
+        let state = |track| move |node: &mut RenderAnimatedClip<S>| node.set_track(track);
+        assert_eq!(change(&mut run, state(closes)), layer);
+        let half = start.saturating_add(whole / 2);
+        assert_eq!(
+            shapes(&run, half),
+            [card(10.0)],
+            "the layer carries the track"
+        );
+        assert!(
+            run.hit(1.6, 1.6).contains(&child),
+            "a hit meets the shape at rest"
+        );
+        let _ = change(&mut run, cut(Clip::None));
+        assert_eq!(shapes(&run, half), [card(5.0)], "nothing to move");
+        let _ = change(&mut run, cut(Clip::AntiAlias));
+        assert_eq!(shapes(&run, half), [card(10.0)], "the same motion");
+        assert_eq!(
+            change::<S>(&mut run, |node| node.track_settled(start)),
+            Impact::NONE
+        );
+        assert_eq!(
+            run.owner_mut().settle_tracks(start.saturating_add(whole)),
+            1
+        );
+        run.pump();
+        assert_eq!(shapes(&run, start), [card(5.0)], "the sample at rest");
+        assert_eq!(
+            change(&mut run, state(closes)),
+            Impact::NONE,
+            "the settled track stated again"
+        );
+
+        let elsewhere = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 5.0, 12.0);
+        let elsewhere = Some(elsewhere.expect("a track").into());
+        assert_eq!(change(&mut run, state(elsewhere)), layer);
+        assert_eq!(
+            change::<S>(&mut run, |node| node.track_settled(TrackTime::REST)),
+            Impact::NONE,
+            "a track that rests at another radius stays"
+        );
+        assert_eq!(change(&mut run, state(None)), layer);
+        assert_eq!(shapes(&run, TrackTime::REST), [card(5.0)]);
+    }
+    check(RenderAnimatedClipRRect::new, clip_rrects_at);
+    check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);
+}
+
 /// Glass follows its animation, or a track in its place until it rests, through paints of its
 /// boundary; at zero no backdrop is read but in a group, and the group is the one stated last.
 fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
@@ -5240,6 +5365,20 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
         change(&mut run, |node| node.set_track(clears)),
         Impact::NONE,
         "the settled track stated again"
+    );
+
+    let later = start.saturating_add(whole * 2);
+    let frosts = CubicBezierTrack::try_new(CubicBezier::LINEAR, later, whole, 0.0, 8.0);
+    let frosts = Some(frosts.expect("a track").into());
+    assert_eq!(
+        change(&mut run, |node| node.set_track(frosts)),
+        Impact::PAINT
+    );
+    assert_eq!(filters(&run, later.saturating_add(whole)), [blur(8.0)]);
+    assert_eq!(change(&mut run, |node| node.set_track(None)), Impact::PAINT);
+    assert!(
+        filters(&run, later.saturating_add(whole)).is_empty(),
+        "a track taken off leaves the sample"
     );
 
     // A motion that never blurs is no track to wait for the rest of.
@@ -8911,7 +9050,7 @@ fn harness_clip_rsuperellipse_hit_tests_the_drawn_curve() {
         .expect("a painted frame")
         .iter()
         .filter_map(|(_, node)| match node.layer() {
-            flui_layer::Layer::ClipSuperellipse(layer) => Some(*layer.clip_superellipse()),
+            flui_layer::Layer::ClipSuperellipse(layer) => Some(layer.clip_superellipse()),
             _ => None,
         })
         .collect();
@@ -16532,6 +16671,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     icon,
     image_paint,
+    inline_children,
     layout_geometry,
     lazy_demand,
     live_paint,
@@ -17295,7 +17435,8 @@ fn render_object_types_match_exports() {
     exported.retain(|name| {
         !matches!(
             *name,
-            "RenderClip"
+            "RenderAnimatedClip"
+                | "RenderClip"
                 | "RenderPhysicalClip"
                 | "RenderSliverClip"
                 | "RenderSliverFloatingExtentHeader"
@@ -19055,6 +19196,10 @@ fn family_semantics() {
                 harness_animated_backdrop_blur_states_its_sample_and_its_track,
             ),
             (
+                "animated_clip_states_its_sample_and_its_track",
+                harness_animated_clip_states_its_sample_and_its_track,
+            ),
+            (
                 "animated_opacity_states_its_fade",
                 harness_animated_opacity_states_its_fade,
             ),
@@ -19499,6 +19644,10 @@ fn family_shown() {
             (
                 "single_child_viewport_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "paragraph_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_paragraph_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
                 "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
@@ -20332,6 +20481,83 @@ fn family_tree_sliver() {
                 "tree_sliver_animates_at_most_its_limit_of_blocks",
                 tree_sliver::harness_tree_sliver_animates_at_most_its_limit_of_blocks,
             ),
+        ],
+    );
+}
+
+#[test]
+fn family_inline_children() {
+    run_family(
+        "inline_children",
+        &[
+            (
+                "paragraph_places_an_inline_child_on_its_line",
+                inline_children::harness_paragraph_places_an_inline_child_on_its_line,
+            ),
+            (
+                "paragraph_aligns_an_inline_child_to_the_baseline",
+                inline_children::harness_paragraph_aligns_an_inline_child_to_the_baseline,
+            ),
+            (
+                "paragraph_lays_each_inline_child_out_once",
+                inline_children::harness_paragraph_lays_each_inline_child_out_once,
+            ),
+            (
+                "paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics",
+                inline_children::harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics,
+            ),
+            (
+                "paragraph_places_a_child_after_a_truncated_one",
+                inline_children::harness_paragraph_places_a_child_after_a_truncated_one,
+            ),
+            (
+                "paragraph_places_a_child_after_a_fixed_placeholder",
+                inline_children::harness_paragraph_places_a_child_after_a_fixed_placeholder,
+            ),
+            (
+                "paragraph_orders_inline_children_right_to_left_in_rtl",
+                inline_children::harness_paragraph_orders_inline_children_right_to_left_in_rtl,
+            ),
+            (
+                "paragraph_places_inline_children_in_mixed_direction_text",
+                inline_children::harness_paragraph_places_inline_children_in_mixed_direction_text,
+            ),
+            (
+                "paragraph_moves_an_inline_child_with_justified_text",
+                inline_children::harness_paragraph_moves_an_inline_child_with_justified_text,
+            ),
+            (
+                "paragraph_intrinsics_include_inline_children",
+                inline_children::harness_paragraph_intrinsics_include_inline_children,
+            ),
+            (
+                "paragraph_dry_layout_includes_inline_children",
+                inline_children::harness_paragraph_dry_layout_includes_inline_children,
+            ),
+            (
+                "paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap",
+                inline_children::harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap,
+            ),
+            (
+                "paragraph_refuses_children_that_differ_from_its_placeholders",
+                inline_children::harness_paragraph_refuses_children_that_differ_from_its_placeholders,
+            ),
+            (
+                "paragraph_shows_no_child_after_a_failed_layout",
+                inline_children::harness_paragraph_shows_no_child_after_a_failed_layout,
+            ),
+            (
+                "paragraph_without_inline_children_lays_out_as_before",
+                inline_children::harness_paragraph_without_inline_children_lays_out_as_before,
+            ),
+            (
+                "paragraph_highlights_a_selected_inline_child_over_it",
+                inline_children::harness_paragraph_highlights_a_selected_inline_child_over_it,
+            ),
+("paragraph_reads_a_link_by_its_words", inline_children::harness_paragraph_reads_a_link_by_its_words),
+("paragraph_reads_the_widget_of_a_link_whose_words_are_cut", inline_children::harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut),
+("paragraph_reads_its_children_by_the_box_that_clips_them", inline_children::harness_paragraph_reads_its_children_by_the_box_that_clips_them),
+("paragraph_reads_the_children_of_a_silenced_text", inline_children::harness_paragraph_reads_the_children_of_a_silenced_text),
         ],
     );
 }

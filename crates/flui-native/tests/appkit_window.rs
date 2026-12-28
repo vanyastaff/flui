@@ -38,6 +38,9 @@ mod placement;
 #[cfg(target_os = "macos")]
 #[path = "appkit_window/application.rs"]
 mod application;
+#[cfg(target_os = "macos")]
+#[path = "appkit_window/popups.rs"]
+mod popups;
 
 #[cfg(target_os = "macos")]
 mod cases {
@@ -60,8 +63,8 @@ mod cases {
         NSVisualEffectMaterial, NSVisualEffectView, NSWindow, NSWindowOcclusionState, NSWorkspace,
     };
 
-    use super::application;
     use super::placement::{self, Place};
+    use super::{application, popups};
 
     pub(super) const CASES: &[(&str, fn())] = &[
         (
@@ -168,6 +171,34 @@ mod cases {
         (
             "the_keyboard_layout_is_read_and_its_change_heard",
             the_keyboard_layout_is_read_and_its_change_heard,
+        ),
+        (
+            "popups::a_menu_goes_past_the_edge_in_a_panel_that_is_never_key",
+            popups::a_menu_goes_past_the_edge_in_a_panel_that_is_never_key,
+        ),
+        (
+            "popups::a_press_on_a_menu_is_its_input",
+            popups::a_press_on_a_menu_is_its_input,
+        ),
+        (
+            "popups::a_press_outside_takes_a_menu_away",
+            popups::a_press_outside_takes_a_menu_away,
+        ),
+        (
+            "popups::a_press_held_on_a_menu_ends_with_it",
+            popups::a_press_held_on_a_menu_ends_with_it,
+        ),
+        (
+            "popups::a_menu_moves_and_hides_with_its_window",
+            popups::a_menu_moves_and_hides_with_its_window,
+        ),
+        (
+            "popups::a_menu_is_moved_and_keeps_the_scale_of_its_window",
+            popups::a_menu_is_moved_and_keeps_the_scale_of_its_window,
+        ),
+        (
+            "popups::a_kept_menu_outlives_its_window",
+            popups::a_kept_menu_outlives_its_window,
         ),
         // Last: one that fails before the other application yields leaves
         // this one behind, where a later case in the same process would
@@ -345,12 +376,12 @@ mod cases {
     /// An AppKit window for the conformance checks. Dropping it closes the
     /// window and settles, so a case that fails part way leaves no window for
     /// the next one.
-    struct AppKitFixture {
+    pub(super) struct AppKitFixture {
         app: Retained<NSApplication>,
-        platform: MacOSPlatform,
-        window: Rc<dyn HostWindow>,
-        ns_window: Retained<NSWindow>,
-        handler: Rc<RecordingWindowHandler>,
+        pub(super) platform: MacOSPlatform,
+        pub(super) window: Rc<dyn HostWindow>,
+        pub(super) ns_window: Retained<NSWindow>,
+        pub(super) handler: Rc<RecordingWindowHandler>,
         /// How many drawables the fixture presented into the window.
         presents: u64,
         /// The window that took the keyboard focus away
@@ -571,7 +602,9 @@ mod cases {
 
     /// A shown AppKit window with the options `options` gives for its platform,
     /// settled.
-    fn open_with(options: impl FnOnce(&MacOSPlatform) -> WindowOptions) -> AppKitFixture {
+    pub(super) fn open_with(
+        options: impl FnOnce(&MacOSPlatform) -> WindowOptions,
+    ) -> AppKitFixture {
         let mtm = MainThreadMarker::new().expect("the cases run on the main thread");
         let app = launched(mtm);
         let platform = MacOSPlatform::try_new().expect("the AppKit platform");
@@ -1158,7 +1191,7 @@ mod cases {
     }
 
     /// `command` applied to the fixture's window.
-    fn command(fixture: &AppKitFixture, command: WindowCommand) {
+    pub(super) fn command(fixture: &AppKitFixture, command: WindowCommand) {
         command_to(&*fixture.window, command);
     }
 
@@ -1211,7 +1244,7 @@ mod cases {
     }
 
     /// AppKit run until `done`, for 5 s at most: whether it is.
-    fn run_until(done: impl Fn() -> bool) -> bool {
+    pub(super) fn run_until(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() && Instant::now() < deadline {
             appkit::run_for(Duration::from_millis(50));

@@ -30,8 +30,7 @@
   - [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
     for the area a `Four` pass covers only: the rejection of option 10, and §3's attachment of the
     target's size (of the damage rect's in a partial frame). A pass draws at four samples over up to
-    four rects that hold its edges where they cost less, and a rect whose scratch the ledger refuses
-    is a downgrade, not a refused frame.
+    four rects that hold its edges where they cost less.
   - [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
     for the fills its §4 draws as tiles only, a solid anti-aliased fill in an absorbing mode
     that the tiles do not refuse: such a fill is tiles of its contour covered by area in a pass
@@ -45,6 +44,9 @@
     for §4's close of a segment after a tessellated draw of another mode than `SrcOver` only, and for
     `Screen` and `Multiply`, which it draws in the pass of their neighbours where §4 counts them among the
     advanced modes: two draws that may be isolated are kept apart as batches, and a segment goes on.
+  - [ADR-0551](ADR-0551-what-four-samples-cost-a-pass-is-admitted-whole-and-a-refusal-costs-it-its-samples.md)
+    for §3's scratches only: a pass asks for its attachments and scratches at once, and a refused
+    scratch is a downgrade, not a refused frame.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of
@@ -198,7 +200,7 @@ A pipeline set on a pass therefore has that pass's count, and a draw cannot be k
 The families split into two closed sets:
 
 - Built at both counts: the pipelines a segment's runs bind, one per `DrawRun` kind (`Rect`,
-  `EllipticalRect`, `Circle`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
+  `EllipticalRect`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
   `ResidentMesh`, `CachedImage`, `ExternalImage`, `Glyph`, `GradientGlyph`) under the modes each kind is
   drawn in directly.
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
@@ -335,15 +337,10 @@ with no byte bound of its own:
   change asks for another key and leaves the old entry to age out or be evicted for room.
 
 An attachment the ledger's hard limit refuses downgrades its pass to `One` (ADR-0461 §4). The
-seeding and resolve scratches are single-sample pool textures. A pass admits its scratch after
-the cache grants its attachment, and only when the pool holds no idle texture of its size and so
-creates one: its bytes through `MemoryLedger::admit` and its objects through `reserve_prepared`
-(`GpuResources::admit_seed_scratch`), so the passes of a frame that seed from one target share
-one scratch and one admission. A refusal refuses the frame as for every admitted resource: past
-the hard limit or the device's objects is `Error::PreparedResourceLimit` and an overflow
-`PreparedResourceOverflow`; submitted work still holding the budget is `Error::GpuBackpressure`,
-which the next frame retries; a lost device is `Error::DeviceLost`. It is not a downgrade: a
-one-sample draw into a retained target keeps its aliased edges after the budget frees.
+seeding and resolve scratches are single-sample pool textures, which a pass asks for with its
+attachments in one request and downgrades without
+([ADR-0551](ADR-0551-what-four-samples-cost-a-pass-is-admitted-whole-and-a-refusal-costs-it-its-samples.md) §1).
+The passes of a frame that seed from one target share one scratch and one admission.
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080
 `Rgba8Unorm` target is 8,294,400 B and its attachment 33,177,600 B; at 3840x2160, 132,710,400 B,
@@ -481,8 +478,6 @@ it stays as it is.
 - Bad, because a four-sample pass after a break pays a copy of its target and a seeding draw, and
   an edge drawn before the break loses its samples, so a path that meets it blends against the
   average there.
-- Bad, because a loading pass whose seed scratch the prepared budget cannot hold drops its
-  frame (§3), where option 1 copied nothing and drew it.
 - Bad, because a path in a mode other than `SrcOver` ends its segment (§4), so a path drawn after
   it opens a seeded pass and pays that copy and draw.
 - Bad, because a path the portable isolation draws (`Plus`, and the `Replacing` and `Masking`

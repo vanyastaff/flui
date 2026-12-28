@@ -97,6 +97,9 @@ mod windows_foreground;
 #[path = "windows_host_events.rs"]
 #[cfg(target_os = "windows")]
 mod windows_host_events;
+#[path = "windows_popups.rs"]
+#[cfg(target_os = "windows")]
+mod windows_popups;
 #[path = "windows_test_desktop.rs"]
 #[cfg(target_os = "windows")]
 mod windows_test_desktop;

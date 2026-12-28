@@ -116,9 +116,9 @@ Chosen: option 5, in builds with `debug_assertions` only.
 - The framework's own holders that kept a bare payload between its catch and its report keep a
   `CaughtPanic` instead: `flui_view`'s unmount hooks and child containment, the UI runtime's
   sibling failures of a lifecycle pass, the raster host's first panic of a window's frames, the
-  raster executor's `SlotFailure::Panicked` and its draw results, the GPU device worker's answers,
-  the driver's lane answers, `flui_foundation::claim`'s deliveries, the image cache's decode,
-  `flui-native`'s call point and its Linux drag sources.
+  raster executor's `SlotFailure::Panicked`, its draw results and its left-out panic, the GPU device
+  worker's answers, the driver's lane answers, `flui_foundation::claim`'s deliveries, the image cache's
+  decode, `flui-native`'s call point and its Linux drag sources.
 - A framework site that resumes a payload a claiming catch took resumes it through its holder
   (`FirstPanic::resume`, `CaughtPanic::raise`), never as a bare box through `resume_unwind`, which
   would drop the location the catch claimed and leave the next catch nothing to claim.
@@ -131,8 +131,8 @@ Chosen: option 5, in builds with `debug_assertions` only.
 
 ### §4. A report keeps the location where the policy keeps text
 
-- `FrameFailureKind::SegmentPanic`, `SamplingPanic`, `RecoveredPanic`, `PaintPanic` and
-  `CallbackPanic` carry `panic_location: Option<PanicLocation>`, kept under
+- `FrameFailureKind::SegmentPanic`, `SamplingPanic`, `RecoveredPanic`, `PaintPanic`,
+  `CallbackPanic` and `DestructorPanic` carry `panic_location: Option<PanicLocation>`, kept under
   `FrameFailureDetail::Verbatim` and dropped under `Redacted`, whether or not the payload has
   text. The name tells it from the location of the code a report is about, such as a recovered
   panic's element path.
@@ -165,9 +165,7 @@ list.
   reason at each site.
 - A payload handed on as a bare box leaves its location behind, and its report names no line.
   The holders that still do are listed in
-  [gaps](../gaps.md#panic-holders-that-hand-a-payload-on-without-its-location): the text-store
-  owner calls, the scheduler's cleanup custody, the capability retire, the terminal failure slot,
-  the native call point and the Windows text services.
+  [gaps](../gaps.md#panic-holders-that-hand-a-payload-on-without-its-location).
 - More than 16 records on one thread before their catch evict the oldest: a catch whose run lost
   a record to eviction gives no location for a raise it did not see resumed, so a same-text
   survivor does not stand in for the evicted record.

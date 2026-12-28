@@ -428,6 +428,10 @@ impl Transport for SocketConnection {
         self.events.take()
     }
 
+    fn keep_events_at_most(&mut self, room: usize) {
+        self.events.keep_at_most(room);
+    }
+
     fn clock(&self) -> Duration {
         self.opened.elapsed()
     }

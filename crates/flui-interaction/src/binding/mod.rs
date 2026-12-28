@@ -1389,16 +1389,18 @@ impl GestureBinding {
             }
         };
         let mut native_tickets = self.owed_pan_zoom_tickets.take();
-        native_tickets.extend(
-            native_sequences
-                .into_iter()
-                .flat_map(|sequence| sequence.take_staged()),
-        );
+        for sequence in &native_sequences {
+            native_tickets.extend(sequence.take_staged());
+        }
         for (_, ticket) in native_tickets {
             sync_preserved(&mut failure);
             failure.run(|| (ticket.0)());
             sync_preserved(&mut failure);
             failure.retire(ticket.0);
+        }
+        for sequence in native_sequences {
+            sync_preserved(&mut failure);
+            failure.retire(sequence);
         }
         sync_preserved(&mut failure);
         let arena_mode = if failure.preserving() {
@@ -1435,10 +1437,8 @@ impl GestureBinding {
         failure.invoke(|| self.pointer_router.close_with_mode(router_mode));
         for (_, route) in routes {
             route.resampler.clear();
-            if let Some(token) = route.token.clone()
-                && let Ok(handle) = token.lane_handle()
-            {
-                let _ = handle.release_route_for_close(token, &mut failure);
+            if let Some(token) = route.token.as_ref() {
+                token.retire_route_for_close(&mut failure);
             }
             failure.retire(route);
         }
@@ -1886,15 +1886,22 @@ impl GestureBinding {
                         self.mouse_tracker.follow_frozen_on(surface, event);
                     } else if MouseTracker::tracks(event) {
                         // Hover follows the surface under the pointer.
-                        let fresh_hit_test = hit_test_fn(position).into_path();
+                        let mut first_panic = FirstPanic::new();
+                        let fresh_hit_test =
+                            hit_test_fn(position).into_path_retiring(&mut first_panic);
                         if !self.close.withholds_delivery() {
-                            self.mouse_tracker.update_with_motion_on(
-                                surface,
-                                event,
-                                PointerMotionKind::Contact,
-                                &fresh_hit_test,
-                            );
+                            let updated = caught(|| {
+                                self.mouse_tracker.update_with_motion_on(
+                                    surface,
+                                    event,
+                                    PointerMotionKind::Contact,
+                                    &fresh_hit_test,
+                                );
+                            });
+                            keep_first(&mut first_panic, updated, "contact hover tracking");
                         }
+                        fresh_hit_test.retire_metadata(&mut first_panic);
+                        first_panic.resume();
                     }
                 } else {
                     // A pressed pointer with no contact had its Down admitted
@@ -1905,13 +1912,18 @@ impl GestureBinding {
                     let pressed = !pointer_move.buttons.is_empty()
                         || pointer_move.pointer.kind == PointerKind::Touch;
                     let tracked = MouseTracker::tracks(event);
+                    let mut retired = FirstPanic::new();
                     let fresh_hit_test = if pressed && !tracked {
+                        keep_first(
+                            &mut retired,
+                            caught(|| drop(hit_test_fn)),
+                            "unused move hit test drop",
+                        );
                         HitTestResult::default()
                     } else {
-                        hit_test_fn(position).into_path()
+                        hit_test_fn(position).into_path_retiring(&mut retired)
                     };
                     if self.close.withholds_delivery() {
-                        let mut retired = FirstPanic::new();
                         fresh_hit_test.retire_metadata(&mut retired);
                         retired.resume();
                         return;
@@ -1921,7 +1933,6 @@ impl GestureBinding {
                     // callbacks may queue a newer move, which this one must
                     // not replace.
                     let hover = tracked.then(|| MouseTracker::resolve_motion(&fresh_hit_test));
-                    let mut retired = FirstPanic::new();
                     let (hit_test, kind) = if pressed {
                         fresh_hit_test.retire_metadata(&mut retired);
                         (HitTestResult::default(), PointerMotionKind::Contact)
@@ -1990,15 +2001,33 @@ impl GestureBinding {
                 } else {
                     FirstPanic::new()
                 };
+                if self.close.withholds_delivery() {
+                    keep_first(
+                        &mut first_panic,
+                        caught(|| drop(hit_test_fn)),
+                        "closed pointer boundary hit test drop",
+                    );
+                    first_panic.resume();
+                    return;
+                }
                 // An active contact keeps capture semantics: deliver on the
                 // route hit-tested at Down, like every other mid-contact
                 // event of the sequence (a down pointer's events go over the
                 // result stored for it at Down).
-                let panic = if self.contacts.contains(pointer_id) {
-                    self.dispatch_on_cached_route(pointer_id, event)
+                if self.contacts.contains(pointer_id) {
+                    keep_first(
+                        &mut first_panic,
+                        caught(|| drop(hit_test_fn)),
+                        "pointer boundary hit test drop",
+                    );
+                    keep_first(
+                        &mut first_panic,
+                        self.dispatch_on_cached_route(pointer_id, event),
+                        "pointer boundary dispatch",
+                    );
                 } else {
-                    // A HOVERING pointer — the only state in which a
-                    // window-boundary Enter/Leave normally arrives — has no
+                    // A HOVERING pointer - the only state in which a
+                    // window-boundary Enter/Leave normally arrives - has no
                     // cached route, so resolve a fresh ephemeral path the
                     // way Scroll does. The event itself carries no position
                     // (the macOS and Android producers only identify the
@@ -2008,16 +2037,29 @@ impl GestureBinding {
                     // resolve; the event still reaches the pointer router (an
                     // added/removed-class event dispatches with no hit path,
                     // router only).
-                    let result = match event.position().or_else(|| {
+                    let position = event.position().or_else(|| {
                         crate::events::pointer_source(event)
                             .and_then(|info| self.mouse_tracker.source_position_on(surface, info))
-                    }) {
-                        Some(position) => hit_test_fn(position).into_path(),
-                        None => HitTestResult::new(),
+                    });
+                    let mut answer = None;
+                    let hit_outcome = match position {
+                        Some(position) => caught(|| answer = Some(hit_test_fn(position))),
+                        None => caught(|| drop(hit_test_fn)),
                     };
-                    self.dispatch_ephemeral(event, &result)
-                };
-                keep_first(&mut first_panic, panic, "pointer boundary dispatch");
+                    let hit_failed = position.is_some() && answer.is_none();
+                    keep_first(&mut first_panic, hit_outcome, "pointer boundary hit test");
+                    let result = answer.map_or_else(HitTestResult::new, |hit| {
+                        hit.into_path_retiring(&mut first_panic)
+                    });
+                    if !hit_failed {
+                        keep_first(
+                            &mut first_panic,
+                            self.dispatch_ephemeral(event, &result),
+                            "pointer boundary dispatch",
+                        );
+                    }
+                    result.retire_metadata(&mut first_panic);
+                }
                 // A hovering source that leaves (a pen lifted out of range, a
                 // mouse's own leave) exits what it hovered and gives the cursor
                 // back. A contact keeps its hover until it ends.
@@ -2034,22 +2076,21 @@ impl GestureBinding {
                 first_panic.resume();
             }
             PointerEvent::PanZoom(gesture) => {
-                self.handle_pan_zoom(
-                    surface,
-                    event,
-                    gesture,
-                    |at| hit_test_fn(at).into_path(),
-                    incoming,
-                );
+                self.handle_pan_zoom(surface, event, gesture, hit_test_fn, incoming);
             }
             PointerEvent::Scroll(scroll) => {
-                self.handle_scroll(surface, event, scroll, |at| hit_test_fn(at).into_path());
+                self.handle_scroll(surface, event, scroll, hit_test_fn);
             }
             PointerEvent::ButtonChange(_) => {
                 let mut first_panic = FirstPanic::new();
                 if let Some((sequence, admitted, token, resampler)) =
                     self.contacts.route_of(pointer_id)
                 {
+                    keep_first(
+                        &mut first_panic,
+                        caught(|| drop(hit_test_fn)),
+                        "button change hit test drop",
+                    );
                     // Take the older accepted packet before any callback. A
                     // callback may enqueue its successor or replace this contact;
                     // neither belongs to the button edge admitted here.
@@ -2085,10 +2126,25 @@ impl GestureBinding {
                         keep_first(&mut first_panic, delivered, "pointer button edge dispatch");
                     }
                 } else {
-                    let result = event
-                        .position()
-                        .map_or_else(HitTestResult::new, |at| hit_test_fn(at).into_path());
-                    first_panic = self.dispatch_ephemeral(event, &result);
+                    let mut answer = None;
+                    let position = event.position();
+                    let hit_outcome = match position {
+                        Some(at) => caught(|| answer = Some(hit_test_fn(at))),
+                        None => caught(|| drop(hit_test_fn)),
+                    };
+                    let hit_failed = position.is_some() && answer.is_none();
+                    keep_first(&mut first_panic, hit_outcome, "button change hit test");
+                    let result = answer.map_or_else(HitTestResult::new, |hit| {
+                        hit.into_path_retiring(&mut first_panic)
+                    });
+                    if !hit_failed {
+                        keep_first(
+                            &mut first_panic,
+                            self.dispatch_ephemeral(event, &result),
+                            "button change ephemeral dispatch",
+                        );
+                    }
+                    result.retire_metadata(&mut first_panic);
                 }
                 first_panic.resume();
             }
@@ -2097,36 +2153,81 @@ impl GestureBinding {
                 // pointer rests (or to global observers alone), never opening
                 // a sequence. The innermost smart zoom target then claims a
                 // smart zoom.
-                let result = event
-                    .position()
-                    .map_or_else(HitTestResult::new, |at| hit_test_fn(at).into_path());
-                let mut first_panic = self.dispatch_ephemeral(event, &result);
-                if !self.close.withholds_delivery()
-                    && let PointerEvent::SmartZoom(zoom) = event
-                {
-                    let claim = caught(|| {
-                        result.dispatch_smart_zoom(zoom);
-                    });
-                    keep_first(&mut first_panic, claim, "smart zoom claim");
+                let mut first_panic = FirstPanic::new();
+                let mut answer = None;
+                let position = event.position();
+                let hit_outcome = match position {
+                    Some(at) => caught(|| answer = Some(hit_test_fn(at))),
+                    None => caught(|| drop(hit_test_fn)),
+                };
+                let hit_failed = position.is_some() && answer.is_none();
+                keep_first(&mut first_panic, hit_outcome, "smart zoom hit test");
+                let result = answer.map_or_else(HitTestResult::new, |hit| {
+                    hit.into_path_retiring(&mut first_panic)
+                });
+                if !hit_failed {
+                    keep_first(
+                        &mut first_panic,
+                        self.dispatch_ephemeral(event, &result),
+                        "smart zoom observers",
+                    );
+                    if !self.close.withholds_delivery()
+                        && let PointerEvent::SmartZoom(zoom) = event
+                    {
+                        let claim = caught(|| {
+                            result.dispatch_smart_zoom(zoom);
+                        });
+                        keep_first(&mut first_panic, claim, "smart zoom claim");
+                    }
                 }
+                result.retire_metadata(&mut first_panic);
                 first_panic.resume();
             }
             PointerEvent::TouchpadSwipe(swipe) => {
-                self.handle_touchpad_swipe(surface, event, swipe, |at| hit_test_fn(at).into_path());
+                self.handle_touchpad_swipe(surface, event, swipe, hit_test_fn);
             }
             // A touchpad hold, like a locked pointer's motion, goes where its
             // contact went, the target its press found, or where the pointer
             // rests: the view that holds the pointer turns with it either way.
             PointerEvent::TouchpadHold(_) | PointerEvent::RawMotion(_) => {
-                let panic = if self.contacts.contains(pointer_id) {
-                    self.dispatch_on_cached_route(pointer_id, event)
+                let mut first_panic = FirstPanic::new();
+                if self.contacts.contains(pointer_id) {
+                    keep_first(
+                        &mut first_panic,
+                        caught(|| drop(hit_test_fn)),
+                        "touchpad hold/raw motion hit test drop",
+                    );
+                    keep_first(
+                        &mut first_panic,
+                        self.dispatch_on_cached_route(pointer_id, event),
+                        "touchpad hold/raw motion dispatch",
+                    );
                 } else {
-                    let result = event
-                        .position()
-                        .map_or_else(HitTestResult::new, |at| hit_test_fn(at).into_path());
-                    self.dispatch_ephemeral(event, &result)
-                };
-                panic.resume();
+                    let mut answer = None;
+                    let position = event.position();
+                    let hit_outcome = match position {
+                        Some(at) => caught(|| answer = Some(hit_test_fn(at))),
+                        None => caught(|| drop(hit_test_fn)),
+                    };
+                    let hit_failed = position.is_some() && answer.is_none();
+                    keep_first(
+                        &mut first_panic,
+                        hit_outcome,
+                        "touchpad hold/raw motion hit test",
+                    );
+                    let result = answer.map_or_else(HitTestResult::new, |hit| {
+                        hit.into_path_retiring(&mut first_panic)
+                    });
+                    if !hit_failed {
+                        keep_first(
+                            &mut first_panic,
+                            self.dispatch_ephemeral(event, &result),
+                            "touchpad hold/raw motion ephemeral dispatch",
+                        );
+                    }
+                    result.retire_metadata(&mut first_panic);
+                }
+                first_panic.resume();
             }
             _ => {}
         }
@@ -2139,7 +2240,7 @@ impl GestureBinding {
         scroll: &ScrollEvent,
         hit_test_fn: F,
     ) where
-        F: FnOnce(Offset<f64>) -> HitTestResult,
+        F: FnOnce(Offset<f64>) -> DownHit,
     {
         // Commit source admission (or terminal withdrawal) before
         // hit testing and observers, which may reenter this binding.
@@ -2175,8 +2276,21 @@ impl GestureBinding {
             .expect("BUG: Scroll carries a checked position");
         // Raw observers always follow the current focal point. Only
         // the consumptive channel stays with the first scroll claimant.
-        let fresh_result = hit_test_fn(position);
-        let mut first_panic = self.dispatch_ephemeral(event, &fresh_result);
+        let mut answer = None;
+        let mut first_panic = FirstPanic::new();
+        let hit_outcome = caught(|| answer = Some(hit_test_fn(position)));
+        let hit_failed = hit_outcome.is_held();
+        keep_first(&mut first_panic, hit_outcome, "scroll hit test");
+        let fresh_result = answer.map_or_else(HitTestResult::new, |hit| {
+            hit.into_path_retiring(&mut first_panic)
+        });
+        if !hit_failed {
+            keep_first(
+                &mut first_panic,
+                self.dispatch_ephemeral(event, &fresh_result),
+                "scroll observers",
+            );
+        }
         self.cancel_orphaned_scroll_contacts(orphans, scroll.time, &mut first_panic);
         if self.close.withholds_delivery() {
             if let ScrollAdmission::Terminal(Some(latch)) = &sequence
@@ -2184,12 +2298,24 @@ impl GestureBinding {
             {
                 scroll_contact::retire_contacts(vec![contact], &mut first_panic);
             }
+            fresh_result.retire_metadata(&mut first_panic);
+            first_panic.resume();
+            return;
+        }
+        if hit_failed {
+            if let ScrollAdmission::Terminal(Some(latch)) = &sequence
+                && let Some(contact) = latch.contact.borrow_mut().take()
+            {
+                self.cancel_orphaned_scroll_contacts(vec![contact], scroll.time, &mut first_panic);
+            }
+            fresh_result.retire_metadata(&mut first_panic);
             first_panic.resume();
             return;
         }
         let contact =
             self.drive_scroll_contact(surface, scroll, &sequence, &fresh_result, &mut first_panic);
         if self.close.withholds_delivery() {
+            fresh_result.retire_metadata(&mut first_panic);
             first_panic.resume();
             return;
         }
@@ -2217,6 +2343,7 @@ impl GestureBinding {
             claim,
             "scroll claim after pointer dispatch",
         );
+        fresh_result.retire_metadata(&mut first_panic);
         first_panic.resume();
     }
 
@@ -2269,9 +2396,10 @@ impl GestureBinding {
         hit_test_fn: F,
         incoming: &mut FirstPanic,
     ) where
-        F: FnOnce(Offset<f64>) -> HitTestResult,
+        F: FnOnce(Offset<f64>) -> DownHit,
     {
-        let (admission, replaced) = self.pan_zooms.prepare(surface, gesture, &self.sequences);
+        let (admission, replaced, prior) =
+            self.pan_zooms.prepare(surface, gesture, &self.sequences);
         if let PanZoomAdmission::Active(session) | PanZoomAdmission::Terminal(Some(session)) =
             &admission
         {
@@ -2282,12 +2410,24 @@ impl GestureBinding {
         }
         self.retire_pan_zoom_tickets(replaced, incoming);
         let mut first_panic = std::mem::take(incoming);
+        if let Some(prior) = prior {
+            keep_first(
+                &mut first_panic,
+                caught(|| drop(prior)),
+                "replaced pan-zoom sequence retirement",
+            );
+        }
         if self.close.withholds_delivery() {
-            if let PanZoomAdmission::Terminal(Some(sequence)) = admission {
+            if let PanZoomAdmission::Terminal(Some(sequence)) = &admission {
                 self.owed_pan_zoom_tickets
                     .borrow_mut()
                     .extend(sequence.take_staged());
             }
+            keep_first(
+                &mut first_panic,
+                caught(|| drop(admission)),
+                "closed pan-zoom admission retirement",
+            );
             keep_first(
                 &mut first_panic,
                 caught(|| drop(hit_test_fn)),
@@ -2305,12 +2445,15 @@ impl GestureBinding {
         // a pinch's translation (ADR-0217 §4) and must not carry the session
         // to whatever lies under it. Accepted consumption stays with its
         // exact owner across rebuilds.
-        let mut fresh = HitTestResult::new();
+        let mut answer = None;
         keep_first(
             &mut first_panic,
-            caught(|| fresh = hit_test_fn(position)),
+            caught(|| answer = Some(hit_test_fn(position))),
             "native fresh observation geometry",
         );
+        let fresh = answer.map_or_else(HitTestResult::new, |hit| {
+            hit.into_path_retiring(&mut first_panic)
+        });
         keep_first(
             &mut first_panic,
             self.dispatch_ephemeral(event, &fresh),
@@ -2321,18 +2464,25 @@ impl GestureBinding {
             PanZoomAdmission::Terminal(Some(sequence)) => {
                 sequence.path().unwrap_or_else(|| fresh.clone())
             }
-            PanZoomAdmission::Terminal(None) | PanZoomAdmission::Refused => fresh,
+            PanZoomAdmission::Terminal(None) | PanZoomAdmission::Refused => fresh.clone(),
         };
         // Borrowed admission callbacks need the failure policy, while
         // this delivery keeps custody of the authoritative payload.
         let preserving_failure = Cell::new(first_panic.is_held());
         let pointer = *gesture.pointer();
         if self.close.withholds_delivery() {
-            if let PanZoomAdmission::Terminal(Some(sequence)) = admission {
+            if let PanZoomAdmission::Terminal(Some(sequence)) = &admission {
                 self.owed_pan_zoom_tickets
                     .borrow_mut()
                     .extend(sequence.take_staged());
             }
+            keep_first(
+                &mut first_panic,
+                caught(|| drop(admission)),
+                "closed pan-zoom admission retirement",
+            );
+            path.retire_metadata(&mut first_panic);
+            fresh.retire_metadata(&mut first_panic);
             first_panic.resume();
             return;
         }
@@ -2462,6 +2612,13 @@ impl GestureBinding {
             &mut first_panic,
             claim,
             "pan-zoom claim after pointer dispatch",
+        );
+        path.retire_metadata(&mut first_panic);
+        fresh.retire_metadata(&mut first_panic);
+        keep_first(
+            &mut first_panic,
+            caught(|| drop(admission)),
+            "pan-zoom admission retirement",
         );
         first_panic.resume();
     }
@@ -2907,21 +3064,7 @@ impl GestureBinding {
         let Some(token) = token else {
             return FirstPanic::new();
         };
-        match catch(|| {
-            token
-                .lane_handle()
-                .and_then(|handle| handle.release_route(token))
-        }) {
-            Ok(Ok(())) => FirstPanic::new(),
-            Ok(Err(error)) => {
-                tracing::debug!(
-                    ?error,
-                    "cached pointer route not released through the active lane"
-                );
-                FirstPanic::new()
-            }
-            Err(panic) => FirstPanic::from(panic),
-        }
+        token.retire_route_capturing_panic()
     }
 
     /// Retire staged pan-zoom tickets while delivery is open, parking any
@@ -2949,12 +3092,18 @@ impl GestureBinding {
         sequences: Vec<Rc<pan_zoom_sequences::PanZoomSequence>>,
         first: &mut FirstPanic,
     ) {
-        self.retire_pan_zoom_tickets(
-            sequences
-                .into_iter()
-                .flat_map(|sequence| sequence.take_staged()),
-            first,
-        );
+        let mut tickets = Vec::new();
+        for sequence in &sequences {
+            tickets.extend(sequence.take_staged());
+        }
+        self.retire_pan_zoom_tickets(tickets, first);
+        for sequence in sequences {
+            keep_first(
+                first,
+                caught(|| drop(sequence)),
+                "pan-zoom sequence retirement",
+            );
+        }
     }
 
     /// Detach and clean every interrupted pointer transaction.

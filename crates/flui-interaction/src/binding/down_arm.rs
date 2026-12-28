@@ -76,7 +76,7 @@ impl GestureBinding {
                         let record = TapContact::build(
                             &self.tap_regions,
                             (&path, &enclosing, cut),
-                            (down.pointer.kind, down.buttons(), position),
+                            (down.pointer.kind, down.buttons(), position, down.press()),
                             || {
                                 self.default_profiles
                                     .snapshot()
@@ -85,8 +85,7 @@ impl GestureBinding {
                             },
                             first_panic,
                         );
-                        let retired = caught(|| drop(enclosing));
-                        keep_first(first_panic, retired, "embedded surface hit metadata");
+                        DownHit::retire_enclosing_metadata(enclosing, first_panic);
                         (path, record)
                     }
                     Err(panic) => {

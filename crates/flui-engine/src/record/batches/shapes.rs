@@ -26,6 +26,31 @@ fn solid_fill_of(paint: &Paint) -> Paint {
     }
 }
 
+/// Whether an arc of the ellipse in `rect` over `sweep_angle` has anything to draw.
+pub(crate) fn arc_draws(rect: Rect<f64>, sweep_angle: f32) -> bool {
+    rect.max.x > rect.min.x && rect.max.y > rect.min.y && sweep_angle != 0.0
+}
+
+/// The arc of the ellipse in `rect` from `start_angle` over `sweep_angle`, both in radians, as
+/// a path: closed through the centre with `use_center`, a segment under its chord as a fill
+/// without it.
+pub(crate) fn arc_path(
+    rect: Rect<f64>,
+    start_angle: f32,
+    sweep_angle: f32,
+    use_center: bool,
+) -> flui_painting::paint::Path {
+    let (start, sweep) = (f64::from(start_angle), f64::from(sweep_angle));
+    if !use_center {
+        return flui_painting::paint::Path::arc(rect, start, sweep);
+    }
+    let mut sector = flui_painting::paint::Path::new();
+    sector.move_to(rect.center());
+    sector.add_arc(rect, start, sweep);
+    sector.close();
+    sector
+}
+
 // Preserve local extents before f32 packing, including reflected geometry.
 pub(super) fn affine_rect_instance(
     segment: &mut DrawSegment,
@@ -121,9 +146,8 @@ fn rect_stroke_ink(rect: Rect<f64>, paint: &Paint) -> Result<(RRect, RRect), Not
         return Err(NotSnapped::Thin);
     }
     if paint.dash_pattern.is_some()
-        || paint.stroke_join == flui_painting::paint::StrokeJoin::Bevel
-        || (paint.stroke_join == flui_painting::paint::StrokeJoin::Miter
-            && paint.stroke_miter_limit < std::f64::consts::SQRT_2)
+        || !(paint.stroke_join == flui_painting::paint::StrokeJoin::Round
+            || super::bands::miters_square_corners(paint))
         || !(rect.width() > width && rect.height() > width)
     {
         return Err(NotSnapped::Shape);
@@ -255,23 +279,7 @@ impl DrawBatcher {
                 if !paint.anti_alias {
                     instance = instance.aliased();
                 }
-                let clip_id = Self::intern_state_clip(target, state);
-                let _ = target
-                    .segment
-                    .rect_batch
-                    .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
-                target.segment.record_run(
-                    DrawRun::Rect(
-                        target.segment.rect_batch.len().saturating_sub(1)
-                            ..target.segment.rect_batch.len(),
-                    ),
-                    state.clip_chain_ref(),
-                );
-                DrawSegment::push_scissor_region(
-                    &mut target.segment.budget,
-                    &mut target.segment.rect_scissors,
-                    state.current_scissor(),
-                );
+                Self::push_rect_instance(target, state, instance);
             } else {
                 // The instanced pipelines blend source-over. Under another mode a
                 // rectangle on the grid is two triangles cut to pixels, which any pass
@@ -463,6 +471,12 @@ impl DrawBatcher {
             {
                 return;
             }
+            if let Some((outer, inner)) = super::bands::mitred_stroke_ring(&rrect, paint) {
+                let placed = state.fit_ring(outer.rect, inner.rect);
+                if Self::try_record_elliptical_ring(target, state, (outer, inner), placed, paint) {
+                    return;
+                }
+            }
             if let Some(width) = super::bands::contour_stroke_width(&rrect, paint)
                 && Self::try_record_elliptical_stroke(target, state, &rrect, width, paint)
             {
@@ -546,22 +560,7 @@ impl DrawBatcher {
             Self::record_elliptical_rect(target, state, instance);
             return;
         }
-        let clip_id = Self::intern_state_clip(target, state);
-        let _ = target
-            .segment
-            .rect_batch
-            .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
-        target.segment.record_run(
-            DrawRun::Rect(
-                target.segment.rect_batch.len().saturating_sub(1)..target.segment.rect_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
-        DrawSegment::push_scissor_region(
-            &mut target.segment.budget,
-            &mut target.segment.rect_scissors,
-            state.current_scissor(),
-        );
+        Self::push_rect_instance(target, state, instance);
     }
 
     /// Record a filled or stroked rounded superellipse (`n = 4` squircle).
@@ -647,6 +646,57 @@ impl DrawBatcher {
         self.draw_path(target, state, &path, paint);
     }
 
+    /// Records the filled ellipse of `radii` about `centre`, both in local units, as a rounded
+    /// box ([`RectInstance::disc`](crate::record::instancing::RectInstance::disc)). The map
+    /// takes the radii in `f64`, so a scale and a radius at opposite ends of `f32` do not
+    /// overflow it; what still does is refused as `context`.
+    fn record_disc(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        centre: Point<f64>,
+        radii: [f64; 2],
+        paint: &Paint,
+        context: &'static str,
+    ) {
+        use crate::{error::GeometryError, record::command_ir::RecordError};
+
+        let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+        let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
+            Ok(affine) => affine,
+            Err(error) => {
+                target
+                    .segment
+                    .budget
+                    .record_error(RecordError::Geometry(error));
+                return;
+            }
+        };
+        if affine.is_empty() {
+            return;
+        }
+        let [rx, ry] = radii;
+        let columns = [
+            m.x_axis.x * rx,
+            m.x_axis.y * rx,
+            m.y_axis.x * ry,
+            m.y_axis.y * ry,
+        ];
+        let device = m * glam::dvec4(centre.x, centre.y, 0.0, 1.0);
+        match crate::record::instancing::RectInstance::disc(
+            columns,
+            [device.x, device.y],
+            paint.color,
+        ) {
+            Some(instance) if paint.anti_alias => {
+                Self::push_rect_instance(target, state, instance);
+            }
+            Some(instance) => Self::push_rect_instance(target, state, instance.aliased()),
+            None => target.segment.budget.record_error(RecordError::Geometry(
+                GeometryError::Unrepresentable { context },
+            )),
+        }
+    }
+
     /// Record a filled circle or a stroked circle.
     ///
     /// Shader/gradient fills are dispatched first: when `paint.style` is
@@ -726,124 +776,18 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-            let color = paint.color;
-
             // The instanced path has one pipeline, of `SrcOver`. Another mode draws
             // the path of the shape, whose pipeline is the mode's
             // (`PipelineKey::from_paint`).
             if paint.blend_mode == BlendMode::SrcOver {
-                let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
-                let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
-                    Ok(affine) => affine,
-                    Err(error) => {
-                        target
-                            .segment
-                            .budget
-                            .record_error(crate::record::command_ir::RecordError::Geometry(error));
-                        return;
-                    }
-                };
-                if affine.is_empty() {
-                    return;
-                }
                 let r = f64::from(radius);
-                let origin = m * glam::dvec4(center.x, center.y, 0.0, 1.0);
-                let tx = origin.x as f32;
-                let ty = origin.y as f32;
-                let instance = if state.is_axis_aligned() {
-                    let sx = m.x_axis.x.hypot(m.x_axis.y) as f32;
-                    let sy = m.y_axis.x.hypot(m.y_axis.y) as f32;
-                    if sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0 {
-                        if !(tx.is_finite() && ty.is_finite()) {
-                            target.segment.budget.record_error(
-                                crate::record::command_ir::RecordError::Geometry(
-                                    crate::error::GeometryError::Unrepresentable {
-                                        context: "circle affine packing",
-                                    },
-                                ),
-                            );
-                            return;
-                        }
-                        crate::record::instancing::CircleInstance::new(
-                            Point::new(origin.x, origin.y),
-                            radius,
-                            color,
-                            [sx, sy],
-                        )
-                    } else {
-                        let linear_cols = [
-                            (m.x_axis.x * r) as f32,
-                            (m.x_axis.y * r) as f32,
-                            (m.y_axis.x * r) as f32,
-                            (m.y_axis.y * r) as f32,
-                        ];
-                        if !(linear_cols.iter().all(|v| v.is_finite())
-                            && tx.is_finite()
-                            && ty.is_finite())
-                        {
-                            target.segment.budget.record_error(
-                                crate::record::command_ir::RecordError::Geometry(
-                                    crate::error::GeometryError::Unrepresentable {
-                                        context: "circle affine packing",
-                                    },
-                                ),
-                            );
-                            return;
-                        }
-                        crate::record::instancing::CircleInstance::with_affine_transform(
-                            linear_cols,
-                            color,
-                            [tx, ty],
-                        )
-                    }
-                } else {
-                    // Affine instanced path: rotated/skewed SrcOver circle.
-                    //
-                    // Encode the circle as a unit sphere (radius=1, center=origin) with
-                    // the full affine M_world * r baked into the linear columns in f64
-                    // before f32 conversion so extreme opposite scale/extent factors do
-                    // not prematurely overflow or underflow.
-                    let linear_cols = [
-                        (m.x_axis.x * r) as f32,
-                        (m.x_axis.y * r) as f32,
-                        (m.y_axis.x * r) as f32,
-                        (m.y_axis.y * r) as f32,
-                    ];
-                    if !(linear_cols.iter().all(|v| v.is_finite())
-                        && tx.is_finite()
-                        && ty.is_finite())
-                    {
-                        target.segment.budget.record_error(
-                            crate::record::command_ir::RecordError::Geometry(
-                                crate::error::GeometryError::Unrepresentable {
-                                    context: "circle affine packing",
-                                },
-                            ),
-                        );
-                        return;
-                    }
-                    crate::record::instancing::CircleInstance::with_affine_transform(
-                        linear_cols,
-                        color,
-                        [tx, ty],
-                    )
-                };
-                let clip_id = Self::intern_state_clip(target, state);
-                let _ = target
-                    .segment
-                    .circle_batch
-                    .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
-                target.segment.record_run(
-                    DrawRun::Circle(
-                        target.segment.circle_batch.len().saturating_sub(1)
-                            ..target.segment.circle_batch.len(),
-                    ),
-                    state.clip_chain_ref(),
-                );
-                DrawSegment::push_scissor_region(
-                    &mut target.segment.budget,
-                    &mut target.segment.circle_scissors,
-                    state.current_scissor(),
+                Self::record_disc(
+                    target,
+                    state,
+                    center,
+                    [r, r],
+                    paint,
+                    "circle affine packing",
                 );
             } else {
                 let path = flui_painting::paint::Path::circle(center, f64::from(radius));
@@ -857,20 +801,9 @@ impl DrawBatcher {
 
     /// Record a filled or stroked oval (ellipse).
     ///
-    /// SrcOver filled ovals are routed through the affine instanced circle path:
-    /// an ellipse with semi-axes `(rx, ry)` is a unit circle scaled by `diag(rx, ry)`
-    /// in local space, so the combined affine is `M_world * diag(rx, ry)` — exactly
-    /// what `CircleInstance::with_affine_transform` encodes. The fragment evaluates
-    /// `length(unit_pos) - 1.0` on the resulting oriented ellipse; `fwidth` gives
-    /// ~1-device-px AA for circles and moderate-aspect ellipses. (At extreme aspect
-    /// ratios the unit-circle SDF is not the true Euclidean distance to the ellipse,
-    /// so the AA band at the thin tips is slightly wider than 1px — same limitation
-    /// as `rect_instanced`; acceptable for UI shapes.)
-    ///
-    /// Stroked ovals, non-SrcOver fills and those a gradient paints are the
-    /// oval's path ([`Self::draw_path`]).
-    ///
-    /// Instanced ovals keep their recorded position in the ordered run stream.
+    /// A `SrcOver` fill is one rounded box whose radius is half its side ([`Self::record_disc`]);
+    /// a stroke, another mode's fill and one a gradient paints are the oval's path
+    /// ([`Self::draw_path`]).
     pub(crate) fn draw_oval(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -937,65 +870,13 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill && paint.blend_mode == BlendMode::SrcOver {
-            // Instanced affine SDF path: encode the ellipse as a unit circle under
-            // M_world * diag(rx, ry) in f64 before f32 packing so extreme opposite
-            // scale/extent factors do not prematurely underflow or overflow in f32.
-            let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
-            let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
-                Ok(affine) => affine,
-                Err(error) => {
-                    target
-                        .segment
-                        .budget
-                        .record_error(crate::record::command_ir::RecordError::Geometry(error));
-                    return;
-                }
-            };
-            if affine.is_empty() {
-                return;
-            }
-            let linear_cols = [
-                (m.x_axis.x * rx) as f32,
-                (m.x_axis.y * rx) as f32,
-                (m.y_axis.x * ry) as f32,
-                (m.y_axis.y * ry) as f32,
-            ];
-            let origin = m * glam::dvec4(center.x, center.y, 0.0, 1.0);
-            let tx = origin.x as f32;
-            let ty = origin.y as f32;
-            if !(linear_cols.iter().all(|v| v.is_finite()) && tx.is_finite() && ty.is_finite()) {
-                target.segment.budget.record_error(
-                    crate::record::command_ir::RecordError::Geometry(
-                        crate::error::GeometryError::Unrepresentable {
-                            context: "oval affine packing",
-                        },
-                    ),
-                );
-                return;
-            }
-
-            let clip_id = Self::intern_state_clip(target, state);
-            let instance = crate::record::instancing::CircleInstance::with_affine_transform(
-                linear_cols,
-                color,
-                [tx, ty],
-            )
-            .with_clip_id(clip_id);
-            let _ = target
-                .segment
-                .circle_batch
-                .add_budgeted(&mut target.segment.budget, instance);
-            target.segment.record_run(
-                DrawRun::Circle(
-                    target.segment.circle_batch.len().saturating_sub(1)
-                        ..target.segment.circle_batch.len(),
-                ),
-                state.clip_chain_ref(),
-            );
-            DrawSegment::push_scissor_region(
-                &mut target.segment.budget,
-                &mut target.segment.circle_scissors,
-                state.current_scissor(),
+            Self::record_disc(
+                target,
+                state,
+                center,
+                [rx, ry],
+                paint,
+                "oval affine packing",
             );
         } else if paint.style == PaintStyle::Fill {
             let path = flui_painting::paint::Path::oval(rect);
@@ -1012,9 +893,9 @@ impl DrawBatcher {
     /// else an `EllipticalRectInstance` ring when the inner shape nests in the
     /// outer one. A concentric band the `RectInstance` refuses (fitted sides
     /// of unequal width, sides too thin to stay apart), a gradient and any
-    /// other ring are the ring's path ([`super::rings::ring_path`]), filled whatever
-    /// the paint's style. The two shapes' bounds go through the grid as a ring (ADR-0425 §4); the
-    /// corner curves stay as recorded.
+    /// other ring are the ring's path ([`super::rings::ring_path`]). The two shapes' bounds go
+    /// through the grid as a ring (ADR-0425 §4); the corner curves stay as recorded. A stroke and a
+    /// mask blur never come here: the painter draws them as paths ([`super::rings::stroked_or_blurred_ring`]).
     pub(crate) fn draw_drrect(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -1119,23 +1000,13 @@ impl DrawBatcher {
                 ));
             return;
         }
-        if !(rect.max.x > rect.min.x && rect.max.y > rect.min.y) || sweep_angle == 0.0 {
+        if !arc_draws(rect, sweep_angle) {
             return;
         }
 
-        let path = || {
-            let (start, sweep) = (f64::from(start_angle), f64::from(sweep_angle));
-            if !use_center {
-                return flui_painting::paint::Path::arc(rect, start, sweep);
-            }
-            let mut sector = flui_painting::paint::Path::new();
-            sector.move_to(rect.center());
-            sector.add_arc(rect, start, sweep);
-            sector.close();
-            sector
-        };
+        let path = || arc_path(rect, start_angle, sweep_angle, use_center);
         // No instanced arc carries a shader: a gradient paints the path's fill
-        // or stroke, whatever the blend mode.
+        // or stroke, whatever the blend mode. The painter draws a mask blur as the path.
         if Self::shades_with_gradient_pipeline(paint) {
             self.draw_path(target, state, &path(), paint);
             return;

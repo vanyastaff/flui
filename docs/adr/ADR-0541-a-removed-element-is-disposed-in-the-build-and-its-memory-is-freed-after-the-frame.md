@@ -1,6 +1,6 @@
 # ADR-0541: A removed element is disposed in the build that drops it, and its memory is freed after the frame
 
-- **Status:** Accepted (2026-12-25)
+- **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-25
 - **Related:** [ADR-0040](ADR-0040-tree-observation-seam.md) §4 (an un-keyed removal unmounts inline and is
   observed there, which this record keeps);
@@ -9,8 +9,11 @@
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) §3 (every withdrawn
   value is destroyed, each destructor under containment);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (no borrow is held while user code
-  runs); [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md)
+  runs); [ADR-0343](ADR-0343-the-owner-promises-turn-deadlines-and-the-window-states-user-placement.md) §1 (the
+  turn deadline the portions run at); [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md)
   §1 (a runtime with frames is left to its frames, which this record keeps for everything it serves)
+- **Revised:** 2026-12-28: §3 hands the portions out through the turn deadline every loop already serves (ADR-0343
+  §1) in place of a position of their own in each loop, and the budget is a setting of the runtime.
 - **Sources:** `flutter/flutter@3.50.4`, `v8/v8@f9ea745002cc` (Oilpan), `defer-drop` 1.3.0
 
 ## Context and problem statement
@@ -110,12 +113,12 @@ pub struct Retired<T> { /* values in the order they left */ }
 
 impl<T> Retired<T> {
     pub fn push(&mut self, value: T);
-    /// Puts `group`, in its order, before the values pushed since `mark` (§5).
-    /// Values may have been taken since `mark`; then the group goes to the end that is left.
-    pub fn insert_at(&mut self, mark: RetiredMark, group: Vec<T>);
+    pub fn append(&mut self, values: &mut Vec<T>);
     pub fn mark(&self) -> RetiredMark;
-    /// Moves up to `count` of the newest into `batch`, for the caller to destroy.
-    pub fn take_into(&mut self, count: NonZeroUsize, batch: &mut Vec<T>);
+    /// Puts the values added since `late` before every other of the pass, and ends the pass (§5).
+    pub fn end_pass(&mut self, late: RetiredMark);
+    /// Hands out the newest, for the caller to destroy.
+    pub fn take_newest(&mut self) -> Option<T>;
     pub fn len(&self) -> usize;
 }
 ```
@@ -135,7 +138,7 @@ in `did_unmount_render_object`, and the documentation of `View` and `RenderObjec
 
 ### §3 When it is freed
 
-Freeing is an operation of its own, which every runner calls:
+Freeing is an operation of its own, which every host's loop hands out:
 
 ```rust
 // flui-runtime
@@ -143,34 +146,48 @@ pub enum FreeBudget { Time(Duration), Values(NonZeroUsize) }
 pub enum Freed { All, Waiting }
 
 impl UiRuntime {
-    pub fn free_retired(&mut self, budget: FreeBudget) -> Freed;
+    pub fn set_free_budget(&self, budget: FreeBudget);
+    pub fn free_retired(&mut self) -> Freed;
+    pub fn has_retired(&self) -> bool;
 }
+impl OwnerHost { pub fn runtimes_to_free(&self) -> Result<Vec<UiRuntimeId>, DispatchError>; }
+// RuntimeOperation::FreeRetired
 ```
 
-- **Trigger.** A runner calls it at the end of each operation that can remove an element: a pump whatever its
-  outcome (painted, idle, failed or deferred), a turn without a frame, a detach. After a painted frame, that
-  is after the scene is handed to the sink.
-- **More to free.** On `Waiting` the runner asks its loop for a freeing turn. This is a new position of
-  `flui-native`'s loop beside `on_wake`, on every backend and headless: it runs when no input and no frame
-  waits. On Win32 that is once the message queue is empty, since posted messages are taken before input; on
-  the web it is a task of the page, since a microtask that posts another runs before any input. The turn calls
-  `free_retired` and delivers nothing else: it requests no redraw, sets no `needs_redraw` and does not reach
+- **Trigger.** Each operation that can remove an element frees a portion at its end: a pump whatever its
+  outcome (painted, idle, failed or deferred) and a turn without a frame. After a painted frame, that
+  is after the scene is handed to the sink. This first portion runs inside the turn, before the turn reads its
+  deadlines and answers who waits for it to settle, so a frame that a destructor asks for counts in both. Values
+  that still wait keep no runtime unsettled: a destructor of a later portion that asks for a frame wakes the
+  runtime as any other request does.
+- **More to free.** A pump that leaves values asks for a turn of the owner that carries no frame
+  (`RuntimeHostServices::with_owner_turn`). Every such turn delivers `RuntimeOperation::FreeRetired` to each
+  runtime `runtimes_to_free` names, and plans the turn after it: while values wait, the turn deadline of the loop
+  (ADR-0343 §1) is one instant right after the last portion, which stands however often the loop asks. An answer
+  of "now" would never be due for a loop that reads its clock before it asks, as those of Android and the modal
+  loops of Win32 do. A turn that finds another operation under way (the code of a runtime runs the loop, in a
+  modal loop of the system) or work carried over frees nothing and plans the next one 16 ms later, whether or not
+  it sees values waiting: a portion queued there would run ahead of the input behind it, and what a runtime in use
+  holds is not known until its code returns.
+  So the loop of each backend orders the portions by the rule it already has for that deadline: Win32 asks
+  for it once the message queue is empty, X11, Wayland and Android before they wait and serve it after the events
+  they read, AppKit, UIKit and the web through a timer, which runs behind the input that waits. The operation
+  calls `free_retired` and nothing else: it requests no redraw, sets no `needs_redraw` and does not reach
   `FrameWait` or `withhold_frames`, so jobs, tasks and timers of a visible window still wait for its frames
   (ADR-0507 §1).
 - **Order.** A portion takes from the element queue until it is empty, then from the render objects.
-- **Budget.** Runners pass one constant, `FreeBudget::Time` of 2 ms, read from the monotonic clock of the
+- **Budget.** 2 ms for each operation unless a host sets another, read from the monotonic clock of the
   process every 64 values and not from the runtime's clock, which a test may hold still.
 - **Bound.** An operation that ends with more than 65 536 values waiting in a tree frees down to that number
   whatever the budget. An application that removes faster than it frees slows down instead of growing.
 - **Text.** The portion that empties a pipeline's queue trims its text context: the trim after layout ran
   while the hidden rows still held their paragraphs.
 
-A batch is moved out of its owner and destroyed with no borrow of either tree held.
+A value is taken out of its owner and destroyed with no borrow of either tree held, before the next is taken.
 
-`flui_testing`'s `HeadlessHost` calls `free_retired` with a budget of values until it answers `All`, at the end
-of the turn that `pump` and `pump_past_failures` share, and before it raises a failure. A test sees no value
-waiting, and a scenario's heap counts stay those of the whole removal. A test of the freeing turns sets the
-budget and takes them one at a time.
+`flui_testing`'s `HeadlessHost` and `flui_app::testing`'s `HeadlessRun` set a budget of everything, so a pump
+frees all of it. A test sees no value waiting, and a scenario's heap counts stay those of the whole removal. A test
+of the portions sets the budget and takes them one at a time.
 
 The close of a presentation, the drop of its owners and a memory-pressure notice free everything that waits.
 
@@ -179,12 +196,15 @@ The close of a presentation, the drop of its owners and a memory-pressure notice
 - A panic of `dispose`, of a hook or of a render object's `detach` is recorded in the build. A panic of a destructor of
   the `State` or of a value it published goes on out of the removal once the subtree has left, the first of
   several, and each of them drops under `FirstPanic::retire`.
-- A late destructor runs under `FirstPanic::retire`, one value at a time. The rest of the batch is destroyed,
-  and the first panic is reported at once through `UiRuntime::report_contained_panic`, with the type of the
-  view or render object that raised it. It does not join the build's recovered panics, which the next frame
-  discards. It fails no frame and stops no reconcile. For a view this is a change: today its panic goes on out
-  of the removal. A render object's is recorded against its element today.
-- At a close the first panic goes on once every value is destroyed.
+- A late destructor runs under `FirstPanic::retire`, one value at a time. The rest of the portion is destroyed,
+  and the first panic of a presentation is reported at once as a contained
+  `FrameFailureKind::DestructorPanic`, with the type of the view or the kind of the render object, which every
+  `FrameFailureDetail` policy tells; the others are logged by that name. It does not join the build's recovered
+  panics, which the next frame discards. It fails no frame and stops no reconcile. For a view this is a change:
+  today its panic goes on out of the removal. A render object's is recorded against its element today.
+- Under test the report is kept, and the host's next pump, or the tester's next verb or end, raises it unless the test takes it
+  (`take_destructor_panics`), as a paint panic is (ADR-0478 §5).
+- At a close the first panic, that of the detach among them, goes on once every value is destroyed.
 
 ### §5 Global keys
 
@@ -205,7 +225,7 @@ nothing can retake it.
 - Bad, because the drop of a value a view captured is no longer in the frame of its removal. The change
   that builds this lists every `Drop` in the workspace reachable from a view or a render object, and moves
   to §1 each that releases something another part of the program can see.
-- Bad, because `flui-native` gains a position in the loop of every backend, and each runner serves it.
+- Good, because no loop gains a position: the portions use the turn deadline that every backend serves already.
 - Bad, because the memory of removed rows is held for some turns more, and a page that replaces another cannot
   reuse it: a page switch gains 8 % one way and nothing the other.
 - Bad, because one value whose own destructor is long (a painter holding a large buffer) still runs whole.
@@ -218,19 +238,24 @@ The change that builds this writes these tests through the public API:
 - a filtered row's `dispose`, `ElementUnmounted` and its state's `Drop` come in that order before the frame's
   paint, and its view's `Drop` after it; a hook whose token the state holds still runs;
 - on a visible window, with a budget of one value, a removal of several takes several freeing turns, and none
-  asks for a frame or marks frames withheld;
-- input that arrives with values waiting is delivered before the next portion;
+  asks for a frame;
+- while a turn of the owner leaves values, the turn deadline of the loop is one instant after it, the same at every
+  question, and none once they are freed; a turn in the middle of another operation plans one a pace later;
 - a removal in a frame that paints nothing, and one by a detach, are freed too;
-- one inline subtree of 3 000 views, with a `GlobalKey` in its middle, is freed with no value destroying more
+- one inline subtree with a `GlobalKey` in its middle is freed with no value destroying more
   than its own;
-- a destructor that panics in a batch leaves the others destroyed, is reported once, and the next frame
+- a destructor that panics in a portion leaves the others destroyed, is reported once, and the next frame
   is shown;
 - a window closed with values waiting destroys them before its owners are gone;
 - an operation never ends with more than the bound waiting;
 - a late destructor that schedules a build, writes a signal or reads the pipeline finds no borrow held.
 
-The last is held by its test, not by a type: a batch can still be destroyed inside a borrow. The
-`dashboard_click_filter_*` scenarios hold the count of nodes freed before the scene is handed over: 0.
+That the input which waits comes before a portion is the order of each native loop, which no test of its own
+holds: X11, Wayland and Android serve the deadline after the events they read, Win32 on an empty queue, and
+AppKit, UIKit and the web through a timer.
+
+The last of the list is held by its test, not by a type: a taken value can still be destroyed inside a borrow. That nothing is
+freed before the scene is handed over is held by `a_removed_view_is_destroyed_after_the_scene_is_handed_over`.
 
 ## Pros and cons of the options
 

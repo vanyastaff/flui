@@ -329,7 +329,8 @@ impl Canvas {
         });
     }
 
-    /// Draws the difference between two rounded rectangles: a ring, or a border.
+    /// Draws the difference between two rounded rectangles: a ring, or a border. A stroke paint
+    /// follows the contours of both instead.
     ///
     /// The corners of both are fitted to their sides ([`RRect::normalized`]), but for a corner of
     /// `inner` beside a square one, longer than a side of `inner` and no longer than the same

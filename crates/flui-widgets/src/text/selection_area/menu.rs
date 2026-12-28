@@ -231,9 +231,8 @@ impl SelectionModel {
         let selection = self.selection.borrow().clone();
         let on_selection = match (&hit, &selection) {
             (Some(hit), Some(selection)) => {
-                let (start, end) = Self::ordered_ends(&ordered, selection);
-                Self::compare(&ordered, start, &hit.at).is_le()
-                    && Self::compare(&ordered, &hit.at, end).is_le()
+                let (start, end) = ordered.sorted(selection.anchor(), selection.focus());
+                ordered.compare(start, &hit.at).is_le() && ordered.compare(&hit.at, end).is_le()
             }
             _ => false,
         };

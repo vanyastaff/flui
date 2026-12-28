@@ -69,6 +69,9 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<Observed
             FrameFailureKind::PaintPanic { .. } => ObservedKind::Paint,
             FrameFailureKind::DeviceLost { recovery } => ObservedKind::DeviceLost(*recovery),
             FrameFailureKind::GpuFault { fault } => ObservedKind::GpuFault(*fault),
+            FrameFailureKind::DestructorPanic { .. } => {
+                unreachable!("no destructor of a removed value panics here")
+            }
         };
         handler_observed.borrow_mut().push(ObservedFailure {
             address: report.address,

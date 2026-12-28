@@ -71,6 +71,8 @@ mod left_out_children;
 #[path = "mark_wakes.rs"]
 mod mark_wakes;
 mod measured_children;
+#[path = "nan_layout_keys.rs"]
+mod nan_layout_keys;
 
 #[path = "render_inspect_reentry.rs"]
 mod render_inspect_reentry;
@@ -103,7 +105,10 @@ mod paint_reach;
 mod pipeline_scenarios;
 #[path = "presented_placement.rs"]
 mod presented_placement;
+mod presents_to_semantics;
 mod random_edits;
+#[path = "regions_among_children.rs"]
+mod regions_among_children;
 #[path = "render_viewport.rs"]
 mod render_viewport;
 #[path = "resized_scroll_position.rs"]

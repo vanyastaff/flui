@@ -53,7 +53,7 @@ const PRECISION_ERROR_TOLERANCE: f64 = flui_foundation::geometry::PRECISION_ERRO
 /// cache.insert(SliverGeometry::new(100.0, 50.0, 0.0), "measured");
 /// assert_eq!(cache.get(&SliverGeometry::new(100.0, 50.0, 0.0)), Some(&"measured"));
 /// ```
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct SliverGeometry {
     /// Total scrollable extent consumed by this sliver.
@@ -123,6 +123,33 @@ impl Hash for SliverGeometry {
         }
 
         canonical_bits_f64(self.cache_extent).hash(state);
+    }
+}
+
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for SliverGeometry {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        use crate::float_eq::{same, same_opt};
+        same(self.scroll_extent, other.scroll_extent)
+            && same(self.paint_extent, other.paint_extent)
+            && same(self.paint_origin, other.paint_origin)
+            && same(self.layout_extent, other.layout_extent)
+            && same(self.max_paint_extent, other.max_paint_extent)
+            && same(
+                self.max_scroll_obstruction_extent,
+                other.max_scroll_obstruction_extent,
+            )
+            && same_opt(self.cross_axis_extent, other.cross_axis_extent)
+            && same(self.hit_test_extent, other.hit_test_extent)
+            && self.visible == other.visible
+            && self.has_visual_overflow == other.has_visual_overflow
+            && same_opt(
+                self.scroll_offset_correction,
+                other.scroll_offset_correction,
+            )
+            && same(self.cache_extent, other.cache_extent)
     }
 }
 

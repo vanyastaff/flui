@@ -37,7 +37,7 @@ use std::{
 use std::any::TypeId;
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{CreationSite, ElementId, RenderId, ViewKey};
+use flui_foundation::{CreationSite, ElementId, RenderId, Retired, ViewKey};
 use flui_interaction::focus::FocusManager;
 
 use flui_objects::BuildDuringLayoutCell;
@@ -54,6 +54,7 @@ use super::recovered_panic::{
     LifecycleHook, LifecyclePanicHandoff, RecoveredAt, RecoveredPanic, StagedRecoveredPanic,
 };
 use crate::element::child_manager::{ChildManager, ChildManagerRegistry};
+use crate::tree::ElementNode;
 use crate::view::FrameworkError;
 use flui_foundation::RebuildReasons;
 use rustc_hash::FxHashMap;
@@ -161,6 +162,9 @@ pub struct ElementOwner<'a> {
     /// Carries `(id, depth)` so finalization can unmount deepest first
     /// — parents must wait for children to detach.
     pub(crate) inactive_elements: &'a mut Vec<InactiveElement>,
+
+    /// Where an element goes once it has left the tree, to be freed after the frame.
+    pub(crate) retired: &'a mut Retired<ElementNode>,
 
     /// Pending `did_change_dependencies` dispatch set. Populated by
     /// [`InheritedBehavior::on_view_updated`](crate::element::InheritedBehavior)

@@ -22,7 +22,7 @@ use flui_engine::{
     },
     surface::SurfaceState,
 };
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_foundation::{
     DebugOverlays, FrameEpoch, FrameLatency, FrameStamp, PopupId, PresentationAddress,
     SurfaceGeneration,
@@ -519,7 +519,7 @@ impl RasterHost {
     pub(super) fn take_popups_left_out(
         &mut self,
         address: PresentationAddress,
-    ) -> Option<Box<dyn std::any::Any + Send>> {
+    ) -> Option<CaughtPanic> {
         let placed = self.placed.as_ref()?;
         let mut first = FirstPanic::new();
         for popup in placed
@@ -530,11 +530,11 @@ impl RasterHost {
             let left_out = popup
                 .slot
                 .and_then(|slot| placed.sender.take_left_out_panic(slot));
-            if let Some(payload) = left_out {
-                first.record(payload);
+            if let Some(caught) = left_out {
+                first.absorb(FirstPanic::from(caught));
             }
         }
-        first.into_payload()
+        first.into_caught()
     }
 
     /// When a popup of `address`'s window is drawn again.

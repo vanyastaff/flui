@@ -45,8 +45,13 @@ pub(crate) const MAX_REPLY: usize = 16 << 20;
 /// budget that saturated (an input sequence of endless pauses) still names an instant.
 pub(crate) const MAX_BUDGET: Duration = Duration::from_mins(24 * 60 + 1);
 
-/// How many events wait for the caller before the oldest are dropped and counted.
-const EVENT_ROOM: usize = 1024;
+/// How many events wait for the caller before the oldest are dropped and counted. A trace being
+/// recorded has [`TRACE_EVENT_ROOM`].
+pub(crate) const EVENT_ROOM: usize = 1024;
+
+/// How many events wait for the trace being recorded. A trace takes them after each command, and an
+/// animating app records a row per frame: one wait of eighteen minutes at 60 frames a second fits.
+pub(crate) const TRACE_EVENT_ROOM: usize = 1 << 16;
 
 /// One request as a transport sends it.
 #[derive(Debug)]
@@ -95,6 +100,9 @@ pub(crate) trait Transport: Send {
     /// The events the app sent since the last take, oldest first, and how many were dropped
     /// because nobody took them.
     fn take_events(&mut self) -> (Vec<Event>, u64);
+
+    /// Keep the newest `room` events until they are taken: [`EVENT_ROOM`] before this says another.
+    fn keep_events_at_most(&mut self, room: usize);
 
     /// Why the conversation ended, once it did, as far as is known without sending: every call
     /// after it fails with this before anything is sent.
@@ -378,16 +386,36 @@ pub(crate) fn parsed_call_repeats(method: &str, params: &Value) -> Option<bool> 
 /// Who takes a connection's events as they come, on the thread that reads them.
 pub(crate) type EventSink = Box<dyn FnMut(Event) + Send>;
 
-/// Events waiting for the caller, the oldest dropped past [`EVENT_ROOM`].
-#[derive(Debug, Default)]
+/// Events waiting for the caller, the oldest dropped past the room for them: [`EVENT_ROOM`], until
+/// [`Self::keep_at_most`] says another.
+#[derive(Debug)]
 pub(crate) struct Events {
     queue: VecDeque<Event>,
     dropped: u64,
+    room: usize,
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            dropped: 0,
+            room: EVENT_ROOM,
+        }
+    }
 }
 
 impl Events {
+    /// Keep the newest `room` events from here on, dropping and counting the older ones.
+    pub(crate) fn keep_at_most(&mut self, room: usize) {
+        self.room = room;
+        let past = self.queue.len().saturating_sub(room);
+        self.queue.drain(..past);
+        self.count_dropped(u64::try_from(past).unwrap_or(u64::MAX));
+    }
+
     pub(crate) fn push(&mut self, event: Event) {
-        if self.queue.len() >= EVENT_ROOM {
+        if self.queue.len() >= self.room {
             self.queue.pop_front();
             self.dropped = self.dropped.saturating_add(1);
         }
