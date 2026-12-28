@@ -29,6 +29,7 @@ pub(crate) mod plan;
 ))]
 pub(crate) mod screen_on;
 pub(crate) mod state;
+pub(crate) mod work_areas;
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod activity;

@@ -2,16 +2,19 @@
 
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
+use flui_foundation::geometry::{Bounds, DevicePixelRatio};
+use flui_foundation::{IdMint, PopupId, PressId};
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::input::keyboard::{KeyPress, KeyState};
 use flui_platform::input::pointer::MotionDelta;
 use flui_platform::{
     Cursor, CursorError, CursorGrab, CursorImage, EventTime, PlatformFailure, PlatformInput,
-    Unsupported, UnsupportedReason,
+    Unsupported, UnsupportedReason, WindowId,
 };
 
 use x11rb::connection::Connection as _;
@@ -26,6 +29,8 @@ use x11rb::protocol::xproto::{
     NotifyMode,
 };
 
+use popups::{HeardPopup, PopupGrab, ServerPress};
+
 use super::decode::{
     Axis, AxisLabel, DeviceChanges, DeviceDescription, HierarchyInfo, ScrollAxis, X11Pointers,
     XiAction, XiEvent, XiMaster, XiSlave, XiTime, valuators,
@@ -33,12 +38,13 @@ use super::decode::{
 use crate::input::assembly::{NativeCancel, NativeClock, NativeSurface, is_device_change};
 use crate::input::availability;
 use crate::input::event_timestamp_ns;
+use crate::input::linux::presses::Presses;
 use crate::input::linux::xkb::{Keyboard, KeymapSource, core_mask_modifiers};
 use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::linux::monotonic;
 use crate::owner::linux::x11::{
-    ForwardedKey, Heard, InputTarget, KeyTypist, LoopInput, LoopText, WindowRef, X11Connection,
-    X11Key,
+    ForwardedKey, Heard, InputTarget, KeyTypist, LoopInput, LoopPopup, LoopText, PopupGrabRefused,
+    WindowRef, X11Connection, X11Key,
 };
 
 use crate::owner::window_delivery::WindowDelivery;
@@ -53,6 +59,41 @@ const XI_LEAST: (u16, u16) = (2, 2);
 enum Delivery {
     Input(PlatformInput),
     Hover(bool),
+    /// Of a popup of the window.
+    PopupInput(PopupId, PlatformInput),
+}
+
+/// Where a surface's input goes: a window's, or one of its popups', through that window.
+struct Place {
+    delivery: Rc<WindowDelivery>,
+    surface: NativeSurface,
+    scale: DevicePixelRatio,
+    popup: Option<PopupId>,
+}
+
+impl Place {
+    /// The window `target`, or its popup `on`.
+    fn new(target: &InputTarget, on: Option<&HeardPopup>) -> Self {
+        Self {
+            delivery: Rc::clone(&target.delivery),
+            surface: on.map_or_else(|| surface_of(target.window), |on| on.surface),
+            scale: target.scale.get(),
+            popup: on.map(|on| on.popup.id),
+        }
+    }
+
+    fn input(&self, input: PlatformInput) -> (Rc<WindowDelivery>, Delivery) {
+        let delivery = match self.popup {
+            Some(popup) => Delivery::PopupInput(popup, input),
+            None => Delivery::Input(input),
+        };
+        (Rc::clone(&self.delivery), delivery)
+    }
+
+    /// Whether the pointer is over the window; a popup's hover is its own.
+    fn hover(&self, hovered: bool) -> Option<(Rc<WindowDelivery>, Delivery)> {
+        (self.popup.is_none()).then(|| (Rc::clone(&self.delivery), Delivery::Hover(hovered)))
+    }
 }
 
 /// The label atoms a pen's valuators are named by.
@@ -93,6 +134,14 @@ struct State {
     pointers: X11Pointers,
     /// The open windows, by their X id.
     windows: FxHashMap<xproto::Window, InputTarget>,
+    /// Their popups, by theirs.
+    popups: FxHashMap<xproto::Window, HeardPopup>,
+    /// Numbers their surfaces.
+    popup_surfaces: IdMint<NonZeroU64>,
+    /// What the server knows the newest presses by.
+    presses: Presses<ServerPress>,
+    /// The cursor each window shows, which a popup it opens shows too.
+    shown: FxHashMap<WindowId, Cursor>,
     keyboard: Option<CoreKeyboard>,
     cursors: Option<x11rb::cursor::Handle>,
     /// The theme's cursors loaded so far.
@@ -159,6 +208,8 @@ pub(crate) struct X11Input {
     /// The pointer a window holds: one at most, as the server grabs it
     /// for one window of the client.
     held: Cell<Option<Held>>,
+    /// The devices a popup holds: one popup at most, as with a window.
+    popup_grab: Cell<Option<PopupGrab>>,
 }
 
 impl std::fmt::Debug for X11Input {
@@ -405,6 +456,10 @@ impl X11Input {
         let state = State {
             pointers: X11Pointers::new(clock),
             windows: FxHashMap::default(),
+            popups: FxHashMap::default(),
+            popup_surfaces: IdMint::default(),
+            presses: Presses::default(),
+            shown: FxHashMap::default(),
             keyboard,
             cursors,
             loaded: FxHashMap::default(),
@@ -424,6 +479,7 @@ impl X11Input {
             keymap_stale: Cell::new(false),
             text,
             held: Cell::new(None),
+            popup_grab: Cell::new(None),
         });
         if xinput {
             input.select_root_events(false);
@@ -568,15 +624,9 @@ impl X11Input {
             let mut out = Vec::new();
             for (surface, input) in changes {
                 match surface {
-                    Some(surface) => out.extend(
-                        state
-                            .windows
-                            .values()
-                            .filter(|target| surface == surface_of(target.window))
-                            .map(|target| {
-                                (Rc::clone(&target.delivery), Delivery::Input(input.clone()))
-                            }),
-                    ),
+                    Some(surface) => {
+                        out.extend(state.place_of(surface).map(|place| place.input(input)));
+                    }
                     None => out.extend(for_every_window(&state.windows, input)),
                 }
             }
@@ -608,64 +658,64 @@ impl X11Input {
     /// What a pointer, touch or gesture event delivers.
     fn pointer_event(
         &self,
-        window: xproto::Window,
-        event: &XiEvent,
+        xid: xproto::Window,
+        event: XiEvent,
     ) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         self.with_state(|state| {
-            let Some(target) = state.windows.get(&window) else {
+            let Some((place, event)) = state.place(xid).zip(state.on_surface(xid, event)) else {
                 return Vec::new();
             };
-            let delivery = Rc::clone(&target.delivery);
-            let decoded =
-                state
-                    .pointers
-                    .event(surface_of(target.window), target.scale.get(), event);
+            let decoded = state.pointers.event(place.surface, place.scale, &event);
+            if let Some(press) = ServerPress::of(&event) {
+                state.presses.name(&decoded.inputs, press);
+            }
             // An enter is heard before the input it starts, a leave after
             // what ends the contact.
             let mut out = Vec::new();
             if decoded.hover == Some(true) {
-                out.push((Rc::clone(&delivery), Delivery::Hover(true)));
+                out.extend(place.hover(true));
             }
             for input in decoded.inputs {
                 // A master's first pinch or swipe makes its touchpad a device.
                 if is_device_change(&input) {
                     out.extend(for_every_window(&state.windows, input));
                 } else {
-                    out.push((Rc::clone(&delivery), Delivery::Input(input)));
+                    out.push(place.input(input));
                 }
             }
             if decoded.hover == Some(false) {
-                out.push((delivery, Delivery::Hover(false)));
+                out.extend(place.hover(false));
             }
             out
         })
     }
 
-    /// What a pointer's motion over `window` delivers: `last`, and the
-    /// motions `passed` it came through in the same turn (the rest of
-    /// its [`Heard`]), as one move.
+    /// What a pointer's motion over the surface of X id `xid` delivers:
+    /// `last`, and the motions `passed` it came through in the same turn
+    /// (the rest of its [`Heard`]), as one move.
     fn pointer_motions(
         &self,
-        window: xproto::Window,
+        xid: xproto::Window,
         passed: &[Event],
         last: XiEvent,
     ) -> Vec<(Rc<WindowDelivery>, Delivery)> {
-        let motions: Vec<XiEvent> = passed
+        let motions = passed
             .iter()
             .filter_map(copied_event)
             .map(|(_, motion)| motion)
-            .chain(std::iter::once(last))
-            .collect();
+            .chain(std::iter::once(last));
         self.with_state(|state| {
-            let Some(target) = state.windows.get(&window) else {
+            let Some(place) = state.place(xid) else {
                 return Vec::new();
             };
-            let delivery = Rc::clone(&target.delivery);
+            let motions: Vec<XiEvent> = motions
+                .filter_map(|motion| state.on_surface(xid, motion))
+                .collect();
             state
                 .pointers
-                .motions(surface_of(target.window), target.scale.get(), &motions)
+                .motions(place.surface, place.scale, &motions)
                 .into_iter()
-                .map(|input| (Rc::clone(&delivery), Delivery::Input(input)))
+                .map(|input| place.input(input))
                 .collect()
         })
     }
@@ -680,7 +730,7 @@ impl X11Input {
         let time = EventTime::from_nanos(event_timestamp_ns());
         let shared = Rc::downgrade(&self.state);
         self.with_state(|input| {
-            let target = input.windows.get(&event.event)?;
+            let target = input.windows.get(&input.window_under(event.event))?;
             let window = target.window;
             let delivery = Rc::clone(&target.delivery);
             let core = input.keyboard.as_mut()?;
@@ -994,20 +1044,14 @@ impl X11Input {
         })
     }
 
-    /// Select a window's XInput 2 events: every master device's pointer,
-    /// touch, key and, on XInput 2.4, pinch events.
-    fn select(&self, window: xproto::Window) {
-        if !self.xinput {
-            return;
-        }
+    /// The pointer, touch and, on XInput 2.4, gesture events a surface hears.
+    fn pointer_events(&self) -> Vec<u16> {
         let mut events = vec![
             xinput::MOTION_EVENT,
             xinput::BUTTON_PRESS_EVENT,
             xinput::BUTTON_RELEASE_EVENT,
             xinput::ENTER_EVENT,
             xinput::LEAVE_EVENT,
-            xinput::KEY_PRESS_EVENT,
-            xinput::KEY_RELEASE_EVENT,
             xinput::TOUCH_BEGIN_EVENT,
             xinput::TOUCH_UPDATE_EVENT,
             xinput::TOUCH_END_EVENT,
@@ -1022,6 +1066,17 @@ impl X11Input {
                 xinput::GESTURE_SWIPE_END_EVENT,
             ]);
         }
+        events
+    }
+
+    /// Select the XInput 2 events of a window or a popup: its pointers' and
+    /// its keys', of every master device.
+    fn select(&self, window: xproto::Window) {
+        if !self.xinput {
+            return;
+        }
+        let mut events = self.pointer_events();
+        events.extend([xinput::KEY_PRESS_EVENT, xinput::KEY_RELEASE_EVENT]);
         let selected = self.connection.xcb().xinput_xi_select_events(
             window,
             &[xinput::EventMask {
@@ -1105,6 +1160,9 @@ fn deliver(deliveries: Vec<(Rc<WindowDelivery>, Delivery)>) {
                 delivery.dispatch_input(input);
             }
             Delivery::Hover(hovered) => delivery.report_hover(hovered),
+            Delivery::PopupInput(popup, input) => {
+                delivery.dispatch_popup_input(popup, input);
+            }
         });
     }
     failure.resume();
@@ -1177,12 +1235,29 @@ impl LoopInput for X11Input {
                     NativeCancel::FocusLost,
                     time,
                 ));
+                state.shown.remove(&window.id);
                 return state.windows.remove(&window.xid);
             }
             None
         });
         // The entry goes outside the borrow: it holds the delivery.
         drop(removed);
+    }
+
+    fn popup_opened(
+        &self,
+        popup: LoopPopup,
+        opened_by: Option<PressId>,
+    ) -> Result<(), PopupGrabRefused> {
+        self.hear_popup(popup, opened_by)
+    }
+
+    fn popup_placed(&self, xid: xproto::Window, page: Bounds<i32>) {
+        self.move_popup_page(xid, page);
+    }
+
+    fn popup_closed(&self, xid: xproto::Window) {
+        self.forget_popup(xid);
     }
 
     fn pointer_taken(&self, window: xproto::Window) {
@@ -1294,9 +1369,10 @@ impl LoopInput for X11Input {
                     ) {
                         // The keys the window holds are typed before
                         // the press that may move its caret.
-                        self.text.pointer_pressed(window);
+                        let typed = self.with_state(|state| state.window_under(window));
+                        self.text.pointer_pressed(typed);
                     }
-                    self.pointer_event(window, &xi)
+                    self.pointer_event(window, xi)
                 }
                 None => return false,
             },
@@ -1315,7 +1391,7 @@ impl LoopInput for X11Input {
             return true;
         }
         let deliveries = if run.passed().is_empty() {
-            self.pointer_event(window, &last)
+            self.pointer_event(window, last)
         } else {
             self.pointer_motions(window, run.passed(), last)
         };
@@ -1347,15 +1423,20 @@ impl LoopInput for X11Input {
                     UnsupportedReason::NoWindow,
                 )));
             }
-            match cursor {
-                Cursor::Icon(icon) => state.theme_cursor(&self.connection, *icon),
-                Cursor::Hidden => state.blank_cursor(&self.connection),
-                Cursor::Image(image) => state.image_cursor(&self.connection, image),
-            }
+            state.native_cursor(&self.connection, cursor)
         })?;
         let xcb = self.connection.xcb();
-        xcb.change_window_attributes(window.xid, &ChangeWindowAttributesAux::new().cursor(native))
-            .map_err(|error| CursorError::failed(error.to_string()))?;
+        let surfaces = self.with_state(|state| {
+            state.shown.insert(window.id, cursor.clone());
+            let popups = (state.popups.values()).filter(|heard| heard.popup.window == window);
+            std::iter::once(window.xid)
+                .chain(popups.map(|heard| heard.popup.xid))
+                .collect::<Vec<_>>()
+        });
+        for surface in surfaces {
+            xcb.change_window_attributes(surface, &ChangeWindowAttributesAux::new().cursor(native))
+                .map_err(|error| CursorError::failed(error.to_string()))?;
+        }
         xcb.flush()
             .map_err(|error| CursorError::failed(error.to_string()))
     }
@@ -1375,6 +1456,9 @@ impl LoopInput for X11Input {
             CursorGrab::Locked => true,
         };
         let failed = |message: String| PlatformFailure::Failed { message };
+        if self.popup_grab.get().is_some() {
+            return Err(failed("a menu holds the pointer".to_owned()));
+        }
         let cursor = if locked {
             self.with_state(|state| state.blank_cursor(&self.connection))
                 .map_err(|error| failed(error.to_string()))?
@@ -1450,5 +1534,6 @@ impl LoopInput for X11Input {
 }
 
 mod cursors;
+mod popups;
 #[cfg(test)]
 mod tests;

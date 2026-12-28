@@ -28,12 +28,12 @@ use crate::input::assembly::{
     NativeDevice, NativeReading, NativeSurface, NativeTime, PenAngles, RawSensors, ReadingAction,
     ReadingTime, ScrollPhases, ScrollReading, SwipeReading, decode, framed, is_device_change,
 };
+use crate::input::linux::presses::Presses;
 use crate::input::scroll::{DetentSteps, WheelAmount, wheel_step};
 
 mod presses;
 
 pub use presses::NamedPress;
-use presses::Presses;
 
 /// The cursor of a pointer device.
 pub const MOUSE: NativeContact = NativeContact(u64::MAX);
@@ -701,7 +701,7 @@ pub struct SeatAssembly {
     /// popup, whose surface has room for its shadow.
     corners: Vec<(NativeSurface, (f64, f64))>,
     /// What the compositor knows the newest presses by.
-    presses: Presses,
+    presses: Presses<NamedPress>,
 }
 
 /// The output of one wire event.
@@ -799,7 +799,7 @@ impl SeatAssembly {
                 Out::new()
             }
             SeatEvent::SeatRemoved(seat) => {
-                self.presses.seat_gone(seat);
+                self.presses.retain(|named| named.seat != seat);
                 self.modifiers.retain(|(held, _)| *held != seat);
                 // Each removal drops the device from the seats, so the next
                 // device of the seat is the first left.

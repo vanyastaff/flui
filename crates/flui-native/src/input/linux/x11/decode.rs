@@ -768,6 +768,22 @@ impl X11Pointers {
         self.contacts.cancel_surface(surface, time, reason)
     }
 
+    /// Whether the contact `event` is of is pressed on `surface`.
+    pub fn is_pressed(&self, surface: NativeSurface, event: &XiEvent) -> bool {
+        self.target_of(event).is_some_and(|target| {
+            let buttons = (self.contacts).buttons(surface, Some(target.device), target.contact);
+            buttons.is_some_and(|buttons| !buttons.is_empty())
+        })
+    }
+
+    /// Whether the contact `event` is of entered `surface` and did not leave it.
+    pub fn is_over(&self, surface: NativeSurface, event: &XiEvent) -> bool {
+        (self.target_of(event)).is_some_and(|target| {
+            self.inside
+                .contains(&(surface, target.device, target.contact))
+        })
+    }
+
     /// The contact `event` moves: a pen's own, a touch, or its master's
     /// cursor. `None` for a device the server has not listed, and for a
     /// touch screen's crossing, which is no contact.

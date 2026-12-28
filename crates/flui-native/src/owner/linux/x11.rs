@@ -85,8 +85,9 @@ use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
 use std::sync::{Arc, Weak};
 
-use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::geometry::{Bounds, DevicePixelRatio};
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{PopupId, PressId};
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
     DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
@@ -456,6 +457,27 @@ pub(crate) trait LoopInput: KeyTypist {
     /// `window` closed: nothing is delivered to it any more.
     fn window_closed(&self, window: WindowRef);
 
+    /// `popup` is on the screen: its input is selected and delivered through its window from now
+    /// on. One a press opened takes the pointer and the keyboard at the time of that press, from
+    /// whatever else of the application held them; one no press the input still knows opened
+    /// takes nothing.
+    ///
+    /// # Errors
+    /// [`PopupGrabRefused`] when the server gives them to nobody new. The popup takes nothing then,
+    /// and is still told of until [`Self::popup_closed`].
+    fn popup_opened(
+        &self,
+        popup: LoopPopup,
+        opened_by: Option<PressId>,
+    ) -> Result<(), PopupGrabRefused>;
+
+    /// The page of the popup of X id `xid` is at `page` of its window now.
+    fn popup_placed(&self, xid: xproto::Window, page: Bounds<i32>);
+
+    /// The popup of X id `xid` goes: nothing is delivered to it any more, and what it holds of the
+    /// pointer and the keyboard is let go of.
+    fn popup_closed(&self, xid: xproto::Window);
+
     /// An event the server sent, other than a pointer's motion; `true` when
     /// it was input's alone, `false` when the windows hear it too (a focus
     /// change the input also follows).
@@ -635,6 +657,26 @@ pub(crate) struct InputTarget {
     pub(crate) delivery: Rc<WindowDelivery>,
     pub(crate) scale: WindowScale,
 }
+
+/// A popup of a window as the input hears it (ADR-0536 §6): what the pointers do on its X window
+/// is the popup's input, and the keys the server reports there are its window's.
+#[derive(Debug, Clone)]
+pub(crate) struct LoopPopup {
+    /// The window it is of.
+    pub(crate) window: WindowRef,
+    pub(crate) id: PopupId,
+    pub(crate) xid: xproto::Window,
+    /// Where on its X window the page is, in device pixels: the shadow around it takes no input.
+    pub(crate) page: Bounds<i32>,
+    /// Set by the input as a press lands outside every window of the application while the popup
+    /// holds the pointer. The window takes the popup away at the turn's read.
+    pub(crate) pressed_outside: Rc<Cell<bool>>,
+}
+
+/// The server refused a popup the grab its press asked for: another client holds the pointer or
+/// the keyboard, or took them since the press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PopupGrabRefused;
 
 /// A window's scale (device pixels per logical pixel) as the window last
 /// read it, which its input, drag and text features read positions with on
