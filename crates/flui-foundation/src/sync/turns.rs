@@ -175,17 +175,14 @@ impl Task {
     /// Give the turn to the thread the policy picks, and wait for the next
     /// turn of this one.
     fn pass_on(&self, mut state: MutexGuard<'_, State>) {
-        match state.pick() {
-            Some(next) => {
-                if next != self.id {
-                    state.tasks[next].turn.notify_one();
-                }
+        if let Some(next) = state.pick() {
+            if next != self.id {
+                state.tasks[next].turn.notify_one();
             }
-            None => {
-                let threads = state.describe();
-                self.run
-                    .stop(state, format!("no thread can go on: {threads}"));
-            }
+        } else {
+            let threads = state.describe();
+            self.run
+                .stop(state, format!("no thread can go on: {threads}"));
         }
         self.await_turn(state);
     }
@@ -209,20 +206,17 @@ impl Drop for Turns {
         let Task { run, id } = &self.0;
         let mut state = run.state.lock();
         state.end(*id);
-        match state.pick() {
-            Some(next) => {
-                state.tasks[next].turn.notify_one();
+        if let Some(next) = state.pick() {
+            state.tasks[next].turn.notify_one();
+        } else {
+            let has_ended = |task: &Thread| task.status == Status::Ended;
+            if !state.tasks.iter().all(has_ended) {
+                let threads = state.describe();
+                let stuck = format!("no thread can go on: {threads}");
+                state.failure.get_or_insert(stuck);
             }
-            None => {
-                let has_ended = |task: &Thread| task.status == Status::Ended;
-                if !state.tasks.iter().all(has_ended) {
-                    let threads = state.describe();
-                    let stuck = format!("no thread can go on: {threads}");
-                    state.failure.get_or_insert(stuck);
-                }
-                state.is_over = true;
-                run.over.notify_one();
-            }
+            state.is_over = true;
+            run.over.notify_one();
         }
     }
 }

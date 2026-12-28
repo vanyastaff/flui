@@ -88,25 +88,25 @@ fn a_wake_up_lost_before_the_wait_is_found_behind_a_timeout() {
         struct Bell {
             rung: AtomicBool,
             lock: CrossThreadMutex<()>,
-            bell: CrossThreadCondvar,
+            changed: CrossThreadCondvar,
         }
         let bell = Arc::new(Bell {
             rung: AtomicBool::new(false),
             lock: CrossThreadMutex::new(()),
-            bell: CrossThreadCondvar::new(),
+            changed: CrossThreadCondvar::new(),
         });
         let rings = Arc::clone(&bell);
         let ringer = thread::start("ringer", move || {
             let held = sets_under_the_lock.then(|| rings.lock.lock());
             rings.rung.store(true, Ordering::SeqCst);
             drop(held);
-            rings.bell.notify_all();
+            rings.changed.notify_all();
         })
         .expect("it starts");
         let mut held = bell.lock.lock();
         while !bell.rung.load(Ordering::SeqCst) {
             let end = bell
-                .bell
+                .changed
                 .wait_for(&mut held, std::time::Duration::from_secs(1));
             assert_eq!(end, WaitEnd::Woken, "no time passes in a run");
         }
