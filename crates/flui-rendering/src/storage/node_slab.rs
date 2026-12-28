@@ -46,8 +46,8 @@ use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-use flui_foundation::RenderId;
 use flui_foundation::generation::GenSlots;
+use flui_foundation::{PagedVec, RenderId};
 
 use super::node::{RemovedNode, RenderNode};
 
@@ -104,7 +104,7 @@ fn id_at(index: usize, generations: &GenSlots) -> RenderId {
 
 /// Render-node storage. Ids are slot indices with the slot's generation.
 pub(super) struct NodeSlab {
-    slots: Vec<Slot>,
+    slots: PagedVec<Slot>,
     /// Each slot's generation, parallel to `slots`.
     generations: GenSlots,
     free_head: Option<u32>,
@@ -123,16 +123,7 @@ impl std::fmt::Debug for NodeSlab {
 impl NodeSlab {
     pub(super) const fn new() -> Self {
         Self {
-            slots: Vec::new(),
-            generations: GenSlots::new(),
-            free_head: None,
-            len: 0,
-        }
-    }
-
-    pub(super) fn with_capacity(capacity: usize) -> Self {
-        Self {
-            slots: Vec::with_capacity(capacity),
+            slots: PagedVec::new(),
             generations: GenSlots::new(),
             free_head: None,
             len: 0,
@@ -324,8 +315,7 @@ impl NodeSlab {
             slots, generations, ..
         } = self;
         TreeLease {
-            base: slots.as_mut_ptr(),
-            len: slots.len(),
+            slots,
             generations,
             _slab: PhantomData,
         }
@@ -335,8 +325,7 @@ impl NodeSlab {
 /// A layout walk's access to the render tree: resolves ids and hands out nodes one at a time,
 /// with no per-walk collection of the subtree. See the module docs for the invariants.
 pub(crate) struct TreeLease<'a> {
-    base: *mut Slot,
-    len: usize,
+    slots: &'a PagedVec<Slot>,
     /// The slab's ledger, borrowed beside `base` from the lease's exclusive borrow of the slab.
     generations: &'a GenSlots,
     _slab: PhantomData<&'a mut NodeSlab>,
@@ -355,39 +344,16 @@ impl<'tree> TreeLease<'tree> {
     /// The slot `id`'s node occupies, or `None` for a stale id. Answers from the header's
     /// occupancy bit and the ledger, never the state, which an entry up the stack may hold.
     #[inline]
-    fn slot(&self, id: RenderId) -> Option<*mut Slot> {
-        let index = id.index() as usize;
-        if index >= self.len {
-            return None;
-        }
-        // SAFETY: `index < len` keeps the offset inside the allocation `base` came from
-        // (invariants 1 and 2).
-        let slot = unsafe { self.base.add(index) };
-        // SAFETY: a field projection of a slot inside the leased allocation; the occupancy bit is
-        // a header outside the `UnsafeCell` (invariant 4) and nothing writes it while the lease
-        // lives (invariant 1).
-        let occupied = unsafe { (*slot).occupied };
-        names_occupant(occupied, self.generations, id).then_some(slot)
-    }
-
-    /// The in-flight bit of a slot [`Self::slot`] resolved.
-    #[inline]
-    #[expect(
-        clippy::unused_self,
-        reason = "the borrow of the lease is what bounds the header borrow (invariant 1)"
-    )]
-    fn in_flight(&self, slot: *mut Slot) -> &Cell<bool> {
-        // SAFETY: a header field projection of a slot inside the leased allocation (invariant 4),
-        // which stays in place for as long as this borrow of the lease (invariant 1).
-        unsafe { &(*slot).in_flight }
+    fn slot(&self, id: RenderId) -> Option<&'tree Slot> {
+        self.slots
+            .get(id.index() as usize)
+            .filter(|slot| names_occupant(slot.occupied, self.generations, id))
     }
 
     /// The parent of a current id, from its header. Reads no node, so it is sound while the node
     /// (or any other) is entered.
     pub(crate) fn parent(&self, id: RenderId) -> Option<RenderId> {
-        let slot = self.slot(id)?;
-        // SAFETY: a header field projection (invariant 4).
-        unsafe { (*slot).parent.get() }
+        self.slot(id)?.parent.get()
     }
 
     /// Enters `id`: sets its in-flight bit and lends its node until the entry drops.
@@ -398,7 +364,7 @@ impl<'tree> TreeLease<'tree> {
     #[inline]
     pub(crate) fn enter(&self, id: RenderId) -> Result<EnteredNode<'_, 'tree>, EnterRefusal> {
         let slot = self.slot(id).ok_or(EnterRefusal::Missing)?;
-        if self.in_flight(slot).replace(true) {
+        if slot.in_flight.replace(true) {
             return Err(EnterRefusal::InFlight);
         }
         // SAFETY: the state cell is a field projection of a slot inside the leased allocation
@@ -406,18 +372,17 @@ impl<'tree> TreeLease<'tree> {
         // live and no reference into its state exists (invariant 3); the `&mut` to the payload
         // taken here becomes the entry's pointer at once.
         let node = unsafe {
-            let state = UnsafeCell::raw_get(&raw const (*slot).state);
-            match *state {
+            match *slot.state.get() {
                 SlotState::Occupied(ref mut node) => Some(NonNull::from(node)),
                 SlotState::Vacant { .. } | SlotState::Retired => None,
             }
         };
         let Some(node) = node else {
-            self.in_flight(slot).set(false);
+            slot.in_flight.set(false);
             return Err(EnterRefusal::Missing);
         };
         Ok(EnteredNode {
-            lease: self,
+            _lease: PhantomData,
             id,
             slot,
             node,
@@ -426,17 +391,18 @@ impl<'tree> TreeLease<'tree> {
 
     /// Slots in the slab: an upper bound on how many nodes a walk can reach.
     pub(crate) fn capacity(&self) -> usize {
-        self.len
+        self.slots.len()
     }
 }
 
 /// One node entered through a [`TreeLease`]: its slot's in-flight bit is set while this value
 /// lives, and the node is reachable only through it. Dropping it clears the bit, on unwind too.
 pub(crate) struct EnteredNode<'lease, 'tree> {
-    lease: &'lease TreeLease<'tree>,
+    /// The entry lives no longer than the borrow of the lease it was made through.
+    _lease: PhantomData<&'lease TreeLease<'tree>>,
     id: RenderId,
     /// The entered slot, whose in-flight bit the drop clears.
-    slot: *mut Slot,
+    slot: &'tree Slot,
     node: NonNull<RenderNode>,
 }
 
@@ -450,9 +416,7 @@ impl EnteredNode<'_, '_> {
     /// The entered node's parent link, read from the slot this entry holds.
     #[inline]
     pub(crate) fn parent(&self) -> Option<RenderId> {
-        // SAFETY: the slot pointer stays valid while the lease lives (invariant 1), and this
-        // reads a header field through its own projection (invariant 4), apart from the node.
-        unsafe { (*self.slot).parent.get() }
+        self.slot.parent.get()
     }
 
     /// The entered node, shared for as long as this borrow of the entry.
@@ -475,9 +439,9 @@ impl EnteredNode<'_, '_> {
 
 impl Drop for EnteredNode<'_, '_> {
     fn drop(&mut self) {
-        // The slot pointer stays valid while the lease lives (invariant 1) and nothing empties the
-        // slot meanwhile, so the entry clears the bit it set without resolving its id again.
-        self.lease.in_flight(self.slot).set(false);
+        // Nothing empties the slot while the lease lives (invariant 1), so the entry clears the bit
+        // it set without resolving its id again.
+        self.slot.in_flight.set(false);
     }
 }
 

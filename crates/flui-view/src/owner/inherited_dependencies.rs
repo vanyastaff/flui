@@ -12,7 +12,7 @@
 //! element's next build; those of a lifecycle hook stand until it leaves
 //! (ADR-0074 §5.5).
 
-use flui_foundation::{ElementId, SlotKey as _};
+use flui_foundation::{ElementId, PagedVec, SlotKey as _};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::context::DependentRecord;
@@ -89,12 +89,12 @@ pub(super) struct Dependent {
 /// The reads of one element tree.
 #[derive(Debug)]
 pub(crate) struct InheritedDependencies {
-    edges: Vec<Edge>,
+    edges: PagedVec<Edge>,
     /// The first free place of `edges`.
     free: EdgeAt,
     /// Each element's first edge, by its slot. The edge names the element, so a
     /// slot that another element took since is no answer for it (ADR-0313).
-    of_dependent: Vec<EdgeAt>,
+    of_dependent: PagedVec<EdgeAt>,
     /// Only the providers something reads.
     of_provider: FxHashMap<ElementId, ProviderEdges>,
     /// The deactivated elements that had read something: `did_change_dependencies`
@@ -105,9 +105,9 @@ pub(crate) struct InheritedDependencies {
 impl Default for InheritedDependencies {
     fn default() -> Self {
         Self {
-            edges: Vec::new(),
+            edges: PagedVec::new(),
             free: EdgeAt::END,
-            of_dependent: Vec::new(),
+            of_dependent: PagedVec::new(),
             of_provider: FxHashMap::default(),
             inactive: FxHashSet::default(),
         }
@@ -279,8 +279,9 @@ impl InheritedDependencies {
         let read_up_to = self
             .of_dependent
             .iter()
-            .rposition(|&first| first != EdgeAt::END)
-            .map_or(0, |last| last + 1);
+            .rev()
+            .position(|&first| first != EdgeAt::END)
+            .map_or(0, |unread| self.of_dependent.len() - unread);
         self.of_dependent.truncate(read_up_to);
 
         self.edges.shrink_to_fit();
@@ -361,8 +362,8 @@ impl InheritedDependencies {
     /// An edge that names no field yet, last on the list of `provider`.
     fn add_edge(&mut self, dependent: ElementId, provider: Option<ElementId>) -> usize {
         let slot = dependent.slot();
-        if self.of_dependent.len() <= slot {
-            self.of_dependent.resize(slot + 1, EdgeAt::END);
+        while self.of_dependent.len() <= slot {
+            self.of_dependent.push(EdgeAt::END);
         }
         // An element unmounts before its slot is given away.
         debug_assert!(

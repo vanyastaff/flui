@@ -96,16 +96,6 @@ impl RenderTree {
         }
     }
 
-    /// Creates a RenderTree with pre-allocated capacity.
-    #[must_use]
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            nodes: NodeSlab::with_capacity(capacity),
-            input_region_sources: SlotSet::new(),
-            revision: 0,
-        }
-    }
-
     /// A count that names this state of the tree: it grows each time the tree is
     /// opened for writing, so two equal readings promise that no node, link or
     /// geometry changed between them. A reading that grew promises

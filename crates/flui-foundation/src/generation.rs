@@ -30,6 +30,8 @@
 
 use std::num::NonZeroU32;
 
+use crate::PagedVec;
+
 /// The top bit of a packed generational key, reserved for a domain tag. No
 /// [`Generation`] reaches it, so no `GenId`, `ElementId` or `PresentationId`
 /// carries it, and their raw decoders refuse a value that sets it. A domain
@@ -137,14 +139,16 @@ pub struct Release {
 pub struct GenSlots {
     /// The live generation per slot, parallel to the arena's storage. A slot
     /// whose release closed it keeps its last generation forever.
-    live: Vec<Generation>,
+    live: PagedVec<Generation>,
 }
 
 impl GenSlots {
     /// Bookkeeping for an arena with no slots yet.
     #[must_use]
     pub const fn new() -> Self {
-        Self { live: Vec::new() }
+        Self {
+            live: PagedVec::new(),
+        }
     }
 
     /// A fresh slot's first generation; the arena's storage grew to hand
@@ -249,8 +253,8 @@ impl GenSlots {
             NonZeroU32::new(generation).expect("BUG: a generation is named by a non-zero u32");
         let generation = Generation::try_from(generation)
             .expect("BUG: a seeded generation stays below the packed key's reserved bit");
-        if slot as usize >= self.live.len() {
-            self.live.resize(slot as usize + 1, Generation::FIRST);
+        while slot as usize >= self.live.len() {
+            self.live.push(Generation::FIRST);
         }
         self.live[slot as usize] = generation;
     }
