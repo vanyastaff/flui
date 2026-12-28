@@ -65,8 +65,9 @@ impl UiRuntime {
                 | SubmitVerdict::NoPresent
                 | SubmitVerdict::Queued
                 | SubmitVerdict::QueuedReplacing(_)
+                | SubmitVerdict::Skipped
         ) {
-            return stale("a late fault never carries a shown or queued verdict");
+            return stale("a late fault never carries a shown, queued or skipped verdict");
         }
         if address.ui_runtime_id != self.id {
             return stale("another runtime's frame");
@@ -118,8 +119,9 @@ impl UiRuntime {
             SubmitVerdict::Presented
             | SubmitVerdict::NoPresent
             | SubmitVerdict::Queued
-            | SubmitVerdict::QueuedReplacing(_) => {
-                unreachable!("BUG: shown and queued verdicts were refused above")
+            | SubmitVerdict::QueuedReplacing(_)
+            | SubmitVerdict::Skipped => {
+                unreachable!("BUG: shown, queued and skipped verdicts were refused above")
             }
         }
 

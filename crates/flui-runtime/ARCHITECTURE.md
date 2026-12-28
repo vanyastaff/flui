@@ -949,7 +949,10 @@ streak as it stands, a retried one is counted by the report
 the sink replaced in its inbox folds when the frame that replaced it is queued (`QueuedReplacing`), and
 records still queued before a settled one fold into it (the raster side settles a slot's frames
 in order, except that a render still running when its executor dies settles after the inbox frame
-the death settles `Failed`); their layer reads wait for a later scene. A settlement no record
+the death settles `Failed`); their layer reads wait for a later scene. A frame its host dropped
+undrawn (`Skipped`) leaves alone: one queued before it may still be drawn, so its record stays. The
+version it held is offered again at once, with no streak and no backoff; one painted from an older
+tree owes nothing while a pending frame or an armed retry shows the current one. A settlement no record
 matches is `Settled::Stale` (ADR-0305 §4). The frame's
 telemetry is recorded against the `FrameTelemetryCut` taken at submit: its own frame id and only
 the inputs stamped before it; a frame that fails inline meanwhile takes only the inputs stamped
@@ -962,6 +965,9 @@ still pending. Pinned by
 `a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored`,
 `a_settlement_commits_the_revision_its_frame_was_painted_from`,
 `a_later_settlement_folds_the_frames_it_superseded`,
+`two_hundred_skipped_frames_leave_no_backoff`,
+`the_newer_of_two_skipped_leaves_the_older_its_answer`,
+`an_older_skipped_frame_leaves_its_debt_to_the_newer_one`,
 `a_replaced_frame_folds_by_its_stamp_and_never_the_frame_being_rendered`,
 `held_input_waits_for_the_settlement_that_commits_the_tree`,
 `held_input_behind_a_failed_frame_asks_for_the_frame_that_shows_the_tree`,
