@@ -9,7 +9,8 @@
   `clear` take nodes out before any destructor runs, so a panicking one cannot leave a stale id
   resolving or the owner's bookkeeping undone
 - **Revised:** 2026-12-28: §1 and §2: the slots stand in pages, so a tree grows without a copy of its
-  nodes, and a lease reads them through a shared borrow in place of a base pointer
+  nodes, a lease reads them through a shared borrow in place of a base pointer, and an id is
+  checked against the occupant's generation in the slot's header
 
 ## Context
 
@@ -33,7 +34,7 @@ parent can hand a clean boundary new constraints.
 ## Decision
 
 1. **Own the slot storage.** `RenderTree` keeps nodes in a `NodeSlab`: a `PagedVec` of slots, each
-   `{ occupied: bool, in_flight: Cell<bool>, parent: Cell<Option<RenderId>>,
+   `{ occupant: Option<Generation>, in_flight: Cell<bool>, parent: Cell<Option<RenderId>>,
    index_in_parent: Cell<u16>, state: UnsafeCell<SlotState> }` with
    `enum SlotState { Vacant { next_free: Option<u32> }, Occupied(RenderNode), Retired }`, and a
    `GenSlots` ledger parallel to the slots (ADR-0313). The
@@ -46,8 +47,9 @@ parent can hand a clean boundary new constraints.
    its occupant's, or, while the slot is vacant, the one its next id will carry. A slot at
    `Generation::LAST` has no next step: its removal makes it `Retired`, which holds no node and
    never returns to the free list, and the ledger keeps `LAST` for it, so no id is ever issued
-   twice. An id resolves exactly while its slot's `occupied` bit is set and the ledger carries
-   the id's generation for it; the bit is what refuses the last occupant's id of a retired slot.
+   twice. The header names the generation of the occupant and is empty without one, so an id
+   resolves exactly while its slot's `occupant` is the id's generation: one comparison beside the
+   node, which refuses the last occupant's id of a retired slot too.
 
    Inserting and removing go through `&mut NodeSlab` only, never during a lease. `remove` commits
    in this order, and nothing after the first write can fail: (a) check that the slot is
@@ -60,7 +62,7 @@ parent can hand a clean boundary new constraints.
    first drop. A `Drop` that panics therefore runs against a removal that is already complete,
    with every old id stale, and a caller that catches the panic sees a consistent tree and owner.
    `insert` pops the free list. A vacant or retired slot owns no `RenderNode`, so nothing is
-   double-dropped and no `MaybeUninit` exists. A stale id fails the header-and-ledger check before
+   double-dropped and no `MaybeUninit` exists. A stale id fails the header check before
    the state is read, and that check is all a lease needs; `acquire` checks `Occupied` as a second
    guard. The `slab` dependency leaves `flui-rendering`.
 
@@ -144,7 +146,7 @@ parent can hand a clean boundary new constraints.
  RenderTree
  +-- NodeSlab: PagedVec<Slot>   lent as shared by lease()      id = (index, generation)
        slot i: +-------------------------------+-------------------------------------+
-               | occupied, in_flight, parent   | state: UnsafeCell<SlotState>        |
+               | occupant, in_flight, parent   | state: UnsafeCell<SlotState>        |
                +-------------------------------+-------------------------------------+
                                          Vacant{next_free} | Occupied(RenderNode) | Retired
                   read freely, even       &mut handed out only through
@@ -152,7 +154,7 @@ parent can hand a clean boundary new constraints.
  +-- GenSlots ledger, entry i: occupant's | next id's while Vacant | LAST once Retired
 
  acquire(parent, child):
-   1. occupied and ledger matches?  no -> NodeNotFound
+   1. occupant is the id's generation?  no -> NodeNotFound
    2. in_flight[child] already set? yes -> LayoutCycle   (double acquire refused)
    3. child is a child of parent?   no  -> NodeNotFound  (non-child acquire refused)
    4. set in_flight, return guard; guard drop clears it, also on unwind

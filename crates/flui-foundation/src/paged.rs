@@ -6,6 +6,11 @@
 //! 131 072. Pages keep the empty room below one page and copy nothing past the first; an index
 //! costs one load more.
 
+#![expect(
+    unsafe_code,
+    reason = "a value is reached by one check of the length, not by one of each level of pages"
+)]
+
 use std::fmt;
 use std::ops::{Index, IndexMut};
 
@@ -25,23 +30,27 @@ const fn split(index: usize) -> (usize, usize) {
 /// The first page grows as a `Vec` does, so a small one pays for what it holds; each later page is
 /// asked for whole.
 pub struct PagedVec<T> {
-    /// Every page but the last is full, and none is empty.
+    /// Every page but the last is full, none is empty, and together they hold `len` values: an
+    /// index below `len` names a page and a place in it. A `Drop` that panics leaves that so.
     pages: Vec<Vec<T>>,
+    /// The values of all pages together.
+    len: usize,
 }
 
 impl<T> PagedVec<T> {
     /// An empty vector, which asks for no memory.
     #[must_use]
     pub const fn new() -> Self {
-        Self { pages: Vec::new() }
+        Self {
+            pages: Vec::new(),
+            len: 0,
+        }
     }
 
     /// How many values it holds.
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.pages
-            .last()
-            .map_or(0, |last| (self.pages.len() - 1) * PAGE + last.len())
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     /// How many values the pages asked for have room for.
@@ -53,7 +62,7 @@ impl<T> PagedVec<T> {
     /// Whether it holds no value.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.pages.is_empty()
+        self.len == 0
     }
 
     /// Adds `value` at the end.
@@ -61,6 +70,7 @@ impl<T> PagedVec<T> {
         let mut page = match self.pages.last_mut() {
             Some(last) if last.len() < PAGE => {
                 last.push(value);
+                self.len += 1;
                 return;
             }
             Some(_) => Vec::with_capacity(PAGE),
@@ -68,6 +78,7 @@ impl<T> PagedVec<T> {
         };
         page.push(value);
         self.pages.push(page);
+        self.len += 1;
     }
 
     /// The value at `index`, or `None` past the end.
@@ -75,7 +86,8 @@ impl<T> PagedVec<T> {
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&T> {
         let (page, place) = split(index);
-        self.pages.get(page)?.get(place)
+        // SAFETY: `index` is below `len`, so its page exists and holds its place (`Self::pages`).
+        (index < self.len).then(|| unsafe { self.pages.get_unchecked(page).get_unchecked(place) })
     }
 
     /// The value at `index`, or `None` past the end.
@@ -83,7 +95,9 @@ impl<T> PagedVec<T> {
     #[must_use]
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
         let (page, place) = split(index);
-        self.pages.get_mut(page)?.get_mut(place)
+        // SAFETY: as in `get`.
+        (index < self.len)
+            .then(|| unsafe { self.pages.get_unchecked_mut(page).get_unchecked_mut(place) })
     }
 
     /// The values in order.
@@ -99,12 +113,16 @@ impl<T> PagedVec<T> {
     /// pages were left to drop.
     pub fn truncate(&mut self, len: usize) {
         let kept = len.div_ceil(PAGE);
-        while self.pages.len() > kept {
-            drop(self.pages.pop());
+        while self.pages.len() > kept
+            && let Some(page) = self.pages.pop()
+        {
+            self.len -= page.len();
         }
-        let (page, place) = split(len);
-        if let Some(last) = self.pages.get_mut(page) {
-            last.truncate(place);
+        if len < self.len {
+            self.len = len;
+            if let Some(last) = self.pages.last_mut() {
+                last.truncate(len - (kept - 1) * PAGE);
+            }
         }
     }
 
@@ -127,6 +145,7 @@ impl<T: Clone> Clone for PagedVec<T> {
     fn clone(&self) -> Self {
         Self {
             pages: self.pages.clone(),
+            len: self.len,
         }
     }
 }
@@ -142,16 +161,15 @@ impl<T> Index<usize> for PagedVec<T> {
 
     #[inline]
     fn index(&self, index: usize) -> &T {
-        let (page, place) = split(index);
-        &self.pages[page][place]
+        self.get(index).expect("BUG: the index is below the length")
     }
 }
 
 impl<T> IndexMut<usize> for PagedVec<T> {
     #[inline]
     fn index_mut(&mut self, index: usize) -> &mut T {
-        let (page, place) = split(index);
-        &mut self.pages[page][place]
+        self.get_mut(index)
+            .expect("BUG: the index is below the length")
     }
 }
 

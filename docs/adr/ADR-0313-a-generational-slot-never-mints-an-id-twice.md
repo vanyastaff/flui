@@ -112,7 +112,7 @@ Which ledger call each tree uses, and at which point:
 |---|---|---|
 | The reactive signal graph | `mint_recycled` at the free-list claim (the claim's advance, as today) | at release: `peek` is `None`, so the release re-lists nothing |
 | The element tree | `peek` before teardown, `commit` after the removal's own mutation | `peek`'s `None` refuses the removal before any hook, and the occupant stays |
-| The render tree's slab | `mint_fresh` for a new slot; `peek` before a slot is emptied, `commit` after; every resolve, the lease's included, compares `generation` beside the slot header's occupancy bit | at release: `peek` is `None`, the slot is retired and stays off its free list |
+| The render tree's slab | `mint_fresh` for a new slot; `peek` before a slot is emptied, `commit` after; a resolve, the lease's included, compares the id with the generation of the occupant, which the slot's header holds from insert to removal | at release: `peek` is `None`, the slot is retired and stays off its free list |
 
 `Generation::FIRST` (one) replaces the fresh-slot bases: the signal graph's fresh slots carry
 generation 0 today and carry one from this record's date, and every compare against a live id

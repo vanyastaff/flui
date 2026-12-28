@@ -94,7 +94,7 @@ pub(crate) struct InheritedDependencies {
     free: EdgeAt,
     /// Each element's first edge, by its slot. The edge names the element, so a
     /// slot that another element took since is no answer for it (ADR-0313).
-    of_dependent: PagedVec<EdgeAt>,
+    of_dependent: Vec<EdgeAt>,
     /// Only the providers something reads.
     of_provider: FxHashMap<ElementId, ProviderEdges>,
     /// The deactivated elements that had read something: `did_change_dependencies`
@@ -107,7 +107,7 @@ impl Default for InheritedDependencies {
         Self {
             edges: PagedVec::new(),
             free: EdgeAt::END,
-            of_dependent: PagedVec::new(),
+            of_dependent: Vec::new(),
             of_provider: FxHashMap::default(),
             inactive: FxHashSet::default(),
         }
@@ -279,9 +279,8 @@ impl InheritedDependencies {
         let read_up_to = self
             .of_dependent
             .iter()
-            .rev()
-            .position(|&first| first != EdgeAt::END)
-            .map_or(0, |unread| self.of_dependent.len() - unread);
+            .rposition(|&first| first != EdgeAt::END)
+            .map_or(0, |last| last + 1);
         self.of_dependent.truncate(read_up_to);
 
         self.edges.shrink_to_fit();
@@ -362,8 +361,8 @@ impl InheritedDependencies {
     /// An edge that names no field yet, last on the list of `provider`.
     fn add_edge(&mut self, dependent: ElementId, provider: Option<ElementId>) -> usize {
         let slot = dependent.slot();
-        while self.of_dependent.len() <= slot {
-            self.of_dependent.push(EdgeAt::END);
+        if self.of_dependent.len() <= slot {
+            self.of_dependent.resize(slot + 1, EdgeAt::END);
         }
         // An element unmounts before its slot is given away.
         debug_assert!(
