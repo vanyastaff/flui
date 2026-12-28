@@ -22,6 +22,7 @@ use flui_view::{BoxedView, RenderView, impl_render_view};
 use super::FieldHandles;
 use super::field_semantics::{FieldSemantics, FieldSemanticsActions};
 use super::obscuring::obscure;
+use crate::interaction::focus_reveal::{FocusRevealScope, SharedRevealTarget};
 use crate::semantics::Semantics;
 use crate::text::SelectionContainer;
 use crate::text::controller::TextEditingController;
@@ -31,14 +32,18 @@ use crate::{AbsorbPointer, ExcludeFocus};
 
 #[derive(Clone, Debug)]
 pub(super) struct EditableTextRenderView {
+    /// Text alone: the element keeps the view until the next one, and a content held here would
+    /// outlive the value that let it go and be dropped in the element's update.
     pub(super) text: EditingSnapshot,
-    /// The child of each placeholder of `text`, in its order.
+    /// The byte offset of each placeholder's character in `text`.
+    pub(super) placeholders: Vec<usize>,
+    /// The child of each placeholder, in their order.
     pub(super) children: Vec<BoxedView>,
     pub(super) text_sizing: Option<flui_painting::TextSizing>,
     pub(super) font_weight_adjustment: i32,
     pub(super) caret: TextPosition,
     pub(super) lines: FieldLines,
-    /// Where a field of many lines is scrolled to.
+    /// Where the text is scrolled to.
     pub(super) scroll: ScrollPosition,
     /// Whether the field takes input, and so keeps its caret in view.
     pub(super) reveals_caret: bool,
@@ -74,21 +79,17 @@ pub(super) struct FieldMount {
     pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,
     pub(super) lines: FieldLines,
     pub(super) scroll: ScrollPosition,
+    /// Shows a chip that takes the focus.
+    pub(super) chip_reveal: SharedRevealTarget,
     /// Whether a field that takes input scrolls to its caret.
     pub(super) reveals_caret: bool,
 }
 
 impl EditableTextRenderView {
-    /// The byte offset of each placeholder's character.
-    fn placeholder_offsets(&self) -> Vec<usize> {
-        let offsets = self.text.placeholders();
-        offsets.map(|placeholder| placeholder.offset()).collect()
-    }
-
     pub(super) fn build_render_object(&self, direction: TextDirection) -> RenderEditable {
         let style = self.text_style.clone();
         let mut editable = RenderEditable::new(self.text.as_str(), style, direction)
-            .with_placeholders(&self.placeholder_offsets())
+            .with_placeholders(&self.placeholders)
             .with_text_align(self.text_align)
             .with_text_sizing(self.text_sizing.clone())
             .with_font_weight_adjustment(self.font_weight_adjustment)
@@ -126,11 +127,8 @@ impl RenderView for EditableTextRenderView {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         *self.press_probe.borrow_mut() = ctx.press_probe();
-        let mut impact = render_object.set_text(
-            self.text.as_str(),
-            &self.placeholder_offsets(),
-            &self.text_style,
-        );
+        let mut impact =
+            render_object.set_text(self.text.as_str(), &self.placeholders, &self.text_style);
         impact |= render_object.set_text_direction(crate::Directionality::of_render_object(ctx));
         impact |= render_object.set_text_align(self.text_align);
         impact |= render_object.set_text_sizing(self.text_sizing.clone());
@@ -175,12 +173,14 @@ struct PlaceholderChild {
     key: ValueKey<PlaceholderId>,
     /// Whether the field is enabled.
     enabled: bool,
+    reveal: SharedRevealTarget,
     child: BoxedView,
 }
 
 impl StatelessView for PlaceholderChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         let child = ExcludeFocus::new(self.child.clone()).excluding(!self.enabled);
+        let child = FocusRevealScope::new(Rc::clone(&self.reveal), child);
         SelectionContainer::disabled(
             Semantics::new()
                 .merge_boundary(true)
@@ -291,6 +291,7 @@ pub(super) fn build_field_view(
             let child = PlaceholderChild {
                 key: ValueKey::new(placeholder.id()),
                 enabled,
+                reveal: Rc::clone(&mount.chip_reveal),
                 child: placeholder.build(controller, &takes_edits),
             };
             child.boxed()
@@ -367,7 +368,8 @@ pub(super) fn build_field_view(
     let field = crate::__private::AnchoredBox::new(
         mount.inner_anchor,
         EditableTextRenderView {
-            text,
+            text: text.text_alone(),
+            placeholders: text.placeholders().map(|held| held.offset()).collect(),
             children,
             text_sizing: appearance.text_sizing.clone(),
             font_weight_adjustment: appearance.font_weight_adjustment,

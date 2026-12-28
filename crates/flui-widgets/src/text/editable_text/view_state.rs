@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use flui_foundation::geometry::Bounds;
+use flui_foundation::geometry::{Axis, Bounds};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{Listenable, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
@@ -19,6 +19,7 @@ use super::{
     CaretHandle, CursorAreaLoop, EditableText, EditableTextState, FieldCommands, HandleParts,
     ImeFocusTransition, LongPressSelection, claim_primary,
 };
+use crate::interaction::focus_reveal::SharedRevealTarget;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_area::handles::Look;
 use crate::text::selection_style::DefaultSelectionStyle;
@@ -592,6 +593,13 @@ impl ViewState<EditableText> for EditableTextState {
         let press_probe = Rc::clone(&self.press_probe);
         let lines = view.shown_lines();
         let scroll = self.scroll.position();
+        let axis = if lines.is_one() {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
+        (self.chip_reveal).of_control(&self.focus_node, &self.scroll, axis, ctx);
+        let chip_reveal = Rc::clone(&self.chip_reveal) as SharedRevealTarget;
         let reveals_caret = Rc::clone(&self.reveals_caret);
         // The handles look as the area's do: given, a default's, else dots
         // in the opaque active selection colour.
@@ -673,6 +681,7 @@ impl ViewState<EditableText> for EditableTextState {
                                 press_probe: Rc::clone(&press_probe),
                                 lines,
                                 scroll: scroll.clone(),
+                                chip_reveal: Rc::clone(&chip_reveal),
                                 reveals_caret: reveals_caret.get(),
                             },
                             &semantics_actions,

@@ -23,8 +23,8 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 use flui_widgets::{
     ColoredBox, Column, EditableText, EditingText, FieldLines, Focus, GestureDetector,
-    MergeSemantics, PlaceholderContent, PlaceholderHandle, Row, Semantics, SizedBox, Text,
-    TextEditingController,
+    MergeSemantics, PlaceholderContent, PlaceholderHandle, Row, ScrollController, ScrollView,
+    Semantics, SingleChildScrollView, SizedBox, Text, TextEditingController, WidgetsApp,
 };
 
 use crate::selection_area_input::{Scene, shifted};
@@ -433,6 +433,94 @@ fn a_chip_does_in_a_field_what_the_field_lets_it_do() {
     assert_eq!(party.written(), "to *");
 }
 
+/// The button of a contact that takes the focus from the keyboard while the field scrolled it away
+/// is brought into the field's box, whether the field scrolls by its lines or along its one line.
+/// The page around the field stays where it shows that box, and comes to it where it does not.
+#[test]
+fn a_chip_the_focus_comes_to_scrolls_into_the_field() {
+    let one = "and the others who write to us from time to time about this";
+    let many = "and\nthe\nothers\nwho\nwrite\nto\nus\nfrom\ntime\nto\ntime";
+    for (lines, words) in [(FieldLines::ONE, one), (FieldLines::many(3..=3), many)] {
+        for (page_at, page_moves) in [(40.0, false), (220.0, true)] {
+            let (party, _, node) = with_a_contact("");
+            party.controller.insert_str(words);
+            let page = ScrollController::with_initial_scroll_offset(page_at);
+            let own = FocusNode::with_debug_label("a field with a contact");
+            let field = |width: f64| {
+                let field = EditableText::new(party.controller.clone(), Rc::clone(&own))
+                    .semantic_label(FIELD)
+                    .lines(lines);
+                let column = Column::new((
+                    SizedBox::new(200.0, 100.0),
+                    SizedBox::new(200.0, 100.0)
+                        .child(Constrain::loose(Size::new(width, 100.0)).child(field)),
+                    SizedBox::new(200.0, 900.0),
+                ));
+                WidgetsApp::new(
+                    SingleChildScrollView::new()
+                        .controller(page.clone())
+                        .child(column),
+                )
+            };
+            let mut t = Tester::mount(field(160.0));
+            let _ = own.request_focus();
+            t.pump();
+            t.settle();
+            page.jump_to(page_at).expect("no build is running");
+            t.pump();
+            let at = format!("{lines:?} from {page_at}");
+            let (chip, field_at) = (node.rect(), own.rect());
+            assert!(
+                !shows(field_at, chip),
+                "{at}: {field_at:?} shows {chip:?} already"
+            );
+
+            t.press_keys(&["Shift+Tab"]);
+            t.settle();
+            assert!(node.has_primary_focus(), "{at}");
+            let (chip, field_at) = (node.rect(), own.rect());
+            assert!(shows(field_at, chip), "{at}: {field_at:?} hides {chip:?}");
+            let window = Rect::from_ltwh(0.0, 0.0, 800.0, 600.0);
+            assert!(shows(window, chip), "{at}: the page hides {chip:?}");
+            assert_eq!(
+                page.pixels() != page_at,
+                page_moves,
+                "{at}: {}",
+                page.pixels()
+            );
+
+            // Laid out anew, the field stays at the chip, and goes to its caret with the focus.
+            t.replace_root(field(150.0));
+            t.pump();
+            assert!(shows(own.rect(), node.rect()), "{at}: laid out anew");
+            let _ = own.request_focus();
+            t.settle();
+            assert!(
+                !shows(own.rect(), node.rect()),
+                "{at}: the caret is far from the chip"
+            );
+            t.finish();
+        }
+    }
+}
+
+/// Whether all of `inner` lies in `outer`, to a rounding.
+fn shows(outer: Rect<f64>, inner: Rect<f64>) -> bool {
+    outer.inflate(0.1, 0.1).contains_rect(&inner)
+}
+
+/// What a write takes out of the value goes with it: the mounted field holds its content no longer.
+#[test]
+fn a_field_holds_no_content_its_value_let_go() {
+    let party = Party::of("to {Ada}");
+    let mut t = mounted(party.field());
+    assert_eq!(Rc::strong_count(&party.alive), 2, "the value's");
+    party.controller.set_text("");
+    assert_eq!(Rc::strong_count(&party.alive), 1);
+    t.pump();
+    t.finish();
+}
+
 /// A press on a chip's button is the button's: its tap runs when the press ends, a quick second one
 /// runs too, at one button or at the next chip's that came under the pointer, and a held one selects
 /// nothing.
@@ -632,6 +720,11 @@ fn an_obscured_field_masks_a_placeholder_and_builds_no_child() {
     t.replace_root(Constrain::loose(Size::new(600.0, 300.0)).child(party.field()));
     t.pump();
     assert_eq!(tags(&mut t), ["Ada 1"]);
+    t.replace_root(
+        Constrain::loose(Size::new(600.0, 300.0)).child(party.field().obscure_text(true)),
+    );
+    t.pump();
+    assert!(tags(&mut t).is_empty(), "nobody is named");
     t.finish();
 }
 
