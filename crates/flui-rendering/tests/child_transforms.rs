@@ -20,7 +20,7 @@ use flui_layer::{
 };
 use flui_objects::{RenderPaintAnchor, RenderRepaintBoundary, RenderViewport};
 use flui_painting::DrawOp;
-use flui_painting::paint::Paint;
+use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
 use flui_rendering::{
     NonFinitePlacement, RenderError, RenderResult, TextContextHandle,
@@ -99,6 +99,8 @@ struct Placer {
     effects: PaintEffects,
     /// The part of its paint extent, from its leading edge, that takes hits.
     hit_extent: Option<f64>,
+    /// Whether it clips its children to the window's size from its own corner.
+    clips: bool,
 }
 
 impl Placer {
@@ -107,6 +109,7 @@ impl Placer {
             place,
             effects: PaintEffects::NONE,
             hit_extent: None,
+            clips: false,
         }
     }
 }
@@ -149,6 +152,15 @@ impl RenderSliver for Placer {
         (0..ctx.child_count())
             .rev()
             .any(|child| ctx.hit_test_child_at_layout_offset(child))
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
+        if self.clips {
+            let window = Rect::from_origin_size(Point::ZERO, WINDOW);
+            ctx.with_clip_rect(window, Clip::HardEdge, PaintContext::paint_children);
+        } else {
+            ctx.paint_children();
+        }
     }
 
     fn paint_effects(&self, _size: Size) -> PaintEffects {
@@ -981,16 +993,16 @@ fn long_run(brought_in: bool) -> Vec<Place> {
         .collect()
 }
 
-/// A viewport over a sliver that places [`long_run`].
-fn long_viewport(brought_in: bool) -> TreeNode {
-    let tiles = (0..80).map(|index| box_node(Tile::new(index)));
-    viewport(
-        AxisDirection::TopToBottom,
-        placer(&long_run(brought_in)).children(tiles),
-    )
+/// A sliver that places [`long_run`] and clips where `clips` says so.
+fn long_sliver(brought_in: bool, clips: bool) -> TreeNode {
+    let mut run = Placer::new(placing(long_run(brought_in), false));
+    run.clips = clips;
+    sliver_node(run)
+        .label("placer")
+        .children((0..80).map(|index| box_node(Tile::new(index))))
 }
 
-/// The tiles of a [`long_viewport`] the scene draws, each with where.
+/// The tiles of a [`long_sliver`] the scene draws, each with where.
 fn drawn_of_long_run(rig: &Rig) -> Vec<(u8, Vec<Rect>)> {
     (0..80)
         .map(|index| (index, rig.drawn(index)))
@@ -1002,15 +1014,18 @@ fn drawn_of_long_run(rig: &Rig) -> Vec<(u8, Vec<Rect>)> {
 /// a transform brings in is painted, and the scene is a first paint's.
 #[test]
 fn a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in() {
-    let [plain, brought_in] =
-        [false, true].map(|brought_in| drawn_of_long_run(&Rig::mount(long_viewport(brought_in))));
+    let mount = |brought_in| {
+        let sliver = long_sliver(brought_in, false);
+        Rig::mount(viewport(AxisDirection::TopToBottom, sliver))
+    };
+    let [plain, brought_in] = [false, true].map(|brought_in| drawn_of_long_run(&mount(brought_in)));
     assert_eq!(
         brought_in.len(),
         plain.len() + 1,
         "premise: the transform brings one in"
     );
 
-    let mut rig = Rig::mount(long_viewport(false));
+    let mut rig = mount(false);
     let sliver = rig.id("placer");
     for (brought, expected) in [(true, &brought_in), (false, &plain), (true, &brought_in)] {
         rig.place(&long_run(brought));
@@ -1035,28 +1050,12 @@ fn a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in
 /// Red-check: let a block learn the reach of a child under a transform.
 #[test]
 fn a_block_learned_where_nothing_shows_holds_no_child_under_a_transform() {
-    let outer = |at: f64| {
-        placing(
-            [
-                Place::At(Offset::new(0.0, 500.0)),
-                Place::At(Offset::new(0.0, at)),
-            ],
-            false,
-        )
-    };
+    let outer = |at: f64| placing([Place::At(Offset::new(0.0, at))], true);
     let mount = |at: f64| {
         let outer = sliver_node(Placer::new(outer(at)))
             .label("outer")
-            .child(box_node(Tile::new(90)))
-            .child(long_viewport(true));
-        Rig::mount(
-            box_node(RenderViewport::with_offset(
-                AxisDirection::TopToBottom,
-                AxisDirection::LeftToRight,
-                ScrollPosition::fixed(0.0),
-            ))
-            .child(outer),
-        )
+            .child(long_sliver(true, true));
+        Rig::mount(viewport(AxisDirection::TopToBottom, outer))
     };
     let expected = drawn_of_long_run(&mount(0.0));
     assert!(
