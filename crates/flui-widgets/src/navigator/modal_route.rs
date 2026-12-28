@@ -319,7 +319,7 @@ struct ModalInner {
 
     /// Ambient [`InheritedTheme`](crate::InheritedTheme) overrides captured
     /// from the context that opened a popup, replayed above the route's scope.
-    captured_themes: OnceCell<Box<crate::app::CapturedThemes>>,
+    captured_themes: OnceCell<Box<super::inherited_theme::CapturedThemes>>,
 }
 
 impl Drop for ModalInner {
@@ -1326,7 +1326,7 @@ impl<T: 'static> ModalRoute<T> {
     /// Wrap this route's content in captured [`InheritedTheme`](crate::InheritedTheme)
     /// overrides from the opening context.
     #[must_use]
-    pub(crate) fn captured_themes(self, themes: crate::app::CapturedThemes) -> Self {
+    pub(crate) fn captured_themes(self, themes: super::inherited_theme::CapturedThemes) -> Self {
         if !themes.is_empty() {
             let _ = self.inner.captured_themes.set(Box::new(themes));
         }

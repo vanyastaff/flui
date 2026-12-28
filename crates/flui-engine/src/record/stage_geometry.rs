@@ -101,6 +101,19 @@ pub(crate) struct ShadowTile {
 }
 
 impl ShadowTile {
+    /// Device pixels per texel along each axis for `blur` in a tile no texture limit makes
+    /// coarser, a whole number of at least one.
+    pub(crate) fn texel_of(blur: DeviceKernel) -> [f64; 2] {
+        let sigma = blur.lengths();
+        let alone = beside_the_line(blur.correlation());
+        [0, 1].map(|axis| {
+            (sigma[axis] * alone / f64::from(MAX_SIGMA_TEXELS))
+                .max(sigma[axis] / MAX_LINE_SIGMA_TEXELS)
+                .ceil()
+                .max(1.0)
+        })
+    }
+
     /// The tile of a silhouette bounded by `silhouette`, blurred by `blur` and
     /// moved by `offset`, of which `visible`
     /// shows; `None` when no pixel of it is visible or an input is not finite.
@@ -146,14 +159,8 @@ impl ShadowTile {
         let top = padded.top().floor();
         let size = [padded.right().ceil() - left, padded.bottom().ceil() - top];
         let limit = f64::from(max_extent.max(1));
-        let alone = beside_the_line(blur.correlation());
-        let texel = [0, 1].map(|axis| {
-            (sigma[axis] * alone / f64::from(MAX_SIGMA_TEXELS))
-                .max(sigma[axis] / MAX_LINE_SIGMA_TEXELS)
-                .ceil()
-                .max((size[axis] / limit).ceil())
-                .max(1.0)
-        });
+        let wanted = Self::texel_of(blur);
+        let texel = [0, 1].map(|axis| wanted[axis].max((size[axis] / limit).ceil()));
         let count = [0, 1].map(|axis| (size[axis] / texel[axis]).ceil().clamp(1.0, limit));
         let span = [0, 1].map(|axis| count[axis] * texel[axis]);
         let sigma_texels = [0, 1].map(|axis| sigma[axis] / texel[axis]);

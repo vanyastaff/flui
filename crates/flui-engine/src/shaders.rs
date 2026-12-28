@@ -295,8 +295,12 @@ const IMAGE_FILL: ShaderText = assembly![
     FRAGMENT_ISOLATED,
 ];
 
-/// How much of a pixel the tiles of a path cover, their pieces bound at group 3.
-const PATH_COVERAGE: ShaderText = wgsl_source!("include/path_coverage.wgsl");
+/// How much of a pixel the tiles of a path cover, their pieces in the `path_sheet` that another
+/// piece declares.
+const PATH_PIECES: ShaderText = wgsl_source!("include/path_coverage.wgsl");
+
+/// [`PATH_PIECES`] with the sheet at group 3.
+const PATH_COVERAGE: ShaderText = assembly![wgsl_source!("include/path_sheet.wgsl"), PATH_PIECES];
 
 /// How a mesh's vertex colour combines with what its paint is.
 const VERTEX_BLEND: ShaderText = wgsl_source!("include/vertex_blend.wgsl");
@@ -644,6 +648,11 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// A path shadow's silhouette mask, separable Gaussian and tinted tile
     /// (`replay::path_shadow`).
     PATH_SHADOW = wgsl_source!("effects/path_shadow.wgsl");
+    /// The mask of a path shadow from the tiles of its path (`replay::path_shadow`).
+    PATH_SHADOW_TILES = assembly![
+        PATH_PIECES,
+        wgsl_source!("effects/path_shadow_tiles.wgsl")
+    ];
     /// The halvings, the Gaussian and the doublings of a blur (`filters::blur`).
     BLUR = wgsl_source!("effects/blur.wgsl");
     /// 1D per-channel RGBA8 lookup table filter (`filters::lut`).

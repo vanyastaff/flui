@@ -119,7 +119,7 @@ pub(crate) mod opened;
 // loop's module rather than in it, which is Windows' alone.
 #[cfg(any(windows, test))]
 pub(crate) mod hwnd_affinity;
-// The web host's launch values: pure, so `test` checks them on every host.
+// The web host's launch values and URL strategy: pure, so `test` checks them on every host.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod page_launch;
 pub(crate) mod panic_boundary;
@@ -135,6 +135,8 @@ pub(crate) mod timed_frame;
 pub(crate) mod wake_deadline;
 #[cfg(any(apple_host, target_os = "android", target_arch = "wasm32", linux_host))]
 pub(crate) mod watch;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod web_url;
 pub(crate) mod window_delivery;
 #[cfg(any(windows, linux_host, target_os = "macos", test))]
 pub(crate) mod window_roster;

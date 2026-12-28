@@ -304,6 +304,19 @@ mod tests {
         assert_eq!(presses.named(down.press().expect("minted")), Some(5));
     }
 
+    /// A press with no name of its own ends the one of its key before it, which stays the name of
+    /// what it opened. Red-check: forget the older press as `of_key` finds none to mint.
+    #[test]
+    fn a_press_of_no_name_ends_the_one_before_it() {
+        let (mint, mut presses) = (IdMint::new(), Presses::default());
+        let down = presses.of_key(38, key(DOWN), 1, |_| true, || mint.next().ok());
+        let nameless = presses.of_key(38, key(DOWN), 2, |_| true, || None);
+        assert_eq!(nameless.press(), None);
+        let up = presses.of_key(38, key(KeyState::Up), 3, |_| true, || None);
+        assert_eq!(up.press(), None, "it is of the press without a name");
+        assert_eq!(presses.named(down.press().expect("minted")), Some(1));
+    }
+
     /// Red-check: keep keys and buttons in one count.
     #[test]
     fn typing_forgets_no_press_of_a_button() {
