@@ -51,6 +51,9 @@
   stroke of a rectangle and a layer's bounds, which have rows or clauses of their own. §3 says what
   holds the row a paragraph moves by: the margin of its ink box, not a kernel, which a clip would
   spend on its whole rectangle.
+- **Revised:** 2026-12-28: §2's table has a row for a child a sliver places under a transform
+  ([ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §1),
+  and the layout context of a sliver has the ratio §5 names.
 
 ## Context and problem statement
 
@@ -310,6 +313,7 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 | A gesture that writes a controller with `set_value`: the drawer's drag (`drawer.rs:679`), the back swipe (`back_gesture.rs:125`) | `RenderAnimatedTransform` | `at_rest` on every frame of the drag, because the write ends the run (`controller.rs:974`); the run that settles the panel after the release is `moving`. The gesture's owner stating the hold is a later change |
 | any other `Transform`, a `Container`'s transform with no statement, `RotatedBox`, `FittedBox`, the caret's offset (`crates/flui-objects/src/text/paragraph.rs:268`, `editable.rs:429`), `RenderFlow` and any other caller of `PaintContext::with_transform` | `RenderTransform`, `RenderContainer` or a transform scope | `at_rest` |
 | the flexible space bar's title (`packages/flui-material/src/flexible_space_bar.rs:277`) | a `Transform` rebuilt as its bar collapses | `at_rest`: its scale follows a scroll offset, which is layout (§6) |
+| a child a sliver places under a transform: an item of a list wheel, an item under an effect (ADR-0544 §1) | the sliver's layout, `place_child_under` | `at_rest`: it follows a scroll offset, which is layout (§6) |
 | the frame's ratio layer (`crates/flui-rendering/src/pipeline/owner/paint.rs:402-412`), a follower's resolved transform, a placement | a layer | `at_rest` |
 | a hero's flight (a `Positioned`, `navigator/hero_flight.rs:14`), `AnimatedPositioned`, `AnimatedAlign`, `RenderFractionalTranslation`, `paint_child_at`, a canvas transform inside a painter | layout or a child offset: no scope | none: part of the rest frame |
 | scrolling | layout | none: §6 |

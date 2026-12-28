@@ -1,7 +1,11 @@
 # ADR-0544: A lazy sliver's layout places a child under a transform, and a list wheel is one such sliver
 
-- **Status:** Proposed (2026-12-26)
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-26
+- **Supersedes:** [ADR-0209](ADR-0209-nested-scroll-connection.md) in part: §9 where it gives `SnapPolicy`
+  the method `target` alone and every release a spring (§4), and §5 with §6a for a leaf whose policy steps
+  (§4.3); [ADR-0157](ADR-0157-native-scroll-range-actions.md), the first paragraph of the decision, for a
+  wheel only (§3)
 - **Related:** [ADR-0209](ADR-0209-nested-scroll-connection.md) §5, §6a, §9 (the wheel sequence, its
   settle and `SnapPolicy`, which §4 extends) and §10 (a scroller off the owner thread),
   [ADR-0157](ADR-0157-native-scroll-range-actions.md) (the position and range a scroll view publishes,
@@ -33,7 +37,7 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1 is written ahead of this record's acceptance and no sliver of
+or a grid. The seam of §1 is built and no sliver of
 `flui-objects` uses it yet, so the rest is still open:
 
 | Fact | Evidence |
@@ -613,19 +617,19 @@ viewport and its paint order is not the list's.
 
 ### What acceptance writes, and what each change rewrites
 
-Acceptance supersedes in part, each pair of links written then:
+Acceptance superseded in part, each pair of links written then:
 
 - ADR-0209 §9 where it gives the trait `target` alone and every release a
   spring, by §4; and §5 with §6a for the one case of §4.3, a leaf whose policy steps;
 - ADR-0157, first paragraph of the decision, for a wheel alone, by §3: its adjustable node ranges over items
   and not pixels, and a looping one's viewport publishes no live offset and no bounds.
 
-It revises, with a `Revised:` line and no change of decision, ADR-0453 §1 and "More information" (they
+It revised, with a `Revised:` line and no change of decision, ADR-0453 §1 and "More information" (they
 leave a signed index to the record of a looping wheel: none is needed), ADR-0425 §2's table (a new row, "a
 child a sliver places under a transform: `at_rest`") and its §5 (the sliver context has the ratio).
 
-It adds the bullets of §1 to §5 to `docs/gaps.md` ("Accepted ADR sections not built yet"), and in the
-spec `render-object-coverage` rewrites: the requirement of the wheel, where the magnifier's item is
+It added the bullets of §1.10 and §2 to §5 to `docs/gaps.md` ("Accepted ADR sections not built yet"), and in the
+spec `render-object-coverage` rewrote: the requirement of the wheel, where the magnifier's item is
 drawn once and not "in both parts", a transform that is not finite cannot arise (§2.11), Android's wheel
 steps, and what Home, End, a reveal, a changed extent and late data do is added; the design of the seam,
 contracts 2 and 4 of the shown children (no `transform_of`, no two-part rule); the wheel's looping and the
@@ -851,7 +855,9 @@ Revisit when: a browser reports a notch (one row of §4.2 changes); a scroller o
 thread is built (§1.10 becomes a curve per child or a refusal); a design asks for the trapezoid, which
 is a perspective matrix in the same `place_child_under` at the cost of an offscreen per item.
 
-## Questions for the owner
+## Questions the owner answered
+
+The record was accepted with each recommendation below.
 
 1. **Is a magnified item drawn once, at one size, and not in two halves as Flutter draws it?**
    Recommended: yes. The user sees an item grow smoothly as it comes to the centre, instead of one cut by

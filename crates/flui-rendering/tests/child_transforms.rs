@@ -18,7 +18,9 @@ use flui_layer::{
     BoundaryContent, ContentVersion, Entry, Layer, Motion, MotionTrack, Spring, SpringTrack,
     TrackTime, TransformTrack,
 };
-use flui_objects::{RenderPaintAnchor, RenderRepaintBoundary, RenderViewport};
+use flui_objects::{
+    RenderPaintAnchor, RenderRepaintBoundary, RenderSliverToBoxAdapter, RenderViewport,
+};
 use flui_painting::DrawOp;
 use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
@@ -101,6 +103,8 @@ struct Placer {
     hit_extent: Option<f64>,
     /// What it clips its children to.
     clip: Option<Rect>,
+    /// Whether it hands a press on at its own position, and not at each child's offset.
+    passes_press: bool,
 }
 
 impl Placer {
@@ -110,6 +114,7 @@ impl Placer {
             effects: PaintEffects::NONE,
             hit_extent: None,
             clip: None,
+            passes_press: false,
         }
     }
 }
@@ -149,9 +154,14 @@ impl RenderSliver for Placer {
         &self,
         ctx: &mut SliverHitTestContext<'_, Variable, SliverParentData>,
     ) -> bool {
-        (0..ctx.child_count())
-            .rev()
-            .any(|child| ctx.hit_test_child_at_layout_offset(child))
+        (0..ctx.child_count()).rev().any(|child| {
+            if self.passes_press {
+                let position = *ctx.position();
+                ctx.hit_test_child(child, position)
+            } else {
+                ctx.hit_test_child_at_layout_offset(child)
+            }
+        })
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
@@ -629,16 +639,19 @@ fn a_hit_under_a_transformed_sliver_child_carries_its_transform() {
             (Place::At(PLACE), at(PLACE)),
             (Place::Under(PLACE, squeezed()), at(PLACE) * squeezed()),
         ] {
-            let shift = Offset::new(4.0, 2.0);
-            let within = sliver_node(Placer::new(placing([Place::Under(shift, outer)], true)))
-                .label("outer")
-                .child(placer(&[inner]).children(tiles(1)));
-            let rig = Rig::mount(viewport(axis, within));
-            assert_readers_agree(
-                &rig,
-                &(at(shift) * outer * inner_step),
-                &format!("{axis:?}, {inner:?} in a sliver under a transform"),
-            );
+            for (shift, passes_press) in [(Offset::new(4.0, 2.0), false), (Offset::ZERO, true)] {
+                let mut placer_of_sliver = Placer::new(placing([Place::Under(shift, outer)], true));
+                placer_of_sliver.passes_press = passes_press;
+                let within = sliver_node(placer_of_sliver)
+                    .label("outer")
+                    .child(placer(&[inner]).children(tiles(1)));
+                let rig = Rig::mount(viewport(axis, within));
+                assert_readers_agree(
+                    &rig,
+                    &(at(shift) * outer * inner_step),
+                    &format!("{axis:?}, {inner:?} in a sliver under a transform, {passes_press}"),
+                );
+            }
         }
     }
 }
@@ -718,30 +731,54 @@ fn a_child_placed_plainly_drops_its_transform() {
     assert_readers_agree(&rig, &(at(PLACE) * squeezed()), "placed under two in turn");
 }
 
-/// A child another parent takes over starts where that parent puts it: neither the offset nor the
-/// transform of the old one carries over.
+/// A child that another parent takes over leaves its place and its transform behind, with a sliver
+/// that lays it out and names no position, with one that is refused the first place it names, and
+/// with a box.
+///
+/// Red-check: stamp a refused child and keep its old placement; let a box keep the transform.
 #[test]
 fn a_child_another_parent_took_over_drops_its_transform() {
-    let mut rig = Rig::mount(
-        viewport(
-            AxisDirection::TopToBottom,
-            placer(&[Place::Under(PLACE, squeezed())]).children(tiles(1)),
-        )
-        .child(sliver_node(Placer::new(placing([], false))).label("other")),
-    );
-    let (tile, to) = (rig.id("tile0"), rig.id("other"));
-    tree::append_child(&mut rig.owner, to, tile);
-    let id = rig.id("placer");
-    edit_render_object::<Placer, _>(&mut rig.owner, id, |placer| {
-        placer.place = placing([], false);
-    });
-    rig.owner.mark_needs_layout(id);
-    rig.place_by("other", placing([Place::Kept], false));
-    let step = rig
-        .owner
-        .transform_to(tile, to)
-        .expect("the tile is laid out");
-    assert_eq!(step, Matrix4::IDENTITY);
+    let taken_over = |other: TreeNode| {
+        let placer = placer(&[Place::Under(PLACE, squeezed())]).children(tiles(1));
+        let mut rig = Rig::mount(viewport(AxisDirection::TopToBottom, placer).child(other));
+        let (tile, to) = (rig.id("tile0"), rig.id("other"));
+        tree::append_child(&mut rig.owner, to, tile);
+        let id = rig.id("placer");
+        edit_render_object::<Placer, _>(&mut rig.owner, id, |placer| {
+            placer.place = placing([], false);
+        });
+        rig.owner.mark_needs_layout(id);
+        rig.owner.mark_needs_layout(to);
+        rig
+    };
+    let step = |rig: &Rig| {
+        rig.owner
+            .transform_to(rig.id("tile0"), rig.id("other"))
+            .expect("the tile is laid out")
+    };
+
+    for refused_first in [false, true] {
+        let other = sliver_node(Placer::new(placing([], false))).label("other");
+        let mut rig = taken_over(other);
+        if refused_first {
+            rig.place_by(
+                "other",
+                Rc::new(|ctx| {
+                    lay_out(ctx, 0, false)?;
+                    let nowhere = Offset::new(f64::NAN, 0.0);
+                    assert!(ctx.place_child_under(0, nowhere, squeezed()).is_err());
+                    Ok(())
+                }),
+            );
+        }
+        rig.place_by("other", placing([Place::Kept], false));
+        assert_eq!(step(&rig), Matrix4::IDENTITY, "refused: {refused_first}");
+    }
+
+    let other = box_node(Mounted::new(RenderRepaintBoundary)).label("other");
+    let mut rig = taken_over(sliver_node(RenderSliverToBoxAdapter::new()).child(other));
+    rig.frame();
+    assert_eq!(step(&rig), Matrix4::IDENTITY, "a box");
 }
 
 /// A layout that fails after it placed a child commits neither its offset nor its transform: what
@@ -794,7 +831,7 @@ fn a_non_finite_transform_places_no_child() {
         transform.m[index] = value;
         transform
     };
-    let refused: [(&str, Offset, Matrix4); 5] = [
+    let refused: [(&str, Offset, Matrix4); 6] = [
         ("a NaN in the linear part", PLACE, with(0, f64::NAN)),
         ("an infinity in the shift", PLACE, with(13, f64::INFINITY)),
         ("a NaN in the depth row", PLACE, with(10, f64::NAN)),
@@ -807,6 +844,11 @@ fn a_non_finite_transform_places_no_child() {
             "an infinite offset",
             Offset::new(0.0, f64::NEG_INFINITY),
             squeezed(),
+        ),
+        (
+            "a shift past the largest number",
+            Offset::new(f64::MAX, 0.0),
+            at(Offset::new(f64::MAX, 0.0)),
         ),
     ];
     for (case, offset, transform) in refused {
@@ -856,6 +898,8 @@ fn a_non_finite_transform_places_no_child() {
             rig.place_by("placer", refusing(positioned_first));
             absent(&rig, "after a good layout");
         }
+        rig.place(&[Place::Kept, Place::Skipped]);
+        assert_readers_agree(&rig, &(at(PLACE) * squeezed()), "where it was placed last");
         // Refused, then placed by the same pass.
         rig.place_by(
             "placer",

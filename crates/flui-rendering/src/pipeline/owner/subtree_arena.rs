@@ -24,7 +24,7 @@ use crate::storage::{ChildTransforms, EnterRefusal, EnteredNode, TreeLease};
 
 use std::marker::PhantomData;
 
-use flui_foundation::geometry::Matrix4;
+use flui_foundation::geometry::{Matrix4, Offset};
 use flui_foundation::{RenderId, SlotSet};
 
 use rustc_hash::FxHashSet;
@@ -111,7 +111,7 @@ impl LayoutBuffers {
 trait WalkedChild {
     fn child(&self) -> RenderId;
     fn parent_data_slot(&mut self) -> &mut Option<Box<dyn ParentData>>;
-    fn offset(&self) -> flui_foundation::geometry::Offset;
+    fn offset(&self) -> Offset;
     fn laid_out_this_pass(&self) -> bool;
 
     /// What the parent decided about the transform the child is placed under. Only a sliver
@@ -130,7 +130,7 @@ impl WalkedChild for crate::protocol::ErasedChildState {
         &mut self.parent_data
     }
 
-    fn offset(&self) -> flui_foundation::geometry::Offset {
+    fn offset(&self) -> Offset {
         self.offset
     }
 
@@ -148,7 +148,7 @@ impl WalkedChild for crate::protocol::ErasedSliverChildState {
         &mut self.parent_data
     }
 
-    fn offset(&self) -> flui_foundation::geometry::Offset {
+    fn offset(&self) -> Offset {
         self.offset
     }
 
@@ -246,6 +246,12 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
             let node = entered.node();
             let transform = match state.transform() {
                 StagedTransform::Unplaced => {
+                    if node.is_placed_by_another(frame.id()) {
+                        // The stamp below makes the placement this parent's, and what stands there
+                        // is in the other one's coordinates.
+                        node.set_offset(Offset::ZERO);
+                        transforms.write(id, node, None);
+                    }
                     node.set_placed_by(frame.id(), generation.wrapping_sub(1));
                     children_stay_in_size = false;
                     return_parent_data(state, &mut entered, self.parent);

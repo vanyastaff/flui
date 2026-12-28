@@ -558,16 +558,21 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
     ///
     /// # Errors
     ///
-    /// [`NonFinitePlacement`] when the offset or an entry of the matrix is not finite. The child
-    /// is then not placed by this pass: it is neither painted, hit nor published, until a later
-    /// call here or to `position_child` places it.
+    /// [`NonFinitePlacement`] when the offset, an entry of the matrix or one of the two composed is
+    /// not finite. This pass then does not place the child: it is neither painted, hit nor
+    /// published. A later pass that names its place puts it there, and one that only lays it out
+    /// puts it back where this sliver placed it last, at the origin if it never did.
     pub fn place_child_under(
         &mut self,
         index: usize,
         offset: Offset,
         transform: Matrix4,
     ) -> Result<(), NonFinitePlacement> {
-        let finite = offset.is_finite() && transform.m.iter().all(|entry| entry.is_finite());
+        // The step a reader composes, which can overflow where its two parts are finite.
+        let step = Matrix4::translation(offset.dx, offset.dy, 0.0) * transform;
+        let finite = [transform, step]
+            .iter()
+            .all(|matrix| matrix.m.iter().all(|entry| entry.is_finite()));
         if !finite {
             self.walk.unplace_child(index);
             return Err(NonFinitePlacement { index });

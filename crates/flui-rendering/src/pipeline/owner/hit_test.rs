@@ -398,12 +398,7 @@ impl PipelineOwner {
                             return if let Some(position) = override_pos {
                                 let child_position =
                                     Self::sliver_hit_position_from_offset(child_node, position);
-                                self.hit_test_sliver_child(
-                                    (child_id, child_node),
-                                    child_position,
-                                    result,
-                                    walk,
-                                )
+                                self.hit_test_sliver_subtree(child_id, child_position, result, walk)
                             } else {
                                 if !Self::sliver_child_is_visible(child_node) {
                                     return false;

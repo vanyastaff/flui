@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
+- **Revised:** 2026-12-28: a wheel that loops needs no signed index (§1, "More information"): it is a
+  run of 2^31 slots over the index
+  ([ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §3).
 - **Supersedes:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) §2 and §3 (the
   request and the eviction by index);
   [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) items 1 and 2 only (the
