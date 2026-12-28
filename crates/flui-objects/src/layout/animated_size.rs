@@ -261,7 +261,8 @@ impl SizeMotion {
     /// Moves the registration to `vsync`, keeping the run in flight.
     ///
     /// # Errors
-    /// Returns registration exhaustion after releasing the old seat.
+    /// Returns registration exhaustion after releasing the old seat. Returns
+    /// [`VsyncRegistrationError::Closed`] when `vsync`'s presentation has closed.
     pub fn rebind(&mut self, vsync: Option<&Vsync>) -> Result<(), VsyncRegistrationError> {
         if let Some(result) = self.shared.with_owner(|owner| owner.rebind(vsync)) {
             return result;

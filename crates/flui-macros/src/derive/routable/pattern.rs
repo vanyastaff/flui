@@ -15,6 +15,9 @@ pub(crate) enum Segment {
     Literal(String),
     /// `:name`: a segment that fills the field `name`.
     Param(String),
+    /// `:..name`: trailing catch-all filling a `Vec<T>` field `name` with 0 or
+    /// more remaining segments. Only valid as the final segment of a `#[route]`.
+    CatchAll(String),
 }
 
 /// Parse a route pattern: `/` alone is the root; otherwise `/`-separated
@@ -40,7 +43,15 @@ pub(crate) fn parse(pattern: &str) -> Result<Vec<Segment>, String> {
     if rest.ends_with('/') {
         return Err("a route pattern has no trailing `/`".to_owned());
     }
-    rest.split('/').map(segment).collect()
+    let segments: Vec<Segment> = rest.split('/').map(segment).collect::<Result<_, _>>()?;
+    if let Some(pos) = segments
+        .iter()
+        .position(|seg| matches!(seg, Segment::CatchAll(_)))
+        && pos + 1 < segments.len()
+    {
+        return Err("a `:..name` catch-all must be the final segment of the pattern".to_owned());
+    }
+    Ok(segments)
 }
 
 /// Parse a `#[nest]` prefix: a route pattern whose last segment is not
@@ -58,12 +69,27 @@ pub(crate) fn parse_prefix(prefix: &str) -> Result<Vec<Segment>, String> {
             prefix.trim_end_matches('/')
         ));
     }
-    parse(prefix)
+    let segments = parse(prefix)?;
+    if segments
+        .iter()
+        .any(|seg| matches!(seg, Segment::CatchAll(_)))
+    {
+        return Err("a `#[nest]` prefix cannot contain a `:..name` catch-all".to_owned());
+    }
+    Ok(segments)
 }
 
 fn segment(text: &str) -> Result<Segment, String> {
     if text.is_empty() {
         return Err("a route pattern has no empty segment".to_owned());
+    }
+    if let Some(name) = text.strip_prefix(":..") {
+        return match syn::Ident::parse_any.parse_str(name) {
+            Ok(ident) if ident == name => Ok(Segment::CatchAll(name.to_owned())),
+            _ => Err(format!(
+                "`:..{name}` is not a catch-all parameter: write `:..` and the name of a `Vec<_>` field"
+            )),
+        };
     }
     let Some(name) = text.strip_prefix(':') else {
         return Ok(Segment::Literal(text.to_owned()));
@@ -77,29 +103,58 @@ fn segment(text: &str) -> Result<Segment, String> {
     }
 }
 
+/// Whether `segments` ends with a `:..name` catch-all segment.
+pub(crate) fn is_catch_all(segments: &[Segment]) -> bool {
+    matches!(segments.last(), Some(Segment::CatchAll(_)))
+}
+
+/// The fixed leading segments before any trailing `:..name` catch-all.
+pub(crate) fn fixed_prefix(segments: &[Segment]) -> &[Segment] {
+    if is_catch_all(segments) {
+        &segments[..segments.len() - 1]
+    } else {
+        segments
+    }
+}
+
 /// Whether two patterns match exactly the same locations: the same length,
 /// the same literals in the same places, and parameters in the same places.
 pub(crate) fn same_shape(a: &[Segment], b: &[Segment]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|pair| match pair {
             (Segment::Literal(x), Segment::Literal(y)) => x == y,
-            (Segment::Param(_), Segment::Param(_)) => true,
+            (Segment::Param(_), Segment::Param(_))
+            | (Segment::CatchAll(_), Segment::CatchAll(_)) => true,
             _ => false,
         })
 }
 
 /// The order patterns are tried in: shorter first, then segment by segment,
-/// a literal before a parameter. Only patterns of one length can match one
-/// location, so within a length this puts `/s/new` before `/s/:slug`.
+/// a literal before a parameter. Catch-all patterns are ordered after exact
+/// patterns with longer fixed prefixes first.
 pub(crate) fn specificity(a: &[Segment], b: &[Segment]) -> Ordering {
+    match (is_catch_all(a), is_catch_all(b)) {
+        (false, true) => return Ordering::Less,
+        (true, false) => return Ordering::Greater,
+        (true, true) => {
+            let (pa, pb) = (fixed_prefix(a), fixed_prefix(b));
+            return pb.len().cmp(&pa.len()).then_with(|| specificity(pa, pb));
+        }
+        (false, false) => {}
+    }
     a.len().cmp(&b.len()).then_with(|| {
         a.iter()
             .zip(b)
             .map(|pair| match pair {
                 (Segment::Literal(x), Segment::Literal(y)) => x.cmp(y),
-                (Segment::Literal(_), Segment::Param(_)) => Ordering::Less,
-                (Segment::Param(_), Segment::Literal(_)) => Ordering::Greater,
-                (Segment::Param(_), Segment::Param(_)) => Ordering::Equal,
+                (Segment::Literal(_), Segment::Param(_) | Segment::CatchAll(_)) => Ordering::Less,
+                (Segment::Param(_) | Segment::CatchAll(_), Segment::Literal(_)) => {
+                    Ordering::Greater
+                }
+                (
+                    Segment::Param(_) | Segment::CatchAll(_),
+                    Segment::Param(_) | Segment::CatchAll(_),
+                ) => Ordering::Equal,
             })
             .find(|ordering| ordering.is_ne())
             .unwrap_or(Ordering::Equal)

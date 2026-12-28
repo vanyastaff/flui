@@ -22,6 +22,7 @@
 pub(crate) mod content_view;
 pub(crate) mod display_pass;
 mod loop_control;
+mod menu_bar;
 pub(crate) mod observation;
 mod owner_lane;
 mod wake_pump;

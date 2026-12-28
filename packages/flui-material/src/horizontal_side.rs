@@ -65,3 +65,14 @@ impl HorizontalSide {
         }
     }
 }
+
+/// Horizontal insets of `start` and `end` on the reading edges of `direction`.
+///
+/// For a default stated by the reading edge. Insets a caller passes as [`EdgeInsets`] are
+/// physical and are used as given.
+pub(crate) fn horizontal_insets(start: f64, end: f64, direction: TextDirection) -> EdgeInsets {
+    match direction {
+        TextDirection::Rtl => EdgeInsets::new(0.0, start, 0.0, end),
+        TextDirection::Ltr => EdgeInsets::new(0.0, end, 0.0, start),
+    }
+}

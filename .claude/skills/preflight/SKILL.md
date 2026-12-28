@@ -33,4 +33,6 @@ rule is AGENTS.md "Before each push". This skill is the order of the steps.
 6. **Hand it to the review.** `review-before-merge` takes the worktree the report names as
    `mutants` and the report file the script names as `preflight`. For the read of a fix
    it also takes `since` and the `lenses` the earlier read returned in `lenses_with_findings`.
-7. **Clean up after the merge:** `git worktree remove ../mutants-<head>` and the report files.
+7. **Fill in the review record** under `### Review record` once the review ends: the readers,
+   the rounds and the output tokens the workflow printed, or "not counted".
+8. **Clean up after the merge:** `git worktree remove ../mutants-<head>` and the report files.

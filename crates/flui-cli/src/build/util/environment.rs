@@ -144,7 +144,8 @@ pub(crate) fn resolve_ndk_home(android_home: &Path) -> BuildResult<PathBuf> {
 /// The subdirectory of `parent` whose name is the highest version
 /// (`29.0.14206865` above `9.0.0`), its dot- or dash-separated components
 /// compared as numbers, a component that is not a number counting as 0
-/// (`android-36` is `[0, 36]`). `None` when `parent` has no subdirectory.
+/// (`android-36` is `[0, 36]`), and a release above its candidates (`36.0.0-rc5`). `None` when
+/// `parent` has no subdirectory.
 pub(crate) fn newest_version_dir(parent: &Path) -> Option<PathBuf> {
     newest_version_dir_where(parent, |_| true)
 }
@@ -167,12 +168,19 @@ pub(crate) fn newest_version_dir_where(
         .map(|(_, path)| path)
 }
 
-/// The numeric components of a version-like name, 0 for one that is not a
-/// number.
-fn version_key(name: &str) -> Vec<u64> {
-    name.split(['.', '-'])
+/// Where a version-like name stands among others: its numeric components, 0 for one that is not a
+/// number, then the release above its candidates (`36.0.0` above `36.0.0-rc5` above
+/// `36.0.0-rc4`).
+fn version_key(name: &str) -> (Vec<u64>, u64) {
+    let candidate = name
+        .rsplit_once("-rc")
+        .and_then(|(version, number)| Some((version, number.parse::<u64>().ok()?)));
+    let (version, rank) = candidate.unwrap_or((name, u64::MAX));
+    let components = version
+        .split(['.', '-'])
         .map(|part| part.parse::<u64>().unwrap_or(0))
-        .collect()
+        .collect();
+    (components, rank)
 }
 
 /// The environment every `cargo ndk` call runs with: the SDK and the NDK
@@ -612,5 +620,27 @@ mod tests {
             Some(parent.path().join("29.0.14206865"))
         );
         assert_eq!(newest_version_dir(&parent.path().join("missing")), None);
+    }
+
+    /// The SDK manager installs a candidate of the build-tools beside their release and names it
+    /// `36.0.0-rc5`. An `-ext` suffix is no candidate: it is a later API than its level's own.
+    #[test]
+    fn a_release_is_newer_than_its_candidates() {
+        for (installed, newest) in [
+            (&["36.0.0-rc4", "36.0.0-rc5", "36.0.0"][..], "36.0.0"),
+            (&["36.0.0-rc10", "36.0.0-rc9", "35.0.1"], "36.0.0-rc10"),
+            (&["37.0.0-rc1", "36.1.0"], "37.0.0-rc1"),
+            (&["android-36", "android-36-ext15"], "android-36-ext15"),
+        ] {
+            let parent = tempfile::tempdir().expect("versions");
+            for name in installed {
+                std::fs::create_dir(parent.path().join(name)).expect("version dir");
+            }
+            assert_eq!(
+                newest_version_dir(parent.path()),
+                Some(parent.path().join(newest)),
+                "{installed:?}"
+            );
+        }
     }
 }

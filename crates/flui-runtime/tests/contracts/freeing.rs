@@ -528,6 +528,30 @@ fn a_close_that_fails_still_destroys_what_left_while_its_trees_stand() {
     assert_eq!(*found.borrow(), [KeyLookup::NotMounted; 2]);
 }
 
+/// The panic of a view destroyed at a close goes on once the others are destroyed.
+#[test]
+fn a_close_ends_with_the_panic_of_a_late_destructor() {
+    let log = Log::default();
+    let panics = OnDrop(Box::new(|| panic!("the view's destructor fails")));
+    let shown = Shown::new(vec![
+        row(&Log::default(), logging(&log, "other")),
+        row(&Log::default(), panics),
+    ]);
+    let mut runtime = runtime(&shown);
+    shown.rows.borrow_mut().clear();
+
+    let closing = runtime.presentation_id();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.close_presentation_entered(closing)
+    }))
+    .expect_err("the failure goes on");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*unwound),
+        Some("the view's destructor fails")
+    );
+    assert_eq!(*log.borrow(), ["other"]);
+}
+
 /// A close whose `dispose` fails ends with that failure, the first, and not with one of a view it
 /// destroys after.
 #[test]

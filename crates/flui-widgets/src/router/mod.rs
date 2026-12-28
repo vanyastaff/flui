@@ -22,13 +22,16 @@
 //! This module sits above `navigator` and below `app`: it drives the
 //! navigator, and the app builds on it.
 
+mod blocker;
 mod edit;
 mod guard;
 mod handle;
 mod level;
+mod link;
 mod nested;
 mod outlet;
 mod page_stack;
+mod parked;
 mod placement;
 mod recheck;
 mod restore;
@@ -39,6 +42,7 @@ mod routable;
 )]
 mod router;
 mod run;
+mod scene;
 mod stack_core;
 
 /// What `#[derive(Routable)]` generates calls to, and the types the hidden
@@ -50,12 +54,19 @@ pub mod __derive;
 /// `#[derive(Routable)]`: `to_path` and `from_path` from one
 /// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
 /// (ADR-0330 §1, ADR-0443 §1).
+pub use blocker::{
+    BlockerCause, BlockerContext, BlockerDecision, NavigationBlocker, NavigationBlockerState,
+};
 pub use flui_macros::Routable;
 pub use guard::{Guard, Navigation, NavigationCause};
 pub use handle::{RouterError, RouterHandle};
+pub use link::{LinkMode, RouteLink};
 pub use nested::Nested;
 pub use outlet::{Outlet, OutletState};
 pub use recheck::Recheck;
 pub use restore::Restore;
 pub use routable::Routable;
 pub use router::{Router, RouterState};
+pub use scene::{
+    AdaptiveRouterScene, ListDetailStrategy, Scene, SceneStrategy, SinglePaneStrategy,
+};

@@ -84,6 +84,8 @@ mod binding_animation;
 mod blend_group;
 #[path = "block_semantics.rs"]
 mod block_semantics;
+#[path = "branches.rs"]
+mod branches;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
@@ -268,6 +270,8 @@ mod routable_derive;
 #[path = "router.rs"]
 mod router;
 mod router_guard;
+#[path = "router_nextgen.rs"]
+mod router_nextgen;
 mod run_back;
 mod run_depth;
 mod run_popups;

@@ -16,7 +16,10 @@ use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, imp
 /// so a tick marks its layer or a paint without rebuilding the element tree.
 /// `0.0` is fully transparent, `1.0` fully opaque; the child is always laid out.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use std::{rc::Rc, time::Duration};
+/// # use flui_animation::{Animatable, AnimationController, Tween};
+/// # use flui_widgets::{FadeTransition, Text};
 /// let controller = AnimationController::builder(Duration::from_millis(300)).build();
 /// let fade = FadeTransition::new(Rc::new(controller.clone())).child(Text::new("hi"));
 /// controller.forward(); // each frame re-reads the opacity into the child

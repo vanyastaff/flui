@@ -230,7 +230,8 @@ The change that builds this writes these tests through the public API:
   paint, and its view's `Drop` after it; a hook whose token the state holds still runs;
 - on a visible window, with a budget of one value, a removal of several takes several freeing turns, and none
   asks for a frame or marks frames withheld;
-- input that arrives with values waiting is delivered before the next portion;
+- the turn deadline of the loop is now while values wait, and none once they are freed: the loops hear input
+  before they serve it, by their own tests of ADR-0343 §1;
 - a removal in a frame that paints nothing, and one by a detach, are freed too;
 - one inline subtree of 3 000 views, with a `GlobalKey` in its middle, is freed with no value destroying more
   than its own;

@@ -8,15 +8,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_sdk::animation::{Animation, AnimationController, Curve, curves};
-use flui_sdk::foundation::{CreationSite, Listenable};
+use flui_sdk::foundation::{CreationSite, Listenable, TextDirection};
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::handler::event_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, AnimatedBuilder, ClipRect, DefaultTextStyle, Expanded, MouseRegion, Padding, Row,
-    SafeArea, Semantics, WidgetStateProperty,
+    Align, AnimatedBuilder, ClipRect, DefaultTextStyle, Directionality, Expanded, MouseRegion,
+    Padding, Row, SafeArea, Semantics, WidgetStateProperty,
 };
 use flui_sdk::{
     geometry::EdgeInsets,
@@ -24,6 +24,7 @@ use flui_sdk::{
 };
 
 use crate::button_style::ButtonStyle;
+use crate::horizontal_side::horizontal_insets;
 use crate::material::Material;
 use crate::scaffold_messenger::{
     ScaffoldMessengerScope, SnackBarClosedReason, SnackBarHoverTarget,
@@ -275,7 +276,7 @@ impl ViewState<SnackBarAction> for SnackBarActionState {
 /// Builds the static (non-animated) visual content of a [`SnackBar`]:
 /// `Material(color, elevation) > SafeArea(top: false) > Padding > Row[content,
 /// action?]`, narrowed to the fixed-behavior branches (see [`SnackBar`]'s docs).
-fn build_content(snack_bar: &SnackBar, theme: &ThemeData) -> BoxedView {
+fn build_content(snack_bar: &SnackBar, theme: &ThemeData, direction: TextDirection) -> BoxedView {
     let colors = theme.color_scheme;
     let background_color = snack_bar.background_color.unwrap_or(colors.inverse_surface);
     let elevation = snack_bar.elevation.unwrap_or(DEFAULT_ELEVATION);
@@ -287,11 +288,10 @@ fn build_content(snack_bar: &SnackBar, theme: &ThemeData) -> BoxedView {
         .with_color(colors.on_inverse_surface);
 
     let has_action = snack_bar.action.is_some();
-    let content_padding = EdgeInsets::new(
-        0.0,
-        if has_action { 0.0 } else { HORIZONTAL_PADDING },
-        0.0,
+    let content_padding = horizontal_insets(
         HORIZONTAL_PADDING,
+        if has_action { 0.0 } else { HORIZONTAL_PADDING },
+        direction,
     );
 
     let mut row_children: Vec<BoxedView> = vec![
@@ -449,7 +449,8 @@ impl ViewState<SnackBarPresenter> for SnackBarPresenterState {
 
     fn build(&self, view: &SnackBarPresenter, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let content = build_content(&view.snack_bar, &theme);
+        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+        let content = build_content(&view.snack_bar, &theme, direction);
         let animation = view.animation.clone();
         let listenable = std::rc::Rc::new(view.animation.clone()) as std::rc::Rc<dyn Listenable>;
         let enter = Rc::downgrade(&self.hover);

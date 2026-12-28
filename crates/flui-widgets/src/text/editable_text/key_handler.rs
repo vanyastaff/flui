@@ -137,6 +137,10 @@ pub(super) struct KeyRules {
     pub(super) platform: Rc<Cell<TargetPlatform>>,
     /// The direction of the field's text.
     pub(super) direction: Rc<Cell<TextDirection>>,
+    /// Whether the field shows a mask in place of its text.
+    pub(super) obscure: Rc<Cell<bool>>,
+    /// Whether the field takes no edit: its keys move and select only.
+    pub(super) read_only: Rc<Cell<bool>>,
     /// The keys that act by the lines of the field.
     pub(super) line_keys: LineKeys,
 }
@@ -149,6 +153,10 @@ impl KeyRules {
         key: NamedKey,
         modifiers: Modifiers,
     ) -> KeyEventResult {
+        // A field that takes no edit leaves its deleting keys to its ancestors.
+        if self.read_only.get() && matches!(key, NamedKey::Backspace | NamedKey::Delete) {
+            return KeyEventResult::Ignored;
+        }
         // The platform the field followed at its last build.
         let platform = self.platform.get();
         let direction = self.direction.get();
@@ -159,6 +167,9 @@ impl KeyRules {
             return result;
         }
         let by_word = is_word_jump_modifier(modifiers, platform);
+        if by_word && self.obscure.get() {
+            return obscured_word_key(controller, key, modifiers, platform, direction);
+        }
         match key {
             // The platform's word-jump modifier + Backspace deletes the
             // word behind the caret rather than one character:
@@ -226,6 +237,38 @@ impl KeyRules {
         }
         KeyEventResult::Handled
     }
+}
+
+/// A word key in an obscured field, whose whole text is one word: a stop inside it would show
+/// where the words of a password begin and end.
+///
+/// An arrow without Shift leaves a selection as the platform's own word arrow does: Apple goes on
+/// from it, the others stop at its edge.
+fn obscured_word_key(
+    controller: &TextEditingController,
+    key: NamedKey,
+    modifiers: Modifiers,
+    platform: TargetPlatform,
+    direction: TextDirection,
+) -> KeyEventResult {
+    match key {
+        NamedKey::Backspace => controller.delete(|_text, caret| 0..caret),
+        NamedKey::Delete => controller.delete(|text, caret| caret..text.len()),
+        NamedKey::ArrowLeft | NamedKey::ArrowRight => {
+            let toward_start = (key == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
+            let extend = modifiers.contains(Modifiers::SHIFT);
+            let stops_at_edge = !extend && !is_apple(platform) && controller.has_selection();
+            let to = match (toward_start, stops_at_edge) {
+                (true, true) => controller.selection().start,
+                (true, false) => 0,
+                (false, true) => controller.selection().end,
+                (false, false) => controller.text_len(),
+            };
+            controller.move_caret_to(TextPosition::downstream(to), extend);
+        }
+        _ => return KeyEventResult::Ignored,
+    }
+    KeyEventResult::Handled
 }
 
 /// Option+Left and Option+Right on Apple platforms: to the start of the word before the caret or
@@ -296,6 +339,11 @@ pub(super) fn build_key_handler(
             // Scoped to character insertion ON PURPOSE: a named key the rules
             // below bind for a caret has no ancestor to fall through to.
             Key::Character(_) if modifiers.is_command() => KeyEventResult::Ignored,
+            // A field that takes no edit types nothing and breaks no line, and
+            // leaves the key to its ancestors.
+            Key::Character(_) | Key::Named(NamedKey::Enter) if rules.read_only.get() => {
+                KeyEventResult::Ignored
+            }
             Key::Character(character_string) => {
                 // Suppression contract (`ImeEvent`'s doc): suppress
                 // `Key::Character` insertion ONLY while a composition is

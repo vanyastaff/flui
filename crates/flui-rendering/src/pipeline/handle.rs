@@ -298,6 +298,12 @@ impl RenderInvalidationHandle {
     }
 
     /// Requests a semantics update of the bound node on the next frame.
+    ///
+    /// # Errors
+    ///
+    /// [`SendError::ChannelFull`] under backpressure (back off and
+    /// retry), [`SendError::OwnerGone`] once the pipeline owner is
+    /// dropped.
     pub fn mark_needs_semantics(&self) -> Result<(), SendError> {
         self.sender
             .request_mark_dirty(self.id, self.attachment_epoch, DirtyKind::Semantics)

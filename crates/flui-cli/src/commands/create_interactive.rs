@@ -35,7 +35,7 @@ pub(crate) fn interactive_create() -> CliResult<ProjectConfig> {
 
     // Ask for project name with validation
     let name = ui::prompt::input("Project name", None, |input| {
-        ProjectName::new(input)
+        ProjectName::for_new_project(input)
             .map(|_| ())
             .map_err(|e| e.to_string())
     })?
@@ -91,7 +91,7 @@ pub(crate) fn interactive_create() -> CliResult<ProjectConfig> {
 
     // Validation already happened in the input prompts above,
     // so these constructions are guaranteed to succeed.
-    let name = ProjectName::new(&name)?;
+    let name = ProjectName::for_new_project(&name)?;
     let org = OrganizationId::new(&org)?;
 
     Ok(ProjectConfig {

@@ -4551,6 +4551,93 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
     );
 }
 
+/// A child inset by a margin and a padding is hit across its own box, out to its far corner, and
+/// not in the inset around it.
+///
+/// Fails where the container hands its child the parent's point unmoved, so the far corner no
+/// longer hits; where the child's entry on the path is not moved by the inset, so the child reads
+/// the pointer in the container's frame; where a hit child leaves the container off the path; or
+/// where an aligned child that answers past its box is reached in the padding around its content
+/// box. The parity rows compare child ids with the stack the container collapses, so they see none
+/// of these but the first.
+fn harness_container_hits_its_child_across_its_inset_box() {
+    let run = RenderTester::mount(
+        box_node(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_padding(EdgeInsets::all(3.0)),
+        )
+        .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let child = run.id("child");
+
+    // The tight 100×100 box insets its child by 5 on each side: the child is 90×90 at (5, 5).
+    assert_eq!(run.box_geometry(child), Size::new(90.0, 90.0));
+    for (x, y) in [
+        (5.5, 5.5),
+        (50.0, 50.0),
+        (94.5, 94.5),
+        (94.5, 5.5),
+        (5.5, 94.5),
+    ] {
+        assert_eq!(
+            run.hit(x, y),
+            vec![child, run.root()],
+            "inside the child at ({x}, {y})"
+        );
+    }
+    for (x, y) in [(4.5, 50.0), (95.5, 50.0), (50.0, 4.5), (50.0, 95.5)] {
+        assert!(
+            !run.hit(x, y).contains(&child),
+            "in the inset at ({x}, {y})"
+        );
+    }
+    // The child's entry carries the inset, so the child reads the pointer at (45, 45).
+    let path = run.hit_with_transforms(50.0, 50.0);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("the child's entry records a transform"),
+        50.0,
+        50.0,
+    );
+    assert_eq!(
+        local,
+        Some(Offset::new(45.0, 45.0)),
+        "the child's local point"
+    );
+
+    // Aligned, the child sits at the centre of the 90×90 content box, and a slop of 60 makes it
+    // answer for the whole box and the padding around it. The padding still gates it.
+    let aligned = RenderTester::mount(
+        box_node(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_padding(EdgeInsets::all(3.0))
+                .with_alignment(Alignment::CENTER),
+        )
+        .child(
+            box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::all(60.0), 0.0)))
+                .label("slop")
+                .child(box_node(RenderColoredBox::blue(20.0, 20.0))),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let slop = aligned.id("slop");
+    assert!(aligned.hit(6.0, 50.0).contains(&slop), "in the content box");
+    for (x, y) in [(3.5, 50.0), (96.5, 50.0), (50.0, 3.5), (50.0, 96.5)] {
+        assert!(
+            !aligned.hit(x, y).contains(&slop),
+            "in the padding at ({x}, {y})"
+        );
+    }
+}
+
 /// Paints its children through one matrix.
 #[derive(Debug)]
 struct MatrixFlowDelegate(Matrix4);
@@ -8538,6 +8625,53 @@ fn harness_fractionally_sized_box_applies_width_factor() {
     .run_layout();
 
     assert_eq!(run.box_geometry(run.id("child")).width, 100.0);
+}
+
+/// A box half the size of its tight 100×100 box each way centres its 50×50 child at (25, 25), and is
+/// hit where the child is and nowhere else, with the child's entry moved by the offset its layout
+/// committed.
+///
+/// Fails where the box answers for its whole size, answers for nothing, tests no child or the
+/// wrong one, or hands the child a point its offset did not move.
+fn harness_fractionally_sized_box_hits_its_child_where_layout_put_it() {
+    let run = RenderTester::mount(
+        box_node(
+            RenderFractionallySizedBox::new()
+                .with_width_factor(FractionFactor::HALF)
+                .with_height_factor(FractionFactor::HALF),
+        )
+        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let child = run.id("child");
+
+    assert_eq!(run.box_geometry(child), Size::new(50.0, 50.0));
+    for (x, y) in [(25.5, 25.5), (50.0, 50.0), (74.5, 74.5)] {
+        assert_eq!(
+            run.hit(x, y),
+            vec![child, run.root()],
+            "on the child at ({x}, {y})"
+        );
+    }
+    for (x, y) in [(24.5, 50.0), (75.5, 50.0), (50.0, 24.5), (50.0, 75.5)] {
+        assert!(run.hit(x, y).is_empty(), "beside the child at ({x}, {y})");
+    }
+    let path = run.hit_with_transforms(50.0, 50.0);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("the child's entry records a transform"),
+        50.0,
+        50.0,
+    );
+    assert_eq!(
+        local,
+        Some(Offset::new(25.0, 25.0)),
+        "the child's local point"
+    );
 }
 
 fn harness_fractional_translation_hits_shifted_child_outside_own_bounds() {
@@ -18131,6 +18265,10 @@ fn family_sizing() {
                 harness_fractionally_sized_box_applies_width_factor,
             ),
             (
+                "fractionally_sized_box_hits_its_child_where_layout_put_it",
+                harness_fractionally_sized_box_hits_its_child_where_layout_put_it,
+            ),
+            (
                 "constrained_overflow_box_max_fit_claims_full_parent",
                 harness_constrained_overflow_box_max_fit_claims_full_parent,
             ),
@@ -18314,6 +18452,10 @@ fn family_content_paint() {
             (
                 "container_singular_transform_paints_and_hits_nothing",
                 harness_container_singular_transform_paints_and_hits_nothing,
+            ),
+            (
+                "container_hits_its_child_across_its_inset_box",
+                harness_container_hits_its_child_across_its_inset_box,
             ),
             (
                 "a_transform_of_no_depth_shows_and_hits_its_child",
@@ -19216,6 +19358,7 @@ fn family_layout_geometry() {
             ("align_places_its_child_at_each_of_nine_alignments", layout_geometry::harness_align_places_its_child_at_each_of_nine_alignments),
             ("align_factors_size_the_box_from_its_child", layout_geometry::harness_align_factors_size_the_box_from_its_child),
             ("flex_main_axis_alignment_distributes_free_space", layout_geometry::harness_flex_main_axis_alignment_distributes_free_space),
+            ("flex_main_axis_alignment_mirrors_a_lone_child", layout_geometry::harness_flex_main_axis_alignment_mirrors_a_lone_child),
             ("flex_cross_axis_alignment_places_children_across", layout_geometry::harness_flex_cross_axis_alignment_places_children_across),
             ("flex_main_axis_size_decides_the_main_extent", layout_geometry::harness_flex_main_axis_size_decides_the_main_extent),
             ("flex_factors_split_the_remaining_space", layout_geometry::harness_flex_factors_split_the_remaining_space),
@@ -19229,6 +19372,7 @@ fn family_layout_geometry() {
             ("wrap_run_alignment_distributes_the_runs", layout_geometry::harness_wrap_run_alignment_distributes_the_runs),
             ("wrap_cross_alignment_places_children_in_their_run", layout_geometry::harness_wrap_cross_alignment_places_children_in_their_run),
             ("wrap_spacing_and_directions_place_children", layout_geometry::harness_wrap_spacing_and_directions_place_children),
+            ("wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap", layout_geometry::harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap),
             ("fitted_box_maps_its_child_for_each_fit", layout_geometry::harness_fitted_box_maps_its_child_for_each_fit),
             ("fitted_box_alignment_places_the_fitted_child", layout_geometry::harness_fitted_box_alignment_places_the_fitted_child),
             ("fractionally_sized_box_sizes_and_aligns_its_child", layout_geometry::harness_fractionally_sized_box_sizes_and_aligns_its_child),

@@ -35,7 +35,11 @@ use super::transform_view::AnimatedTransformView;
 /// `TextDirection::Rtl` flips `dx`'s sign so positive values move the child
 /// toward the reading-direction start instead.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use std::{rc::Rc, time::Duration};
+/// # use flui_animation::{Animatable, AnimationController, Tween};
+/// # use flui_objects::TranslationFraction;
+/// # use flui_widgets::{SlideTransition, Text};
 /// let controller = AnimationController::builder(Duration::from_millis(300)).build();
 /// let tween = Tween::new(TranslationFraction::new(-1.0, 0.0), TranslationFraction::ZERO);
 /// let position = Rc::new(tween.animate(Rc::new(controller.clone())));

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use flui_material::{InputDecoration, TextFormField, Theme, ThemeData};
 use flui_sdk::interaction::FocusNode;
-use flui_sdk::widgets::{Form, FormHandle};
+use flui_sdk::widgets::{Form, FormHandle, TextEditingController};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 
 fn required(value: &str) -> Option<String> {
@@ -52,4 +52,41 @@ pub fn validator_error_reaches_the_input_decorator_error_line() {
     t.pump();
     t.expect(&error, matcher::gone());
     t.finish();
+}
+
+/// A field whose decoration is disabled takes no input, as a `TextField` with that decoration
+/// takes none; `TextFormField::enabled` wins over the decoration either way.
+pub fn the_decoration_decides_whether_the_field_is_enabled() {
+    for (explicit, decoration, editable) in [
+        (None, true, true),
+        (None, false, false),
+        (Some(true), false, true),
+        (Some(false), true, false),
+    ] {
+        let controller = TextEditingController::new();
+        let node = FocusNode::with_debug_label("email");
+        let mut field = TextFormField::new(controller.clone())
+            .decoration(InputDecoration {
+                label_text: Some("Email".to_owned()),
+                enabled: decoration,
+                ..InputDecoration::default()
+            })
+            .focus_node(Rc::clone(&node));
+        if let Some(enabled) = explicit {
+            field = field.enabled(enabled);
+        }
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), field),
+            TestWindow::new(WindowSpec::new(300, 120)),
+        );
+        let _ = node.request_focus();
+        t.pump();
+        t.press_keys(&["a"]);
+        assert_eq!(
+            controller.text(),
+            if editable { "a" } else { "" },
+            "enabled {explicit:?}, decoration.enabled {decoration}"
+        );
+        t.finish();
+    }
 }

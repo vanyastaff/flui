@@ -219,10 +219,20 @@ impl SelectionMenuPolicy {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_widgets::{DefaultSelectionControls, DotHandles, GestureCommand};
+/// # use flui_painting::styling::Color;
+/// # #[derive(Clone, Debug, flui_widgets::Intent)]
+/// # struct TranslateIntent;
+/// # fn example(content: BoxedView, brand: Color) {
+/// # let _ = {
 /// DefaultSelectionControls::new(content)
 ///     .handles(DotHandles::new(brand))
 ///     .command(GestureCommand::new("Translate", TranslateIntent))
+/// # };
+/// # }
 /// ```
 #[derive(Clone)]
 pub struct DefaultSelectionControls {

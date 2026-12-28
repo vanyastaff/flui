@@ -187,7 +187,8 @@ impl Draggable {
     ///
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
     /// label, [`GestureAlternativesError::DuplicateLabel`] for a cut and a
-    /// copy with one.
+    /// copy with one, [`GestureAlternativesError::DuplicateKey`] for a cut and
+    /// a copy with one key.
     #[track_caller]
     pub fn try_new(
         commands: DragCommands,
