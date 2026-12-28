@@ -129,7 +129,6 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   - `material_app::two_presentations_resolve_different_themes_simultaneously` и
     `material_app::contrast_selects_authored_themes_in_a_retained_app` (у окна тестера нет
     яркости платформы и смены размера);
-  - `scaffold::floating_action_button_floats_above_the_keyboard` (нет вставки клавиатуры);
   - `snack_bar::a_shown_snack_bar_is_announced_as_a_polite_status` (у `Node` нет live);
   - `gesture_alternatives::the_end_tabs_have_no_step_beyond_them` и
     `gesture_alternatives::replacing_the_controller_moves_the_pager_and_bar_to_the_new_one`
