@@ -69,6 +69,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use flui_foundation::PopupId;
+use flui_foundation::geometry::Point;
 use flui_platform::CursorError;
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::transfer::data::DragTransport;
@@ -294,7 +296,8 @@ pub(crate) trait WindowTexts {
 }
 
 /// What the input of FLUI's window class tells the window's other features
-/// (the window itself, drag and drop, haptics) of a window, read-only. Each
+/// (the window itself, drag and drop, haptics) of a window, and how the window has it hear a popup.
+/// Each read
 /// answers `None` for a window the input does not hold: one it was never told
 /// of, one already destroyed, or a reference whose handle now names another
 /// window.
@@ -321,6 +324,23 @@ pub(crate) trait WindowInputs {
         window: WindowRef,
         device: Option<flui_platform::input::pointer::DeviceId>,
     ) -> Option<u64>;
+
+    /// The popup `id` of `window` is about to show in `hwnd`, its page at `corner` of the client
+    /// area: its pointer input is read as the window's from now on, and delivered to the popup.
+    fn popup_opened(&self, window: WindowRef, id: PopupId, hwnd: HWND, corner: Point<i32>);
+
+    /// The popup of `window` in `hwnd` goes: what is held on it ends as cancelled.
+    fn popup_closed(&self, window: WindowRef, hwnd: HWND);
+
+    /// A message of the popup of `window` in `hwnd`, answered when it is of the pointer.
+    fn popup_message(
+        &self,
+        window: WindowRef,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT>;
 }
 
 /// What a Windows host's table names for its owner thread (ADR-0151 §10): the
@@ -810,6 +830,22 @@ unsafe fn dispatch_window_message<H: WindowsHost>(
     // running on the thread asks the deadlines again after.
     if let Some(class) = &class {
         class.modal_loops.after_window_message(msg, wparam);
+    }
+    answer
+}
+
+/// Run `answer`, which answers message `msg` of a window of this thread that is not of FLUI's class
+/// and runs the platform's code all the same: what the thread owes its loops around such a message
+/// is done as for one of the class.
+pub(crate) fn around_window_message(
+    msg: u32,
+    wparam: WPARAM,
+    answer: impl FnOnce() -> LRESULT,
+) -> LRESULT {
+    thread_held_paints().release();
+    let answer = answer();
+    if let Some(modal_loops) = thread_modal_loops() {
+        modal_loops.after_window_message(msg, wparam);
     }
     answer
 }
