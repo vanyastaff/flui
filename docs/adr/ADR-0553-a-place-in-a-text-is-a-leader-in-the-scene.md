@@ -169,10 +169,13 @@ It reads a `LeaderWatch`. The callback runs from the post-frame lane with no bor
   breaks elsewhere inside the same rectangle is a change;
 - with `None` when a place it reported is no longer drawn: the text left the scene, as a row does past
   its list's cache or a sliver out of its viewport, or `max_lines` or an ellipsis cut the whole range;
-- again after a rebuild that names another anchor which has a place, the same place included, or after a
-  change of the claim followed: the observer moves its watch in the post-frame lane, once the version
-  that holds the new leader is applied, so a text replaced or moved to another parent in one frame is
-  one report and no `None` between.
+- again after a rebuild that names another anchor which has a place, the same place included;
+- after a change of the claim followed, where the place differs: the observer moves its watch in the
+  post-frame lane, once the version that holds the new leader is applied, so a text replaced or moved
+  to another parent in one frame is one report and no `None` between, and none where the new text
+  stands where the old one did;
+- again with the same place where the text left the scene and came back, under the same claim, before
+  its report ran, as after a panic that put the report off.
 
 It may write signals, and what it changes is built in the next frame. A callback whose write leaves
 the text where it is hears nothing more, and no frame is asked for. One that moves its own text each

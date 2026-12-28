@@ -56,8 +56,10 @@ impl TextAnchorGeometry {
 /// turned, or a clip above it moved. It hears `None` when the place is no longer drawn: the text
 /// left the tree or the scene, as a row does past the cache of its list and a sliver out of its
 /// viewport, or its lines were cut before it. A text that is replaced by another with the same
-/// anchor in one frame is one report, with the new place. A frame that leaves the value as it was
-/// calls nothing and asks for no frame.
+/// anchor in one frame is one report, with the new place, and none where the place is the same. A
+/// frame that leaves the value as it was calls nothing and asks for no frame. The same value is told
+/// twice only after a rebuild that names another anchor, or where the text left the scene and came
+/// back before the first change was told.
 ///
 /// The callback runs after the frame is painted, with no borrow of the tree held, and may write
 /// signals; what it changes is built in the next frame, one after the frame it read. What has to
@@ -154,13 +156,20 @@ struct Observation {
     watch: RefCell<Option<(LeaderWatch, Subscription)>>,
     /// Whether [`Self::catch_up`] waits in the post-frame lane.
     queued: Cell<bool>,
-    /// The value last given to the callback, `None` before the first, and the absences
-    /// ([`LeaderWatch::absence_epoch`]) of the watch it was read from: a place left and taken again
-    /// before its report ran is told.
-    told: RefCell<(Option<TextAnchorGeometry>, u64)>,
-    /// Whether the view names another anchor than the one `told` is of, whose place is told
-    /// though it is the same.
-    renamed: Cell<bool>,
+    /// What the callback was told last.
+    told: RefCell<Told>,
+}
+
+/// What the callback of an observer was told last, and what it was read from.
+struct Told {
+    /// The place, `None` before the first report.
+    place: Option<TextAnchorGeometry>,
+    /// The absences ([`LeaderWatch::absence_epoch`]) of the watch it was read from: a text that
+    /// left the scene and came back to its place, under the same claim, before its report ran is
+    /// told.
+    absences: u64,
+    /// The anchor it is the place of: that of another is told though it is the same.
+    anchor: TextAnchor,
 }
 
 impl Observation {
@@ -181,8 +190,11 @@ impl Observation {
             anchor: RefCell::new(Self::hold(observation, &view.anchor)),
             watch: RefCell::new(None),
             queued: Cell::new(false),
-            told: RefCell::new((None, 0)),
-            renamed: Cell::new(false),
+            told: RefCell::new(Told {
+                place: None,
+                absences: 0,
+                anchor: view.anchor.clone(),
+            }),
         });
         observation.queue();
         Some(observation)
@@ -233,7 +245,7 @@ impl Observation {
                     observation.report_followed();
                 }
             }));
-            self.told.borrow_mut().1 = watch.absence_epoch();
+            self.told.borrow_mut().absences = watch.absence_epoch();
             let replaced = self.watch.replace(Some((watch, listening)));
             drop(replaced);
         }
@@ -260,17 +272,23 @@ impl Observation {
                 (TextAnchorGeometry::read(watch), watch.absence_epoch())
             })
         };
-        let renamed = self.renamed.take();
-        {
+        let anchor = self.anchor.borrow().0.clone();
+        let site = anchor.site;
+        let (before, unchanged) = {
             let mut told = self.told.borrow_mut();
-            let anew = place.is_some() && (renamed || told.1 != absences);
-            let same = told.0 == place;
-            *told = (place.clone(), absences);
-            if same && !anew {
-                return;
-            }
+            let anew = place.is_some() && (told.anchor != anchor || told.absences != absences);
+            let unchanged = told.place == place && !anew;
+            let now = Told {
+                place: place.clone(),
+                absences,
+                anchor,
+            };
+            (std::mem::replace(&mut *told, now), unchanged)
+        };
+        drop(before);
+        if unchanged {
+            return;
         }
-        let site = self.anchor.borrow().0.site;
         commit(&self.on_change, |on_change, outbox| {
             let on_change = Rc::clone(on_change);
             let (writer, lane) = (self.writer.clone(), self.lane.clone());
@@ -303,11 +321,9 @@ impl ViewState<TextAnchorObserver> for TextAnchorObserverState {
         let Some(observation) = &self.observation else {
             return;
         };
-        let renamed = observation.anchor.borrow().0 != new_view.anchor;
-        if renamed {
+        if observation.anchor.borrow().0 != new_view.anchor {
             let held = Observation::hold(&Rc::downgrade(observation), &new_view.anchor);
             let replaced = observation.anchor.replace(held);
-            observation.renamed.set(true);
             drop(replaced);
             observation.queue();
         }

@@ -879,6 +879,29 @@ fn another_anchor_at_the_same_place_is_told() {
     t.finish();
 }
 
+/// A rebuild that names another anchor and is undone before its report ran is no news.
+#[test]
+fn a_rename_undone_before_its_report_is_not_told() {
+    let anchors = [TextAnchor::new(), TextAnchor::new()];
+    let (panics, reports) = (Rc::new(Cell::new(false)), Reports::default());
+    let view = |observed: usize, left: f64| {
+        let text = Text::new(WORDS)
+            .anchor(&anchors[0], BETA)
+            .anchor(&anchors[1], BETA);
+        beside_a_failing_observer(&anchors[observed], &panics, &reports, at(left, 20.0, text))
+    };
+    let mut t = mount(view(0, 10.0));
+    let place = beta(&mut t);
+
+    panics.set(true);
+    let _ = catch(|| show(&mut t, view(1, 10.0))).expect_err("the panic leaves the frame");
+    panics.set(false);
+    assert_eq!(reports.borrow().len(), 1, "premise: the report is put off");
+    show(&mut t, view(0, 10.0));
+    assert_reported(&reports, &[Some(place)], "named again");
+    t.finish_unchecked("a frame of the test raised a panic on purpose");
+}
+
 /// A page with the mark of `word` over a focused field, which `anchored` gives its anchor each
 /// time the controller tells of a change, as whoever anchors a word of a field does.
 fn field(
