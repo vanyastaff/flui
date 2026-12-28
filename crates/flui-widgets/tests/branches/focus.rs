@@ -43,6 +43,8 @@ enum ShellRoute {
 #[derive(Clone)]
 struct Nodes {
     bar: Rc<FocusNode>,
+    /// Above the branches while the search is shown.
+    filter: Rc<FocusNode>,
     feed: [Rc<FocusNode>; 2],
     detail: Rc<FocusNode>,
     search: [Rc<FocusNode>; 2],
@@ -54,6 +56,7 @@ impl Nodes {
         let node = FocusNode::with_debug_label;
         Self {
             bar: node("bar"),
+            filter: node("filter"),
             feed: [node("feed 1"), node("feed 2")],
             detail: node("detail"),
             search: [node("search 1"), node("search 2")],
@@ -63,7 +66,7 @@ impl Nodes {
 
     /// Which of them holds the focus.
     fn focused(&self) -> Option<&str> {
-        let nodes = [&self.bar, &self.detail];
+        let nodes = [&self.bar, &self.filter, &self.detail];
         let mut nodes = nodes
             .into_iter()
             .chain(&self.feed)
@@ -100,7 +103,7 @@ impl Home {
         let feed = HomeTab::Feed(Nested::new(TabPage::Index));
         let router = Router::new(
             HomeRoute::Tabs(Nested::new(feed)),
-            move |_: &HomeRoute, ctx: &dyn BuildContext| {
+            move |route: &HomeRoute, ctx: &dyn BuildContext| {
                 *shown.borrow_mut() = Router::<HomeRoute>::of(ctx).ok();
                 let nodes = all.clone();
                 let branches = Branches::new(move |tab: &HomeTab, _| {
@@ -115,7 +118,12 @@ impl Home {
                     })
                     .boxed()
                 });
-                Column::new((field(&all.bar), Expanded::new(branches))).boxed()
+                let HomeRoute::Tabs(tab) = route;
+                let filter = match &**tab {
+                    HomeTab::Search(_) => field(&all.filter),
+                    _ => SizedBox::shrink().boxed(),
+                };
+                Column::new((field(&all.bar), filter, Expanded::new(branches))).boxed()
             },
         );
         let mut tester = Tester::mount(router);
@@ -284,4 +292,53 @@ fn a_control_tab_skips_has_its_focus_back() {
     home.go("/");
     assert_eq!(home.go("/search"), Some("search 2"));
     home.tester.finish();
+}
+
+/// A control of the shell that leaves in the build that shows a branch no longer
+/// has the focus, though the focus is settled only after the build.
+#[test]
+fn a_branch_takes_the_focus_back_from_a_control_that_leaves_as_it_is_shown() {
+    let mut home = Home::open();
+    home.focus(|nodes| &nodes.feed[1]);
+    home.go("/search");
+    home.focus(|nodes| &nodes.filter);
+    assert_eq!(home.nodes.focused(), Some("filter"));
+    assert_eq!(home.go("/"), Some("feed 2"));
+    home.tester.finish();
+}
+
+/// A page lets Tab out, and a popup over it does not.
+#[test]
+fn tab_stays_in_a_popup() {
+    let node = FocusNode::with_debug_label;
+    let (bar, page, popup) = (node("bar"), node("page"), node("popup"));
+    let held: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let (sink, shown) = (Rc::clone(&held), Rc::clone(&page));
+    let router = Router::new(
+        TabPage::Index,
+        move |_: &TabPage, ctx: &dyn BuildContext| {
+            *sink.borrow_mut() = PageHandle::of(ctx);
+            field(&shown)
+        },
+    );
+    let mut tester = Tester::mount(Column::new((field(&bar), Expanded::new(router))));
+    let _ = page.request_focus();
+    tester.settle();
+    tester.press_keys(&["Tab"]);
+    tester.settle();
+    assert!(bar.has_primary_focus());
+
+    let inside = Rc::clone(&popup);
+    let menu = PopupRoute::<()>::new(move |_, _, _| field(&inside));
+    let page = held.take().expect("the page has a handle");
+    let _shown = page.push_popup(menu).expect("the page is mounted");
+    tester.settle();
+    let _ = popup.request_focus();
+    tester.settle();
+    for keys in ["Tab", "Shift+Tab"] {
+        tester.press_keys(&[keys]);
+        tester.settle();
+        assert!(popup.has_primary_focus(), "{keys}");
+    }
+    tester.finish();
 }

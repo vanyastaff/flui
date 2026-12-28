@@ -52,8 +52,11 @@ impl SlotFocus {
     /// for a control yet to mount could be taken from elsewhere by then.
     fn take_back(&self) {
         let scope = &self.0.scope;
-        let controls = scope.sorted_traversal_order(None);
-        if controls.iter().any(|node| node.can_request_focus()) || self.remembers_a_control() {
+        let has_a_control = || {
+            let controls = scope.sorted_traversal_order(None);
+            controls.iter().any(|node| node.can_request_focus())
+        };
+        if self.remembers_a_control() || has_a_control() {
             scope.set_first_focus();
         }
     }
@@ -91,13 +94,15 @@ impl SlotsShown {
     /// A slot that leaves is one of them, not shown.
     pub fn follow<'a>(&self, slots: impl Iterator<Item = (&'a SlotFocus, bool)> + Clone) {
         let inside = slots.clone().any(|(slot, _)| slot.has_focus());
-        let outside = !inside && self.0.primary_focus().is_some();
+        // One unmounted by the build this runs in is settled only after it.
+        let holder = self.0.primary_focus().filter(|node| node.is_attached());
+        let outside = !inside && holder.is_some();
         for (slot, shown) in slots {
             let memory = &*slot.0;
             match (memory.shown.replace(shown), shown) {
                 (true, false) => memory.had_focus.set(slot.has_focus()),
                 (false, true) if memory.had_focus.take() && !outside => {
-                    memory.returns.set(memory.returns.get() + 1);
+                    memory.returns.set(memory.returns.get().wrapping_add(1));
                 }
                 _ => {}
             }
