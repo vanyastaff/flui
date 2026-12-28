@@ -595,7 +595,7 @@ impl<S: BuildHasher> PathCache<S> {
                     hash_command(command, &mut hasher);
                 }
             }
-            CutFor::Tiles(scale) => {
+            CutFor::Tiles { scale, .. } => {
                 let from = ShapeFrom::of(path, scale);
                 for command in path.commands() {
                     from.steps(command).hash(&mut hasher);
