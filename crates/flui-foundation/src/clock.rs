@@ -91,6 +91,17 @@ impl ManualClock {
         }
     }
 
+    /// A virtual clock whose timeline begins at `start`, with zero elapsed: the clock of a host
+    /// whose application says what time it is, which may be a moment long past or one still to
+    /// come.
+    #[must_use]
+    pub fn starting_at(start: Instant) -> Self {
+        Self {
+            base: start,
+            elapsed: Arc::new(Mutex::new(Duration::ZERO)),
+        }
+    }
+
     fn elapsed_guard(&self) -> MutexGuard<'_, Duration> {
         // A `Duration` is always valid, including when an earlier addition
         // panicked before assigning a new one.

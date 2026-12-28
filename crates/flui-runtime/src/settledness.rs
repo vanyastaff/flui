@@ -57,6 +57,16 @@ impl Unsettled {
         }
     }
 
+    /// Empties the list to gather it again at `at`, keeping what its causes were held in: a
+    /// loop that asks after every turn asks nothing of the heap for a list as long as the last.
+    pub fn restart(&mut self, at: Instant) {
+        self.causes.clear();
+        self.at = at;
+        self.next_frame = false;
+        self.wake_at_once = false;
+        self.next_deadline = None;
+    }
+
     /// The instant the list was gathered at.
     #[must_use]
     pub fn at(&self) -> Instant {

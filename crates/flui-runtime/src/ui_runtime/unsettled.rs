@@ -9,6 +9,21 @@ use super::UiRuntime;
 use crate::presentation::PresentationState;
 use crate::settledness::{HostHalf, Unsettled};
 
+/// What a host's loop has to run at one instant ([`UiRuntime::turn_due`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a host runs one of the two turns or none, and a `_` arm would lose one"
+)]
+pub enum TurnDue {
+    /// A frame: [`UiRuntime::pump`].
+    Frame,
+    /// A turn without one: [`UiRuntime::pump_background`].
+    Background,
+    /// Nothing is due.
+    Nothing,
+}
+
 impl UiRuntime {
     /// Lists into `into` what keeps this runtime from being idle at the instant `into` was
     /// gathered at ([`Unsettled::at`], set by [`Unsettled::new`]), each cause with what
@@ -29,6 +44,9 @@ impl UiRuntime {
     ///   window's frames run, and demand it alone holds is not listed, as with frames off: what
     ///   serves its work is its window being seen, the frame its window is asked for (the host's
     ///   half), the settlement the in-flight floor bounds (a `Timer`) or a rebuild;
+    /// - an animation of a presentation whose sink holds as many of its frames as it may is a
+    ///   `Ticker` that waits for something outside the application: no turn draws its next step
+    ///   before the sink settles a frame, and the settlement wakes the loop;
     /// - a motion track the raster side draws (ADR-0439) is a `Ticker` of its window until the
     ///   time it comes to rest: no frame serves it, and what the window shows moves until then;
     /// - a task woken on the owner's driver is the application's own work, which the next turn
@@ -84,7 +102,12 @@ impl UiRuntime {
                 if !presentation.closing_requested.get()
                     && presentation.animation_running(frames_enabled)
                 {
-                    self.list_for_next_turn(into, UnsettledReason::Ticker, Some(presentation.id()));
+                    if presentation.frames_in_flight().is_saturated() {
+                        let window = super::agent::window_of(presentation.id());
+                        into.outside(UnsettledReason::Ticker, Some(window));
+                    } else {
+                        self.list_for_next_turn(into, UnsettledReason::Ticker, Some(presentation.id()));
+                    }
                 }
                 if presentation.is_shown()
                     && let Some(rest) = presentation.tracks_rest_at()
@@ -122,6 +145,29 @@ impl UiRuntime {
         });
         if let Some(at) = self.next_agent_deadline() {
             into.wake_at(at);
+        }
+    }
+
+    /// What a host's loop has to run now, gathering into `into` what keeps the runtime from
+    /// being idle: a turn is due when the list's wake ([`Unsettled::wake`]) has come, and it is a
+    /// frame where frames run ([`Self::runs_frames`]) and a background turn where they do not.
+    /// The decision reads the list a host sleeps by, so a host never sleeps past a turn this
+    /// answers is due, nor wakes for one it answers is not. A host that also paces by a display
+    /// puts its own gate in front.
+    #[must_use]
+    pub fn turn_due(&self, into: &mut Unsettled) -> TurnDue {
+        let now = flui_foundation::MonotonicClock::now(&self.clock);
+        into.restart(now);
+        self.unsettled(into);
+        match into.wake() {
+            Some(at) if at <= now => {
+                if self.runs_frames() {
+                    TurnDue::Frame
+                } else {
+                    TurnDue::Background
+                }
+            }
+            Some(_) | None => TurnDue::Nothing,
         }
     }
 

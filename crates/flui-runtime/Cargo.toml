@@ -183,7 +183,7 @@ order = 4
 # construct them, so the hosts are the crates allowed a normal edge: `flui-app`,
 # and `flui-testing`, the host of the headless test loop, whose driver runs the
 # UI runtime's frame (ADR-0083 §4). Dev edges are not restricted.
-allowed-dependents = ["flui-app", "flui-testing"]
+allowed-dependents = ["flui-app", "flui-embed", "flui-testing"]
 # The UI runtime names no widget catalog: the presentation's root scopes
 # live in `flui-view`, keyboard traversal is installed by the composition
 # root through `flui_widgets::app_root`, and tests drive widgets as dev edges.
