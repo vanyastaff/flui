@@ -372,11 +372,16 @@ fn a_blur_style_mixes_with_the_exact_coverage() {
         scale: (1.0, 1.0),
     };
     let sigma = 0.7;
+    /// The level of a pixel, from its sharp and its blurred coverage.
+    type Mix = fn(f64, f64) -> f64;
     // A blur this narrow leaves the coverage itself.
     let sharp = blurred_coverage(&star(), place, 0.01);
     let soft = blurred_coverage(&star(), place, sigma);
-    let styles: [(BlurStyle, fn(f64, f64) -> f64); 3] = [
-        (BlurStyle::Solid, |sharp, soft| sharp + soft * (1.0 - sharp)),
+    let styles = [
+        (
+            BlurStyle::Solid,
+            (|sharp, soft| sharp + soft * (1.0 - sharp)) as Mix,
+        ),
         (BlurStyle::Outer, |sharp, soft| soft * (1.0 - sharp)),
         (BlurStyle::Inner, |sharp, soft| soft * sharp),
     ];
