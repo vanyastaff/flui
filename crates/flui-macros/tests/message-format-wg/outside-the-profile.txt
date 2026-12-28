@@ -1,0 +1,96 @@
+# The cases of the vendored suite outside the profile of ADR-0550 §1: the file, the
+# source as a JSON string, and the construct the refusal names, separated by tabs.
+syntax.json	"hello {$place-.}"	is not a name of
+syntax.json	"{a :f}"	`:f`
+syntax.json	"{a :u:f}"	`:u:f`
+syntax.json	"{$x :f}"	`:f`
+syntax.json	"{$x :u:f}"	`:u:f`
+syntax.json	"{:u:f}"	`:u:f`
+syntax.json	"{:f}"	`:f`
+syntax.json	"{#tag}"	markup
+syntax.json	".local $a={a :f}.match $a a{{}}*{{}}"	`:f`
+syntax.json	".local $a={a :f}.local $b={b :f}.match $a $b a b{{}}* *{{}}"	`:f`
+syntax.json	".local $a={a :f}.match $a a{{}}b{{}}*{{}}"	`:f`
+syntax.json	".local $a={a :f}.match $a a {{}}*{{}}"	`:f`
+syntax.json	".local $a={a :f}.local $b={b :f}.match $a $b a b {{}}* *{{}}"	`:f`
+syntax.json	".local $a={a :f}.match $a *{{}}"	`:f`
+syntax.json	"{ :f}"	`:f`
+syntax.json	"{:f @c}"	`:f`
+syntax.json	"{:f }"	`:f`
+syntax.json	"{ #a}"	markup
+syntax.json	"{#tag foo=bar}"	markup
+syntax.json	"{#a @c}"	markup
+syntax.json	"{#a }"	markup
+syntax.json	"{#a/}"	markup
+syntax.json	"{/a}"	markup
+syntax.json	"{ /a}"	markup
+syntax.json	"{/tag foo=bar}"	markup
+syntax.json	"{/a }"	markup
+syntax.json	"{:f k=v}"	`:f`
+syntax.json	"{:f k =v}"	`:f`
+syntax.json	"{:f k= v}"	`:f`
+syntax.json	"{:f k = v}"	`:f`
+syntax.json	"{#tag}content"	markup
+syntax.json	"{#ns:tag}content{/ns:tag}"	markup
+syntax.json	"{/tag}content"	markup
+syntax.json	"{#tag foo=bar/}"	markup
+syntax.json	"{#tag a:foo=|foo| b:bar=$bar}"	markup
+syntax.json	".local $Ḍ̇ = {foo} {{{$Ḍ̇}}}"	is not a name of
+syntax.json	".local $Ḍ̇ = {foo} {{{$Ḍ̇}}}"	is not a name of
+syntax.json	".input {$Ḍ̇} {{{$Ḍ̇}}}"	is not a name of
+syntax.json	".input {$Ḍ̇} {{{$Ḍ̇}}}"	is not a name of
+syntax.json	".local $Ḍ̇ = {foo} {{{$Ḍ̇}}}"	is not a name of
+syntax.json	".local $Ǻ = {foo} {{{$Ǻ}}}"	is not a name of
+data-model-errors.json	".local $star = {star :string} .match $star |*| {{Literal star}} * {{The default}}"	a `.match` over a string
+pattern-selection.json	".local $x = {1 :test:select} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".local $x = {0 :test:select} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".input {$x :test:select} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".input {$x :test:select} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".input {$x :test:select} .local $y = {$x} .match $y 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".input {$x :test:select} .local $y = {$x} .match $y 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select decimalPlaces=1} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select decimalPlaces=1} .match $x 1 {{1}} 1.0 {{1.0}} * {{other}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select decimalPlaces=9} .match $x 1.0 {{1.0}} 1 {{1}} * {{bad-option-value}}"	`:test:select`
+pattern-selection.json	".input {$x :test:select} .local $y = {$x :test:select decimalPlaces=1} .match $y 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".input {$x :test:select decimalPlaces=1} .local $y = {$x :test:select} .match $y 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".input {$x :test:select decimalPlaces=9} .local $y = {$x :test:select decimalPlaces=1} .match $y 1.0 {{1.0}} 1 {{1}} * {{bad-option-value}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select fails=select} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select fails=format} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:format} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:format`
+pattern-selection.json	".input {$x :test:select} .match $x 1.0 {{1.0}} 1 {{1}} * {{other}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select} .local $y = {1 :test:select} .match $x $y 1 1 {{1,1}} 1 * {{1,*}} * 1 {{*,1}} * * {{*,*}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select} .local $y = {0 :test:select} .match $x $y 1 1 {{1,1}} 1 * {{1,*}} * 1 {{*,1}} * * {{*,*}}"	`:test:select`
+pattern-selection.json	".local $x = {0 :test:select} .local $y = {1 :test:select} .match $x $y 1 1 {{1,1}} 1 * {{1,*}} * 1 {{*,1}} * * {{*,*}}"	`:test:select`
+pattern-selection.json	".local $x = {0 :test:select} .local $y = {0 :test:select} .match $x $y 1 1 {{1,1}} 1 * {{1,*}} * 1 {{*,1}} * * {{*,*}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select fails=select} .local $y = {1 :test:select} .match $x $y 1 1 {{1,1}} 1 * {{1,*}} * 1 {{*,1}} * * {{*,*}}"	`:test:select`
+pattern-selection.json	".local $x = {1 :test:select} .local $y = {1 :test:format} .match $x $y 1 1 {{1,1}} 1 * {{1,*}} * 1 {{*,1}} * * {{*,*}}"	`:test:select`
+functions/integer.json	"hello {4.2 :integer}"	the operand of `:integer` is an argument
+functions/integer.json	"hello {-4.20 :integer}"	the operand of `:integer` is an argument
+functions/integer.json	"hello {0.42 :integer}"	the operand of `:integer` is an argument
+functions/integer.json	"hello {|0.42e+1| :integer}"	the operand of `:integer` is an argument
+functions/integer.json	".local $x = {1.25 :integer} .local $y = {$x :number} {{{$y}}}"	the operand of `:integer` is an argument
+functions/integer.json	"literal select {1 :integer select=exact}"	the operand of `:integer` is an argument
+functions/integer.json	".local $bad = {exact} {{variable select {1 :integer select=$bad}}}"	a variable as its value
+functions/integer.json	"variable select {1 :integer select=$bad}"	a variable as its value
+functions/integer.json	".local $sel = {1 :integer select=exact} .match $sel 1 {{literal select {$sel}}} * {{OTHER}}"	the operand of `:integer` is an argument
+functions/integer.json	".local $sel = {1 :integer select=exact} .local $bad = {$sel :integer} .match $bad 1 {{ONE}} * {{operand select {$bad}}}"	the operand of `:integer` is an argument
+functions/integer.json	".local $sel = {1 :integer select=$bad} .match $sel 1 {{ONE}} * {{variable select {$sel}}}"	a variable as its value
+functions/string.json	".input {$foo :string} .match $foo |1| {{one}} * {{other}}"	a `.match` over a string
+functions/string.json	".input {$foo :string} .match $foo 1 {{one}} * {{other}}"	a `.match` over a string
+functions/string.json	".input {$foo :string} .match $foo 1 {{one}} * {{other}}"	a `.match` over a string
+functions/string.json	".input {$foo :string} .match $foo 1 {{one}} * {{other}}"	a `.match` over a string
+functions/string.json	".local $x = {Ḍ̇ :string} .match $x Ḍ̇ {{Right}} * {{Wrong}}"	a `.match` over a string
+functions/string.json	".local $x = {Ḍ̇ :string} .match $x Ḍ̇ {{Right}} * {{Wrong}}"	a `.match` over a string
+bidi.json	".input ⁧ {$x :number} {{hello}}"	`:number`
+bidi.json	".local $x = {1 :number}\n.match $x\n1 {{one}}\n؜ * {{other}}"	`:number`
+bidi.json	".local $x = {1 :number}.match $x ؜1 {{one}}* {{other}}"	`:number`
+bidi.json	".local $x = {1 :number} .local $y = {$x :number}.match $x $y\n1 ‎ 1 {{one}}* * {{other}}"	`:number`
+bidi.json	".local $x = {1 :number} .local $y = {$x :number}.match $x $y\n1‎ 1 {{one}}* * {{other}}"	`:number`
+bidi.json	"{1 ‎ :number ‏}"	`:number`
+bidi.json	"{‏ #b ‎ }"	markup
+bidi.json	"{‏ /b ‎ }"	markup
+bidi.json	"{1 :number minimumFractionDigits‏=‎1 }"	`:number`
+bidi.json	"{1 :number @locale‏=‎en }"	`:number`
+functions/string.json	".local $x = {\u1E0A\u0323 :string} .match $x \u1E0A\u0323 {{Not normalized}} \u1E0C\u0307 {{Normalized}} * {{Wrong}}"	a `.match` over a string
+functions/string.json	".local $x = {\u1E0A\u0323 :string} .match $x |\u1E0A\u0323| {{Not normalized}} |\u1E0C\u0307| {{Normalized}} * {{Wrong}}"	a `.match` over a string
+functions/string.json	".local $x = {\u1E0A\u0323 :string} .match $x \u1E0A\u0323 {{Not normalized}} |\u1E0C\u0307| {{Normalized}} * {{Wrong}}"	a `.match` over a string

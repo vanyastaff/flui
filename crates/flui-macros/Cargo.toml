@@ -28,6 +28,14 @@ syn = { workspace = true, features = ["full", "visit"] }
 # same parser `proc-macro-crate` already brings.
 toml_edit = { workspace = true, features = ["parse"] }
 
+[dev-dependencies]
+# The plural table and `plural_locale` are compared with the ICU4X data the run
+# time selects with (ADR-0550 §3); the working group's suite is JSON.
+icu_plurals = { workspace = true }
+icu_locale_fallback = { workspace = true }
+icu_locale_core = { workspace = true }
+serde_json = { workspace = true }
+
 [lints]
 workspace = true
 

@@ -11,6 +11,12 @@ mod syntax;
 mod tables;
 
 #[cfg(test)]
+mod bounds;
+#[cfg(test)]
+mod conformance;
+#[cfg(test)]
+mod directory;
+#[cfg(test)]
 mod tests;
 
 use std::path::PathBuf;

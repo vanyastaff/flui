@@ -25,6 +25,14 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    /// The kind with its article, for an error.
+    pub(crate) fn named(self) -> &'static str {
+        match self {
+            Self::Integer => "an integer",
+            Self::String => "a string",
+        }
+    }
+
     pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Integer => "integer",
@@ -240,9 +248,9 @@ impl Compiler {
             && *known != kind
         {
             return Err(format!(
-                "`${name}` is annotated as an {} and as a {}",
-                known.word(),
-                kind.word()
+                "`${name}` is annotated as {} and as {}",
+                known.named(),
+                kind.named()
             ));
         }
         self.argument(name, Some(kind));

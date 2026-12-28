@@ -183,9 +183,9 @@ fn check_arguments(
                 tag,
                 key,
                 format!(
-                    "`${name}` is annotated as an {} where the source message declares a {}",
-                    kind.word(),
-                    declared.word()
+                    "`${name}` is annotated as {} where the source message declares {}",
+                    kind.named(),
+                    declared.named()
                 ),
             ));
         }
