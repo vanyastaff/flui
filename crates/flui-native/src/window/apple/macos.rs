@@ -1468,13 +1468,7 @@ impl PlatformWindow for MacOSWindow {
             WindowCommand::SetFrame(frame) => self.reframe(|| self.set_frame(frame))?,
             WindowCommand::SetMode(mode) => self.change_mode(mode)?,
             WindowCommand::Show => self.show_window()?,
-            // A hidden window holds no pointer, and owes no attention.
-            WindowCommand::Hide => {
-                self.hide()?;
-                attention::put_away(&self.attention, self.main, self.id);
-                self.dock.ask(self.main, None);
-                self.let_pointer_go();
-            }
+            WindowCommand::Hide => return self.hide(),
             WindowCommand::Activate => self.activate_window(),
             // AppKit tears the window down through `windowWillClose:`.
             WindowCommand::Close => {
@@ -2498,7 +2492,8 @@ impl MacOSWindow {
     }
 
     /// Order the window out. A full-screen window is refused: ordering it out
-    /// leaves its empty Space behind.
+    /// leaves its empty Space behind. A hidden window has no popups, holds no pointer and owes no
+    /// attention.
     fn hide(&self) -> Result<(), ApplyError> {
         if self.read_flags().fullscreen {
             return Err(ApplyError::failed(
@@ -2509,6 +2504,10 @@ impl MacOSWindow {
         let mut failure = flui_foundation::panic::FirstPanic::new();
         self.take_popups(&mut failure);
         self.ns_window.orderOut(None);
+        attention::put_away(&self.attention, self.main, self.id);
+        self.dock.ask(self.main, None);
+        self.let_pointer_go();
+        failure.contain(|| self.publish_state());
         failure.resume();
         Ok(())
     }

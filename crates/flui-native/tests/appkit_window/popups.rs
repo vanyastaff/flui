@@ -10,8 +10,8 @@ use flui_native::Platform as _;
 use flui_native::testing::appkit;
 use flui_platform::input::pointer::PointerEvent;
 use flui_platform::popup::{
-    PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupPage, PopupPlacement,
-    PopupShow, PopupSurface, PopupSurfaceChange,
+    PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
+    PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
 use flui_platform::{PlatformInput, WindowCommand, WindowExtent, WindowOptions, WindowPosition};
 use flui_testing::window_handler::HandlerCall;
@@ -60,17 +60,23 @@ impl Shown {
 
     /// Show the popup `id`, its page of 180 by 90 at [`AT`], and run AppKit until it has a surface.
     fn show(&self, id: u64) -> PopupSurface {
-        self.show_at(id, AT, Size::new(180.0, 90.0))
+        self.show_at(id, PopupGeneration::FIRST, AT, Size::new(180.0, 90.0))
     }
 
     /// Show the popup `id`, its page of `size` at `at` of the window's content, and run AppKit until
     /// it has a surface of that size.
-    fn show_at(&self, id: u64, at: Point<f64>, size: Size<f64>) -> PopupSurface {
+    fn show_at(
+        &self,
+        id: u64,
+        generation: PopupGeneration,
+        at: Point<f64>,
+        size: Size<f64>,
+    ) -> PopupSurface {
         self.0.handler.take_calls();
         let size = WindowExtent::try_new(size).expect("an extent");
         let anchor = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
         let page = PopupPage::new(size, anchor, PopupPlacement::new(PlacementSide::Below)).at(at);
-        let show = Box::new(PopupShow::new(popup(id), page));
+        let show = Box::new(PopupShow::new(popup(id), page).generation(generation));
         command(&self.0, WindowCommand::Popup(PopupCommand::Show(show)));
         assert!(run_until(|| self.surface(id).is_some()), "the menu opens");
         self.surface(id).expect("a surface")
@@ -344,7 +350,12 @@ pub(super) fn a_menu_is_moved_and_keeps_the_scale_of_its_window() {
     let first = shown.show(1);
     let view = view_of(&first);
     let to = Point::new(250.0, 200.0);
-    let second = shown.show_at(1, to, Size::new(200.0, 120.0));
+    let second = shown.show_at(
+        1,
+        PopupGeneration::FIRST.next(),
+        to,
+        Size::new(200.0, 120.0),
+    );
     assert_eq!(view_of(&second), view);
     shown.assert_page_at(to, &view, &second);
     let (was, is) = (panel_of(&view).frame().size, view.bounds().size);
