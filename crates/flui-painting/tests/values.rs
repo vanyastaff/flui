@@ -2300,6 +2300,15 @@ pub(crate) fn spoken_text_compares_without_being_built() {
         assert!(a.semantics_text_eq(&a.clone()), "{spoken_a:?} vs itself");
     }
     assert_eq!(labelled.to_semantics_text(), "Sign in");
+    let (placeholder, character) = &cases[6];
+    assert_eq!(
+        (
+            placeholder.to_semantics_text().as_str(),
+            character.to_semantics_text().as_str(),
+        ),
+        ("", "\u{FFFC}"),
+        "a placeholder speaks nothing, and the same character of a text is text"
+    );
 
     let (allocations, equal) = crate::foreign_image::allocations_during(|| {
         labelled.semantics_text_eq(&cases[1].1) && !labelled.semantics_text_is_empty()

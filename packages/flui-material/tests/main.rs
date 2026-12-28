@@ -217,6 +217,10 @@ fn action_component_contracts() {
             elevated_button::a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says,
         ),
         (
+            "elevated_button::a control is named by the words beside a widget in its label",
+            elevated_button::a_control_is_named_by_the_words_beside_a_widget_in_its_label,
+        ),
+        (
             "elevated_button::elevated button with text child announces one labelled button node",
             elevated_button::elevated_button_with_text_child_announces_one_labelled_button_node,
         ),
