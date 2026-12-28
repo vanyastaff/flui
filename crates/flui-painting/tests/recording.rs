@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::thread;
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Point, RRect, Rect};
 use flui_painting::glyphs::Synthesis;
 use flui_painting::paint::Path;
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp,
+    BlurSigma, BoxShadowSide, BoxShape, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp,
     EdgePlacement, MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
 };
 
@@ -2272,6 +2272,58 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
             base.fingerprint(),
             list.fingerprint(),
             "a box shadow's {what} is hashed"
+        );
+    }
+
+    let border = |radius: f64, left: f64, top: Color, shape: BoxShape| {
+        use flui_painting::styling::{
+            Border, BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, BoxDecoration,
+            DecorationPaintOptions,
+        };
+        let side = |color, width| Some(BorderSide::new(color, width, BorderStyle::Solid));
+        let decoration = BoxDecoration::new()
+            .set_shape(shape)
+            .set_border(Some(Border {
+                top: side(top, 2.0),
+                right: side(Color::RED, 2.0),
+                bottom: side(Color::BLACK, 2.0),
+                left: side(Color::BLACK, left),
+            }));
+        let decoration = match shape {
+            BoxShape::Circle => decoration,
+            BoxShape::Rectangle => {
+                decoration.set_border_radius(Some(BorderRadius::circular(radius)))
+            }
+        };
+        flui_painting::testing::record(|canvas| {
+            decoration.paint(
+                canvas,
+                Rect::from_ltrb(0.0, 0.0, 30.0, 30.0),
+                DevicePixelRatio::ONE,
+                DecorationPaintOptions::default(),
+            );
+        })
+    };
+    let base = border(15.0, 3.0, Color::RED, BoxShape::Rectangle);
+    assert!(
+        same(&base, &border(15.0, 3.0, Color::RED, BoxShape::Rectangle)),
+        "the same border"
+    );
+    for (what, list) in [
+        ("corners", border(4.0, 3.0, Color::RED, BoxShape::Rectangle)),
+        ("width", border(15.0, 4.0, Color::RED, BoxShape::Rectangle)),
+        (
+            "colour",
+            border(15.0, 3.0, Color::BLUE, BoxShape::Rectangle),
+        ),
+        // The same band but for the grid.
+        ("grid", border(15.0, 3.0, Color::RED, BoxShape::Circle)),
+    ] {
+        assert!(!same(&base, &list), "a border's {what} reads apart");
+        assert_ne!(
+            base.fingerprint(),
+            list.fingerprint(),
+            "a border's {what} is hashed"
         );
     }
 

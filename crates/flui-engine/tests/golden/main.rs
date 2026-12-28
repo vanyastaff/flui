@@ -1383,7 +1383,7 @@ macro_rules! variant_names {
 variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
     ClipRect, ClipRRect, ClipRSuperellipse, ClipPath, Line, Rect, RRect, RSuperellipse, Circle,
     Oval, Path, Paragraph, ParagraphShadow, Image, ImageRegion, ImageRepeat, ImageNineSlice,
-    ImageFiltered, Texture, Shadow, BoxShadow, Arc, DRRect, Points, Vertices, Color, Paint,
+    ImageFiltered, Texture, Shadow, BoxShadow, Arc, DRRect, Border, Points, Vertices, Color, Paint,
     Atlas, Spatial, SaveLayer, RestoreLayer, Save, Restore,
 );
 
@@ -1394,9 +1394,10 @@ variant_names!(Layer, LAYERS, layer_tag:
 );
 
 /// The variants no golden scene draws: a `Texture` needs a window slot's
-/// registered external texture, and a `MeshSurface` diverts its subtree
+/// registered external texture, a `Border` is held pixel by pixel to the definition of its band by
+/// flui-engine's `each_side_of_a_border_is_drawn_in_its_colour`, and a `MeshSurface` diverts its subtree
 /// into a 3D mesh material and a `Popup` its own onto another surface.
-const UNCOVERED_DRAW_OPS: &[&str] = &["Texture"];
+const UNCOVERED_DRAW_OPS: &[&str] = &["Texture", "Border"];
 const UNCOVERED_LAYERS: &[&str] = &["MeshSurface", "Popup"];
 
 /// The golden scenes together draw every variant of `DrawOp` and `Layer`

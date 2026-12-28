@@ -380,7 +380,7 @@ pub fn noop_context_for_step_warmup() -> crate::GpuContext {
         adapter,
         device,
         queue,
-        crate::device::recipe::DeviceRecipe::Offscreen(wgpu::Features::empty()),
+        crate::device::recipe::DeviceRecipe::offscreen(wgpu::Features::empty()),
     );
     context.order_frames_on_no_thread(wgpu::TextureFormat::Rgba8Unorm);
     context
@@ -527,7 +527,7 @@ pub fn noop_probe(
             adapter,
             device,
             queue,
-            recipe: crate::device::recipe::DeviceRecipe::Offscreen(wgpu::Features::empty()),
+            recipe: crate::device::recipe::DeviceRecipe::offscreen(wgpu::Features::empty()),
         },
         first_surface: None,
     }

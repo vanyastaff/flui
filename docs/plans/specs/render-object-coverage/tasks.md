@@ -117,7 +117,7 @@
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | done; the runs on hardware GPUs are a row of `platform-parity.toml` |
 | RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | done |
 | RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
-| RC45 | ADR: the two-axis viewport | R16 | `docs/adr`, `docs/gaps.md` | RC23 | with RC25 | not started |
+| RC45 | ADR: the two-axis viewport | R16 | `docs/adr`, `docs/gaps.md` | RC23 | with RC25 | written; ADR-0560 proposed, waits for the owner |
 
 "Defect fix" in the Gated column: the task edits a pipeline crate as a
 defect fix (AGENTS.md, "Build what is accepted before designing further"); the owner confirms
