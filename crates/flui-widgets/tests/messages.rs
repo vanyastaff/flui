@@ -743,3 +743,57 @@ fn every_locale_file_is_a_locale_of_its_catalog() {
     tags.sort_unstable();
     assert_eq!(file_tags(&dir), tags);
 }
+
+mod isolation {
+    flui_widgets::catalog!(pub Isolation, "messages/isolation", source = "en");
+}
+
+/// A value is isolated only where directions can mix: a left-to-right value
+/// stays bare in a left-to-right message and is a left-to-right isolate in a
+/// right-to-left one; a value that holds a right-to-left code point is a
+/// first-strong isolate; every value of a marked message is one.
+#[test]
+fn a_value_is_isolated_only_where_directions_can_mix() {
+    use isolation::Isolation;
+    let named = |scope: &str, name: &'static str| {
+        read(scope, move |ctx| {
+            Isolation::named(name).resolve(ctx).to_string()
+        })
+    };
+    assert_eq!(named("en", "Alice"), "Hello, Alice");
+    assert_eq!(named("en", "אליס"), "Hello, \u{2068}אליס\u{2069}");
+    assert_eq!(named("ar", "Alice"), "مرحبا \u{2066}Alice\u{2069}");
+    assert_eq!(named("ar", "אליס"), "مرحبا \u{2068}אליס\u{2069}");
+    assert_eq!(
+        read("en", |ctx| Isolation::marked("Alice")
+            .resolve(ctx)
+            .to_string()),
+        "שלום \u{2068}Alice\u{2069}"
+    );
+}
+
+/// Two readers of one scope under two `MediaQuery`s write each its own
+/// user's formats.
+#[test]
+fn a_reader_under_another_media_query_writes_its_own_formats() {
+    let (indian, indian_read) = probe(|ctx| Numbers::number(MILLION).resolve(ctx).to_string());
+    let (german, german_read) = probe(|ctx| Numbers::number(MILLION).resolve(ctx).to_string());
+    let _harness = mount(MediaQuery::new(
+        User::preferring(&["en-IN"]).data(),
+        Localizations::new(
+            locale("en"),
+            flui_widgets::Column::new(vec![
+                indian.boxed(),
+                MediaQuery::new(User::preferring(&["de-DE"]).data(), german).boxed(),
+            ]),
+        ),
+    ));
+    assert_eq!(
+        indian_read.borrow_mut().take().as_deref(),
+        Some("12,34,567")
+    );
+    assert_eq!(
+        german_read.borrow_mut().take().as_deref(),
+        Some("1.234.567")
+    );
+}

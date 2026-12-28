@@ -1,0 +1,3 @@
+[messages]
+named = 'مرحبا {$name :string}'
+marked = 'مرحبا {$name :string}'

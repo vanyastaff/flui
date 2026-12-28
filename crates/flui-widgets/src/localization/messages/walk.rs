@@ -141,7 +141,9 @@ fn program(
     let header = word(start);
     let selectors = (header & 0xF) as usize;
     let variants = ((header >> 4) & 0xFF) as usize;
-    let marked = header & HEADER_MARKED != 0;
+    // The macro marks every message whose text holds a right-to-left code
+    // point; only a left-to-right one isolates every value for it (§6).
+    let marked = header & HEADER_MARKED != 0 && !rtl;
     let mut pattern = start + 1 + selectors;
     if selectors > 0 {
         // The category of each selector's value, asked once.
