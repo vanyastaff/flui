@@ -186,9 +186,7 @@ impl IsolationAttachments {
         let is_stepped = single_coverage == SingleCoverage::Required;
         if edges == TessellatedEdges::Present {
             let four = Samples::Four;
-            let refused = if !serves_four_samples(format, device.features()) {
-                None
-            } else {
+            let refused = if serves_four_samples(format, device.features()) {
                 let taken = if is_stepped {
                     resources
                         .take_pass_attachments(width, height, [format, COVERAGE, DEPTH], four)
@@ -207,6 +205,8 @@ impl IsolationAttachments {
                     }
                     Err(refused) => Some((refused.requested, refused.limit)),
                 }
+            } else {
+                None
             };
             encoder.count_sample_downgrade();
             tracing::debug!(
