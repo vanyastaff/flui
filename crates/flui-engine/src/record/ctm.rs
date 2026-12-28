@@ -30,6 +30,10 @@ const TIE_REACH: f64 = 1.0 / 512.0;
 /// [`fit`] turns at.
 const SETTLED_PARTS: f64 = 1_048_576.0;
 
+/// The magnitude from which every `f64` stands on the lattice of [`SETTLED_PARTS`], 2^32: neighbours
+/// lie 2^-20 apart there, and the product with the steps could overflow far beyond it.
+const ON_THE_LATTICE: f64 = 4_294_967_296.0;
+
 /// A device coordinate on its boundary: the nearest one; from [`TIE_REACH`] below a half
 /// upward, the next one. NaN stays NaN and infinities stay infinite.
 pub(crate) fn fit(x: f64) -> f64 {
@@ -220,14 +224,20 @@ impl Ctm {
     /// translation is divided by a depth, stays as it is.
     ///
     /// The steps of the lattice repeat in every pixel, so a move by whole pixels keeps the
-    /// fraction's bits, which the composed translation does not where the scale or an offset has
-    /// no finite binary form.
+    /// fraction's bits, which the composed translation does not where the scale, its inverse or an
+    /// offset has no finite binary form. An offset at [`ON_THE_LATTICE`] or past it stays as it is.
     pub(crate) fn settled(self) -> Self {
         let m = self.draw.to_cols_array();
         if [m[3], m[7], m[11]] != [0.0; 3] || m[15] != 1.0 {
             return self;
         }
-        let settle = |x: f64| (x * SETTLED_PARTS + 0.5).floor() / SETTLED_PARTS;
+        let settle = |x: f64| {
+            if x.abs() < ON_THE_LATTICE {
+                (x * SETTLED_PARTS + 0.5).floor() / SETTLED_PARTS
+            } else {
+                x
+            }
+        };
         let mut settled = self;
         let offset = if let Grid::Direct { rest, carry } = &mut settled.grid {
             rest.offset = rest.offset.map(settle);
@@ -282,7 +292,7 @@ impl Ctm {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ctm, GridKind, Motion, PixelFrame, TIE_REACH, fit};
+    use super::{Ctm, GridKind, Motion, ON_THE_LATTICE, PixelFrame, TIE_REACH, fit};
 
     fn translation(x: f64, y: f64) -> glam::DMat4 {
         glam::DMat4::from_translation(glam::dvec3(x, y, 0.0))
@@ -434,6 +444,18 @@ mod tests {
     }
 
     /// The end of one chunk and the top of the next are one boundary, the first fitted within its
+    /// Red-check: settle every offset, and the farthest one overflows to infinity.
+    #[test]
+    fn an_offset_past_the_lattice_settles_on_itself() {
+        for far in [ON_THE_LATTICE, -1e30, f64::MAX] {
+            let mut ctm = Ctm::IDENTITY;
+            ctm.concat(&translation(far, 0.0), Motion::Moving);
+            let placed = ctm.draw().w_axis.x;
+            assert!(placed.is_finite(), "{far}: a finite place to settle");
+            assert_eq!(ctm.settled().draw().w_axis.x, placed, "{far}");
+        }
+    }
+
     /// chunk and the second from a translation that settled, just below the point a fit turns at too.
     #[test]
     fn a_settled_chunk_meets_the_one_above_it() {

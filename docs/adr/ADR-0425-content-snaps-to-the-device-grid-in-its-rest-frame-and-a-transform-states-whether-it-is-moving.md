@@ -534,9 +534,9 @@ the key.
 The fraction of a chunk's translation, under either grid, stands on a lattice of 2^-20 of a
 device pixel (`Ctm::settled`), and the chunk is recorded under the settled transform, so a
 recording and its replay start from one fraction. Without it a row scrolled by whole device pixels
-misses its recording at a ratio with no finite binary form: its place is a product and a sum of
-rounded numbers, whose last bits differ from frame to frame. A step holds those bits and little
-more. A coarse one parts edges: at 1/1024 a row that ends at 100.498 and the row that begins there
+misses its recording at a ratio that has, or whose inverse has, no finite binary form: its place is
+a product and a sum of rounded numbers, whose last bits differ from frame to frame. A step holds
+those bits and little more. A coarse one parts edges: at 1/1024 a row that ends at 100.498 and the row that begins there
 fit a device pixel apart, since the second settles across the point the fit turns at. Damage needs
 no margin for the half step: it moves the fit of an edge only near that point, and covering bounds
 hold the whole pixel around it.
