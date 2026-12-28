@@ -1,4 +1,4 @@
-# ADR-0555: An application's menus are one widget, and an entry is the command its key performs
+# ADR-0557: An application's menus are one widget, and an entry is the command its key performs
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
