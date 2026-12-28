@@ -223,16 +223,16 @@ fn a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle() {
     );
 }
 
-/// Levels of 255 a pixel of [`blurred_star`] may differ from the exact coverage: the mask, the
+/// Levels of 255 a pixel of [`blurred`] may differ from the exact coverage: the mask, the
 /// first blur and the tile round to 8 bits each, and the reference counts 256 samples a pixel.
 const CLOSE: f64 = 4.0;
 /// The levels a turn adds: the box a pixel is given lies along the axes of the path, which is up to
 /// 6% of the pixel off (ADR-0512 §4).
 const TURNED: f64 = 0.06 * 255.0;
 
-/// The red channel of [`star`], moved to the origin and drawn by `place` through a blur of
-/// `sigma` on the device, white on black.
-fn blurred_star(place: Place, sigma: f64, anti_alias: bool) -> Vec<u8> {
+/// The red channel of the closed polygon `points`, moved from the middle of [`star`] to the origin and
+/// drawn there by `place` through a blur of `sigma` on the device, white on black.
+fn blurred(points: &[(f64, f64)], place: Place, sigma: f64, anti_alias: bool) -> Vec<u8> {
     let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
     let mut canvas = Canvas::new();
     let whole = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
@@ -244,7 +244,7 @@ fn blurred_star(place: Place, sigma: f64, anti_alias: bool) -> Vec<u8> {
     let paint = Paint::fill(Color::WHITE)
         .with_mask_filter(blur)
         .with_anti_alias(anti_alias);
-    let centred: Vec<_> = star().iter().map(|(x, y)| (x - 48.3, y - 45.7)).collect();
+    let centred: Vec<_> = points.iter().map(|(x, y)| (x - 48.3, y - 45.7)).collect();
     canvas.draw_path(&polygon_path(&centred), &paint);
     let mut builder = SceneBuilder::new();
     builder.add_picture(canvas.finish());
@@ -263,11 +263,11 @@ struct Place {
     scale: (f64, f64),
 }
 
-/// The levels of [`blurred_star`]: the share of each pixel the star covers, at 16 by 16 samples,
+/// The levels of [`blurred`]: the share of each pixel `points` cover, at 16 by 16 samples,
 /// blurred by a normalized Gaussian of `sigma` out to three sigma.
-fn blurred_coverage(place: Place, sigma: f64) -> Vec<f64> {
+fn blurred_coverage(points: &[(f64, f64)], place: Place, sigma: f64) -> Vec<f64> {
     let (sin, cos) = place.turn.sin_cos();
-    let corners: Vec<_> = star()
+    let corners: Vec<_> = points
         .iter()
         .map(|(x, y)| {
             let (x, y) = ((x - 48.3) * place.scale.0, (y - 45.7) * place.scale.1);
@@ -289,7 +289,7 @@ fn blurred_coverage(place: Place, sigma: f64) -> Vec<f64> {
     let radius = (3.0 * sigma).ceil() as i64;
     let weight = |tap: i64| (-((tap * tap) as f64) / (2.0 * sigma * sigma)).exp();
     let total: f64 = (-radius..=radius).map(weight).sum();
-    let blurred = |source: &[f64], step: usize| -> Vec<f64> {
+    let spread = |source: &[f64], step: usize| -> Vec<f64> {
         (0..source.len())
             .map(|at| {
                 let taps = -radius..=radius;
@@ -300,7 +300,7 @@ fn blurred_coverage(place: Place, sigma: f64) -> Vec<f64> {
             })
             .collect()
     };
-    let covered = blurred(&blurred(&mask, 1), side);
+    let covered = spread(&spread(&mask, 1), side);
     covered.into_iter().map(|share| 255.0 * share).collect()
 }
 
@@ -332,8 +332,8 @@ fn a_narrow_blur_of_a_path_softens_its_exact_coverage() {
     for (turn, scale) in places {
         let place = Place { turn, scale };
         for sigma in [0.3, 0.7, 2.0] {
-            let drawn = blurred_star(place, sigma, true);
-            let expected = blurred_coverage(place, sigma);
+            let drawn = blurred(&star(), place, sigma, true);
+            let expected = blurred_coverage(&star(), place, sigma);
             let off = furthest(&drawn, &expected);
             let bound = if turn == 0.0 { CLOSE } else { CLOSE + TURNED };
             assert!(
@@ -362,7 +362,7 @@ fn a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels() {
         scale: (1.0, 1.0),
     };
     let between = |anti_alias| {
-        let drawn = blurred_star(place, 0.1, anti_alias);
+        let drawn = blurred(&star(), place, 0.1, anti_alias);
         assert!(drawn.contains(&255), "the star is drawn");
         drawn
             .iter()
@@ -371,4 +371,26 @@ fn a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels() {
     };
     assert_eq!(between(false), 0);
     assert!(between(true) > 60, "its smooth self has an edge");
+}
+
+/// A blur wide enough to make the texel of its mask two pixels wide has tiles cut for that texel:
+/// a box whose sides split texels keeps its width.
+///
+/// Red-check: cut the tiles for a device pixel in `DrawBatcher::tiled_silhouette`, and the middle
+/// of the box is ten levels too bright.
+#[test]
+fn a_mask_of_wide_texels_holds_the_share_of_each_the_path_covers() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let upright = Place {
+        turn: 0.0,
+        scale: (1.0, 1.0),
+    };
+    // The mask starts at an even pixel, 26 left of the target.
+    let corners = [(40.5, 20.5), (55.5, 20.5), (55.5, 75.5), (40.5, 75.5)];
+    let sigma = 8.2;
+    let drawn = blurred(&corners, upright, sigma, true);
+    let off = furthest(&drawn, &blurred_coverage(&corners, upright, sigma));
+    assert!(off <= CLOSE, "{off:.1} levels off");
 }
