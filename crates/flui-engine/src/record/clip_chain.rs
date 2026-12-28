@@ -430,7 +430,7 @@ impl ClipChain {
         hard: bool,
         budget: &mut RecordingBudget,
     ) -> Result<Self, RecordError> {
-        self.append_inner(shape, affine, op, hard, budget, None, false)
+        self.append_inner(shape, affine, op, hard, budget, None)
     }
 
     pub(crate) fn append_pooled(
@@ -440,9 +440,9 @@ impl ClipChain {
         op: ClipOp,
         hard: bool,
         budget: &mut RecordingBudget,
-        ClipLinks { pool, hold_repeats }: ClipLinks<'_>,
+        links: ClipLinks<'_>,
     ) -> Result<Self, RecordError> {
-        self.append_inner(shape, affine, op, hard, budget, Some(pool), hold_repeats)
+        self.append_inner(shape, affine, op, hard, budget, Some(links))
     }
 
     fn append_inner(
@@ -452,8 +452,7 @@ impl ClipChain {
         op: ClipOp,
         hard: bool,
         budget: &mut RecordingBudget,
-        pool: Option<&mut ClipLinkPool>,
-        hold_repeats: bool,
+        links: Option<ClipLinks<'_>>,
     ) -> Result<Self, RecordError> {
         if let Some(error) = budget.error() {
             return Err(error);
@@ -466,7 +465,7 @@ impl ClipChain {
             || matches!(shape, ValidatedClip::Rect(rect) if held_pixels(rect, affine, hard).is_some());
         // Membership in a shape twice is membership in it once, so a clip repeated
         // over itself is the chain it repeats, slot included.
-        if !hold_repeats
+        if links.as_ref().is_none_or(|links| !links.hold_repeats)
             && (self.0.as_ref()).is_some_and(|last| last.is_repeated_by(&shape, affine, op, hard))
         {
             return Ok(self.clone());
@@ -503,7 +502,7 @@ impl ClipChain {
                 .error()
                 .expect("BUG: failed clip admission records its error"));
         }
-        let arc = if let Some(pool) = pool {
+        let arc = if let Some(ClipLinks { pool, .. }) = links {
             let arc = if let Some(mut recycled) = pool.free_links.pop() {
                 let link = Arc::get_mut(&mut recycled)
                     .expect("BUG: free_links only stores single-owner Arc<ClipLink>");

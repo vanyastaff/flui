@@ -451,10 +451,10 @@ pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
 
 /// `card` cut from the insets `from` to the insets `to`, given from the top clockwise, with corners
 /// of `radii`.
-fn cut(card: Rect, from: [f64; 4], to: [f64; 4], radii: Corners<MotionTrack>) -> ClipTrack {
+fn cut(card: Rect, from: [f64; 4], to: [f64; 4], radii: &Corners<MotionTrack>) -> ClipTrack {
     let [top, right, bottom, left] = [0, 1, 2, 3].map(|side| linear(from[side], to[side]));
     let insets = Edges::new(top, right, bottom, left);
-    ClipTrack::new(card, ClipMotion::new(insets, radii))
+    ClipTrack::new(card, ClipMotion::new(insets, *radii))
 }
 
 /// Sides that move damage strips along their way, as deep as the corners at their ends, and nothing
@@ -469,7 +469,7 @@ pub(crate) fn sides_damage_strips_along_their_way() {
     let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
     let show = |from: [f64; 4], to: [f64; 4], radius: f64| {
         scene(|content, version| {
-            let clip = cut(card, from, to, Corners::all(linear(radius, radius)));
+            let clip = cut(card, from, to, &Corners::all(linear(radius, radius)));
             let clip = ClipRRectLayer::new(clip, Clip::AntiAlias);
             content.push_effect(Effect::from(clip), RenderId::new(1), 0);
             content.chunk(chunk(2, version, PAGE));
@@ -515,7 +515,7 @@ pub(crate) fn sides_damage_strips_along_their_way() {
         card,
         [200.0, 0.0, 200.0, 20.0],
         [50.0, -50.0, 0.0, 10.0],
-        Corners::all(linear(0.0, 0.0)),
+        &Corners::all(linear(0.0, 0.0)),
     );
     assert_eq!(track.bounds(), Rect::from_ltrb(110.0, 150.0, 700.0, 500.0));
 }
@@ -533,7 +533,7 @@ pub(crate) fn corners_that_differ_damage_their_own_places() {
     let first_half = |to: [f64; 4], radii: [(f64, f64); 4]| {
         let shown = scene(|content, version| {
             let [tl, tr, br, bl] = radii.map(|(from, to)| linear(from, to));
-            let clip = cut(card, [0.0; 4], to, Corners::new(tl, tr, br, bl));
+            let clip = cut(card, [0.0; 4], to, &Corners::new(tl, tr, br, bl));
             let clip = ClipRRectLayer::new(clip, Clip::AntiAlias);
             content.push_effect(Effect::from(clip), RenderId::new(1), 0);
             content.chunk(chunk(2, version, PAGE));
@@ -591,7 +591,7 @@ pub(crate) fn corners_damage_their_boxes_alone() {
                 content.push_effect(above, RenderId::new(9), 0);
             }
             let clip = ClipRRectLayer::new(
-                cut(card, [0.0; 4], [0.0; 4], Corners::all(radius)),
+                cut(card, [0.0; 4], [0.0; 4], &Corners::all(radius)),
                 behavior,
             );
             content.push_effect(Effect::from(clip), RenderId::new(1), 0);
@@ -691,7 +691,7 @@ pub(crate) fn corners_damage_their_boxes_alone() {
 
     let glass = scene(|content, version| {
         let clip = ClipRRectLayer::new(
-            cut(card, [0.0; 4], [0.0; 4], Corners::all(closes())),
+            cut(card, [0.0; 4], [0.0; 4], &Corners::all(closes())),
             Clip::AntiAlias,
         );
         content.push_effect(Effect::from(clip), RenderId::new(1), 0);
