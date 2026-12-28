@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flui_animation::{MotionSpec, ProxyAnimation};
 use flui_foundation::CreationSite;
 use flui_layer::MotionTrack;
-use flui_objects::{RenderAnimatedOpacity, ValueTrack};
+use flui_objects::RenderAnimatedOpacity;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, impl_render_view};
@@ -121,7 +121,7 @@ impl ViewState<AnimatedOpacity> for AnimatedOpacityState {
 #[derive(Clone)]
 struct AnimatedOpacityRenderView {
     proxy: ProxyAnimation<f64>,
-    track: Option<ValueTrack>,
+    track: Option<MotionTrack>,
     child: Child,
 }
 
@@ -129,15 +129,6 @@ impl std::fmt::Debug for AnimatedOpacityRenderView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimatedOpacityRenderView")
             .finish_non_exhaustive()
-    }
-}
-
-impl AnimatedOpacityRenderView {
-    fn fade(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
     }
 }
 
@@ -150,7 +141,7 @@ impl RenderView for AnimatedOpacityRenderView {
         // does not expose a builder for it yet — no call site needs it — so
         // this is not a widget-configurable knob today.
         let mut fade = RenderAnimatedOpacity::new(self.proxy.clone(), false);
-        let _ = fade.set_track(self.fade());
+        let _ = fade.set_track(self.track);
         fade
     }
 
@@ -159,7 +150,7 @@ impl RenderView for AnimatedOpacityRenderView {
         _ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_track(self.fade())
+        render_object.set_track(self.track)
     }
 
     flui_view::single_child_view_children!();

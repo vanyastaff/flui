@@ -351,7 +351,7 @@ pub enum PaintClip {
     /// Rounded-rectangle clip.
     RRect {
         /// The rounded clip rectangle, in the node's own coordinate
-        /// space: one that stands still, or one whose corners follow a motion track.
+        /// space: one that stands still, or one whose sides and corners follow motion tracks.
         rrect: LayerClip<RRect>,
         /// How to handle content outside the clip boundary.
         behavior: Clip,

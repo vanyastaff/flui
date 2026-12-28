@@ -7,12 +7,12 @@ use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::pipeline::LocalRenderInvalidationHandle;
 
-use super::scalar_motion::ScalarMotion;
+use super::sampled_motion::SampledMotion;
 
 /// The standard deviation of a blur, and how the blur reads past the edges of its input.
 #[derive(Debug)]
 pub(super) struct BlurMotion {
-    sigma: ScalarMotion,
+    sigma: SampledMotion<MotionTrack>,
     /// The blur of the track `sigma` was stated last.
     blur: Option<BlurTrack>,
     edges: TileMode,
@@ -23,7 +23,7 @@ impl BlurMotion {
     /// input as `edges` says.
     pub(super) fn new(sigma: ProxyAnimation<f64>, edges: TileMode) -> Self {
         Self {
-            sigma: ScalarMotion::new(sigma),
+            sigma: SampledMotion::new(sigma),
             blur: None,
             edges,
         }
@@ -39,7 +39,7 @@ impl BlurMotion {
         self.sigma.drawn_track().is_none() && self.sigma() <= 0.0
     }
 
-    /// As [`ScalarMotion::set_track`].
+    /// As [`SampledMotion::set_track`].
     pub(super) fn set_track(&mut self, track: Option<MotionTrack>) -> bool {
         let changed = self.sigma.set_track(track);
         let drawn = self.sigma.drawn_track();
@@ -68,7 +68,7 @@ impl BlurMotion {
         ImageFilter::blur_with_tile_mode(sigma, sigma, self.edges)
     }
 
-    /// As [`ScalarMotion::settle`].
+    /// As [`SampledMotion::settle`].
     pub(super) fn settle(&mut self, at: TrackTime) -> bool {
         self.sigma.settle(at)
     }

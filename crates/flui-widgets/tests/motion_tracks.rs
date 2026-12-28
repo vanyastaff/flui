@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Cubic, Curve, MotionOverride, SharedCurve, SpringDescription, curves};
-use flui_foundation::geometry::{Angle, Matrix4, Rect, Vec2};
+use flui_foundation::geometry::{Angle, Corners, EdgeInsets, Matrix4, Rect, Vec2};
 use flui_layer::{TrackTime, TransformTrack};
 use flui_objects::{
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClipRRect, RenderAnimatedOpacity,
@@ -538,38 +538,48 @@ pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
     }
 }
 
-/// Corners that open are drawn all the way with no frame from the tree, and once the raster side
-/// reports them at rest the layer states the radius alone.
+/// A row that opens into a card, its lower side and its corners, is drawn all the way with no frame
+/// from the tree, and once the raster side reports it at rest the layer states the shape alone.
 ///
 /// Red-check: leave `track_settled` out of `RenderAnimatedClip`, or the rounded clips out of
 /// `Layer::track_settles_at`.
-pub(crate) fn corners_are_drawn_with_no_frame_of_the_tree() {
+pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
-    let view = |radius: f64| {
+    let view = |radius: f64, hidden: f64| {
         Center::new().child(
-            AnimatedClipRRect::new(radius)
+            AnimatedClipRRect::new(0.0)
+                .radii(Corners::top(radius))
+                .inset(EdgeInsets::new(0.0, 0.0, hidden, 0.0))
                 .duration(HALF * 2)
                 .curve(curves::LINEAR)
                 .child(ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE))),
         )
     };
-    let radii = |t: &mut Tester| -> Vec<f64> {
+    // The radius of an upper corner and of a lower one, and what is shown of the height.
+    let shown = |t: &mut Tester| {
         let clips = t.frame().clip_rrects();
-        clips.iter().map(|clip| clip.top_left.x).collect()
+        let [clip] = clips[..] else {
+            panic!("one clip: {clips:?}");
+        };
+        [clip.top_left.x, clip.bottom_left.x, clip.height()]
     };
-    let mut t = Tester::mount(view(40.0));
+    let mut t = Tester::mount(view(40.0, SIDE - 40.0));
     t.settle();
-    t.replace_root(view(0.0));
+    assert_eq!(shown(&mut t), [40.0, 0.0, 40.0]);
+    t.replace_root(view(0.0, 0.0));
     t.pump_for(HALF);
-    let shown = radii(&mut t);
+    let [upper, lower, height] = shown(&mut t);
     // The window shows a tick up to two refreshes old, a tenth of the run.
+    let half_way = 40.0 + (SIDE - 40.0) / 2.0;
+    assert!((upper - 20.0).abs() < 5.0, "half way at {upper}");
     assert!(
-        matches!(shown[..], [radius] if (radius - 20.0).abs() < 5.0),
-        "half way at {shown:?}"
+        (height - half_way).abs() < SIDE / 10.0,
+        "half way at {height}"
     );
+    assert_eq!(lower, 0.0);
     assert_eq!(t.frame().report().pipeline.frames_produced, 0);
 
     t.pump_for(HALF * 2);
-    assert_eq!(radii(&mut t), [0.0]);
+    assert_eq!(shown(&mut t), [0.0, 0.0, SIDE]);
     assert_eq!(tracks(&mut t), 0, "the settle report took the track off");
 }

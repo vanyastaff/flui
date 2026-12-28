@@ -92,6 +92,13 @@ fn held<T: Clone + 'static>(value: T) -> ProxyAnimation<T> {
     super::held(value)
 }
 
+fn inset_clip() -> InsetClip {
+    InsetClip {
+        insets: EdgeInsets::new(1.0, 2.0, 3.0, 4.0),
+        ..InsetClip::ZERO
+    }
+}
+
 fn size_motion() -> SizeMotionHandle {
     SizeMotion::new(
         MotionSpec::Curve {
@@ -253,11 +260,15 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderAnimatedBlur::new(held(2.0))).child(leaf())
     }),
     ("RenderAnimatedClipRRect", || {
-        box_node(RenderAnimatedClipRRect::new(held(8.0), Clip::AntiAlias)).child(leaf())
+        box_node(RenderAnimatedClipRRect::new(
+            held(inset_clip()),
+            Clip::AntiAlias,
+        ))
+        .child(leaf())
     }),
     ("RenderAnimatedClipRSuperellipse", || {
         box_node(RenderAnimatedClipRSuperellipse::new(
-            held(8.0),
+            held(inset_clip()),
             Clip::AntiAlias,
         ))
         .child(leaf())

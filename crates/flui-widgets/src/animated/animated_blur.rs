@@ -5,7 +5,7 @@ use std::rc::Rc;
 use flui_animation::{MotionSpec, ProxyAnimation};
 use flui_foundation::CreationSite;
 use flui_layer::MotionTrack;
-use flui_objects::{RenderAnimatedBlur, ValueTrack};
+use flui_objects::RenderAnimatedBlur;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, impl_render_view};
@@ -133,7 +133,7 @@ impl ViewState<AnimatedBlur> for AnimatedBlurState {
 #[derive(Clone)]
 struct AnimatedBlurRenderView {
     proxy: ProxyAnimation<f64>,
-    track: Option<ValueTrack>,
+    track: Option<MotionTrack>,
     child: Child,
 }
 
@@ -144,22 +144,13 @@ impl std::fmt::Debug for AnimatedBlurRenderView {
     }
 }
 
-impl AnimatedBlurRenderView {
-    fn sigma(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
-    }
-}
-
 impl RenderView for AnimatedBlurRenderView {
     type Protocol = BoxProtocol;
     type RenderObject = RenderAnimatedBlur;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
         let mut blur = RenderAnimatedBlur::new(self.proxy.clone());
-        let _ = blur.set_track(self.sigma());
+        let _ = blur.set_track(self.track);
         blur
     }
 
@@ -168,7 +159,7 @@ impl RenderView for AnimatedBlurRenderView {
         _ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_track(self.sigma())
+        render_object.set_track(self.track)
     }
 
     flui_view::single_child_view_children!();

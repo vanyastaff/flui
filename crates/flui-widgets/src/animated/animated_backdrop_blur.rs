@@ -5,7 +5,7 @@ use std::rc::Rc;
 use flui_animation::{MotionSpec, ProxyAnimation};
 use flui_foundation::CreationSite;
 use flui_layer::{BackdropGroupKey, MotionTrack};
-use flui_objects::{RenderAnimatedBackdropBlur, ValueTrack};
+use flui_objects::RenderAnimatedBackdropBlur;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, impl_render_view};
@@ -152,7 +152,7 @@ impl ViewState<AnimatedBackdropBlur> for AnimatedBackdropBlurState {
 #[derive(Clone)]
 struct AnimatedBackdropBlurRenderView {
     proxy: ProxyAnimation<f64>,
-    track: Option<ValueTrack>,
+    track: Option<MotionTrack>,
     group: Option<BackdropGroupKey>,
     child: Child,
 }
@@ -164,22 +164,13 @@ impl std::fmt::Debug for AnimatedBackdropBlurRenderView {
     }
 }
 
-impl AnimatedBackdropBlurRenderView {
-    fn sigma(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
-    }
-}
-
 impl RenderView for AnimatedBackdropBlurRenderView {
     type Protocol = BoxProtocol;
     type RenderObject = RenderAnimatedBackdropBlur;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
         let mut blur = RenderAnimatedBackdropBlur::new(self.proxy.clone());
-        let _ = blur.set_track(self.sigma());
+        let _ = blur.set_track(self.track);
         let _ = blur.set_group(self.group.clone());
         blur
     }
@@ -189,7 +180,7 @@ impl RenderView for AnimatedBackdropBlurRenderView {
         _ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_track(self.sigma()) | render_object.set_group(self.group.clone())
+        render_object.set_track(self.track) | render_object.set_group(self.group.clone())
     }
 
     flui_view::single_child_view_children!();
