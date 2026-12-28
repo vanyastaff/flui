@@ -764,12 +764,12 @@ impl UiRuntime {
             // waits for the raster host, which takes it with the publication and damages the
             // texture's users alone (ADR-0304 §7, §8), or the window lost what it showed, and
             // the submit draws the whole window (`PresentationState::carry_lost_content`), or its
-            // tracks are on their way and only frames move them.
+            // tracks are on their way, only frames move them and time has passed.
             if held_retry != crate::presentation_scene::HeldRetry::Republish
                 && !textures_republish
                 && !presentation.owes_lost_content()
                 && !presentation.owes_debug_overlays()
-                && !presentation.owes_tracks()
+                && !presentation.tracks_moved()
             {
                 return Ok(FramePaintOutcome::Idle);
             }

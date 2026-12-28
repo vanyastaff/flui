@@ -795,6 +795,7 @@ impl UiRuntime {
                     // published again for one until a frame applies a version (ADR-0334 §4).
                     if render_verdict == SubmitVerdict::Refused {
                         producer.scene.refuse(shown);
+                        producer.tracks_refused();
                     }
                     let mut held = FirstPanic::new();
                     if render_verdict == SubmitVerdict::Failed

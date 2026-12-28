@@ -1548,7 +1548,8 @@ presentation's work. The runtime's half: a redraw, a scheduled frame, work a fra
 work, due work, pointer motion) and each presentation's running animation (`Ticker`, painted or
 not) are the next turn's while frames are on, and not listed with frames off. A motion track the
 raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest; one that
-only frames move (`RuntimeHostServices::with_tracks_in_frames`) is work of the next frame. A cause of a
+only frames move (`RuntimeHostServices::with_tracks_in_frames`) is work of the next frame, and waits for the
+sink while that is full. A cause of a
 presentation whose dropped frame's retry is ahead is listed at that retry, and another
 presentation's retry holds nothing of it: `UiRuntime::list_for_next_turn` is that one rule, which
 the headless host's own causes follow too. A redraw, a scheduled frame, tree work and motion carry
@@ -2068,10 +2069,10 @@ window shows the tracks now.
 
 A host that draws a frame when it likes and has no clock beside it (`flui-embed`) says so with
 `RuntimeHostServices::with_tracks_in_frames`. While the scene submitted last left a track on its way
-the presentation owes a publication (`PresentationState::owes_tracks`), so the next frame publishes
+the presentation owes a publication (`PresentationState::owes_tracks`), so the next frame at a later time publishes
 the scene again at its own time, painting nothing. The frame that shows them all at rest is the last:
 one that is not drawn is owed again by its verdict. Hit tests read the time of the frame settled as
-drawn last, and the settlement of the one at rest tells the render objects itself.
+drawn last, and its settlement tells the render objects whose tracks rest there.
 
 The raster side's report that a scene's tracks came to rest reaches the tree through
 `UiRuntime::settle_tracks(address, at)`, which a host calls in its owner turn: an address of

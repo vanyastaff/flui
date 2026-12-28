@@ -53,7 +53,7 @@ impl UiRuntime {
     }
 
     /// A frame of `frame_time` was drawn: where frames alone move the tracks, those of
-    /// `presentation` stand at that time from now on, and once they all rest their render objects
+    /// `presentation` stand at that time from now on, and the render objects of those that rest there
     /// are told, as [`settle_tracks`](Self::settle_tracks) tells them for a raster side with a
     /// clock of its own.
     pub(super) fn tracks_drawn_with(

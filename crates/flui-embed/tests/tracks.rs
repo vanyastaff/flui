@@ -196,3 +196,17 @@ fn a_hidden_interface_moves_no_track() {
     let since_made = app.ui.event_time(app.now).as_nanos();
     assert_eq!(shown_at(&publication), Duration::from_nanos(since_made));
 }
+
+/// A track stands still while the application's time does: a turn at the time already drawn has no
+/// frame, and the slide goes on with the time.
+#[test]
+fn stopped_time_draws_a_track_once() {
+    let (mut app, _slider, _) = sliding();
+    app.turn_after(FRAME).frame.into_iter().for_each(draw);
+    for _ in 0..3 {
+        let turn = app.turn();
+        assert!(turn.frame.is_none(), "nothing moved");
+        assert_eq!(turn.next, NextTurn::Now, "the slide is not over");
+    }
+    assert!(app.turn_after(FRAME).frame.is_some());
+}

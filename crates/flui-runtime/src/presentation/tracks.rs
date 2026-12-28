@@ -5,7 +5,9 @@
 //! submits, from which the host builds the raster side's snapshot, and keeps it, so a hit test
 //! maps an event's time through the one the frame on screen was sampled on. Where the window's
 //! frames move the tracks (`FrameSink::draw_tracks`) hit tests read them as the last frame drew
-//! them. A presentation that has submitted no frame states none, and its hit tests read every
+//! them, and where frames alone move them (`RuntimeHostServices::with_tracks_in_frames`) as the frame
+//! settled as drawn last shows them. A presentation that has submitted no frame states none, and its
+//! hit tests read every
 //! track at rest, as a frame without a cadence is drawn.
 
 use std::time::Duration;
@@ -27,7 +29,8 @@ pub(super) enum TracksShown {
     AtRest,
     /// At the tick drawn last, which it goes on to by itself.
     On(TrackCadence),
-    /// At this time, until the window's next frame: the host draws them in its frames.
+    /// At this time, until the next frame moves them: one of the window's that the host draws them in,
+    /// or, where frames alone move them, one that was drawn.
     At(TrackTime),
 }
 
@@ -109,13 +112,37 @@ impl PresentationState {
             .is_some_and(|stated| stated.in_frames && stated.submitted_at < stated.settles)
     }
 
+    /// Whether a frame now shows those tracks elsewhere than the frame submitted last did. While the
+    /// host's time stands still it does not, and there is nothing to publish.
+    pub(crate) fn tracks_moved(&self) -> bool {
+        let now = TrackTime::now(self.clock().source());
+        self.owes_tracks()
+            && self
+                .tracks_stated
+                .get()
+                .is_some_and(|stated| stated.submitted_at < now)
+    }
+
+    /// The window refused the frame submitted last: its scene is not published again until something
+    /// else changes it, so tracks that only frames move wait for that.
+    pub(crate) fn tracks_refused(&self) {
+        if self
+            .tracks_stated
+            .get()
+            .is_some_and(|stated| stated.in_frames)
+        {
+            self.tracks_stated.set(None);
+        }
+    }
+
     /// A frame of `at` was drawn, on a host whose frames alone move the tracks: they stand there
-    /// until the next one is. Answers whether every track of the scene submitted last rests there.
+    /// until the next one is. Answers whether the scene submitted last has a track, which may rest
+    /// there.
     pub(crate) fn tracks_drawn_at(&self, at: TrackTime) -> bool {
         self.tracks_shown.set(TracksShown::At(at));
         self.tracks_stated
             .get()
-            .is_some_and(|stated| stated.settles <= at)
+            .is_some_and(|stated| stated.in_frames)
     }
 
     /// The window's frame at `at` ran, on a host whose frames move the tracks: they stand there
