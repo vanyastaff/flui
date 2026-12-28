@@ -13,7 +13,7 @@ use flui_view::{
 };
 
 use super::actions::{ActionChain, ActionOutcome, EnclosingActions, Intent};
-use super::operation::{Availability, Operation};
+use super::operation::{Asker, Availability, Operation};
 
 /// What pressing a control does: calls back, or performs an [`Intent`] through the [`Actions`](crate::Actions)
 /// above the control (ADR-0526 §5).
@@ -240,23 +240,13 @@ struct PressHost {
     build: Rc<BuildPressed>,
 }
 
-/// Whether a host asks its action whether it is enabled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asked {
-    No,
-    Now,
-    /// It is, and the action told of a change meanwhile.
-    AndTold,
-}
-
 /// What a host watches, shared with the listener on its action.
 struct Watched {
     operation: RefCell<Operation>,
     chain: RefCell<Option<ActionChain>>,
     /// What the control was built with last; none while a build asks, and after the action failed to answer one.
     built_as: Cell<Option<Availability>>,
-    /// Whether the action is being asked.
-    asked: Cell<Asked>,
+    asker: Asker,
 }
 
 impl Watched {
@@ -265,32 +255,11 @@ impl Watched {
         (self.operation.borrow().clone(), self.chain.borrow().clone())
     }
 
-    /// What the action answers now, or none where it is being asked already. An action may tell of a change from
-    /// within its answer, and give the answer from before it: it is asked once more then, and no third time, for one
-    /// that tells each time it is asked would be asked without end.
+    /// What the action answers now, or none where it is being asked already.
     fn ask(&self) -> Option<Availability> {
-        /// Asked for as long as it lives, also where the action panics.
-        struct Asking<'a>(&'a Cell<Asked>);
-        impl Drop for Asking<'_> {
-            fn drop(&mut self) {
-                self.0.set(Asked::No);
-            }
-        }
-
-        if self.asked.get() != Asked::No {
-            self.asked.set(Asked::AndTold);
-            return None;
-        }
-        let _asking = Asking(&self.asked);
-        let answer = || {
-            self.asked.set(Asked::Now);
+        self.asker.ask(|| {
             let (operation, chain) = self.bound();
             operation.availability_in(chain.as_ref())
-        };
-        let first = answer();
-        Some(match self.asked.get() {
-            Asked::AndTold => answer(),
-            Asked::Now | Asked::No => first,
         })
     }
 }
@@ -340,7 +309,7 @@ impl StatefulView for PressHost {
                 operation: RefCell::new(self.operation.clone()),
                 chain: RefCell::new(None),
                 built_as: Cell::new(None),
-                asked: Cell::new(Asked::No),
+                asker: Asker::default(),
             }),
             rebuild: ctx.rebuild_handle(),
             changes: None,

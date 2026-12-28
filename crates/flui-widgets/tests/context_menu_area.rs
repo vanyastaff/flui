@@ -85,6 +85,8 @@ struct Scene {
     inset: (f64, f64),
     /// Whether Pin's action panics.
     pin_panics: bool,
+    /// Whether Pin is a choice, and on.
+    pin_is_on: bool,
 }
 
 impl Scene {
@@ -94,7 +96,13 @@ impl Scene {
             row: Offset::new(0.0, 0.0),
             inset: (0.0, 0.0),
             pin_panics: false,
+            pin_is_on: false,
         }
+    }
+
+    const fn pin_is_on(mut self) -> Self {
+        self.pin_is_on = true;
+        self
     }
 
     const fn rtl(mut self) -> Self {
@@ -119,12 +127,13 @@ impl Scene {
 
     /// Alice's area, with Delete, Archive and Pin.
     fn area() -> ContextMenuArea {
+        Self::area_with(GestureCommand::new(PIN, Pin))
+    }
+
+    fn area_with(pin: GestureCommand) -> ContextMenuArea {
         ContextMenuArea::try_new(
             GestureCommand::new(DELETE, Delete),
-            [
-                GestureCommand::new(ARCHIVE, Archive),
-                GestureCommand::new(PIN, Pin),
-            ],
+            [GestureCommand::new(ARCHIVE, Archive).into(), pin.into()],
         )
         .expect("three labelled commands")
         .target("Alice")
@@ -150,9 +159,15 @@ impl Scene {
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         let (page_log, shown) = (Rc::clone(&log), shown.clone());
         navigator.seed_initial(PageRoute::<()>::new(move |_, _, _| {
+            let pin = GestureCommand::new(PIN, Pin);
+            let pin = if self.pin_is_on {
+                pin.checked(true)
+            } else {
+                pin
+            };
             let row = Shown {
                 shown: shown.clone(),
-                child: Self::area().boxed(),
+                child: Self::area_with(pin).boxed(),
             };
             let (delete, archive, pin) = (
                 Rc::clone(&page_log),
@@ -1251,13 +1266,13 @@ pub(crate) fn context_menu_area() {
 }
 
 /// Matrix row: `ContextMenuArea` in a right-to-left locale, whose menu grows
-/// leftwards from the pointer.
+/// leftwards from the pointer, with a choice that is on among its items.
 pub(crate) fn context_menu_area_right_to_left() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ContextMenuArea / right-to-left",
         tight(400.0, 300.0),
         click_the_first_item(Offset::new(150.0, 25.0), Offset::new(130.0, 40.0)),
-        || subject(Scene::new().rtl()),
+        || subject(Scene::new().rtl().pin_is_on()),
     ));
 }
 

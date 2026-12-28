@@ -1760,6 +1760,14 @@ shadows and a translucent cube composited by weighted blended order-independent 
 at 4x MSAA (`scene3d_pbr_wboit`). A paint claim is an assertion over the draw list or a
 readback oracle first; a golden catches a change of any pixel those leave unread.
 
+The same target holds a sheet for each primitive (`tests/golden/matrix.rs`, `matrix_<primitive>`):
+rectangles of three corner kinds, circles, ovals, arcs, rings, paths, lines with points, meshes,
+images, text and shadows. A row of a sheet is one attribute of the paint. Its sixteen cells are
+the four clips (none, a rectangle, a rounded one, a path) under the four transforms (moved by
+parts of a pixel, stretched, turned, sheared), as Flutter's `CanvasCompareTester` crosses them,
+and each cell has to hold something drawn. A sheet that moves names the primitive whose draw
+changed. A new attribute of `Paint` or a new kind of draw is a row or a sheet there.
+
 An application's test holds a frame the same way. `Tester::settle` or `Tester::freeze_at` gives
 a `Settled`, and `Settled::golden(&goldens, name)` draws that frame's layer tree with the same
 `HeadlessRenderer`, at the window's size in device pixels, and holds it against
