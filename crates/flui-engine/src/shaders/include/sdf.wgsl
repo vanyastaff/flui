@@ -393,25 +393,45 @@ fn bandCoverage(d: f32, width: f32, derivatives: ScreenDerivatives, normal: vec2
 /// the map an oval is drawn with (`RectInstance::disc`).
 ///
 /// The field of an ellipse a pixel or less across says little of how thick it is there: along
-/// its long axis the field's gradient points to the far ends. Such a one is drawn chord by
-/// chord. The chord across the thin axis is a span, and one thinner than a pixel is a pixel wide
-/// at the share of its thickness, as a band is (`bandCoverage`), so each chord covers its length
-/// at every phase. The two blend as the ellipse grows from one pixel across to two.
+/// its long axis the field's gradient points to the far ends. Such a one is drawn by the chords
+/// across its thin axis, averaged over the pixel's length along the other, so a tip between two
+/// pixel centres is counted. The averaged chord is a span, and one thinner than a pixel is a
+/// pixel wide at the share of its thickness, as a band is (`bandCoverage`). The two blend as the
+/// ellipse grows from one pixel across to two.
 fn discCoverage(p: vec2<f32>, derivatives: ScreenDerivatives, half: vec2<f32>) -> f32 {
     let shape = subpixelShape(p, derivatives, half, roundedBoxArea(half, half.xxxx, false), true);
     let pixel = max(axisPixels(derivatives), vec2<f32>(1e-30));
     let place = p / pixel;
     let across = 2.0 * half / pixel;
     let is_flat = across.y < across.x;
-    let along = select(p.y / max(half.y, 1e-30), p.x / max(half.x, 1e-30), is_flat);
     let thickness = min(across.x, across.y);
-    let chord = thickness * sqrt(max(1.0 - along * along, 0.0));
+    let long_half = 0.5 * max(max(across.x, across.y), 1e-20);
+    let chord = thickness * meanDiscChord(
+        select(place.y, place.x, is_flat) / long_half,
+        0.5 / long_half,
+    );
     let drawn = max(chord, 1.0);
     let by_chord = edgeCoverage(abs(select(place.x, place.y, is_flat)) - 0.5 * drawn, 1.0) * chord / drawn;
     let normal = p / max(length(p), 1e-20);
     let by_field = sdfToAlpha(length(p) - half.x, derivatives, normal);
     let coverage = mix(by_field, by_chord, clamp(2.0 - thickness, 0.0, 1.0));
     return mix(coverage, shape.point_coverage, shape.point_weight);
+}
+
+/// The mean of `sqrt(1 - x * x)`, the half chord of the unit circle and zero past it, over the
+/// span of half length `reach` about `at`.
+///
+/// The angle between the span's ends comes from their cross and dot products: the difference of
+/// two arcsines loses a short span to rounding. A span is held to a thousandth of the radius for
+/// the same reason, which an ellipse some thousand pixels long does not show.
+fn meanDiscChord(at: f32, reach: f32) -> f32 {
+    let span = max(reach, 1e-3);
+    let a = clamp(at - span, -1.0, 1.0);
+    let b = clamp(at + span, -1.0, 1.0);
+    let at_a = sqrt(max(1.0 - a * a, 0.0));
+    let at_b = sqrt(max(1.0 - b * b, 0.0));
+    let angle = atan2(b * at_a - a * at_b, at_a * at_b + a * b);
+    return max(angle + b * at_b - a * at_a, 0.0) / (4.0 * span);
 }
 
 /// Coverage at `p` of the box of half size `half` whose corners are circles of the radii `r`,

@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- `flui-engine`: an oval thinner than a pixel covers its area within 2%, where one 24 pixels long could be up to 16% too heavy, and a circle of a tiny radius under a large scale keeps its size.
+- `flui-engine`: an oval thinner than a pixel covers its area within 5%, and within 2% where it is long, where one 24 pixels long could be up to 16% too heavy, and a circle of a tiny radius under a large scale keeps its size.

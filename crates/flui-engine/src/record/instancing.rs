@@ -238,12 +238,14 @@ impl RectInstance {
     /// circle's under `columns`, whose field is the distance in the circle's own space.
     #[must_use]
     pub(crate) fn disc(columns: [f64; 4], centre: [f64; 2], color: Color) -> Option<Self> {
-        // How far, in device pixels, a circle's two axes may part and it stay one.
+        // How far a circle's two axes may part and it stay one: in device pixels, and for a
+        // circle under a pixel in radius as a share of it.
         const ROUND: f64 = 1e-3;
         let [a, b, c, d] = columns;
         let turned = (a - d).abs().max((b + c).abs());
         let mirrored = (a + d).abs().max((b - c).abs());
-        let (bounds, radius, transform, translate) = if turned.min(mirrored) <= ROUND {
+        let round = ROUND * a.hypot(b).max(c.hypot(d)).min(1.0);
+        let (bounds, radius, transform, translate) = if turned.min(mirrored) <= round {
             let radius = a.hypot(b);
             let side = 2.0 * radius;
             let bounds = [centre[0] - radius, centre[1] - radius, side, side];

@@ -697,6 +697,53 @@ fn a_long_oval_thinner_than_a_pixel_covers_its_area() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// An oval of a few pixels along and under one across has most of its ink near its tips, which
+/// lie between pixel centres at some phases: they are counted at each.
+///
+/// Red-check: read the chord at the pixel centre alone in `discCoverage`, and the oval 2 pixels
+/// long and half a pixel thick loses a third of its area.
+#[test]
+fn a_short_oval_thinner_than_a_pixel_covers_its_area() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let ovals = [
+        oval(1.0, 0.25),
+        oval(1.0, 0.6),
+        oval(1.5, 0.3),
+        oval(2.0, 0.2),
+        oval(3.0, 0.3),
+        oval(5.0, 0.3),
+    ];
+    let placements = [Placement::Upright, Placement::Turned, Placement::Stretched];
+    let found = failures_within(&renderer, &ovals, &placements, 0.05, 28.0);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The radius is no smaller than what the map makes of it: a circle of 2e-8 at a scale of 1e8
+/// is two pixels in radius.
+#[test]
+fn a_circle_of_a_tiny_radius_under_a_large_scale_keeps_its_size() {
+    const SCALE: f64 = 1e8;
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let circle = Shape {
+        name: "circle 2e-8 at 1e8".to_owned(),
+        draw: Box::new(|canvas| {
+            canvas.save();
+            canvas.scale(SCALE, SCALE);
+            canvas.draw_circle(Point::new(0.0, 0.0), 2.0 / SCALE, &ink());
+            canvas.restore();
+        }),
+        pieces: vec![(1.0, oval_outline(2.0, 2.0))],
+        device_pieces: Vec::new(),
+    };
+    let placements = [Placement::Upright, Placement::Turned, Placement::Stretched];
+    let found = failures_within(&renderer, &[circle], &placements, 0.05, 45.0);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// Circles and ovals of a few pixels and more lie where their contour does, turned and
 /// stretched as well. The one-pixel smoothstep edge is off a straight edge's area by up to a
 /// tenth of a pixel, which a curve and a slant add to.

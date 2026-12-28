@@ -720,6 +720,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "bandCoverage"
             | "roundedBoxCoverage"
             | "discCoverage"
+            | "meanDiscChord"
             | "axisPixels"
             | "ellipticalRoundedBoxCoverage"
             | "ClipShape"
