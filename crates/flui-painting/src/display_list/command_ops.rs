@@ -175,6 +175,16 @@ fn stroked_extent(rect: Rect<f64>, reach: f64) -> DamageExtent {
     DamageExtent::Bounded(rect.expand(reach))
 }
 
+/// The box of the contours `paint` draws of `ring`. A stroke follows the inner one too, which may
+/// stand past the outer one.
+fn ring_outline(ring: &super::NestedRRects, paint: &crate::paint::Paint) -> Rect<f64> {
+    let outer = ring.outer.bounding_rect();
+    match paint.style {
+        crate::paint::PaintStyle::Stroke => outer.union(&ring.inner.bounding_rect()),
+        crate::paint::PaintStyle::Fill => outer,
+    }
+}
+
 /// `extent` grown by the blur of `paint`'s mask filter, for a draw an engine
 /// route blurs (ADR-0455 §2): three sigma and a pixel past the ink.
 fn mask_blurred(extent: Option<DamageExtent>, paint: &crate::paint::Paint) -> Option<DamageExtent> {
@@ -328,7 +338,7 @@ impl DrawOp {
     ///
     /// - a stroke reaches past its geometry farther than the half width
     ///   `local_bounds` adds: a full width around a rectangle, an oval or a
-    ///   rounded box, and around a path, an arc or a polygon of points,
+    ///   rounded box, and around a path, an arc, a ring or a polygon of points,
     ///   which turn corners, two widths (a square cap on top of a corner)
     ///   or `limit / 2` widths for joins mitred under a larger limit
     ///   (`cornered_stroke_reach`); a line or a point is stroked whatever
@@ -346,7 +356,7 @@ impl DrawOp {
     ///   direction;
     /// - a box's outer shadow reaches `BlurSigma::reach` past its silhouette at
     ///   its offset; an inner one stays inside its box;
-    /// - a rectangle, an oval, a rounded rectangle or superellipse, a circle,
+    /// - a rectangle, an oval, a rounded rectangle or superellipse, a ring, a circle, an arc,
     ///   a line, a set of points or a path whose paint holds a mask filter
     ///   reaches three sigma of its blur and a pixel past its ink
     ///   (`mask_blurred`);
@@ -363,10 +373,13 @@ impl DrawOp {
             DrawOp::Rect { rect, paint } | DrawOp::Oval { rect, paint } => {
                 mask_blurred(bounded(rect.expand(stroke(paint))), paint)
             }
-            DrawOp::Arc { rect, paint, .. } => Some(stroked_extent(
-                *rect,
-                cornered_stroke_reach(paint, stroke(paint)),
-            )),
+            DrawOp::Arc { rect, paint, .. } => mask_blurred(
+                Some(stroked_extent(
+                    *rect,
+                    cornered_stroke_reach(paint, stroke(paint)),
+                )),
+                paint,
+            ),
             DrawOp::RRect { rrect, paint } => mask_blurred(
                 bounded(
                     resolve(payloads, *rrect)
@@ -386,11 +399,12 @@ impl DrawOp {
                 ),
                 paint,
             ),
-            DrawOp::DRRect { rrects, paint } => bounded(
-                resolve(payloads, *rrects)
-                    .outer
-                    .bounding_rect()
-                    .expand(stroke(paint)),
+            DrawOp::DRRect { rrects, paint } => mask_blurred(
+                Some(stroked_extent(
+                    ring_outline(resolve(payloads, *rrects), paint),
+                    cornered_stroke_reach(paint, stroke(paint)),
+                )),
+                paint,
             ),
             DrawOp::Circle {
                 center,
@@ -556,12 +570,7 @@ impl DrawOp {
             }
             DrawOp::DRRect { rrects, paint } => {
                 let outset = paint.effective_stroke_width() * 0.5;
-                Some(
-                    resolve(payloads, *rrects)
-                        .outer
-                        .bounding_rect()
-                        .expand(outset),
-                )
+                Some(ring_outline(resolve(payloads, *rrects), paint).expand(outset))
             }
             DrawOp::Circle {
                 center,

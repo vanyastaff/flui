@@ -191,6 +191,8 @@ pub struct TapRegionEvent {
     /// The buttons pressed at the `Down`, the same set in every phase.
     pub buttons: PointerButtons,
     pub origin: TapOrigin,
+    /// The press of the contact, by which a menu it opens takes the seat (ADR-0536 §8).
+    pub press: Option<PressId>,
 }
 
 #[non_exhaustive]

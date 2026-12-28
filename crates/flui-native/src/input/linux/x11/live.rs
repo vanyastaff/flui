@@ -38,8 +38,8 @@ use super::decode::{
 use crate::input::assembly::{NativeCancel, NativeClock, NativeSurface};
 use crate::input::availability;
 use crate::input::event_timestamp_ns;
-use crate::input::linux::presses::Presses;
 use crate::input::linux::xkb::{Keyboard, KeymapSource, core_mask_modifiers};
+use crate::input::presses::Presses;
 use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::linux::monotonic;
 use crate::owner::linux::x11::{
@@ -770,6 +770,7 @@ impl X11Input {
             let keysym = core.keyboard.keysym(event.detail);
             let keycode = event.detail;
             let (held, held_keysym) = core.keyboard.key_held(keycode, state, time)?;
+            let held = input.press_of_key(event, held);
             // The core protocol's state: the modifier mask, and the
             // group in bits 13 and 14.
             let group = u32::from(event.group.effective) & 0b11;
@@ -788,6 +789,7 @@ impl X11Input {
                         .upgrade()
                         .and_then(|state| {
                             let mut state = state.try_borrow_mut().ok()?;
+                            state.presses.told(&held);
                             let core = state.keyboard.as_mut()?;
                             Some(core.keyboard.key_typed(keycode, held_keysym, held.clone()))
                         })
@@ -868,6 +870,7 @@ impl X11Input {
     fn focus_out(&self, window: xproto::Window) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let time = EventTime::from_nanos(event_timestamp_ns());
         self.with_state(|state| {
+            state.presses.keyboard_left(|_| true);
             let Some(target) = state.windows.get(&window) else {
                 return Vec::new();
             };
@@ -1223,6 +1226,10 @@ impl KeyTypist for X11Input {
                 state,
                 time,
             );
+            let event = match key.keycode {
+                Some(code) => input.presses.given_back(u32::from(code), event),
+                None => event,
+            };
             Some((Rc::clone(&target.delivery), event))
         });
         // The window's handler runs with no borrow of the input held.

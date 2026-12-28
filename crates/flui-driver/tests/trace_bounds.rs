@@ -650,11 +650,15 @@ mod scripted {
             let input = std::fs::read_to_string(dir.join("input.jsonl")).expect("it reads");
             input.lines().count() - 1
         };
-        let until = Instant::now() + Duration::from_secs(20);
+        // A look takes what waits for the driver at that moment, so the burst takes thousands of
+        // them, and reading the whole file after each would take longer than the looks.
+        let until = Instant::now() + Duration::from_secs(60);
         while taken() < BURST {
             assert!(Instant::now() < until, "{} rows taken by looks", taken());
-            assert!(driver.is_connected());
-            std::thread::sleep(Duration::from_millis(5));
+            for _ in 0..100 {
+                assert!(driver.is_connected());
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         driver.windows().expect("as many again before an answer");
         let summary = driver.finish_trace(&mut Report::new()).expect("finished");

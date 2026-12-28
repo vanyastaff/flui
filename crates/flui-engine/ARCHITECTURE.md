@@ -243,7 +243,7 @@ that sampled it ([ADR-0444]).
 
 **Pipelines.** Every pipeline is created by `PipelineDevice` and found in the device's table. The warm-up
 builds what a slot's frames can ask for on threads of its own, or in budgeted calls where there are none
-([ADR-0456], [ADR-0513]). What an earlier run built is kept as the driver's cache on Vulkan and as shader
+([ADR-0456], [ADR-0513]); on an adapter that is the processor, only what a first frame draws with. What an earlier run built is kept as the driver's cache on Vulkan and as shader
 bytecode on Direct3D 12 ([ADR-0519]); a payload is read only under the adapter's key and its digest. Saves
 go through the host's `Storage`, and none waits on disk on the frame path. A pipeline the device refused is not
 kept.
@@ -379,7 +379,7 @@ box they fill is fitted.
 | An image or program fill, an aliased paint, a blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A drop shadow | an analytic instance, or the silhouette blurred by the graph ([ADR-0428]) |
 
-`PathShape::of` (`record/path_shape.rs`) answers the shape a path was made as, and both the fill and the clip
+`PathShape::of` (`record/path_shape.rs`) answers the shape a path was made as, and the fill, the stroke and the clip
 of a path read it, so they end at one edge. A path's tiles and triangles are cut once for its commands, fill
 rule and scale; a full cache keeps what a larger scene draws in turn, and draws the rest uncached. A dash
 follows its contour, and one past the bounds on its count draws solid and is counted.

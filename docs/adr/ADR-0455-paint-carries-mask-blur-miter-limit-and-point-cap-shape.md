@@ -13,6 +13,8 @@
 - **Superseded-by:** [ADR-0545](ADR-0545-a-draws-blur-is-measured-in-its-own-space-and-the-map-carries-it-whole.md)
   for §2's condition of a conformal transform and its deviation of each device axis
 - **Revised:** 2026-12-24: no first set is named in the consequences, since there is none (ADR-0513).
+- **Revised:** 2026-12-28 (§2: an arc and a double rounded rectangle blur, as their paths; the
+  stroke of a double rounded rectangle follows both contours)
 - **Related:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   (analytic SDF instances),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
@@ -177,11 +179,17 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
   bounds size its offscreen and join no clip, and the extent is cut to the clip's preimage, so a
   nearly singular transform cannot refuse the draw. At the layer nesting limit the draw takes its
   route without the layer, and the recording fails on that limit as any layer past it does.
-- **Images, atlases, vertex meshes, arcs and double rounded rectangles**: no route blurs them.
+- **Arcs and double rounded rectangles** have no instance that blurs, so the painter draws the
+  outline as a path whenever the paint holds a mask filter, a shader through it included
+  (`FramePainter::draw_arc`, `draw_drrect`). A stroke of a double rounded rectangle, blurred or
+  not, follows both contours as one path, as Flutter 3.50.3 strokes one
+  (`impeller/display_list/canvas.cc:1294-1308`); both draw the shapes where they were recorded.
+- **Images, atlases and vertex meshes**: no route blurs them.
   The op is recorded whole, draws sharp, and the list counts it in
   `RefusedOps::dropped_mask_filters` (ADR-0306 §4), which is no refusal. A paragraph holds no
   paint, so no mask filter reaches text.
-- **Damage**: a rectangle, an oval, a rounded rectangle or superellipse, a circle, a line, a set
+- **Damage**: a rectangle, an oval, a rounded rectangle or superellipse, a double rounded
+  rectangle, a circle, an arc, a line, a set
   of points or a path whose paint holds a mask filter spreads its damage extent by three sigma
   and a pixel on both axes of the target (`DrawOp::damage_bounds`).
 
@@ -201,7 +209,8 @@ limit, set on `StrokeOptions::miter_limit` because `with_miter_limit` panics bel
 non-finite limit fails the stroke (`a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join`).
 
 A mitred join reaches `limit / 2` stroke widths past its corner, so the damage of a stroke that
-turns corners (a path, an arc, a polygon of points) reaches the larger of two widths and
+turns corners (a path, an arc, a double rounded rectangle, a polygon of points) reaches the larger
+of two widths and
 `limit / 2` widths (`DrawOp::damage_bounds`, `a_mitred_join_extent_reaches_its_miter_limit`), as
 Impeller's stroke coverage reaches `miter_limit * 0.5` widths.
 
@@ -245,7 +254,8 @@ continuous through the corners.
 | Every route carries the blur by the map | shapes, hinted paths, unhinted paths, and lines blur by `sigma` local units within 6 levels under `scale(2, 0.5)`, `scale(4, 0.5)`, a 30-degree turn, and shear | `a_shapes_blur_is_carried_by_its_map`, `shapes_and_paths_blur_alike_under_any_map`, `a_shaded_path_is_its_gradient_times_its_blurred_coverage`, `a_blurred_line_takes_its_sigma_per_axis`, `a_wide_path_blur_samples_each_axis_at_its_own_texel`, `each_axis_takes_its_own_sigma` |
 | A shader through a mask blur | the shader times the blurred coverage within 6 levels for a rectangle (also at 2 by 0.5), a rounded rectangle, a circle and a path; a stroked rectangle and an acute mitred path, an oval, a stroked oval, a rounded superellipse and a line as their plain blurred draw | `a_shaded_shape_keeps_its_mask_blur`, `a_shaded_path_is_its_gradient_times_its_blurred_coverage`, `a_shaded_stroke_keeps_its_blur_past_its_miters`, `a_shaded_oval_superellipse_and_line_keep_their_blur` |
 | A shaded mask blur's paint | half alpha, `Multiply` and both within 6 levels of the expected composite; a fragment program's `uv` on its own box within 6 levels; a circle of radius 0 or less as without the blur; a negative stroke as a hairline; a frame under a scale of 1 by 1e-5 renders | `a_shaded_blur_keeps_its_paint_alpha_and_blend`, `a_blurred_fragment_program_keeps_its_uv_on_its_box`, `a_shaded_circle_of_no_radius_draws_as_without_its_blur`, `a_shaded_blur_of_a_negative_stroke_is_a_hairline`, `a_shaded_blur_under_a_nearly_singular_transform_renders` |
-| A mask filter no route draws | each image op, an atlas, a vertex mesh, an arc and a double rounded rectangle kept whole, counted once, drawn sharp | `a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept`, `an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once` |
+| Arcs and double rounded rectangles read their paint | under a stroke, all four `BlurStyle`s and a gradient, within 2 levels of the path of their outline | `an_arc_and_a_ring_draw_by_their_paint_as_their_paths_do` |
+| A mask filter no route draws | each image op, an atlas and a vertex mesh kept whole, counted once, drawn sharp | `a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept`, `an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once` |
 | Damage of a mask blur | three sigma and a pixel past the ink on shapes, lines, points (including width 0), and paths; partial repaint clears and draws the full halo | `a_mask_filters_extent_holds_its_blur`, `a_blurred_point_repaints_its_full_halo_on_partial_damage` |
 | Miter limit at and past threshold | sharp miter below limit, bevel past limit, a right angle mitred at exactly √2 | `miter_limit_readback`, `a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join` |
 | Damage of a mitred stroke | covers the miter tip at limits 8 and 16, two widths under a limit of 4; an extent past the `f64` range is unbounded | `a_mitred_join_extent_reaches_its_miter_limit`, `an_extent_past_the_f64_range_is_unbounded` |

@@ -802,8 +802,8 @@ the spring path of the motions that run as animations,
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
 
-`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur` and
-`AnimatedBackdropBlur` own a
+`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur`,
+`AnimatedBackdropBlur` and `AnimatedClip` own a
 `TrackedMotion` (`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
 animation at the new target and states the whole run from the value shown, its velocity kept, as a
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
@@ -3789,6 +3789,21 @@ location nobody took.
 **Pinned by:** the `url_owner::` rows of `router_and_widgets_app`
 (`tests/url_owner.rs`), through `HeadlessHost::navigate` and
 `HeadlessHost::open_url`.
+
+A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
+`Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
+it in `dispose` or `Drop`. It is asked of every edit but `recheck` while its
+page is current, popups aside,
+and in no hidden subtree, before the guard and before a page is built; an edit it
+blocks answers `RouterError::Blocked` and moves nothing. The predicates and
+`on_blocked` run with nothing borrowed, so the edit reads the stack again after
+them. A pop a navigator makes asks it through `PageStack::blocks_pop`, after the
+scopes of the page: a `PopScope` that refuses ends the Back first. A
+`PopScope` speaks for its page and hears its pops; it holds no edit of a
+`RouterHandle`.
+
+**Pinned by:** `a_scope_a_blocker_and_the_guard_refuse_in_that_order` and the
+blocker's cases of `tests/router_nextgen.rs`.
 
 ### A nested route is a run of the one stack, shown by an `Outlet`
 
