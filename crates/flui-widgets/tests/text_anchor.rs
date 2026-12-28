@@ -902,6 +902,63 @@ fn a_rename_undone_before_its_report_is_not_told() {
     t.finish_unchecked("a frame of the test raised a panic on purpose");
 }
 
+/// One anchor of a text that is swapped for another leaves the one beside it where it is.
+#[test]
+fn an_anchor_beside_one_that_stays_is_changed() {
+    let [stays, word, other] = [(); 3].map(|()| TextAnchor::new());
+    let view = |second: &TextAnchor| {
+        let text = Text::new(WORDS).anchor(&stays, AnchoredText::Range(0..5));
+        page(vec![
+            over(mark(&other)),
+            at(10.0, 20.0, text.anchor(second, BETA)),
+        ])
+    };
+    let mut t = mount(view(&word));
+    assert_eq!(marked(&mut t), None, "nothing has the other anchor");
+    show(&mut t, view(&other));
+    let place = beta(&mut t);
+    assert_marked(&mut t, place.bottom_left(), "the second anchor");
+    t.finish();
+}
+
+/// The callback of the latest build is told, an anchor without a place renamed to another without
+/// one is no news, and neither is an equal text in the place of one that was gone for a while.
+#[test]
+fn an_observer_is_told_through_its_latest_callback_and_only_of_news() {
+    let anchors = [TextAnchor::new(), TextAnchor::new()];
+    let (earlier, latest) = (Reports::default(), Reports::default());
+    let view = |observed: usize, reports: &Reports, text: Option<(bool, bool)>| {
+        let mut children = vec![
+            TextAnchorObserver::new(&anchors[observed], recording(reports), SizedBox::shrink())
+                .boxed(),
+        ];
+        children.extend(text.map(|(offstage, wrapped)| {
+            let text = Text::new(WORDS).anchor(&anchors[1], BETA);
+            let text = if wrapped {
+                Padding::all(0.0).child(text).boxed()
+            } else {
+                text.boxed()
+            };
+            at(10.0, 20.0, Offstage::new().offstage(offstage).child(text))
+        }));
+        page(children)
+    };
+    let mut t = mount(view(0, &earlier, None));
+    show(&mut t, view(1, &latest, None));
+    assert_reported(&latest, &[], "no place before and none now");
+
+    show(&mut t, view(1, &latest, Some((false, false))));
+    let place = beta(&mut t);
+    show(&mut t, view(1, &latest, Some((true, false))));
+    show(&mut t, view(1, &latest, Some((false, false))));
+    let told = [Some(place), None, Some(place)];
+    assert_reported(&latest, &told, "shown, hidden and shown");
+    show(&mut t, view(1, &latest, Some((false, true))));
+    assert_reported(&latest, &told, "an equal text");
+    assert_reported(&earlier, &[], "the callback of the build before");
+    t.finish();
+}
+
 /// A page with the mark of `word` over a focused field, which `anchored` gives its anchor each
 /// time the controller tells of a change, as whoever anchors a word of a field does.
 fn field(
@@ -1014,17 +1071,25 @@ fn a_scroll_inside_a_field_moves_the_follower_of_its_word() {
     t.finish();
 }
 
-/// An anchor given to a `RawTextField` is in the field it decorates.
+/// An anchor given to a `RawTextField` is in the field it decorates, and follows its view.
 #[test]
 fn a_raw_text_field_anchors_its_text() {
-    let word = TextAnchor::new();
-    let field = RawTextField::new(TextEditingController::with_text(WORDS)).anchor(&word, BETA);
-    let labelled = Semantics::new().label("Field").child(field);
-    let mut t = mount(page(vec![
-        at(10.0, 20.0, SizedBox::width(200.0).child(labelled)),
-        over(mark(&word)),
-    ]));
+    let (word, other) = (TextAnchor::new(), TextAnchor::new());
+    let controller = TextEditingController::with_text(WORDS);
+    let view = |anchor: &TextAnchor| {
+        let field = RawTextField::new(controller.clone()).anchor(anchor, BETA);
+        let labelled = Semantics::new().label("Field").child(field);
+        page(vec![
+            at(10.0, 20.0, SizedBox::width(200.0).child(labelled)),
+            over(mark(&word)),
+        ])
+    };
+    let mut t = mount(view(&word));
     let beta = in_field(&mut t, |field| field.boxes_for_range(6..10)[0].rect);
     assert_marked(&mut t, beta.bottom_left(), "the word");
+    show(&mut t, view(&other));
+    assert_eq!(marked(&mut t), None, "given another anchor");
+    show(&mut t, view(&word));
+    assert_marked(&mut t, beta.bottom_left(), "given back");
     t.finish();
 }
