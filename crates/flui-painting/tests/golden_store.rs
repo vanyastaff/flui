@@ -337,6 +337,42 @@ pub(crate) fn a_record_that_is_missing_or_misspelled_is_refused() {
     ));
 }
 
+pub(crate) fn a_store_begins_with_the_adapter_of_its_first_run() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let dir = dir.path().join("tests/goldens");
+    // A driver's words are its own: a quote and a backslash survive the record.
+    let first = AdapterIdentity::new("a \"soft\" adapter", "driver\\1", "vulkan")
+        .rasterizer_threads(Some(1));
+
+    // The tests of one run begin the store at once, and each reads a whole record.
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let store = GoldenStore::open_or_begin(&dir, &first).expect("the store begins");
+                assert_eq!(store.adapter(), &first);
+                assert_eq!(store.max_channel_diff(), 0);
+            });
+        }
+    });
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .expect("the directory is there")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(names, ["goldens.toml"], "no staged record is left");
+
+    let record = std::fs::read(dir.join("goldens.toml")).expect("read");
+    let store = GoldenStore::open_or_begin(&dir, &canonical()).expect("the store opens");
+    assert_eq!(
+        store.adapter(),
+        &first,
+        "a later run does not rename the adapter"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("goldens.toml")).expect("read"),
+        record
+    );
+}
+
 pub(crate) fn a_reference_that_does_not_decode_is_an_error() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 1);

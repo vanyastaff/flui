@@ -57,6 +57,15 @@ A failure names what was looked for and what the window showed instead. A widget
 no semantics is found by the identifier you give a group around it,
 `Semantics::new().container(true).role(SemanticsRole::Group).identifier(..)`, and `find::id`.
 
+How a screen looks is held by a picture in your repository. With `flui`'s feature `golden` in the
+dev-dependencies, `t.settle().golden(&goldens!(), "card")` draws the window's frame and compares it
+with `tests/goldens/card.png` (`goldens!` is in `flui::testing::golden`). `flui test --bless` takes
+the first picture, and each later one after you have looked at the change; `flui test` compares, and
+a difference fails with three files: the frame, the picture and what differs. Text and shadows
+differ from one graphics driver to another, so the pictures belong to the adapter that
+`tests/goldens/goldens.toml` names. A machine without it says that it verified nothing; run
+`flui test --goldens` in CI, where that is a failure.
+
 The same scenario runs against the built application. Write it as a function over
 `scenario::Connection`, list it once with `flui::testing::scenarios!`, which makes the headless test,
 and hand each to `Tester::attach(driver, spec)` over a `flui_driver::Driver` that launched the

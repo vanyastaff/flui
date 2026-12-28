@@ -16,10 +16,11 @@
 
 ## Context and problem statement
 
-A chain that neither a scissor nor a slot is (two rounded clips, a free-form path, two turned
-rectangles, anything cut out) is a coverage mask: an `R8Unorm` texture whose pixels hold how many
-of 64 samples every link lets through (ADR-0102 §3). A fragment shader asked the links for that,
-one pixel at a time, from a uniform of 64 links and 512 edges:
+What neither a scissor nor a slot cuts (a draw at the edges of two rounded clips, a free-form path,
+two turned rectangles that both cut a draw, anything cut out) is cut by a coverage mask: an
+`R8Unorm` texture whose pixels hold how many of 64 samples every link lets through (ADR-0102 §3).
+A fragment shader asked the links for that, one pixel at a time, from a uniform of 64 links and 512
+edges:
 
 | What it cost | Measured |
 |---|---|

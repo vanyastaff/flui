@@ -14,7 +14,7 @@ use flui_foundation::{LayerId, RenderId};
 use flui_layer::LayerTree;
 use flui_painting::paint::PaintStyle;
 use flui_painting::paint::{BlendMode, ClipOp, Paint, Shader};
-use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp, GlyphFill};
+use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp, EdgePlacement, GlyphFill};
 use flui_painting::{paint::Clip, styling::Color};
 
 /// The stable single-line text of one [`DrawCommand`].
@@ -359,6 +359,26 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
                 summarize_paint(paint),
             ),
         },
+
+        DrawOp::Border { band } => {
+            let band = cmd.payload(*band);
+            let widths = band.widths;
+            DrawCommandSummary {
+                line: format!(
+                    "DrawBorder outer={} widths={},{},{},{} colors={}{}",
+                    fmt_rrect(&band.outer),
+                    f(widths.left),
+                    f(widths.top),
+                    f(widths.right),
+                    f(widths.bottom),
+                    band.colors.map(hex_color).join(","),
+                    match band.edges {
+                        EdgePlacement::DeviceGrid => "",
+                        EdgePlacement::AsRecorded => " off-grid",
+                    },
+                ),
+            }
+        }
 
         DrawOp::Points {
             mode,

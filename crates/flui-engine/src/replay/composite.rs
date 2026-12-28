@@ -7,7 +7,7 @@ use crate::{
     pipelines::variants::{coverage_must_not_fold, needs_portable},
     pixel_space::RootRect,
     record::{
-        clip_chain::{ClipChain, ClipForm},
+        clip_chain::{ClipChain, ClipForm, Cut, what_cuts},
         clip_slot::ClipSlot,
         command_ir::GroupClip,
         ink::PixelBox,
@@ -58,16 +58,26 @@ impl GpuReplay {
         } = spec;
         let unclipped = ClipChain::default();
         let chain = clip.map_or(&unclipped, |clip| &clip.chain);
-        let form = match chain.form() {
-            // A clip that holds the group whole cuts none of its pixels.
-            ClipForm::Slot
-                if chain
-                    .slot()
-                    .is_some_and(|slot| slot.holds(pixels_of(bounds))) =>
-            {
-                ClipForm::Scissor
+        let Some((bounds, uv)) = scissor
+            .map(RootRect::bounds)
+            .into_iter()
+            .chain(chain.root_pixels()?)
+            .try_fold((bounds, uv), |(bounds, uv), cut| cropped(bounds, uv, cut))
+            .filter(|(bounds, _)| !bounds.is_empty())
+        else {
+            return Ok(());
+        };
+        // A shape that holds what is left of the group whole cuts none of its pixels.
+        let (form, slot) = match (chain.form(), chain.shapes()) {
+            (ClipForm::Slot | ClipForm::Mask, Some(shapes)) => {
+                match what_cuts(&shapes, pixels_of(bounds)) {
+                    Cut::By(None) => (ClipForm::Scissor, None),
+                    Cut::By(Some(at)) => (ClipForm::Slot, Some(shapes[at])),
+                    Cut::BySeveral => (ClipForm::Mask, None),
+                }
             }
-            form => form,
+            (ClipForm::Slot, None) => (ClipForm::Mask, None),
+            (form, _) => (form, None),
         };
         // Coverage that varies inside a pixel folds into the group's alpha under some modes and
         // reaches the blender as a second source under more (`needs_portable`); of a group whose
@@ -81,19 +91,6 @@ impl GpuReplay {
         let form = match form {
             ClipForm::Slot if reads_destination => ClipForm::Mask,
             form => form,
-        };
-        let clipped_to = match form {
-            ClipForm::Scissor | ClipForm::Slot => chain.root_pixels()?,
-            ClipForm::Unclipped | ClipForm::Mask => None,
-        };
-        let Some((bounds, uv)) = scissor
-            .map(RootRect::bounds)
-            .into_iter()
-            .chain(clipped_to)
-            .try_fold((bounds, uv), |(bounds, uv), cut| cropped(bounds, uv, cut))
-            .filter(|(bounds, _)| !bounds.is_empty())
-        else {
-            return Ok(());
         };
         // Freeze the composite in its attachment coordinate system. A managed
         // resize can leave the recorder's viewport different from this target.
@@ -153,8 +150,7 @@ impl GpuReplay {
             })()
         } else {
             let o = opacity.clamp(0.0, 1.0);
-            let table = (form == ClipForm::Slot).then(|| {
-                let slot = chain.slot().expect("BUG: a chain of the form Slot has one");
+            let table = slot.filter(|_| form == ClipForm::Slot).map(|slot| {
                 ctx.resources.uniform_pool_mut().alloc_block(
                     RingBlock::ClipTable,
                     bytemuck::bytes_of(&[ClipSlot::NONE, slot]),

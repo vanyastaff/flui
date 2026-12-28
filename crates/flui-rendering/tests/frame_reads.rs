@@ -2,7 +2,7 @@
 //! and `FrameRun`'s draw list. `flui_testing`'s `Frame` makes the same reads of a window's frame
 //! through the same selection.
 
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding};
 use flui_painting::DrawOp;
 use flui_rendering::layout::Mounted;
@@ -170,7 +170,9 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
     use flui_layer::{Layer, LayerNode, LayerTree, OffsetLayer, PictureLayer, SceneVersion};
     use flui_painting::Canvas;
     use flui_painting::paint::{BlendMode, Paint};
-    use flui_painting::styling::Color;
+    use flui_painting::styling::{
+        Border, BorderSide, BorderStyle, BoxDecoration, Color, DecorationPaintOptions,
+    };
     use flui_rendering::testing::DrawList;
 
     let mut canvas = Canvas::new();
@@ -179,6 +181,20 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
     canvas.clip_rect(frame);
     canvas.draw_rect(frame, &Paint::fill(Color::RED));
     canvas.draw_color(Color::BLUE, BlendMode::SrcOver);
+    let side = |color| Some(BorderSide::new(color, 2.0, BorderStyle::Solid));
+    BoxDecoration::new()
+        .set_border(Some(Border {
+            top: side(Color::GREEN),
+            right: None,
+            bottom: None,
+            left: side(Color::RED),
+        }))
+        .paint(
+            &mut canvas,
+            frame,
+            DevicePixelRatio::ONE,
+            DecorationPaintOptions::default(),
+        );
     let mut tree = LayerTree::new(Layer::Offset(OffsetLayer::zero()));
     let root = tree.root();
     tree.push_child(
@@ -191,18 +207,26 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
         .into_iter()
         .collect::<DrawList>();
 
-    assert_eq!(list.len(), 4, "two clips, the rectangle and the fill");
+    assert_eq!(
+        list.len(),
+        5,
+        "two clips, the rectangle, the fill and a border"
+    );
     assert_eq!(list.clips(), 2);
     assert_eq!(
         list.count(|op| !matches!(op, DrawOp::ClipRect { .. })),
-        2,
-        "the rectangle and the fill"
+        3,
+        "the rectangle, the fill and the border"
     );
     assert_eq!(
         list.position(|op| matches!(op, DrawOp::Color { .. })),
         Some(3)
     );
-    assert_eq!(list.colors(), [Color::RED, Color::BLUE]);
+    assert_eq!(
+        list.colors(),
+        [Color::RED, Color::BLUE, Color::RED, Color::GREEN],
+        "of the border the left and the top side, which are there"
+    );
     assert_eq!(list.rects_of(Color::RED), [frame]);
     assert_eq!(
         list.rects_of(Color::BLUE),
