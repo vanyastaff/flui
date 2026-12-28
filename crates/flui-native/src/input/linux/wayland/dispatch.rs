@@ -157,6 +157,7 @@ enum Wire {
     /// A key changed.
     Key {
         seat: SeatKey,
+        serial: u32,
         time: WireTime,
         code: u32,
         pressed: bool,
@@ -789,6 +790,8 @@ impl SeatInput {
             .filter_map(|(seat, code, focus)| {
                 let event =
                     delivering.key_event(seat, code, KeyState::Down(KeyPress::AutoRepeat), time)?;
+                // A repeat is of the press it repeats, whose serial stays.
+                let event = delivering.assembly.press_of_key((seat, code), 0, event);
                 Some((Target::Surface(focus), PlatformInput::Keyboard(event)))
             })
             .collect()
@@ -957,6 +960,7 @@ impl Delivering {
             }
             Wire::Key {
                 seat,
+                serial,
                 time,
                 code,
                 pressed,
@@ -969,7 +973,8 @@ impl Delivering {
                 };
                 // The keyboard reads every key, so a key pressed outside a
                 // window is not left held in it.
-                let event = self.key_event(seat, code, state, stamp);
+                let event = (self.key_event(seat, code, state, stamp))
+                    .map(|event| self.assembly.press_of_key((seat, code), serial, event));
                 let focus = if !pressed {
                     self.keyboards.release(seat, code)
                 } else if event.is_some() {
@@ -1921,6 +1926,7 @@ mod tests {
         };
         let pressed = delivering.keyboard_wire(Wire::Key {
             seat,
+            serial: 1,
             time: arrival(None),
             code: 2,
             pressed: true,
@@ -1966,6 +1972,7 @@ mod tests {
             let before = Instant::now();
             let _ = delivering.keyboard_wire(Wire::Key {
                 seat,
+                serial: 1,
                 time: arrival(None),
                 code: 2,
                 pressed: true,

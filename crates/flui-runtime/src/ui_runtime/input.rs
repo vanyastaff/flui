@@ -748,6 +748,8 @@ impl UiRuntime {
                 let clock = presentation.clock();
                 clock.stamp_input_epoch(clock.now());
                 let mut handled = false;
+                let graph = (presentation.widgets())
+                    .with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
                 let dispatch = Self::dispatch_after_pending_motion(presentation, || {
                     // Escape cancels the drags of this window before focus
                     // sees it, as an OS drag loop does, unless an input
@@ -755,10 +757,13 @@ impl UiRuntime {
                     handled = is_escape_press(&keyboard_event)
                         && self.drag.cancel_on_escape(presentation.id());
                     if !handled {
-                        handled = presentation
-                            .focus_manager()
-                            .dispatch_key_event(&keyboard_event)
-                            .is_handled();
+                        // A menu a key opens takes the pointer by that press (ADR-0536 §8).
+                        let press = keyboard_event.press();
+                        handled = flui_view::__runtime::answer_press(&graph, press, || {
+                            (presentation.focus_manager())
+                                .dispatch_key_event(&keyboard_event)
+                                .is_handled()
+                        });
                     }
                     if !handled && is_unmodified_back_press(&keyboard_event) {
                         handled = presentation.url_owner.pop_back();
@@ -768,9 +773,6 @@ impl UiRuntime {
                     // A handler that panicked had taken the key.
                     let taken = handled || dispatch.is_held();
                     // The log's subscriber hears it too, with no borrow of the owner held.
-                    let widgets = presentation.widgets();
-                    let graph =
-                        widgets.with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
                     flui_view::__runtime::trail_key(&graph, taken);
                 }
                 self.finish_addressed_input_dispatch(presentation, dispatch);

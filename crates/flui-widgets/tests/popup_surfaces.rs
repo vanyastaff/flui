@@ -19,7 +19,7 @@ use flui_interaction::ids::{InputSurface, PointerId};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_painting::typography::TextSpan;
-use flui_platform::input::keyboard::{Code, Key, NamedKey};
+use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, NamedKey};
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
 use flui_platform::{PlatformInput, WindowExtent, WindowMode};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -1031,4 +1031,43 @@ fn a_menu_names_the_press_that_opened_it() {
     }
     settle(&mut host);
     assert_eq!(shown(&host).opened_by, Some(press), "a link");
+}
+
+/// A menu names the key that opened it, as it went down or was let go, and none once the key was
+/// answered.
+///
+/// Red-check: dispatch a key without its press, or leave the press named after it.
+#[test]
+fn a_menu_names_the_key_that_opened_it() {
+    let mint = IdMint::<PressId>::new();
+    let keys = [
+        (Code::Enter, Key::Named(NamedKey::Enter)),
+        (Code::Space, Key::character(" ")),
+    ];
+    for (code, key) in keys {
+        let mut host = open(menu().0, Some(screen()));
+        let tab = KeyEventBuilder::new(Code::Tab).key(Key::Named(NamedKey::Tab));
+        let press = mint.next().expect("fresh mint");
+        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
+            let tab = tab.clone().state(state).build().with_press(press);
+            host.dispatch(PlatformInput::Keyboard(tab));
+        }
+        settle(&mut host);
+        let press = mint.next().expect("fresh mint");
+        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
+            let key = KeyEventBuilder::new(code).key(key.clone()).state(state);
+            host.dispatch(PlatformInput::Keyboard(key.build().with_press(press)));
+        }
+        settle(&mut host);
+        assert_eq!(shown(&host).opened_by, Some(press), "{key:?}");
+    }
+
+    let opener = Opener::new(|| sized(50.0, 50.0));
+    let mut host = open(opener.clone(), Some(screen()));
+    let key = KeyEventBuilder::new(Code::Enter).key(Key::Named(NamedKey::Enter));
+    let press = mint.next().expect("fresh mint");
+    host.dispatch(PlatformInput::Keyboard(key.build().with_press(press)));
+    opener.push();
+    settle(&mut host);
+    assert_eq!(shown(&host).opened_by, None, "no key opened it");
 }
