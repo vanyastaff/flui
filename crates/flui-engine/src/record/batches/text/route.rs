@@ -7,7 +7,8 @@
 //! rotation, skew or non-uniform scale at rest, a projection, a device size
 //! above [`MASK_MAX_DEVICE_SIZE`]) it is the glyph's canonical distance field,
 //! one slot per glyph at [`GlyphContent::MSDF_CANONICAL_SIZE`] whatever the
-//! transform, placed by the transform's linear part at exact coordinates; a
+//! transform, placed by the transform's linear part at exact coordinates, but
+//! for the paragraph's top, which the device grid fits where there is one; a
 //! colour glyph of such a run on the device grid is drawn at its device size
 //! instead (ADR-0471 §2). The router reads the grid from the transform's
 //! [`Ctm`](crate::record::ctm::Ctm), which carries each matrix's motion
@@ -201,7 +202,8 @@ mod tests {
                         "ratio {ratio}, origin {origin}, top {top}"
                     );
                     let route = ParagraphRoute::of(&state, Point::new(3.0, top));
-                    let super::GlyphRoute::Field { origin: field, .. } = route.for_run(400.0) else {
+                    let super::GlyphRoute::Field { origin: field, .. } = route.for_run(400.0)
+                    else {
                         panic!("a run past the mask sizes takes the field route");
                     };
                     assert_eq!(

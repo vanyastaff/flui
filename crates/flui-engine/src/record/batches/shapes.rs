@@ -1162,7 +1162,11 @@ mod tests {
         for by in [0.25, 0.5, 0.75] {
             let near = stroke(by).expect("sides of one width");
             assert_eq!(near, ((10.0 + by + 0.5).floor(), 2.0), "{by} across");
-            assert_eq!(stroke(by + 300.0), Some((near.0 + 300.0, 2.0)), "{by} across");
+            assert_eq!(
+                stroke(by + 300.0),
+                Some((near.0 + 300.0, 2.0)),
+                "{by} across"
+            );
         }
     }
 }

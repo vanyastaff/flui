@@ -118,8 +118,8 @@ pub use box_fit::{BoxFit, BoxShape, FittedSizes};
 pub use canvas::{Canvas, Measured, MeasuringCanvas, Recorded, RecordingCanvas};
 pub use display_list::{
     BlurSigma, BoxShadowSide, CommandValues, DamageExtent, DisplayList, DrawCommand,
-    DrawCommandBuf, DrawCommands, DrawOp, FontBlob, FontFace, GlyphFill, GridPlacement,
-    ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
+    DrawCommandBuf, DrawCommands, DrawOp, EdgePlacement, FontBlob, FontFace, GlyphFill,
+    GridPlacement, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
     PlacedGradient, RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement,
     SpriteAtlas, TexturePlacement, VertexMesh,
 };

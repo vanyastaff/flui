@@ -702,7 +702,7 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
         DrawOp::BoxShadow {
             silhouette,
             offset,
-            side: BoxShadowSide::Inset { spread },
+            side: BoxShadowSide::Inset { spread, .. },
             ..
         } => {
             let padding_rrect = cmds[2].payload(*silhouette);
@@ -734,7 +734,7 @@ pub(crate) fn an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides() {
     let mut canvas = Canvas::new();
     canvas.draw_box_shadow(
         silhouette,
-        BoxShadowSide::Inset { spread: 1.0 },
+        BoxShadowSide::inset(1.0),
         Offset::ZERO,
         flui_painting::BlurSigma::ZERO,
         Color::BLACK,

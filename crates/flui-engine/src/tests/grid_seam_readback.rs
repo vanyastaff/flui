@@ -364,7 +364,7 @@ fn a_box_and_what_stands_on_it_move_by_whole_rows_together() {
     let inset = |canvas: &mut Canvas, sigma: BlurSigma| {
         canvas.draw_box_shadow(
             RRect::from_rect_circular(BOX, 6.0),
-            BoxShadowSide::Inset { spread: 2.0 },
+            BoxShadowSide::inset(2.0),
             Offset::new(1.0, 2.0),
             sigma,
             Color::RED,
@@ -439,37 +439,72 @@ fn a_box_and_what_stands_on_it_move_by_whole_rows_together() {
     }
 }
 
-/// The inset shadow of a circle covers the pixels its disc covers: a disc keeps its centre between
-/// pixels, and the shadow is cut by it. The spread closes the hole, so all of the shadow shows.
+/// The inset shadow of a circle ends where its fill does: a disc of one colour keeps its centre
+/// between pixels, with a border of uneven widths too, and a gradient's bounds are fitted. All of
+/// it is red and the spread closes the hole, so the shadow shows only where it leaves the circle.
+/// Coverage laid over the same coverage adds a quarter at most.
 ///
-/// Red-check: fit the silhouette of a circle as a box's is, and at half a pixel the shadow reaches a
-/// column past the disc.
+/// Red-check: record every silhouette with `EdgePlacement::DeviceGrid`, and the shadow leaves the
+/// disc of one colour; with `AsRecorded`, and it leaves the gradient.
 #[test]
-fn an_inset_shadow_of_a_circle_stays_in_its_disc() {
-    use flui_painting::{BlurSigma, BoxShadowSide};
+fn an_inset_shadow_of_a_circle_ends_where_its_fill_does() {
+    use flui_foundation::geometry::DevicePixelRatio;
+    use flui_painting::styling::{
+        Border, BorderSide, BorderStyle, BoxDecoration, BoxShadow, DecorationPaintOptions,
+        Gradient, LinearGradient,
+    };
+    use flui_painting::{Alignment, BoxShape};
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let disc = |canvas: &mut Canvas| {
-        canvas.draw_circle(Point::new(20.0, 20.0), 12.0, &Paint::fill(Color::RED));
+    let red = Gradient::from(LinearGradient::new(
+        Alignment::TOP_LEFT,
+        Alignment::BOTTOM_RIGHT,
+        [(0.0, Color::RED), (1.0, Color::RED)],
+    ));
+    let foot = Border {
+        bottom: Some(BorderSide::new(Color::RED, 4.0, BorderStyle::Solid)),
+        top: None,
+        right: None,
+        left: None,
     };
-    let shadow = |canvas: &mut Canvas| {
-        canvas.draw_box_shadow(
-            RRect::from_rect_circular(Rect::from_ltrb(8.0, 8.0, 32.0, 32.0), 12.0),
-            BoxShadowSide::Inset { spread: 20.0 },
-            Offset::new(0.0, 0.0),
-            BlurSigma::ZERO,
-            Color::RED,
-        );
+    let cases = [
+        ("one colour", BoxDecoration::with_color(Color::RED)),
+        ("a gradient", BoxDecoration::with_gradient(red)),
+        (
+            "a border at the foot",
+            BoxDecoration::with_color(Color::RED).set_border(Some(foot)),
+        ),
+    ];
+    let shadow = BoxShadow {
+        color: Color::RED,
+        offset: Offset::new(0.0, 0.0),
+        blur_radius: 0.0,
+        spread_radius: 20.0,
+        inset: true,
     };
-    for by in [0.0, 0.25, 0.5, 0.75] {
-        let disc = moved(&renderer, &disc, by);
-        let shadow = moved(&renderer, &shadow, by);
-        let worst = disc.iter().zip(&shadow).map(|(a, b)| a.abs_diff(*b)).max();
-        assert!(
-            worst <= Some(24),
-            "{by} down: a channel of the shadow is {worst:?} from the disc's"
-        );
+    for (case, circle) in cases {
+        let circle = circle.set_shape(BoxShape::Circle);
+        let shaded = circle.clone().set_box_shadow(Some(vec![shadow]));
+        let paint = |decoration: &BoxDecoration, by: f64| {
+            let draw = |canvas: &mut Canvas| {
+                decoration.paint(
+                    canvas,
+                    Rect::from_ltrb(8.0, 8.0, 32.0, 32.0),
+                    DevicePixelRatio::ONE,
+                    DecorationPaintOptions::default(),
+                );
+            };
+            moved(&renderer, &draw, by)
+        };
+        for by in [0.0, 0.25, 0.5, 0.75] {
+            let (plain, shaded) = (paint(&circle, by), paint(&shaded, by));
+            let worst = plain.iter().zip(&shaded).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(
+                worst <= Some(70),
+                "{case}, {by} down: the shadow adds {worst:?} to a channel"
+            );
+        }
     }
 }

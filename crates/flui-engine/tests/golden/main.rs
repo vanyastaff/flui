@@ -693,7 +693,7 @@ fn paths_strokes_and_dashes_scene() -> Scene {
     canvas.draw_rrect(inset_box, &Paint::fill(Color::WHITE));
     canvas.draw_box_shadow(
         inset_box,
-        BoxShadowSide::Inset { spread: 0.0 },
+        BoxShadowSide::inset(0.0),
         Offset::new(2.0, 2.0),
         BlurSigma::try_new(3.0).expect("finite positive sigma"),
         Color::rgba(0, 0, 0, 120),
