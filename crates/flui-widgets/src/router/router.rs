@@ -1357,7 +1357,10 @@ impl<R: Routable> RouterShared<R> {
             Vec::with_capacity(candidates.len());
         let mut first = FirstPanic::new();
         for (pred, on_blocked, page, hidden) in candidates {
-            let active = !hidden && page.as_ref().is_none_or(PageHandle::is_current);
+            let active = !hidden
+                && page
+                    .as_ref()
+                    .is_none_or(PageHandle::is_current_under_popups);
             drop(page);
             if active {
                 snapshot.push((pred, on_blocked));
