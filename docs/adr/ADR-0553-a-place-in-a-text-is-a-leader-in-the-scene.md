@@ -125,7 +125,8 @@ its left.
 `RenderFollowerLayer`, for a marker in an `Overlay`: `.part(LeaderPart)`,
 `.leader_point(…)`, `.child_point(…)`, `.offset(…)`, and `.escapes_clips()`. Its points are
 `AlignmentDirectional`, and at `Start` and `End` they and the offset are resolved by the direction
-of that end, so one setting puts a marker after the last word in either script. The
+of that end, so one setting puts a marker after the last word in either script; at `Whole` the ambient
+`Directionality` resolves them. The
 child turns and scales with the text. By default it is hidden, and takes no pointer, while the clips
 on the text's chain hide the point it hangs from, and it is hidden while the anchor has no geometry.
 A scroll, a new alignment and a transform above the text move it at composite time and rebuild
