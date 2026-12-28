@@ -56,6 +56,18 @@ impl PipelineHitTestProbe {
 }
 
 impl PipelineHitTestProbe {
+    /// The tree, while its presentation is open.
+    fn pipeline(&self) -> Result<PipelineCell, InteractionDispatchError> {
+        // The presentation's own token first: a tree someone else is keeping
+        // alive is still a tree its presentation has shut.
+        if self.alive.upgrade().is_none() {
+            return Err(InteractionDispatchError::OwnerGone);
+        }
+        self.pipeline
+            .upgrade()
+            .ok_or(InteractionDispatchError::OwnerGone)
+    }
+
     /// What `read` says of the committed tree.
     fn read<R>(
         &self,
@@ -65,16 +77,7 @@ impl PipelineHitTestProbe {
         // This call can legitimately land in either state. Reporting the tree busy is the
         // honest answer -- an empty path would read as "the drag is over
         // nothing" and make every target it was over fire a leave.
-        // The presentation's own token first: a tree someone else is keeping
-        // alive is still a tree its presentation has shut.
-        if self.alive.upgrade().is_none() {
-            return Err(InteractionDispatchError::OwnerGone);
-        }
-        let pipeline = self
-            .pipeline
-            .upgrade()
-            .ok_or(InteractionDispatchError::OwnerGone)?;
-        pipeline
+        self.pipeline()?
             .try_with_layout(read)
             .ok_or(InteractionDispatchError::TreeBusy)
     }
@@ -92,6 +95,14 @@ impl HitTestProbe for PipelineHitTestProbe {
     }
 
     fn shows_popup_at(&self, position: Offset<f64>) -> Result<bool, InteractionDispatchError> {
+        // A tree that holds no popup shows none, whatever its layout is doing: a window not laid
+        // out yet has no page to wait for.
+        let without = self
+            .pipeline()?
+            .try_with(|owner| owner.popup_roots().next().is_none());
+        if without == Some(true) {
+            return Ok(false);
+        }
         self.read(|owner| owner.shows_popup_at(position))
     }
 }
@@ -179,5 +190,33 @@ mod tests {
              lie the caller cannot detect, and would read as a drag over \
              nothing"
         );
+    }
+
+    #[test]
+    fn a_tree_without_popups_shows_none_while_its_layout_is_not_whole() {
+        let cell = PipelineCell::new(PipelineOwner::new(
+            crate::pipeline::TextContextHandle::standalone(),
+        ));
+        cell.withdraw_layout();
+        let open = std::rc::Rc::new(());
+        let probe = PipelineHitTestProbe::new(&cell, std::rc::Rc::downgrade(&open));
+        let past_the_edge = Offset::new(100_000.0, 10.0);
+
+        let mut result = HitTestResult::new();
+        let kind = flui_interaction::events::PointerKind::Touch;
+        assert_eq!(
+            probe.probe(past_the_edge, kind, &mut result),
+            Err(InteractionDispatchError::TreeBusy),
+            "it has no whole layout"
+        );
+        assert_eq!(probe.shows_popup_at(past_the_edge), Ok(false));
+
+        cell.with_mut(|_owner| {
+            assert_eq!(
+                probe.shows_popup_at(past_the_edge),
+                Err(InteractionDispatchError::TreeBusy),
+                "a frame holds the tree"
+            );
+        });
     }
 }
