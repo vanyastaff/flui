@@ -146,7 +146,7 @@ impl WheelGeometry {
             self.magnified(distance - 0.5),
             self.magnified(distance + 0.5),
         );
-        let angle = (near + far) / 2.0 * self.item_extent * self.angle_per_pixel;
+        let angle = f64::midpoint(near, far) * self.item_extent * self.angle_per_pixel;
         if angle.is_nan() || angle.abs() >= FRAC_PI_2 {
             return None;
         }
