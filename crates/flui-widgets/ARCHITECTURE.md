@@ -2151,7 +2151,8 @@ and from the render tree, by one module for each question:
 - **What is shown, and where** (`text/selection_area/shown.rs`). The area's content shows a text
   where no render object above it, up to that content and with it, leaves its subtree out of
   semantics or has a paint that panicked, and each shows the
-  child the text is in (`PipelineOwner::presents_to_semantics`), so a widget that an ellipsis hides
+  child the text is in (`PipelineOwner::presents_to_semantics`), and a text whose words are silenced
+  is not shown (`RenderParagraph::is_document_text`), so a widget that an ellipsis hides
   takes its texts with it under a `RichText` as under a `Text`, with semantics on or off. While
   semantics is on the last publication answers, whose walk asks each render object the same and
   leaves out more: what the last layout did not place, what a clip leaves nothing of and what a

@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::panic::FirstPanic;
 use flui_objects::SubtreeAnchor;
 use flui_painting::styling::Color;
 use flui_painting::typography::PlaceholderOrdinal;
@@ -48,10 +47,8 @@ impl SelectionMembership {
             let stands_elsewhere = membership.entry.host.replace(host.clone()) != host;
             if !Rc::ptr_eq(&membership.registry, &registry) {
                 let left = std::mem::replace(&mut membership.registry, registry);
-                let mut failure = FirstPanic::new();
-                failure.contain(|| left.unregister(&membership.entry));
-                failure.contain(|| membership.registry.register(&membership.entry));
-                failure.resume();
+                left.unregister(&membership.entry);
+                membership.registry.register(&membership.entry);
             } else if stands_elsewhere {
                 let moved = TextsChange::Moved(&membership.entry.anchor);
                 membership.registry.tell(moved);
@@ -68,13 +65,12 @@ impl SelectionMembership {
             handles: Cell::new((None, None)),
             rebuild: RefCell::new(Some(ctx.rebuild_handle())),
         });
-        // Held first, so a text whose area fails to take it still leaves it.
-        let membership = held.insert(Self {
+        registry.register(&entry);
+        *held = Some(Self {
             entry,
             registry,
             color,
         });
-        membership.registry.register(&membership.entry);
     }
 
     /// Leaves the area. Its registry may be read while the text goes, so the

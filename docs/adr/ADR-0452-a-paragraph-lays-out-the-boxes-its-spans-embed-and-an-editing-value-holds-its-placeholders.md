@@ -104,7 +104,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A field publishes its text as its semantics value, and assistive technology sets that value whole | `crates/flui-widgets/src/text/editable_text/field_view.rs:234` and `:246`, `set_text` (`editable_text/field_semantics.rs:72`), which calls the controller's `set_text` (`:74`) |
 | The editable scrolls its text inside its own layout and clips it to its box | `text_width_constraints` (`editable.rs:778`), `scroll_x` written in `perform_layout` alone (`:997` to `:1001`), the clip in `paint` (`:1134`) |
 | A render object's regions are read before all of its children or after all of them, whether or not the children are presented, and a sibling's sort key is its own configuration's | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`); keyed siblings sort before unkeyed ones, which keep that order (`by_sort_key`, `:1521`) |
-| A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `reads_by_regions` (`:400`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
+| A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
 | Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `ShownClip` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
 | The workspace is on Parley 0.14.0 | `Cargo.toml:584` |
 
@@ -808,7 +808,7 @@ An inline child is kept or walked as any child is (ADR-0483 §2): the regions ar
 paragraph's own walk, and an unchanged child's nodes are taken at its slot.
 
 A paragraph whose span tree contains a measured placeholder reads by regions, as one that
-routes links does (`RenderParagraph::reading`; `reads_by_regions`, `paragraph.rs:400`, on `main`): it is a boundary whose children
+routes links does (`RenderParagraph::reading`): it is a boundary whose children
 form their own nodes, where a paragraph with neither sets one label (`:1238`). The test reads
 the span tree and nothing of the layout, as the two tests it joins do on `main` (`:401`,
 `:402`), so the form does not change with the width: a paragraph whose one chip an ellipsis
@@ -926,7 +926,8 @@ pub(super) struct ScopeData {
   semantics or has a paint that panicked, and each shows the child
   the text is in (`PipelineOwner::presents_to_semantics`, in `flui-rendering`). Every paragraph on
   the way up answers for its own placeholder, whether it is a text of the area or a `RichText`,
-  and by the record paint and the semantics walk read (§5). While semantics is on the last
+  and by the record paint and the semantics walk read (§5). A text whose words are silenced is not
+  presented either (`RenderParagraph::is_document_text`). While semantics is on the last
   publication is the answer, and an empty paragraph, which publishes no node, is asked for in the
   tree. The walk that forms the publication asks each render object the same and leaves out more: a
   child the last layout did not place or whose place is not finite, what a clip leaves nothing of,

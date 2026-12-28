@@ -919,6 +919,7 @@ pub(super) fn harness_paragraph_reads_the_children_of_a_silenced_text() {
     for (name, parts, is_published) in rows {
         let mut text = paragraph(parts);
         let _ = text.set_selectable(Some(flui_semantics::SemanticsAnchor::new()));
+        assert_eq!(text.is_document_text(), is_published, "{name}");
         let run = shown(text, vec![Chip::new(20.0, 10.0)], 1000.0);
         assert!(read(&run).iter().any(|label| label == "c0"), "{name}");
         assert!(
@@ -964,6 +965,7 @@ pub(super) fn harness_paragraph_reads_a_routed_link_that_says_nothing() {
         for selectable in [None, Some(flui_semantics::SemanticsAnchor::new())] {
             let mut text = link(span.clone()).with_link_routes(routes(&lane, [7]));
             let _ = text.set_selectable(selectable.clone());
+            assert_eq!(text.is_document_text(), is_a_text, "{name}");
             let chips = (0..usize::from(name == "a child")).map(|_| Chip::new(20.0, 10.0));
             let run = shown(text, chips.collect(), 1000.0);
             let owner = run.owner().semantics_owner().expect("semantics is on");
@@ -985,6 +987,7 @@ pub(super) fn harness_paragraph_reads_a_routed_link_that_says_nothing() {
     }
 
     let unrouted = link(TextSpan::with_children(vec![fixed()]));
+    assert!(!unrouted.is_document_text());
     let run = shown(unrouted, Vec::new(), 1000.0);
     let owner = run.owner().semantics_owner().expect("semantics is on");
     let root = owner.root().and_then(|root| owner.get(root));

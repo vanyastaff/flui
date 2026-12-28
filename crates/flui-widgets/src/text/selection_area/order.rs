@@ -23,7 +23,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::covered_part::{Bound, CoveredPart};
-use super::shown::{LaidParagraph, ShownContent, shown_end};
+use super::shown::{LaidParagraph, ShownContent, is_document_text, shown_end};
 use super::{SelectableEntry, SelectionModel};
 
 /// The text an inline child stands in, and the child's ordinal among that text's measured
@@ -531,7 +531,7 @@ impl SelectionModel {
     /// texts by [`reading_order`](flui_semantics::reading_order) after any sort keys, and a
     /// text it does not publish (offstage, excluded, silenced) is left out.
     /// Without it, the same function orders the texts' laid-out boxes, and
-    /// texts something above them does not present are
+    /// texts that are silenced or that something above them does not present are
     /// left out; texts not laid out yet read last, in registration order.
     ///
     /// That orders the texts of the area's own, and those that stand in one placeholder. A nested
@@ -678,17 +678,16 @@ struct LaidOut<'a> {
 }
 
 impl LaidOut<'_> {
-    /// Whether the text at `index` is presented: published while semantics is on, and otherwise
-    /// shown by the content of the area, which is what the publication leaves out.
+    /// Whether the text at `index` is presented: published while semantics is on, and otherwise a
+    /// text of the document that the content of the area shows, which is what is published.
     fn presents(&self, index: usize) -> bool {
         let entry = &self.entries[index];
+        // An empty paragraph publishes no node; it is a blank line of a copy all the same.
+        let is_empty = || entry.text.borrow().is_empty();
         let shown = || self.content.shows(&entry.subtree);
         match &self.published {
-            None => shown(),
-            // An empty paragraph publishes no node; it is a blank line of a copy all the same.
-            Some(published) => {
-                published.contains_key(&entry.anchor) || (entry.text.borrow().is_empty() && shown())
-            }
+            None => (is_empty() || is_document_text(self.owner, &entry.subtree)) && shown(),
+            Some(published) => published.contains_key(&entry.anchor) || (is_empty() && shown()),
         }
     }
 

@@ -204,7 +204,8 @@ fn in_text(layout: &Layout<Unpainted>) -> Option<Vec<(usize, LineBox)>> {
     Some(boxes)
 }
 
-/// The boxes in the text of `layout` as its lines have them, each by its index among
+/// The boxes in the text of `layout` as its lines have them, as fine as `f32` is at the baseline of
+/// each line, which a box of a million pixels puts as far down: each by its index among
 /// [`Layout::inline_boxes`].
 fn placed_boxes(layout: &Layout<Unpainted>) -> impl Iterator<Item = (usize, LineBox)> {
     layout.lines().flat_map(|line| {

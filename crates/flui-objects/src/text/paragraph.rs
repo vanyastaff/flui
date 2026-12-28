@@ -424,6 +424,20 @@ impl RenderParagraph {
         }
     }
 
+    /// Whether the text, where it is selectable, is a text of the document assistive technology
+    /// reads: one whose words are silenced whole is none, and neither is one that says nothing and
+    /// holds no link or inline child. It is of the spans alone, so the answer is the same while no
+    /// semantics is published.
+    #[must_use]
+    pub fn is_document_text(&self) -> bool {
+        let says_nothing = self
+            .painter
+            .text()
+            .is_none_or(InlineSpan::semantics_text_is_empty);
+        let is_silenced = says_nothing && self.has_words();
+        !is_silenced && self.reading() != Reading::Nothing
+    }
+
     /// The runs selectable text publishes (ADR-0214 §2 as amended): its
     /// authored text, cut where a link or an overridden span starts or ends and after an inline
     /// child, so each region holds its own, and around each placeholder, which is a run of its
@@ -434,8 +448,7 @@ impl RenderParagraph {
     fn selectable_runs(&self) -> Option<TextContent> {
         self.interaction().selectable.as_ref()?;
         let span = self.painter.text()?;
-        let is_silenced = span.semantics_text_is_empty() && self.has_words();
-        if is_silenced || self.reading() == Reading::Nothing {
+        if !self.is_document_text() {
             return None;
         }
         let mut cuts = if self.reading() == Reading::Regions {
