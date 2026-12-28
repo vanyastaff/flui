@@ -659,7 +659,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   cause `Link`; a restored stack or the one `Router::from_location` derives, `Restore`; the floor's
   back stack, `Floor`), bottom to top: a refused entry above the bottom cuts the stack below it, so
   its page and the ones above are never built; a refused bottom entry, or a chain that loops, opens
-  the floor's back stack instead, guarded with `Floor` and cut the same way. An empty restored
+  the floor's back stack instead, guarded with `Floor` and cut the same way. The parked runs a
+  restore brings are asked about after the stack, each cut the same way (§4). An empty restored
   stack restores nothing, so the Router opens as it would without it (ADR-0262 §6). go_router reaches the same state and answers it in
   three releases: 16.3.0 restored `_lastMatchList`, losing the stack (`parser.dart:160-178` at
   `9ec29b6`); 17.0.1 restores the delegate's current configuration (`parser.dart:163-188` at

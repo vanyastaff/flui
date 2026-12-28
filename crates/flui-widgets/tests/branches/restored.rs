@@ -282,13 +282,17 @@ fn a_parked_run_fits_the_runs_the_router_opens_on() {
     use ParkedRunError::{ActiveBranch, NoBranchedRun};
     let sale = &["/shop/sale"][..];
     let mut restore = stack(&["/shop", "/search", "/shop/item/1"]);
-    for hidden in [1, 2] {
+    for inside in [1, 2] {
         let refused = NoBranchedRun {
-            at: hidden,
+            at: inside,
             depth: 2,
         };
-        assert_eq!(restore.park(parked(hidden, 2, sale)), Err(refused));
+        assert_eq!(restore.park(parked(inside, 2, sale)), Err(refused));
     }
+    // Hidden, though it is of a branched variant.
+    let mut covered = stack(&["/shop", "/search"]);
+    let refused = NoBranchedRun { at: 0, depth: 2 };
+    assert_eq!(covered.park(parked(0, 2, sale)), Err(refused));
     restore.park(parked(0, 2, sale)).expect("the one shop");
     let app = App::restoring(restore);
     assert_eq!(app.stack(), ["/shop", "/shop/item/1"]);
@@ -364,4 +368,20 @@ fn a_handle_of_a_parked_run_reads_what_is_parked_in_it() {
     assert_eq!((shown.0, shown.1, shown.2.len()), (0, 1, 1));
     app.push("/search");
     assert_eq!(read(&library), shown);
+}
+
+/// The guard hears of what is parked after the stack, an outer run before those
+/// inside it, for the cause the stack has.
+#[test]
+fn a_restored_parked_run_is_guarded_after_the_stack() {
+    let mut restore = stack(&["/search", "/search/item/2"]);
+    let mut shop = parked(0, 1, &["/shop"]);
+    shop.park(parked(0, 2, &["/shop/sale"])).expect("it fits");
+    restore.park(shop).expect("it fits");
+    restore.park(parked(0, 1, &["/"])).expect("it fits");
+    let app = App::restoring(restore);
+    let asked = app.seen.opened.take();
+    let expected = ["/search", "/search/item/2", "/shop", "/shop/sale", "/"];
+    let expected = expected.map(|it| (it.to_owned(), NavigationCause::Restore));
+    assert_eq!(asked, expected);
 }

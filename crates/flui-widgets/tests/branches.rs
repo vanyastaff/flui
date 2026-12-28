@@ -29,9 +29,9 @@ use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    BlockerDecision, Branches, Guard, Listener, MaybePopped, NavigationBlocker, Nested, Outlet,
-    PageError, PageHandle, PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouteResult,
-    RouterError, SizedBox, TickerMode,
+    BlockerDecision, Branches, Guard, Listener, MaybePopped, NavigationBlocker, NavigationCause,
+    Nested, Outlet, PageError, PageHandle, PopOutcome, PopScope, PopupRoute, Recheck, Restore,
+    RouteResult, RouterError, SizedBox, TickerMode,
 };
 
 #[path = "branches/kept.rs"]
@@ -193,8 +193,11 @@ struct Seen {
     shells: RefCell<BTreeMap<String, u32>>,
     /// Whether `Branches` shows the branches, and not an `Outlet`.
     keeps: Cell<bool>,
+    /// Those it was asked about as the application opened, and why.
+    opened: RefCell<Vec<(String, NavigationCause)>>,
     /// The locations the guard was asked about.
     asked: RefCell<Vec<String>>,
+    causes: RefCell<Vec<(String, NavigationCause)>>,
 }
 
 impl Seen {
@@ -411,6 +414,8 @@ impl App {
         .guard(move |navigation| {
             let to = navigation.to().to_path().to_string();
             asked.asked.borrow_mut().push(to.clone());
+            let cause = navigation.cause();
+            asked.causes.borrow_mut().push((to.clone(), cause));
             assert!(
                 !to.ends_with("/item/13") || !asked.fails.get(),
                 "the guard fails"
@@ -429,6 +434,7 @@ impl App {
         let mut app = Self { host, window, seen };
         app.settle();
         app.seen.asked.take();
+        app.seen.opened.replace(app.seen.causes.take());
         app
     }
 

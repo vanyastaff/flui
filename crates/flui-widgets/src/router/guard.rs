@@ -30,7 +30,8 @@ pub enum NavigationCause {
     /// A URL the platform opened, the one that launched the application
     /// included, or a location asked of the presentation.
     Link,
-    /// The stack the Router opens with, given by
+    /// The stack the Router opens with, and those of the branches it does not
+    /// show, given by
     /// [`Router::restore`](super::Router::restore) or
     /// [`Router::from_location`](super::Router::from_location).
     Restore,
