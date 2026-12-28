@@ -54,6 +54,7 @@ use super::gesture_alternatives::{
 };
 use super::recognizer_attachment::RecognizerAttachment;
 use crate::overlay::{InsertPosition, Overlay, OverlayEntry, OverlayHandle};
+use crate::surface_point::surface_point_in_window;
 use crate::{IgnorePointer, Listener, MouseRegion, Positioned, Stack};
 use flui_objects::StackFit;
 use flui_view::handler::{EventCallback, ValueCallback, event_callback, value_callback};
@@ -393,6 +394,8 @@ struct Capabilities {
     overlay: Option<OverlayHandle>,
     haptics: Option<HapticsHandle>,
     pipeline: Option<flui_rendering::pipeline::PipelineCell>,
+    /// The render node the draggable stands in, which says on what surface its contacts are.
+    node: Option<flui_foundation::RenderId>,
 }
 
 /// A contact pressed on the child: who pressed, and the press sequence its
@@ -554,7 +557,12 @@ impl Source {
         }
         self.haptic(HapticFeedback::DragLift, HapticTiming::FramePresented);
         self.started();
-        Some(Rc::new(Contact { session, feedback }))
+        Some(Rc::new(Contact {
+            source: Rc::downgrade(self),
+            session,
+            feedback,
+            last: Cell::new(None),
+        }))
     }
 
     /// Hold the items for a paste: a cut moves them, a copy copies them.
@@ -624,14 +632,39 @@ impl DragObserver for SessionObserver {
 
 /// One contact's drag: its session and the feedback that follows it.
 struct Contact {
+    source: Weak<Source>,
     session: DragSession,
     feedback: Option<Rc<Feedback>>,
+    /// Where the contact last was, in the window's space.
+    last: Cell<Option<Offset<f64>>>,
+}
+
+impl Contact {
+    /// `at`, a point of the surface the draggable is shown on, in the window's space, where the
+    /// drag looks for its targets: a contact pressed on a popup reports in the popup's own.
+    fn in_window(&self, at: Offset<f64>) -> Option<Offset<f64>> {
+        let source = self.source.upgrade()?;
+        let (pipeline, node) = {
+            let capabilities = source.capabilities.borrow();
+            (capabilities.pipeline.clone(), capabilities.node)
+        };
+        // With no render object above it the draggable is on no popup: the point is the window's.
+        let at = match (pipeline, node) {
+            (Some(pipeline), Some(node)) => surface_point_in_window(&pipeline, node, at)?,
+            _ => at,
+        };
+        self.last.set(Some(at));
+        Some(at)
+    }
 }
 
 impl MultiDragHandle for Contact {
     fn update(&self, details: MultiDragUpdateDetails) {
+        let Some(at) = self.in_window(details.global_position) else {
+            return;
+        };
         if let Ok(MoveOutcome::Escalating | MoveOutcome::OsOwned) =
-            self.session.pointer_moved(details.global_position, None)
+            self.session.pointer_moved(at, None)
             && let Some(feedback) = &self.feedback
         {
             // The operating system draws the drag outside the window.
@@ -641,8 +674,15 @@ impl MultiDragHandle for Contact {
 
     fn end(&self, details: MultiDragEndDetails) {
         // A session the OS owns ends when the OS says; one already over
-        // (cancelled by Escape) has nothing left to drop.
-        let _ = self.session.pointer_released(details.global_position, None);
+        // (cancelled by Escape) has nothing left to drop. While nothing says where the surface is,
+        // the contact ends where it last was.
+        let at = self.in_window(details.global_position);
+        match at.or_else(|| self.last.get()) {
+            Some(at) => {
+                let _ = self.session.pointer_released(at, None);
+            }
+            None => self.cancel(),
+        }
     }
 
     fn cancel(&self) {
@@ -914,6 +954,7 @@ impl DraggableState {
         capabilities.overlay = Overlay::maybe_of(ctx);
         capabilities.haptics = ctx.haptics();
         capabilities.pipeline = ctx.pipeline_owner();
+        capabilities.node = ctx.find_render_object();
     }
 
     /// Build the recognizers for `trigger` under `settings`, retiring the ones

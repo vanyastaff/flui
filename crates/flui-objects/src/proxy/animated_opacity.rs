@@ -84,7 +84,8 @@ fn change(
 }
 
 impl RenderAnimatedOpacity {
-    /// Fades by the value of `opacity`; one that is not finite at the start is zero.
+    /// Fades by the value of `opacity`; zero until the node is mounted, and while no finite one
+    /// was read.
     #[must_use]
     pub fn new(opacity: Rc<dyn Animation<f64>>) -> Self {
         Self {

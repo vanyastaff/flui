@@ -227,7 +227,7 @@ impl ScopeReach {
             FragmentScope::ShaderMask { .. }
             | FragmentScope::BackdropFilter { .. }
             | FragmentScope::AnnotatedRegion { .. }
-            | FragmentScope::Leader { .. }
+            | FragmentScope::Leader(_)
             | FragmentScope::Follower(_)
             | FragmentScope::MeshSurface { .. }
             | FragmentScope::Popup { .. } => Self::Pinned,

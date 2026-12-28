@@ -286,7 +286,8 @@ swaps in each field that differs and joins what the fields say. Each field has
 `fn(&Old, &New) -> RenderUpdateImpact` where both values decide. A field without the attribute does not
 compile. The replaced values stay in `next`, which the element drops after it returned the borrow of
 the tree and applied the impact. A `by` field is swapped whatever the function answers, since two
-delegates cannot be compared. Only the derive implements the trait: its method is `#[doc(hidden)]`.
+delegates cannot be compared. Only the derive implements the trait, and a `Box` of a configuration
+forwards it: its method is `#[doc(hidden)]`.
 
 - **`Watched<T>`** is a listened object without a value, alone in a field, in an `Option` or in a `Vec`.
   It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
@@ -305,6 +306,11 @@ delegates cannot be compared. Only the derive implements the trait: its method i
   not drawn again. A value that affects layout is to be read only by a drain before a layout, so that a body
   that runs twice in a pass reads one value: until that drain is told apart `#[affects(layout)]` is refused
   on such a field, and a `by` function that answers a layout panics.
+- **A part** is a field that is a configuration itself, `#[affects(part)]`: an update goes into it, and its
+  fields say what they mark and what they listen to, for the node of the whole. One that may be absent
+  stands in an `Option` and names what its arrival and its departure mark, `#[affects(part = semantics)]`.
+  The hooks of the whole say what of a part they use. So the one node of a control (ADR-0322) holds the
+  configurations of the wrappers it stands for, and restates none of their rules.
 - **`Hooks<T>`** is a constant built from `NONE`. A hook that is not set costs no call: the table is a
   constant of the type.
 

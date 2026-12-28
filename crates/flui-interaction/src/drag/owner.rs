@@ -2021,6 +2021,9 @@ enum Over {
         hit_test: Option<HitTestHandle>,
         position: Offset<f64>,
     },
+    /// Past the window's edge while the tree is busy, so nothing says yet whether a popup of the
+    /// window is there.
+    Unanswered,
     /// Over nothing the runtime reaches without the OS.
     Beyond(Siblings),
 }
@@ -2050,6 +2053,22 @@ fn locate(shared: &Shared, running: &Running, global: Offset<f64>) -> Over {
         global.dx >= 0.0 && global.dy >= 0.0 && global.dx <= size.width && global.dy <= size.height;
     if inside {
         return here;
+    }
+    // A popup of the window is the window's, past its edge too. A busy tree does not say, and an
+    // escalation cannot be taken back, so the drag waits for one that does.
+    if let Over::Presentation {
+        hit_test: Some(hit_test),
+        ..
+    } = &here
+    {
+        match hit_test.shows_popup_at(global) {
+            Ok(true) => return here,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::debug!(?error, "the window's popups are unavailable past its edge");
+                return Over::Unanswered;
+            }
+        }
     }
     // A reorder never leaves its window, and so never looks for another.
     if running.reach == DragReach::Window {
@@ -2116,6 +2135,8 @@ fn move_session(
     let mut failure = ClosePanic::new();
     let mut run_update = true;
     match over {
+        // The targets stay as the last answered move left them.
+        Over::Unanswered => return Ok(MoveOutcome::Tracking(running.accepted)),
         Over::Beyond(siblings) => {
             if let Some(entry) = shared.borrow_mut().entry_mut(slot, id) {
                 entry.over = entry.source;
@@ -2309,6 +2330,9 @@ fn release_session(
         failure.finish();
         return Ok(None);
     }
+    // The targets kept through a move nothing answered are not where the pointer is.
+    let last_move_held =
+        last_move_held && !matches!(locate(shared, &running, global), Over::Unanswered);
     let accepted = {
         let mut state = shared.borrow_mut();
         match state.entry_mut(slot, id) {

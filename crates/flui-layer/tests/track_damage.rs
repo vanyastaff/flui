@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Corners, Edges, Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::testing::goals::Goals;
 use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, Bounds, ClipMotion,
@@ -241,7 +242,10 @@ fn holds(whole: Bounds, part: Bounds) -> bool {
 /// filter that moved off its content is cut; store `Moment::At(REST)`, and the bounds hold the
 /// last place alone.
 pub(crate) fn a_tick_damages_what_its_tracks_changed() {
-    let (mut exact, mut partial, mut bounded) = (0_u32, 0_u32, 0_u32);
+    let goals = Goals::new();
+    let partial = goals.must_times(500, "a tick repaints a part");
+    let exact = goals.must_times(1_500, "a tick damages what the patch does");
+    let bounded = goals.must_times(3_000, "a boundary has a bound");
     let mut scratch = RedrawScratch::default();
     for case in 0..3_000_u64 {
         let seed = 0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -267,7 +271,7 @@ pub(crate) fn a_tick_damages_what_its_tracks_changed() {
         let case = format!("case {case} (seed {seed:#x})");
         for &node in &model.ids {
             let stored = reached(&tracked, node);
-            bounded += u32::from(matches!(stored, Bounds::Finite(_)));
+            bounded.reach_if(matches!(stored, Bounds::Finite(_)));
             for (scene, at) in [(&stood, from), (owner.current(), to)] {
                 let drawn = reached(scene, node);
                 assert!(
@@ -279,7 +283,7 @@ pub(crate) fn a_tick_damages_what_its_tracks_changed() {
 
         let tick = tracked.track_damage(from, to, SURFACE.size, &mut scratch);
         match (owner.patch_damage(), tick) {
-            (patch, tick) if patch == tick => exact += 1,
+            (patch, tick) if patch == tick => exact.reach(),
             (_, DamageRegion::Full(_)) | (DamageRegion::Unchanged, _) => {}
             // Past the most rects a region has, the closest two are joined, which two regions
             // need not do alike.
@@ -291,11 +295,8 @@ pub(crate) fn a_tick_damages_what_its_tracks_changed() {
             }
             (patch, tick) => panic!("{case}: {tick:?} in place of {patch:?}"),
         }
-        partial += u32::from(matches!(tick, DamageRegion::Region(_)));
+        partial.reach_if(matches!(tick, DamageRegion::Region(_)));
     }
-    assert!(partial > 500, "{partial} ticks repaint a part");
-    assert!(exact > 1_500, "{exact} damage what the patch does");
-    assert!(bounded > 3_000, "{bounded} boundaries have a bound");
 }
 
 fn linear(from: f64, to: f64) -> MotionTrack {
