@@ -374,13 +374,15 @@ host.
 - **Internal, and only the hosts depend on it.** Tier K,
   `tier-kind = "internal"`: nothing here is an embedder API (ADR-0027 §9)
   except the `execution` host-injection seam below.
-  `allowed-dependents = ["flui-app", "flui-testing"]` makes the application
-  host and the headless test driver the only crates allowed a normal edge.
+  `allowed-dependents = ["flui-app", "flui-embed", "flui-testing"]` makes the application
+  host, the host of an application's own loop (ADR-0554) and the headless test
+  driver the only crates allowed a normal edge.
   That rule is what keeps ADR-0047's
   invariant true while `ExecutionServices` is `pub`: only a host crate, one
   of the runtime's `allowed-dependents`, constructs the services, and no other
   workspace crate reaches the pools. `flui-testing` is the host of its own
-  headless loop (ADR-0083 §4) and constructs no execution services. Dev edges
+  headless loop (ADR-0083 §4) and constructs no execution services, nor does
+  `flui-embed`. Dev edges
   are not restricted.
 - **The execution host-injection seam carries the Stable promise.**
   `HostExecutors`, `HostComputePool`, `HostIoPool`, `ComputeJob`, `IoFuture`,

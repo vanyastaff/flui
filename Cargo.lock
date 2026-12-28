@@ -2132,6 +2132,7 @@ dependencies = [
  "flui-layer",
  "flui-painting",
  "flui-platform",
+ "flui-rendering",
  "flui-runtime",
  "flui-scheduler",
  "flui-testing",
@@ -2142,7 +2143,6 @@ dependencies = [
  "smallvec",
  "static_assertions",
  "thiserror 2.0.21",
- "trybuild",
  "web-time",
 ]
 

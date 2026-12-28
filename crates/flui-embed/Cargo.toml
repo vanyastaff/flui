@@ -52,10 +52,11 @@ web-time = { workspace = true }
 flui-embed = { path = ".", features = ["testing"] }
 flui-foundation = { workspace = true, features = ["testing"] }
 flui-interaction = { workspace = true, features = ["testing"] }
+# `DrawList`, what a scene draws.
+flui-rendering = { workspace = true, features = ["testing"] }
 # The headless host the embedded run is compared with, and the counting allocator.
 flui-testing = { path = "../flui-testing" }
 static_assertions = { workspace = true }
-trybuild = { workspace = true }
 
 [[test]]
 name = "embed_it"
