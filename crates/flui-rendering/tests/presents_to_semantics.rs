@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_objects::{RenderColoredBox, RenderIndexedStack, RenderOffstage, RenderPadding};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node};
 
 use crate::regions_among_children::{Host, mount, read};
@@ -27,7 +28,7 @@ fn a_node_is_presented_by_what_stands_between_it_and_the_one_it_is_asked_within(
     let tree = || {
         around(
             "page",
-            box_node(RenderOffstage::hidden())
+            box_node(Mounted::new(RenderOffstage::hidden()))
                 .label("offstage")
                 .child(around(
                     "content",
