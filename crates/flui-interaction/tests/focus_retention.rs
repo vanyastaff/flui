@@ -479,6 +479,58 @@ fn directional_navigation_enters_a_scope_with_nothing_focused() {
     }
 }
 
+/// A page with no controls holds the focus in its scope: a move goes on to what is
+/// around it, unless the scope keeps it.
+fn a_scope_with_nothing_to_enter_is_left_for_the_one_around_it() {
+    use flui_foundation::geometry::Rect;
+    use flui_interaction::focus::{FocusDirection, TraversalEdgeBehavior};
+    type Move = fn(&FocusManager) -> bool;
+    let moves: [(Move, usize); 4] = [
+        (FocusManager::focus_next, 0),
+        (FocusManager::focus_previous, 1),
+        (
+            |manager| manager.focus_in_direction(FocusDirection::Down),
+            0,
+        ),
+        (|manager| manager.focus_in_direction(FocusDirection::Up), 1),
+    ];
+    for edge in [
+        TraversalEdgeBehavior::ParentScope,
+        TraversalEdgeBehavior::ClosedLoop,
+    ] {
+        for (row, (step, expected)) in moves.into_iter().enumerate() {
+            let manager = FocusManager::new();
+            let root = manager.root_scope();
+            let nodes = [FocusNode::new(), FocusNode::new()];
+            nodes[0].set_rect(Rect::new(0.0, 0.0, 10.0, 10.0));
+            nodes[1].set_rect(Rect::new(0.0, 40.0, 10.0, 50.0));
+            // One inside the other, as a page in a tab is.
+            let scopes = [FocusScopeNode::new(), FocusScopeNode::new()];
+            for scope in &scopes {
+                scope.set_traversal_edge_behavior(edge);
+            }
+            let _attachments = [
+                root.attach_node(&nodes[0]).expect("above"),
+                root.attach_node(scopes[0].as_focus_node()).expect("tab"),
+                scopes[0]
+                    .attach_node(scopes[1].as_focus_node())
+                    .expect("page"),
+                root.attach_node(&nodes[1]).expect("below"),
+            ];
+            assert!(scopes[1].set_first_focus());
+            assert!(scopes[1].as_focus_node().has_primary_focus());
+
+            let leaves = edge == TraversalEdgeBehavior::ParentScope;
+            assert_eq!(step(&manager), leaves, "{edge:?}, move {row}");
+            assert_eq!(
+                nodes[expected].has_primary_focus(),
+                leaves,
+                "{edge:?}, move {row}"
+            );
+        }
+    }
+}
+
 fn weak_traversal_links_revalidate_groups_and_registration_generations() {
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::Rect;
@@ -1668,6 +1720,7 @@ fn caught_callback_failures_leave_captures_with_their_owner() {
         (
             "directional entry with nothing focused",
             directional_navigation_enters_a_scope_with_nothing_focused,
+            a_scope_with_nothing_to_enter_is_left_for_the_one_around_it,
         ),
         (
             "subscription ownership and independent listeners",

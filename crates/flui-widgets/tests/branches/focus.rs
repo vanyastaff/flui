@@ -17,6 +17,8 @@ enum HomeTab {
     Feed(Nested<TabPage>),
     #[nest("/search")]
     Search(Nested<TabPage>),
+    #[nest("/user/:id")]
+    User { id: u32, route: Nested<TabPage> },
     /// Its pages hold nothing that takes the focus.
     #[nest("/empty")]
     Empty(Nested<TabPage>),
@@ -44,6 +46,7 @@ struct Nodes {
     feed: [Rc<FocusNode>; 2],
     detail: Rc<FocusNode>,
     search: [Rc<FocusNode>; 2],
+    users: [Rc<FocusNode>; 2],
 }
 
 impl Nodes {
@@ -54,13 +57,18 @@ impl Nodes {
             feed: [node("feed 1"), node("feed 2")],
             detail: node("detail"),
             search: [node("search 1"), node("search 2")],
+            users: [node("user 0"), node("user 1")],
         }
     }
 
     /// Which of them holds the focus.
     fn focused(&self) -> Option<&str> {
         let nodes = [&self.bar, &self.detail];
-        let mut nodes = nodes.into_iter().chain(&self.feed).chain(&self.search);
+        let mut nodes = nodes
+            .into_iter()
+            .chain(&self.feed)
+            .chain(&self.search)
+            .chain(&self.users);
         nodes
             .find(|node| node.has_primary_focus())
             .and_then(|node| node.debug_label())
@@ -100,6 +108,7 @@ impl Home {
                     let tab = tab.clone();
                     Outlet::new(move |page: &TabPage, _| match (&tab, page) {
                         (HomeTab::Empty(_), _) => SizedBox::shrink().boxed(),
+                        (HomeTab::User { id, .. }, _) => field(&nodes.users[*id as usize]),
                         (_, TabPage::Detail) => field(&nodes.detail),
                         (HomeTab::Feed(_), TabPage::Index) => fields(&nodes.feed),
                         (HomeTab::Search(_), TabPage::Index) => fields(&nodes.search),
@@ -239,4 +248,40 @@ fn tab_goes_from_an_outlet_to_what_is_around_it() {
     tester.settle();
     assert!(bar.has_primary_focus(), "the page does not keep it");
     tester.finish();
+}
+
+/// Two shells of one branch: the upper one leaves with the focus, which goes to
+/// the one below as it was left.
+#[test]
+fn a_shell_that_leaves_gives_the_focus_to_the_one_below() {
+    let mut home = Home::open();
+    home.go("/user/0");
+    home.focus(|nodes| &nodes.users[0]);
+    let upper = HomeTab::User {
+        id: 1,
+        route: Nested::new(TabPage::Index),
+    };
+    let pushed = home.router.push(HomeRoute::Tabs(Nested::new(upper)));
+    pushed.expect("the page is pushed");
+    home.tester.settle();
+    home.focus(|nodes| &nodes.users[1]);
+
+    assert_eq!(home.router.pop(), Ok(true));
+    home.tester.settle();
+    assert_eq!(home.nodes.focused(), Some("user 0"));
+    home.tester.finish();
+}
+
+/// Tab skips a `SelectionArea`, which holds the focus for its selection.
+#[test]
+fn a_control_tab_skips_has_its_focus_back() {
+    let mut home = Home::open();
+    for node in &home.nodes.search {
+        node.set_skip_traversal(true);
+    }
+    home.go("/search");
+    home.focus(|nodes| &nodes.search[1]);
+    home.go("/");
+    assert_eq!(home.go("/search"), Some("search 2"));
+    home.tester.finish();
 }

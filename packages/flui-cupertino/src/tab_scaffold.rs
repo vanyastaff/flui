@@ -12,14 +12,13 @@ use flui_sdk::foundation::{
     BuildPhase, ChangeNotifier, CreationSite, Listenable, MutatedDuringBuild,
 };
 use flui_sdk::geometry::EdgeInsets;
-use flui_sdk::interaction::focus::FocusManager;
 use flui_sdk::painting::styling::BoxDecoration;
 use flui_sdk::rendering::objects::StackFit;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{AnimatedView, impl_animated_view};
-use flui_sdk::widgets::__private::slot_focus::{SlotFocus, SlotFocusHost, follow_shown};
+use flui_sdk::widgets::__private::slot_focus::{SlotFocus, SlotFocusHost, SlotsShown};
 use flui_sdk::widgets::{
     DecoratedBox, ExcludeFocus, HeroMode, Offstage, Padding, Positioned, PreferredSizeView,
     SizedBox, Stack, TickerMode,
@@ -266,7 +265,7 @@ impl StatefulView for CupertinoTabScaffold {
         CupertinoTabScaffoldState {
             should_build_tab: RefCell::new(Vec::new()),
             tab_focus: RefCell::new(Vec::new()),
-            focus_manager: ctx.focus_manager(),
+            shown: SlotsShown::new(ctx),
             build_phase,
             bound_controller: self.controller.clone(),
             phase_binding,
@@ -282,7 +281,7 @@ pub struct CupertinoTabScaffoldState {
     should_build_tab: RefCell<Vec<bool>>,
     /// What each tab remembers of the focus.
     tab_focus: RefCell<Vec<SlotFocus>>,
-    focus_manager: Rc<FocusManager>,
+    shown: SlotsShown,
     /// The build phase of this scaffold's element tree, which the view's
     /// controller is bound to.
     build_phase: BuildPhase,
@@ -335,14 +334,16 @@ impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
              the tab bar with {tab_count} tabs"
         );
 
-        let tab_focus = {
+        let (tab_focus, gone) = {
             let mut tabs = self.tab_focus.borrow_mut();
+            let gone = tabs.split_off(tab_count.min(tabs.len()));
             tabs.resize_with(tab_count, SlotFocus::new);
-            tabs.clone()
+            (tabs.clone(), gone)
         };
-        let shown = tab_focus.iter().enumerate();
-        let shown = shown.map(|(index, tab)| (tab, index == current_index));
-        follow_shown(&self.focus_manager, shown);
+        let kept = tab_focus.iter().enumerate();
+        let kept = kept.map(|(index, tab)| (tab, index == current_index));
+        let gone = gone.iter().map(|tab| (tab, false));
+        self.shown.follow(kept.chain(gone));
 
         let tab_layers: Vec<BoxedView> = {
             let flags: Vec<bool> = {
@@ -492,7 +493,7 @@ mod tests {
         let state = Rc::new(CupertinoTabScaffoldState {
             should_build_tab: RefCell::new(Vec::new()),
             tab_focus: RefCell::new(Vec::new()),
-            focus_manager: ctx.focus_manager(),
+            shown: SlotsShown::new(ctx),
             phase_binding: Rc::new(build_phase.clone()),
             build_phase,
             bound_controller: view.controller.clone(),

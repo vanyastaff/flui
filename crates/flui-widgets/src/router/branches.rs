@@ -7,7 +7,6 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::CreationSite;
-use flui_interaction::focus::FocusManager;
 use flui_objects::StackFit;
 use flui_painting::paint::Clip;
 use flui_view::element::ElementKind;
@@ -20,7 +19,7 @@ use super::routable::Routable;
 use super::run::{ChildPageBuilder, EntryKey, OutletParts, PageContent, RecordId, RunLevel, Slot};
 use crate::Stack;
 use crate::interaction::Visibility;
-use crate::interaction::slot_focus::{SlotFocus, SlotFocusHost, follow_shown};
+use crate::interaction::slot_focus::{SlotFocus, SlotFocusHost, SlotsShown};
 use crate::layout::SizedBox;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::pop_scope::{PartScopes, PopEntryRegistry, PopEntryScope};
@@ -160,7 +159,7 @@ impl<C: Routable> StatefulView for Branches<C> {
                 },
             ),
             mounted: RefCell::new(Vec::new()),
-            focus_manager: ctx.focus_manager(),
+            shown: SlotsShown::new(ctx),
             generation: Rc::new(()),
         }
     }
@@ -173,7 +172,7 @@ pub struct BranchesState<C: Routable> {
     /// The branches' shells, in the order they were first shown. Those of a
     /// run that has left stay while the page of its shell runs its exit.
     mounted: RefCell<Vec<MountedSlot>>,
-    focus_manager: Rc<FocusManager>,
+    shown: SlotsShown,
     /// Replaced with the page function: see [`BuiltFrom`].
     generation: Rc<()>,
 }
@@ -266,7 +265,7 @@ impl<C: Routable> BranchesState<C> {
         }
         let stay = mounted.0.iter().map(|held| (&held.focus, held.shown));
         let leave = left.0.iter().map(|held| (&held.focus, false));
-        follow_shown(&self.focus_manager, stay.chain(leave));
+        self.shown.follow(stay.chain(leave));
         let parts = mounted.0.iter();
         let parts = parts.map(|held| (held.record.clone(), Rc::downgrade(&held.scopes)));
         level.keep_parts(parts.collect());

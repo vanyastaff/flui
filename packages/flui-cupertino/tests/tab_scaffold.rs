@@ -10,7 +10,7 @@ use flui_cupertino::{
     CupertinoTabBar, CupertinoTabBarItem, CupertinoTabController, CupertinoTabScaffold,
 };
 use flui_objects::RenderErrorBox;
-use flui_sdk::interaction::focus::FocusNode;
+use flui_sdk::interaction::FocusNode;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Focus, Icon, IconData, SizedBox};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -306,5 +306,38 @@ pub fn a_tab_keeps_its_focus_to_itself() {
     assert!(nodes[1].has_primary_focus());
     show(&mut t, 0);
     assert!(!nodes[0].has_primary_focus(), "it was left without it");
+    t.finish();
+}
+
+/// The tab shown leaves with the bar's last item, and the one that takes its
+/// place has the focus it was left with.
+pub fn a_tab_that_leaves_with_the_focus_gives_it_back() {
+    let nodes = ["first", "second", "third"].map(FocusNode::with_debug_label);
+    let controller = CupertinoTabController::new(0);
+    let scaffold = |tabs: usize| {
+        let items = (0..tabs).map(|_| CupertinoTabBarItem::new(Icon::new(IconData::new(0xF3A1))));
+        let held = nodes.clone();
+        CupertinoTabScaffold::new(
+            CupertinoTabBar::new(items.collect::<Vec<_>>()),
+            controller.clone(),
+            move |_, index| {
+                Focus::new(SizedBox::new(10.0, 10.0))
+                    .focus_node(Rc::clone(&held[index]))
+                    .boxed()
+            },
+        )
+    };
+    let mut t = Tester::mount_unobserved(scaffold(3), scaffold_window());
+    t.pump();
+    let _ = nodes[0].request_focus();
+    controller.set_index(2).expect("no build is running");
+    t.pump();
+    let _ = nodes[2].request_focus();
+    assert!(nodes[2].has_primary_focus());
+
+    controller.set_index(0).expect("no build is running");
+    t.replace_root(scaffold(2));
+    t.pump();
+    assert!(nodes[0].has_primary_focus());
     t.finish();
 }

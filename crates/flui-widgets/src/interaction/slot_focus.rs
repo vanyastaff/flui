@@ -1,7 +1,7 @@
 //! The focus of children kept mounted one of which is shown: the tabs of a
 //! shell.
 //!
-//! The host calls [`follow_shown`] in its build, before its children are
+//! The host calls [`SlotsShown::follow`] in its build, before its children are
 //! updated, and puts each child in a [`SlotFocusHost`] inside whatever keeps
 //! the child from the focus while it is hidden.
 
@@ -53,9 +53,19 @@ impl SlotFocus {
     fn take_back(&self) {
         let scope = &self.0.scope;
         let controls = scope.sorted_traversal_order(None);
-        if controls.iter().any(|node| node.can_request_focus()) {
+        if controls.iter().any(|node| node.can_request_focus()) || self.remembers_a_control() {
             scope.set_first_focus();
         }
+    }
+
+    /// Whether what had the focus last can take it, one Tab skips included, as a
+    /// `SelectionArea` is.
+    fn remembers_a_control(&self) -> bool {
+        let mut last = self.0.scope.focused_child();
+        while let Some(scope) = last.as_ref().and_then(|node| node.as_scope()) {
+            last = scope.focused_child();
+        }
+        last.is_some_and(|node| node.can_request_focus())
     }
 }
 
@@ -65,28 +75,38 @@ impl Default for SlotFocus {
     }
 }
 
-/// Note which of `slots` are shown now. One shown again takes the focus back
-/// if it had it as it was hidden, unless something outside the slots has it.
-pub fn follow_shown<'a>(
-    manager: &FocusManager,
-    slots: impl Iterator<Item = (&'a SlotFocus, bool)> + Clone,
-) {
-    let inside = slots.clone().any(|(slot, _)| slot.has_focus());
-    let outside = !inside && manager.primary_focus().is_some();
-    for (slot, shown) in slots {
-        let memory = &*slot.0;
-        match (memory.shown.replace(shown), shown) {
-            (true, false) => memory.had_focus.set(slot.has_focus()),
-            (false, true) if memory.had_focus.take() && !outside => {
-                memory.returns.set(memory.returns.get() + 1);
+/// Tells the kept children of a host which of them is shown.
+#[derive(Clone, Debug)]
+pub struct SlotsShown(Rc<FocusManager>);
+
+impl SlotsShown {
+    /// For the host whose state `ctx` creates.
+    #[must_use]
+    pub fn new(ctx: &dyn LifecycleContext) -> Self {
+        Self(ctx.focus_manager())
+    }
+
+    /// Note which of `slots` are shown now. One shown again takes the focus back
+    /// if it had it as it was hidden, unless something outside the slots has it.
+    /// A slot that leaves is one of them, not shown.
+    pub fn follow<'a>(&self, slots: impl Iterator<Item = (&'a SlotFocus, bool)> + Clone) {
+        let inside = slots.clone().any(|(slot, _)| slot.has_focus());
+        let outside = !inside && self.0.primary_focus().is_some();
+        for (slot, shown) in slots {
+            let memory = &*slot.0;
+            match (memory.shown.replace(shown), shown) {
+                (true, false) => memory.had_focus.set(slot.has_focus()),
+                (false, true) if memory.had_focus.take() && !outside => {
+                    memory.returns.set(memory.returns.get() + 1);
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 }
 
 /// Hosts the focus scope of a kept child, and gives it the focus back as
-/// [`follow_shown`] says.
+/// [`SlotsShown::follow`] says.
 #[derive(Clone, StatefulView)]
 #[view(always_rebuild)]
 pub struct SlotFocusHost {
