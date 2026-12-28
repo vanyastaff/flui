@@ -99,7 +99,7 @@
 | RC23 | ADR: lazy children are requested by a typed key | R16 | `docs/adr`, `docs/gaps.md` | none | with RC24 | done; ADR-0453 accepted |
 | RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view` | RC23 | yes | done |
 | RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
-| RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | not started |
+| RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | written; ADR-0544 proposed, waits for the owner |
 | RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's transform, opacity and two-part rule | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | not started |
 | RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-native` (the parity rows) | RC27 | | not started |
 | RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
@@ -416,15 +416,19 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 ### RC26. ADR: a sliver's per-child transform, and the wheel
 
-- **What:** the ADR of W15 and of the seam of [design.md](design.md), written after RC23 is
-  accepted, because a wheel keyed by a signed index on the typed-key seam is one of its
-  options. It weighs the two forms with the costs of [design.md](design.md), "Decisions for
-  the owner", 2, works the reverse group's arithmetic for the looping wheel before it is
-  accepted and names the fallback. It records the notch: `SnapPolicy::step` beside
-  ADR-0209 §9's `target`, the one `WheelMotion` target, and the table of packets per host.
-  Written when RC31 may start.
-- **Owns:** one new file in `docs/adr/`; on acceptance its bullets in `docs/gaps.md`, which
-  RC31, RC27 and RC28 remove. **Depends:** RC23 **Size:** M
+- **What:** written:
+  [ADR-0544](../../../adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md),
+  Proposed, waiting for the owner. It places a child under a transform in layout instead of adding a
+  hook (§1), makes the wheel one sliver whose magnified item is drawn once (§2), loops it over a run of
+  2^31 slots, since the reverse group's arithmetic does not close (§3), and gives `SnapPolicy` the step
+  of a notch with the table of packets per host (§4). Item effects need nothing beyond it (§5).
+- **Left to the owner:** the decision itself and the record's "Questions for the owner": the magnifier drawn
+  once against R15's item "drawn in both parts"; an item without a trapezoid; the two provided methods of
+  `SnapPolicy`; a wheel's position told in items, a looping one's without a scroll range.
+- **On acceptance:** its bullets in `docs/gaps.md`, which RC31, RC27, RC28 and RC39 remove, and the
+  rewrites of this spec that its "What acceptance writes" lists. Until then RC31, RC27 and RC28 below
+  describe the design of [design.md](design.md).
+- **Depends:** RC23 **Size:** M
 
 ### RC31. The sliver per-child transform seam — gated
 
