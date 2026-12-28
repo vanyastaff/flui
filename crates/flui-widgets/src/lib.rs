@@ -282,10 +282,10 @@ pub use reorderable::{
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
 pub use router::{
-    AdaptiveRouterScene, BlockerCause, BlockerContext, BlockerDecision, Guard, LinkMode,
-    ListDetailStrategy, Navigation, NavigationBlocker, NavigationBlockerState, NavigationCause,
-    Nested, Outlet, OutletState, Recheck, Restore, Routable, RouteLink, Router, RouterError,
-    RouterHandle, RouterState, Scene, SceneStrategy, SinglePaneStrategy,
+    AdaptiveRouterScene, BlockerCause, BlockerContext, BlockerDecision, Branches, BranchesState,
+    Guard, LinkMode, ListDetailStrategy, Navigation, NavigationBlocker, NavigationBlockerState,
+    NavigationCause, Nested, Outlet, OutletState, Recheck, Restore, Routable, RouteLink, Router,
+    RouterError, RouterHandle, RouterState, Scene, SceneStrategy, SinglePaneStrategy,
 };
 // What `#[derive(Routable)]` expands to calls of, and the types the hidden
 // `Routable` methods name: no semver guarantee.
@@ -403,10 +403,10 @@ pub mod prelude {
     pub use crate::{
         AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, Align, AspectRatio,
         AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlendGroup, BlockSemantics,
-        ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath,
-        ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox, Column, ConstrainedBox,
-        Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
-        CustomScrollView, CustomSingleChildLayout, DecoratedBox, DecoratedSliver,
+        Branches, ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval,
+        ClipPath, ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox, Column,
+        ConstrainedBox, Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout,
+        CustomPaint, CustomScrollView, CustomSingleChildLayout, DecoratedBox, DecoratedSliver,
         DefaultFocusTraversal, DefaultFocusTraversalState, DefaultSelectionControls,
         DefaultSelectionStyle, DefaultTextStyle, DefaultWidgetsLocalizations, Directionality,
         Disclosure, DisclosureState, DotHandles, DragSlot, Draggable, DropTarget, EditableText,
