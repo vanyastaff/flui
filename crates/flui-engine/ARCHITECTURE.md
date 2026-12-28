@@ -142,8 +142,8 @@ will not be drawn. Every other accepted frame settles once, on every exit, under
 
 ### A slot's frame
 
-`GpuContext::draw_slot` is the one sequence for a window's frame and tick, a scene lent to a window, an
-offscreen slot's frame and a headless capture:
+`GpuContext::draw_slot` is the one sequence for a window's frame and tick, a scene lent to a window, a
+standing or an offscreen slot's frame and a headless capture:
 
 1. **Refuse** a lost device, a slot that is not attached and a draw the slot does not take, before any
    work. A slot with no surface or no size answers `NotShown`.
@@ -467,6 +467,9 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 - **A partial frame never draws into the swapchain**, whose images have no age. It draws into the slot's
   retained image, in place, which is then copied whole to the surface ([ADR-0464]). A full frame draws into the
   surface, unless the surface cannot be read or shows another encoding.
+- **A standing slot shows the retained image itself** (`SlotTarget::Standing`, [ADR-0554] §5): no surface, no blit,
+  and `GpuContext::standing_image` lends the view. A frame of a new size is drawn into an image of its own, and the
+  old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole.
 - **The present names the rectangles** the frame redrew, measured against the last present.
 - **A clear writes the window's background** ([ADR-0469]).
 

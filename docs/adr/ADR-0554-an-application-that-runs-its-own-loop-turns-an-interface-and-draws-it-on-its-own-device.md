@@ -210,9 +210,10 @@ interface listens to the newest, so it has one painter at a time and never waits
 
 An interface at rest draws nothing: the application samples what is there. The texture is cleared to
 transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
-its damage alone. That needs a retained image, which only a window's slot has: an offscreen slot today
-draws every frame whole (`FramePlan::Direct`), so the slot of an embedded interface runs the window
-slot's retained plan, and the retained image is itself what the painter lends, with no blit after it.
+its damage alone. That needs a retained image, which an offscreen slot has not: it draws every frame
+whole (`FramePlan::Direct`). So an embedded interface has a slot of its own kind,
+`SlotTarget::Standing`. It runs the window slot's retained plan, and the retained image is itself what
+the painter lends, with no blit after it.
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
