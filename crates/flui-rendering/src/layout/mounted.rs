@@ -2,6 +2,7 @@
 
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::FirstPanic;
+use flui_layer::TrackTime;
 
 use super::{Children, Hooks, RenderConfig, SubtreeAnchor};
 use crate::RenderUpdateImpact;
@@ -64,8 +65,7 @@ impl<T: Render> Mounted<T> {
         };
         let impact = update.mounted.configuration.update(next);
         drop(update);
-        self.listen();
-        impact
+        impact | self.listen()
     }
 
     /// Names the inserted node to whoever its configuration says, and listens to its sources.
@@ -74,7 +74,8 @@ impl<T: Render> Mounted<T> {
             anchor.publish(node.id());
         }
         self.node = Some(node);
-        self.listen();
+        let impact = self.listen();
+        self.mark(impact);
     }
 
     /// Takes back the name of the node that leaves the tree, and ends its subscriptions.
@@ -87,15 +88,48 @@ impl<T: Render> Mounted<T> {
         // A withdrawal runs code of the source: one that panics leaves no other in place.
         let mut failure = FirstPanic::new();
         self.configuration
-            .visit_watched(&mut |field, _| field.silence(&mut failure));
+            .visit_watched(&mut |field| field.silence(&mut failure));
         failure.resume();
     }
 
-    /// Listens, while the node is mounted, to each source of its configuration it does not hear.
-    fn listen(&mut self) {
+    /// Reads the animations of its configuration, and answers what their changes mark.
+    pub(super) fn sample(&mut self, failure: &mut FirstPanic) -> RenderUpdateImpact {
+        let mut impact = RenderUpdateImpact::NONE;
+        self.configuration
+            .visit_watched(&mut |field| impact |= field.sample(failure));
+        impact
+    }
+
+    /// Leaves out each track of its configuration drawn to its end at `at`, and answers what that
+    /// marks.
+    pub(super) fn settle(&mut self, at: TrackTime) -> RenderUpdateImpact {
+        let mut failure = FirstPanic::new();
+        let mut impact = RenderUpdateImpact::NONE;
+        self.configuration
+            .visit_watched(&mut |field| impact |= field.settle(at, &mut failure));
+        if failure.is_held() {
+            // The answer is lost in the unwind, and what it marks has changed already.
+            self.mark(impact);
+        }
+        failure.resume();
+        impact
+    }
+
+    /// Listens, while the node is mounted, to each source of its configuration it does not hear,
+    /// and answers what the values read by that mark.
+    fn listen(&mut self) -> RenderUpdateImpact {
+        let mut impact = RenderUpdateImpact::NONE;
         if let Some(node) = &self.node {
             self.configuration
-                .visit_watched(&mut |field, impact| field.listen(node, impact));
+                .visit_watched(&mut |field| impact |= field.listen(node));
+        }
+        impact
+    }
+
+    fn mark(&self, impact: RenderUpdateImpact) {
+        if let Some(node) = &self.node {
+            // A node that left the tree refuses the mark, and shows nothing.
+            let _ = node.request_update(impact);
         }
     }
 
