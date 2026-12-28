@@ -91,7 +91,8 @@ impl LeaderLayer {
         }
     }
 
-    /// This leader over a range of text whose ends and boxes are `parts`.
+    /// This leader over a range of text whose ends and boxes are `parts`. A caret alone is a range that
+    /// starts and ends there and has no box.
     #[inline]
     #[must_use]
     pub fn with_parts(mut self, parts: Arc<LeaderParts>) -> Self {
@@ -120,8 +121,8 @@ impl LeaderLayer {
         self.offset
     }
 
-    /// The ends and the boxes of the range this leader stands over; `None` for
-    /// a leader that is not over a range.
+    /// The ends and the boxes of the place in a text this leader stands over; `None` for
+    /// a leader that is not in a text.
     #[inline]
     #[must_use]
     pub fn parts(&self) -> Option<&Arc<LeaderParts>> {
@@ -156,11 +157,13 @@ impl PartialEq for LeaderLayer {
     /// Parts held by one `Arc` are equal unread: a repaint that keeps a
     /// range's parts compares no box of them.
     fn eq(&self, other: &Self) -> bool {
-        let parts = match (&self.parts, &other.parts) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
-            _ => false,
-        };
-        parts && self.link == other.link && self.size == other.size && self.offset == other.offset
+        self.link == other.link
+            && self.size == other.size
+            && self.offset == other.offset
+            && match (&self.parts, &other.parts) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                _ => false,
+            }
     }
 }

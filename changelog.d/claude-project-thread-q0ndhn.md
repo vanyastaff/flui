@@ -9,7 +9,7 @@
 ### Changed
 
 - **`flui-layer`**: `resolve_follower_offset` is now `resolve_follower_transform` and returns a
-  `Matrix4`; `FollowerLayer::calculate_offset` is now `linked_offset(leader_size)`.
+  `Matrix4`; `FollowerLayer::calculate_offset` is now `linked_offset(leader)`.
   `PaintCx::with_follower` takes a `FollowerLayer`.
 
 ### Fixed

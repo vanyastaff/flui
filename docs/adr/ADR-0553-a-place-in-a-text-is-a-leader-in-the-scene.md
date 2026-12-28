@@ -113,8 +113,9 @@ pub struct LeaderParts {
 }
 ```
 
-`LeaderLayer` holds `Option<Arc<LeaderParts>>`, `None` for every leader that is not a range, a
-`Caret` among them. A follower aligns within one part, chosen by `FollowerLayer`'s new
+`LeaderLayer` holds `Option<Arc<LeaderParts>>`, `None` for every leader that is not in a text. A
+`Caret` starts and ends in one place and has no fragment, so a marker beside it knows its direction
+too. A follower aligns within one part, chosen by `FollowerLayer`'s new
 `#[non_exhaustive] enum LeaderPart { Whole, Start, End }`; on a leader without parts each of them is
 the whole rectangle. The ends are carets and not fragments because the first box from the left is
 not where a right-to-left range starts. They carry a direction because the side that is free of the
@@ -149,8 +150,8 @@ this record.
 pub struct TextAnchorGeometry {
     /// The rectangle over the whole range, in the leader's own space.
     pub bounds: Rect<f64>,
-    /// Its ends and its boxes, in the same space; `None` for a caret.
-    pub parts: Option<Arc<LeaderParts>>,
+    /// Its ends and its boxes, in the same space; a caret has no box.
+    pub parts: Arc<LeaderParts>,
     /// The map from that space into the window; `None` where a transform or a clip above
     /// the text gives it no place there, as a perspective behind the eye does.
     pub to_window: Option<Matrix4>,

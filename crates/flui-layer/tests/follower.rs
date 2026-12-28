@@ -468,9 +468,9 @@ pub(crate) fn hide_ends_at_the_page_of_a_popup() {
     }
 }
 
-/// A caret 10 tall at `x` in text that runs in `direction`.
+/// A caret 2 wide and 10 tall at `x` in text that runs in `direction`.
 fn caret(x: f64, y: f64, direction: TextDirection) -> TextBox {
-    TextBox::new(Rect::from_xywh(x, y, 0.0, 10.0), direction)
+    TextBox::new(Rect::from_xywh(x, y, 2.0, 10.0), direction)
 }
 
 /// A leader at `(100, 50)` over a range of two lines, 80 by 20, that starts at
@@ -495,14 +495,14 @@ fn wrapped_range(link: LayerLink, direction: TextDirection) -> Layer {
     )
 }
 
-/// A follower 10 wide beside the end of its leader, 3 past it and on its
-/// vertical middle, stated once for either script.
+/// A follower 10 wide beside the end of its leader, 3 past it and 1 above its
+/// bottom, stated once for either script.
 fn beside(link: LayerLink, part: LeaderPart) -> FollowerLayer {
     follower(link)
         .with_leader_part(part)
-        .with_leader_anchor(Alignment::CENTER_RIGHT)
-        .with_follower_anchor(Alignment::CENTER_LEFT)
-        .with_target_offset(Offset::new(3.0, 0.0))
+        .with_leader_anchor(Alignment::BOTTOM_RIGHT)
+        .with_follower_anchor(Alignment::BOTTOM_LEFT)
+        .with_target_offset(Offset::new(3.0, -1.0))
 }
 
 /// A follower aligned within an end of a wrapped range stands past that end,
@@ -512,13 +512,13 @@ pub(crate) fn a_follower_stands_past_the_end_of_its_leaders_range() {
     let ltr = TextDirection::Ltr;
     let rtl = TextDirection::Rtl;
     for (part, direction, left) in [
-        (LeaderPart::Whole, ltr, (183.0, 55.0)),
-        (LeaderPart::Whole, rtl, (183.0, 55.0)),
-        (LeaderPart::Start, ltr, (133.0, 50.0)),
-        (LeaderPart::End, ltr, (128.0, 60.0)),
+        (LeaderPart::Whole, ltr, (183.0, 59.0)),
+        (LeaderPart::Whole, rtl, (183.0, 59.0)),
+        (LeaderPart::Start, ltr, (135.0, 49.0)),
+        (LeaderPart::End, ltr, (130.0, 59.0)),
         // Its right edge, not its left, is 3 from the caret.
-        (LeaderPart::Start, rtl, (117.0, 50.0)),
-        (LeaderPart::End, rtl, (112.0, 60.0)),
+        (LeaderPart::Start, rtl, (117.0, 49.0)),
+        (LeaderPart::End, rtl, (112.0, 59.0)),
     ] {
         let link = LayerLink::new();
         let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -538,7 +538,7 @@ pub(crate) fn an_end_of_a_leader_without_parts_is_the_whole_leader() {
         let root = tree.root();
         tree.push_child(root, leader(link, 100.0, 50.0));
         let id = tree.push_child(root, Layer::from(beside(link, part)));
-        assert_eq!(place(&tree, id, 0.0, 0.0), (123.0, 50.0), "{part:?}");
+        assert_eq!(place(&tree, id, 0.0, 0.0), (123.0, 49.0), "{part:?}");
     }
 }
 
@@ -550,7 +550,7 @@ pub(crate) fn hide_tests_the_end_a_follower_hangs_from() {
         let link = LayerLink::new();
         let mut tree = LayerTree::new(offset(0.0, 0.0));
         let root = tree.root();
-        let viewport = tree.push_child(root, clip(Rect::from_xywh(0.0, 0.0, 300.0, 59.0)));
+        let viewport = tree.push_child(root, clip(Rect::from_xywh(0.0, 0.0, 300.0, 65.0)));
         tree.push_child(viewport, wrapped_range(link, TextDirection::Ltr));
         let id = tree.push_child(
             root,
@@ -576,7 +576,7 @@ pub(crate) fn an_end_turns_and_scales_with_its_leader() {
     tree.push_child(turned, wrapped_range(link, TextDirection::Ltr));
     let id = tree.push_child(root, Layer::from(beside(link, LeaderPart::End)));
 
-    // (128, 60) in the text's space, doubled and turned a quarter.
-    assert_eq!(place(&tree, id, 0.0, 0.0), (-120.0, 256.0));
-    assert_eq!(place(&tree, id, 1.0, 0.0), (-120.0, 258.0));
+    // (130, 59) in the text's space, doubled and turned a quarter.
+    assert_eq!(place(&tree, id, 0.0, 0.0), (-118.0, 260.0));
+    assert_eq!(place(&tree, id, 1.0, 0.0), (-118.0, 262.0));
 }

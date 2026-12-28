@@ -101,6 +101,13 @@ impl Inspect for Layer {
             Layer::Leader(layer) => {
                 out.field("link", &layer.link());
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
+                out.field("size", &layer.size()).unit(Unit::LogicalPx);
+                if let Some(parts) = layer.parts() {
+                    out.field("start", &parts.start.rect).unit(Unit::LogicalPx);
+                    out.field("start_direction", &parts.start.direction);
+                    out.field("end", &parts.end.rect).unit(Unit::LogicalPx);
+                    out.field("end_direction", &parts.end.direction);
+                }
             }
             Layer::Follower(layer) => {
                 out.field("link", &layer.link());
