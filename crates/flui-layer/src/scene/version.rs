@@ -6,7 +6,7 @@ use flui_painting::paint::TextureId;
 use smallvec::SmallVec;
 
 use flui_foundation::PopupId;
-use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_foundation::panic::FirstPanic;
 
 use super::content::{BoundaryContent, EntryIndex, LinkRole};
@@ -561,19 +561,18 @@ impl SceneVersion {
         Geometry::shown(&self.0).leader_placement(link)
     }
 
-    /// The size of the leader publishing `link` that a follower resolves
-    /// against, the last attached one, as [`LayerTree::leaders`]' leader
-    /// answers over `Self::flatten`'s tree; `None` without one.
+    /// The leader publishing `link` that a follower resolves against, the last attached one, as
+    /// [`LayerTree::leaders`]' leader answers over `Self::flatten`'s tree; `None` without one.
     ///
     /// [`LayerTree::leaders`]: crate::LayerTree::leaders
     #[must_use]
-    pub fn leader_size(&self, link: LayerLink) -> Option<Size<f64>> {
+    pub fn leader(&self, link: LayerLink) -> Option<&crate::LeaderLayer> {
         let geometry = Geometry::shown(&self.0);
         self.leaders(link)
             .filter(|at| geometry.is_attached(at.node.key()))
             .filter_map(
                 |at| match self.node(at.node)?.content().effect_layer(at.entry) {
-                    Some(crate::Layer::Leader(leader)) => Some(leader.size()),
+                    Some(crate::Layer::Leader(leader)) => Some(leader),
                     _ => None,
                 },
             )

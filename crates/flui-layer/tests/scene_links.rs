@@ -266,10 +266,10 @@ fn first_disagreement(cases: u64) -> Option<String> {
                 .filter(|(led, _)| *led == link)
                 .filter_map(|(_, id)| Some(tree.layer(id)?.as_leader()?.size()))
                 .last();
-            if size_from_tree != version.leader_size(link) {
+            if size_from_tree != version.leader(link).map(flui_layer::LeaderLayer::size) {
                 return Some(format!(
                     "case {case}: leader size {:?} against the tree's {size_from_tree:?}",
-                    version.leader_size(link)
+                    version.leader(link).map(flui_layer::LeaderLayer::size)
                 ));
             }
             let Some(at) = version.followers(link).next() else {

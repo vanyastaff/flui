@@ -21,6 +21,7 @@
 //! frame drive drains an owner frame by receiving it as an explicit
 //! parameter, never by reading ambient state.
 
+use flui_foundation::CreationSite;
 use flui_foundation::panic::FirstPanic;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -86,6 +87,9 @@ struct PresentationScopeState {
     current: RefCell<Rc<CompletionEpoch>>,
     next: RefCell<Rc<CompletionEpoch>>,
     next_demand: Cell<bool>,
+    /// What asked for the presentation's next frame, where a callback said so
+    /// ([`PostFrameHandle::asking_for`]).
+    asked_by: Cell<CreationSite>,
 }
 
 pub(crate) struct PostFrameQueue {
@@ -693,6 +697,7 @@ impl PresentationFrameScope {
             current: RefCell::new(Rc::default()),
             next: RefCell::new(Rc::default()),
             next_demand: Cell::new(false),
+            asked_by: Cell::new(CreationSite::unknown()),
         });
         lane.scopes.borrow_mut().push(Rc::downgrade(&state));
         Self {
@@ -744,6 +749,7 @@ impl PresentationFrameScope {
         };
         drop(next);
         self.state.next_demand.set(false);
+        self.state.asked_by.set(CreationSite::unknown());
         self.state.phase.set(SegmentPhase::Running);
         Ok(())
     }
@@ -756,6 +762,13 @@ impl PresentationFrameScope {
     #[must_use]
     pub fn has_completion_demand(&self) -> bool {
         self.check_live().is_ok() && self.state.next_demand.get()
+    }
+
+    /// Where what asked for the presentation's next frame was created, where a callback run
+    /// under [`PostFrameHandle::asking_for`] asked for it.
+    #[must_use]
+    pub fn frame_asked_by(&self) -> CreationSite {
+        self.state.asked_by.get()
     }
 
     /// Reissue retained successor demand after the host clears its wake latch.
@@ -1069,6 +1082,30 @@ impl PostFrameHandle {
         }
         scheduler.request_frame();
         Ok(())
+    }
+
+    /// Runs `callback`, and notes `site` as what asked for this handle's presentation's next
+    /// frame where `callback` asked for it and nothing had before: an application that never
+    /// settles is then told whose report asks for each frame
+    /// ([`PresentationFrameScope::frame_asked_by`]). A build that keeps no sites notes nothing.
+    pub fn asking_for<R>(&self, site: CreationSite, callback: impl FnOnce() -> R) -> R {
+        if !CreationSite::KEPT {
+            return callback();
+        }
+        let asked = || {
+            self.scheduler
+                .upgrade()
+                .is_some_and(|scheduler| scheduler.is_frame_scheduled())
+        };
+        let before = asked();
+        let result = callback();
+        if !before
+            && asked()
+            && let Some(scope) = self.scope.as_ref().and_then(Weak::upgrade)
+        {
+            scope.asked_by.set(site);
+        }
+        result
     }
 
     /// Queue `into_entry(value)`, or hand `value` back, unwrapped, with the
