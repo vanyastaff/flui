@@ -24,7 +24,7 @@ impl LayerDispatcher<'_> {
             Layer::ClipRRect(layer) => {
                 if layer.is_clipping() {
                     let shape = layer.clip_rrect_at(self.track_time());
-                    self.push_clip_rrect(&shape, layer.clip_behavior());
+                    self.push_clip_rrect(&shape, layer.clip_behavior(), layer.track().is_some());
                 }
             }
             Layer::ClipPath(layer) => {
@@ -37,7 +37,11 @@ impl LayerDispatcher<'_> {
                 // cut by the curve itself, where a path of it is a mask.
                 if layer.is_clipping() {
                     let shape = layer.clip_superellipse_at(self.track_time());
-                    self.push_clip_rsuperellipse(&shape, layer.clip_behavior());
+                    self.push_clip_rsuperellipse(
+                        &shape,
+                        layer.clip_behavior(),
+                        layer.track().is_some(),
+                    );
                 }
             }
             Layer::Offset(layer) => self.enter_offset(layer),

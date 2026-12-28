@@ -5172,17 +5172,31 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     );
 }
 
-/// Rounded corners follow their animation, or a track in its place until it rests, by updates of
-/// the layer alone; a value that is not finite is not taken, and what the corners cut off is not
-/// hit unless the clip cuts nothing.
+/// The value `of` makes of a number.
+#[derive(Clone, Debug)]
+struct Made<V>(fn(f64) -> V);
+
+impl<V: Clone + 'static> flui_animation::Animatable for Made<V> {
+    type Value = V;
+
+    fn transform(&self, t: f64) -> V {
+        (self.0)(t)
+    }
+}
+
+/// A clip follows its animation, or a track in its place until it rests, by updates of the layer
+/// and of what semantics is hidden; a value that is not finite is not taken, and what is cut off is
+/// not hit unless the clip cuts nothing.
 fn harness_animated_clip_states_its_sample_and_its_track() {
-    use flui_layer::{CubicBezier, CubicBezierTrack, LayerTree, TrackTime};
-    use flui_objects::{AnimatedClipShape, RenderAnimatedClip};
+    use flui_animation::Animatable as _;
+    use flui_foundation::geometry::{Corners, EdgeInsets, Edges, RRect};
+    use flui_layer::{ClipMotion, CubicBezier, CubicBezierTrack, LayerTree, TrackTime};
+    use flui_objects::{AnimatedClipShape, InsetClip, RenderAnimatedClip};
     use flui_rendering::RenderUpdateImpact as Impact;
     use flui_rendering::testing::inspect::{clip_rrects_at, clip_superellipses_at};
 
     fn check<S: AnimatedClipShape>(
-        cut_by: fn(Rc<dyn Animation<f64>>, Clip) -> RenderAnimatedClip<S>,
+        cut_by: fn(Rc<dyn Animation<InsetClip>>, Clip) -> RenderAnimatedClip<S>,
         shown: fn(&LayerTree, TrackTime) -> Vec<S>,
     ) {
         fn change<S: AnimatedClipShape>(
@@ -5199,15 +5213,34 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             impact.get()
         }
         let layer = Impact::COMPOSITED_LAYER_UPDATE;
-        let card = |radius| S::rounded(Rect::from_xywh(0.0, 0.0, 40.0, 30.0), radius);
         let start = TrackTime::from_nanos(2_000_000_000);
         let whole = Duration::from_millis(100);
+        // The value moves the lower side as far in as the corners are round.
+        let card = |by| {
+            let rect = Rect::from_xywh(0.0, 0.0, 40.0, 30.0 - by);
+            S::like(RRect::from_rect_circular(rect, by))
+        };
+        let moved = |from, to| {
+            let track = |from, to| {
+                CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, from, to)
+                    .expect("a track")
+                    .into()
+            };
+            let still = track(0.0, 0.0);
+            let insets = Edges::new(still, still, track(from, to), still);
+            Some(ClipMotion::new(insets, Corners::all(track(from, to))))
+        };
         let controller = AnimationController::builder(whole)
             .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
             .build();
         controller.set_value(10.0).expect("no build is running");
-        let radius: Rc<dyn Animation<f64>> = Rc::new(animation_from(&controller));
-        let stated = |track, behavior| cut_by(Rc::clone(&radius), behavior).with_track(track);
+        let value = Made(|by| InsetClip {
+            insets: EdgeInsets::new(0.0, 0.0, by, 0.0),
+            radii: Corners::all(by),
+        });
+        let value: Rc<dyn Animation<InsetClip>> =
+            Rc::new(value.animate(Rc::new(controller.clone())));
+        let stated = |track, behavior| cut_by(Rc::clone(&value), behavior).with_track(track);
         let mut run = RenderTester::mount(
             box_node(RenderFlex::row()).child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
@@ -5226,6 +5259,10 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
         assert!(!run.hit(1.0, 1.0).contains(&child), "cut off");
         assert!(run.hit(20.0, 1.0).contains(&child));
         assert!(!run.hit(41.0, 15.0).contains(&child));
+        assert!(
+            !run.hit(20.0, 25.0).contains(&child),
+            "under the lower side"
+        );
         for (radius, drawn) in [(-4.0, 0.0), (5.0, 5.0)] {
             controller.set_value(radius).expect("no build is running");
             run.pump();
@@ -5248,10 +5285,9 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
         assert_eq!(change(&mut run, cut(None, Clip::AntiAlias)), layer);
         assert_eq!(change(&mut run, cut(None, Clip::AntiAlias)), Impact::NONE);
 
-        let closes = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 15.0, 5.0);
-        let closes = Some(closes.expect("a track").into());
-        let state = |track| cut(track, Clip::AntiAlias);
-        assert_eq!(change(&mut run, state(closes)), layer);
+        let closes = moved(15.0, 5.0);
+        let state = |track: &Option<ClipMotion>| cut(track.clone(), Clip::AntiAlias);
+        assert_eq!(change(&mut run, state(&closes)), layer);
         let half = start.saturating_add(whole / 2);
         assert_eq!(
             shapes(&run, half),
@@ -5262,9 +5298,9 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             run.hit(1.6, 1.6).contains(&child),
             "a hit meets the shape at rest"
         );
-        let _ = change(&mut run, cut(closes, Clip::None));
+        let _ = change(&mut run, cut(closes.clone(), Clip::None));
         assert_eq!(shapes(&run, half), [card(5.0)], "nothing to move");
-        let _ = change(&mut run, cut(closes, Clip::AntiAlias));
+        let _ = change(&mut run, cut(closes.clone(), Clip::AntiAlias));
         assert_eq!(shapes(&run, half), [card(10.0)], "the same motion");
         assert_eq!(
             change::<S>(&mut run, |node| settled_at(node, start)),
@@ -5277,21 +5313,45 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
         run.pump();
         assert_eq!(shapes(&run, start), [card(5.0)], "the sample at rest");
         assert_eq!(
-            change(&mut run, state(closes)),
+            change(&mut run, state(&closes)),
             Impact::NONE,
             "the settled track stated again"
         );
 
-        let elsewhere = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 5.0, 12.0);
-        let elsewhere = Some(elsewhere.expect("a track").into());
-        assert_eq!(change(&mut run, state(elsewhere)), layer);
+        assert_eq!(change(&mut run, state(&moved(5.0, 12.0))), layer);
         assert_eq!(
             change::<S>(&mut run, |node| settled_at(node, TrackTime::REST)),
             Impact::NONE,
-            "a track that rests at another radius stays"
+            "a track that rests at another shape stays"
         );
-        assert_eq!(change(&mut run, state(None)), layer);
+        let told = Cell::new(None);
+        let _ = change::<S>(&mut run, |node| {
+            let node = &*node;
+            told.set(flui_rendering::RenderObject::<
+                flui_rendering::protocol::BoxProtocol,
+            >::describe_approximate_paint_clip(
+                node, 0, Size::new(40.0, 30.0)
+            ));
+            Impact::NONE
+        });
+        assert_eq!(
+            told.get(),
+            Some(Rect::from_xywh(0.0, 0.0, 40.0, 18.0)),
+            "semantics hide what the shape at rest cuts off"
+        );
+        assert_eq!(change(&mut run, state(&None)), layer);
         assert_eq!(shapes(&run, TrackTime::REST), [card(5.0)]);
+
+        for (lower, radius, impact) in [(5.0, 9.0, layer), (8.0, 9.0, layer | Impact::SEMANTICS)] {
+            let value = InsetClip {
+                insets: EdgeInsets::new(0.0, 0.0, lower, 0.0),
+                radii: Corners::all(radius),
+            };
+            let value = Rc::new(flui_animation::ConstantAnimation::new(value));
+            let mut next = cut_by(value, Clip::AntiAlias);
+            let marked = change(&mut run, |node| node.update(&mut next));
+            assert_eq!(marked, impact, "to {lower} and {radius}");
+        }
     }
     check(RenderAnimatedClipRRect::new, clip_rrects_at);
     check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);

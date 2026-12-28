@@ -5,7 +5,7 @@ use std::rc::Rc;
 use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
 use flui_layer::{BackdropGroupKey, MotionTrack};
-use flui_objects::{RenderAnimatedBackdropBlur, ValueTrack};
+use flui_objects::RenderAnimatedBackdropBlur;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{
@@ -154,7 +154,7 @@ impl ViewState<AnimatedBackdropBlur> for AnimatedBackdropBlurState {
 #[derive(Clone)]
 struct AnimatedBackdropBlurRenderView {
     source: Rc<dyn Animation<f64>>,
-    track: Option<ValueTrack>,
+    track: Option<MotionTrack>,
     group: Option<BackdropGroupKey>,
     child: Child,
 }
@@ -163,15 +163,6 @@ impl std::fmt::Debug for AnimatedBackdropBlurRenderView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimatedBackdropBlurRenderView")
             .finish_non_exhaustive()
-    }
-}
-
-impl AnimatedBackdropBlurRenderView {
-    fn sigma(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
     }
 }
 
@@ -185,7 +176,7 @@ impl ConfiguredView for AnimatedBackdropBlurRenderView {
         _shown: Option<&RenderAnimatedBackdropBlur>,
     ) -> RenderAnimatedBackdropBlur {
         RenderAnimatedBackdropBlur::new(Rc::clone(&self.source))
-            .with_track(self.sigma())
+            .with_track(self.track)
             .with_group(self.group.clone())
     }
 
