@@ -370,7 +370,7 @@ impl ViewState<SelectionArea> for SelectionAreaState {
         *self.model.post_frame.borrow_mut() = ctx.post_frame_handle();
         *self.model.handles.overlay.borrow_mut() = Overlay::maybe_of(ctx);
         let model = Rc::downgrade(&self.model);
-        *self.model.registry.on_change.borrow_mut() = Some(Box::new(move |change| {
+        *self.model.registry.on_change.borrow_mut() = Some(Rc::new(move |change| {
             if let Some(model) = model.upgrade() {
                 model.texts_changed(change);
             }
@@ -784,17 +784,26 @@ impl SelectionModel {
                 selection.anchor().text() == text || selection.focus().text() == text
             })
         };
+        let mut failure = FirstPanic::new();
         let settles = match change {
             TextsChange::Joined | TextsChange::Reworded => self.selection.borrow().is_some(),
             TextsChange::Moved(text) => {
                 for beside in self.registry.settle_beside(text) {
-                    beside.schedule_rebuild();
+                    failure.contain(|| beside.schedule_rebuild());
                 }
                 self.selection.borrow().is_some()
             }
             TextsChange::Left(text) => holds_an_end(text),
         };
-        if !settles || self.settle_pending.replace(true) {
+        if settles {
+            failure.contain(|| self.settle_after_the_frame());
+        }
+        failure.resume();
+    }
+
+    /// Settles the selection after the frame, once for all the changes of its texts until then.
+    fn settle_after_the_frame(self: &Rc<Self>) {
+        if self.settle_pending.replace(true) {
             return;
         }
         let Some(post_frame) = self.post_frame.borrow().clone() else {
@@ -957,14 +966,14 @@ pub(super) enum TextsChange<'a> {
 }
 
 /// Told of each change of an area's texts.
-type TextsListener = Box<dyn Fn(TextsChange<'_>)>;
+type TextsListener = Rc<dyn Fn(TextsChange<'_>)>;
 
 /// The texts registered with one area, in registration order.
 #[derive(Default)]
 pub(super) struct SelectionRegistry {
     entries: RefCell<Vec<Rc<SelectableEntry>>>,
-    /// Told of each change of the texts, once the entries are no
-    /// longer borrowed.
+    /// Told of each change of the texts, once neither the entries nor this are
+    /// borrowed.
     on_change: RefCell<Option<TextsListener>>,
 }
 
@@ -997,7 +1006,8 @@ impl SelectionRegistry {
     }
 
     fn tell(&self, change: TextsChange<'_>) {
-        if let Some(on_change) = self.on_change.borrow().as_ref() {
+        let on_change = self.on_change.borrow().clone();
+        if let Some(on_change) = on_change {
             on_change(change);
         }
     }
