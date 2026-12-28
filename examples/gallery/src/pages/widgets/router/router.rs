@@ -3,7 +3,7 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
-shows!(Outlet, Router);
+shows!(Branches, Outlet, Router);
 
 /// The locations of the stories' Router: a home and a nested settings flow.
 #[derive(Routable, Clone, Debug, PartialEq)]
@@ -43,10 +43,43 @@ fn router(location: &str) -> BoxedView {
     stage::left(SizedBox::new(240.0, 160.0).child(router))
 }
 
+/// The locations of an application with two tabs.
+#[derive(Routable, Clone, Debug, PartialEq)]
+enum TabsRoute {
+    #[nest("/", branches)]
+    Tabs(Nested<TabRoute>),
+}
+
+#[derive(Routable, Clone, Debug, PartialEq)]
+enum TabRoute {
+    #[nest("/")]
+    Feed(Nested<SettingsRoute>),
+    #[nest("/search")]
+    Search(Nested<SettingsRoute>),
+}
+
+/// A Router whose shell shows its tabs with `Branches`, opened on the second: a tab is a box of
+/// its own color, and the one not shown stays mounted.
+fn tabs() -> BoxedView {
+    let router = Router::from_location("/search", |_: &TabsRoute, _ctx| {
+        Branches::new(|tab: &TabRoute, _ctx| {
+            let color = match tab {
+                TabRoute::Feed(_) => swatch::OTHER,
+                TabRoute::Search(_) => swatch::SUBJECT,
+            };
+            Outlet::new(move |_: &SettingsRoute, _ctx| stage::tile(color, 240.0, 160.0).boxed())
+                .boxed()
+        })
+        .boxed()
+    })
+    .expect("BUG: the stories' locations parse");
+    stage::left(SizedBox::new(240.0, 160.0).child(router))
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "router",
     title: "Router",
-    summary: "Keeps navigation as a stack of route values; a nested route's run shows in an Outlet.",
+    summary: "Keeps navigation as a stack of route values; a nested route's run shows in an Outlet, the tabs of a branched one in Branches.",
     shows: SHOWS,
     stories: &[
         Story {
@@ -56,6 +89,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A deep link into the nested settings flow: one shell, two pages in its Outlet",
             build: || router("/settings/privacy"),
+        },
+        Story {
+            name: "The second of two tabs, whose stacks Branches keeps",
+            build: tabs,
         },
     ],
 };
