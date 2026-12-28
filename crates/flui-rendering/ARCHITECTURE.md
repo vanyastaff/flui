@@ -1798,7 +1798,8 @@ A box whose hooks name a `popup` shows its subtree on the surface of a popup of 
 (ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
 carries something down the tree starts over at it, except the map between a follower and its leader, which keeps
 a scale or a turn above it. Paint opens a `PopupLayer` and resets the cull. The
-hit test and the input regions of the window skip it, and `PipelineOwner::hit_test_from` starts from it.
+hit test and the input regions of the window skip it, `PipelineOwner::hit_test_from` starts from it, and
+`PipelineOwner::hit_test_with_popups` finds it at the point of the window it is shown at, for a drag.
 `presented_nodes` and `presented_placement` keep the corner of the page alone (`popup_placement`), with
 the page for a clip. Semantics publishes the page at that corner under no clip, and a node that holds a
 popup, at any depth, neither clips its children nor is hidden by a clip, either of which would take the
