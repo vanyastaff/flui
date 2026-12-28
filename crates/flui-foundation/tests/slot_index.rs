@@ -150,14 +150,14 @@ fn swap_remove_moves_the_last_entry_and_keeps_the_index_in_step() {
     let mut index = SlotIndex::<RenderId>::default();
     index.reindex(entries.iter().copied());
     let [first, .., last] = [1, 2, 3, 4].map(RenderId::new);
-    let stale = RenderId::new_gen(
+    let stale = RenderId::fixture(
         first.index(),
-        first.generation().next().expect("a later generation"),
+        first.name().count().next().expect("a later count"),
     );
     assert_eq!(
         index.swap_remove(&mut entries, stale, |e| *e),
         None,
-        "another generation"
+        "another count"
     );
     assert_eq!(index.swap_remove(&mut entries, first, |e| *e), Some(first));
     assert_eq!(entries, [4, 2, 3].map(RenderId::new));

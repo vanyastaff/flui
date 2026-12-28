@@ -1,0 +1,9 @@
+error[E0382]: use of moved value: `step`
+  --> tests/ui/a_sealed_release_commits_once.rs:11:19
+   |
+ 9 |     let step = ledger.peek(0).expect("the slot steps");
+   |         ---- move occurs because `step` has type `SealedRelease`, which does not implement the `Copy` trait
+10 |     ledger.commit(step);
+   |                   ---- value moved here
+11 |     ledger.commit(step);
+   |                   ^^^^ value used here after move

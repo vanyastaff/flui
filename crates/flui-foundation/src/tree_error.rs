@@ -213,9 +213,9 @@ mod tests {
     fn entry(kind: &'static str, slot: usize) -> PathEntry {
         PathEntry::new(
             kind,
-            InspectId::from(RenderId::new_gen(
+            InspectId::from(RenderId::fixture(
                 u32::try_from(slot).expect("small slot"),
-                crate::generation::Generation::FIRST,
+                crate::generation::Count::FIRST,
             )),
         )
     }

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
+use flui_foundation::generation::{Count, SlotName};
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Rect, Size};
 use flui_foundation::inspect::{
     Change, DiffOptions, Field, FieldError, Fields, INSPECT_FAILED, Inspect, InspectId,
@@ -62,8 +63,14 @@ fn names_and_values(object: &dyn Inspect) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The fixture id a test tree keys the node `name` names by: the tree resolves a link's name
+/// as an owner does (ADR-0548 §4).
+fn fixture_named(name: SlotName) -> RenderId {
+    RenderId::fixture(name.slot(), name.count())
+}
+
 fn render_id(slot: u32) -> RenderId {
-    RenderId::new_gen(slot, flui_foundation::generation::Generation::FIRST)
+    RenderId::fixture(slot, flui_foundation::generation::Count::FIRST)
 }
 
 /// A row's field value, owned by the row.
@@ -678,11 +685,11 @@ impl InspectTree for Tree {
     }
 
     fn node(&self, id: InspectId) -> Option<NodeView<'_, Node>> {
-        let Link::Render(id) = id.link() else {
+        let Link::Render(name) = id.link() else {
             return None;
         };
         self.nodes
-            .get(&id)
+            .get(&fixture_named(name))
             .map(|(object, rect, links, _)| NodeView {
                 object,
                 rect: *rect,
@@ -692,9 +699,9 @@ impl InspectTree for Tree {
 
     fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
         let children = match id.link() {
-            Link::Render(id) => self
+            Link::Render(name) => self
                 .nodes
-                .get(&id)
+                .get(&fixture_named(name))
                 .map(|(.., children)| children.as_slice()),
             _ => None,
         };
@@ -871,7 +878,7 @@ fn a_snapshot_reads_fields_by_type_and_finds_nodes_by_link_and_kind() {
         .expect("the node linked to s5");
     assert_eq!(help.get::<&str>("text"), Ok("Help"));
     let by_id = root
-        .find_by_link(Link::Render(render_id(4)))
+        .find_by_link(Link::Render(render_id(4).name()))
         .expect("the node r4");
     assert_eq!(by_id.get::<&str>("text"), Ok("Cancel"));
     assert!(
@@ -1407,7 +1414,7 @@ fn a_panicking_description_is_recorded_on_its_node_and_the_walk_goes_on() {
     let root = whole(&tree);
 
     let padding = root
-        .find_by_link(Link::Render(render_id(2)))
+        .find_by_link(Link::Render(render_id(2).name()))
         .expect("r2 is still taken");
     assert_eq!(
         padding.get::<&str>(INSPECT_FAILED),
@@ -1473,7 +1480,7 @@ fn a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on() {
         .expect("the sample has a root");
 
     let padding = root
-        .find_by_link(Link::Render(render_id(2)))
+        .find_by_link(Link::Render(render_id(2).name()))
         .expect("r2 is still taken");
     assert_eq!(
         padding.fact_as::<&str>(INSPECT_FAILED),
@@ -1521,7 +1528,7 @@ fn a_node_whose_facts_and_description_both_panic_records_each_with_its_part() {
         .expect("the sample has a root");
 
     let padding = root
-        .find_by_link(Link::Render(render_id(2)))
+        .find_by_link(Link::Render(render_id(2).name()))
         .expect("r2 is still taken");
     let failures = |part: &[flui_foundation::inspect::OwnedField]| {
         part.iter()
@@ -1557,7 +1564,7 @@ fn a_link_prints_and_parses_as_one_text() {
     let links = [
         (Link::Element(ElementId::new_gen(3, nz32(2))), "v3.2"),
         (Link::Element(ElementId::new_gen(12, nz32(1))), "v12"),
-        (Link::Render(RenderId::new_gen(12, nz32(4))), "r12.4"),
+        (Link::Render(render_name(12, 4)), "r12.4"),
         (layer, "l37:4.2:3"),
         (node, "l1:0"),
         (Link::Semantics(SemanticsId::new(7)), "s7"),
@@ -1592,6 +1599,12 @@ fn a_link_prints_and_parses_as_one_text() {
     ] {
         assert!(text.parse::<Link>().is_err(), "`{text}` is not a link");
     }
+}
+
+fn render_name(slot: u32, count: u32) -> SlotName {
+    let count = Count::try_from(NonZeroU32::new(count).expect("a count is not zero"))
+        .expect("a fixture count is within its width");
+    SlotName::new(slot, count).expect("a fixture slot is within its width")
 }
 
 fn nz32(n: u32) -> flui_foundation::generation::Generation {

@@ -1567,12 +1567,12 @@ mod tests {
     // GenId (generational, RenderId) tests
     // -----------------------------------------------------------------------
 
-    /// ABA safety: same slot, different generation → distinct ids.
+    /// ABA safety: same slot, different count → distinct ids.
     fn gen_id_stale_generation_is_distinct() {
-        let gen1 = Generation::FIRST;
-        let gen2 = Generation::FIRST.next().unwrap();
-        let live = RenderId::new_gen(5, gen2);
-        let stale = RenderId::new_gen(5, gen1);
+        let first = crate::generation::Count::FIRST;
+        let second = first.next().expect("a count after the first");
+        let live = RenderId::fixture(5, second);
+        let stale = RenderId::fixture(5, first);
         assert_ne!(
             stale, live,
             "a stale RenderId must never compare equal to the slot's live id"
