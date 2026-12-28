@@ -171,6 +171,15 @@ impl ArenaEntryData {
         self.competitors().next().and_then(Weak::upgrade)
     }
 
+    /// Whether exactly one unblocked competitor remains in this contest.
+    fn is_lone_unblocked_competitor(&self) -> bool {
+        let mut competitors = self.competitors();
+        matches!(
+            (competitors.next(), competitors.next()),
+            (Some(lone), None) if !self.is_blocked(lone)
+        )
+    }
+
     /// Close membership and report the resolution work the manager must run.
     pub(super) fn close(&mut self) -> ArenaFollowUp {
         if !self.is_open || self.is_resolved {
@@ -178,6 +187,9 @@ impl ArenaEntryData {
         }
         self.is_open = false;
         self.prune_departed();
+        if self.is_lone_unblocked_competitor() {
+            return ArenaFollowUp::DeferDefault;
+        }
         self.follow_up()
     }
 
@@ -313,12 +325,7 @@ impl ArenaEntryData {
         if self.members.is_empty() {
             return ArenaFollowUp::RemoveEmpty;
         }
-        let mut competitors = self.competitors();
-        if let (Some(lone), None) = (competitors.next(), competitors.next())
-            && !self.is_blocked(lone)
-        {
-            ArenaFollowUp::DeferDefault
-        } else if let Some(eager) = self
+        if let Some(eager) = self
             .eager_winner
             .clone()
             .filter(|eager| !self.is_blocked(eager))
@@ -330,6 +337,8 @@ impl ArenaEntryData {
             .find(|request| !self.is_blocked(request))
         {
             ArenaFollowUp::ResolveInFavorOf(request.clone())
+        } else if self.is_lone_unblocked_competitor() {
+            ArenaFollowUp::DeferDefault
         } else {
             ArenaFollowUp::None
         }
@@ -525,12 +534,24 @@ impl ArenaEntryData {
 
     /// Hold the arena open (delay resolution).
     pub(super) fn hold(&mut self) {
-        self.is_held = true;
+        if !self.is_resolved {
+            self.is_held = true;
+        }
     }
 
     /// Release the hold on this arena.
     pub(super) fn release(&mut self) {
         self.is_held = false;
+    }
+
+    /// Mark an empty contest resolved and clear hold/sweep/claim state so it
+    /// cannot be resurrected into `retained` by a stale entry handle.
+    pub(super) fn resolve_empty(&mut self) {
+        self.is_resolved = true;
+        self.is_held = false;
+        self.has_pending_sweep = false;
+        self.eager_winner = None;
+        self.requested.clear();
     }
 
     /// Resolve the arena with a single winner.
@@ -558,6 +579,8 @@ impl ArenaEntryData {
         }
 
         self.is_resolved = true;
+        self.is_held = false;
+        self.has_pending_sweep = false;
         let members = std::mem::take(&mut self.members);
         self.eager_winner = None;
         let mut losers = PendingNotifications::new();
@@ -606,6 +629,7 @@ impl ArenaEntryData {
             feeder.hand_off();
         }
 
+        self.requested.clear();
         losers.extend(accepted);
         losers
     }
@@ -630,8 +654,11 @@ impl ArenaEntryData {
         }
         let winner = self.competitors().next().cloned();
         self.is_resolved = true;
+        self.is_held = false;
+        self.has_pending_sweep = false;
         let members = std::mem::take(&mut self.members);
         self.eager_winner = None;
+        self.requested.clear();
         if let Some(winner) = &winner {
             pending.push((winner.clone(), GestureDisposition::Accepted));
         }

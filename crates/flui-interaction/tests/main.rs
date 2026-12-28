@@ -45,6 +45,7 @@ mod lock_gate;
 mod text_store_host;
 
 mod arena_ownership;
+mod arena_velocity_invariants;
 mod blocked_completion;
 mod button_delivery;
 #[path = "gesture_lifecycle.rs"]
