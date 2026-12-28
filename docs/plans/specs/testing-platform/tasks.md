@@ -31,7 +31,7 @@
 | TP14 | `flui-widgets`: фокус, семантика, изображения | не начата | `focus.rs`, `semantics.rs`, `image*.rs`, `keyboard_focus/` на `lay_out` |
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
-| TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; каталоги и `flui-sdk` на `Tester`, кроме названных в записи ADR-0400 в `docs/gaps.md`; нет: `HeadlessHost` в `crates/flui-system/tests` и `crates/flui-runtime/tests`, половины хоста в `Unsettled` раннера |
+| TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; каталоги и `flui-sdk` на `Tester`, кроме названных в записи ADR-0400 в `docs/gaps.md`; `HeadlessHost` остаётся публичным стендом среды и контрактов платформы (`flui-runtime`, `flui-native`, `flui-system`, тесты нескольких окон); нет: половины хоста в `Unsettled` раннера |
 | TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element` | частично | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); `expect` и `expect_soft` удалены, общие сценарии драйвера (`tests/scenarios.rs`) идут через `Tester::attach_any`; нет: в `crates/flui-driver/src` остались `window.rs`, `compose.rs`, типа `Device` нет |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
 | TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; нет: цель `golden` `flui-material`, `flui test --goldens`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
@@ -209,12 +209,12 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   строках уходят к `flui_runtime::agent::Session` в тесты `flui-runtime`; переходят `flui-sdk`,
   `flui-devtools`, `flui-system`, корневые `tests/` (`facade_smoke.rs`,
   `composited_layer_update_readback.rs`, `ui_pass/owner_callbacks.rs`), бенчи
-  `flui-widgets` и `flui-material`; `HeadlessHost` становится `pub(crate)` (линия `headless`
-  драйвера держит его до TP18 через фичу `testing` кита); строка `HeadlessHost` в «Current forms»
-  `AGENTS.md`, пункт моста хоста в `docs/gaps.md` и `Superseded-by` в ADR-0083, ADR-0264 и
-  ADR-0272 на их части про `HeadlessHost`.
-- **Проверка:** `rg -w HeadlessHost --glob '*.rs' --glob '!crates/flui-testing/src/**' --glob '!crates/flui-driver/**' crates packages src tests`
-  = 0; `app_run_waits_in_virtual_time`: ожидание в 5 с занимает меньше 100 мс настенного времени.
+  `flui-widgets` и `flui-material`. `HeadlessHost` остаётся публичным: на нём стоят тесты
+  контрактов ниже виджета (`flui-runtime`, `flui-native`, `flui-system`) и нескольких окон
+  одной среды, а `Tester` со вторым окном повторял бы `AppRun`.
+- **Проверка:** `rg -lw HeadlessHost crates/flui-widgets/tests packages` называет только файлы из
+  записи ADR-0400 в `docs/gaps.md`; `app_run_waits_in_virtual_time`: ожидание в 5 с занимает
+  меньше 100 мс настенного времени.
 
 ### TP18. Драйвер и CLI
 
