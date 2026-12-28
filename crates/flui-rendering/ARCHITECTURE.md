@@ -197,8 +197,9 @@ and relocation later reopens fresh intervals.
 ### Semantics geometry follows committed paint transforms
 
 The semantics walk composes parent edges from the root
-through `RenderNode::apply_paint_transform`, including the committed child
-offset. The resulting root transform projects node bounds, unclipped reveal
+through `RenderTree::child_step`, including the committed child
+offset and the transform a sliver placed the child under. The resulting
+root transform projects node bounds, unclipped reveal
 geometry and parent clips. Recomputing only layout offsets leaves animation
 bounds behind the painted child.
 
@@ -652,6 +653,33 @@ boundary repaints it into the same scene node; this also covers the detached-sub
 stale mark on the record. A test for any of them needs **two frames**: a child never laid out at all has
 size zero and paints nothing regardless, so a single-frame version passes with the gate removed.
 `FrameRun::run_frame_again` exists for it.
+
+### A transform a sliver places a child under is part of the placement
+
+A sliver's layout may name a matrix beside the offset (`SliverLayoutContext::place_child_under`,
+[ADR-0544](../../docs/adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md)
+§1). It is staged for the pass and committed with the offset, on success alone and under the same
+generation stamp, so no layout that failed and no paint writes one. The tree keeps the matrices by
+child (`storage/child_transforms.rs`) and each child one bit in its flags: a reader of a child without a
+transform pays for the flag test and nothing else, and `RenderState` has not grown (a `const`
+assertion in `storage/state.rs`).
+
+`RenderTree::child_step` is the one composition of the step from a child to its parent: the parent's
+paint transform, or the content a motion track moves, with the child's offset, then the child's
+transform. Coordinate queries, `child_placement` and the semantics walk multiply by it. The hit walk
+maps the other way (`hit_through_child_transform`), and paint opens a resting layer that holds the
+offset and the matrix and paints the child at its origin, so the child's recording is kept when either
+changes.
+
+Three rules follow for the paint walk. A clip open around the child is not asked whether it hides it
+(`FragmentReach::open_transform`), and a measure stops at it. A block of children that holds one learns
+nothing, so it is never stepped over. The layer space of the child begins at its place and not at the
+content's origin, so a slot records where (`Placed::space`), from which a boundary served alone derives
+its paint anchor.
+
+A placement that is not finite is refused, and its child is stamped one generation behind: a child
+nobody stamped counts as placed. A box places no child under a transform and clears what a sliver left on
+a child it takes over. `tests/child_transforms.rs` holds each of these.
 
 ### A composited-layer update republishes the enclosing boundary's content; no node is promoted to a boundary
 
@@ -1860,7 +1888,7 @@ the nodes that add regions (`RenderObject::reports_input_regions`, answered by t
 ancestors and their subtrees: the render tree registers those nodes as they enter and leave
 it, and a tree with none returns no regions without walking. A node that reported regions
 has its transform and clip composed along its path from the root, through
-`RenderNode::apply_paint_transform` (the same mapping semantics and coordinate queries use)
+`RenderTree::child_step` (the same mapping semantics and coordinate queries use)
 and each ancestor's `describe_approximate_paint_clip`, starting from the root's box as the
 window (ADR-0217 §5).
 
@@ -1984,7 +2012,7 @@ walk's `catch_unwind` turns it into `Poisoned`. Locked by
 
 ### A change of ratio re-lays out what read the ratio in layout, found by its reads
 
-**Rule.** The layout contexts answer `device_pixel_ratio()`: `BoxLayoutContext`, its erased
+**Rule.** The layout contexts answer `device_pixel_ratio()`: `SliverLayoutContext`, `BoxLayoutContext`, its erased
 form (`ErasedBoxLayoutContext::device_pixel_ratio`, which every implementor answers),
 `BoxIntrinsicsContext`, `BoxDryLayoutContext` and `BoxDryBaselineContext` (ADR-0425 §5). The
 walk carries the ratio in the node's `TextSource`, minted from a `RatioLender` beside the text
@@ -1995,8 +2023,8 @@ node and of the ancestors that consumed them. A node stays recorded while it liv
 cached from a read cannot outlive its invalidation; the record forgets removed nodes once they
 outnumber the live tree. A node that stops reading is laid out once more than it needs at the
 next change. A context the walk did not build answers `DevicePixelRatio::ONE`. The sliver
-layout context carries no ratio yet: its first reader is the viewport of ADR-0425 §6, which
-brings it ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+layout context answers it by the same record (`ErasedSliverLayoutContext::device_pixel_ratio`,
+ADR-0544 §1.11, `a_sliver_that_read_the_ratio_is_laid_out_again_when_it_changes`).
 
 **Why.** A width a render object resolves in layout (a border folded into an inset) and the band
 its paint draws have to be one number, and layout had no way to read the ratio. Recording reads

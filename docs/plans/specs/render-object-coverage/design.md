@@ -385,32 +385,23 @@ names the cure: one owner, written when layout commits.
 
 ### A sliver states a per-child paint transform
 
-*Users: W15, W25. Gated: three changes to `flui-rendering`, decided by one ADR.*
+*Users: W15, W25. Gated: the changes to `flui-rendering` are decided by ADR-0544, proposed.*
 
-`RenderBox` has `apply_paint_transform`, and the erased `RenderObject::apply_paint_transform`
-defaults to `paint_effects(size).transform · translate(child_offset)` with the note "Override on
-RenderBox; slivers take the default". A sliver that draws a child under a transform of its own
-therefore cannot tell semantics, input regions or `transform_to` about it. Three things are
-missing:
+A sliver states the transform when it places the child:
+`SliverLayoutContext::place_child_under(index, offset, transform)`. It is committed with the offset
+and the generation stamp when the layout succeeds, so a failed pass leaves the earlier one.
+`RenderTree::child_step` is the one step from a sliver to its child; `transform_to`, the tracked
+placement, the semantics walk and the inspector take it, paint opens a transform layer at rest
+for the child, and hit testing goes through the inverse and pushes the transform on the result. ADR-0544
+§1 has the rule and rejects the hook on `RenderSliver` this section first proposed: a hook states a second
+time what layout decided.
 
-1. **The hook.** `RenderSliver::apply_paint_transform` *(proposed)*, forwarded by the blanket
-   implementation, defaulting to today's behaviour.
-2. **Hit testing.** A sliver's `HitTestContext` has no transform scope: `with_transform` and
-   `with_offset` are the box's (`crates/flui-rendering/src/context/hit_test.rs`). *(Proposed)* a
-   sliver gets them too and its walk pushes the transform the callback carries, so a hit entry
-   under a transformed sliver child carries it.
-3. **A child painted twice is walked once.** Paint admits two `paint_child` calls for one child
-   (`a_render_object_painted_twice_owes_paint_on_both_paints`), and `last_child_paint_orders`
-   then holds two entries for the slot. The input-region walk and the presented-node walk visit
-   the child once per entry (`pipeline/owner/input_regions.rs`, `presented.rs`), so its regions
-   and presented nodes are reported twice. They visit a slot once. This is a defect fix, which
-   the freeze admits on its own; it lands with the seam because the wheel is its first user.
+**A child painted twice is walked once.** Paint admits two `paint_child` calls for one child
+(`a_render_object_painted_twice_owes_paint_on_both_paints`), and `last_child_paint_orders` holds an entry
+for each. The input-region walk and the presented-node walk visit the slot once, at the entry on top.
 
-Acceptance in `flui-rendering`'s tests: `a_sliver_without_the_hook_maps_its_children_as_before`,
-`a_hit_under_a_transformed_sliver_child_carries_its_transform`,
+Acceptance in `flui-rendering`'s tests: the module `child_transforms`, and
 `a_child_painted_twice_reports_its_regions_once`.
-
-Alternatives are those of the wheel's ADR ("ADRs this spec needs").
 
 ### The offset index of a lazy list
 

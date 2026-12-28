@@ -83,6 +83,7 @@ impl PipelineOwner {
     /// `T = A · B · … · P`, and a point `v` in `descendant`-local space lands at
     /// `T · v` in `ancestor`-local space. Each step is
     /// [`RenderObject::apply_paint_transform`](crate::traits::RenderObject::apply_paint_transform),
+    /// with the transform a sliver's layout placed the child under,
     /// and a step into a follower is followed by the placement the last applied scene
     /// resolved for it against its leader, which its paint transform does not hold: the
     /// mapping the hit-test walk and [`presented_placement`](Self::presented_placement)

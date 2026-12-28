@@ -597,6 +597,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// not what paints) or that pushes a per-child transform scope. In this
     /// repository that is `RenderFractionalTranslation` and `RenderFlow`.
     ///
+    /// A sliver takes the default for its children and states a transform of one child where it
+    /// places it, by [`place_child_under`](crate::context::SliverLayoutContext::place_child_under);
+    /// `transform_to` composes that transform after the step this method makes.
+    ///
     /// # Convention
     ///
     /// Compose on the **right**: `*transform *= step`. `transform`

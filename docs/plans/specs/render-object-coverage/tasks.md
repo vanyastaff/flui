@@ -104,7 +104,7 @@
 | RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-native` (the parity rows) | RC27 | | not started |
 | RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
 | RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
-| RC31 | The sliver per-child transform seam: the hook, the hit-test transform, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | third part written (a child painted twice); the seam waits for ADR-0544 |
+| RC31 | The sliver per-child transform seam: `place_child_under`, one step from parent to child for every reader, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | written on its branch; it lands when ADR-0544, still proposed, is accepted |
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, regions told and no action stopped, the hand resolve-and-invoke form removed from the tests | R12 | `flui-protocol`, `flui-semantics`, `flui-interaction`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | done |
 | RC33 | `PopupPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | none | | done |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
@@ -134,8 +134,8 @@ ADR for a pipeline crate, accepted before that code task starts ("Execution rule
    then RC32, which is not gated. RC15, RC17, RC24, RC31, RC40 and RC44 each edit
    `flui-rendering`, and no two of them run at once unless their files in it differ (RC17 and
    RC40 share `traits/paint_effects.rs` and the same paragraphs of its `ARCHITECTURE.md`;
-   RC24 is the files its section lists; RC31 is `traits/render_sliver.rs`, the sliver hit-test
-   context and two walks; RC44 is `pipeline/owner/leader_watch.rs` and one paragraph of the
+   RC24 is the files its section lists; RC31 is the files its section lists, `pipeline/owner/` among them, so it
+   runs with neither RC44 nor RC15; RC44 is `pipeline/owner/leader_watch.rs` and one paragraph of the
    `ARCHITECTURE.md`; RC15 is `pipeline/owner/hit_test.rs` and `placement.rs`). RC42 is
    `virtualization/` alone and meets none of them. RC20 and RC18
    are `flui-painting` with different files; RC40 and RC44 are `flui-layer` with different
@@ -426,26 +426,26 @@ joining the field's group in RC15). Whoever lands second rebases.
   once against R15's item "drawn in both parts"; an item without a trapezoid; the two provided methods of
   `SnapPolicy`; a wheel's position told in items, a looping one's without a scroll range.
 - **On acceptance:** its bullets in `docs/gaps.md`, which RC31, RC27, RC28 and RC39 remove, and the
-  rewrites of this spec that its "What acceptance writes" lists. Until then RC31, RC27 and RC28 below
+  rewrites of this spec that its "What acceptance writes" lists. Until then RC27 and RC28 below
   describe the design of [design.md](design.md).
 - **Depends:** RC23 **Size:** M
 
-### RC31. The sliver per-child transform seam — gated
+### RC31. The sliver per-child transform seam, gated
 
-- **What:** [design.md](design.md), "A sliver states a per-child paint transform":
-  `RenderSliver::apply_paint_transform` and its blanket forwarding; the sliver hit-test
-  context's transform reaching the driver; the input-region and presented-node walks visiting
-  a twice-painted child once.
-- **Frozen-crate files:** `crates/flui-rendering/src/traits/render_sliver.rs` and the blanket
-  forwarding to `RenderObject`; `context/hit_test.rs` (the box's transform
-  scopes); `pipeline/owner/input_regions.rs`, `presented.rs`.
-- **Owns:** those and their tests in `flui-rendering`.
-- **Tests:** `a_sliver_without_the_hook_maps_its_children_as_before`,
-  `a_hit_under_a_transformed_sliver_child_carries_its_transform`,
-  `a_child_painted_twice_reports_its_regions_once`; every sliver row of the harness unchanged.
-- **Checks:** clippy and nextest for `flui-rendering`, `flui-objects`, `flui-widgets`.
-- **Depends:** RC26. The third part is a defect fix and may land alone before RC26.
-  **Size:** M
+- **What:** ADR-0544 §1, in the form of its text rather than the hook this task first named:
+  `SliverLayoutContext::place_child_under` commits a child's transform with its offset;
+  `RenderTree::child_step` answers it to `transform_to`, the tracked placement, the semantics walk
+  and the inspector; paint opens a layer for it and hit testing goes through its inverse; the sliver
+  layout context answers the device-pixel ratio; the input-region and presented-node walks visit a
+  twice-painted child once.
+- **Owns:** `crates/flui-rendering` (`storage/child_transforms.rs`, `storage/tree.rs`,
+  `context/layout.rs`, `protocol/sliver_protocol.rs`, `pipeline/owner/`) and its tests.
+- **Tests:** `crates/flui-rendering/tests/child_transforms.rs` and
+  `a_child_painted_twice_reports_its_regions_once`.
+- **Not in it:** §1.7 (an item's opacity) belongs to RC39 and RC27; §1.10 (the refusal of such a child
+  by a scroller off the owner thread) is written with that scroller, which `main` does not have.
+- **Waits for:** the owner's answer to ADR-0544. The defect fix (a child painted twice) may land alone.
+- **Depends:** RC26 **Size:** M
 
 ### RC27. The wheel sliver
 

@@ -673,9 +673,9 @@ impl RenderNode {
     /// [`RenderTree::child_step`](super::RenderTree) composes both.
     ///
     /// `None` when this node has **not been laid out**, and the caller must not
-    /// treat that as "no transform": a size-dependent object — a `FittedBox`, a
-    /// rotation about its centre, a `RenderFractionalTranslation`, a `RenderFlow`
-    /// — produces a *different, plausible-looking* matrix at `Size::ZERO`.
+    /// treat that as "no transform": a size-dependent object (a `FittedBox`, a
+    /// rotation about its centre, a `RenderFractionalTranslation`, a `RenderFlow`)
+    /// produces a *different, plausible-looking* matrix at `Size::ZERO`.
     /// Substituting zero here made [`PipelineOwner::transform_to`] quietly wrong
     /// before the first layout (ADR-0021). Callers must have a size; the
     /// accessor refuses rather than inventing one.

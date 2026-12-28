@@ -6,7 +6,8 @@
 //! ([`PipelineOwner::child_placement`]) follow the paint walk and the composite after it: a node the
 //! paint walk skips and a follower the composite hides are not drawn, a transform step is
 //! [`RenderObject::apply_paint_transform`](crate::traits::RenderObject::apply_paint_transform)
-//! with the follower placement the last composite resolved, and a clip is the parent's
+//! with the transform a sliver's layout placed the child under and the follower placement the last
+//! composite resolved, and a clip is the parent's
 //! [`describe_approximate_paint_clip`](crate::traits::RenderObject::describe_approximate_paint_clip),
 //! which the page of a popup replaces with its own box, being shown on a surface of its own.
 //! The input-region walk and the presented-node walk compose through them, and
@@ -29,7 +30,8 @@ use super::subtree_arena::ensure_stack;
 #[non_exhaustive]
 pub struct PresentedPlacement {
     /// The mapping from the node's local coordinates into the window, as the paint walk
-    /// composes it for the node: every ancestor's paint transform and the follower placement
+    /// composes it for the node: every ancestor's paint transform, the transform a sliver placed a
+    /// child under and the follower placement
     /// the last composite resolved, not the node's own drawn transform.
     pub transform: Matrix4,
     /// The part of the window every ancestor's approximate paint clip
@@ -203,7 +205,8 @@ impl PipelineOwner {
     /// The placement of `child` (`child_id`), which `parent` (`parent_id`) draws in `slot`,
     /// from `parent`'s own `placement`: the parent's clip for the slot mapped through the
     /// parent's transform (an unmappable clip hides the child rather than lifting the
-    /// limit), then the parent's paint transform for the slot and the child's follower
+    /// limit), then the parent's paint transform for the slot, the transform the parent's layout
+    /// placed the child under and the child's follower
     /// placement. `tracked` stands in for the parent's paint transform where a motion track
     /// moves its content and the caller reads it at a time of its own; without it a track is
     /// read at rest. A popup is shown whole on its own surface: it keeps the place of its corner

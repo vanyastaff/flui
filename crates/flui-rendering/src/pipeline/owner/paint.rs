@@ -1193,8 +1193,8 @@ impl PipelineOwner {
     /// or leaves it as it is), slots its node there, and places the node
     /// where the walk put it. Returns how far its content reaches there.
     ///
-    /// `origin` is the parent's accumulated origin in the current layer space
-    /// and `anchor` the paint-anchor frame in force at the parent. A boundary
+    /// `slot` is where the walk stands: the parent's origin in the current layer space, the
+    /// paint-anchor frame in force there and what else the child is painted under. A boundary
     /// whose content the clips open there (`cull`) hide whole is served and
     /// left out: it is not slotted, and the pass takes back what serving it
     /// did (ADR-0490 §6).

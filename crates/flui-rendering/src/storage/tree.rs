@@ -940,6 +940,35 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_nodes_transform_leaves_with_it() {
+        let mut tree = RenderTree::new();
+        let root = tree.insert_box(make_leaf());
+        let kept = tree.insert_box_child(root, make_leaf()).expect("kept");
+        let removed = tree.insert_box_child(root, make_leaf()).expect("removed");
+        let below = tree.insert_box_child(removed, make_leaf()).expect("below");
+        let doubled = Matrix4::scaling(2.0, 2.0, 1.0);
+        {
+            let (lease, transforms) = tree.lease_with_child_transforms();
+            for id in [kept, removed, below] {
+                let entered = lease.enter(id).expect("BUG: the node is live");
+                transforms.write(id, entered.node(), Some(doubled));
+            }
+        }
+        assert_eq!(tree.child_transform_count(), 3);
+
+        drop(tree.remove_shallow(removed).expect("removed"));
+        assert_eq!(tree.child_transform_count(), 2, "one node");
+        assert_eq!(
+            tree.remove_recursive(root),
+            2,
+            "the root and the child it kept"
+        );
+        assert_eq!(tree.child_transform_count(), 1, "a subtree");
+        tree.clear();
+        assert_eq!(tree.child_transform_count(), 0, "the whole tree");
+    }
+
+    #[test]
     fn lease_header_edge_follows_a_reparent() {
         let mut tree = RenderTree::new();
         let root = tree.insert_box(make_leaf());
