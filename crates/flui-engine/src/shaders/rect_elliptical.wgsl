@@ -3,7 +3,7 @@
 // `rect_instanced.wgsl`, so a box with circular corners keeps the cheaper
 // one-radius field. One instance draws the box's fill, a stroke centred on its
 // contour, the ring between it and a second box nested in it, or the band of a
-// border whose sides differ (ADR-0559).
+// border whose sides differ (ADR-0561).
 //
 // The vertex stage is `rect_instanced.wgsl`'s: local bounds under a full 2x3
 // affine, the ring grown by a 1.5 device-pixel fringe. The fragment measures
