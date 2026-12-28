@@ -460,14 +460,6 @@ impl GpuStateStack {
         Point::new(p.x, p.y)
     }
 
-    /// `true` when the current transform has no rotation or skew component.
-    ///
-    /// When `false`, rects must be tessellated rather than instanced.
-    pub(crate) fn is_axis_aligned(&self) -> bool {
-        let m = self.current_transform();
-        m.x_axis.y.abs() < 1e-6 && m.y_axis.x.abs() < 1e-6
-    }
-
     /// Maximum basis-vector length of the CTM's 2D linear part.
     ///
     /// Mirrors Impeller `Matrix::GetMaxBasisLengthXY`: the larger of the two

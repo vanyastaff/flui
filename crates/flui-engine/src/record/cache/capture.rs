@@ -10,7 +10,7 @@ use crate::record::command_ir::{
 use crate::record::effects::GradientStop;
 use crate::record::ink::PixelBox;
 use crate::record::instancing::{
-    ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, LinearGradientInstance,
+    ArcInstance, EllipticalRectInstance, GlyphInstance, LinearGradientInstance,
     RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
 };
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, farthest};
@@ -25,7 +25,6 @@ use crate::resources::texture_cache::TextureKey;
 pub(crate) struct SegmentMark {
     pub(super) rects: usize,
     pub(super) elliptical_rects: usize,
-    pub(super) circles: usize,
     pub(super) arcs: usize,
     pub(super) shadows: usize,
     pub(super) linear_gradients: usize,
@@ -43,7 +42,6 @@ pub(crate) struct SegmentMark {
     pub(super) glyph_scissors: Tail,
     pub(super) rect_scissors: Tail,
     pub(super) elliptical_rect_scissors: Tail,
-    pub(super) circle_scissors: Tail,
     pub(super) arc_scissors: Tail,
     pub(super) shadow_scissors: Tail,
     pub(super) linear_gradient_runs: Tail,
@@ -62,7 +60,6 @@ pub(crate) struct SegmentMark {
 pub(crate) struct ChunkRecording {
     pub(super) rects: Vec<RectInstance>,
     pub(super) elliptical_rects: Vec<EllipticalRectInstance>,
-    pub(super) circles: Vec<CircleInstance>,
     pub(super) arcs: Vec<ArcInstance>,
     pub(super) shadows: Vec<ShadowInstance>,
     pub(super) linear_gradients: Vec<LinearGradientInstance>,
@@ -86,7 +83,6 @@ pub(crate) struct ChunkRecording {
     pub(super) glyph_scissors: Vec<ScissorRegion>,
     pub(super) rect_scissors: Vec<ScissorRegion>,
     pub(super) elliptical_rect_scissors: Vec<ScissorRegion>,
-    pub(super) circle_scissors: Vec<ScissorRegion>,
     pub(super) arc_scissors: Vec<ScissorRegion>,
     pub(super) shadow_scissors: Vec<ScissorRegion>,
     pub(super) linear_gradient_runs: Vec<GradientRun>,
@@ -191,7 +187,6 @@ impl ChunkRecording {
 pub(super) struct ArenaBases {
     pub(super) rects: usize,
     pub(super) elliptical_rects: usize,
-    pub(super) circles: usize,
     pub(super) arcs: usize,
     pub(super) shadows: usize,
     pub(super) linear_gradients: usize,
@@ -211,7 +206,6 @@ impl ArenaBases {
         match run {
             DrawRun::Rect(_) => self.rects,
             DrawRun::EllipticalRect(_) => self.elliptical_rects,
-            DrawRun::Circle(_) => self.circles,
             DrawRun::Arc(_) => self.arcs,
             DrawRun::Shadow(_) => self.shadows,
             DrawRun::LinearGradient(_) => self.linear_gradients,
@@ -273,7 +267,6 @@ impl DrawSegment {
             budget: _,
             rect_batch,
             elliptical_rect_batch,
-            circle_batch,
             arc_batch,
             shadow_batch,
             linear_gradient_batch,
@@ -291,7 +284,6 @@ impl DrawSegment {
             glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
-            circle_scissors,
             arc_scissors,
             shadow_scissors,
             linear_gradient_runs,
@@ -310,7 +302,6 @@ impl DrawSegment {
         SegmentMark {
             rects: rect_batch.instances.len(),
             elliptical_rects: elliptical_rect_batch.instances.len(),
-            circles: circle_batch.instances.len(),
             arcs: arc_batch.instances.len(),
             shadows: shadow_batch.instances.len(),
             linear_gradients: linear_gradient_batch.instances.len(),
@@ -328,7 +319,6 @@ impl DrawSegment {
             glyph_scissors: Tail::of(glyph_scissors),
             rect_scissors: Tail::of(rect_scissors),
             elliptical_rect_scissors: Tail::of(elliptical_rect_scissors),
-            circle_scissors: Tail::of(circle_scissors),
             arc_scissors: Tail::of(arc_scissors),
             shadow_scissors: Tail::of(shadow_scissors),
             linear_gradient_runs: Tail::of(linear_gradient_runs),
@@ -354,7 +344,6 @@ impl DrawSegment {
             budget,
             rect_batch,
             elliptical_rect_batch,
-            circle_batch,
             arc_batch,
             shadow_batch,
             linear_gradient_batch,
@@ -372,7 +361,6 @@ impl DrawSegment {
             glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
-            circle_scissors,
             arc_scissors,
             shadow_scissors,
             linear_gradient_runs,
@@ -392,7 +380,6 @@ impl DrawSegment {
         elliptical_rect_batch
             .instances
             .truncate(budget, mark.elliptical_rects);
-        circle_batch.instances.truncate(budget, mark.circles);
         arc_batch.instances.truncate(budget, mark.arcs);
         shadow_batch.instances.truncate(budget, mark.shadows);
         linear_gradient_batch
@@ -423,7 +410,6 @@ impl DrawSegment {
             (glyph_scissors, mark.glyph_scissors),
             (rect_scissors, mark.rect_scissors),
             (elliptical_rect_scissors, mark.elliptical_rect_scissors),
-            (circle_scissors, mark.circle_scissors),
             (arc_scissors, mark.arc_scissors),
             (shadow_scissors, mark.shadow_scissors),
         ] {
@@ -456,7 +442,6 @@ impl DrawSegment {
             budget: _,
             rect_batch,
             elliptical_rect_batch,
-            circle_batch,
             arc_batch,
             shadow_batch,
             linear_gradient_batch,
@@ -474,7 +459,6 @@ impl DrawSegment {
             glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
-            circle_scissors,
             arc_scissors,
             shadow_scissors,
             linear_gradient_runs,
@@ -582,7 +566,6 @@ impl DrawSegment {
         let bases = ArenaBases {
             rects: mark.rects,
             elliptical_rects: mark.elliptical_rects,
-            circles: mark.circles,
             arcs: mark.arcs,
             shadows: mark.shadows,
             linear_gradients: mark.linear_gradients,
@@ -610,7 +593,6 @@ impl DrawSegment {
                 .instances
                 .get(mark.elliptical_rects..)?
                 .to_vec(),
-            circles: circle_batch.instances.get(mark.circles..)?.to_vec(),
             arcs: arc_batch.instances.get(mark.arcs..)?.to_vec(),
             shadows: shadow_batch.instances.get(mark.shadows..)?.to_vec(),
             linear_gradients,
@@ -634,7 +616,6 @@ impl DrawSegment {
                 mark.elliptical_rect_scissors,
                 mark.elliptical_rects,
             )?,
-            circle_scissors: capture_regions(circle_scissors, mark.circle_scissors, mark.circles)?,
             arc_scissors: capture_regions(arc_scissors, mark.arc_scissors, mark.arcs)?,
             shadow_scissors: capture_regions(shadow_scissors, mark.shadow_scissors, mark.shadows)?,
             linear_gradient_runs: capture_gradient_runs(
@@ -721,7 +702,6 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
     let ChunkRecording {
         rects,
         elliptical_rects,
-        circles,
         arcs,
         shadows,
         linear_gradients,
@@ -741,7 +721,6 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
         glyph_scissors: _,
         rect_scissors: _,
         elliptical_rect_scissors: _,
-        circle_scissors: _,
         arc_scissors: _,
         shadow_scissors: _,
         linear_gradient_runs: _,
@@ -763,7 +742,6 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
     [
         farthest(rects.iter().copied()),
         farthest(elliptical_rects.iter().copied()),
-        farthest(circles.iter().copied()),
         farthest(arcs.iter().copied()),
         farthest(shadows.iter().copied()),
         farthest(linear_gradients.iter().copied()),
@@ -811,7 +789,6 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
     let ChunkRecording {
         rects,
         elliptical_rects,
-        circles,
         arcs,
         shadows,
         linear_gradients,
@@ -831,7 +808,6 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         glyph_scissors,
         rect_scissors,
         elliptical_rect_scissors,
-        circle_scissors,
         arc_scissors,
         shadow_scissors,
         linear_gradient_runs,
@@ -853,7 +829,6 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
     std::mem::size_of::<ChunkRecording>()
         + held(rects)
         + held(elliptical_rects)
-        + held(circles)
         + held(arcs)
         + held(shadows)
         + held(linear_gradients)
@@ -871,7 +846,6 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         + held(glyph_scissors)
         + held(rect_scissors)
         + held(elliptical_rect_scissors)
-        + held(circle_scissors)
         + held(arc_scissors)
         + held(shadow_scissors)
         + held(linear_gradient_runs)
@@ -896,7 +870,6 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     let ChunkRecording {
         rects,
         elliptical_rects,
-        circles,
         arcs,
         shadows,
         linear_gradients,
@@ -916,7 +889,6 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         glyph_scissors,
         rect_scissors,
         elliptical_rect_scissors,
-        circle_scissors,
         arc_scissors,
         shadow_scissors,
         linear_gradient_runs,
@@ -937,7 +909,6 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     } = recording;
     rects.shrink_to_fit();
     elliptical_rects.shrink_to_fit();
-    circles.shrink_to_fit();
     arcs.shrink_to_fit();
     shadows.shrink_to_fit();
     linear_gradients.shrink_to_fit();
@@ -955,7 +926,6 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     glyph_scissors.shrink_to_fit();
     rect_scissors.shrink_to_fit();
     elliptical_rect_scissors.shrink_to_fit();
-    circle_scissors.shrink_to_fit();
     arc_scissors.shrink_to_fit();
     shadow_scissors.shrink_to_fit();
     linear_gradient_runs.shrink_to_fit();
@@ -978,7 +948,6 @@ impl DrawSegment {
             budget: _,
             rect_batch,
             elliptical_rect_batch,
-            circle_batch,
             arc_batch,
             shadow_batch,
             linear_gradient_batch,
@@ -996,7 +965,6 @@ impl DrawSegment {
             glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
-            circle_scissors,
             arc_scissors,
             shadow_scissors,
             linear_gradient_runs,
@@ -1016,7 +984,6 @@ impl DrawSegment {
         for bytes in [
             bytemuck::cast_slice::<RectInstance, u8>(&rect_batch.instances),
             bytemuck::cast_slice(&elliptical_rect_batch.instances),
-            bytemuck::cast_slice(&circle_batch.instances),
             bytemuck::cast_slice(&arc_batch.instances),
             bytemuck::cast_slice(&shadow_batch.instances),
             bytemuck::cast_slice(&linear_gradient_batch.instances),
@@ -1038,13 +1005,12 @@ impl DrawSegment {
         // By their elements: what a recording charged its budget follows
         // the arenas' growth, which is not the IR.
         let text = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{record_error:?}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{record_error:?}",
             &tess_batches[..],
             &resident_mesh_batches[..],
             &glyph_scissors[..],
             &rect_scissors[..],
             &elliptical_rect_scissors[..],
-            &circle_scissors[..],
             &arc_scissors[..],
             &shadow_scissors[..],
             &linear_gradient_runs[..],

@@ -104,14 +104,6 @@ pub(super) fn clip_stretches<'a>(
             let [_, _, width, height] = rect.bounds;
             (rect.clip_id != 0, scaled(width * height, rect.transform))
         },
-        DrawRun::Circle(_) => |segment, at| {
-            let circle = &segment.circle_batch.instances[at];
-            let across = 2.0 * circle.center_radius[2];
-            (
-                circle.clip_id != 0,
-                scaled(across * across, circle.transform),
-            )
-        },
         DrawRun::Shadow(_) => |segment, at| {
             let shadow = &segment.shadow_batch.instances[at];
             let [_, _, width, height] = shadow.bounds;

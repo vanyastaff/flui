@@ -252,7 +252,7 @@ impl<D> std::ops::BitOrAssign for FieldMask<D> {
 /// per field. Whole-type dependents (`depend_on`) still rebuild on any change.
 ///
 /// [`BuildContextExt::depend_on_field`]: crate::BuildContextExt::depend_on_field
-pub trait InheritedData: Clone + 'static {
+pub trait InheritedData: Sized + 'static {
     /// The fields whose values differ between `self` and `other`.
     fn field_mask_diff(&self, other: &Self) -> FieldMask<Self>;
 }

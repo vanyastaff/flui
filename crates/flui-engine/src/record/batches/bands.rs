@@ -14,10 +14,7 @@ use flui_painting::{
 };
 
 use super::{
-    super::{
-        command_ir::{DrawRun, DrawSegment},
-        state_stack::{Fitted, GpuStateStack},
-    },
+    super::state_stack::{Fitted, GpuStateStack},
     DrawBatcher, RecordTarget,
 };
 
@@ -240,22 +237,7 @@ impl DrawBatcher {
         } else {
             instance.aliased()
         };
-        let clip_id = Self::intern_state_clip(target, state);
-        let _ = target
-            .segment
-            .rect_batch
-            .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
-        target.segment.record_run(
-            DrawRun::Rect(
-                target.segment.rect_batch.len().saturating_sub(1)..target.segment.rect_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
-        DrawSegment::push_scissor_region(
-            &mut target.segment.budget,
-            &mut target.segment.rect_scissors,
-            state.current_scissor(),
-        );
+        Self::push_rect_instance(target, state, instance);
         true
     }
 }

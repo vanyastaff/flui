@@ -12,6 +12,7 @@
   (a band's edges go through `fit_ring` like any ring),
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
   (how the runs of a segment are joined)
+- **Revised:** 2026-12-26 (§1: how a circle and an oval reach the instance)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -119,7 +120,10 @@ and a stroke whose width grid fitting or the cast to `f32` takes to zero, are dr
 finite draws nothing, as its fill does. Shadows keep their own pipeline
 ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)).
 A circle or oval is a rounded box whose radius is half its side and draws through the same
-instance; it is listed in [`docs/gaps.md`](../gaps.md) until built.
+instance (`RectInstance::disc`). Under a similarity it is a box in device pixels, so the early-Z
+pass draws it as it draws a rounded box, under a rounded clip too; under any other map it is the
+unit circle and the map stretches it, whose coverage `discCoverage` in `sdf.wgsl` takes chord by
+chord where it is under two pixels thick.
 
 ### §2 Arcs read the clip table
 
@@ -130,7 +134,7 @@ layout `[viewport, empty, clip_table]`, and `arc_instanced.wgsl` multiplies
 ### §3 Early-Z batches families in a topological order of their overlaps
 
 `try_flush_segment_early_z` draws the opaque rectangles front to back, then each translucent
-family (rounded boxes and bands, circles, glyphs, linear gradients, shadows) as one batch.
+family (rounded boxes, bands and circles, glyphs, linear gradients, shadows) as one batch.
 `BatchOrder` scans the runs in paint order; a run whose device bounds meet an earlier run of
 another family records that the other family's batch draws before its own. The batches draw in a
 topological order of those edges, ties broken by first appearance. When two families must each

@@ -21,6 +21,8 @@
   2's global position only: a position is a point of the display it names, in that display's
   logical pixels; and decision 6's options naming a display apart from their position: the
   position names it. The placement record and its encoding stand.
+- **Superseded-by:** [ADR-0446](ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md), decision 4's last three sentences for a window
+  opened through `Windows`: its guard hands out the handle.
 - **Related:** [ADR-0222](ADR-0222-window-appearance-is-a-presentation-observation.md) (the
   payload-free observation shape this follows),
   [ADR-0236](ADR-0236-display-snapshot-and-refresh-period.md) (display snapshot and ids; this ADR

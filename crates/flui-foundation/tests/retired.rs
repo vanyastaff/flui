@@ -1,0 +1,77 @@
+//! Values on their way out of a tree: the order they are handed out in, and what a queue that is
+//! dropped does with them (ADR-0541 §2, §5).
+
+use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+use flui_foundation::Retired;
+
+fn taken<T>(retired: &mut Retired<T>) -> Vec<T> {
+    std::iter::from_fn(|| retired.take_newest()).collect()
+}
+
+#[test]
+fn the_newest_goes_first_and_a_late_group_counts_as_the_oldest_of_its_pass() {
+    let mut retired = Retired::new();
+    // A pass with nothing late, whose values still wait when the next one begins.
+    retired.append(&mut vec!["first a", "first b"]);
+    let end = retired.mark();
+    retired.end_pass(end);
+
+    retired.append(&mut vec!["leaf", "parent"]);
+    let late = retired.mark();
+    retired.append(&mut vec!["late leaf", "late parent"]);
+    retired.end_pass(late);
+
+    assert_eq!(retired.len(), 6);
+    assert_eq!(
+        taken(&mut retired),
+        [
+            "parent",
+            "leaf",
+            "late parent",
+            "late leaf",
+            "first b",
+            "first a"
+        ]
+    );
+    assert!(retired.is_empty());
+}
+
+/// Values taken in the middle of a pass leave the late group its place before what is left.
+#[test]
+fn a_late_group_keeps_its_place_when_values_were_taken_before_it() {
+    let mut retired = Retired::new();
+    retired.append(&mut vec!["old", "older pass"]);
+    let end = retired.mark();
+    retired.end_pass(end);
+    assert_eq!(retired.take_newest(), Some("older pass"));
+
+    retired.push("parent");
+    let late = retired.mark();
+    retired.push("late");
+    retired.end_pass(late);
+    assert_eq!(taken(&mut retired), ["parent", "late", "old"]);
+}
+
+struct Told(&'static str, Rc<RefCell<Vec<&'static str>>>);
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        self.1.borrow_mut().push(self.0);
+        assert!(self.0 != "panics", "the destructor fails");
+    }
+}
+
+#[test]
+fn a_dropped_queue_destroys_each_value_past_a_panic_which_goes_on_at_the_end() {
+    let log = Rc::default();
+    let mut retired = Retired::new();
+    for name in ["oldest", "panics", "panics", "newest"] {
+        retired.push(Told(name, Rc::clone(&log)));
+    }
+    let dropped = catch_unwind(AssertUnwindSafe(|| drop(retired)));
+    assert!(dropped.is_err());
+    assert_eq!(*log.borrow(), ["newest", "panics", "panics", "oldest"]);
+}

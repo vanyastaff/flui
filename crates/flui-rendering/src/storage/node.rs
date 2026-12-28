@@ -970,10 +970,20 @@ impl CheckedOutObject {
 /// the rest of the node went with its slot.
 #[must_use = "dropping it runs the application's destructors"]
 pub(crate) struct RemovedNode {
-    #[expect(dead_code, reason = "held for its destructor")]
     object: Option<CheckedOutObject>,
     #[expect(dead_code, reason = "held for its destructor")]
     parent_data: Option<Box<dyn crate::parent_data::ParentData>>,
+}
+
+impl RemovedNode {
+    /// What the render object calls itself; nothing when it was checked out as its node left.
+    pub(crate) fn kind(&self) -> &'static str {
+        match &self.object {
+            Some(CheckedOutObject::Box(object)) => object.kind(),
+            Some(CheckedOutObject::Sliver(object)) => object.kind(),
+            None => "render object",
+        }
+    }
 }
 
 impl std::fmt::Debug for RemovedNode {

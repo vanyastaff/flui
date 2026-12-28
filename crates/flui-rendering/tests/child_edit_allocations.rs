@@ -167,14 +167,20 @@ fn a_warm_child_edit_batch_asks_the_heap_for_no_more_than_its_edit() {
 
 /// Once warm, removing a subtree asks the heap for nothing, whether through
 /// the owner or through the shared cell: the ids it collects and the nodes it
-/// takes out go into the room the removal before it left, and dropping them
-/// outside the cell's borrow gives that room back.
+/// takes out go into the room the removal before it left, and so do the nodes that wait
+/// to be freed.
 #[test]
 fn a_warm_subtree_removal_asks_the_heap_for_nothing() {
     let through_owner: fn(&PipelineCell, RenderId) -> usize =
         |pipeline, row| pipeline.with_mut(|owner| owner.remove_render_object(row));
-    let through_cell: fn(&PipelineCell, RenderId) -> usize =
-        |pipeline, row| pipeline.remove_render_object(row);
+    let through_cell: fn(&PipelineCell, RenderId) -> usize = |pipeline, row| {
+        let removed = pipeline.remove_render_object(row);
+        let waiting = pipeline.free_retired(std::num::NonZeroUsize::MAX, &mut |_, _| {
+            unreachable!("no destructor here panics")
+        });
+        assert_eq!(waiting, 0);
+        removed
+    };
     for (name, remove) in [("owner", through_owner), ("cell", through_cell)] {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let root = owner.set_root_render_object(Box::new(Holder));

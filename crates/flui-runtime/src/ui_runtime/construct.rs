@@ -781,6 +781,24 @@ impl UiRuntime {
                     "application callback panic contained; the ui_runtime keeps running"
                 );
             }
+            FrameFailureKind::DestructorPanic {
+                destroyed,
+                message,
+                internal_invariant,
+                panic_location,
+            } => {
+                tracing::error!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    ui_runtime_id = report.address.ui_runtime_id.as_u64(),
+                    internal_invariant,
+                    destroyed,
+                    panic_message = %message,
+                    panic_location = ?panic_location,
+                    "the destructor of a removed view or render object panicked; the rest of \
+                     what was removed is destroyed"
+                );
+            }
         }));
         let handler = handler.borrow().clone();
         if let Some(handler) = handler {
