@@ -604,13 +604,15 @@ impl ExecutorFailure {
     /// The failure `caught` is reported as: its text and where it was raised. The payload is
     /// discarded here, before the failure is told: no one resumes it on another thread.
     pub(crate) fn of_panic(caught: flui_foundation::panic::CaughtPanic) -> Self {
-        Self::TurnPanicked {
+        let failure = Self::TurnPanicked {
             message: caught
                 .text()
                 .unwrap_or("a panic without a message")
                 .to_owned(),
             location: caught.location().cloned(),
-        }
+        };
+        drop(caught);
+        failure
     }
 }
 
