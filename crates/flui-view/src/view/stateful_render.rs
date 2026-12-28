@@ -128,6 +128,7 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
     /// configuration here, on the stack, and with it what the update replaced. That is dropped once
     /// `apply` has returned, with the render object back in its tree and the impact applied, as after
     /// the update of a [`ConfiguredView`](crate::ConfiguredView).
+    #[doc(hidden)]
     fn lend_update(&self, view: &V, apply: &mut dyn FnMut(&mut RenderUpdate<'_, V::RenderObject>)) {
         apply(&mut |ctx, render_object| self.update_render_object(view, ctx, render_object));
     }

@@ -372,44 +372,66 @@ pub(crate) fn push_lent<V, A, R>(
     A: ElementArity,
     R: 'static,
 {
-    let mut updated = false;
+    let mut reached = Reached::Nothing;
     let mut caught = FirstPanic::new();
     caught.contain(|| {
         lend(&mut |update| {
+            reached = Reached::Update;
             push(render_id, core, owner, |ctx, render_object| {
                 update(ctx, render_object)
             });
-            updated = true;
+            reached = Reached::End;
         });
     });
     if caught.is_held() {
-        update_unwound(core.state(), owner, TypeId::of::<V>(), updated, caught);
+        update_unwound(core.state(), owner, TypeId::of::<V>(), reached, caught);
     }
 }
 
-/// The failure half of [`push_lent`], compiled once. A failed update goes on, staged by [`push`].
-/// After a complete one a replaced value panicked in its `Drop`: that is recorded, and the
-/// element stays, configured by its new view.
+/// How far an update went before it unwound.
+#[derive(Clone, Copy)]
+enum Reached {
+    /// It failed before the render object was handed to it.
+    Nothing,
+    /// It failed on the render object.
+    Update,
+    /// It was applied, and what it replaced panicked in its `Drop`.
+    End,
+}
+
+/// The failure half of [`push_lent`], compiled once. A failed update goes on, staged for the
+/// `ErrorView` of the element here or by [`push`]. After a complete one the failure is recorded, and
+/// the element stays, configured by its new view.
 #[inline(never)]
 #[cold]
 fn update_unwound(
     core: &CoreState,
     owner: &mut crate::ElementOwner<'_>,
     view_type: TypeId,
-    updated: bool,
+    reached: Reached,
     caught: FirstPanic,
 ) {
-    if updated {
-        owner.record_hook_panic(
+    match reached {
+        Reached::Nothing => {
+            stage_hook_panic(
+                core,
+                owner,
+                view_type,
+                LifecycleHook::Update,
+                "updating the render object of RenderElement",
+                &caught,
+            );
+            caught.resume();
+        }
+        Reached::Update => caught.resume(),
+        Reached::End => owner.record_hook_panic(
             core.self_id,
             core.site,
             view_type,
             LifecycleHook::Update,
             &caught,
             "dropping what an update of RenderElement replaced",
-        );
-    } else {
-        caught.resume();
+        ),
     }
 }
 

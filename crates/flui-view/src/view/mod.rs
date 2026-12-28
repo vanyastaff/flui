@@ -51,7 +51,6 @@ pub use into_view::{BoxedElement, BoxedView, IntoElement, IntoView, ViewExt};
 pub use memo::Memo;
 pub use parent_data::{ParentDataConfig, ParentDataView};
 pub use proxy::ProxyView;
-
 pub use render::{RenderObjectContext, RenderObjectContextError, RenderUpdate, RenderView};
 pub use root::{RootRenderElement, RootRenderView};
 pub use stateful::{StatefulView, ViewState};

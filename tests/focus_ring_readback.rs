@@ -86,14 +86,14 @@ fn plain() -> RenderInteractive {
 }
 
 /// A control of one colour filling the surface, its renderer and its scene.
-struct Control {
+struct Screen {
     owner: PipelineOwner,
     scene: SceneHost,
     control: RenderId,
     renderer: HeadlessRenderer,
 }
 
-impl Control {
+impl Screen {
     /// Mounts a control with no ring over a box of `fill`.
     fn new(fill: Pixel) -> Self {
         // No skip without an adapter: a readback that passes without one proves nothing.
@@ -224,7 +224,7 @@ fn band_pixels(width: f64) -> usize {
 /// the pixels whose colour it changes by the focus contrast cover a 2 px band along the edge; a
 /// blur takes the whole ring off.
 fn the_ring_marks_the_focused_control(case: &Case) {
-    let mut mounted = Control::new(case.fill);
+    let mut mounted = Screen::new(case.fill);
     let unfocused = mounted.sample();
     assert_cross(
         &unfocused,

@@ -42,8 +42,6 @@
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
   with, in place of a function that creates it and one that updates it. `unmounted` releases what
   `configure` registered, and the targets registered by an update that panics are withdrawn.
-- **`flui-view`**: `RenderViewState::lend_update`, for a state whose render object is written as its
-  configuration: what an update replaced drops once the update is applied.
 
 ### Changed
 
