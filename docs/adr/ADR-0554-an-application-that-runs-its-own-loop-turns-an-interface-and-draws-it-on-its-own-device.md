@@ -10,6 +10,7 @@
   [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §10 (one call point for user code),
   [ADR-0460](ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md)
   (whose frame a GPU error belongs to),
+  [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md) (a window presents a copy of its retained image),
   [ADR-0444](ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
   (the opposite direction: foreign content in a FLUI scene)
 - **Sources:** `flutter/flutter@3.50.1`, `linebender/xilem@main`, `slint-ui/slint@master`,
@@ -151,24 +152,33 @@ a given start (`starting_at`), since today it starts at the instant it is made.
 
 ### 4. A frame is a value that settles itself
 
-`EmbeddedFrame` is `Send`: it holds a scene's publication, or the time to draw the shown scene's
-motion tracks at, and an engine moves it to its render thread. Drawing it, or dropping it, settles it
-through a link the interface and its painter share (§5). There is no settle call to forget and no
-token to give back.
+`EmbeddedFrame` is `Send`: it holds a scene, the damage it owes, the time its motion tracks stand at and
+an epoch, and an engine moves it to its render thread. Drawing it, or dropping it, settles it through a
+link the interface and its painter share (§5). There is no settle call to forget and no token to give
+back.
 
 - **Dropped undrawn**, a frame settles as skipped, a verdict of its own beside the raster ones
-  (`SubmitVerdict::Skipped`): the interface commits nothing and the next `turn` offers the version
-  again. It wakes nobody and counts toward no backoff, since the application chose it. The existing
-  `NotShown` would do both. An application that stops drawing for a while, a loading screen, says
-  `ui.set_visible(false)`, and `turn` offers nothing until it says otherwise.
+  (`SubmitVerdict::Skipped`): the interface commits nothing, and the next `turn` offers what it owes
+  again. It counts toward no backoff, since the application chose it; `NotShown` would. An application
+  that stops drawing for a while, a loading screen, says `ui.set_visible(false)`, and `turn` offers
+  nothing until it says otherwise. One that drops every frame without saying so is called again for
+  each.
+- **Every settlement wakes**, a drop too: the `next` a turn answered was computed before the frame was
+  drawn or dropped, and a loop that sleeps on it would never offer the frame again. The in-flight floor
+  of ADR-0305 §5 is not owed: it guards a settlement whose wake is lost, and here `Drop` cannot lose
+  it.
 - **Two may be alive.** While they are, `turn` holds the next frame back and `next` is still the
-  earliest deadline, because a long press or a timer does not wait for a renderer. A settlement
-  wakes. The in-flight floor of ADR-0305 §5 is not owed: it guards a settlement whose wake is lost,
-  and here `Drop` cannot lose it.
+  earliest deadline, because a long press or a timer does not wait for a renderer.
 - **Order.** The painter draws frames in the order of their epochs. One older than the last it drew
-  is settled without being drawn, or the texture would go back in time with nothing to repaint it.
-- **Motion tracks** (ADR-0439) have no clock of their own on the render side: the interface's sink
-  answers `TracksDrawn::InFrame`, so a track on its way yields a frame each turn until it rests.
+  settles as skipped, or the texture would go back in time with nothing to repaint it. A skipped frame
+  settles its own record and no other: `settle_frame` takes the older records with the one it finds,
+  which is right for a frame that was drawn and would strand the older of two frames when the newer is
+  dropped first.
+- **Motion tracks** (ADR-0439) have no clock of their own on the render side: a track on its way yields
+  a frame each turn until it rests. Such a frame holds the scene last built, which is shared and not
+  copied, and has an epoch and a record as any other. A sink that answers for tracks during the pump
+  (`FrameSink::draw_tracks`) cannot say what becomes of a frame drawn later, so the interface keeps the
+  tracks moving, and hit tests at the time last drawn, until the frame at rest is settled as drawn.
 - A frame that outlives its interface settles into a link nobody reads.
 
 ### 5. The interface is drawn into a texture the engine keeps
@@ -192,8 +202,10 @@ interface listens to the newest, so it has one painter at a time and never waits
 - A link that comes first, a painter dropped and a new device or format each tell the interface that
   nothing stands of what it had shown. The interface answers with a whole frame at its next turn, at
   rest and with its time stopped too, since no backoff applies to it.
-- A frame holds the whole scene and its damage. A painter with nothing retained draws it whole; one that
-  holds a track time alone (§4) has no scene to draw there and settles undrawn.
+- What a drawn frame left out and the next may draw (`RedrawOwed`), and a fault a browser reports after
+  the frame settled, travel the same way: the link says that a frame is owed and wakes. A window's
+  executor does this for itself, and here no executor stands between.
+- A frame holds the whole scene beside its damage, so a painter with nothing retained draws it whole.
 
 An interface at rest draws nothing: the application samples what is there. The texture is cleared to
 transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
@@ -203,7 +215,14 @@ slot's retained plan, and the retained image is itself what the painter lends, w
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
-with the first frame of the new size; until then `texture()` is the old one.
+with the first frame of the new size that is drawn without a fault; until then `texture()` is the old
+one, so the painter keeps both while it draws.
+
+**After a fault** `texture()` is still the image the frame was drawn into, and what the fault left in it
+may show until the next frame, which draws it whole. A window never shows such an image, because it
+presents a copy of the retained one (ADR-0464), and lets the retained one go. The painter lends the
+retained one itself: a copy would double the memory of every interface to hide what a fault, already a
+defect or an exhausted device, shows for one frame.
 
 ### 6. A borrowed device keeps its owner's handlers, and the engine hears through them
 
@@ -229,24 +248,37 @@ if !watch.takes(&error) { my_error(error); }
 watch.lost();
 ```
 
-`takes` answers whether the error is the engine's: raised on a thread inside one of its frames, or on
-a thread it started (pipeline warm-up, the encode worker). It is the engine's own record
-(`FrameErrors`), which already answers this question to its handler, so a frame's faults are found and
-classified on a borrowed device as ADR-0460 states, with no error scope.
+`takes` answers whether the error is the engine's: raised by a call the engine makes, inside a frame, a
+constructor or `replace_device`, or on a thread it started (pipeline warm-up, the encode worker). Today's
+record (`FrameErrors`) knows one open frame on one thread of a device. It becomes a mark each such thread
+carries, so a frame's faults are found and classified on a borrowed device as ADR-0460 states, with no
+error scope. Two cases are the documentation's to state:
+
+- wgpu runs the callbacks of finished work inside `Queue::submit`. An error that an application's
+  `map_async` or `on_submitted_work_done` callback raises there, while the engine submits, is counted as
+  the frame's.
+- An error scope the application holds open around `draw` hears the engine's errors before any handler
+  does. The next paragraphs say what is found without them.
+
+**A device has one watch.** `DeviceWatch` is `Clone`, and every painter on a device is given a clone, two
+interfaces and a painter made again included. `install` a second time replaces both handlers, as wgpu
+does, and a painter whose watch was displaced answers `draw` with a typed error, as a context does
+today (`DomainError::ErrorHandlerReplaced`), where the displaced handler can be told.
 
 **A handler that forwards nothing** is not found by the constructor. wgpu does not say whether a handler
 is installed, and an error raised on purpose to see who hears it panics in wgpu's default handler
 (`default_error_handler`, `wgpu-core` 31.0.1 `src/error.rs:191`) or lands in the application's own as a
 fault that is not one. What it costs is bounded: an error of the engine's reaches whatever handler the
-application has, the frame counts as drawn, and a pipeline the device refused stays kept until
-`replace_device`. The documentation of `forwarded` says so.
+application has, and a pipeline the device refused stays kept until `replace_device`. The
+documentation of `forwarded` says so.
 
-**A loss is found without the callback too**, by the submission `draw` makes. wgpu-core refuses one
-on a lost device before it numbers it, so `Queue::submit` answers `None`
-(`src/device/queue.rs:1661-1663`). It answers `None` for a submission it finds invalid as well, so
-after a `None` the engine submits nothing once more: an empty submission is refused only by a lost
-device. `draw` then answers `DeviceLost`. A frame that is drawn pays nothing for it, an interface at
-rest submits nothing, and a loss while it rests is found by its next frame or by the watch.
+**A refused submission and a loss are found without either handler**, by the submission `draw` makes.
+`Queue::submit` answers `None` for work it did not submit: work it finds invalid, and any work on a lost
+device, which `wgpu-core` refuses before it numbers it (`src/device/queue.rs:1661-1663`). After a `None`
+the engine submits nothing once more, and an empty submission is refused only by a lost device. Refused
+again, `draw` answers `DeviceLost`. Accepted, the frame is a fault: nothing of it is committed and the
+next one draws whole. A frame that is drawn pays nothing for this, an interface at rest submits
+nothing, and a loss while it rests is found by its next frame or by the watch.
 
 **In a browser** the errors of a frame arrive after it, on no thread of it, so the engine reads them
 from error scopes there, as it does on its own device (ADR-0460), and `takes` answers `false`.
@@ -298,8 +330,13 @@ dependents name this record in the change that adds the crate.
 - Turn: `managed_and_embedded_runs_draw_the_same_scenes` (one script of input, resizes and times
   through `Headless` and through `EmbeddedUi`), `a_long_press_comes_due_while_two_frames_are_held`,
   `a_timeline_that_starts_in_the_past_delivers_a_double_tap`, `a_track_runs_to_rest_and_the_turns_stop`.
-- Frames: `two_hundred_dropped_frames_wake_nobody_and_the_next_is_drawn`,
-  `frames_drawn_out_of_order_leave_the_newer_picture`.
+- Frames: `a_dropped_frame_wakes_a_loop_that_sleeps_and_is_offered_again`,
+  `two_hundred_dropped_frames_leave_no_backoff`, `frames_drawn_out_of_order_leave_the_newer_picture`,
+  `the_newer_of_two_dropped_leaves_the_older_its_answer`,
+  `a_dropped_last_frame_of_a_track_is_drawn_again_at_rest`.
+- Painter: `a_fault_is_drawn_over_whole_and_the_texture_stays_lent`,
+  `a_resize_that_faults_keeps_the_old_texture`, `what_a_frame_left_out_is_drawn_at_rest`,
+  `a_painter_made_again_draws_the_whole_interface`, `a_painter_with_an_older_link_draws_nothing`.
 - Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame, no submission,
   no allocation by `CountingAllocator`) and `a_caret_draws_its_damage_alone`, by the engine's
   counters and a readback.
@@ -307,9 +344,8 @@ dependents name this record in the change that adds the crate.
   `an_error_of_the_application_is_not_a_frames_fault` and its reverse,
   `a_pipeline_refused_once_is_built_again`,
   `a_loss_no_callback_passed_on_is_answered_by_the_next_draw` and
-  `an_invalid_submission_is_not_a_loss`,
-  `a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped`,
-  `a_painter_made_again_draws_the_whole_interface`, `a_painter_with_an_older_link_draws_nothing`.
+  `an_invalid_submission_is_a_fault_and_not_a_loss`, `two_painters_share_one_device_and_its_watch`,
+  `a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped`.
 - `examples/host_loop`: a loop of its own that draws a turning cube, the interface over it and the
   same interface on a face of the cube, on one device. A test runs it offscreen.
 - The crate's `reach-forbid` states the edge it may not grow.
