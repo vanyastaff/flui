@@ -111,6 +111,30 @@ impl fmt::Display for BackendFailure {
     }
 }
 
+/// One device limit the adapter offers less of than the engine asks for:
+/// the device gets the adapter's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct LimitReduction {
+    /// The limit, by the name of its `wgpu::Limits` field.
+    pub limit: &'static str,
+    /// What the engine asks for.
+    pub wanted: u64,
+    /// What the adapter offers, and the device gets: lower than
+    /// [`wanted`](Self::wanted) for a maximum, higher for an alignment.
+    pub granted: u64,
+}
+
+impl fmt::Display for LimitReduction {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} {} (wanted {})",
+            self.limit, self.granted, self.wanted
+        )
+    }
+}
+
 /// Why no device replaced a lost one ([`Error::DeviceRequestRefused`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -404,7 +428,7 @@ pub enum Error {
     #[error("the application's GPU device lacks what the engine draws with: {}", missing.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
     HostDeviceLimits {
         /// Each limit the device has less of, with what the engine needs.
-        missing: Vec<crate::device::LimitReduction>,
+        missing: Vec<LimitReduction>,
     },
     /// The caller tried to open another frame before finishing the active one.
     #[error("a frame is already active on this device domain")]

@@ -22,8 +22,8 @@ const READ_OPAQUE: u32 = 512u;
 const READ_RANGED: u32 = 1024u;
 // The number of the draw's blend mode, where a pipeline of two sources draws it.
 const READ_MODE_SHIFT: u32 = 11u;
-// The share of the level after `READ_LEVEL_MASK`'s, in 1/65536.
-const READ_SHARE_SHIFT: u32 = 16u;
+// The share of the level after `READ_LEVEL_MASK`'s, in 1/4096.
+const READ_SHARE_SHIFT: u32 = 20u;
 
 const KERNEL_BILINEAR: u32 = 0u;
 const KERNEL_NEAREST: u32 = 1u;
@@ -34,7 +34,7 @@ fn read_kernel(read: u32) -> u32 {
 }
 
 fn read_share(read: u32) -> f32 {
-    return f32(read >> READ_SHARE_SHIFT) / 65536.0;
+    return f32(read >> READ_SHARE_SHIFT) / 4096.0;
 }
 
 // The points of a pixel's footprint: `count` of them, `step` apart about the pixel's own.
@@ -121,10 +121,10 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
 }
 
 fn folded_image(in: VertexOutput) -> vec4<f32> {
-    return fold_clip(sampledImage(in), in);
+    return fold_coverage(sampledImage(in), in);
 }
 
 // As `folded_image`, of an image held to 1.0 (`folded_entry_point`, `pipelines/variants.rs`).
 fn folded_image_within_one(in: VertexOutput) -> vec4<f32> {
-    return fold_clip(min(sampledImage(in), vec4<f32>(1.0)), in);
+    return fold_coverage(min(sampledImage(in), vec4<f32>(1.0)), in);
 }

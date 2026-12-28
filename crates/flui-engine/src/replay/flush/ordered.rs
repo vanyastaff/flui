@@ -896,9 +896,10 @@ fn check_coverage_blends(
     for run in &segment.runs {
         let antialiased = run.is_cut_smoothly();
         match &run.kind {
-            DrawRun::CachedImage(range) if antialiased => {
+            DrawRun::CachedImage(range) => {
                 for draw in &segment.cached_images[range.clone()] {
-                    check(draw.mode, needs_portable(device, draw.mode))?;
+                    let is_partial = antialiased || draw.instance.has_smooth_sides();
+                    check(draw.mode, is_partial && needs_portable(device, draw.mode))?;
                 }
             }
             DrawRun::Tess(range) if antialiased => {

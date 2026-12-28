@@ -299,7 +299,7 @@ impl LineKeys {
             Some(None) => (from, x),
             None => (
                 TextPosition::downstream(step_in_text(
-                    &controller.shared_text(),
+                    controller.value().as_str(),
                     from.offset,
                     forward,
                 )),
@@ -333,8 +333,9 @@ impl LineKeys {
             .with_layout(controller, |editable| editable.line_range_at(caret))
             .flatten()
             .unwrap_or_else(|| {
-                let text = controller.shared_text();
-                line_start(&text, caret.offset)..line_break_after(&text, caret.offset)
+                let text = controller.value();
+                line_start(text.as_str(), caret.offset)
+                    ..line_break_after(text.as_str(), caret.offset)
             });
         if forward && !line.is_empty() {
             // Upstream keeps the caret at the end of a wrapped line, whose
@@ -352,12 +353,13 @@ impl LineKeys {
         controller: &TextEditingController,
         ask: impl FnOnce(&RenderEditable) -> R,
     ) -> Option<R> {
-        let text = controller.shared_text();
+        let text = controller.value();
         with_editable_global(
             self.pipeline.as_ref()?,
             &self.inner_anchor,
             |editable, _| {
-                (editable.has_layout() && *editable.plain_text() == *text).then(|| ask(editable))
+                (editable.has_layout() && *editable.plain_text() == *text.as_str())
+                    .then(|| ask(editable))
             },
         )
     }
@@ -385,15 +387,15 @@ fn next_paragraph_end(
     forward: bool,
     extend: bool,
 ) -> TextPosition {
-    let text = controller.shared_text();
+    let text = controller.value();
     let selection = controller.selection();
     let from = match (extend || selection.is_empty(), forward) {
-        (true, true) => next_grapheme_boundary(&text, controller.caret_byte_offset()),
-        (true, false) => previous_grapheme_boundary(&text, controller.caret_byte_offset()),
+        (true, true) => next_grapheme_boundary(text.as_str(), controller.caret_byte_offset()),
+        (true, false) => previous_grapheme_boundary(text.as_str(), controller.caret_byte_offset()),
         (false, true) => selection.end,
         (false, false) => selection.start,
     };
-    TextPosition::downstream(paragraph_end(&text, from, forward))
+    TextPosition::downstream(paragraph_end(text.as_str(), from, forward))
 }
 
 fn text_end(controller: &TextEditingController, forward: bool) -> TextPosition {

@@ -1,5 +1,6 @@
 mod editable;
 mod icon;
+mod inline_children;
 mod leaders;
 mod paragraph;
 mod runs;

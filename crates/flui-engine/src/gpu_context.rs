@@ -263,11 +263,15 @@ impl GpuContext {
     /// # Errors
     /// [`Error`] when no GPU adapter or device is available.
     pub(crate) async fn offscreen(wanted_features: wgpu::Features) -> Result<Self> {
+        Self::windowless(DeviceRecipe::offscreen(wanted_features)).await
+    }
+
+    /// [`Self::offscreen`] by `recipe`, one of the offscreen ones.
+    pub(crate) async fn windowless(recipe: DeviceRecipe) -> Result<Self> {
         #[cfg(test)]
         INSTANCES_CREATED.with(|created| created.set(created.get() + 1));
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let recipe = DeviceRecipe::Offscreen(wanted_features);
         let (adapter, device, queue) = recipe.request(&instance, None).await?;
         Ok(Self::from_device(instance, adapter, device, queue, recipe))
     }

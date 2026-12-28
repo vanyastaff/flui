@@ -2,20 +2,13 @@
 //! [`Animation`] around its child.
 
 use flui_foundation::CreationSite;
-use flui_view::LifecycleContext;
 use std::rc::Rc;
 
-use flui_animation::{Animation, ProxyAnimation};
+use flui_animation::Animation;
 use flui_objects::{DecorationPosition, RenderAnimatedDecoratedBox};
 use flui_painting::styling::BoxDecoration;
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::prelude::{BuildContext, StatefulView};
-use flui_view::{
-    BoxedView, IntoView, RenderObjectContext, RenderView, ViewExt, ViewState, impl_render_view,
-};
-
-use super::proxy_slot::ProxySlot;
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Paints the [`BoxDecoration`] an [`Animation`] currently holds behind (or,
 /// with [`foreground`](Self::foreground), over) its child.
@@ -42,12 +35,11 @@ use super::proxy_slot::ProxySlot;
 /// let card = DecoratedBoxTransition::new(decoration, Text::new("hi"));
 /// controller.forward(); // the card darkens and rounds its corners
 /// ```
-#[derive(Clone, StatefulView)]
+#[derive(Clone)]
 pub struct DecoratedBoxTransition {
     decoration: Rc<dyn Animation<BoxDecoration>>,
     position: DecorationPosition,
-    child: BoxedView,
-    #[view(site)]
+    child: Child,
     site: CreationSite,
 }
 
@@ -59,7 +51,7 @@ impl DecoratedBoxTransition {
         Self {
             decoration,
             position: DecorationPosition::Background,
-            child: child.into_view().boxed(),
+            child: Child::some(child.into_view()),
             site: CreationSite::here(),
         }
     }
@@ -81,82 +73,19 @@ impl std::fmt::Debug for DecoratedBoxTransition {
     }
 }
 
-/// State for [`DecoratedBoxTransition`]: the proxy the render object listens
-/// to, kept across rebuilds so a new `decoration` retargets it in place.
-#[derive(Debug)]
-pub struct DecoratedBoxTransitionState {
-    decoration: ProxySlot<BoxDecoration>,
-}
-
-impl ViewState<DecoratedBoxTransition> for DecoratedBoxTransitionState {
-    fn build(&self, view: &DecoratedBoxTransition, _ctx: &dyn BuildContext) -> impl IntoView {
-        AnimatedDecoratedBoxView {
-            decoration: self.decoration.proxy(),
-            position: view.position,
-            child: view.child.clone(),
-        }
-    }
-
-    fn did_update_view(
-        &mut self,
-        _old_view: &DecoratedBoxTransition,
-        new_view: &DecoratedBoxTransition,
-    ) {
-        self.decoration.retarget(&new_view.decoration);
-    }
-}
-
-impl StatefulView for DecoratedBoxTransition {
-    type State = DecoratedBoxTransitionState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        DecoratedBoxTransitionState {
-            decoration: ProxySlot::new(&self.decoration),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct AnimatedDecoratedBoxView {
-    decoration: ProxyAnimation<BoxDecoration>,
-    position: DecorationPosition,
-    child: BoxedView,
-}
-
-impl std::fmt::Debug for AnimatedDecoratedBoxView {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("AnimatedDecoratedBoxView")
-            .field("position", &self.position)
-            .finish_non_exhaustive()
-    }
-}
-
-impl RenderView for AnimatedDecoratedBoxView {
+impl ConfiguredView for DecoratedBoxTransition {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnimatedDecoratedBox;
+    type Render = RenderAnimatedDecoratedBox;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut node = RenderAnimatedDecoratedBox::new(self.decoration.clone());
-        let _ = node.set_position(self.position);
-        node
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        render_object.set_position(self.position)
+        _shown: Option<&RenderAnimatedDecoratedBox>,
+    ) -> RenderAnimatedDecoratedBox {
+        RenderAnimatedDecoratedBox::new(Rc::clone(&self.decoration)).with_position(self.position)
     }
 
-    fn has_children(&self) -> bool {
-        true
-    }
-
-    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
-        visitor(&self.child);
-    }
+    flui_view::single_child_view_children!();
 }
 
-impl_render_view!(AnimatedDecoratedBoxView);
+impl_render_view!(DecoratedBoxTransition, site = site);

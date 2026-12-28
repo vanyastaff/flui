@@ -24,19 +24,32 @@ pub(crate) enum DeviceRecipe {
     Probed(Attempt),
     /// wgpu's default device plus whichever of these features the adapter
     /// offers: offscreen contexts.
-    Offscreen(wgpu::Features),
+    Offscreen {
+        wanted_features: wgpu::Features,
+        /// Only an adapter that draws in software (lavapipe, WARP) will do: its frames do not
+        /// depend on the machine's graphics card, as goldens need.
+        in_software: bool,
+    },
     /// None: an application made the device and makes the next one
     /// ([`HostDevice`](crate::device::HostDevice)).
     HostDevice,
 }
 
 impl DeviceRecipe {
+    /// An offscreen context's device, on the adapter wgpu prefers.
+    pub(crate) const fn offscreen(wanted_features: wgpu::Features) -> Self {
+        Self::Offscreen {
+            wanted_features,
+            in_software: false,
+        }
+    }
+
     /// The report of a device this recipe asked `adapter` for: `None` for an
     /// offscreen device or an application's, which no backend attempt chose.
     pub(crate) fn report(self, adapter: &wgpu::Adapter) -> Option<DeviceReport> {
         match self {
             Self::Probed(attempt) => Some(DeviceReport::from_adapter(attempt, adapter)),
-            Self::Offscreen(_) | Self::HostDevice => None,
+            Self::Offscreen { .. } | Self::HostDevice => None,
         }
     }
 
@@ -70,11 +83,14 @@ impl DeviceRecipe {
             Self::Probed(attempt) => {
                 crate::device::adapter::adapter_for(instance, attempt, surface).await
             }
-            Self::Offscreen(_) => instance
-                .request_adapter(&crate::device::adapter::trusted_adapter_options(
-                    wgpu::PowerPreference::HighPerformance,
-                    surface,
-                ))
+            Self::Offscreen { in_software, .. } => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    force_fallback_adapter: in_software,
+                    ..crate::device::adapter::trusted_adapter_options(
+                        wgpu::PowerPreference::HighPerformance,
+                        surface,
+                    )
+                })
                 .await
                 .map_err(Error::adapter_request),
             Self::HostDevice => Err(Self::not_the_engines()),
@@ -91,7 +107,9 @@ impl DeviceRecipe {
             Self::Probed(_) => crate::device::adapter::device_on(adapter)
                 .await
                 .map(|(_, device, queue)| (device, queue)),
-            Self::Offscreen(wanted_features) => offscreen_device(adapter, wanted_features).await,
+            Self::Offscreen {
+                wanted_features, ..
+            } => offscreen_device(adapter, wanted_features).await,
             Self::HostDevice => Err(Self::not_the_engines()),
         }
     }

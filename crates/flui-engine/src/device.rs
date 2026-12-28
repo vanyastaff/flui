@@ -39,11 +39,12 @@ pub(crate) mod worker;
 
 pub(crate) use render_target::RenderTarget;
 
+pub use crate::error::LimitReduction;
 pub use crate::gpu_context::GpuInit;
 pub use crate::gpu_context::probe::DeviceProbe;
 pub use backend::{BackendFailure, BackendRefusal, GpuBackend};
 pub use host_device::HostDevice;
 pub use recipe::GpuDevice;
-pub use report::{AdapterKind, DeviceReport, LimitReduction};
+pub use report::{AdapterKind, DeviceReport};
 pub use request::{DeviceHealth, DeviceRequestId, DeviceRetryStats, DeviceSnapshot, DeviceWaker};
 pub use watch::DeviceWatch;

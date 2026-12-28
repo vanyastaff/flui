@@ -64,6 +64,7 @@ mod cli_skills;
 mod cli_test;
 #[path = "cli_test_coverage.rs"]
 mod cli_test_coverage;
+mod cli_test_goldens;
 #[path = "cli_test_processes.rs"]
 mod cli_test_processes;
 #[path = "cli_test_watch.rs"]

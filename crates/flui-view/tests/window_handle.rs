@@ -1005,6 +1005,103 @@ fn a_laid_out_popup_is_asked_for_as_it_changes() {
     assert_eq!(shows(&submitted), [], "the tree holds no page of it");
 }
 
+/// A popup of a popup names it, and its anchor counts from that one's page. It waits for a page its
+/// parent does not have yet, and goes before its parent, whose owner hears last.
+///
+/// Red-check: leave the parent's corner out, ask for the child first, or close the parent first.
+#[test]
+fn a_popup_of_a_popup_stands_by_its_page() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let open = |name: &'static str| {
+        let heard = Rc::clone(&heard);
+        let popup = handle.open_popup(move |_| heard.borrow_mut().push(name));
+        popup.expect("the window shows popups")
+    };
+    let menu = open("menu");
+    let submenu = open("submenu").child_of(menu.id());
+    let (one, two) = (menu.id(), submenu.id());
+    let corners = |popup| {
+        let menu = popup == one;
+        Some(if menu {
+            Point::new(10.0, 30.0)
+        } else {
+            Point::new(130.0, 50.0)
+        })
+    };
+    submenu.follow_layout(page().at(Point::new(130.0, 50.0)));
+    source.show_laid_out(corners);
+    assert_eq!(popup_commands(&submitted), [], "its menu has no page");
+
+    menu.follow_layout(laid_out());
+    source.show_laid_out(corners);
+    let first = Some(PopupGeneration::FIRST);
+    assert_eq!(popup_commands(&submitted), [(one, first), (two, first)]);
+    let shown = submitted.borrow().last().cloned();
+    let Some(WindowCommand::Popup(PopupCommand::Show(shown))) = shown else {
+        panic!("the submenu was shown last");
+    };
+    assert_eq!(shown.parent, Some(one));
+    assert_eq!(shown.page.anchor, Rect::from_ltrb(0.0, -20.0, 50.0, 0.0));
+
+    submitted.borrow_mut().clear();
+    source.dismiss_popup(one, PopupDismissal::PressOutside);
+    assert_eq!(popup_commands(&submitted), [(two, None), (one, None)]);
+    assert_eq!(*heard.borrow(), ["submenu", "menu"]);
+
+    let (menu, submenu) = (open("menu"), open("submenu"));
+    let submenu = submenu.child_of(menu.id());
+    let (one, two) = (menu.id(), submenu.id());
+    menu.show(page()).expect("shown");
+    submenu.show(page()).expect("shown");
+    submitted.borrow_mut().clear();
+    drop(menu);
+    drop(submenu);
+    assert_eq!(popup_commands(&submitted), [(two, None), (one, None)]);
+
+    // One the window places says no place of its own, and counts from its menu too.
+    let (menu, submenu) = (open("menu"), open("submenu"));
+    let submenu = submenu.child_of(menu.id());
+    menu.follow_layout(laid_out());
+    submenu.follow_layout(page());
+    let one = menu.id();
+    source.show_laid_out(|popup| {
+        let (x, y) = if popup == one {
+            (10.0, 30.0)
+        } else {
+            (130.0, 50.0)
+        };
+        Some(Point::new(x, y))
+    });
+    let shown = submitted.borrow().last().cloned();
+    let Some(WindowCommand::Popup(PopupCommand::Show(shown))) = shown else {
+        panic!("the submenu was shown last");
+    };
+    assert_eq!(shown.page.anchor, Rect::from_ltrb(0.0, -20.0, 50.0, 0.0));
+}
+
+/// A popup stands on one opened before it, so none stands on itself, whatever
+/// is between.
+#[test]
+fn a_popup_stands_on_an_older_one() {
+    let (source, handle) = mount(Some(StubControl::default()));
+    let (_source, handle) = (source.expect("source"), handle.expect("window"));
+    let open = || handle.open_popup(|_| {}).expect("the window shows popups");
+    let refused = |popup: WindowPopup, parent| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| popup.child_of(parent))).is_err()
+    };
+    let (older, newer) = (open(), open());
+    let itself = older.id();
+    assert!(refused(older, newer.id()));
+    let older = open();
+    assert_ne!(older.id(), itself);
+    let own = older.id();
+    assert!(refused(older, own));
+}
+
 /// The press a popup was opened by is named for as long as that popup stands. One shown again after
 /// its page had no area is a new one to the window system, which refuses a press it answered.
 ///

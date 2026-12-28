@@ -9,15 +9,14 @@ use flui_animation::Animation;
 use flui_foundation::Subscription;
 use flui_foundation::panic::FirstPanic;
 use flui_layer::{BlurTrack, MotionTrack, TrackTime};
+use flui_painting::styling::BoxDecoration;
 
 use super::Watches;
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
 
 /// A value a render object may read off an animation.
-///
-/// Its [`Default`] stands in while an animation has given no usable value yet.
-pub trait Sampled: Clone + PartialEq + Default + 'static {
+pub trait Sampled: Clone + PartialEq + 'static {
     /// Whether the render object can show this value. One that is not usable is passed over, and
     /// the last usable one stays.
     fn is_usable(&self) -> bool;
@@ -26,6 +25,19 @@ pub trait Sampled: Clone + PartialEq + Default + 'static {
 impl Sampled for f64 {
     fn is_usable(&self) -> bool {
         self.is_finite()
+    }
+}
+
+impl Sampled for BoxDecoration {
+    fn is_usable(&self) -> bool {
+        true
+    }
+}
+
+/// `None` is a value to show: that there is nothing.
+impl<V: Sampled> Sampled for Option<V> {
+    fn is_usable(&self) -> bool {
+        self.as_ref().is_none_or(V::is_usable)
     }
 }
 
@@ -111,9 +123,12 @@ pub struct Tracked<V: Sampled, T = Infallible> {
 
 impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     /// `source`, to be read and listened to from the mount of its configuration on. Until then its
-    /// value is the [`Default`].
+    /// value is the [`Default`], and it stays that where the animation gives no usable one.
     #[must_use]
-    pub fn new(source: Rc<dyn Animation<V>>) -> Self {
+    pub fn new(source: Rc<dyn Animation<V>>) -> Self
+    where
+        V: Default,
+    {
         Self {
             source,
             value: V::default(),

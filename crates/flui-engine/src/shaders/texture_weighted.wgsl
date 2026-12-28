@@ -8,6 +8,6 @@ fn weightedBlendMode(in: VertexOutput) -> u32 {
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     var shaded: ShadedFragment;
     shaded.color = sampledImage(in);
-    shaded.coverage = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
+    shaded.coverage = imageCoverage(in, in.position.xy);
     return shaded;
 }

@@ -83,8 +83,8 @@ second time is one box around all it held. WebRender's `AlphaBatchList` looks ba
 
 A draw carries its scissor and the slot it names, so two runs join when the form of each
 (`RecordedRun::form`, ADR-0489) is `Unclipped`, `Scissor` or `Slot` (`cut_alike`). The joined run keeps
-the chain of a draw with a slot, which tells a pass to ask its draws for theirs. A shadow has no slot,
-and a run of the form `Mask` reads one through a binding, so those join only under their own chain.
+the chain of a draw with a slot, which tells a pass to ask its draws for theirs. A run of the form
+`Mask` reads one through a binding, so it joins only under its own chain.
 
 ### §3 The early-Z pass draws the runs as they lie
 
