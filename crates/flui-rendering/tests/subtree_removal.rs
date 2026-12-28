@@ -652,6 +652,7 @@ fn a_freed_render_object_finds_its_pipeline_not_borrowed() {
     };
     let refused = cell.with(|_| free());
     assert_eq!((refused, left.get()), (0, None), "it waits");
+    assert_eq!(cell.retired_count(), 1);
     assert_eq!((free(), left.get()), (1, Some(2)));
 }
 

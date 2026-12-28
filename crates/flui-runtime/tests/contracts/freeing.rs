@@ -654,8 +654,13 @@ fn a_portion_of_time_reads_its_clock_every_64_values() {
     shown.clear();
     assert!(pump(&mut runtime, &mut ScriptedSink::always_presents()));
     assert_eq!(destroyed.get(), 0, "64 of the 100 elements");
-    let portions = std::iter::from_fn(|| runtime.has_retired().then(|| runtime.free_retired()));
-    assert_eq!(portions.count(), 3, "36 and 64 more of the render objects");
+    let portions: Vec<_> =
+        std::iter::from_fn(|| runtime.has_retired().then(|| runtime.free_retired())).collect();
+    assert_eq!(
+        portions,
+        [Freed::Waiting, Freed::Waiting, Freed::All],
+        "36 and 64 more of the render objects"
+    );
     assert_eq!(destroyed.get(), 100);
 }
 
@@ -785,4 +790,28 @@ fn a_close_destroys_what_earlier_portions_left() {
     assert_eq!(destroyed.get(), 0);
     assert!(runtime.close_presentation_entered(runtime.presentation_id()));
     assert_eq!(destroyed.get(), 3);
+}
+
+/// The owner names the runtimes whose trees left something, and no other.
+#[test]
+fn the_owner_names_the_runtimes_that_have_something_to_free() {
+    use flui_runtime::owner::OwnerHost;
+
+    let owner = OwnerHost::new();
+    let install = |runtime: UiRuntime| {
+        let prepared = owner.prepare_runtime(runtime);
+        let address = owner.publication(prepared).expect("publish it").commit();
+        address.ui_runtime_id
+    };
+    let (kept, _) = counted(1);
+    install(runtime(&kept));
+    assert_eq!(owner.runtimes_to_free(), Ok(Vec::new()));
+
+    let (shown, _) = counted(1);
+    let mut leaves = runtime(&shown);
+    leaves.set_free_budget(values(1));
+    shown.clear();
+    assert!(pump(&mut leaves, &mut ScriptedSink::always_presents()));
+    let leaves = install(leaves);
+    assert_eq!(owner.runtimes_to_free(), Ok(vec![leaves]));
 }
