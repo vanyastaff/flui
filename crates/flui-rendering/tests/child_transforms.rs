@@ -28,7 +28,7 @@ use flui_rendering::{
     context::{
         BoxLayoutContext, PaintAnchor, PaintContext, SliverHitTestContext, SliverLayoutContext,
     },
-    input_regions::{InputRegionKind, InputRegionSink},
+    input_regions::{InputRegion, InputRegionKind, InputRegionSink},
     layout::Mounted,
     parent_data::{BoxParentData, SliverParentData},
     pipeline::PipelineOwner,
@@ -302,7 +302,7 @@ impl Rig {
         self.owner
             .input_regions()
             .iter()
-            .map(|region| region.rect())
+            .map(InputRegion::rect)
             .collect()
     }
 

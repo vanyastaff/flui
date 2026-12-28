@@ -969,8 +969,8 @@ impl PipelineOwner {
                 let slot = match transform {
                     None => ChildSlot {
                         origin,
-                        space,
                         offset_override,
+                        space,
                         anchor,
                     },
                     Some(transform) => {
