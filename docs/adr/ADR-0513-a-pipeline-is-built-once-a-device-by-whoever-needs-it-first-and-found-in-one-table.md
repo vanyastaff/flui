@@ -4,7 +4,7 @@
 - **Date:** 2026-12-24
 - **Revised:** 2026-12-24: §1 names a pipeline's shaders and not their modules, which are compiled where a pipeline
   is created from the text, and §4 what is saved on Direct3D 12 as well (ADR-0519); §1 makes a pipeline layout with
-  the first pipeline over it
+  the first pipeline over it; 2026-12-28: §4 warms an adapter that is the processor with the likely list alone
 - **Supersedes:**
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   §1 for who builds a registered program's pipelines, and when, only; §3 in full (the first set);
@@ -204,6 +204,11 @@ impl PipelineWarmup {
   and arcs. The last list holds the rest of the key space in ADR-0456 §6's order. Every format's likely list
   goes before any format's rest. The order is a judgement, which costs only time: a frame that needs an
   entry out of turn builds it.
+- **An adapter that is the processor** (`wgpu::DeviceType::Cpu`: lavapipe, WARP) **is warmed with the programs and the
+  likely list alone** (`WarmUpExtent`), and a frame builds the others it draws with. There the warm-up compiles on the
+  cores that rasterise the frames, and keeps the code in the process: on lavapipe (4 cores, 2026-12-28) a test that
+  builds one format's key space takes 14 s and 1.36 GB, and one that builds the likely list on two devices 0.5 s and
+  0.22 GB. A device on hardware gets the whole key space: no run has shown there what it costs a frame or the memory.
 - **Threads live while there is work.** An order starts as many as the entries left and the machine allow:
   every core but one, up to eight, for the first two lists, and a quarter of the cores, up to four, for the
   rest; one on OpenGL, whose context is current on one thread at a time. A thread that builds an entry of
@@ -330,6 +335,8 @@ are not walked, and an empty queue answers without an allocation.
   `an_urgent_order_waits_for_no_busy_thread`, `a_program_is_queued_once_however_often_the_list_changes`,
   `a_panic_in_a_build_costs_that_entry_alone`, `a_refusal_costs_the_sets_that_may_hold_it`,
   `a_refused_object_leaves_no_key_behind`, `a_format_no_slot_draws_leaves_the_queue`,
+  `a_software_adapter_is_warmed_with_the_likely_alone`,
+  `a_processors_warm_up_builds_the_likely_pipelines_alone`,
   `a_dropped_warm_up_builds_nothing_more`, `a_lost_device_is_ordered_no_pipelines`,
   `a_lost_device_ends_the_threads_with_the_queue_as_it_is`,
   `a_cache_loaded_after_a_registration_is_the_warm_ups`,

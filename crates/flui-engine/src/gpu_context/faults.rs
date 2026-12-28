@@ -214,10 +214,21 @@ impl GpuContext {
         self.warmup = None;
     }
 
-    /// Orders what a window drawing in `format` would, and waits until the
+    /// Has the warm-up build every pipeline of what is ordered from now on, on an adapter whose
+    /// own extent is the likely ones as well.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn warm_the_whole_key_space(&mut self) {
+        self.warm_up_extent = crate::gpu_context::pipeline_warmup::WarmUpExtent::KeySpace;
+        if let Some(warmup) = self.warmup.as_mut() {
+            warmup.cover_the_key_space();
+        }
+    }
+
+    /// Orders every pipeline a window drawing in `format` can ask for, and waits until the
     /// warm-up has built it.
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn warm_every_key(&mut self, format: wgpu::TextureFormat) {
+        self.warm_the_whole_key_space();
         self.order([crate::gpu_context::pipeline_warmup::Order::Frames(format)]);
         self.finish_warmup();
     }
