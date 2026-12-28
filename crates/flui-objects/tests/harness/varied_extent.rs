@@ -1624,19 +1624,20 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         !run.owner().is_layout_poisoned(list_id),
         "a failed walk at the same offset: precondition, laid out"
     );
-    assert_eq!(
-        item_offset(&run, 6_000),
-        list_scroll_offset(&run),
-        "a failed walk at the same offset: row 6,000 stays on top"
+    // The correction leaves a fraction, and the viewport stands on the nearest whole pixel.
+    let from_the_top = item_offset(&run, 6_000) - list_scroll_offset(&run);
+    assert!(
+        from_the_top.abs() <= 0.5,
+        "a failed walk at the same offset: row 6,000 stays on top, {from_the_top} from it"
     );
 
     let (mut run, refusing) = failed_walk();
     refusing.set(false);
     scroll_to(&mut run, 300_020.0);
-    assert_eq!(
-        list_scroll_offset(&run) - item_offset(&run, 6_000),
-        20.0,
-        "a failed walk, then an offset inside the row: 20 px into row 6,000"
+    let into_the_row = list_scroll_offset(&run) - item_offset(&run, 6_000);
+    assert!(
+        (into_the_row - 20.0).abs() <= 0.5,
+        "a failed walk, then an offset inside the row: {into_the_row} px into row 6,000, not 20"
     );
 
     let (mut run, _refusing) = failed_walk();
@@ -1685,10 +1686,10 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         !run.owner().is_layout_poisoned(list_id),
         "a failure after the walk: precondition, laid out"
     );
-    assert_eq!(
-        item_offset(&run, 12_000),
-        list_scroll_offset(&run),
-        "a failure after the walk: row 12,000 stays on top"
+    let from_the_top = item_offset(&run, 12_000) - list_scroll_offset(&run);
+    assert!(
+        from_the_top.abs() <= 0.5,
+        "a failure after the walk: row 12,000 stays on top, {from_the_top} from it"
     );
 
     // The same correction returned by a walk that succeeded, in a pass the viewport lays out
@@ -1972,7 +1973,7 @@ fn stopped_pass_keeps_the_row_a_jump_showed(rule: &str, extents: Extents) {
     for when in ["the pass that returned it", "the next frame"] {
         let apart = (list_scroll_offset(&run) - item_offset(&run, 6_000)).abs();
         assert!(
-            apart < 1e-6,
+            apart <= 0.5,
             "{rule}, {when}: row 6,000 is on top, and it is {apart} px away"
         );
         assert_eq!(

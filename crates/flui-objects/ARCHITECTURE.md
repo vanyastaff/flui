@@ -273,6 +273,18 @@ destroyed under the same `FirstPanic` containment (ADR-0281 §3).
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
 cover the three viewport types, competing failures, stale callbacks and recovery.
 
+### A viewport lays out at a whole device pixel of its offset
+
+Every viewport reads its offset through `ScrollRange::layout_pixels`
+(`src/sliver/viewport/core.rs`, ADR-0425 §6): content moves by whole device
+pixels, so a row keeps its device height and the engine replays its recording,
+while the offset, its metrics and the physics stay exact. An end of the range is
+laid out as it is, so the last row meets the viewport's end. A row's place on
+screen and the exact offset differ by up to half a device pixel, which a reveal
+does not count in yet ([gaps](../../docs/gaps.md)).
+`harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` covers the
+three viewport types at four ratios.
+
 ### A viewport is a repaint boundary
 
 `RenderViewport`, `RenderShrinkWrappingViewport` and `RenderSingleChildViewport`

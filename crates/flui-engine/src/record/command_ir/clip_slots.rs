@@ -108,7 +108,7 @@ impl DrawSegment {
                 let (name, form) = match cut {
                     Cut::By(None) => (SlotName::NONE, ClipForm::Scissor),
                     Cut::By(Some(shape)) => {
-                        let names = self.names_of(&shapes, |at| at == shape)?;
+                        let names = self.names_of(&kind, &shapes, |at| at == shape)?;
                         (names[shape], ClipForm::Slot)
                     }
                     Cut::BySeveral => return None,
@@ -133,18 +133,20 @@ impl DrawSegment {
         if drawn.len() != run.range().len() {
             return None;
         }
-        // A single shape cuts the run, or its draws would not be asked.
-        let mut cuts: SmallVec<[bool; 2]> = smallvec![shapes.len() == 1; shapes.len()];
-        if shapes.len() > 1 {
-            for &ink in drawn {
-                match what_cuts(shapes, ink) {
-                    Cut::By(None) => {}
-                    Cut::By(Some(shape)) => cuts[shape] = true,
-                    Cut::BySeveral => return None,
-                }
+        let mut cuts: SmallVec<[bool; 2]> = smallvec![false; shapes.len()];
+        for &ink in drawn {
+            match what_cuts(shapes, ink) {
+                Cut::By(None) => {}
+                Cut::By(Some(shape)) => cuts[shape] = true,
+                Cut::BySeveral => return None,
             }
         }
-        let names = self.names_of(shapes, |shape| cuts[shape])?;
+        // The box around the draws met an edge that none of them does.
+        if !cuts.contains(&true) {
+            self.name_slots(run, |_| SlotName::NONE);
+            return Some(ClipForm::Scissor);
+        }
+        let names = self.names_of(run, shapes, |shape| cuts[shape])?;
         self.name_slots(run, |at| match what_cuts(shapes, drawn[at]) {
             Cut::By(Some(shape)) => names[shape],
             Cut::By(None) | Cut::BySeveral => SlotName::NONE,
@@ -152,13 +154,22 @@ impl DrawSegment {
         Some(ClipForm::Slot)
     }
 
-    /// Each of `shapes` with its entry of the table, and no entry for one that does not
+    /// Each of `shapes` with its entry of the table, where the draws of `run` name one and do not
+    /// hold the slot itself, and none for one that does not
     /// `cut`; `None`, with the table as it was, where it has no room for them.
     fn names_of(
         &mut self,
+        run: &DrawRun,
         shapes: &[ClipSlot],
         cut: impl Fn(usize) -> bool,
     ) -> Option<SmallVec<[SlotName; 2]>> {
+        let by_value = matches!(
+            run,
+            DrawRun::Tess(_)
+                | DrawRun::ResidentMesh(_)
+                | DrawRun::PathTiles(_)
+                | DrawRun::ShaderFill(_)
+        );
         let held = self.clip_table.len();
         let names = shapes
             .iter()
@@ -167,7 +178,11 @@ impl DrawSegment {
                 if !cut(at) {
                     return Some(SlotName::NONE);
                 }
-                let id = self.clip_table.intern(slot)?;
+                let id = if by_value {
+                    0
+                } else {
+                    self.clip_table.intern(slot)?
+                };
                 Some(SlotName { id, slot })
             })
             .collect::<Option<_>>();
@@ -261,7 +276,7 @@ impl DrawSegment {
     }
 }
 
-/// A slot and its entry of the clip table, 0 for no slot.
+/// A slot and its entry of the clip table, 0 for no slot and for draws that hold the slot itself.
 #[derive(Clone, Copy)]
 struct SlotName {
     id: u32,
