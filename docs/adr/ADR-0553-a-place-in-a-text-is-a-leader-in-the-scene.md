@@ -176,6 +176,7 @@ time it hears of a move does not converge, and is reported as any window that ne
 debug build the report names the line that minted the anchor, which `TextAnchor` keeps there, and not
 the window alone. A mounted text scrolled out of view keeps its geometry, since a paint keeps a
 subtree that holds a leader, and `clip` says that nothing of it shows.
+
 `LeaderGeometry` stays the `Copy` value its readers take. The watch holds the parts beside it, in
 `LeaderWatch::parts()`, and compares both.
 
