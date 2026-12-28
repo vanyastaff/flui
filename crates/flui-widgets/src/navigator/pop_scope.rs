@@ -221,9 +221,21 @@ impl PopEntryRegistry {
                 .any(|part| part.registry.any_vetoes())
     }
 
-    /// Tell a pop attempt's outcome to every registered scope, those of the
-    /// parts shown first. Each runs though an earlier one panicked: `failure`
-    /// holds the first panic.
+    /// This page's scopes and those of the parts it shows now, inner ones first:
+    /// who hears a pop of it, whatever a callback that hears it shows then.
+    pub(crate) fn hearers(&self) -> Vec<Self> {
+        let parts = self.shown_parts();
+        let mut hearers: Vec<Self> = parts
+            .iter()
+            .flat_map(|part| part.registry.hearers())
+            .collect();
+        hearers.push(self.clone());
+        hearers
+    }
+
+    /// Tell a pop attempt's outcome to every scope registered here, and to none
+    /// of the parts. Each runs though an earlier one panicked: `failure` holds
+    /// the first panic.
     pub(crate) fn notify_pop_invoked(
         &self,
         outcome: PopOutcome,
@@ -232,11 +244,6 @@ impl PopEntryRegistry {
     ) {
         // Clone out so a callback may mount/unmount scopes without a second borrow.
         let entries = self.entries.borrow().clone();
-        let parts = self.shown_parts();
-        for part in &parts {
-            part.registry.notify_pop_invoked(outcome, result, failure);
-        }
-        failure.retire(parts);
         for entry in &entries {
             let callback = entry.on_pop_invoked.borrow().clone();
             if let Some(callback) = callback {

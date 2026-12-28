@@ -151,7 +151,9 @@ pub(crate) fn tell(
     failure: &mut FirstPanic,
 ) {
     {
-        let _hearing: Vec<_> = pages.iter().map(PopEntryRegistry::hear).collect();
+        // A page and its parts hear under one mark.
+        let unmarked = pages.iter().filter(|page| !page.is_hearing());
+        let _hearing: Vec<_> = unmarked.map(PopEntryRegistry::hear).collect();
         for page in pages {
             page.notify_pop_invoked(outcome, value.map(AnyResult::as_any), failure);
         }

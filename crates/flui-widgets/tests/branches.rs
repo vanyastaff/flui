@@ -155,6 +155,7 @@ struct Seen {
     pages: RefCell<BTreeMap<String, Vec<PageHandle>>>,
     /// The navigator the tabs' shell is on.
     outer: RefCell<Option<NavigatorHandle>>,
+    tabs_page: RefCell<Option<PageHandle>>,
     /// The location the tabs' shell was last built from.
     shell: RefCell<Option<String>>,
     /// The locations the guard refuses.
@@ -383,6 +384,7 @@ impl App {
                 AppRoute::Settings(_) => pages(&built, "settings"),
                 AppRoute::Tabs(_) => {
                     *built.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
+                    *built.tabs_page.borrow_mut() = PageHandle::of(ctx);
                     *built.shell.borrow_mut() = Some(route.to_path().to_string());
                     let seen = Rc::clone(&built);
                     let rebuild = built.rebuild() as Rc<dyn ValueListenable<u32>>;

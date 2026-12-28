@@ -238,8 +238,8 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>> {
-        let (_, top) = self.ends_of(route)?;
-        self.claim(top.key)
+        let (bottom, _) = self.ends_of(route)?;
+        self.claim(bottom.key)
     }
 
     fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {

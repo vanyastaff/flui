@@ -647,3 +647,43 @@ fn branches_take_a_new_page_function_to_their_shells() {
     app.go("/");
     assert_eq!(app.shells(), ["/"]);
 }
+
+/// A page that switches the branch as it hears a refusal leaves the rest of the
+/// telling to the shell that refused: the one it brought back was not asked.
+#[test]
+fn a_refusal_is_told_to_the_shell_that_refused() {
+    for keeps in [false, true] {
+        let _keeping = Keeping::set(keeps);
+        let mut app = App::open(&["/about", "/"]);
+        app.seen.vetoes.borrow_mut().push("search");
+        app.push("/search");
+        let router = app.router();
+        *app.seen.leaves.borrow_mut() = Some(Box::new(move || {
+            router.push(at("/")).expect("an edit");
+        }));
+        app.seen.shells_told.take();
+        assert!(app.back(), "{keeps}");
+        assert_eq!(app.current(), ["feed/"], "{keeps}");
+        let told = app.seen.shells_told.take();
+        let refused = [("search".to_owned(), PopOutcome::Refused, None)];
+        assert_eq!(told, refused, "{keeps}");
+    }
+}
+
+/// A shell dismissed with several entries hands the value to the one whose type
+/// it was checked against, its first.
+#[test]
+fn a_dismissed_shell_answers_for_its_first_entry() {
+    for keeps in [false, true] {
+        let _keeping = Keeping::set(keeps);
+        let mut app = App::open(&["/about"]);
+        let first = app.push_for_result("/user/7");
+        let second = app.push_for_result("/user/3");
+        let shell = app.seen.tabs_page.borrow().clone().expect("the shell");
+        assert_eq!(shell.dismiss_with(4_u32), Ok(true), "{keeps}");
+        app.settle();
+        assert_eq!(app.stack(), ["/about"], "{keeps}");
+        assert_eq!(resolved(first), Poll::Ready(Some(4)), "{keeps}");
+        assert_eq!(resolved(second), Poll::Ready(None), "{keeps}");
+    }
+}

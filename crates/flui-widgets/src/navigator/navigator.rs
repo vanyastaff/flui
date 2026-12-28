@@ -572,6 +572,7 @@ impl NavigatorShared {
             .iter()
             .filter_map(|(inner, page)| inner.route_scopes(*page))
             .chain(modal.map(|modal| modal.scopes().clone()))
+            .flat_map(|scopes| scopes.hearers())
             .collect()
     }
 

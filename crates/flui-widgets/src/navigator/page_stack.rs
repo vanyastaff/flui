@@ -38,8 +38,9 @@ pub(crate) trait PageStack {
     /// that is no page of this stack.
     fn result_type(&self, route: RouteId) -> Option<ResultType>;
 
-    /// Take the result of the entry that leaves with the page `route`; `None`
-    /// when nobody waits for one. Runs no code of the application.
+    /// Take the result of the entry whose type [`result_type`](Self::result_type)
+    /// answers, as the page `route` leaves; `None` when nobody waits for
+    /// one. Runs no code of the application.
     fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>>;
 
     /// The pages inside `route`, innermost first, that leave with it: the ones

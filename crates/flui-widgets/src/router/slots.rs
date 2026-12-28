@@ -244,6 +244,7 @@ impl<R: Routable> RouterShared<R> {
         pages
             .filter_map(scopes_of)
             .chain(self.top_shell_scopes(depth))
+            .flat_map(|scopes| scopes.hearers())
             .collect()
     }
 
