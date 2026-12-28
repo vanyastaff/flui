@@ -19,9 +19,9 @@ fn render_id(index: u32) -> RenderId {
     RenderId::fixture(
         index,
         flui_foundation::generation::Count::try_from(
-            core::num::NonZeroU32::new(5).expect("fixture generation is non-zero"),
+            core::num::NonZeroU32::new(5).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     )
 }
 

@@ -1524,9 +1524,9 @@ mod tests {
         flui_foundation::RenderId::fixture(
             index,
             flui_foundation::generation::Count::try_from(
-                core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+                core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
             )
-            .expect("a fixture generation leaves the reserved bit clear"),
+            .expect("a fixture count is within its width"),
         )
     }
     /// A window publishes one tree, so a request for another is not decoded.
@@ -2147,16 +2147,16 @@ mod tests {
         let recycled = flui_foundation::RenderId::fixture(
             7,
             flui_foundation::generation::Count::try_from(
-                core::num::NonZeroU32::new(4).expect("fixture generation is non-zero"),
+                core::num::NonZeroU32::new(4).expect("a fixture count is non-zero"),
             )
-            .expect("a fixture generation leaves the reserved bit clear"),
+            .expect("a fixture count is within its width"),
         );
         let first = flui_foundation::RenderId::fixture(
             7,
             flui_foundation::generation::Count::try_from(
-                core::num::NonZeroU32::new(3).expect("fixture generation is non-zero"),
+                core::num::NonZeroU32::new(3).expect("a fixture count is non-zero"),
             )
-            .expect("a fixture generation leaves the reserved bit clear"),
+            .expect("a fixture count is within its width"),
         );
         assert_ne!(
             AccessibilityNodeId::from(first),

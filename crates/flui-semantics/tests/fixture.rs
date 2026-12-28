@@ -15,14 +15,15 @@ use flui_semantics::{
     SemanticsOwner, SemanticsRegionId, TreeUpdate,
 };
 
-/// The render object that owns fixture node `index`, at generation `generation`.
-pub fn render_id(index: u32, generation: u32) -> RenderId {
+/// The render object that owns fixture node `index`, at count `count`: a fixture id, whose seal
+/// 0 no owner leases.
+pub fn render_id(index: u32, count: u32) -> RenderId {
     RenderId::fixture(
         index,
         flui_foundation::generation::Count::try_from(
-            NonZeroU32::new(generation).expect("a fixture generation is non-zero"),
+            NonZeroU32::new(count).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     )
 }
 

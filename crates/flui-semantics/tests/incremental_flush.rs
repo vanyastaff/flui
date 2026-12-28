@@ -32,9 +32,9 @@ fn node(index: u32, label: &str) -> SemanticsNode {
     let mut node = SemanticsNode::new().with_source_render_id(RenderId::fixture(
         index,
         flui_foundation::generation::Count::try_from(
-            core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+            core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     ));
     node.config_mut().set_label(label);
     node
@@ -1107,9 +1107,9 @@ fn relations_resolve_through_anchors_across_publication() {
         RenderId::fixture(
             index,
             flui_foundation::generation::Count::try_from(
-                core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+                core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
             )
-            .expect("a fixture generation leaves the reserved bit clear"),
+            .expect("a fixture count is within its width"),
         )
     };
     let published = |index: u32| {
@@ -1188,9 +1188,9 @@ fn every_relation_resolves_to_its_accesskit_property() {
         RenderId::fixture(
             index,
             flui_foundation::generation::Count::try_from(
-                core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+                core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
             )
-            .expect("a fixture generation leaves the reserved bit clear"),
+            .expect("a fixture count is within its width"),
         )
     };
     let published = |index: u32| {
@@ -1507,9 +1507,9 @@ fn an_unattached_relation_source_stays_unpublished() {
         flui_semantics::AccessibilityNodeId::from(RenderId::fixture(
             9,
             flui_foundation::generation::Count::try_from(
-                core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+                core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
             )
-            .expect("a fixture generation leaves the reserved bit clear"),
+            .expect("a fixture count is within its width"),
         ))
         .as_u64(),
     );
@@ -1608,9 +1608,9 @@ fn an_unattached_focus_claim_does_not_steal_focus() {
         flui_semantics::AccessibilityNodeId::from(RenderId::fixture(
             1,
             flui_foundation::generation::Count::try_from(
-                core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+                core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
             )
-            .expect("a fixture generation leaves the reserved bit clear"),
+            .expect("a fixture count is within its width"),
         ))
         .as_u64(),
     );
@@ -1713,9 +1713,9 @@ fn a_labelled_by_target_names_its_source_through_the_consumer() {
         let mut password = SemanticsNode::new().with_source_render_id(RenderId::fixture(
             1,
             flui_foundation::generation::Count::try_from(
-                core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+                core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
             )
-            .expect("a fixture generation leaves the reserved bit clear"),
+            .expect("a fixture count is within its width"),
         ));
         password.config_mut().set_role(SemanticsRole::PasswordInput);
         password.config_mut().set_value("hunter2");
@@ -1780,9 +1780,9 @@ fn labelled_by_caption(
     let mut field = SemanticsNode::new().with_source_render_id(RenderId::fixture(
         2,
         flui_foundation::generation::Count::try_from(
-            core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+            core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     ));
     field.config_mut().set_role(role);
     field
