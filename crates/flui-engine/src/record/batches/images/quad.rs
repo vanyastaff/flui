@@ -243,7 +243,7 @@ impl ImageQuad {
         let (wide, high) = (1.0 + left + right, 1.0 + top + bottom);
         let [u0, v0, u1, v1] = uv.map(f64::from);
         let (u, v) = (u1 - u0, v1 - v0);
-        DrawnQuad {
+        let drawn = DrawnQuad {
             origin: [
                 (ox - left * xx - top * yx) as f32,
                 (oy - left * xy - top * yy) as f32,
@@ -257,6 +257,11 @@ impl ImageQuad {
                 (v1 + bottom * v) as f32,
             ],
             smooth,
+        };
+        if drawn.tells_its_sides([across * wide, down * high]) {
+            drawn
+        } else {
+            exact
         }
     }
 
@@ -264,6 +269,19 @@ impl ImageQuad {
     pub(super) fn reach(&self) -> Rect<f64> {
         let DrawnQuad { origin, x, y, .. } = self.drawn([0.0; 4]);
         bounds_of(corners_of(origin, x, y).map(|corner| corner.map(f64::from)))
+    }
+}
+
+impl DrawnQuad {
+    /// Whether the distances between its sides, `apart`, are what the shader makes of the narrowed
+    /// edges, to a sixteenth of a pixel: those of a thin quad under a strong shear cancel in `f32`.
+    fn tells_its_sides(&self, apart: [f64; 2]) -> bool {
+        let Self { x, y, .. } = *self;
+        let area = (x[0] * y[1] - x[1] * y[0]).abs();
+        let told = [area / y[0].hypot(y[1]), area / x[0].hypot(x[1])];
+        told.into_iter()
+            .zip(apart)
+            .all(|(told, apart)| (f64::from(told) - apart).abs() <= 1.0 / 16.0)
     }
 }
 
@@ -284,4 +302,29 @@ fn bounds_of(corners: [[f64; 2]; 4]) -> Rect<f64> {
         most = [most[0].max(x), most[1].max(y)];
     }
     Rect::from_ltrb(least[0], least[1], most[0], most[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A quad whose sides `f32` cannot tell apart is drawn as it is, where weighed by the shader's
+    /// distances it would vanish; one as thin that stands upright is weighed.
+    ///
+    /// Red-check: leave `tells_its_sides` out of `drawn`, and the leaning quad is weighed.
+    #[test]
+    fn a_thin_quad_that_leans_past_what_f32_tells_keeps_its_hard_sides() {
+        let smooth = |x: [f64; 2], y: [f64; 2]| {
+            let mut matrix = Matrix4::IDENTITY;
+            [matrix.m[0], matrix.m[1]] = x;
+            [matrix.m[4], matrix.m[5]] = y;
+            let dst = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+            let quad = ImageQuad::try_new(matrix, dst, Err(NotSnapped::Grid), SmoothSides::ALL)
+                .expect("it has an area");
+            quad.drawn([0.0, 0.0, 1.0, 1.0]).smooth
+        };
+        let leaning = smooth([100_000.0, 100_000.0], [100_000.0, 100_000.02]);
+        assert_eq!(leaning, SmoothSides::NONE);
+        assert_eq!(smooth([100_000.0, 0.0], [0.0, 0.01]), SmoothSides::ALL);
+    }
 }

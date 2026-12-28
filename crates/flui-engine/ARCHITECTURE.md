@@ -593,9 +593,9 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Device grid | [ADR-0425] |
 | Clips | [ADR-0489], [ADR-0499] |
 | Coverage and blending | [ADR-0057], [ADR-0103], [ADR-0527] |
-| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555], [ADR-0559] |
+| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555] |
 | Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525] |
-| Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501] |
+| Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501], [ADR-0559] |
 | Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
 | Layers, filters, backdrops | [ADR-0099], [ADR-0230], [ADR-0437], [ADR-0447], [ADR-0468], [ADR-0506] |
 | 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542] |
