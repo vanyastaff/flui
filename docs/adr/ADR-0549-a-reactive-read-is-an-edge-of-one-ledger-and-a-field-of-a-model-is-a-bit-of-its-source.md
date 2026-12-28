@@ -124,8 +124,10 @@ gives up. The ledger is the build owner's taken to its end: that ledger already 
 inherited read as an edge on two lists with a field mask, and a signal read is the same edge
 with another kind of source. It is not option 7, because the one reason the build owner's ledger
 buffers a read is gone once the ledger is the graph's: a read already borrows the graph, so the
-edge can be written there, and the buffer with its apply, its owner and its rule for an unwind
-is state with nothing left to hold.
+edge can be written there. A read is then handled once, it is visible to a write from the read
+on, and no rule has to cover a mark made between a read and its apply. Both options keep a
+scratch for each build half (`touched` here, the buffer there); this one grows with the
+distinct edges a build reads, the buffer with its reads.
 
 ### §1 One ledger holds every read, and a write marks its source
 
@@ -171,7 +173,9 @@ struct Source {
     readers: u32,
     /// The marks it took since its last fan-out. Saturates.
     marks: u32,
-    /// An edge of the reader whose build half is in progress: see "A read is an edge".
+    /// The edge the latest read of this source found or added, or the one a walk of its
+    /// reader's list set: a guess, accepted only when the edge there names the reader and this
+    /// source. See "A read is an edge".
     hint: EdgeAt,
     /// Whether the dirty list holds this slot. A release leaves it set.
     listed: bool,
@@ -201,20 +205,25 @@ struct Edge {
 }
 const _: () = assert!(size_of::<Edge>() <= 48);
 
-/// The build half in progress. The ledger holds at most one.
+/// The build half in progress. The ledger holds at most one. `begin` sets `reader`, `cursor` to
+/// the reader's first edge (`EdgeAt::END` for none), `found` and `absent` to `EdgeAt::END`,
+/// `last` to `None` and `relink` to `false`.
 struct Half {
     reader: ElementId,
-    /// The edge the last read found.
+    /// The edge the last read found or added.
     found: EdgeAt,
-    /// The edge after the last one a read found in list order: where a build that reads what
-    /// its last build read, in that order, finds its next edge.
+    /// The edge after the last one a first read of this half found: where a build that reads
+    /// what its last build read, in that order, finds its next edge.
     cursor: EdgeAt,
-    /// `Some` once a read was at neither: every source the reader has an edge to then hints it.
-    hinted: Option<Hinted>,
+    /// The reader's edge of the lookups that found no provider, which has no source to carry a
+    /// hint, once a read or the walk met it.
+    absent: EdgeAt,
+    /// `Some` once the half walked the reader's list: its last edge, where a new one is added.
+    last: Option<EdgeAt>,
+    /// Whether some edge was first read in this half away from `cursor`: the completed end then
+    /// links the reader's list again.
+    relink: bool,
 }
-/// The last edge of the reader's list, where a new one is added, and its edge of the lookups
-/// that found no provider, which has no source to carry a hint. `EdgeAt::END` for none.
-struct Hinted { last: EdgeAt, absent: EdgeAt }
 
 /// What an edge held before the build of the half in progress first read it.
 struct Touched { edge: EdgeAt, build: FieldSet, seen: u32, looked: bool }
@@ -223,10 +232,18 @@ const _: () = assert!(size_of::<Touched>() <= 24);
 impl Ledger {
     fn begin(&mut self, reader: ElementId);
     fn end(&mut self, completed: bool);
-    /// A read of a signal or a model, through the reader's sink.
+    /// A read of a signal or a model, through the reader's sink. Never called inside a hook
+    /// window: `Reactive` returns before it borrows the graph.
     fn read(&mut self, reader: ElementId, source: SourceAt, fields: FieldSet);
-    /// A lookup of a publishing element. `None`: no provider answered.
-    fn look_up(&mut self, reader: ElementId, source: Option<SourceAt>, fields: FieldSet);
+    /// A lookup of a publishing element. `None`: no provider answered. `hook`: a hook window
+    /// is open (`Reactive::in_hook`).
+    fn look_up(
+        &mut self,
+        reader: ElementId,
+        source: Option<SourceAt>,
+        fields: FieldSet,
+        hook: bool,
+    );
     fn mark(&mut self, source: SourceAt, fields: FieldSet) -> Marked;
     /// Appends each woken reader with its reason to `landed`.
     fn fan_out(&mut self, landed: &mut Vec<(ElementId, RebuildReasons)>);
@@ -277,8 +294,9 @@ edge of the reader through the doubly linked list of its source, O(1) an edge.
 
 `Ledger::release_room` gives back the room the arenas, the dirty list and `touched` grew beyond
 what they hold, moving each edge past the held count into a free place before it without
-changing the order of a list, as `InheritedDependencies::release_room` does. It runs with no
-half open. `BuildOwner::reclaim` calls it through the graph under memory pressure, and the test
+changing the order of a list, as `InheritedDependencies::release_room` does. It first ends a
+half left open, as `begin` does, so no `Half` or `touched` names a place it moves.
+`BuildOwner::reclaim` calls it through the graph under memory pressure, and the test
 `the_ledger_of_reads_gives_back_the_page_that_left` keeps its name and asserts the same two
 things through the ledger: the bytes given back and the order of the readers left.
 `BuildOwner::inherited_dependents`, which `flui-testing`, `tests/inherited_dependency.rs` and
@@ -300,7 +318,8 @@ ends it when the element is back in its slot:
 impl Reactive {
     /// Opens the build half of `reader` (`Ledger::begin`).
     pub(crate) fn build_half(&self, reader: ElementId) -> BuildHalf;
-    /// Opens the hook window of the half in progress.
+    /// Opens a hook window: sets `in_hook`, a `Cell<bool>` of `Reactive` beside the graph's
+    /// `RefCell`, so opening and closing it never borrow the graph.
     pub(crate) fn hook_window(&self) -> HookWindow;
 }
 /// The open half. Dropped without `end`, it ends as a half that unwound.
@@ -309,9 +328,14 @@ impl BuildHalf {
     /// `completed`: the build returned its views and no `ErrorView` stands in for it.
     pub(crate) fn end(self, completed: bool);
 }
-/// The open window. Its drop closes it, when the hook returns or unwinds.
-pub(crate) struct HookWindow { /* Reactive */ }
+/// The open window. Its drop puts back the `in_hook` it found, when the hook returns or unwinds.
+pub(crate) struct HookWindow { /* Reactive, the previous `in_hook` */ }
 ```
+
+A window opened with no half open changes nothing a read records, since such a read records
+nothing: `armed_state_hook` opens one for `activate` from a reconcile
+(`element/behavior.rs:1193`, `element/stateful_render.rs:206`), which receives no context.
+`hook_window` asserts nothing about a half.
 
 `run_build_half` passes `completed` as "the views came back and `build_recovered` is not set",
 the one place that knows both. Its three callers call nothing of the ledger: the calls of
@@ -323,35 +347,54 @@ element that builds, the phase and the build-time refusals. They lose the read s
 No half is nested: a first build ends the half of each element before it pushes the children
 (`owner/build_owner/first_build.rs`), and a drain holds `&mut BuildOwner`. The drop of
 `BuildHalf` takes `try_borrow_mut` and ends the half, so an unwind that leaves `run_build_half`
-part-way closes it. A half is left open only when that drop could not borrow the graph; `begin`
-and the fan-out end a half they find open as one that unwound and report it with an error
-event, and an unmount of its reader clears it
-(`a_build_half_left_open_is_ended_as_a_half_that_unwound`). A read or a lookup made with no half
+part-way closes it. An unwind that begins inside the ledger drops its `RefMut` in its own frame,
+before it reaches that drop. A half is left open only when the `BuildHalf` was forgotten
+(`mem::forget`) or its drop found the graph borrowed by a frame outside `run_build_half`.
+`begin`, the fan-out, `release_room`, `deactivate` and `unmount` end a half they find open as
+one that unwound, before anything else, and report it with an error event. None of them runs
+inside a live half: the drain runs the fan-out before a pop, the reconcile deactivates and
+unmounts after the half, `BuildOwner::reclaim` runs between frames, and a first build ends each
+half before it pushes the children (`a_build_half_left_open_is_ended_as_a_half_that_unwound`).
+`read`, `look_up`, `mark` and `release` leave it as it is: they can run inside a live half, and
+what they write the later end reads correctly. A read or a lookup made with no half
 open, or through a sink that names another element than the half's reader, records nothing, as
 `peek` does (`a_read_with_no_half_open_records_nothing`).
 
 **A read is an edge from the read on.** `read` and `look_up` find the edge of this reader and
 this source, or add it, under the one borrow of the graph the read takes:
 
-1. The edge at `cursor`, after the tombstones there, when it names the source. `cursor` moves
-   past it.
+1. The edge at `cursor`, after the tombstones there, when it names the source.
 2. Else the edge at `found`, when it names the source: a read of the source just read.
 3. Else the edge at the source's `hint`, accepted only when the edge there names this reader and
-   this source. Before the first such read of a half the ledger walks the reader's list once,
-   sets `hint` on the source of every edge to that edge, and notes the list's last edge and its
-   `ABSENT` edge in `Half::hinted`. A free place names `SourceAt::FREE`, a tombstone
-   `SourceAt::RELEASED`, and a place past the end of the arena is no edge, so a hint left by
-   another reader, by a dropped edge or by `release_room` matches nothing, and no stamp has to
-   say which half wrote it.
-4. Else a new edge, added after `Hinted::last` on the reader's list and at the end of the
-   source's, and hinted.
+   this source. A free place names `SourceAt::FREE`, a tombstone `SourceAt::RELEASED`, and a
+   place past the end of the arena is no edge, so a hint left by another reader, by a dropped
+   edge or by `release_room` matches nothing, and no stamp has to say which half wrote it. A
+   hint this reader left in an earlier build is its edge. When the hint misses and `Half::last`
+   is `None`, the ledger walks the reader's list once, sets `hint` on the source of every edge
+   to that edge, `Half::absent` to its `ABSENT` edge and `Half::last` to its last edge, and tries
+   the hint again. After the walk a miss proves that the reader has no edge to the source.
+4. Else a new edge, added after `Half::last` on the reader's list (as its first edge, in the
+   element table, when `last` names none) and at the end of the source's list. `Half::last`
+   then names it.
+
+Whatever step answers, the read sets the source's `hint` and `Half::found` to its edge, one
+store on the source the read already writes (`read`, and `seen` below). The half's first read of
+an edge, the one that pushes onto `touched`, moves `cursor` to the edge after it, and sets
+`Half::relink` when the edge was not the one at `cursor`; a later read of that edge in the half
+moves neither.
 
 A lookup that found no provider searches for the reader's `ABSENT` edge by the same steps, with
-`Hinted::absent` where a source has its `hint`, and its new edge joins the reader's list alone.
+`Half::absent` where a source has its `hint`. Its new edge joins the reader's list alone, after
+`Half::last`, and `Half::absent` and `Half::last` then name it.
 
-Step 1 or 2 is all a build that reads what its last build read, in that order, takes. A reader
-holds one edge a source in any order, also when it reads A, then B, then A again
-(`a_reader_that_read_out_of_order_keeps_one_edge_a_source`).
+Step 1 or 2 is all a build that reads what its last build read, in that order, takes. A source
+read again after others in the same half is found by step 3 at the hint its first read of the
+half set, with no walk, so a build that reads A, B, A takes no walk once its list is A, B, and
+neither does the `depend_on_fields` that closes on its provider after its closure read another
+source (`a_source_read_again_after_another_takes_no_walk`). A reader holds one edge a source in
+any order (`a_reader_that_read_out_of_order_keeps_one_edge_a_source`). The walk is taken by a
+half that reads a source it has no edge to, or whose first read of an edge finds neither that
+edge at `cursor` nor its hint, which another reader's read of the source since replaced.
 
 What the read then writes depends on who reads:
 
@@ -400,7 +443,8 @@ window: their lookups are build reads, as today.
 A hook's read is recorded by what a wake can do for it. A hook's lookup is a
 `Lookups::LIFECYCLE` lookup with its `lifecycle` fields: a change runs
 `did_change_dependencies`, the hook that reads again. A hook's read of a signal or a model
-returns the value and records nothing, as `peek` does (`read` returns at once inside a window):
+returns the value and records nothing, as `peek` does (`Reactive`'s read entry returns when
+`in_hook` is set, before it borrows the graph, and passes `in_hook` to `look_up` as `hook`):
 no hook runs again for a signal, so the wake would be a build that reads nothing new. This is
 the last rule of ADR-0074 §5.2 (`a_signal_read_in_a_lifecycle_hook_subscribes_nothing`); `main`
 reaches it by subscribing at the read and forgetting at the build that follows.
@@ -415,8 +459,8 @@ failed call looked up, and the build that wake causes creates the state again
 
 - **Completed.** One walk of the reader's list. An edge with `in_half` keeps what the build
   wrote. An edge the build did not read loses `build` and the build bit of `looked`, and is
-  dropped when no `lifecycle` field and no lookup is left. A tombstone is freed. A half that
-  took step 3 links the reader's list again on the way: the edges the build read, in the order
+  dropped when no `lifecycle` field and no lookup is left. A tombstone is freed. A half whose
+  `relink` is set links the reader's list again on the way: the edges the build read, in the order
   of `touched`, then the others that stay, so the next build that reads in this order finds
   each edge at its cursor (`a_reader_that_changed_its_read_order_finds_its_edges_in_order_again`).
   The list is the reader's alone: no source's order moves.
@@ -733,13 +777,19 @@ and writes:
 Two kinds of field have their constant alone and no method. A field less visible than its
 struct, since a trait's methods are as visible as the trait
 (`a_field_less_visible_than_its_struct_has_its_constant_alone`). And a field whose name
-`Model<Type>` already answers as a method, which the accessor would shadow or make ambiguous:
-the inherent `field`, `read`, `with`, `peek`, `detach`, `try_read` and `try_with`; `set`,
-`update` and `set_if_changed` of `ModelWriteExt`; and `clone`, `clone_from`, `eq`, `ne`, `into`,
-`try_into`, `to_owned`, `borrow`, `borrow_mut`, `type_id`, `fmt` and `hash` of the traits a
-`Copy` handle implements. The list is one constant of `flui-macros`
-(`a_field_named_as_a_method_of_its_model_has_its_constant_alone` derives a struct of every name
-on it and calls each method by its own meaning).
+`Model<Type>` already answers as a method, which the accessor would shadow or make ambiguous.
+The rule: every inherent method of `Model`, and every method with a receiver of every trait
+`Model` implements and of the blanket traits every `'static` type implements. Today that is the
+inherent `field`, `read`, `with`, `peek`, `detach`, `try_read` and `try_with`; `set`, `update`
+and `set_if_changed` of `ModelWriteExt`; `same` of `ViewValue` (`view/equal.rs:40`, in
+`flui_view::prelude`), which a by-value accessor would shadow for every module that imports
+both; `clone` and `clone_from` of `Clone`, `eq` and `ne` of `PartialEq`, `hash` of `Hash`,
+`fmt` of `Debug`; and `into`, `try_into`, `borrow`, `borrow_mut`, `to_owned`, `clone_into` and
+`type_id` of `Into`, `TryInto`, `Borrow`, `BorrowMut`, `ToOwned` and `Any`. The list is one
+constant of `flui-macros`, and the change that gives `Model` another trait or inherent method
+adds its methods to it (`a_field_named_as_a_method_of_its_model_has_its_constant_alone` derives
+a struct of every name on it, imports `flui_view::prelude` and `<Type>Fields`, and calls each
+method by its own meaning).
 
 The write side is `flui-view`'s, sealed like `SignalWriteExt` and taking the same `WriteTarget`
 (ADR-0086):
@@ -952,10 +1002,12 @@ fn depend_on_fields<P: InheritedView, R>(
   ends holds this.
 - **A half that does not reach its end.** `BuildHalf` ends it when it is dropped, so an unwind
   out of `run_build_half` leaves a half that unwound: what the build read is added to what the
-  edges held. The one way a half stays open is a drop that could not borrow the graph, which
-  means the unwind began inside the ledger. `begin` and the fan-out end such a half as one that
-  unwound, before anything else, and report it with an error event; an unmount of its reader
-  clears it. No state is left that refuses a later frame.
+  edges held. An unwind that began inside the ledger has released its borrow by then. A half
+  stays open only when its `BuildHalf` was forgotten or its drop found the graph borrowed by a
+  frame outside `run_build_half`. `begin`, the fan-out, `release_room`, `deactivate` and
+  `unmount` end such a half as one that unwound, before anything else, and report it with an
+  error event (§1), so no edge is moved or dropped while `touched` names it. No state is left
+  that refuses a later frame.
 - **A frame request that panics** is contained where it is today
   (`ExternalBuildInbox::request_frame_contained`): the source stays on the dirty list, the wake
   stays owed in the inbox, and the next mark or request retries it.
@@ -1003,8 +1055,9 @@ asserts `CountingAllocator::is_installed()` first: in any other binary every cou
 | A burst of writes | 1 000 writes to one source in one turn: 1 frame request, 1 build of its reader, 0 allocations | `a_thousand_writes_in_one_turn_ask_for_one_frame_and_build_once` (`flui-view` `perf`) |
 | A write nobody reads | a signal no element reads, a signal whose last reader left, and a field of a model whose other fields are read: 0 frame requests, the build premise unmoved, no pending build work | `a_write_nobody_reads_asks_for_no_frame`, `a_write_after_the_last_reader_left_asks_for_no_frame`, `a_field_write_no_reader_names_asks_for_no_frame` |
 | Fan-out to 600 readers, the "setting read by 3×200 cells" of ADR-0074 §8.1 | 1 200 elements built, as today; the change and its frame cost at most the instructions of one `setState` on the readers' parent; the bench's release median at most 1.00 of that variant's (1.06 on 2026-12-25) | `perf_a_signal_of_600_readers_costs_no_more_than_set_state_on_their_parent` (`flui-widgets` `perf`); `signals_rebuilds` |
-| A build that reads what its last build read | 0 allocations; every read finds its edge at the cursor or at the edge just read, and the half ends with one walk of the reader's edges | existing `rebuilding_element_with_unchanged_signal_dependencies_asks_the_heap_for_nothing` (`flui-view` `perf`); instructions of `perf_rebuilding_a_reader_of_eight_sources`; `a_build_in_the_order_of_its_last_takes_no_hint` (a unit test of the ledger, which counts the walks that set hints) |
-| A build that reads in another order, or one source twice with another between | one edge a source; the half's instructions linear in edges plus reads; the next build in the new order takes no hint | `a_reader_that_read_out_of_order_keeps_one_edge_a_source`, `a_reader_that_changed_its_read_order_finds_its_edges_in_order_again` |
+| A build that reads what its last build read | 0 allocations; every first read of an edge in the half finds it at the cursor, a read again of the source just read finds it at the edge just read, no walk of the reader's list sets hints, and the half ends with one walk of the reader's edges and no relink | existing `rebuilding_element_with_unchanged_signal_dependencies_asks_the_heap_for_nothing` (`flui-view` `perf`); instructions of `perf_rebuilding_a_reader_of_eight_sources`; `a_build_in_the_order_of_its_last_takes_no_walk` (a unit test of the ledger, which counts the walks that set hints and the relinks) |
+| A build that reads one source twice with another between, as a `depend_on_fields` whose closure reads another source does | the same as the row above from its second build on: no walk that sets hints and no relink | `a_source_read_again_after_another_takes_no_walk` (A, B, A, and `depend_on_fields` around a signal read, three builds, the walks and relinks counted) |
+| A build that reads in another order | one edge a source; the half's instructions linear in edges plus reads; the next build in the new order takes no walk and no relink | `a_reader_that_read_out_of_order_keeps_one_edge_a_source`, `a_reader_that_changed_its_read_order_finds_its_edges_in_order_again` |
 | Twenty fields of one model read by one element | 1 edge; the model is 1 allocation, a field none | `twenty_fields_of_one_model_are_one_edge_and_one_allocation` (`flui-view` `perf`) |
 | The 20-field form, one keystroke | 4 elements built, as with twenty signals (ADR-0074 §8.1); the Save cell holds 1 edge where it held 20 | `perf_a_keystroke_in_a_form_of_twenty_fields_builds_its_field_and_its_reader` |
 | Bytes a row that owns and reads its own signal adds to the ledger | Four mounts: 1 000 and 10 000 rows that each own and read a `Signal<()>`, and the same two sizes of rows that own and read nothing and whose state is as large. After `BuildOwner::reclaim` the live bytes of the first pair grow, from the small size to the large, by at most 124 a row more than those of the second, plus 8 for each element slot a row takes and the value's own allocation, which the test measures by making one: 48 an edge and 76 a source (64 in the arena, 4 of its generation, 8 of its owner's links). A table keyed by a row would exceed it. The difference of two sizes leaves out every room that does not grow with the rows | `ten_thousand_rows_keep_the_ledger_within_its_bytes` (`flui-view` `perf`); one changed row builds 2 elements: existing `perf_scaling_a_rebuild_of_one_element_costs_the_same_on_any_tree_size` |
@@ -1048,7 +1101,8 @@ finishes in its own change").
   `a_failing_wake_during_an_update_is_reported_not_unwound`
   (`crates/flui-view/ARCHITECTURE.md`).
   `release_prunes_owned_by_element_without_waiting_for_unmount` names the deleted table and
-  goes with it; `releasing_an_owned_source_takes_it_off_its_owners_list` holds what it held.
+  goes with it; the new `releasing_an_owned_source_takes_it_off_its_owners_list` (Confirmation)
+  holds what the deleted test held, through the owner's list of sources.
 - **Tests that read queued ids after a provider's change**, which is no id before the absorb
   (§1). Four of `tests/inherited_dependency.rs` and one of
   `tests/lifecycle_panic_containment.rs` keep their names and drive a drain where they read
@@ -1125,8 +1179,10 @@ that replaces the form rewrites:
 - Good, because the three rules the registries disagree on each follow from one stated rule: the
   order of peers; a read that is visible to a write from the read on; and a hook's read, whose
   two answers follow from the one reason of "Where the kind of source decides" (§1).
-- Good, because a read is handled once: no record of it is kept to be applied later, so no
-  buffer has an owner, a rule for an unwind or room that grows with the longest build.
+- Good, because a read is handled once and is visible to a write from the read on: no record
+  of each read is kept to be applied later, and no rule covers a mark made between a read and
+  its apply. The scratch `touched` stays (below), owned by the ledger and given back entry by
+  entry by an unwind; its room is bounded by the distinct edges of one reader, not by its reads.
 - Good, because which element owns a source is recorded once, on the source, and `reactive/`
   holds no hash table: a row that owns and reads one signal costs 124 bytes of ledger and an
   element slot's 8, where today the table of owners alone adds an entry a row.
@@ -1148,7 +1204,9 @@ that replaces the form rewrites:
   flag on the edge. A half that never ended would leave the flag set, which is why the half is
   a guard.
 - Bad, because the edges of a released source stay as tombstones, 48 bytes each, until their
-  reader next completes a build, is deactivated or unmounts, or until `release_room` runs.
+  reader next completes a build, is deactivated or unmounts, or until `release_room` runs. They
+  follow from a reader's list linked one way and a release that costs its own edges, and would
+  be the same with each read buffered (option 7).
 - Bad, because a lookup of an inherited value now borrows the graph during the build, where
   today it pushes onto a buffer of the drain.
 - Bad, because the order among peers of one depth changes in the cases §1 lists under "The order
@@ -1214,8 +1272,11 @@ that replaces the form rewrites:
   `a_tracked_update_that_panics_marks_the_fields_it_borrowed`,
   `a_reader_that_built_after_the_mark_is_not_woken_again`,
   `a_reader_that_read_out_of_order_keeps_one_edge_a_source` (a reversed order, and A, B, A),
+  `a_source_read_again_after_another_takes_no_walk` (A, B, A from the second build on, and a
+  `depend_on_fields` whose closure reads a signal: no walk and no relink),
+  `a_build_in_the_order_of_its_last_takes_no_walk`,
   `a_reader_that_changed_its_read_order_finds_its_edges_in_order_again` (a first build reads A
-  and C, every later one A, B, C: the second of those takes no hint),
+  and C, every later one A, B, C: the second of those takes no walk and no relink),
   `two_readers_built_in_one_drain_keep_their_own_edges` (one holds an edge to a source the
   other reads for the first time, both out of order, no write between),
   `a_write_between_a_read_and_the_next_pop_wakes_the_reader` (from the tree observer after a
@@ -1224,8 +1285,10 @@ that replaces the form rewrites:
   the half's reader),
   `a_build_half_left_open_is_ended_as_a_half_that_unwound` (a `BuildHalf` dropped without `end`
   keeps what the edges held and what the build read; one that was forgotten is ended by the
-  next `begin` and by a fan-out, with a write in between that the reader is then woken by, and
-  cleared by an unmount of its reader),
+  next `begin`, by a fan-out, with a write in between that the reader is then woken by, by
+  `release_room` after sources were released so that it moves edges, by a deactivation and by
+  an unmount, of its reader and of another element: each time every edge read keeps its fields
+  and no edge is left with `in_half`),
   `a_signal_read_in_a_lifecycle_hook_subscribes_nothing` (in `create_state`, `init_state`,
   `apply_view` and `did_change_dependencies`, and for a hook that reads a signal and then writes
   it: nobody is woken, and the build that follows reads the new value),
@@ -1352,10 +1415,11 @@ that replaces the form rewrites:
 - Good, because each part is in use elsewhere. An edge that lives on its source's list and its
   reader's list, found again in place when the reader runs again through a cursor on the
   reader's list, is alien-signals' `Link`: its `link` runs at the read and tries the dependency
-  just read and then the one after it, which are steps 2 and 1 of §1
-  (`stackblitz/alien-signals@8734d386 src/index.ts:363`, `:391`, `src/system.ts:9-16`,
-  `:51-60`). Its README says Vue 3.6 ports the algorithm. A write that only records what changed, with the readers found when
-  the change is applied, is Compose's `SnapshotStateObserver` (`androidx/androidx@bd683627
+  just read, then the one after it, then the source's newest subscriber, which are steps 2, 1
+  and 3 of §1 (`stackblitz/alien-signals@8734d386 src/index.ts:363`, `:391`,
+  `src/system.ts:9-16`, `:51-65`). Its README says Vue 3.6 ports the algorithm. A write that
+  only records what changed, with the readers found when the change is applied, is Compose's
+  `SnapshotStateObserver` (`androidx/androidx@bd683627
   compose/runtime/runtime/src/commonMain/kotlin/androidx/compose/runtime/snapshots/SnapshotStateObserver.kt:41-43`,
   `:74-91`), whose token of one observation run drops the reads that run did not repeat
   (`ObservedScopeMap.kt:236`, `:262-265`): the role of this record's end of a half. A count on
@@ -1369,7 +1433,8 @@ that replaces the form rewrites:
   on an edge.
 - Good, because two defects those sources carry are designed out. alien-signals links a source
   again when it is read out of order and the reader is not the source's newest subscriber
-  (`system.ts:62-65`); the search of §1 keeps one edge a source in any order. Compose and
+  (`system.ts:62-65`); the search of §1 walks the reader's list once when its hint misses, so
+  it keeps one edge a source in any order. Compose and
   alien-signals key or stamp by object identity in a garbage-collected heap; here a source is a
   generational slot, so a stale handle is a typed error and not a read of another value.
 - Bad, because the use of the count is this record's own. Vue and Preact compare it when a
@@ -1378,7 +1443,7 @@ that replaces the form rewrites:
 - Bad, because a write does not know its readers: the frame it asks for rests on `Source::read`,
   a set kept beside the edges it summarises.
 - Bad, because a completed build has to tell this build's fields from the last one's on an edge
-  that holds one set: the scratch `touched`, and a tombstone for an edge whose source left.
+  that holds one set: the scratch `touched`, one entry for each distinct edge the build read.
 - Bad, because 64 fields is the ceiling of a model, and nested or keyed data is another source.
 - Bad, because it changes three crates' public reads before 0.2.0 and touches the build drain.
 
@@ -1392,14 +1457,17 @@ that replaces the form rewrites:
   the tree is read-only during a build (`context/live_build_context.rs:62`); the new ledger is
   the graph's, which a read already borrows.
 - Bad, because each read is handled twice, once into the buffer and once onto its edge, and the
-  buffer keeps the room of the longest half ever run: a build that reads two signals in each of
-  10 000 cells keeps 20 000 records.
+  buffer holds a record for each read where `touched` holds one for each distinct edge: a build
+  that reads one theme signal for each of the 1 000 rows it lays out keeps 1 000 records where
+  `touched` keeps one. For a build whose reads are all of distinct sources both hold the same
+  count.
 - Bad, because the buffer is state with rules of its own: a reader it names, a `begin`, a mark
   made between a read and its apply, which no edge shows, and a buffer left by an unwind, which
   holds reads that exist nowhere else and has to be finished by whoever meets it. With the edge
   written at the read, what an unwind can leave is a flag, and no read is lost with it.
 - Neutral, because `Source::read`, `marks` and `seen` are needed either way: they belong to the
-  write that marks and the walk that is deferred, not to where a read is applied.
+  write that marks and the walk that is deferred, not to where a read is applied. So are the
+  tombstones, which belong to the reader's list and the release.
 
 ## More information
 

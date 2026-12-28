@@ -245,7 +245,10 @@ for a bound of 52.0 GiB of nodes.
 Every time in this table and in §3 is at one recycle of one slot a frame; the counts are exact
 at any rate. The slab's free list is last-in first-out, so a frame that inserts and removes `k`
 nodes in turn recycles one slot `k` times and divides each time by `k`, and owners that recycle
-at once divide the table's time by their number (§3).
+at once divide the table's time by their number (§3). A lifetime takes one count more than its
+releases (§3), so the times of the sixth column are for owners that live long against a frame:
+owners replaced every `L` frames take `L / (L + 1)` of them, and half, the earliest at one recycle
+and at most one replacement a frame, when replaced every frame.
 
 No width of seal holds a fast bench: criterion keeps `ceil(iterations / 10)` inputs alive at
 once for `BatchSize::SmallInput`
@@ -277,8 +280,10 @@ impl<T: SealedDomain> SealedGenSlots<T> {
                                                                 // leased floor + 1; writes
     pub fn carries(&self, id: GenId<T>) -> bool;                // the compare of a resolve
     pub fn id_at(&self, slot: u32) -> Option<GenId<T>>;         // reads the slot's count
-    pub fn peek(&self, slot: u32) -> Option<Release>;           // None at the last count
-    pub fn commit(&mut self, release: Release);                 // the step of a slot; writes
+    pub fn peek(&self, slot: u32) -> Option<SealedRelease>;     // None at the last count
+    pub fn commit(&mut self, release: SealedRelease);           // the step of a slot; writes;
+                                                                // panics on a release this
+                                                                // ledger's slot did not peek
     pub fn slot_count(&self) -> usize;
     pub fn named(&self, name: SlotName) -> Option<GenId<T>>;    // §4; reads
     #[cfg(any(test, feature = "testing"))]
@@ -286,6 +291,9 @@ impl<T: SealedDomain> SealedGenSlots<T> {
                                                                 // at or below the leased floor
 }
 pub struct SlotsExhausted;                     // the next slot is past the key's slot width
+pub struct SealedRelease {                     // not Copy, not Clone; fields private
+    /* the slot, the `SealedCount` it was peeked at, the `Count` it steps to */
+}
 
 // flui-rendering::storage
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -312,9 +320,23 @@ impl PipelineOwner {
   and the ledger stays 4 bytes per slot.
 - **One bookkeeping, two ledgers.** `GenSlots` and `SealedGenSlots` hold the same private
   per-slot counter, with its first value, its last, its peek and its commit; `GenSlots` is that
-  counter from 1 to `Generation::LAST`, and the sealed ledger adds the lease and the seal. Both
-  hand out the one `Release` type, whose fields stay private. The close and the
-  peek-then-commit rule of ADR-0313 §2 stay one implementation.
+  counter from 1 to `Generation::LAST`, and the sealed ledger adds the lease and the seal. The
+  close and the peek-then-commit rule of ADR-0313 §2 stay one implementation.
+- **A sealed step commits only into the ledger that peeked it.** `GenSlots` keeps today's
+  `Release` (`Copy`, its commit checked by a `debug_assert_eq!`,
+  `crates/flui-foundation/src/generation.rs:116-121`, `:222-232`). The sealed ledger hands out
+  a `SealedRelease` of its own, so a plain step does not compile into a sealed commit and a
+  plain step's `to`, which can be past `Count::LAST`, never reaches a sealed slot: the sealed
+  `to` is a `Count`, made by `Count::next`. A `SealedRelease` is neither `Copy` nor `Clone`
+  and `commit` takes it by value, so one step commits once. Its `at` is the slot's
+  `SealedCount`, seal included, and `commit` compares it with the slot's stored count under
+  the ledger's own seal in every build and panics on a difference, naming a broken invariant
+  as the commit's missing slot does today. A step peeked in another sealed ledger carries
+  another seal (two live ledgers never share one, §3), and one kept from an earlier arena on
+  the same seal carries a count at or below the floor the later arena was leased at, which no
+  slot of that arena stores, so neither commits. The compare is one per removal, off the
+  resolve path, and the slab, which peeks and commits in one `vacate`
+  (`storage/node_slab.rs:251`, `:264-265`), moves its step into `commit` unchanged.
 - **A slot's count is written by three calls, and each raises the floor.** `mint_fresh` writes
   a new slot's first count, `commit` writes the step of a release, and `seed_count` writes a
   test's count. The lease carries the floor its seal will return with (§3), and each of the
@@ -495,11 +517,16 @@ impl RuntimeHostServices<'_> {
   lifetimes have together taken 4 095 × 29 360 128 counts, about 1.20 × 10¹¹. After that the
   table refuses for good (§7). An owner that lives on takes nothing more from the table than
   its one seal: the counts are spent by owners that are replaced. In time, at one recycle of
-  one slot a frame at 120 Hz: 31.7 years for one owner at a time, and that time divided by the
-  number of owners that keep the rate at once and by the recycles a frame gives one slot. A
-  seal serves at least 68.0 hours of that rate before it is spent, so 100 such owners spend
-  the table in 116 days at the earliest, however often they are replaced. Replaced every 30
-  hours they take three lifetimes from a seal, and the table lasts 154 days.
+  one slot a frame at 120 Hz and at most one replacement a frame, a lifetime of `L` frames
+  takes `L + 1` counts: the fresh mint of its lease writes `floor + 1` before any release. A
+  seal so serves `68.0 h × L / (L + 1)` of that rate before it is spent: 68.0 hours for owners
+  that live long against a frame and 34.0 hours, the earliest, for owners replaced every
+  frame. For one owner at a time the table lasts 31.7 years, and 15.9 at the earliest; that
+  time is divided by the number of owners that keep the rate at once and by the recycles a
+  frame gives one slot. 100 such owners spend the table in 116 days when they live a minute
+  or more, 115 days when replaced every second, 105 days every 10 frames and 58 days, the
+  earliest, every frame. Replaced every 30 hours they take three lifetimes from a seal, the
+  third of which crosses `Count::LAST`, and the table lasts 154 days.
 - **The lowest floor is leased first, then the lowest seal.** The first 4 095 arenas of a table
   start at count 1, so the names of §4 read as they do today.
 - **The table is its domain's.** A sealed ledger is made by `SealedGenSlots::lease`, which
@@ -680,7 +707,11 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   a panic that names the fix (§2).
 - **More live owners than seals in a test or a bench:** the testing constructor panics and
   names the bound (§3).
-- **A panic.** `lease`, the sealed step and the ledger's `Drop` run no user code and hold no
+- **A step committed into a ledger that did not peek it, or committed against a slot that
+  moved since:** `commit` panics before it writes, in every build, and the slot keeps its
+  count (§2). A plain `Release` does not compile there, and a second commit of one step does
+  not compile.
+- **A panic.** `lease`, the sealed step and the lease's `Drop` run no user code and hold no
   lock, so there is nothing to re-enter and no state to leave half-written. A caught panic
   between `peek` and `commit` steps nothing, as before. A node whose `Drop` creates an owner
   gets another seal, since its own is still leased.
@@ -703,6 +734,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
 | An id of another live owner | names no node, mints no capability, enters no set and leaves the root slot and the open batch as they are, in each of the 50 public methods that take an id; `set_root_id` answers `false` | `a_render_id_of_another_owner_resolves_nowhere` |
 | An id of a dropped owner whose seal the receiver took, the id of a slot that owner removed and filled again among them | the same, and no id the receiver mints equals one of them | `an_owner_on_a_returned_seal_refuses_every_id_of_the_owner_before_it` |
 | The floor a seal returns with | the highest count written for a slot: by a fresh mint, by the commit of a release with no insert after it, by a seed; the floor it was taken at when nothing was written | `a_seal_returns_with_the_highest_count_written_for_a_slot` |
+| A sealed step | commits only into the ledger and the slot count that peeked it, once; a step of another ledger panics before it writes, in every build | `a_step_peeked_in_one_sealed_ledger_does_not_commit_into_another`; `tests/ui/a_sealed_release_commits_once.rs`, `tests/ui/a_plain_release_does_not_commit_into_a_sealed_ledger.rs` |
 | Bytes per id, per child list, per node, per inbox entry | 8, 24, 0 added, 16 | the `const` assertions: `size_of::<RenderId>() == 8`, new beside `id.rs:875-879`; `links.rs:16-17`; `local_invalidation.rs:41`; and `render_node_slot_stays_within_its_budget` |
 | Work per resolve | one XOR and one read of the ledger's header more: every counter of the scenarios equal, `instructions` inside the 3% ADR-0396 §3 allows, no baseline file in the diff | `perf_the_first_frame_of_1000_rows`, the three `perf_scaling_*` scenarios of `crates/flui-rendering/tests/perf.rs`, under `perf.yml` |
 | A lease and its return | no allocation | `a_seal_lease_asks_nothing_of_the_heap` |
@@ -731,8 +763,9 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   lease, so the element tree can take the same form once its close is decided.
 - Bad, because a process can lose the ability to create a render owner for good, once every
   seal of its table is spent (§3, §7): after 4 095 × 29 360 128 counts, 31.7 years of one
-  owner at one recycle a frame at 120 Hz, and at the earliest 116 days for 100 owners that
-  keep that rate.
+  long-lived owner at a time at one recycle a frame at 120 Hz, 116 days for 100 such owners
+  at once, and at the earliest, for owners replaced every frame, half of each: 15.9 years and
+  58 days.
 - Bad, because a table holds at most 4 095 render owners at once, and a bench that keeps more
   alive is refused at its first run, by a panic and not by CI, which runs no bench.
 - Bad, because a later by-id entry that keeps its id is closed only if its state is typed
@@ -760,7 +793,10 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
 ### Confirmation
 
 - **The compiler.** `tests/ui` of `flui-foundation`: `a_sealed_ledger_cannot_be_cloned.rs`,
-  `a_seal_lease_cannot_be_cloned.rs`, `a_sealed_id_has_no_packed_value.rs` (no `as_u64`,
+  `a_seal_lease_cannot_be_cloned.rs`, `a_sealed_release_commits_once.rs` (a second `commit`
+  of one `SealedRelease` is a use after move),
+  `a_plain_release_does_not_commit_into_a_sealed_ledger.rs`,
+  `a_sealed_id_has_no_packed_value.rs` (no `as_u64`,
   `from_u64`, `generation` or `new_gen` on a `RenderId`, and no integer from an `ArenaSeal` or
   a `SealedCount`), `a_key_form_is_not_implemented_outside_its_crate.rs`. `tests/compile_fail`
   of `flui-rendering`: `default_render_tree.rs`, beside `default_pipeline.rs`. The `const`
@@ -783,6 +819,11 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   count, and a lease no ledger wrote through; the next lease's first count is that floor
   plus one.
   `a_seal_returned_at_its_spent_floor_is_never_leased_again`,
+  `a_step_peeked_in_one_sealed_ledger_does_not_commit_into_another`: two ledgers on two
+  seals, each with slot 0 at count 1; `b.commit(a.peek(0))` panics under `catch_unwind`, and
+  `b.id_at(0)` is what it was. A second case keeps a step of a dropped ledger and commits it
+  into the next ledger on the same seal, which the test gets by holding every other seal
+  leased, with the same result.
   `a_seeded_count_at_or_below_the_leased_floor_is_refused`,
   `a_sealed_id_prints_its_seal_apart_from_its_slot_and_count`,
   `the_lowest_floor_is_leased_first_then_the_lowest_seal`,
@@ -873,7 +914,9 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   `generation` or `generational`, for `new_gen`, `from_u64`, `as_u64`, "packed `RenderId`",
   "render object's id", "render identities", `PipelineOwner::new`, `RenderTree::new`, and for
   `GenSlots` beside the slab. At `7215efd39` it finds these, each rewritten to the rule of
-  §1 to §4:
+  §1 to §4. The list is that run's result, documents and doc comments alike; the building
+  change runs the search again at its own base, and a hit in neither this list nor the hits
+  that stay true is decided by the four parts above:
   - `crates/flui-foundation/ARCHITECTURE.md`, "Slot generations" (from `:64`); the crate's
     `README.md`: the example that calls `RenderId::new_gen` and `generation` (`:67-75`), the
     row "Generational (slab index + generation)" (`:99`) and the paragraph "Mint one with
@@ -896,14 +939,35 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   - The doc comments of the handle in `crates/flui-protocol/src/tree.rs` (`:111`, `:120`) and
     `tree/handle.rs`, and of the link in `crates/flui-foundation/src/inspect/tree.rs` and
     `link_text.rs`.
+  - The doc comments of `GenId` (`crates/flui-foundation/src/id.rs:668-712`, the layout
+    `(generation << 32) | index` and "`RenderId` today") and of its shared `new` (`:754-758`,
+    "the owning tree's first-generation mint"): a sealed `new` builds a fixture.
+  - The doc comments that say a render object is named by its generational id:
+    `crates/flui-rendering/src/inspect.rs:8` (`r12`, `r12.2`: by its `SlotName`);
+    `crates/flui-semantics/src/identity.rs:11` and `src/accesskit_translation.rs:1366` (the
+    accessibility identity follows the name), `:2107` ("a packed generational `RenderId`": the
+    packed `SlotName`); `crates/flui-semantics/src/agent/actionability.rs:17` ("addressed by
+    the render object's id": by its name); `crates/flui-runtime/src/ui_runtime/agent.rs:605-607`
+    (an element handle holds the slot's count in the high 32 bits, `SlotName::as_u64`, not
+    `RenderId::new_gen`).
+  - The doc comments that say a resolve compares the generation:
+    `crates/flui-rendering/src/pipeline/handle.rs:205` (the seal and count, and the attachment
+    epoch), `crates/flui-rendering/src/storage.rs:30-33` (its index names a slot, its seal the
+    arena and its count the occupant), `crates/flui-rendering/src/pipeline/owner.rs:340-341` (a
+    recycled slot carries a new count).
   - The clauses of other ADRs, by the pairs below.
 
   Hits that stay true and are left: "generational `RenderId`" where it says that a remount is
   a new id or that a reused slot is protected (ADR-0027 `:222`, ADR-0223 `:56`, ADR-0227
   `:28`, ADR-0321 `:62`, `:168`, `crates/flui-rendering/ARCHITECTURE.md:487`, the crate's
   `README.md:24`, `crates/flui-foundation/README.md:9`); ADR-0092, which ADR-0416 supersedes
-  whole; the fragments under `changelog.d/`, which record their own changes; and the plain
-  keys of the other domains (ADR-0304 `:160`, ADR-0305 `:342`).
+  whole; the fragments under `changelog.d/`, which record their own changes; the plain
+  keys of the other domains (ADR-0304 `:160`, ADR-0305 `:342`), and in doc comments the
+  `ElementId` examples (`crates/flui-foundation/src/id.rs:41`, `:1156-1158`), the plain key's
+  `from_u64` (`:797-799`) and the drag offer's id (`crates/flui-native/src/drag/offers.rs:43`).
+  A test helper that calls `RenderId::new_gen`
+  (`crates/flui-semantics/src/accesskit_translation.rs:1521-1524`) stops compiling and is
+  decided as the paragraph on `new_gen` above says.
 - New in the same change: in `docs/agents/render.md` a rule a reader holds, that owner state
   which keeps an id from an argument is a `Held` and its method gets a row in
   `a_render_id_of_another_owner_resolves_nowhere`; in `docs/agents/tests.md` a rule a reader
@@ -920,7 +984,7 @@ stands.
 
 | Superseded | By | For |
 |---|---|---|
-| [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2, "`GenSlots`, one bookkeeping" as the one ledger (`:80`), and a slot's first and last value | §2 | a sealed arena has a ledger of its own over the same bookkeeping, mints from its lease's floor and closes a slot at `Count::LAST`. `GenSlots`, the peek and the commit stand |
+| [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2, "`GenSlots`, one bookkeeping" as the one ledger (`:80`), and a slot's first and last value | §2 | a sealed arena has a ledger of its own over the same bookkeeping, mints from its lease's floor, closes a slot at `Count::LAST`, and hands out a `SealedRelease` whose commit is checked in every build. `GenSlots` with its `Release`, the peek and the commit stand |
 | ADR-0313 §3, the row of the render tree's slab (`:115`) | §2 | the slab holds a `SealedGenSlots` and a resolve compares seal and count. Its calls stand: `mint_fresh` for a new slot, `peek` before a slot is emptied, `commit` after. The other rows stand |
 | [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md), item 1 of its decision, "a `GenSlots` ledger parallel to the slots" (`:37`) and "The ledger holds a slot's generation" to "the id's generation for it" (`:43-48`), with the two lines of "Slots and lease" that repeat them (`:142`, `:149`) | §2 | the ledger is a `SealedGenSlots`, holds a slot's count, retires the slot at `Count::LAST`, and an id resolves while the bit is set and the ledger carries its seal and count. The rest of the item stands |
 | [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) §1, for a sealed key, and through it the upper half that ADR-0313 §1 types as a `Generation` | §1 | 63 bits are a seal, a 25-bit `Count` and a 26-bit slot. A plain key and `DOMAIN_BIT` stand |
@@ -955,13 +1019,17 @@ The fraction of its counts past which a returned seal is spent is a parameter of
 It trades the two failures §1 prices: what a lease guarantees a slot, whose end costs under
 300 bytes, against the counts a table gives before it refuses every later owner for good.
 
-| A seal is spent in its last | A lease guarantees a slot | Its time at 120 Hz, one recycle a frame | Counts of a table | One owner at a time | 100 busy owners, earliest |
+| A seal is spent in its last | A lease guarantees a slot | Its time at 120 Hz, one recycle a frame | Counts of a table | One owner at a time: long-lived, replaced every frame | 100 busy owners at once: long-lived, replaced every frame (the earliest) |
 |---|---|---|---|---|---|
-| half | 16 777 216 ids | 38.8 h | 6.87 × 10¹⁰ | 18.1 years | 66 days |
-| quarter | 8 388 608 | 19.4 h | 1.03 × 10¹¹ | 27.2 years | 99 days |
-| **eighth** | 4 194 304 | 9.7 h | 1.20 × 10¹¹ | 31.7 years | 116 days |
-| sixteenth | 2 097 152 | 4.9 h | 1.29 × 10¹¹ | 34.0 years | 124 days |
-| never, while a count is left | 1 | one release | 1.37 × 10¹¹ | 36.3 years | 133 days |
+| half | 16 777 216 ids | 38.8 h | 6.87 × 10¹⁰ | 18.1, 9.1 years | 66, 33 days |
+| quarter | 8 388 608 | 19.4 h | 1.03 × 10¹¹ | 27.2, 13.6 years | 99, 50 days |
+| **eighth** | 4 194 304 | 9.7 h | 1.20 × 10¹¹ | 31.7, 15.9 years | 116, 58 days |
+| sixteenth | 2 097 152 | 4.9 h | 1.29 × 10¹¹ | 34.0, 17.0 years | 124, 62 days |
+| never, while a count is left | 1 | one release | 1.37 × 10¹¹ | 36.3, 18.1 years | 133, 66 days |
+
+A lifetime of `L` frames takes `L + 1` counts (§3), so each time of the last two columns is
+`L / (L + 1)` of its long-lived figure, and half when owners are replaced every frame. Every row
+scales alike, so the choice below does not depend on how often owners are replaced.
 
 The eighth is chosen. The driver on exhaustion asks that a process which replaces its
 presentations for years does not meet the refusal, and from half to an eighth the table gains
@@ -988,8 +1056,9 @@ Six more forms of this option were weighed and left out.
   tests fill them with fixture ids and no tree; the three places an argument is kept are
   typed, and the rest is a row each of the test.
 - A slab that recycles a slot only while `R` others are free, so that recycles rotate over
-  `R` slots. It divides what a lifetime takes from its seal by `R`, and multiplies the 116
-  days of §3 by it, for `R` idle slots an owner. It changes which slot an insert after a
+  `R` slots. It divides what a lifetime's releases take from its seal by `R`, and multiplies
+  the 116 days of §3 by nearly as much (each lifetime still adds its one count), for `R` idle
+  slots an owner. It changes which slot an insert after a
   removal takes, which the slab's tests of a closing slot rely on (`age_free_head`,
   `storage/node_slab.rs:312`), and no run has shown a process near the bound. Revisit names
   it.
