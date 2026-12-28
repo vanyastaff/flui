@@ -164,6 +164,8 @@ impl Display for Condition {
                 write!(f, "`{}` has come {} times", input.kind.name(), input.count)
             }
             Self::Typed(units) => write!(f, "{units} units of text are typed"),
+            Self::Dialog(true) => f.write_str("a dialog is open"),
+            Self::Dialog(false) => f.write_str("no dialog is open"),
             Self::All(conditions) => all(f, conditions, " and "),
             Self::Any(conditions) => all(f, conditions, " or "),
         }

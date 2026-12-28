@@ -701,6 +701,54 @@ fn a_layer_read_waits_for_a_scene_that_is_shown_not_one_the_surface_withheld() {
         .expect("the layers are read");
 }
 
+/// A layer read staged with a frame its host dropped, behind which a newer frame was queued
+/// without it, asks for a scene of its own.
+///
+/// Fails when the skip parks the read and asks for nothing: the newer frame, already submitted,
+/// never answers it.
+#[test]
+fn a_layer_read_of_a_skipped_frame_asks_for_another_scene() {
+    use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+
+    let (mut ui_runtime, window) = shown();
+    let mut parked = park_layers(
+        &ui_runtime,
+        &window,
+        InspectParams::new(window_id(&ui_runtime)),
+    );
+    let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    frame(&ui_runtime, &mut sink);
+    ui_runtime.mark_primary_needs_full_repaint();
+    frame(&ui_runtime, &mut sink);
+    let [first, second] = sink.epochs[..] else {
+        panic!("two frames were queued, got {:?}", sink.epochs);
+    };
+    let address = flui_foundation::PresentationAddress {
+        ui_runtime_id: ui_runtime.id(),
+        presentation_id: ui_runtime.presentation_id(),
+    };
+    for (epoch, verdict) in [
+        (first, SubmitVerdict::Skipped),
+        (second, SubmitVerdict::Presented),
+    ] {
+        assert_eq!(
+            ui_runtime.settle_frame(FrameSettlement::new(address, epoch, verdict)),
+            Settled::Applied
+        );
+    }
+    assert!(parked.try_take().is_none(), "the newer frame never held it");
+    assert!(
+        ui_runtime.has_pending_work(),
+        "a scene for the read is owed"
+    );
+
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    parked
+        .try_take()
+        .expect("the next scene answers it")
+        .expect("the layers are read");
+}
+
 /// A reply is delivered to a receiver whose drop or trace is user code: one that panics must not
 /// take the replies behind it with it.
 #[test]

@@ -328,8 +328,9 @@ clear it or leave it, since what the engine draws again is found by the bound to
 (`flui-layer/src/scene/cull.rs`).
 
 A clip that is open at the call cuts the bound as it cuts a drawing. These state a bound: the coloured box, and
-the containers, the decorated boxes (plain, animated and sliver) and the table rows whose decoration stays in its rect
-(`BoxDecoration::ink_bounds`: no outer shadow, no image, no border side wider than the box); a paragraph whose
+the containers, the decorated boxes (plain, animated and sliver) and the table rows whose decoration states how far it draws
+(`BoxDecoration::ink_bounds`: no outer shadow, no image, no border side that reaches in past the opposite edge; what
+of a border lies outside the box widens the bound); a paragraph whose
 layout holds its lines (`TextPainter::ink_bounds`); and the linear progress bar of `flui-material`. A paragraph
 with a shadow, a background, a decoration or a cut line says how far it reaches below the context, by
 `draw_or_measure`.

@@ -376,6 +376,8 @@ fn one_driver_at_a_time_and_an_observer_never_changes_the_app() {
             "window.announcement_added",
             "window.log_entry_added",
             "input.entry_added",
+            "window.dialog_opened",
+            "window.dialog_closed",
             "app.reloaded",
         ]),
         "the events a filter may name"
