@@ -29,7 +29,7 @@ fn two_shells() -> App {
 #[test]
 fn two_runs_side_by_side_restore_as_two() {
     for keeps in [false, true] {
-        KEEPS.set(keeps);
+        let _keeping = super::kept::Keeping::set(keeps);
         let mut app = two_shells();
         let saved = app.router().save();
         assert_eq!(saved.run_starts(), [RunStart::new(2, 1)]);
@@ -57,7 +57,6 @@ fn two_runs_side_by_side_restore_as_two() {
         }
         assert_eq!(reopened.current(), ["feed/item/1"]);
         assert_eq!(reopened.state(), stack_state(&["/", "/item/1"]));
-        KEEPS.set(false);
     }
 }
 
@@ -167,6 +166,8 @@ fn a_run_start_is_refused_by_kind() {
     restore.park(parked(3, 1, &["/"])).expect("the upper tabs");
     assert_eq!(restore.start_run(RunStart::new(2, 1)), Err(AfterPark));
     assert_eq!(restore.run_starts(), starts);
+    let before = format!("{restore:?}");
+    assert_eq!(App::restoring(restore).state(), before);
 
     // The entries of a parked run are in the branched run it is parked in.
     let mut feed = parked(1, 1, &["/", "/item/1"]);
@@ -223,14 +224,22 @@ fn a_run_start_leaves_the_runs_outside_it_whole() {
 /// the branch that is.
 #[test]
 fn a_run_start_in_a_branch_not_opened_is_dropped() {
-    let mut restore = stack(&["/shop/sale", "/library", "/library/sale", "/shop"]);
-    restore.start_run(RunStart::new(2, 2)).expect("it fits");
-    let sale = |place| parked(place, 2, &["/shop/sale"]);
+    let between = |bottom, top| {
+        let mut restore = stack(&[bottom, "/library", "/library/sale", top]);
+        restore.start_run(RunStart::new(2, 2)).expect("it fits");
+        restore
+    };
     // The shop is one run, from the bottom entry up.
+    let mut restore = between("/shop", "/shop/item/1");
+    let sale = |place| parked(place, 2, &["/shop/sale"]);
     let refused = ParkedRunError::NoBranchedRun { at: 3, depth: 2 };
     assert_eq!(restore.park(sale(3)), Err(refused));
     restore.park(sale(0)).expect("the shop's bottom entry");
     let saved = App::restoring(restore).saved();
+    assert_eq!(saved.stack(), [at("/shop"), at("/shop/item/1")]);
+    assert_eq!(saved.run_starts(), []);
+    // It shows one branch.
+    let saved = App::restoring(between("/shop/sale", "/shop")).saved();
     assert_eq!(saved.stack(), [at("/shop")]);
     assert_eq!(saved.run_starts(), []);
 }
