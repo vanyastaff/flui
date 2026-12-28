@@ -23,8 +23,8 @@ impl SingleActivator {
         let apple = matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS);
         let shift = self.shift == Some(true);
         let mut label = String::new();
-        // The orders are the systems' own: Control, Option, Shift, Command
-        // on Apple's, Control first elsewhere.
+        // The orders are the systems' own: Control, Option, Shift, Command on
+        // Apple's; elsewhere the system's key, Control, Alt, Shift.
         let modifiers = if apple {
             [
                 (self.control, "⌃"),
@@ -45,16 +45,21 @@ impl SingleActivator {
                 (shift, "Shift+"),
             ]
         };
+        let trigger = match &self.trigger {
+            Key::Named(key) => named(*key, apple).to_owned(),
+            Key::Character(text) if text.as_str() == " " => "Space".to_owned(),
+            Key::Character(text) => text.as_str().to_uppercase(),
+            Key::Dead(accent) => accent.iter().collect(),
+            _ => String::new(),
+        };
+        // A key without a name says nothing, not its modifiers alone.
+        if trigger.is_empty() {
+            return trigger;
+        }
         for (_, name) in modifiers.into_iter().filter(|(held, _)| *held) {
             label.push_str(name);
         }
-        match &self.trigger {
-            Key::Named(key) => label.push_str(named(*key, apple)),
-            Key::Character(text) if text.as_str() == " " => label.push_str("Space"),
-            Key::Character(text) => label.push_str(&text.as_str().to_uppercase()),
-            Key::Dead(accent) => label.extend(*accent),
-            _ => {}
-        }
+        label.push_str(&trigger);
         label
     }
 }

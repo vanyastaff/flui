@@ -206,6 +206,7 @@ fn a_line_stands_between_groups_alone() {
         (line.width() - above.width).abs() < 0.5,
         "as wide as the items: {line:?} {above:?}"
     );
+    live.t.finish();
 }
 
 /// A command's key performs it from the anchor's button with no menu open,
@@ -241,6 +242,7 @@ fn a_menu_shows_the_key_that_performs_its_command() {
     live.settle();
     assert_eq!(*live.renamed.borrow(), 2, "and from the open menu");
     assert!(!live.is_open());
+    live.t.finish();
 }
 
 /// A key two commands have performs the earlier one, and the later one does
@@ -262,6 +264,7 @@ fn a_key_is_shown_by_the_command_it_performs_alone() {
         (1, 0),
         "the earlier one"
     );
+    live.t.finish();
 }
 
 /// A command whose action is off is dimmed and disabled, and choosing it
@@ -289,6 +292,7 @@ fn an_item_that_cannot_run_does_nothing_until_it_can() {
     live.settle();
     assert_eq!(live.deleter.deleted.get(), 1);
     assert!(!live.is_open());
+    live.t.finish();
 }
 
 /// An action that says nothing of a change is asked again as its item is
@@ -311,6 +315,7 @@ fn an_action_is_asked_again_and_not_without_end() {
     live.settle();
     live.t.expect(&item("Delete"), matcher::disabled());
     assert_eq!(live.deleter.asked.get(), 2, "once more, and no third time");
+    live.t.finish();
 }
 
 /// A change between the handler that opens the menu and the menu's first
@@ -321,6 +326,7 @@ fn a_change_before_the_first_frame_of_the_menu_counts() {
     live.deleter.allows_as_opened.set(true);
     live.open();
     live.t.expect(&item("Delete"), matcher::enabled());
+    live.t.finish();
 }
 
 /// A mark is told to assistive technology, and every label of the menu
@@ -345,6 +351,7 @@ fn a_marked_item_says_whether_it_is_on() {
     let marks = live.written("\u{2713}");
     assert_eq!(marks.len(), 1, "one item is on: {marks:?}");
     assert!(marks[0].x < starts[0], "before its label: {marks:?}");
+    live.t.finish();
 }
 
 #[test]
@@ -390,6 +397,7 @@ fn a_key_is_written_as_its_system_writes_it() {
             Windows,
             "Ctrl++",
         ),
+        (SingleActivator::new(Key::Dead(None)).control(), Linux, ""),
     ];
     for (key, platform, written) in rows {
         assert_eq!(key.label(platform), written, "{key:?} on {platform:?}");
