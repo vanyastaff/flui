@@ -1386,7 +1386,7 @@ fn a_subscriber_that_panics_on_a_superseded_frame_leaves_the_settled_frame_finis
 /// Queues a frame of the whole tree and gives its epoch.
 fn queue_frame(ui_runtime: &UiRuntime, sink: &mut ScriptedSink) -> flui_foundation::FrameEpoch {
     ui_runtime.mark_needs_full_repaint_for(ui_runtime.presentations.primary());
-    let _ = ui_runtime.render_frame(sink);
+    let _ = ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(sink));
     *sink.epochs.last().expect("the frame was queued")
 }
 
