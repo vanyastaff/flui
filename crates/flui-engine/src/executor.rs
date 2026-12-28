@@ -51,6 +51,7 @@ use flui_foundation::{
     IdMint, MonotonicClock, SurfaceGeneration,
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
+    sync::crossing,
 };
 use flui_layer::{FullReason, ResyncReason, SceneSnapshot, TrackTime};
 
@@ -450,10 +451,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 .ask_backend(&mut first, || self.backend.reclaim(level));
         }
         while self.shared.work_goes_on()
-            && let Some(message) = self
-                .lifecycle
-                .as_ref()
-                .and_then(|queue| queue.try_recv().ok())
+            && let Some(message) = self.lifecycle.as_ref().and_then(|queue| {
+                crossing();
+                queue.try_recv().ok()
+            })
         {
             outcome.commands += 1;
             outcome.settled += match message {
@@ -655,6 +656,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // Every send that saw the executor running has queued its command by
         // now, and every later one answers `Gone`: draining the queue answers
         // every command a send accepted.
+        crossing();
         let queue = self.lifecycle.take();
         for message in queue.iter().flat_map(Receiver::try_iter) {
             let inbox = match message {
@@ -684,6 +686,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             };
             settled += close(&inbox, &mut first);
         }
+        crossing();
         drop(queue);
         // A dead executor still takes its slots down here, the one backend
         // call it makes after the call it died during: the surfaces go with

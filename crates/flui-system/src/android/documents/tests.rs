@@ -2,6 +2,7 @@
 //! whole path from a request to its answer over the kit's stand-in Activity
 //! and picker (`testing::android`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,14 +12,15 @@ use flui_platform::capability::{
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
 use super::{
-    Described, LetGo, MAX_INTENT_TYPES, MAX_PICKS, NotOpened, OPEN_KEY, PickerIntent, READ_CHUNK,
-    SAVE_KEY, create_intent, open_refusal, open_types, read_bounded, read_picks, request_refusal,
-    write_save,
+    AndroidDialogs, Described, LetGo, MAX_INTENT_TYPES, MAX_PICKS, NotOpened, OPEN_KEY,
+    PickerIntent, READ_CHUNK, SAVE_KEY, create_intent, open_refusal, open_types, read_bounded,
+    read_picks, request_refusal, write_save,
 };
 use crate::dialog::{
-    DialogError, FileDialogCapability, FileDialogs, FileFilter, OpenRequest, OpenResult,
-    PickedForm, SaveRequest, SaveResult,
+    DialogError, FileDialogBackend as _, FileDialogCapability, FileDialogs, FileFilter,
+    OpenRequest, OpenResult, PickedForm, SaveRequest, SaveResult,
 };
+use crate::off_owner::OffOwner;
 use crate::testing::android::{
     ActivityStandIn, Document, DocumentsStandIn, PickerStandIn, Step, Steps, TestOwner, window,
 };
@@ -742,6 +744,49 @@ fn a_save_completes_once_the_user_chose_whoever_still_waits() {
         !bench.picker.steps.taken().contains(&Step::Interrupted),
         "a save is not interrupted"
     );
+}
+
+/// Once the person chose where a save goes it is written, so the dialog is theirs alone from then on;
+/// one that opened documents may still be answered by a client while they are read.
+#[test]
+fn a_save_is_the_persons_once_they_chose_its_place() {
+    let bench = Bench::new();
+    let ctx = bench.owner.ctx(Some(bench.window.clone()));
+    let made = Rc::new(Cell::new(None));
+    let (making, picker) = (Rc::clone(&made), Rc::clone(&bench.picker));
+    let mut registrar = CapabilityRegistrar::new();
+    // The backend itself, whose holds the dialogs over it keep to themselves.
+    registrar.provide::<FileDialogCapability>(move |ctx: &ProviderContext<'_>| {
+        let activity = ctx.activity().expect("the host offers its Activity");
+        let completions = ctx.completions().clone();
+        let picker = Rc::clone(&picker);
+        let dialogs = AndroidDialogs::new(activity, completions, picker, OffOwner::of(ctx));
+        making.set(Some(dialogs));
+        let reason = UnsupportedReason::Unavailable;
+        Err(Unsupported::of::<FileDialogCapability>(reason))
+    });
+    let provider = registrar.into_entries().pop().expect("one was registered");
+    let _ = provider.provide(&ctx).map(drop);
+    let backend = made.take().expect("the backend was made");
+    let pdf = || vec![Document::new("a.pdf", "application/pdf", b"")];
+
+    let (_saved, answer) = ctx.completions().pending();
+    let request = SaveRequest::new().contents(&b"a"[..]);
+    let save = backend.save(&bench.window, request, answer).persons();
+    assert!(!save.get(), "the picker is on screen");
+    bench.picker.will_answer(pdf());
+    bench.activity.answer(0, ResultCode::Ok, true);
+    bench.owner.turn_until(|| save.get());
+
+    let (opened, answer) = ctx.completions().pending::<OpenResult>();
+    let hold = backend.open(&bench.window, OpenRequest::files(), answer);
+    let read = Rc::new(Cell::new(false));
+    let is_read = Rc::clone(&read);
+    opened.on_complete(move |_| is_read.set(true));
+    bench.picker.will_answer(pdf());
+    bench.activity.answer(1, ResultCode::Ok, true);
+    bench.owner.turn_until(|| read.get());
+    assert!(!hold.persons().get());
 }
 
 /// The answers to an earlier Activity's requests are claimed by a runtime's

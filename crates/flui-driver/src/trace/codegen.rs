@@ -763,6 +763,9 @@ impl Run {
                  `keep_text` to generate it",
             );
         }
+        if super::redact::lacks_a_file(method, params) {
+            return Err("it gave the application files, of which the trace keeps only the digest");
+        }
         let handles = self.schema.handles(method, false, params);
         let own = |position: &String| {
             let handle = params.pointer(position).and_then(Value::as_str);
@@ -771,7 +774,7 @@ impl Run {
         };
         if !handles.iter().all(own) {
             return Err(
-                "it names an element or a window by the recorded run's handle, which another run \
+                "it names an element, a window or a dialog by the recorded run's handle, which another run \
                  mints anew",
             );
         }

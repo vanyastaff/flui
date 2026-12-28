@@ -123,6 +123,8 @@ pub struct WaitFacts {
     pub events: EventSet,
     /// The input the platform delivered to the window since an agent was first handed it.
     pub input: InputCounts,
+    /// Whether a dialog of the window is open.
+    pub dialog: bool,
 }
 
 /// Whether `condition` counts frames, so a wait on it must keep frames coming.
@@ -135,12 +137,12 @@ pub fn counts_frames(condition: &Condition) -> bool {
     }
 }
 
-/// Whether `condition` waits for input: another program may send it, so an application with
-/// nothing left to do is not one where it can no longer hold.
+/// Whether `condition` waits for input, or for the answer of a dialog: another program or a person may
+/// send either, so an application with nothing left to do is not one where it can no longer hold.
 #[must_use]
 pub fn awaits_input(condition: &Condition) -> bool {
     match condition {
-        Condition::Input(_) | Condition::Typed(_) => true,
+        Condition::Input(_) | Condition::Typed(_) | Condition::Dialog(false) => true,
         Condition::All(all) | Condition::Any(all) => all.iter().any(awaits_input),
         _ => false,
     }
@@ -339,6 +341,7 @@ fn holds(
         }
         Condition::Input(sought) => facts.input.holds(*sought),
         Condition::Typed(sought) => facts.input.typed() >= *sought,
+        Condition::Dialog(open) => facts.dialog == *open,
         // A condition added later: nothing here can see it.
         _ => false,
     }

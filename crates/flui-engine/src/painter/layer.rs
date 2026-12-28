@@ -57,6 +57,12 @@ impl FramePainter {
         )
     }
 
+    /// `bounds` on the device grid where the matrix allows it, as the clip of
+    /// [`Self::composite_clip`] is (ADR-0425 §4).
+    fn fitted(&self, bounds: Option<Rect<f64>>) -> Option<Rect<f64>> {
+        bounds.map(|bounds| self.state.fit_rect_bounds(bounds))
+    }
+
     /// The device region a layer or an offscreen result composites over:
     /// `local_bounds` mapped through the current transform, cut by the clip
     /// bounds (the viewport, every ancestor scissor and a partial frame's
@@ -79,7 +85,7 @@ impl FramePainter {
     fn composite_clip(&mut self, local_bounds: Option<Rect<f64>>) -> Option<GroupClip> {
         let mut chain = self.state.clip_chain();
         if let Some(bounds) = local_bounds {
-            let result = ValidatedClip::rect(bounds)
+            let result = ValidatedClip::rect(self.state.fit_rect_bounds(bounds))
                 .map_err(RecordError::Geometry)
                 .and_then(|shape| {
                     ValidatedAffine::try_new(glam::DMat4::from_cols_array(
@@ -119,7 +125,7 @@ impl FramePainter {
 
     /// Open a compositing layer for `composite`, over its whole region (ADR-0099).
     pub(crate) fn save_group(&mut self, bounds: Option<Rect<f64>>, composite: GroupComposite) {
-        let region = self.composite_region(bounds);
+        let region = self.composite_region(self.fitted(bounds));
         let composite_clip = self.composite_clip(bounds);
 
         self.save_layer_impl(
@@ -192,7 +198,7 @@ impl FramePainter {
         bounds: Option<Rect<f64>>,
         stages: LayerFilterChain,
     ) {
-        let region = self.composite_region(bounds);
+        let region = self.composite_region(self.fitted(bounds));
         let composite_clip = self.composite_clip(bounds);
         self.save_layer_impl(
             Some(region),

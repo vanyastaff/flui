@@ -21,7 +21,7 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect, Size};
 use rustc_hash::FxHasher;
 
-use super::box_shadow::BoxShadowSide;
+use super::box_shadow::{BoxShadowSide, EdgePlacement};
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
@@ -1050,9 +1050,10 @@ impl<S: Sink> Fingerprint<S> {
             } => {
                 match side {
                     BoxShadowSide::Outer => self.bool(false),
-                    BoxShadowSide::Inset { spread } => {
+                    BoxShadowSide::Inset { spread, cut } => {
                         self.bool(true);
                         self.f64(*spread);
+                        self.bool(*cut == EdgePlacement::DeviceGrid);
                     }
                 }
                 self.offset(*offset);

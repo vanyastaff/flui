@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use flui_protocol::error::Retry;
 use flui_protocol::input_recording::REDACTED;
 use flui_protocol::method::{
-    self, AppBuild, AppTrail, EventsSubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
-    RecordingStop, SessionHolds, WindowEnvironment,
+    self, AppBuild, AppTrail, Authority, EventsSubscribe, Method as _, PerfStart, PerfStop,
+    RecordingStart, RecordingStop, SessionHolds, WindowEnvironment,
 };
 use flui_protocol::session::{Qualified, RunMark};
 use flui_protocol::tree::line_of_run;
@@ -313,6 +313,27 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
                     "its parameters were redacted: the trace does not hold what was typed, and \
                          a replay never sends the redaction mark in its place; record with \
                          `keep_text` to replay it"
+                        .into(),
+            });
+            break;
+        }
+        if row.needs == Some(Authority::Files) {
+            report.refused = Some(Skipped {
+                seq: command.seq,
+                method: command.method.clone(),
+                reason: "it names files of the machine it was recorded on, which nobody chose for \
+                         this run"
+                    .into(),
+            });
+            break;
+        }
+        if redact::lacks_a_file(row.name, &command.params) {
+            report.refused = Some(Skipped {
+                seq: command.seq,
+                method: command.method.clone(),
+                reason:
+                    "it gave the application files, of which a trace keeps only the length and \
+                         the digest"
                         .into(),
             });
             break;

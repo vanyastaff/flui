@@ -8,7 +8,7 @@ use flui_platform::capability::{Capability, ProviderContext, Resolver, WindowRef
 use flui_platform::{SystemFailure, Unsupported};
 
 use super::request::{is_body, is_line};
-use super::{Dialog, DialogError, DialogHold, DialogScope, MalformedRequest};
+use super::{Asking, Dialog, DialogError, DialogHold, DialogScope, MalformedRequest, question};
 
 /// The message box capability: `ctx.capability::<MessageBoxCapability>()`
 /// hands out [`MessageBoxes`].
@@ -367,16 +367,19 @@ impl MessageBoxes {
     /// A backend that answers a button the request does not offer answers
     /// [`SystemFailure::MalformedAnswer`].
     pub fn show(&self, request: MessageBoxRequest) -> Dialog<MessageBoxResult> {
-        let checked = request.check();
+        let asked = request.check().map(|()| question::message(&request));
         let buttons = request.buttons;
-        self.scope.show(
-            checked,
-            |window, answer| self.backend.show(window, request, answer),
-            move |result| match result {
+        let backend = Rc::clone(&self.backend);
+        self.scope.show(Asking {
+            asked,
+            needs_gesture: false,
+            ask: Box::new(move |window, answer| backend.show(window, request, answer)),
+            check: Box::new(move |result| match result {
                 Ok(answer) if !buttons.admits(answer) => Err(SystemFailure::MalformedAnswer.into()),
                 result => result,
-            },
-        )
+            }),
+            read: Box::new(move |reply| question::read_message(buttons, &reply)),
+        })
     }
 }
 

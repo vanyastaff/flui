@@ -17,6 +17,6 @@
 - `RenderViewport` and `RenderShrinkWrappingViewport` describe `scroll_offset` as a fact of
   their layout, the offset the last pass laid the slivers out at, no longer as configuration:
   the position owns the offset and moves it between layouts.
-- A layer link (`link`, `start_handle`, `end_handle`) and a texture (`texture`) describe
+- A layer link (`link`, `leaders`) and a texture (`texture`) describe
   themselves as shared objects (`LayerLink#1`, `Texture#1`), not as the number the process
   minted.

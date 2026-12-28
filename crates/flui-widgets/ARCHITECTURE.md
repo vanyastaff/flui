@@ -337,7 +337,7 @@ different kinds of gap, not one undifferentiated "not yet":
   to turn it off — adding the setter is one field plus one call-site change,
   not a structural gap.
 
-A `BoxDecoration` border's widths are folded into the padding
+What of a `BoxDecoration` border lies inside the box is folded into the padding
 (`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its layout
 context answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
 padding in layout, dry layout, its dry baseline and its intrinsics, so the child meets the inner

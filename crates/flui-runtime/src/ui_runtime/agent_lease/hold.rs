@@ -56,6 +56,8 @@ kinds! {
     Subscription,
     /// The build status the window draws.
     Overlay,
+    /// The window's dialogs, answered in the system's place.
+    Dialog,
 }
 
 /// The hold of kind `K` of the lease a call was asked through, and no other of it.
@@ -141,6 +143,18 @@ impl Held<'_, Clock> {
             }
         });
         Ok(applied)
+    }
+}
+
+impl Held<'_, Dialog> {
+    /// The lease answers the window's dialogs, or no more.
+    pub(in crate::ui_runtime) fn answer_dialogs(&self, by_lease: bool) -> Result<(), AgentError> {
+        let lease = self.lease;
+        self.table(|leases| {
+            let holds = leases.driver_mut(lease).ok_or(AgentError::LeaseEnded)?;
+            holds.dialogs = by_lease;
+            Ok(())
+        })
     }
 }
 
