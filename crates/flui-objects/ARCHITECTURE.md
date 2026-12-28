@@ -794,7 +794,7 @@ drops the drawn copy once the track rests at the reported time on the sample its
 rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
 the widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
-`RenderAnimatedOpacity::set_track` does the same for an alpha: the node owns an `OpacityLayer` that
+`RenderAnimatedOpacity::with_track` does the same for an alpha: the node owns an `OpacityLayer` that
 carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
 sample (`harness_animated_opacity_states_its_fade`).
 `RenderAnimatedBlur` does it for the standard deviation of a blur. Its layer stays at a deviation of
@@ -802,10 +802,10 @@ zero, which the engine draws with no group and a tick's damage does not widen fo
 of the motion, so the enclosing boundary is painted once as a motion starts and once as it rests, where the
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
-`RenderAnimatedBackdropBlur` shares its `BlurMotion` and records a backdrop scope in its paint, so it is stated and settled by a
+`RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
 paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
 `RenderAnimatedClip` does it for the radius of the corners it cuts its child to, by arcs or by a superellipse; both blurs and it
-keep the sample, the track and its settling in one `ScalarMotion` (`harness_animated_clip_states_its_sample_and_its_track`).
+keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket

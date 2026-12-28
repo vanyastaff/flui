@@ -25,8 +25,9 @@ pub use flui_macros::RenderConfig;
 /// compared by `PartialEq`, except by `by`, which is asked at every update and compares for
 /// itself. Two fields that decide together are one value with a `by`.
 ///
-/// A field of [`Watched`](super::Watched) sources marks what it names at each change they tell of,
-/// too, so it takes neither `none` nor `by`. The derive reads the written type: under an alias such a
+/// A field of [`Watched`](super::Watched) sources, or one of a [`Tracked`](super::Tracked) value, marks
+/// what it names at each change it hears of too. Neither takes `none`, a watched one takes no `by`,
+/// and a tracked one no `layout` yet. The derive reads the written type: under an alias such a
 /// field does not compile, for want of a `PartialEq`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a render configuration",
@@ -38,8 +39,8 @@ pub trait RenderConfig {
     #[doc(hidden)]
     fn update(&mut self, next: &mut Self) -> RenderUpdateImpact;
 
-    /// Calls `visit` with each field of [`Watched`](super::Watched) sources and what a change they
-    /// tell of marks.
+    /// Calls `visit` with each field of [`Watched`](super::Watched) sources and each of a
+    /// [`Tracked`](super::Tracked) value.
     #[doc(hidden)]
-    fn visit_watched(&mut self, _visit: &mut dyn FnMut(&mut dyn Watches, RenderUpdateImpact)) {}
+    fn visit_watched(&mut self, _visit: &mut dyn FnMut(&mut dyn Watches)) {}
 }

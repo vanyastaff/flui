@@ -1,15 +1,10 @@
-//! End-to-end animation through a UI runtime's frames: a `FadeTransition` over
-//! an [`AnimationController`] *registered with the runtime* advances its
-//! opacity frame-to-frame as virtual time is pumped — no `set_value`, no
-//! `thread::sleep`.
+//! End-to-end animation through a UI runtime's frames: a `FadeTransition` over an
+//! [`AnimationController`] registered with the runtime advances its opacity from frame to frame
+//! as virtual time is pumped, with no `set_value` and no `thread::sleep`.
 //!
-//! This exercises the whole chain inside a single frame: the runtime ticks the
-//! registered controller (`tick_at`) → the controller notifies its listeners →
-//! the `FadeTransition`'s subscription marks it dirty into the build inbox →
-//! `build_scope` drains it and rebuilds → `run_frame` re-reads the new value
-//! into the `Opacity` render object. It would fail if the controller were not
-//! ticked inside the frame, or if the tick ran *after* `build_scope` (the dirty
-//! entry would miss this frame's drain — a one-frame lag).
+//! The runtime ticks the controller, the controller notifies the render object that listens to
+//! it, and the frame reads the new value before it lays out. A tick after that read would show a
+//! frame late.
 
 use flui_foundation::Subscription;
 use std::time::Duration;
@@ -18,7 +13,7 @@ use crate::common::tight;
 use flui_animation::{Animation, AnimationController, AnimationStatus};
 use flui_widgets::{FadeTransition, SizedBox};
 
-pub(crate) fn fade_source_replacement_retries_after_status_failure() {
+pub(crate) fn a_fade_shows_a_source_whose_first_read_failed_at_the_next_update() {
     use flui_animation::StatusObserver;
     use flui_foundation::{Listenable, ListenerCallback, ListenerObserver};
     use std::{cell::Cell, rc::Rc};
@@ -38,10 +33,10 @@ pub(crate) fn fade_source_replacement_retries_after_status_failure() {
     }
     impl Animation<f64> for RefusedOnce {
         fn value(&self) -> f64 {
+            assert!(!self.armed.replace(false), "first read of the replacement");
             self.controller.value()
         }
         fn status(&self) -> AnimationStatus {
-            assert!(!self.armed.replace(false), "first replacement status read");
             self.controller.status()
         }
         fn is_animating(&self) -> bool {
@@ -79,7 +74,7 @@ pub(crate) fn fade_source_replacement_retries_after_status_failure() {
     assert_eq!(
         laid.opacity(nodes[0]),
         0.75,
-        "the next update retries the source that failed before commitment"
+        "the next update shows the source whose first read failed"
     );
     second
         .controller

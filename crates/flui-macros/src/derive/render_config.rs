@@ -58,12 +58,22 @@ const CELLS: [&str; 25] = [
 /// The modules those types are reached through: `table::Cell` is another type.
 const CELL_MODULES: [&str; 4] = ["atomic", "cell", "parking_lot", "sync"];
 
+/// What a change of a `Tracked` field marks.
+enum Change {
+    /// The `RenderUpdateImpact` constant of this name.
+    Marks(&'static str),
+    /// What this function answers for the reading before the change and the one after.
+    By(Path),
+}
+
 /// What a change of a field marks.
 enum Affects {
     /// The `RenderUpdateImpact` constant of this name, for a field that differs.
     Constant(&'static str),
     /// The same, at each change that a `Watched` source of the field tells of too.
     Watched(&'static str),
+    /// What each change of a `Tracked` value and of its track marks.
+    Tracked(Change),
     /// What this function answers for the shown and the next value.
     By(Path),
 }
@@ -124,10 +134,13 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 // Spanned at the field's type: a field that holds sources in another way is
                 // reported there.
                 let watches = quote_spanned! {ty.span()=>
-                    <#ty as #rendering::layout::Watches>
+                    <#ty as #rendering::layout::HoldsWatched>
                 };
                 visits.push(quote! {
-                    #visit(&mut #this.#member, #rendering::RenderUpdateImpact::#constant);
+                    #visit(&mut #watches::marking(
+                        &mut #this.#member,
+                        #rendering::RenderUpdateImpact::#constant,
+                    ));
                 });
                 quote! {
                     if #watches::hand_over(&mut #this.#member, &mut #next.#member) {
@@ -135,6 +148,25 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         #impact |= #rendering::RenderUpdateImpact::#constant;
                     }
                 }
+            }
+            Affects::Tracked(change) => {
+                let change = match change {
+                    Change::Marks(constant) => {
+                        let constant = Ident::new(constant, proc_macro2::Span::call_site());
+                        quote! {
+                            #rendering::layout::at_each_change(
+                                #rendering::RenderUpdateImpact::#constant,
+                            )
+                        }
+                    }
+                    Change::By(path) => path.into_token_stream(),
+                };
+                // Spanned at the field's type: a value or a track that is none is reported there.
+                let judged = quote_spanned! {ty.span()=>
+                    #rendering::layout::Judged::new(&mut #this.#member, #change)
+                };
+                visits.push(quote! { #visit(&mut #judged); });
+                quote! { #impact |= #judged.update(&mut #next.#member); }
             }
             Affects::Constant(constant) => {
                 if mentions_param(ty, &type_params) {
@@ -185,7 +217,6 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 &mut self,
                 #visit: &mut dyn ::core::ops::FnMut(
                     &mut dyn #rendering::layout::Watches,
-                    #rendering::RenderUpdateImpact,
                 ),
             ) {
                 #(#visits)*
@@ -268,7 +299,26 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
         return None;
     }
     let (affects, attr) = given.pop()?;
-    if !names_watched(&field.ty) {
+    if names(&field.ty, "Tracked") {
+        return match affects {
+            Affects::By(path) => Some(Affects::Tracked(Change::By(path))),
+            Affects::Constant(constant) if constant != "NONE" && constant != "LAYOUT" => {
+                Some(Affects::Tracked(Change::Marks(constant)))
+            }
+            _ => {
+                refusals.push(syn::Error::new_spanned(
+                    attr,
+                    format!(
+                        "field `{name}` is tracked: each change of its value marks `paint`, \
+                         `layer`, `semantics` or what a function answers, `by = path`; one that \
+                         changes a layout is not read by a configuration yet"
+                    ),
+                ));
+                None
+            }
+        };
+    }
+    if !names(&field.ty, "Watched") {
         return Some(affects);
     }
     match affects {
@@ -286,12 +336,13 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
     }
 }
 
-/// Whether a written type is a `Watched`, or an `Option`, a `Vec` or another type of them.
-fn names_watched(ty: &Type) -> bool {
-    struct Names(bool);
-    impl<'ast> Visit<'ast> for Names {
+/// Whether a written type is a `Watched`, a `Tracked` or whatever `name` says, or an `Option`, a
+/// `Vec` or another type of them.
+fn names(ty: &Type, name: &str) -> bool {
+    struct Names<'a>(&'a str, bool);
+    impl<'ast> Visit<'ast> for Names<'_> {
         fn visit_path_segment(&mut self, segment: &'ast PathSegment) {
-            self.0 |= segment.ident == "Watched";
+            self.1 |= segment.ident == self.0;
             syn::visit::visit_path_segment(self, segment);
         }
 
@@ -303,9 +354,9 @@ fn names_watched(ty: &Type) -> bool {
         ) {
         }
     }
-    let mut names = Names(false);
+    let mut names = Names(name, false);
     names.visit_type(ty);
-    names.0
+    names.1
 }
 
 /// Refuses a field whose written type names a cell or a lock.
@@ -455,6 +506,22 @@ mod tests {
                 &["field `silent` is watched", "field `asked` is watched"],
             );
         }
+    }
+
+    #[test]
+    fn a_tracked_field_says_what_a_change_short_of_a_layout_marks() {
+        let input: DeriveInput = parse_quote! {
+            struct S {
+                #[affects(none)]
+                silent: Tracked<f64>,
+                #[affects(layout)]
+                placed: layout::Tracked<f64, Fade>,
+            }
+        };
+        assert_refused(
+            expand(&input),
+            &["field `silent` is tracked", "field `placed` is tracked"],
+        );
     }
 
     #[test]
