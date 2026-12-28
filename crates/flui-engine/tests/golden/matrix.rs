@@ -26,8 +26,9 @@ use crate::{
     laid_out, scene_of, test_sprite_image,
 };
 
-/// The side of a cell in pixels.
-const CELL: u32 = 28;
+/// The side of a cell in pixels: no attribute reaches a cell's last pixel under any transform, so
+/// a row shows itself alone.
+const CELL: u32 = 44;
 /// What a primitive is drawn on: neither black nor white, so that every blend shows.
 const GROUND: [u8; 3] = [196, 208, 224];
 const INK: Color = Color::rgba(200, 60, 40, 230);
@@ -198,6 +199,10 @@ fn hold_sheet(name: &str, rows: &[Row<'_>]) {
                 has_ink(&rgba, width, (x, y)),
                 "{name}: {row}, {clip:?}, {transform:?}: nothing is drawn"
             );
+            assert!(
+                border_is_ground(&rgba, width, (x, y)),
+                "{name}: {row}, {clip:?}, {transform:?}: reaches the edge of its cell"
+            );
         }
     }
     hold(&renderer, name, size, &rgba);
@@ -207,15 +212,29 @@ fn hold(renderer: &HeadlessRenderer, name: &str, size: (u32, u32), rgba: &[u8]) 
     hold_rgba(renderer, &format!("matrix_{name}"), size, rgba);
 }
 
+/// The pixel at `(x, y)` of the cell at `(column, row)`.
+fn pixel(rgba: &[u8], width: u32, (column, row): (u32, u32), (x, y): (u32, u32)) -> [u8; 3] {
+    let at = ((row * CELL + y) * width + column * CELL + x) as usize * 4;
+    [rgba[at], rgba[at + 1], rgba[at + 2]]
+}
+
 /// Whether a pixel of the cell differs from [`GROUND`] by more than a rounding.
-fn has_ink(rgba: &[u8], width: u32, (column, row): (u32, u32)) -> bool {
+fn has_ink(rgba: &[u8], width: u32, cell: (u32, u32)) -> bool {
     (0..CELL * CELL).any(|index| {
-        let (x, y) = (column * CELL + index % CELL, row * CELL + index / CELL);
-        let at = (y * width + x) as usize * 4;
-        rgba[at..at + 3]
-            .iter()
+        pixel(rgba, width, cell, (index % CELL, index / CELL))
+            .into_iter()
             .zip(GROUND)
-            .any(|(&drawn, ground)| drawn.abs_diff(ground) > 24)
+            .any(|(drawn, ground)| drawn.abs_diff(ground) > 24)
+    })
+}
+
+/// Whether the outermost pixels of the cell are [`GROUND`]: what is drawn in it stays in it.
+fn border_is_ground(rgba: &[u8], width: u32, cell: (u32, u32)) -> bool {
+    let last = CELL - 1;
+    (0..CELL).all(|at| {
+        [(at, 0), (at, last), (0, at), (last, at)]
+            .into_iter()
+            .all(|place| pixel(rgba, width, cell, place) == GROUND)
     })
 }
 

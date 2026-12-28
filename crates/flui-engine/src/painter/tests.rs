@@ -2217,7 +2217,10 @@ fn segments_under_one_clip(
 #[test]
 fn degenerate_shapes_draw_no_pixels_and_non_finite_shapes_refuse() {
     use flui_foundation::geometry::Point;
-    use flui_painting::{paint::Paint, styling::Color};
+    use flui_painting::{
+        paint::{BlurStyle, MaskFilter, Paint},
+        styling::Color,
+    };
 
     let (device, queue) = test_device_and_queue();
     let fill = Paint::fill(Color::RED);
@@ -2267,6 +2270,16 @@ fn degenerate_shapes_draw_no_pixels_and_non_finite_shapes_refuse() {
                 f32::NAN,
                 true,
                 paint,
+            );
+        },
+        |p, paint| {
+            let blur = MaskFilter::blur(BlurStyle::Normal, 2.0).expect("a positive sigma");
+            p.draw_arc(
+                Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+                f32::INFINITY,
+                1.0,
+                true,
+                &paint.clone().with_mask_filter(blur),
             );
         },
         |p, paint| {
