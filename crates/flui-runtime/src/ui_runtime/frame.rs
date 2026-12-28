@@ -886,15 +886,20 @@ impl UiRuntime {
     /// Replays the input `presentation` held for a commit: its pointer input, then the OS drag
     /// hovers it held. A commit that is not the one the input waits for (an older frame settled, a
     /// text barrier, a segment in flight) leaves it held for the one that is
-    /// ([`PresentationState::take_input_commit`]). A failure in the pointer replay does not strand
-    /// the hovers; the first failure resumes after both.
+    /// ([`PresentationState::held_input_is_due`]). A failure in the pointer replay does not strand
+    /// the hovers, and a handler that takes the layout away leaves them held; the first failure
+    /// resumes after both.
     pub(super) fn replay_committed_held_input(&self, presentation: &PresentationState) {
-        if !presentation.take_input_commit() {
-            return;
-        }
         let mut held = FirstPanic::new();
-        held.contain(|| self.replay_committed_held_pointer_input(presentation));
-        held.contain(|| self.release_committed_held_drags(presentation));
+        if presentation.held_input_is_due() {
+            held.contain(|| self.replay_committed_held_pointer_input(presentation));
+        }
+        if presentation.held_input_is_due() {
+            held.contain(|| self.release_committed_held_drags(presentation));
+        }
+        if !self.holds_input(presentation) {
+            presentation.release_input_commit();
+        }
         held.resume();
     }
 

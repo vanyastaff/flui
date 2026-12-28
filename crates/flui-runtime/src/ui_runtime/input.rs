@@ -787,13 +787,14 @@ impl UiRuntime {
                 let drag_drop_kind = drag_drop_kind(&drag_drop_event);
                 let committed = presentation.frame_commit_state() == FrameCommitState::Committed;
                 // The tree a hit test would read is not on screen: an enter or a move waits for
-                // the commit of the frame that shows it, as pointer input does, while a drop and
+                // that tree's commit, as pointer input does, while a drop and
                 // a leave the OS already acted on are delivered now (ADR-0211 §16, ADR-0305 §4).
                 let drag_drop_event = if committed {
                     drag_drop_event
                 } else {
-                    presentation.hold_input(!self.holds_input(presentation));
+                    let first = !self.holds_input(presentation);
                     let Some(now) = self.drag.hold(presentation.id(), drag_drop_event) else {
+                        presentation.hold_input(first);
                         tracing::trace!(
                             drag_drop_kind,
                             "drag-and-drop input held for the frame that shows the tree"
@@ -878,7 +879,7 @@ impl UiRuntime {
     }
 
     /// Whether `presentation` holds input for a commit: pointer events, or the hover of an OS drag.
-    fn holds_input(&self, presentation: &PresentationState) -> bool {
+    pub(super) fn holds_input(&self, presentation: &PresentationState) -> bool {
         !presentation.held_pointer_input().borrow().is_empty()
             || self.drag.held_count(presentation.id()) > 0
     }

@@ -194,7 +194,7 @@ impl UiRuntime {
     }
 
     /// What a frame whose verdict commits it owes: the input held for its commit replays, where it
-    /// waits for no later tree ([`PresentationState::take_input_commit`]). A frame painted before a
+    /// waits for no later tree ([`PresentationState::held_input_is_due`]). A frame painted before a
     /// later one commits an older tree; when no pending frame was painted from the current tree
     /// (the later one was answered without a commit), the frame asks for a repaint so the current
     /// tree is shown, input held or not.
