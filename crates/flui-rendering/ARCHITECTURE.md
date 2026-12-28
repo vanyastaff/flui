@@ -337,6 +337,14 @@ in std (ADR-0281, which supersedes ADR-0127). Framework-owned entry state
 invoked by physical destruction. Pinned by
 `render_tree_retirement_preserves_independent_envelopes`.
 
+A render object removed through a `PipelineCell` is detached at once and destroyed later
+([ADR-0541](../../docs/adr/ADR-0541-a-removed-element-is-disposed-in-the-build-and-its-memory-is-freed-after-the-frame.md)):
+it waits in the cell, outside the owner's borrow, for `PipelineCell::free_retired`, which the UI runtime calls
+once the frame is out. A removal on a `PipelineOwner` that has no cell destroys at once. Every subscription a
+render object of flui-objects makes is closed in `detach`, so none outlives its node. Pinned by
+`a_freed_render_object_finds_its_pipeline_not_borrowed` and
+`the_end_of_a_teardown_removes_every_member_and_freeing_goes_past_the_panicking_ones`.
+
 ### Pipeline callbacks run with no notifier guard held
 
 The pipeline shares one notifier through `SharedNotifier`, whose lock never

@@ -369,16 +369,14 @@ struct PendingTraversal {
 /// Maximum exact unsigned integer representable in a JS `Number` (`2^53 - 1`).
 const MAX_JS_SAFE_SESSION: u64 = (1u64 << 53) - 1;
 
-/// Multi-entry browser history state machine (ADR-0546) with automatic
-/// fallback to [`SingleEntryHistory`] when no flat `Router` stack is reported.
-static NEXT_MULTI_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 /// Normalize an external session ID into a non-zero JS-safe 53-bit integer.
 const fn sanitize_session_id(raw: u64) -> u64 {
     let masked = raw & MAX_JS_SAFE_SESSION;
     if masked == 0 { 1 } else { masked }
 }
 
+/// Multi-entry browser history state machine (ADR-0546) with automatic
+/// fallback to [`SingleEntryHistory`] when no flat `Router` stack is reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MultiEntryHistory {
     session_id: u64,
@@ -399,7 +397,8 @@ impl MultiEntryHistory {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn new(strategy: WebUrlStrategy) -> Self {
-        let session_id = NEXT_MULTI_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let session_id = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self::with_session_id(strategy, session_id)
     }
 

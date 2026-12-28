@@ -208,20 +208,30 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                         "capture retirement remains the authoritative failure: {log}"
                     );
                     assert_eq!(reports[0].field("hook"), Some("Update"));
-                } else {
-                    // Queued updates own the retired event source until their
-                    // final post-frame callback drops it. Its capture failure
-                    // follows scheduler propagation, not lifecycle substitution.
-                    // The updates are accepted when the frame publishes the
-                    // moves, after the competing sibling: the sibling fails
-                    // first and the updates are its accepted tail.
-                    let first = if matches!(delivery, UpdateDelivery::CaptureUnmountedCompeting) {
-                        "competing post-frame callback panic"
-                    } else {
-                        "intentional dismissal capture retirement panic"
+                } else if matches!(delivery, UpdateDelivery::CaptureUnmounted) {
+                    // The unmounted view is the capture's last holder, and is freed once the
+                    // frame is out: its destructor fails no frame (ADR-0541 §4).
+                    result.expect("a late destructor stops no frame");
+                    assert!(reports.is_empty(), "no lifecycle hook failed: {log}");
+                    let late = app.take_destructor_panics();
+                    let [panic] = late.as_slice() else {
+                        panic!("it is reported once: {late:?}");
                     };
-                    let payload = result.expect_err("post-frame retirement propagates");
-                    assert_eq!(payload.downcast_ref::<&str>().copied(), Some(first));
+                    assert!(panic.destroyed.contains("Dismissible"), "{panic}");
+                    assert_eq!(
+                        panic.message,
+                        "intentional dismissal capture retirement panic"
+                    );
+                } else {
+                    // Queued updates own the retired event source until their final post-frame
+                    // callback drops it. The updates are accepted when the frame publishes the
+                    // moves, after the competing sibling: the sibling fails first and the
+                    // updates are its accepted tail.
+                    let payload = result.expect_err("the sibling's panic propagates");
+                    assert_eq!(
+                        payload.downcast_ref::<&str>().copied(),
+                        Some("competing post-frame callback panic")
+                    );
                     assert!(
                         reports.is_empty(),
                         "unmount did not substitute an actor: {log}"

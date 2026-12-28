@@ -224,6 +224,17 @@ where
             .host_mut()
             .map_or_else(|_| Vec::new(), crate::host::HeadlessHost::take_paint_panics)
     }
+
+    /// The removed views and render objects whose destructors panicked since the last take,
+    /// oldest first, the first of each window's turn (ADR-0541 §4). They run once the frame is
+    /// out and fail none, so the next verb, or the end of the test, raises one the test did not
+    /// take: a test that expects it takes it here. Empty once the test has ended.
+    pub fn take_destructor_panics(&mut self) -> Vec<crate::host::DestructorPanicSeen> {
+        self.connection.host_mut().map_or_else(
+            |_| Vec::new(),
+            crate::host::HeadlessHost::take_destructor_panics,
+        )
+    }
 }
 
 /// The chords as the protocol takes them.
