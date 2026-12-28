@@ -648,7 +648,11 @@ impl Contact {
             let capabilities = source.capabilities.borrow();
             (capabilities.pipeline.clone(), capabilities.node)
         };
-        let at = surface_point_in_window(&pipeline?, node?, at)?;
+        // With no render object above it the draggable is on no popup: the point is the window's.
+        let at = match (pipeline, node) {
+            (Some(pipeline), Some(node)) => surface_point_in_window(&pipeline, node, at)?,
+            _ => at,
+        };
         self.last.set(Some(at));
         Some(at)
     }

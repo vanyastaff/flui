@@ -20,6 +20,7 @@ use flui_interaction::drag::{
 use flui_interaction::events::{
     PointerKind, make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
 };
+use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::StackFit;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::transfer::data::{TransferActions, TransferFormat};
@@ -31,9 +32,9 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_widgets::{
     AlternativeKind, CommandAppearance, CopySelectionTextIntent, Directionality, DragAnchor,
-    DragCommands, Draggable, DropCommands, DropHover, DropTarget, InsertPosition, Overlay,
-    OverlayEntry, OverlayHandle, Padding, PasteTextIntent, Positioned, SingleActivator, SizedBox,
-    Stack, Text,
+    DragCommands, Draggable, DropCommands, DropHover, DropTarget, InsertPosition, Listener,
+    Overlay, OverlayEntry, OverlayHandle, Padding, PasteTextIntent, Positioned, SingleActivator,
+    SizedBox, Stack, Text,
 };
 
 use crate::common::{LaidOut, lay_out, tight};
@@ -1629,5 +1630,46 @@ pub(crate) fn a_dragged_row_scrolled_out_of_a_lazy_list_keeps_its_drag() {
         deepest.get() > 40,
         "the autoscroll kept going with the drag: row {}",
         deepest.get()
+    );
+}
+
+/// A `Draggable` at the root of its application, with no widget of its own above it, drags as any
+/// other.
+///
+/// Fails when the draggable needs a render object above it to know where the pointer is.
+#[test]
+fn a_draggable_at_the_root_reaches_a_target() {
+    let shared = shared();
+    let (dropped, ended) = (Rc::clone(&shared), Rc::clone(&shared));
+    let commands = |label: &str| CommandAppearance::new(label.to_owned(), Text::new("x"));
+    let target = DropTarget::try_new(
+        DropCommands::new(commands("Paste")),
+        |_| Some(TransferActions::MOVE),
+        |_| {
+            Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .child(SizedBox::new(400.0, 400.0))
+                .into_view()
+                .boxed()
+        },
+    )
+    .expect("the target's label names it")
+    .on_drop(move |_ctx, _drag, _at, _action| dropped.note("dropped"));
+    let root = Draggable::try_new(
+        DragCommands::new(commands("Cut")),
+        || vec![DragItem::new().with_value(1_u8).with_text("one")],
+        target,
+    )
+    .expect("the draggable's label names it")
+    .on_drag_end(move |_ctx, outcome| ended.note(format!("{outcome:?}")));
+    let mut laid = lay_out(root, tight(400.0, 400.0));
+    laid.pump();
+    laid.dispatch_pointer_down(100.0, 30.0);
+    laid.dispatch_pointer_move(100.0, 45.0);
+    laid.dispatch_pointer_move(200.0, 200.0);
+    laid.dispatch_pointer_up(200.0, 200.0);
+    assert_eq!(
+        *shared.log.borrow(),
+        ["dropped", "Dropped { action: MOVE }"]
     );
 }
