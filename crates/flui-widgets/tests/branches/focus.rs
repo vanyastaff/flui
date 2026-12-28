@@ -113,7 +113,7 @@ impl Home {
     }
 
     fn focus(&mut self, node: impl Fn(&Nodes) -> &Rc<FocusNode>) {
-        node(&self.nodes).request_focus();
+        let _ = node(&self.nodes).request_focus();
         self.tester.settle();
     }
 
@@ -163,8 +163,8 @@ fn a_focus_outside_the_branches_stays_as_they_switch() {
     home.tester.finish();
 }
 
-/// A page that came to the branch while it was out of sight covers the one the
-/// user left, so it has the focus.
+/// A location inside a branch replaces what the user left there, so the page it
+/// shows takes the focus, and the one under it is new as well.
 #[test]
 fn a_page_new_in_a_branch_that_comes_back_takes_the_focus() {
     let mut home = Home::open();
@@ -174,7 +174,7 @@ fn a_page_new_in_a_branch_that_comes_back_takes_the_focus() {
     assert_eq!(home.go("/detail"), Some("detail"));
     assert_eq!(home.router.pop(), Ok(true));
     home.tester.settle();
-    assert_eq!(home.nodes.focused(), Some("feed 2"));
+    assert_eq!(home.nodes.focused(), Some("feed 1"));
     home.tester.finish();
 }
 
@@ -186,4 +186,27 @@ fn tab_goes_from_a_branch_to_what_is_around_it() {
     assert_eq!(home.press("Tab"), Some("feed 1"));
     assert_eq!(home.press("Shift+Tab"), Some("bar"));
     home.tester.finish();
+}
+
+/// An `Outlet` lets the focus out as well: its pages stand inside the shell.
+#[test]
+fn tab_goes_from_an_outlet_to_what_is_around_it() {
+    let (bar, field_node) = (
+        FocusNode::with_debug_label("bar"),
+        FocusNode::with_debug_label("page"),
+    );
+    let (shell, page) = (Rc::clone(&bar), Rc::clone(&field_node));
+    let index = AppRoute::Settings(Nested::new(PageRoute::Index));
+    let router = Router::new(index, move |_: &AppRoute, _: &dyn BuildContext| {
+        let page = Rc::clone(&page);
+        let outlet = Outlet::new(move |_: &PageRoute, _| field(&page));
+        Column::new((field(&shell), Expanded::new(outlet))).boxed()
+    });
+    let mut tester = Tester::mount(router);
+    let _ = field_node.request_focus();
+    tester.settle();
+    tester.press_keys(&["Tab"]);
+    tester.settle();
+    assert!(bar.has_primary_focus(), "the page does not keep it");
+    tester.finish();
 }

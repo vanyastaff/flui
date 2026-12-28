@@ -402,9 +402,6 @@ impl StatefulView for BranchFocus {
 impl ViewState<BranchFocus> for BranchFocusState {
     fn did_update_view(&mut self, old_view: &BranchFocus, new_view: &BranchFocus) {
         if new_view.focused != old_view.focused {
-            // A page that came to the branch out of sight asked for the focus
-            // too: what the user left goes first.
-            new_view.focus.supersede_inner_first_focus();
             new_view.focus.set_first_focus();
         }
     }

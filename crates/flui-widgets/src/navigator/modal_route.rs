@@ -119,7 +119,7 @@ use super::subtree::{RouteSubtreeAnchor, RouteSubtreeCell};
 use super::transition_route::{
     TransitionHandle, TransitionRoute, unit_end_animation, unit_start_animation,
 };
-use flui_interaction::focus::FocusScopeNode;
+use flui_interaction::focus::{FocusScopeNode, TraversalEdgeBehavior};
 
 use flui_objects::StackFit;
 use flui_platform::TargetPlatform;
@@ -1349,6 +1349,13 @@ impl ModalHandle {
     /// the listeners that fire are user code.
     pub(crate) fn activate_focus_scope(&self, take_focus: bool) {
         self.inner.activate_focus_scope(take_focus);
+    }
+
+    /// Let Tab go on past the last control of the route to what is around its
+    /// navigator, as a page does. A dialog or a menu keeps it inside.
+    pub(super) fn let_traversal_leave(&self) {
+        let edge = TraversalEdgeBehavior::ParentScope;
+        self.inner.focus_scope.set_traversal_edge_behavior(edge);
     }
 
     /// Drop the first-focus intents of scopes inside this route (a nested
