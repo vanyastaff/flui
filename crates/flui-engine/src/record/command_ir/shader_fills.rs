@@ -16,6 +16,7 @@ use crate::{
         clip_slot::ClipSlot,
         ink::{PixelBox, sdf_box_bounds},
     },
+    resources::{generation::Generation, recency::EntryId},
     shaders::keys::ShaderGeometryKind,
 };
 
@@ -68,6 +69,17 @@ impl ShaderFillPaint {
     }
 }
 
+/// The tiles of a path in the path cache, and where they lie in the bounds of the fill.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlacedPath {
+    pub(crate) slot: EntryId,
+    pub(crate) generation: Generation,
+    /// The length of a tile unit in the space of the bounds.
+    pub(crate) unit: f32,
+    /// Where the origin of tile space lies, from the origin of the bounds.
+    pub(crate) origin: [f32; 2],
+}
+
 /// What a [`ShaderFill`] covers.
 #[derive(Clone, Debug)]
 pub(crate) enum ShaderFillGeometry {
@@ -86,6 +98,8 @@ pub(crate) enum ShaderFillGeometry {
         /// without colours, which draws the sample alone.
         blend: Option<VertexBlendMode>,
     },
+    /// The tiles the path cache keeps at `slot`, whose pieces are its coverage (ADR-0555).
+    Tiles(PlacedPath),
 }
 
 impl ShaderFillGeometry {
@@ -94,7 +108,16 @@ impl ShaderFillGeometry {
         match self {
             Self::Box => ShaderGeometryKind::Quad,
             Self::Mesh(_) => ShaderGeometryKind::Mesh,
+            Self::Tiles(_) => ShaderGeometryKind::Tiles,
             Self::TexturedMesh { .. } => ShaderGeometryKind::TexturedMesh,
+        }
+    }
+
+    /// The tiles it covers, where it is a path's.
+    pub(crate) const fn tiles(&self) -> Option<&PlacedPath> {
+        match self {
+            Self::Tiles(placed) => Some(placed),
+            Self::Box | Self::Mesh(_) | Self::TexturedMesh { .. } => None,
         }
     }
 
@@ -102,7 +125,7 @@ impl ShaderFillGeometry {
     pub(crate) const fn vertex_blend(&self) -> Option<VertexBlendMode> {
         match self {
             Self::TexturedMesh { blend, .. } => *blend,
-            Self::Box | Self::Mesh(_) => None,
+            Self::Box | Self::Mesh(_) | Self::Tiles(_) => None,
         }
     }
 
@@ -119,6 +142,7 @@ impl ShaderFillGeometry {
             |indices: &Range<u32>, base| Some(by(indices.start, base)?..by(indices.end, base)?);
         Some(match self {
             Self::Box => Self::Box,
+            Self::Tiles(placed) => Self::Tiles(*placed),
             Self::Mesh(indices) => Self::Mesh(moved(indices, mesh)?),
             Self::TexturedMesh { indices, blend } => Self::TexturedMesh {
                 indices: moved(indices, textured)?,
@@ -337,6 +361,13 @@ impl DrawSegment {
             let ink = ink.filter(|_| stretch == range);
             self.record_measured_run(DrawRun::ShaderFill(stretch), clip, ink);
         }
+    }
+
+    /// The tiles its images and programs over paths draw.
+    pub(crate) fn tiled_shader_fills(&self) -> impl Iterator<Item = &PlacedPath> {
+        self.shader_fills
+            .iter()
+            .filter_map(|fill| fill.geometry.tiles())
     }
 
     /// How `run` is drawn where it holds fills, which are all drawn alike.

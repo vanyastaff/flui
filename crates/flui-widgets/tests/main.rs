@@ -219,6 +219,8 @@ mod localizations;
 mod media_query_fields;
 #[path = "menu_anchor.rs"]
 mod menu_anchor;
+#[path = "menu_entries.rs"]
+mod menu_entries;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]
@@ -277,6 +279,7 @@ mod router;
 mod router_guard;
 #[path = "router_nextgen.rs"]
 mod router_nextgen;
+mod router_refusals;
 mod run_back;
 mod run_depth;
 mod run_popups;

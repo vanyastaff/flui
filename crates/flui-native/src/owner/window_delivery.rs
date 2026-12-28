@@ -252,7 +252,7 @@ enum Delivery {
     /// obligation of the handler.
     Diagnostic(Diagnostic),
     /// Work of the host on what the handler holds (`WindowDelivery::between_methods`).
-    #[cfg(any(windows, target_os = "macos", test))]
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
     HostWork(Box<dyn FnOnce()>),
 }
 
@@ -762,7 +762,7 @@ impl WindowDelivery {
     /// A host whose messages arrive inside a method too (one that opened a modal dialog of the
     /// system) changes there what the handler holds, which it could not let go of meanwhile. What
     /// `work` has to tell the handler follows it.
-    #[cfg(any(windows, target_os = "macos", test))]
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn between_methods(&self, work: impl FnOnce() + 'static) {
         self.drain(Delivery::HostWork(Box::new(work)));
     }
@@ -846,7 +846,7 @@ impl WindowDelivery {
             contain_owner_callback(diagnostic);
             return None;
         }
-        #[cfg(any(windows, target_os = "macos", test))]
+        #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
         if let Delivery::HostWork(work) = delivery {
             work();
             return None;
@@ -1006,7 +1006,7 @@ impl WindowDelivery {
             Delivery::Popup(id, event) => {
                 call(&self.handler(), |handler| handler.popup(id, event)).or_resume(());
             }
-            #[cfg(any(windows, target_os = "macos", test))]
+            #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
             Delivery::HostWork(_) => unreachable!("BUG: the work of the host ran above"),
             Delivery::Clear(_) | Delivery::Diagnostic(_) => {
                 unreachable!("BUG: a clear or a diagnostic was delivered above")

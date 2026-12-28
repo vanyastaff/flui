@@ -161,7 +161,7 @@ impl<R: Routable> Drop for BuildingPages<'_, R> {
     }
 }
 
-const OWN_TYPE: &str = "BUG: a Router's entries hold values of its own route type";
+pub(super) const OWN_TYPE: &str = "BUG: a Router's entries hold values of its own route type";
 
 impl<R: Routable> RouterShared<R> {
     /// The runs an entry for `route` placed above `below` is held by, one for

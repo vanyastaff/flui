@@ -15,6 +15,7 @@ use crate::{
     pipelines::registered::ProgramTable,
     record::batches::{
         DrawBatcher, FillRoute, GlyphCull, GlyphDraw, GlyphInk, RecordTarget, SegmentPool,
+        for_each_shaded_path,
     },
     record::command_ir::{DrawItem, DrawSegment},
     record::compositor::LayerCompositor,
@@ -710,7 +711,7 @@ impl FramePainter {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&mut self) -> (usize, usize) {
+    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
         self.resources.transient_scratch_bytes()
     }
 
@@ -939,15 +940,25 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&mut uploads);
         encoder.count_uploaded_bytes(resident_uploaded);
-        // The pages of the fills drawn as tiles (ADR-0512). The ledger may
-        // refuse a new page, and with it the frame; a frame that draws no tiles
-        // asks for none.
+        // The paths drawn as tiles: every fill of a frame that keeps them (ADR-0512), and in a
+        // frame of triangles those in an image or a program alone (ADR-0555 §4). The ledger may
+        // refuse a new page, and with it the frame; a frame that draws no tiles asks for none.
+        let paths = &mut self.batcher.path_cache;
+        let sheet_layout = self.pipelines.current().path_tile_sheet_layout();
         let tiles_uploaded = match fills {
-            FillRoute::Tiles => self.batcher.path_cache.prepare_tiles(
-                &mut uploads,
-                self.pipelines.current().path_tile_sheet_layout(),
-            ),
-            FillRoute::Triangles => Ok(0),
+            FillRoute::Tiles => paths.prepare_tiles(&mut uploads, sheet_layout),
+            FillRoute::Triangles => {
+                let mut uploaded = Ok(0);
+                for_each_shaded_path(items, &mut |path| {
+                    if let Ok(total) = uploaded {
+                        let (slot, generation) = (path.slot, path.generation);
+                        uploaded = paths
+                            .prepare_tiles_at(slot, generation, &mut uploads, sheet_layout)
+                            .map(|bytes| total + bytes);
+                    }
+                });
+                uploaded
+            }
         };
         let result = tiles_uploaded.and_then(|uploaded| {
             encoder.count_uploaded_bytes(uploaded);

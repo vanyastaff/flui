@@ -108,7 +108,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A field publishes its text as its semantics value, and assistive technology sets that value whole | `crates/flui-widgets/src/text/editable_text/field_view.rs:234` and `:246`, `set_text` (`editable_text/field_semantics.rs:72`), which calls the controller's `set_text` (`:74`) |
 | The editable scrolls its text inside its own layout and clips it to its box | `text_width_constraints` (`editable.rs:778`), `scroll_x` written in `perform_layout` alone (`:997` to `:1001`), the clip in `paint` (`:1134`) |
 | A render object's regions are read before all of its children or after all of them, whether or not the children are presented, and a sibling's sort key is its own configuration's | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`); keyed siblings sort before unkeyed ones, which keep that order (`by_sort_key`, `:1521`) |
-| A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `reads_by_regions` (`:400`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
+| A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
 | Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `ShownClip` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
 | The workspace is on Parley 0.14.0 | `Cargo.toml:584` |
 
@@ -409,7 +409,7 @@ layout, also one that has nothing to lay out: the byte offset of the character, 
 and alignment, and its ordinal if it is measured. `ParagraphSpec` gains the list:
 
 ```rust
-// crates/flui-painting/src/parley_text/shape.rs
+// crates/flui-painting/src/parley_text/shape/spec.rs
 pub struct ParagraphSpec<'a> {
     /// The boxes the text holds, in text order.
     pub inline_boxes: &'a [InlineBoxSpec],
@@ -816,7 +816,7 @@ An inline child is kept or walked as any child is (ADR-0483 §2): the regions ar
 paragraph's own walk, and an unchanged child's nodes are taken at its slot.
 
 A paragraph whose span tree contains a measured placeholder reads by regions, as one that
-routes links does (`reads_by_regions`, `paragraph.rs:400`): it is a boundary whose children
+routes links does (`RenderParagraph::reading`): it is a boundary whose children
 form their own nodes, where a paragraph with neither sets one label (`:1238`). The test reads
 the span tree and nothing of the layout, as the two tests it joins do on `main` (`:401`,
 `:402`), so the form does not change with the width: a paragraph whose one chip an ellipsis
@@ -844,6 +844,9 @@ the regions for one label at each such width and take assistive focus with them.
   placeholder, where it yields U+FFFC today (`text_spans.rs:163`), so no label holds the
   replacement character. A piece with no spoken text and no link publishes no region; a link
   that holds only a placeholder publishes its region, named by its span's label (§8).
+  Whether a text is read, and by one label or by regions, is one answer (`reading`), which the
+  configuration, the regions and the runs go by: a text that routes a link or embeds a child is
+  read by regions also where it says nothing.
 - **The pieces with words are the link, where any of them shows.** An avatar beside a name is one
   link, read by the name, and the piece with the avatar is none beside it. Words that are cut name
   nothing: where every piece with words is left out, stands behind the ellipsis or is clipped away,
@@ -857,7 +860,8 @@ the regions for one label at each such width and take assistive focus with them.
   button) keeps the paragraph's nodes below its own and is named by them, as a button, a link and a
   menu item are named by their contents.
 - **Silenced words.** A selectable paragraph whose words every span silences publishes no runs, so
-  its text is no text of the document; its children are read. One that holds children alone has no
+  its text is no text of the document; its children and its links are read. One that holds children
+  alone, or a link around a box of a stated size alone, has no
   words to silence and is published.
 - A child's nodes are attached by its slot, so a child that publishes none moves nobody, and a
   hidden child is not visited (§5).
@@ -926,10 +930,12 @@ pub(super) struct ScopeData {
   N the chip's text, `P:k < N:0 ≤ N:len < P:k+3`. Two texts under one placeholder keep the
   order `main` gives two texts.
 - **What is shown has one owner.** A text of the area is presented where its content shows it:
-  no render object between the two leaves its subtree out of semantics, and each shows the child
+  no render object above the text, up to that content and with it, leaves its subtree out of
+  semantics or has a paint that panicked, and each shows the child
   the text is in (`PipelineOwner::presents_to_semantics`, in `flui-rendering`). Every paragraph on
   the way up answers for its own placeholder, whether it is a text of the area or a `RichText`,
-  and by the record paint and the semantics walk read (§5). While semantics is on the last
+  and by the record paint and the semantics walk read (§5). A text whose words are silenced is not
+  presented either (`RenderParagraph::is_document_text`). While semantics is on the last
   publication is the answer, and an empty paragraph, which publishes no node, is asked for in the
   tree. The walk that forms the publication asks each render object the same and leaves out more: a
   child the last layout did not place or whose place is not finite, what a clip leaves nothing of,
@@ -980,7 +986,8 @@ pub(super) struct ScopeData {
   parts are given anew after the frame, from the order of that frame.
 - **`joined`** writes the parts of the presented texts in that order: a line break between two texts
   that have no host, a nested text's part at its placeholder with nothing before or after it, one
-  space between two texts under one placeholder, and no placeholder's character. P to Q copies
+  space between two texts that one placeholder of a presented text presents, and no placeholder's
+  character. P to Q copies
   "Hello, Ada, look", a line break and Q's text.
 - **`position_at`** ranks the presented texts by the distance to where each is shown, then by depth:
   of two texts at the same distance the one nested deeper answers. A pointer over the chip's text
@@ -989,8 +996,13 @@ pub(super) struct ScopeData {
 - **The keys.** A step by character or by word (`input.rs:744` to `:763`) takes the next
   unit in that order: from the position before a placeholder into the first text presented
   there, from a nested text's end to its host after the placeholder, and over a placeholder
-  that shows no text as one character. From an end in a text that is not presented the step starts
-  at its placeholder. Crossing between two texts with no host is the step
+  that shows no text as one character. A text that is not presented, as one its author silenced, is
+  no stop: what stands in its chips stands, for the keys and the copy, at the placeholder of the
+  nearest presented text around it, so a step into that placeholder goes to the first text presented
+  there however deep, and a step out of one goes to the next there and then to that nearest text.
+  From an end in a text that is not presented the step goes on in the same way, to the next text
+  presented at that placeholder or to the side of it.
+  Crossing between two texts with no host is the step
   of `main` (`:745`, `:756`). Home, End and the line steps (`line_edge`, `:796`, `line_step`,
   `:818`) read the lines of the text with no host: a moving end in a nested text is taken
   from its placeholder there.
@@ -2052,10 +2064,12 @@ Each change carries its `changelog.d` fragment (§8).
   region before a child that is not visited; entries out of slot order; a slot past the last
   child; a host whose paint is poisoned and a host that excludes its subtree, each of which
   reads every entry in list order and no child) and
-  `a_node_is_presented_by_what_stands_between_it_and_the_one_it_is_asked_within`; in
+  `a_node_is_presented_by_what_stands_between_it_and_the_one_it_is_asked_within` and
+  `a_node_that_presents_no_child_is_presented_itself` (against what the walk reads); in
   `flui-objects`' harness, `harness_paragraph_reads_a_link_by_its_words`,
   `harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut`,
-  `harness_paragraph_reads_its_children_by_the_box_that_clips_them` and
+  `harness_paragraph_reads_its_children_by_the_box_that_clips_them`,
+  `harness_paragraph_reads_a_routed_link_that_says_nothing` and
   `harness_paragraph_reads_the_children_of_a_silenced_text`; in `flui-material`'s tests,
   `a_control_is_named_by_the_words_beside_a_widget_in_its_label`. As modules of
   `crates/flui-widgets/tests/main.rs`: `an_inline_widget_is_read_where_it_stands`,
@@ -2083,6 +2097,9 @@ Each change carries its `changelog.d` fragment (§8).
   `a_chip_inserted_before_another_moves_its_texts_place` (the order follows the ordinal in
   the build that inserts it),
   `two_texts_in_one_chip_are_copied_with_a_space`,
+  `the_keys_step_past_a_silenced_text_into_the_texts_in_its_chips`,
+  `the_line_keys_take_an_end_under_a_silenced_text_from_the_line_around_it`,
+  `an_end_in_a_text_that_is_silenced_goes_on_to_the_next_text_there`,
   `a_text_in_a_chip_of_a_rich_text_is_a_text_of_its_own`,
   `a_text_in_a_chip_an_ellipsis_hides_is_not_copied` (with semantics on and off),
   `a_text_in_a_chip_a_rich_text_hides_is_not_selected` (in the area and in a chip; found by no

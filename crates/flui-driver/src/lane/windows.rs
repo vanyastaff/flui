@@ -434,7 +434,7 @@ mod lane {
                         Some(kind) => {
                             // A pen hovers, so its first move makes its device. That takes a while,
                             // in which the desktop may have changed.
-                            if kind == PointerKind::Pen && self.synthetic.make(kind)? {
+                            if kind != PointerKind::Touch && self.synthetic.make(kind)? {
                                 self.checked(window, Some(*to))?;
                             }
                             self.inject_move(pointer, kind, *to)

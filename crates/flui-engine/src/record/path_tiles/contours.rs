@@ -106,7 +106,7 @@ impl TileScale {
     }
 
     /// Half the box of a device pixel along the path's axes, in tile units,
-    /// for the transform [`Self::of`] read. `path_tiles.wgsl` works out the
+    /// for the transform [`Self::of`] read. `pathHalfBox` works out the
     /// same from the transform of its instance.
     #[cfg(test)]
     pub(crate) fn half_box(self, linear: [f64; 4]) -> [f32; 2] {

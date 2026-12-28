@@ -17,6 +17,10 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 /// alignment, use `AlignmentDirectional`.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a point of a box has two coordinates"
+)]
 pub struct Alignment {
     /// Horizontal alignment: -1.0 = left, 0.0 = center, 1.0 = right
     pub x: f64,
@@ -201,6 +205,10 @@ impl Neg for Alignment {
 /// `Alignment`.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a point of a box has two coordinates"
+)]
 pub struct AlignmentDirectional {
     /// Start alignment: -1.0 = start edge, 0.0 = center, 1.0 = end edge
     pub start: f64,

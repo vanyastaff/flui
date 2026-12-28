@@ -7,6 +7,7 @@ use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, Subscripti
 use flui_view::navigation::{RouteParseError, RoutePath};
 
 use super::recheck::Recheck;
+use super::restore::ParkedRun;
 use super::routable::Routable;
 use super::stack_core::StackCore;
 use crate::navigator::awaited_result::awaited;
@@ -312,6 +313,21 @@ impl<R: Routable> RouterHandle<R> {
     #[must_use]
     pub fn stack(&self) -> Vec<R> {
         self.core.stack()
+    }
+
+    /// The stacks of the branches that a `#[nest("…", branches)]` run of
+    /// [`stack`](Self::stack) does not show, each with those parked inside it:
+    /// what an application saves beside the stack, to reopen with
+    /// [`Restore::park`](super::Restore::park).
+    ///
+    /// A handle of a run answers for the branched runs inside it, by their place
+    /// in its own stack.
+    ///
+    /// Two runs that a page dismissed from between them left side by side reopen
+    /// as one, and what is parked in the upper of them is refused then.
+    #[must_use]
+    pub fn parked(&self) -> Vec<ParkedRun<R>> {
+        self.core.parked()
     }
 
     /// Subscribe `ctx` to rebuild whenever this router's stack commits a

@@ -1,0 +1,83 @@
+//! How a key is written in a menu.
+
+use flui_platform::TargetPlatform;
+use flui_platform::input::keyboard::{Key, NamedKey};
+
+use super::shortcuts::SingleActivator;
+
+impl SingleActivator {
+    /// The key as a menu of `platform` writes it: `⇧⌘S` on macOS and iOS,
+    /// `Ctrl+Shift+S` elsewhere.
+    ///
+    /// ```
+    /// use flui_platform::TargetPlatform;
+    /// use flui_widgets::SingleActivator;
+    ///
+    /// let save_as = SingleActivator::character("s").meta().shift();
+    /// assert_eq!(save_as.label(TargetPlatform::MacOS), "⇧⌘S");
+    /// let save_as = SingleActivator::character("s").control().shift();
+    /// assert_eq!(save_as.label(TargetPlatform::Windows), "Ctrl+Shift+S");
+    /// ```
+    #[must_use]
+    pub fn label(&self, platform: TargetPlatform) -> String {
+        let apple = matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS);
+        let shift = self.shift == Some(true);
+        let mut label = String::new();
+        // The orders are the systems' own: Control, Option, Shift, Command
+        // on Apple's, Control first elsewhere.
+        let modifiers = if apple {
+            [
+                (self.control, "⌃"),
+                (self.alt, "⌥"),
+                (shift, "⇧"),
+                (self.meta, "⌘"),
+            ]
+        } else {
+            let meta = match platform {
+                TargetPlatform::Windows => "Win+",
+                TargetPlatform::Linux => "Super+",
+                _ => "Meta+",
+            };
+            [
+                (self.meta, meta),
+                (self.control, "Ctrl+"),
+                (self.alt, "Alt+"),
+                (shift, "Shift+"),
+            ]
+        };
+        for (_, name) in modifiers.into_iter().filter(|(held, _)| *held) {
+            label.push_str(name);
+        }
+        match &self.trigger {
+            Key::Named(key) => label.push_str(named(*key, apple)),
+            Key::Character(text) if text.as_str() == " " => label.push_str("Space"),
+            Key::Character(text) => label.push_str(&text.as_str().to_uppercase()),
+            Key::Dead(accent) => label.extend(*accent),
+            _ => {}
+        }
+        label
+    }
+}
+
+/// The name of `key`: a sign on Apple's systems where they have one, the
+/// word on the key cap elsewhere.
+fn named(key: NamedKey, apple: bool) -> &'static str {
+    let (sign, word) = match key {
+        NamedKey::ArrowLeft => ("←", "←"),
+        NamedKey::ArrowRight => ("→", "→"),
+        NamedKey::ArrowUp => ("↑", "↑"),
+        NamedKey::ArrowDown => ("↓", "↓"),
+        NamedKey::Enter => ("↩", "Enter"),
+        NamedKey::Tab => ("⇥", "Tab"),
+        NamedKey::Escape => ("⎋", "Esc"),
+        NamedKey::Backspace => ("⌫", "Backspace"),
+        NamedKey::Delete => ("⌦", "Del"),
+        NamedKey::Insert => ("Insert", "Ins"),
+        NamedKey::Home => ("↖", "Home"),
+        NamedKey::End => ("↘", "End"),
+        NamedKey::PageUp => ("⇞", "Page Up"),
+        NamedKey::PageDown => ("⇟", "Page Down"),
+        other => return other.as_str(),
+    };
+    if apple { sign } else { word }
+}

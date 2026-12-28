@@ -905,7 +905,7 @@ fn press<M>(mounted: &Mounted<M>, activator: &SingleActivator) {
 }
 
 fn is_menu_item(role: Role) -> bool {
-    matches!(role, Role::MenuItem | Role::Button)
+    matches!(role, Role::MenuItem | Role::MenuItemCheckBox | Role::Button)
 }
 
 fn buttons<M>(mounted: &Mounted<M>) -> Vec<String> {

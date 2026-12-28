@@ -108,6 +108,21 @@ delivery; this boundary promises progress, not exactly-once delivery.
 focus, and removal updates, a retry without further mutation, an idle flush,
 and a subsequent independent change.
 
+### Publication does not wait for the frame to be shown
+
+The semantics phase publishes its update when the tree is assembled, before the frame's scene is
+submitted, and no verdict of the submit takes it back or holds it. A frame the sink fails, refuses
+or withholds leaves the tree ahead of the screen until a later frame is shown.
+
+The two are not tied on purpose. A person who reads a window through a screen reader does not need
+its pixels: a tree that waited for them would freeze when the GPU is lost or keeps refusing, and
+would say nothing of a window nobody shows. The published nodes are also the ones an action
+resolves against, and an action reaches the current tree. Flutter keeps the same order: it sends
+semantics right after compositing and waits for no rasterizer (`flutter/flutter@3.50.4`,
+`packages/flutter/lib/src/rendering/binding.dart:691-699`).
+`a_frame_nobody_saw_is_still_told_to_assistive_technology` (flui-runtime's `contracts`) holds it
+for each verdict that shows nothing.
+
 ### Action resolution admits what the current tree serves and the delivered update offered
 
 `SemanticsOwner::resolve_action` admits a request only when two things agree:

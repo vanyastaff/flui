@@ -76,7 +76,7 @@ impl GestureBinding {
                         let record = TapContact::build(
                             &self.tap_regions,
                             (&path, &enclosing, cut),
-                            (down.pointer.kind, down.buttons(), position),
+                            (down.pointer.kind, down.buttons(), position, down.press()),
                             || {
                                 self.default_profiles
                                     .snapshot()

@@ -4651,7 +4651,7 @@ status icon keeps its state this way, which a closed window's runtime does not.
 - **Popups go topmost first and before the window's role**, each after its renderer let go of the
   surface (`PopupSurfaceChange::Release`). A closed window reports none of it to their owners.
 - **A popup grabs under the press that opened it** (ADR-0536 §8). The seat assembly keeps the serial of
-  the newest 32 presses by their `PressId` (`wire::presses`), past their end; `PopupShow::opened_by` names
+  the newest 32 presses of pointers by their `PressId`, and as many of keys (`input::presses`), past their end; `PopupShow::opened_by` names
   one, and `xdg_popup.grab` is asked before the first commit, as the shell requires. A press the host no
   longer keeps, or none, grabs nothing. One popup of the application grabs at a time
   (`WaylandInput::popup_grabs`): every popup's parent is a window, and a second grab would need the
@@ -5528,8 +5528,8 @@ that the window's press ends cancelled and its next click arrives whole, and
   the visual it was made with, so a popup is dismissed as the manager comes or goes, or as the room it
   has is another at a new scale.
 - **A menu holds the pointer and the keyboard paired with it from the press that opened it.** The input
-  keeps the newest 32 presses by their `PressId` (`input::linux::presses`) with the server time and the
-  master pointer of each, and grabs with `owner_events`: a press on the application's windows is
+  keeps the newest 32 presses of pointers by their `PressId`, and as many of keys (`input::presses`), with the server time and the
+  master device of each, and grabs with `owner_events`: a press on the application's windows is
   reported to them, one elsewhere to the popup, which takes it away
   (`PopupDismissal::PressOutside`). A wheel turn outside dismisses nothing. A refused grab dismisses
   the menu. A newer menu takes the grab over from an older one, which has it back as the newer goes. A
@@ -5561,7 +5561,7 @@ that places popups itself shares (`window::popups`).
   needs no grab: a press in another application deactivates this one (`WM_ACTIVATEAPP`), one on the
   system's frame is a `WM_NC*DOWN` of the window it is of, a modal dialog or the system menu sends
   `WM_CANCELMODE` or `WM_ENTERMENULOOP`, and another window made active `WM_ACTIVATE`. Each takes the menus of every window
-  away, those asked for and not shown yet included. A menu a press opened is refused where the user left
+  away, those asked for and not shown yet included. A menu a press opened, a key's included, is refused where the user left
   the application before it showed. A menu ends the hold of the pointer (`CursorGrab`) any window of
   the application has.
 - **A popup's pointer is its window's.** Its messages are read into the registry of the window, on a

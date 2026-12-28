@@ -284,6 +284,7 @@ impl RenderFittedBox {
         let FittedSizes {
             source,
             destination,
+            ..
         } = self.fit.apply(child_size, size);
 
         let source_width = source.width;

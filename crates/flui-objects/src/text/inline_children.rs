@@ -32,13 +32,7 @@ pub(super) fn boxes_of_widths(
     mut width_of: impl FnMut(usize) -> RenderResult<f64>,
 ) -> RenderResult<InlineBoxes> {
     (0..count)
-        .map(|slot| {
-            Ok(PlaceholderDimensions {
-                width: width_of(slot)?,
-                height: 0.0,
-                baseline_offset: None,
-            })
-        })
+        .map(|slot| Ok(PlaceholderDimensions::new(Size::new(width_of(slot)?, 0.0))))
         .collect()
 }
 
@@ -60,11 +54,7 @@ pub(super) fn boxes_of_children(
     (0..count)
         .map(|slot| {
             let (size, baseline_offset) = measure(slot, baselines.next().flatten())?;
-            Ok(PlaceholderDimensions {
-                width: size.width,
-                height: size.height,
-                baseline_offset,
-            })
+            Ok(PlaceholderDimensions::new(size).with_baseline_offset(baseline_offset))
         })
         .collect()
 }

@@ -10,6 +10,8 @@
 //! coordinates, color channels, and buffer indices. These truncations are
 //! intentional.
 
+use crate::record::batches::{arc_draws, arc_path, stroked_or_blurred_ring};
+
 #[cfg_attr(
     not(feature = "testing"),
     expect(
@@ -218,6 +220,15 @@ impl super::FramePainter {
             paint
         );
 
+        // No instance blurs an arc: its path does, a shader through the blur included.
+        // `DrawBatcher::draw_arc` refuses an arc that is not finite, blurred or not.
+        let is_finite = rect.is_finite() && start_angle.is_finite() && sweep_angle.is_finite();
+        if paint.mask_filter.is_some() && is_finite && arc_draws(rect, sweep_angle) {
+            let arc = arc_path(rect, start_angle, sweep_angle, use_center);
+            self.draw_path(&arc, paint);
+            return;
+        }
+
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -237,7 +248,8 @@ impl super::FramePainter {
 
     /// Draw a double rounded rectangle (annular ring / bordered shape).
     ///
-    /// Renders `outer` less `inner`. A solid `SrcOver` fill whose inner shape
+    /// Fills `outer` less `inner`, or strokes the contours of both; a stroke and a
+    /// blurred ring are drawn as paths. A solid `SrcOver` fill whose inner shape
     /// is the outer one's concentric band on circular corners is a
     /// `RectInstance`, and such a band the `RectInstance` refuses (fitted
     /// sides of unequal width, or sides too thin to stay apart) tessellates;
@@ -257,6 +269,13 @@ impl super::FramePainter {
             inner,
             paint
         );
+
+        if is_stroke(paint) || paint.mask_filter.is_some() {
+            if let Some(ring) = stroked_or_blurred_ring(&outer, &inner, paint.style) {
+                self.draw_path(&ring, paint);
+            }
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -410,13 +429,10 @@ impl super::FramePainter {
 
     /// Draw an arbitrary path.
     ///
-    /// A plain fill (antialiased, `SrcOver`, no shader) of a path made as one
-    /// shape is the draw of that shape (`record::path_shape::PathShape`): a
-    /// rectangle, an oval, a rounded rectangle, or a rounded superellipse with
-    /// circular corners. A gradient or solid shader fill (antialiased,
-    /// `SrcOver`, no mask filter) of a non-empty rectangle or a rounded
-    /// rectangle also dispatches through `draw_rect` or `draw_rrect`. Any other
-    /// path, and any other paint of such a path, takes the path route below.
+    /// A path made as one shape is the draw of that shape (`record::path_shape::PathShape`), a
+    /// rectangle, an oval, a rounded rectangle, or a rounded superellipse with circular corners,
+    /// under every paint but one: a smooth fill that sets `Paint::shares_edges`, which takes the
+    /// path route below as any other path does.
     ///
     /// An anti-aliased fill in a colour or a gradient is drawn as tiles of its
     /// contour at one sample (ADR-0512, ADR-0522), a stroke as the tiles of its
@@ -447,49 +463,24 @@ impl super::FramePainter {
         ) {
             return;
         }
-        // A `Material` fills its surface with the path of its shape, and a
-        // screen holds dozens of them: as a path each fill is tiles of its
-        // contour with a draw of its own, as its shape it is an analytic instance in
-        // the single-sample pass of its neighbours. A clip to the path reads
-        // the same shape, so the two end at one edge. `Path` leaves a rounded
-        // shape this route draws unbuilt (`ShapeHint::may_defer`): a stroke
-        // or another paint of it reads its curves, which each recorded clone
-        // then builds for itself. A fill that says it shares its edges is not
-        // this route's: an analytic instance covers a pixel of a shared edge
-        // as tiles do (ADR-0512 §5).
-        if paint.style == flui_painting::paint::PaintStyle::Fill
-            && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
+        // A `Material` fills its surface with the path of its shape and strokes its border along
+        // it, and a screen holds dozens of them: as a path each is tiles of its contour with a
+        // draw of its own, as its shape it is an analytic instance in the single-sample pass of
+        // its neighbours. A clip to the path reads the same shape, so the fill, the stroke and
+        // the clip end at one edge. `Path` leaves a rounded shape this route draws unbuilt
+        // (`ShapeHint::may_defer`). An analytic instance covers a pixel of a shared edge as tiles
+        // do, so it is not for a fill that shares its edges (ADR-0512 §5).
+        let shares_edges = paint.shares_edges
             && paint.anti_alias
-            && !paint.shares_edges
-        {
+            && paint.style == flui_painting::paint::PaintStyle::Fill;
+        if !shares_edges {
             use crate::record::path_shape::PathShape;
-            let gradient_or_solid_shader = paint.shader.as_ref().is_some_and(|shader| {
-                matches!(
-                    shader,
-                    flui_painting::paint::Shader::LinearGradient { .. }
-                        | flui_painting::paint::Shader::RadialGradient { .. }
-                        | flui_painting::paint::Shader::SweepGradient { .. }
-                        | flui_painting::paint::Shader::Solid { .. }
-                )
-            });
-            if !paint.has_shader() {
-                match PathShape::of(path) {
-                    Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
-                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
-                    Some(PathShape::RSuperellipse(rse)) => {
-                        return self.draw_rsuperellipse(rse, paint);
-                    }
-                    Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
-                    None => {}
-                }
-            } else if gradient_or_solid_shader && paint.mask_filter.is_none() {
-                match PathShape::of(path) {
-                    Some(PathShape::Rect(rect)) if rect.width() > 0.0 && rect.height() > 0.0 => {
-                        return self.draw_rect(rect, paint);
-                    }
-                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
-                    _ => {}
-                }
+            match PathShape::of(path) {
+                Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
+                Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+                Some(PathShape::RSuperellipse(rse)) => return self.draw_rsuperellipse(rse, paint),
+                Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
+                None => {}
             }
         }
         let super::RecordBorrows {

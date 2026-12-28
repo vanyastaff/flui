@@ -1498,7 +1498,7 @@ impl NavigatorHandle {
         stack.blocks_pop()
     }
 
-    /// [`pop`](Self::pop), delivering `result`: what a page or a Router whose
+    /// `pop`, delivering `result`: what a page or a Router whose
     /// type for it was checked already pops with.
     pub(crate) fn pop_erased(&self, result: Option<AnyResult>) -> bool {
         if let Some(top) = self.current()
@@ -1511,6 +1511,12 @@ impl NavigatorHandle {
             );
             return false;
         }
+        self.take_top_off(result)
+    }
+
+    /// Pop the top route for the stack its page is of, which decided it: no
+    /// blocker is asked.
+    fn take_top_off(&self, result: Option<AnyResult>) -> bool {
         self.shared.mutate("pop", |history| {
             // A refused pop's result reaches no route; the history's channel
             // reports it once the guard releases.
@@ -1556,6 +1562,7 @@ impl NavigatorHandle {
     /// [`pop_with`](Self::pop_with), [`maybe_pop`](Self::maybe_pop) and
     /// [`remove_route`](Self::remove_route) of that page, return `false` and
     /// change nothing, because a Router with a location keeps one.
+    #[cfg(any(test, feature = "testing"))]
     pub fn pop(&self) -> bool {
         self.pop_erased(None)
     }
@@ -1635,20 +1642,22 @@ impl NavigatorHandle {
     ///
     /// The route `keep` accepts is **not** popped. Unlike
     /// [`push_and_remove_until`](Self::push_and_remove_until), which removes
-    /// its whole sweep in one flush, this is a bare loop over
-    /// [`pop`](Self::pop): every popped route runs its full lifecycle
+    /// its whole sweep in one flush, this is a loop of single pops: every popped
+    /// route runs its full lifecycle
     /// (`did_pop`/`did_complete`/`did_pop_next`/`dispose`) and gets its own
-    /// flush before the next candidate is read, exactly as repeated calls to
-    /// `pop()` would. A predicate that never accepts empties the stack with
-    /// no error (the "able to pop all routes" case).
+    /// flush before the next candidate is read. A predicate that never accepts
+    /// empties the stack with no error (the "able to pop all routes" case).
+    ///
+    /// It is a Router's own, for an edit it has committed and for popups, so no
+    /// [`NavigationBlocker`](crate::NavigationBlocker) is asked.
     ///
     /// The loop also stops at a pop that is refused: under a
     /// [`Router`](crate::Router) it stops at the Router's last page, which
-    /// [`pop`](Self::pop) never takes.
+    /// `pop` never takes.
     ///
     /// A route takes at most 64 pops for the entries of its own history; one
-    /// with more is then removed as [`remove_route`](Self::remove_route) does
-    /// it, with no transition, and what is left of its history goes without its
+    /// with more is then removed,
+    /// with no transition, and what is left of its history goes without its
     /// `on_remove`, as at any disposal.
     ///
     /// `keep` receives each candidate's [`RouteId`]; same shape as
@@ -1659,7 +1668,7 @@ impl NavigatorHandle {
     /// predicate that queries the handle back needs this. The candidate is
     /// read in one lock acquisition ([`current`](Self::current)), `keep`
     /// evaluates it unlocked, and a genuine pop is a second, independent
-    /// acquisition ([`pop`](Self::pop)) — never the same critical section.
+    /// acquisition (`pop`), never the same critical section.
     pub fn pop_until(&self, mut keep: impl FnMut(RouteId) -> bool) {
         // Local-history entries on a route consume a pop while keeping the
         // same route as `current()`, so allow bounded same-route progress
@@ -1678,7 +1687,7 @@ impl NavigatorHandle {
                 .borrow()
                 .will_handle_pop_internally(candidate)
                 .unwrap_or(false);
-            if !self.pop() {
+            if !self.take_top_off(None) {
                 break;
             }
             if self.current() == Some(candidate) {
@@ -1694,7 +1703,7 @@ impl NavigatorHandle {
                 if same_route_pops >= MAX_SAME_ROUTE_POPS && self.pops_internally(candidate) {
                     // A caller that takes pages off needs this one gone, however
                     // long a history its page has.
-                    if !self.remove_route(candidate) {
+                    if !self.take_off(candidate, None) {
                         break;
                     }
                     last_candidate = None;

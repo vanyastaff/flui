@@ -1244,11 +1244,9 @@ Three rules follow:
   so the reading is one. A filter parameter that is NaN has no meaningful image: no sigma, cell
   or amount is the one the author meant (option 20). Moving every opacity widget and render
   object (`Opacity`, `SliverOpacity`, `AnimatedOpacity`, `Image` and their producers) from an
-  `f64` to a validated alpha is outside this record. An animated opacity is unchanged:
-  `OpacitySample::sample` maps each sample through `PaintOpacity::new`, so a sample that is
-  NaN or negative infinity is alpha 0 and hides the subtree for that step (a `PAINT` and a
-  `SEMANTICS` update when the alpha before was not 0), positive infinity is alpha 1, and the
-  next sample applies. The keep-last rule above is for filter parameters alone.
+  `f64` to a validated alpha is outside this record. An animated opacity reads its animation as
+  every tracked value is read (ADR-0521 §6): a value that is not finite is passed over and the last
+  one stays, so a fade does not blink out for a step.
 - **`BlurSigma` keeps its `Option`.** ADR-0309 §4's `BlurSigma::try_new` answers `None` for a
   sigma that is NaN, infinite, negative or above `BlurSigma::MAX`, and this record does not
   move it to `NonFiniteParameter`. Its refusal is a range as well as finiteness, so that error
@@ -1357,7 +1355,7 @@ The changes that build each section rewrite these, by path:
   filtered result without one…"). The engine cuts that composite by the scissor
   (`save_layer_impl`), so the comment states a renderer `main` does not have, and it goes with
   the arm's `clipped = false` (§6).
-- `crates/flui-engine/src/tests/damage_readback.rs`:
+- `crates/flui-engine/src/tests/damage_readback/layer_effects.rs`:
   `a_change_in_a_shrunk_blurs_halo_matches_a_full_frame`. Its comment says the renderer blurs
   "with the filter's sigma in physical pixels whatever the transform", and it expects a halo of
   the renderer's kernel of that sigma under a transform that shrinks to a quarter. The expectation

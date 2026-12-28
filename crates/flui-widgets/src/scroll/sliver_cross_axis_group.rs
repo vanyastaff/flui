@@ -110,9 +110,7 @@ impl ParentDataView for SliverCrossAxisItem {
         &self.child
     }
     fn create_parent_data(&self) -> Self::ParentData {
-        SliverCrossAxisParentData {
-            allocation: self.allocation,
-        }
+        SliverCrossAxisParentData::new(self.allocation)
     }
     fn apply_parent_data(&self, data: &mut Self::ParentData) -> flui_rendering::RenderUpdateImpact {
         if data.allocation == self.allocation {

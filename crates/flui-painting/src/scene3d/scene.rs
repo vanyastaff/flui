@@ -49,6 +49,7 @@ pub const MAX_SURFACE_DEPTH: u8 = 8;
 /// surface depth would exceed [`MAX_SURFACE_DEPTH`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("nested 2D surface depth {depth} exceeds MAX_SURFACE_DEPTH ({MAX_SURFACE_DEPTH})")]
+#[non_exhaustive]
 pub struct SurfaceDepthError {
     /// Resulting nesting depth (`> MAX_SURFACE_DEPTH`).
     pub depth: u8,

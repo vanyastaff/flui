@@ -188,7 +188,7 @@ fn origin_of(t: &mut Tester, name: &str) -> Offset {
 fn opacity(t: &mut Tester) -> f64 {
     let [(_, opacity)] = <[_; 1]>::try_from(
         t.frame()
-            .read_all::<RenderAnimatedOpacity, f64>(RenderAnimatedOpacity::opacity),
+            .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|fade| fade.configuration().opacity()),
     )
     .expect("one animated opacity");
     opacity

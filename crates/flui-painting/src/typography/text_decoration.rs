@@ -300,6 +300,7 @@ pub enum TextWidthBasis {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 /// How the `height` line-height multiplier applies to the ascent of the
 /// first line and the descent of the last line of a paragraph.
+#[non_exhaustive]
 pub struct TextHeightBehavior {
     /// Whether to apply height to the first line ascent.
     pub apply_height_to_first_ascent: bool,
@@ -364,6 +365,7 @@ pub enum TextLeadingDistribution {
 /// color, and thickness.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextDecorationConfig {
     /// The decoration type.
     pub decoration: TextDecoration,

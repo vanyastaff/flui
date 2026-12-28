@@ -802,8 +802,8 @@ the spring path of the motions that run as animations,
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
 
-`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur` and
-`AnimatedBackdropBlur` own a
+`AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `AnimatedOpacity`, `AnimatedBlur`,
+`AnimatedBackdropBlur` and `AnimatedClip` own a
 `TrackedMotion` (`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
 animation at the new target and states the whole run from the value shown, its velocity kept, as a
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
@@ -2220,8 +2220,10 @@ it, a text inside a widget of another text among them (ADR-0452 §6). All else i
 and from the render tree, by one module for each question:
 
 - **What is shown, and where** (`text/selection_area/shown.rs`). The area's content shows a text
-  where no render object between the two leaves its subtree out of semantics and each shows the
-  child the text is in (`PipelineOwner::presents_to_semantics`), so a widget that an ellipsis hides
+  where no render object above it, up to that content and with it, leaves its subtree out of
+  semantics or has a paint that panicked, and each shows the
+  child the text is in (`PipelineOwner::presents_to_semantics`), and a text whose words are silenced
+  is not shown (`RenderParagraph::is_document_text`), so a widget that an ellipsis hides
   takes its texts with it under a `RichText` as under a `Text`, with semantics on or off. While
   semantics is on the last publication answers, whose walk asks each render object the same and
   leaves out more: what the last layout did not place, what a clip leaves nothing of and what a
@@ -2229,7 +2231,9 @@ and from the render tree, by one module for each question:
 - **The order** (`order.rs`). The texts of the area's own stand in reading order, and each nested one
   after its host at the byte of its placeholder. A nested text that is not shown keeps its place, so
   an end of the selection in it is a place of its host, and is in no copy, under no pointer and
-  stepped into by no key. A text of the area's own that is not shown has no place, and while it holds
+  stepped into by no key: the texts in its own widgets stand, for the keys and the copy, in the
+  placeholder of the nearest text around it that is shown. A text of the area's own that is not shown
+  has no place, and while it holds
   an end each text keeps the part it has.
 - **The covered part of a text** (`covered_part.rs`), which its paragraph highlights. The entry of a
   text keeps what bounds the part, not bytes alone: the text's own edge, the byte an end stands at,
@@ -3117,12 +3121,13 @@ This private seam is necessary because the renderer discards the future returned
 when starting the snap; the public mounted case separately proves the gesture and
 unmount entry points.
 
-### Sliver fade owns a stable animation proxy
+### A fade hands its animation to the render object
 
-`SliverFadeTransition` connects `RenderSliverAnimatedOpacity` to a sliver view.
-Its existing `ProxySlot` retargets source identity without replacing the render
-object or its listener. The caller owns the animation run; render subscriptions
-end at detach or owner release. Opacity changes leave scroll geometry unchanged.
+`FadeTransition` and `SliverFadeTransition` are views of `RenderAnimatedOpacity`, in a box tree and in a
+sliver tree, with no state between: the render object holds the animation in a `Tracked` field
+(ADR-0521 §6), and an update that brings another listens to that one in its place. The caller owns the
+animation run; the subscription ends at detach or owner release. Opacity changes leave scroll geometry
+unchanged.
 `sliver_fade_keeps_geometry_and_retargets_paint_and_semantics` observes submitted
 layer alpha, zero-opacity semantics, retained identity, replacement, stale source
 silence and source retirement after unmount through a real viewport.
@@ -3775,6 +3780,9 @@ queued command is drained.
 whose page sits in a `FocusScope`. Only the current route's scope admits focus: on a top
 change the navigator enables the new top, activates it, then disables every other modal
 route's scope, so a key never reaches the page a push covers or the page a pop is removing.
+Tab goes on from the last control of a `PageRoute` to what is around its navigator
+(`TraversalEdgeBehavior::ParentScope`), so a shell's tab bar is reached from its page; a
+`PopupRoute` keeps it inside (`ClosedLoop`).
 A navigator's first route takes no focus (the first Tab enters it). A route's first entry
 is a provisional focus, which an `autofocus` control in its page replaces until the user
 moves the focus; returning to a route restores the focus it had and that is final, so a
@@ -3858,6 +3866,21 @@ location nobody took.
 (`tests/url_owner.rs`), through `HeadlessHost::navigate` and
 `HeadlessHost::open_url`.
 
+A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
+`Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
+it in `dispose` or `Drop`. It is asked of every edit but `recheck` while its
+page is current, popups aside,
+and in no hidden subtree, before the guard and before a page is built; an edit it
+blocks answers `RouterError::Blocked` and moves nothing. The predicates and
+`on_blocked` run with nothing borrowed, so the edit reads the stack again after
+them. A pop a navigator makes asks it through `PageStack::blocks_pop`, after the
+scopes of the page: a `PopScope` that refuses ends the Back first. A
+`PopScope` speaks for its page and hears its pops; it holds no edit of a
+`RouterHandle`.
+
+**Pinned by:** `a_scope_a_blocker_and_the_guard_refuse_in_that_order` and the
+blocker's cases of `tests/router_nextgen.rs`.
+
 ### A nested route is a run of the one stack, shown by an `Outlet`
 
 **Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
@@ -3911,7 +3934,11 @@ register with a part of the enclosing page (`PopEntryRegistry::part`), which tha
 page asks and tells while the slot is shown and `pop_slot` when it leaves alone.
 A sync that shows or hides a slot builds the entries of its pages again, so a
 page reads its `is_current` and `can_pop` anew.
-**Pinned by:** `tests/branches.rs`, `tests/branches/kept.rs`.
+A slot remembers its focus (`src/interaction/slot_focus.rs`, which `CupertinoTabScaffold`
+uses for its tabs): one that had it as it was hidden takes it back as it is shown, unless
+something outside the slots has it. Its scope, as that of each page, lets Tab go on to
+what is around it.
+**Pinned by:** `tests/branches.rs`, `tests/branches/kept.rs`, `tests/branches/focus.rs`.
 
 The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a
@@ -4227,11 +4254,29 @@ from its path. The top is the application's own floor value, since it may hold
 what its path does not print; a floor whose path does not parse back to it
 opens alone.
 
+A restored stack brings the parked runs of its branched runs
+(`src/router/restore.rs`). `attach` checks one against its parent, the stack or
+the parked run it is inside, before it is kept: what it names is untrusted
+input. Each route carries its index in the restored sequence through the guard
+(`OpeningRoute`). `admit_parked` (`src/router/opening.rs`) then asks the guard
+about each parked run, before any page is built, since `Branches` builds the
+pages of the branches it hides, and cuts it as `recheck` does. `park_opening`
+holds what is left under the `RunKey` its branched run has now, found by any
+entry of that run still there. A run whose branched run lost every entry is
+dropped, and all of them when the guard redirects the stack.
+
 **Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
 `an_empty_restore_changes_nothing` (`tests/router.rs`), and
 `a_cold_url_replaces_a_restored_stack` (`tests/url_owner.rs`), of
-`router_and_widgets_app`.
+`router_and_widgets_app`. Parked runs: `parked_runs_restore`,
+`parked_runs_inside_a_parked_run_restore`,
+`a_restored_parked_run_is_refused_by_kind`,
+`a_parked_run_fits_the_runs_the_router_opens_on`,
+`a_restored_parked_run_is_cut_before_a_page_of_it_is_built`,
+`a_restored_parked_run_is_guarded_as_it_comes_back` and
+`a_restored_parked_run_leaves_with_its_branched_run`
+(`tests/branches/restored.rs`).
 
 ### A Router's guard decides an edit before it moves the stack
 

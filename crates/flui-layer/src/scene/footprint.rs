@@ -6,19 +6,21 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use flui_foundation::SlotSet;
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{RRect, Rect};
 use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
 use super::content::{BoundaryContent, Entry, EntryIndex, LinkRole};
-use super::geometry::{ContentLanding, Geometry, Links, Reach, Watch};
+use super::geometry::{
+    ContentLanding, Geometry, Links, Reach, Scope, ToSurface, Watch, map_out_spread,
+};
 use super::id::NodeKey;
 use super::table::TableCost;
 use super::version::{Address, VersionInner};
 use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
 use crate::damage::{DamageRect, DamageRegion, FullReason, Region};
 use crate::layer::Layer;
-use crate::track::TrackTime;
+use crate::track::{ClipTrack, TrackTime, difference};
 
 /// What the damage pass reads of the patch.
 pub(crate) struct PatchFacts<'p> {
@@ -277,7 +279,16 @@ pub(super) fn moves(layer: &Layer, from: TrackTime, to: TrackTime) -> bool {
         Layer::Opacity(opacity) => opacity.composite_at(from) != opacity.composite_at(to),
         Layer::ImageFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
         Layer::BackdropFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
-        _ => false,
+        _ => moving_clip(layer).is_some_and(|track| track.shape_at(from) != track.shape_at(to)),
+    }
+}
+
+/// The track the shape of a clip follows, where `layer` is one that cuts.
+fn moving_clip(layer: &Layer) -> Option<&ClipTrack> {
+    match layer {
+        Layer::ClipRRect(clip) if clip.is_clipping() => clip.track(),
+        Layer::ClipSuperellipse(clip) if clip.is_clipping() => clip.track(),
+        _ => None,
     }
 }
 
@@ -311,6 +322,10 @@ pub(crate) fn track_damage(
             if entry.get() < held || !moves(layer, from, to) {
                 continue;
             }
+            if let Some(track) = moving_clip(layer) {
+                clip_damage(after, (key, entry), track, (from, to), &mut footprints);
+                continue;
+            }
             if let Layer::Transform(_) = layer {
                 held = content.scope_end(entry.get());
                 footprints.add(before.entry_reach(key, entry));
@@ -332,6 +347,115 @@ pub(crate) fn track_damage(
         &mut FootprintCost::default(),
         closures,
     )
+}
+
+/// The radius, in device pixels, from which the renderer cuts every corner of a clip by the curve
+/// itself. A smaller one it may draw as a square corner, and the box a little smaller to make up
+/// for what the curve leaves out, or by a mask, which rounds every edge (`ClipSlot::placed` of
+/// `flui-engine`, whose least bend is 1.05).
+const CURVED: f64 = 2.0;
+
+/// Whether the renderer cuts the edges of two shapes alike where they stand alike, under a map of
+/// this `scale` ([`ToSurface::even_scale`]): the map is even, each corner is square in both or cut by
+/// its curve in both, one line parts the corners, and the radii leave a device pixel of each side
+/// between them. The renderer moves a side to the line between two pixels and fits the radii to it
+/// anew, so one that they fill could lose or win a little of every corner.
+fn cut_alike(shapes: [&RRect; 2], scale: Option<f64>) -> bool {
+    let [ones, others] = shapes.map(|shape| {
+        let corners = [
+            shape.top_left,
+            shape.top_right,
+            shape.bottom_right,
+            shape.bottom_left,
+        ];
+        corners.map(|corner| corner.x)
+    });
+    let Some(scale) = scale else {
+        return false;
+    };
+    let fits = |[one, other]: [f64; 2], side: f64| {
+        let taken = one + other;
+        taken == 0.0 || taken + 1.0 / scale <= side
+    };
+    let parted = |shape: &RRect, [tl, tr, br, bl]: [f64; 4]| {
+        let (width, height) = (shape.width(), shape.height());
+        fits([tl, tr], width)
+            && fits([bl, br], width)
+            && fits([tl, bl], height)
+            && fits([tr, br], height)
+            && (fits([tl.max(bl), tr.max(br)], width) || fits([tl.max(tr), bl.max(br)], height))
+    };
+    let bends = |radius: f64| radius * scale >= CURVED;
+    parted(shapes[0], ones)
+        && parted(shapes[1], others)
+        && (ones.into_iter().zip(others))
+            .all(|(one, other)| (one == 0.0 && other == 0.0) || bends(one.min(other)))
+}
+
+/// Adds what the clip `entry` of `node` shows otherwise at one of two times than at the other: the
+/// strips along its sides and the boxes of its corners that moved ([`difference`]), or the whole
+/// clip where the renderer may cut the edges that stand otherwise too ([`cut_alike`]).
+fn clip_damage(
+    geometry: Geometry<'_>,
+    (node, entry): (NodeKey, EntryIndex),
+    track: &ClipTrack,
+    (from, to): (TrackTime, TrackTime),
+    footprints: &mut Footprints<'_>,
+) {
+    let (from, to) = (track.shape_at(from), track.shape_at(to));
+    let Some(chain) = geometry.entry_chain(node, entry) else {
+        return;
+    };
+    let reach = |rect: Rect| map_out_spread(&chain, Scope::drawn(Reach::Rect(rect)));
+    if !cut_alike([&from, &to], ToSurface::through(&chain).even_scale()) {
+        footprints.add(reach(from.rect.union(&to.rect)));
+        return;
+    }
+    let mut placed: SmallVec<[Rect; 4]> = SmallVec::new();
+    for part in difference(&from, &to) {
+        match reach(part) {
+            Reach::Rect(part) => {
+                let part = placed
+                    .iter()
+                    .fold(part, |part, &before| beside(part, before));
+                placed.push(part);
+                footprints.add(Reach::Rect(part));
+            }
+            other => footprints.add(other),
+        }
+    }
+}
+
+/// `rect`, a box on the surface, without the end of it that the pixels of `other` hold whole, where
+/// that leaves any of it. Two strips that meet in a line would both take the pixels along it, and
+/// rects that share a pixel are joined into their bounding box ([`Region::insert`]): here the box
+/// around the clip.
+fn beside(rect: Rect, other: Rect) -> Rect {
+    /// What [`DamageRect::try_covering`] adds past the whole pixels of each of the two.
+    const MARGINS: f64 = 2.0 * DamageRect::AA_MARGIN as f64;
+    let Rect { mut min, mut max } = rect;
+    let pixels = Rect::from_ltrb(
+        other.min.x.floor() - MARGINS,
+        other.min.y.floor() - MARGINS,
+        other.max.x.ceil() + MARGINS,
+        other.max.y.ceil() + MARGINS,
+    );
+    let spans = |least: f64, most: f64, min: f64, max: f64| least <= min && max <= most;
+    if spans(other.min.x, other.max.x, min.x, max.x) {
+        if spans(other.min.y, pixels.max.y, min.y, min.y) {
+            min.y = pixels.max.y;
+        } else if spans(pixels.min.y, other.max.y, max.y, max.y) {
+            max.y = pixels.min.y;
+        }
+    } else if spans(other.min.y, other.max.y, min.y, max.y) {
+        if spans(other.min.x, pixels.max.x, min.x, min.x) {
+            min.x = pixels.max.x;
+        } else if spans(pixels.min.x, other.max.x, max.x, max.x) {
+            max.x = pixels.min.x;
+        }
+    }
+    let left = Rect { min, max };
+    if left.is_empty() { rect } else { left }
 }
 
 /// [`SceneVersion::close_damage`](super::SceneVersion::close_damage) over `scratch`.

@@ -117,6 +117,14 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().track_settled(at))
     }
 
+    /// Dispatches to [`RenderObject::sample_animations`] on the underlying object.
+    pub(crate) fn sample_animations(
+        &mut self,
+        failure: &mut flui_foundation::panic::FirstPanic,
+    ) -> crate::RenderUpdateImpact {
+        with_entry!(self, entry => entry.render_object_mut().sample_animations(failure))
+    }
+
     /// Tree-lifecycle hook (ADR-0013): hands the freshly-inserted render
     /// object a self-dirty handle bound to its own node.
     ///

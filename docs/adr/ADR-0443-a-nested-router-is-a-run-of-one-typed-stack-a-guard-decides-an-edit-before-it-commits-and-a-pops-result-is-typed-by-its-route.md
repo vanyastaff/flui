@@ -14,8 +14,9 @@
   application restores; its constructor is named under "Decision"),
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §1 (a re-entry that finds its owner busy gets a typed outcome),
-  [ADR-0255](ADR-0255-mobile-and-web-hosts.md) decision 19 and
-  [ADR-0254](ADR-0254-window-contract.md) §4 (system Back reaches the window's handler; both stand),
+  [ADR-0546](ADR-0546-web-history-tracks-the-router-stack-with-multi-entry-navigation-and-falls-back-to-a-single-sentinel.md)
+  (the browser's history, one entry per page of a Router; it replaces ADR-0255 decision 19 there),
+  [ADR-0254](ADR-0254-window-contract.md) §4 (system Back reaches the window's handler),
   [ADR-0025](ADR-0025-local-history-seam.md) (a route that handles a pop internally),
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) and
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (user code
@@ -102,7 +103,7 @@ Scope:
 
 - **S1.** One record decides nesting, guards, typed results and multi-entry browser history.
 - **S2.** This record decides nesting, the Back path, guards and typed results; multi-entry browser
-  history is a record of its own, and the web keeps ADR-0255 decision 19's sentinel until then.
+  history is a record of its own (ADR-0546).
 
 Nesting:
 
@@ -149,12 +150,9 @@ repeat across page loads, a mirror of the browser's position with no owner, `his
 matched to no request, a browser-UI Back the Navigation API cannot cancel. Nesting, the Back
 path, guards and typed results need none of it: the sentinel's `popstate` already reaches the
 window's handler as a system Back (`WindowHandler::back_requested`), and §3 makes that Back the
-same descent the Back key takes. So ADR-0255 decision 19 and option 13, ADR-0254 §4 and the
-inbound path (`back_requested(&self)`, no argument) stand unchanged; the sentinel's records
-(`docs/gaps.md`, the `system-back-and-history` row of `crates/flui-native/platform-parity.toml`)
-stay true and gain the nested rows of `tests/wasm32/history_back.rs`. What this record gives the
-history record is an entry identity that outlives the entry's page (`EntryKey`, §2) and one Back
-path (§3); "More information" lists what that record must answer.
+same descent the Back key takes. ADR-0546 decides the browser's history, with ADR-0255 decision 19's
+sentinel left to a window without a Router, and keeps the inbound path of a Back
+(`back_requested(&self)`, no argument). What this record gives it is one Back path (§3).
 
 This record supersedes, of ADR-0330: in §1, the "Nesting" bullet
 (`Settings(SettingsRoute)` becomes `Settings(Nested<SettingsRoute>)`; its "one stack, one URL" is
@@ -169,7 +167,7 @@ sentence that the Back key reaches the Router through its pages' `BackIntent`, "
 sketched in its "More information" (`Router::guard(|from: Option<&R>, to: &R| -> Guard<R>)` with
 `Guard::{Allow, Redirect(R), Deny}`), decided here as §5's shape, with `Refuse`, the word the rest
 of the navigation API uses (`NavigationRefused`, `OpenUrlRefused`). ADR-0330 §2's "Inbound URLs"
-bullet, §5 and the web history it leaves as a feature stand. Of ADR-0262 §6 it supersedes the
+bullet and §5 stand. Of ADR-0262 §6 it supersedes the
 constructor `Router::from_stack` and `RouterError::EmptyStack`: a restore opens over the Router's
 floor (`Router::new(floor, page).restore(Restore::new(stack))`, §5), so a restored stack is never
 the value a refusal falls back to, and an empty one changes nothing instead of failing.
@@ -448,11 +446,12 @@ impl<C: Routable> Outlet<C> {
   order, is deleted with `UrlOwnerSlot::register_back` and `BackRegistration`; `BackParticipant`
   keeps one implementer per presentation, the Back root. There is one form, so no `docs/gaps.md`
   entry is left for the old one.
-- **A browser Back is a Back.** Until the history record lands, the web keeps the sentinel: its
-  `popstate` is a system Back, the descent pops (or a scope refuses), and the runtime's answer
-  re-arms the sentinel (ADR-0255 decision 19). A browser Back therefore pops a local Router's page
-  and a run's innermost entry exactly as the Back key does, and every scope consulted hears
-  `Refused` once on a veto, on every host.
+- **A browser Back is a Back.** The browser holds one entry per page of a Router (ADR-0546). A Back
+  over one entry is a system Back: the descent pops (or a scope refuses), and a refusal puts the
+  browser's position back. A window without a Router keeps the sentinel (ADR-0255 decision 19). A
+  browser Back over a page therefore pops a local Router's page and a run's innermost entry as the Back
+  key does, and every scope consulted hears `Refused` once on a veto, on every host. A jump of several
+  entries is a `go`. At the stack's first entry there is none to go back over ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)).
 - **What a pop consults.** A pop consults the `PopScope`s of every page that would leave (the inner
   page and, at the run's last entry, the shell); one veto refuses it, and every scope consulted
   hears `Refused`. An Outlet's navigator is never a Back root and registers nowhere.
@@ -579,11 +578,18 @@ impl<R: Routable> RouterHandle<R> { pub fn parked(&self) -> Vec<ParkedRun<R>>; }
   refusal costs one typed error, the rest of the restore stands, and a parked run that
   `Restore::park` refuses takes the runs parked inside it with it. The branch rules make
   `BRANCHES − 1` parked runs per branched run, at each level, the most a restore can attach, the
-  bound a running Router holds. A restored parked run is guarded when it comes back, as any parked
-  run is, and dropped with its branched run, the runs parked inside it included, if the mount's
-  guard pass cuts the stack below that run's bottom entry. `RouterHandle::parked` answers the same
-  tree, with each top-level `at` taken from the current flat stack and each nested `at` from its
-  parent's entries, so a stored restore point round-trips.
+  bound a running Router holds. The rules are read on the entries the Router opens: an entry
+  that one above it hides, of another branch of one branched run, is not opened and starts no
+  run. The guard is asked about the entries of each restored parked run as the Router opens,
+  after those of the stack and with the cause `Restore`, an outer run before those inside it,
+  since `Branches` builds their pages in the first frame. A run is cut below the first entry it
+  does not admit, a redirect counting as a refusal, as in `recheck`, and one with none left is
+  dropped. A restored parked run is dropped with its branched run, the runs parked inside it
+  included, if the mount's guard pass admits no entry of that run or redirects the stack.
+  `RouterHandle::parked` answers the same tree, with each top-level `at` taken from the current
+  flat stack and each nested `at` from its parent's entries, so a stored restore point
+  round-trips, runs of one variant and prefix that a dismissed page between them left side by side
+  apart: a stack holds no boundary between them, so they reopen as one run (`docs/gaps.md`).
 
 ### §5. A guard decides an edit before it commits
 
@@ -653,7 +659,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   cause `Link`; a restored stack or the one `Router::from_location` derives, `Restore`; the floor's
   back stack, `Floor`), bottom to top: a refused entry above the bottom cuts the stack below it, so
   its page and the ones above are never built; a refused bottom entry, or a chain that loops, opens
-  the floor's back stack instead, guarded with `Floor` and cut the same way. An empty restored
+  the floor's back stack instead, guarded with `Floor` and cut the same way. The parked runs a
+  restore brings are asked about after the stack, each cut the same way (§4). An empty restored
   stack restores nothing, so the Router opens as it would without it (ADR-0262 §6). go_router reaches the same state and answers it in
   three releases: 16.3.0 restored `_lastMatchList`, losing the stack (`parser.dart:160-178` at
   `9ec29b6`); 17.0.1 restores the delegate's current configuration (`parser.dart:163-188` at
@@ -841,7 +848,7 @@ pub enum PopOutcome { Popped, Refused }
   still delivered, and the first panic resumes after (ADR-0281).
 - **System Back carries no value.** A page that must return one on Back vetoes it
   (`can_pop(false)`) and pops with the value from its `Refused` callback, which runs with nothing
-  borrowed. Every Back reaches the scopes through §3's descent, the browser's sentinel included,
+  borrowed. Every Back of one entry reaches the scopes through §3's descent, the browser's included,
   so the callback runs once on every host.
 
 ### Consequences
@@ -859,8 +866,6 @@ pub enum PopOutcome { Popped, Refused }
 - Good, because a result of the wrong type is refused before the edit, so no page is lost to a
   typing error and `RouteResultError` disappears.
 - Good, because nesting, guards and typed results build without a change to the window contract.
-- Bad, because the web keeps the sentinel until the history record lands: Forward restores
-  nothing, and the browser's history list shows one entry for the application.
 - Bad, because two branches' stacks cannot both be on the flat stack, so a branched shell keeps
   parked runs, a second collection, nested as deep as the branched levels, that restoration must
   carry and check.
@@ -964,7 +969,8 @@ pub enum PopOutcome { Popped, Refused }
   `Restore::park`: `parked_runs_restore`, `parked_runs_inside_a_parked_run_restore` and
   `a_restored_parked_run_is_refused_by_kind` (rows: no branched run at `at`, no entry, mixed
   variants, the active branch, a branch parked twice; each attached by `Restore::park` and by
-  `ParkedRun::park`).
+  `ParkedRun::park`), `a_parked_run_fits_the_runs_the_router_opens_on` and
+  `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`.
 - §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,
   `a_go_redirect_guards_each_entry_its_target_adds`,
@@ -1183,20 +1189,6 @@ pub enum PopOutcome { Popped, Refused }
   `ProtectedRoute` (leptos_router 0.8.17):
   <https://docs.rs/leptos_router/latest/leptos_router/components/fn.ProtectedRoute.html>.
 
-The browser-history record starts from §2's `EntryKey` and §3's descent, and answers what the
-design read of an earlier draft of this record found: browser keys that stay unique across page
-loads (a per-document nonce with the entry's key); one owner of the mirror of the browser's
-position, updated on every inbound event so that an outbound change never moves the browser twice
-or pushes over its forward list; `history.go` answers matched to their request by a ticket, with a
-bound for a traversal that fires nothing; a deep link or a restore of `n` entries over one
-browser entry, where an in-app pop never leaves the application; every refused, redirected or
-failed inbound move reconciled whatever the stack's generation, a generation that names its owner
-and counts popups; scopes that hear `Refused` once on a cancelled traverse; a browser-UI Back that
-cannot be cancelled (the HTML standard's `traverseCanBeCanceled`) restored after it commits, with
-the test that drives it or the run that must; the inbound path from `flui-native` to the runtime
-across the crate tiers (`WindowHandler::back_requested` carries no key); the mapping at the seam,
-so headless runs it; and the supersession of ADR-0255 decision 19 and option 13.
-
 The order of building, one pull request each, each with its tests and the records it rewrites:
 
 1. `#[nest]` and `Nested<C>` in the derive, the per-variant `Nest` markers and `NestSite`,
@@ -1231,8 +1223,7 @@ The order of building, one pull request each, each with its tests and the record
    delivered", which states the `TypeMismatch` after the pop).
 5. Branches: `#[nest(…, branches)]`, parked runs, `Branches` with its slots under `RunScope` and
    the hidden scope, `ParkedRun` with the runs parked inside it, `Restore::park`, `ParkedRun::park`
-   and `ParkedRunError`. It rewrites the ADR-0330 bullet of `docs/gaps.md` ("Accepted ADR sections not built yet"), which then lists web history
-   alone.
+   and `ParkedRunError`.
 
 Revisit the choice of R1 over R3 if a refused `push_for_result` reaches an application's users
 rather than its tests, and §3's activation order if an application with two local Routers side by

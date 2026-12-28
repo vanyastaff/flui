@@ -6,16 +6,19 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Corners, Edges, Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
-    BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, Bounds, ClipRectLayer,
-    CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
-    ImageFilterLayer, Layer, LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch,
-    Region, SceneNodeId, SceneOwner, SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample,
-    TrackTime, TransformLayer, TransformTrack,
+    BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, Bounds, ClipMotion,
+    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ClipTrack, CubicBezier, CubicBezierTrack,
+    DamageRect, DamageRegion, Effect, FollowerLayer, FullReason, ImageFilterLayer, Layer,
+    LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch, Region, SceneNodeId,
+    SceneOwner, SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample, TrackTime,
+    TransformLayer, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, ImageSampling, ImageTransform};
+use flui_painting::paint::{
+    BlendMode, Clip, FilterLength, ImageFilter, ImageSampling, ImageTransform,
+};
 
 use crate::scene_damage::{
     Item, Model, Rng, SURFACE, chunk, covered, covering, effect, initial, place, publish,
@@ -75,7 +78,7 @@ fn shared_backdrop(rng: &mut Rng) -> Option<BackdropGroupKey> {
 /// Every kind of step a chain has, a third of them on a track.
 fn moving_effect(rng: &mut Rng) -> Effect {
     let turn = Matrix4::translation(200.0, 100.0, 0.0) * Matrix4::rotation_z(0.3);
-    match rng.below(18) {
+    match rng.below(20) {
         0 | 1 => Effect::from(slide(rng, Matrix4::IDENTITY)),
         2 => Effect::from(slide(rng, turn)),
         3 => Effect::from(OpacityLayer::tracked(motion(rng, 0.0, 1.0), Offset::ZERO)),
@@ -117,12 +120,28 @@ fn moving_effect(rng: &mut Rng) -> Effect {
             let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass);
             Effect::from(glass.with_group(shared_backdrop(rng)))
         }
+        kind @ (13 | 14) => {
+            let card = Rect::from_xywh(rng.coord(500), rng.coord(300), 160.0, 120.0);
+            let side = [(); 4].map(|()| motion(rng, 0.0, 70.0));
+            let [top, right, bottom, left] = side;
+            let [tl, tr, br, bl] = [(); 4].map(|()| motion(rng, 0.0, 70.0));
+            let radii = Corners::new(tl, tr, br, bl);
+            let sides = Edges::new(top, right, bottom, left);
+            let corners = ClipTrack::new(card, ClipMotion::new(sides, radii));
+            if kind == 13 {
+                Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias))
+            } else {
+                Effect::from(ClipSuperellipseLayer::new(corners, Clip::AntiAlias))
+            }
+        }
         _ => effect(rng),
     }
 }
 
 /// `items` with every track taken out where it stands at `at`, and no leader or follower: the
-/// renderer resolves a follower against the scene at rest, which such a scene is not.
+/// renderer resolves a follower against the scene at rest, which such a scene is not. Corners stand
+/// at rest at every time: a patch damages all that a clip of another shape holds, a tick its
+/// corners alone (`corners_damage_their_boxes_alone`).
 fn standing(items: &[Item], at: TrackTime) -> Vec<Item> {
     let mut out = Vec::new();
     for item in items {
@@ -151,6 +170,12 @@ fn standing(items: &[Item], at: TrackTime) -> Vec<Item> {
                 let (blur, mode) = (glass.filter_at(at).into_owned(), glass.blend_mode());
                 let still = BackdropFilterLayer::new(blur, mode, glass.bounds());
                 Effect::from(still.with_group(glass.group().cloned()))
+            }
+            Layer::ClipRRect(clip) if clip.track().is_some() => {
+                Effect::from(ClipRRectLayer::anti_alias(clip.clip_rrect()))
+            }
+            Layer::ClipSuperellipse(clip) if clip.track().is_some() => {
+                Effect::from(ClipSuperellipseLayer::anti_alias(clip.clip_superellipse()))
             }
             _ => layer.clone(),
         };
@@ -422,6 +447,265 @@ pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
         region(&[covering(359.0, 299.0, 401.0, 341.0)]),
         "the place it left is outside the clip"
     );
+}
+
+/// `card` cut from the insets `from` to the insets `to`, given from the top clockwise, with corners
+/// of `radii`.
+fn cut(card: Rect, from: [f64; 4], to: [f64; 4], radii: &Corners<MotionTrack>) -> ClipTrack {
+    let [top, right, bottom, left] = [0, 1, 2, 3].map(|side| linear(from[side], to[side]));
+    let insets = Edges::new(top, right, bottom, left);
+    ClipTrack::new(card, ClipMotion::new(insets, *radii))
+}
+
+/// Sides that move damage strips along their way, as deep as the corners at their ends, and nothing
+/// between them: a row that opens downwards, a box that opens on every side, whose strips meet and
+/// stay four, one that shifts, and one that comes out of nothing. The bounds of the clip hold its
+/// whole way, and no side leaves the box.
+///
+/// Red-check: leave `beside` out, and the four strips join into the whole box; leave the radius out
+/// of a strip's depth, and the corners at the lower side stay where they were.
+pub(crate) fn sides_damage_strips_along_their_way() {
+    const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
+    let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
+    let show = |from: [f64; 4], to: [f64; 4], radius: f64| {
+        scene(|content, version| {
+            let clip = cut(card, from, to, &Corners::all(linear(radius, radius)));
+            let clip = ClipRRectLayer::new(clip, Clip::AntiAlias);
+            content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+            content.chunk(chunk(2, version, PAGE));
+        })
+    };
+    let opens = show([0.0, 0.0, 300.0, 0.0], [0.0, 0.0, 100.0, 0.0], 10.0);
+    // The lower side goes from 200 to 300 in the first half.
+    assert_eq!(
+        tick(&opens, START, after(50)),
+        region(&[covering(100.0, 190.0, 700.0, 300.0)])
+    );
+    assert_eq!(
+        tick(&opens, after(100), after(200)),
+        DamageRegion::Unchanged
+    );
+
+    let square = show([40.0; 4], [0.0; 4], 0.0);
+    let DamageRegion::Region(ring) = tick(&square, START, after(50)) else {
+        panic!("a part of the window");
+    };
+    assert_eq!(ring.rects().len(), 4, "{ring:?}");
+    assert_eq!(ring.bounds(), covering(120.0, 120.0, 680.0, 480.0));
+    // A margin of one pixel on both sides of each strip.
+    let (around, hole) = (562 * 362, 518 * 318);
+    assert_eq!(ring.area(), around - hole, "no pixel is left out: {ring:?}");
+
+    let shifts = show([0.0, 300.0, 0.0, 0.0], [0.0, 0.0, 0.0, 300.0], 0.0);
+    assert_eq!(
+        tick(&shifts, START, after(50)),
+        region(&[
+            covering(100.0, 100.0, 250.0, 500.0),
+            covering(400.0, 100.0, 550.0, 500.0),
+        ])
+    );
+
+    let appears = show([200.0, 0.0, 200.0, 0.0], [0.0, -50.0, 0.0, 0.0], 0.0);
+    assert_eq!(
+        tick(&appears, START, after(50)),
+        region(&[covering(100.0, 200.0, 700.0, 400.0)]),
+        "nothing was shown before"
+    );
+    let track = cut(
+        card,
+        [200.0, 0.0, 200.0, 20.0],
+        [50.0, -50.0, 0.0, 10.0],
+        &Corners::all(linear(0.0, 0.0)),
+    );
+    assert_eq!(track.bounds(), Rect::from_ltrb(110.0, 150.0, 700.0, 500.0));
+}
+
+/// Each side and each corner is damaged by its own radii, where all four differ: a strip is as deep as
+/// the two corners at its own ends, and a corner that moves alone is one box, a square one beside it
+/// or not. Where the radii fill a side but for less than a pixel the whole clip is damaged: the
+/// renderer fits them anew to the side it moved to a pixel.
+///
+/// Red-check: give a side in `difference` the corners of the one across, or a corner the place of
+/// another; let `fits` take radii that fill the side.
+pub(crate) fn corners_that_differ_damage_their_own_places() {
+    const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
+    let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
+    let first_half = |to: [f64; 4], radii: [(f64, f64); 4]| {
+        let shown = scene(|content, version| {
+            let [tl, tr, br, bl] = radii.map(|(from, to)| linear(from, to));
+            let clip = cut(card, [0.0; 4], to, &Corners::new(tl, tr, br, bl));
+            let clip = ClipRRectLayer::new(clip, Clip::AntiAlias);
+            content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+            content.chunk(chunk(2, version, PAGE));
+        });
+        tick(&shown, START, after(50))
+    };
+    let radii = [10.0, 20.0, 30.0, 40.0].map(|radius| (radius, radius));
+    for (side, strip) in [
+        (0, covering(100.0, 100.0, 700.0, 130.0)),
+        (1, covering(660.0, 100.0, 700.0, 500.0)),
+        (2, covering(100.0, 450.0, 700.0, 500.0)),
+        (3, covering(100.0, 100.0, 150.0, 500.0)),
+    ] {
+        // It goes 10 in the first half.
+        let mut to = [0.0; 4];
+        to[side] = 20.0;
+        assert_eq!(first_half(to, radii), region(&[strip]), "side {side}");
+    }
+    for (corner, place) in [
+        (0, covering(100.0, 100.0, 140.0, 140.0)),
+        (1, covering(660.0, 100.0, 700.0, 140.0)),
+        (2, covering(660.0, 460.0, 700.0, 500.0)),
+        (3, covering(100.0, 460.0, 140.0, 500.0)),
+    ] {
+        let mut radii = [10.0, 0.0, 30.0, 0.0].map(|radius| (radius, radius));
+        radii[corner] = (40.0, 20.0);
+        let damage = first_half([0.0; 4], radii);
+        assert_eq!(damage, region(&[place]), "corner {corner}");
+    }
+
+    let whole = region(&[covering(100.0, 100.0, 700.0, 500.0)]);
+    for (radius, damage) in [
+        (195.0, whole),
+        (194.0, region(&[covering(100.0, 296.0, 700.0, 500.0)])),
+    ] {
+        // The lower side goes from 500 to 490, by which the corners are 390 of it or 388.
+        let pill = [(radius, radius); 4];
+        assert_eq!(first_half([0.0, 0.0, 20.0, 0.0], pill), damage, "{radius}");
+    }
+}
+
+/// Corners that move damage the four boxes that hold them at both times, as they land through the
+/// steps above them: a turn, a clip that cuts one side off, a blur that spreads them, glass that
+/// reads one. A clip that does not cut damages nothing, and a radius past what the box holds
+/// moves nothing there.
+///
+/// Red-check: take the smaller radius in `difference`, or map the corners by the
+/// identity.
+pub(crate) fn corners_damage_their_boxes_alone() {
+    const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
+    let card = Rect::from_xywh(200.0, 100.0, 200.0, 120.0);
+    let show = |above: Option<Effect>, radius: MotionTrack, behavior| {
+        scene(|content, version| {
+            if let Some(above) = above {
+                content.push_effect(above, RenderId::new(9), 0);
+            }
+            let clip = ClipRRectLayer::new(
+                cut(card, [0.0; 4], [0.0; 4], &Corners::all(radius)),
+                behavior,
+            );
+            content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+            content.chunk(chunk(2, version, PAGE));
+        })
+    };
+    // The far edges stand on whole pixels as the near ones do, at a radius that is whole.
+    let boxes = |side: f64| {
+        let (left, top, right, bottom) = (200.0, 100.0, 400.0, 220.0);
+        [
+            covering(left, top, left + side, top + side),
+            covering(right - side, top, right, top + side),
+            covering(right - side, bottom - side, right, bottom),
+            covering(left, bottom - side, left + side, bottom),
+        ]
+    };
+    let closes = || linear(40.0, 0.0);
+    let plain = show(None, closes(), Clip::AntiAlias);
+    assert_eq!(tick(&plain, START, after(50)), region(&boxes(40.0)));
+    assert_eq!(
+        tick(&plain, after(50), after(100)),
+        region(&[covering(200.0, 100.0, 400.0, 220.0)]),
+        "a corner under two pixels is drawn with the sides"
+    );
+    assert_eq!(
+        tick(&plain, after(50), after(75)),
+        region(&boxes(20.0)),
+        "the wider of the two"
+    );
+    assert_eq!(
+        tick(&plain, after(100), after(200)),
+        DamageRegion::Unchanged
+    );
+    let opens = show(None, linear(0.0, 40.0), Clip::AntiAlias);
+    assert_eq!(tick(&opens, after(50), after(100)), region(&boxes(40.0)));
+    let uncut = show(None, closes(), Clip::None);
+    assert_eq!(tick(&uncut, START, after(50)), DamageRegion::Unchanged);
+    let round = show(None, linear(300.0, 100.0), Clip::AntiAlias);
+    assert_eq!(tick(&round, START, after(50)), DamageRegion::Unchanged);
+
+    for (map, card) in [
+        (
+            Matrix4::scaling(2.0, 1.0, 1.0),
+            covering(400.0, 100.0, 800.0, 220.0),
+        ),
+        (
+            Matrix4::scaling(0.05, 0.05, 1.0),
+            covering(10.0, 5.0, 20.0, 11.0),
+        ),
+    ] {
+        let above = TransformLayer::at_rest(map).into();
+        let scaled = show(Some(above), closes(), Clip::AntiAlias);
+        assert_eq!(
+            tick(&scaled, START, after(50)),
+            region(&[card]),
+            "the renderer may cut the sides otherwise"
+        );
+    }
+
+    let half = ClipRectLayer::hard_edge(Rect::from_xywh(0.0, 0.0, 300.0, 600.0));
+    let halved = show(Some(half.into()), closes(), Clip::AntiAlias);
+    let [left_top, _, _, left_bottom] = boxes(40.0);
+    assert_eq!(
+        tick(&halved, START, after(50)),
+        region(&[left_top, left_bottom])
+    );
+
+    let mut quarter = Matrix4::translation(500.0, 0.0, 0.0);
+    quarter.m[..6].copy_from_slice(&[0.0, 1.0, 0.0, 0.0, -1.0, 0.0]);
+    let turned = show(
+        Some(TransformLayer::at_rest(quarter).into()),
+        closes(),
+        Clip::AntiAlias,
+    );
+    // (x, y) lands on (500 - y, x).
+    assert_eq!(
+        tick(&turned, START, after(50)),
+        region(&[
+            covering(360.0, 200.0, 400.0, 240.0),
+            covering(360.0, 360.0, 400.0, 400.0),
+            covering(280.0, 360.0, 320.0, 400.0),
+            covering(280.0, 200.0, 320.0, 240.0),
+        ])
+    );
+
+    let blur = ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(2.0)));
+    let blurred = show(Some(blur.into()), closes(), Clip::AntiAlias);
+    let DamageRegion::Region(spread) = tick(&blurred, START, after(50)) else {
+        panic!("a part of the window");
+    };
+    for corner in [
+        covering(195.0, 95.0, 245.0, 145.0),
+        covering(355.0, 175.0, 405.0, 225.0),
+    ] {
+        assert!(covered(spread.rects(), corner), "{corner:?} of {spread:?}");
+    }
+
+    let glass = scene(|content, version| {
+        let clip = ClipRRectLayer::new(
+            cut(card, [0.0; 4], [0.0; 4], &Corners::all(closes())),
+            Clip::AntiAlias,
+        );
+        content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+        content.chunk(chunk(2, version, PAGE));
+        content.pop_effect();
+        let blur = ImageFilter::blur(FilterLength::new(1.0));
+        let pane = Rect::from_xywh(150.0, 90.0, 70.0, 80.0);
+        let pane = BackdropFilterLayer::new(blur, BlendMode::SrcOver, pane);
+        content.push_effect(Effect::from(pane), RenderId::new(3), 0);
+    });
+    let DamageRegion::Region(under) = tick(&glass, START, after(50)) else {
+        panic!("a part of the window");
+    };
+    assert!(covered(under.rects(), covering(150.0, 90.0, 220.0, 170.0)));
 }
 
 /// A tick takes the whole of a backdrop filter that reads where its tracks moved something,

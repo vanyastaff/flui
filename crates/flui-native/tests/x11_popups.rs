@@ -44,6 +44,10 @@ pub(crate) const CASES: &[(&str, fn())] = &[
         the_x11_menu_grabs_and_is_dismissed_outside,
     ),
     (
+        "an_x11_menu_a_key_opened_grabs",
+        an_x11_menu_a_key_opened_grabs,
+    ),
+    (
         "an_x11_popup_no_press_opened_grabs_nothing",
         an_x11_popup_no_press_opened_grabs_nothing,
     ),
@@ -322,6 +326,42 @@ fn the_x11_menu_grabs_and_is_dismissed_outside() {
     assert!(!fixture.pointer_grabbed_elsewhere(), "let go of");
     xtest.tap(keycode::A);
     assert_eq!(keys(&handler), 1, "the window has the focus as before");
+}
+
+/// A key that opened a menu is a press as a click is: the menu holds the pointer paired with that
+/// keyboard, and one past every window takes it away.
+///
+/// Red-check: give the key no press, or take its keyboard for a pointer.
+fn an_x11_menu_a_key_opened_grabs() {
+    let (fixture, handler) = focused("with a menu of the keyboard");
+    let xtest = Xtest::new(&fixture);
+    handler.take_calls();
+    xtest.tap(keycode::A);
+    let of_the_key: Vec<_> = (handler.take_calls().into_iter())
+        .filter_map(|call| match call {
+            HandlerCall::Input(PlatformInput::Keyboard(key)) => Some(key.press()),
+            _ => None,
+        })
+        .collect();
+    let [Some(down), Some(up)] = of_the_key[..] else {
+        panic!("a key names its press: {of_the_key:?}");
+    };
+    assert_eq!(down, up, "one press, down and up");
+    let menu = PopupShow::new(popup(7), page((300.0, 250.0), (180.0, 90.0))).opened_by(up);
+    show(&fixture, menu);
+    let xid = xid(&surface(&handler, 7));
+    assert!(viewable(&fixture.server, xid));
+    assert!(fixture.pointer_grabbed_elsewhere(), "the menu holds it");
+    handler.take_calls();
+    xtest.tap(keycode::A);
+    assert_eq!(keys(&handler), 1, "the window has the keys");
+    xtest.move_to_root(1000, 900);
+    xtest.click(1);
+    assert_eq!(
+        of_popups(&handler),
+        [released(7), dismissed(7, PopupDismissal::PressOutside)]
+    );
+    assert!(!fixture.pointer_grabbed_elsewhere(), "let go of");
 }
 
 /// Red-check: grab at the server's time when no press is named.
