@@ -44,7 +44,7 @@ use crate::{
     device::domain::DeviceDomain,
     device::recipe::{DeviceRecipe, GpuDevice},
     device::{DeviceRequestId, DeviceWaker, HostDevice},
-    error::{Error, Result},
+    error::{DeviceRequestRefusal, Error, Result},
     executor::{PresentOutcome, RedrawOwed},
     executor::{RasterBackend, SlotConfig, SlotId, SlotTarget},
     frame::painter_reports::PainterReports,
@@ -1044,6 +1044,7 @@ impl RasterBackend for GpuContext {
     }
 
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
+        let _engine = self.domain.enter();
         match self.window_slot(slot) {
             Some((window, gpu)) => {
                 let before = window.headroom();
@@ -1265,8 +1266,11 @@ impl RasterBackend for GpuContext {
         }
     }
 
-    fn can_request_devices(&self) -> bool {
-        cfg!(not(target_arch = "wasm32")) && !matches!(self.recipe, DeviceRecipe::HostDevice)
+    fn device_request_refusal(&self) -> Option<DeviceRequestRefusal> {
+        if matches!(self.recipe, DeviceRecipe::HostDevice) {
+            return Some(DeviceRequestRefusal::HostDevice);
+        }
+        cfg!(target_arch = "wasm32").then_some(DeviceRequestRefusal::NotOnThisBackend)
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {

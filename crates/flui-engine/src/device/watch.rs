@@ -223,17 +223,25 @@ impl DeviceWatch {
             std::mem::take(&mut heard.contexts)
         };
         // Every context is marked before the first wake runs, so a wake
-        // finds the loss wherever it looks.
+        // finds the loss wherever it looks. What a wake captured is the
+        // owner's, so its `Drop` is contained as its call is, that of a
+        // context already gone included.
         let contexts: Vec<_> = contexts
             .into_iter()
-            .filter_map(|(domain, wake)| Some((domain.upgrade()?, wake)))
+            .map(|(domain, wake)| {
+                let domain = domain.upgrade();
+                if let Some(domain) = &domain {
+                    domain.mark_lost();
+                }
+                (domain, wake)
+            })
             .collect();
-        for (domain, _) in &contexts {
-            domain.mark_lost();
-        }
         for (domain, wake) in contexts {
             if let Some(wake) = wake {
-                contain_os_entry("wgpu device lost wake", || wake());
+                if domain.is_some() {
+                    contain_os_entry("wgpu device lost wake", || wake());
+                }
+                contain_os_entry("wgpu device lost wake release", move || drop(wake));
             }
             // This may be the last reference to the domain, whose `Drop`
             // polls the device once more.
@@ -252,27 +260,33 @@ impl DeviceWatch {
     }
 
     /// Has `domain` marked lost, and `wake` run, once the device is lost: in
-    /// place of what `domain` asked for before. A device lost already marks
-    /// it at once and wakes nobody, who is here to read the answer.
+    /// place of what `domain` asked for before. Of a device lost already
+    /// `domain` hears at once, its wake included: the loss may have come
+    /// between the owner's last look and this call.
     pub(crate) fn tell_of_loss(&self, domain: &Arc<DeviceDomain>, wake: Option<LossWake>) {
         let told = Arc::downgrade(domain);
         // What leaves the list may hold the last of an owner's captures,
         // whose `Drop` is not run under the lock.
         let mut left = Vec::new();
-        let is_lost = {
+        let missed = {
             let mut heard = self.shared.heard.lock();
-            if !heard.lost {
+            if heard.lost {
+                Some(wake)
+            } else {
                 left.extend(heard.contexts.extract_if(.., |(context, _)| {
                     context.ptr_eq(&told) || context.strong_count() == 0
                 }));
                 heard.contexts.push((told, wake));
+                None
             }
-            heard.lost
         };
-        drop(left);
-        if is_lost {
+        if let Some(wake) = missed {
             domain.mark_lost();
+            if let Some(wake) = wake {
+                contain_os_entry("wgpu device lost wake", || wake());
+            }
         }
+        drop(left);
     }
 }
 

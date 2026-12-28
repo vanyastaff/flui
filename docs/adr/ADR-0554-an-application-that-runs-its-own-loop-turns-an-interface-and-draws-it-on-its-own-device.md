@@ -342,7 +342,8 @@ dependents name this record in the change that adds the crate.
 - Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame, no submission,
   no allocation by `CountingAllocator`) and `a_caret_draws_its_damage_alone`, by the engine's
   counters and a readback.
-- Device, on lavapipe with the application's own handlers installed:
+- Device, with the application's own handlers installed, on wgpu's no-op backend (it checks, refuses and
+  loses as any other):
   `an_error_of_the_application_is_not_a_frames_fault` and its reverse,
   `a_pipeline_refused_once_is_built_again`,
   `a_loss_no_callback_passed_on_is_answered_by_the_next_draw` and

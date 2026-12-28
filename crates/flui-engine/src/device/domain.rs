@@ -666,18 +666,18 @@ impl DeviceDomain {
     /// empty submission, which a device that is there takes. The loss is then
     /// every context's on the device. `false` on a device of the engine's
     /// own, whose callback tells, and in a browser, which numbers no
-    /// submission.
+    /// submission. A domain closed by a panic inside a submission
+    /// ([`Self::is_lost`]) says nothing of the device, which is asked.
     pub(crate) fn finds_a_loss(&self) -> bool {
         let Some(watch) = &self.watch else {
             return false;
         };
-        if self.is_lost() {
-            return true;
+        if !watch.is_lost() {
+            if self.uses_error_scopes || self.queue.submit(std::iter::empty()).is_some() {
+                return false;
+            }
+            watch.lost();
         }
-        if self.uses_error_scopes || self.queue.submit(std::iter::empty()).is_some() {
-            return false;
-        }
-        watch.lost();
         self.mark_lost();
         true
     }

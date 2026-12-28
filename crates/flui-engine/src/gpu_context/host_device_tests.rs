@@ -7,13 +7,17 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use flui_foundation::{GpuFault, geometry::Rect};
+use flui_foundation::{GpuFault, geometry::Rect, panic::FirstPanic};
 use flui_layer::{Scene, SceneBuilder};
 use flui_painting::{Canvas, paint::Paint, styling::Color};
 
 use super::GpuContext;
 use crate::{
-    device::{DeviceWatch, HostDevice},
+    device::{
+        DeviceWatch, HostDevice,
+        encode_worker::{EncodeWorker, SideRecording},
+        encoder::FrameEncoder,
+    },
     error::{DeviceRequestRefusal, Error, Result},
     executor::{RasterBackend, SlotId, SlotMint},
     tests::support::refused_allocation,
@@ -482,7 +486,10 @@ fn a_lost_host_device_is_replaced_by_the_application_alone() {
     draw(&mut context, slot).expect("a frame");
     made.lose();
 
-    assert!(!context.can_request_devices());
+    assert_eq!(
+        context.device_request_refusal(),
+        Some(DeviceRequestRefusal::HostDevice)
+    );
     let refused = context.request_device(
         crate::device::DeviceRequestId::new(std::num::NonZeroU64::MIN),
         crate::device::DeviceWaker::new(Arc::new(|| {})),
@@ -551,4 +558,128 @@ fn the_engines_own_device_hears_every_thread_with_no_mark() {
         .expect("the other thread ran");
     refused_allocation(&made.device);
     assert_eq!(context.domain().frame_errors().take_log().len(), 2);
+}
+
+/// Work of a frame that asks the device for what it refuses, off the frame's
+/// thread.
+struct AsksTooMuch;
+
+impl SideRecording for AsksTooMuch {
+    fn record(&mut self, device: &wgpu::Device, _encoder: &mut FrameEncoder) {
+        refused_allocation(device);
+    }
+}
+
+/// What the encode worker is refused is the engine's, as on a warm-up thread.
+///
+/// Red-check: spawn the worker without the mark of the thread that starts it.
+#[test]
+fn a_refusal_on_the_encode_worker_is_the_engines() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let (context, _slot) = drawn_on(made.lent(&watch));
+
+    let _engine = context.domain().enter();
+    let mut worker = EncodeWorker::default();
+    let Ok(ticket) = worker.dispatch(&made.device, AsksTooMuch) else {
+        panic!("a machine of one core runs no worker, and this test needs one");
+    };
+    assert!(worker.join(ticket).is_ok());
+    assert_eq!(application.errors(), 0);
+}
+
+/// A callback of the application's that panics inside the engine's submission
+/// closes the context, as on the engine's own device, and says nothing of
+/// the device: the panic goes on and nobody hears of a loss.
+///
+/// Red-check: let `DeviceDomain::finds_a_loss` answer from the ledger.
+#[test]
+fn a_panic_inside_a_submission_is_not_a_loss() {
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let (context, _slot) = drawn_on(made.lent(&watch));
+    let domain = Arc::clone(context.domain());
+
+    let frame = domain.begin_frame_scope().expect("a frame opens");
+    let prepared = domain
+        .prepare(
+            crate::device::domain::SubmissionBuffers::from_iter([made
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
+                .finish()]),
+            Vec::new(),
+        )
+        .expect("prepared");
+    made.queue
+        .on_submitted_work_done(|| panic!("the application's callback"));
+    let mut caught = FirstPanic::new();
+    let submitted = caught.contain(|| domain.submit(prepared).map(drop));
+    drop(frame);
+    assert!(submitted.is_none(), "the callback ran in the submission");
+
+    assert!(!context.unwound_with_the_device(&mut caught));
+    assert!(caught.is_held(), "the panic is the application's to see");
+    drop(caught.into_caught());
+    assert!(!watch.is_lost());
+    assert_eq!(application.losses(), 0);
+}
+
+/// What a wake captured may panic as it is dropped, a context already gone
+/// having left its wake behind: every other context hears of the loss.
+///
+/// Red-check: drop a wake outside `contain_os_entry` in `DeviceWatch::lost`.
+#[test]
+fn a_wake_that_panics_as_it_drops_loses_no_other_contexts_loss() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("a capture of the owner's");
+        }
+    }
+    let made = Made::new();
+    let application = Application::default();
+    let watch = application.installs(&made.device);
+    let waking = |context: &mut GpuContext, held: PanicsOnDrop| {
+        context.on_device_lost(Arc::new(move || {
+            let _held = &held;
+        }));
+    };
+    let (mut gone, _) = drawn_on(made.lent(&watch));
+    let (mut first, _) = drawn_on(made.lent(&watch));
+    let (mut last, _) = drawn_on(made.lent(&watch));
+    waking(&mut gone, PanicsOnDrop);
+    waking(&mut first, PanicsOnDrop);
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::clone(&woken);
+    last.on_device_lost(Arc::new(move || {
+        wakes.fetch_add(1, Ordering::SeqCst);
+    }));
+    // The watch alone holds their wakes from here on.
+    gone.loss_wake = None;
+    first.loss_wake = None;
+    drop(gone);
+
+    made.lose();
+    assert!(first.is_device_lost());
+    assert!(last.is_device_lost());
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    assert_eq!(application.losses(), 1);
+}
+
+/// A device lost before its owner asked to hear of it wakes the owner as it
+/// asks: no later loss would.
+#[test]
+fn a_loss_before_the_wake_was_asked_for_wakes_at_once() {
+    let made = Made::new();
+    let watch = Application::default().installs(&made.device);
+    let (mut context, _slot) = drawn_on(made.lent(&watch));
+    made.lose();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::clone(&woken);
+    context.on_device_lost(Arc::new(move || {
+        wakes.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
 }

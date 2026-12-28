@@ -16,7 +16,7 @@ use flui_platform::{DisplayColor, SubpixelOrder};
 use crate::{
     FrameLatency, PendingSurface,
     device::{DeviceRequestId, DeviceWaker},
-    error::{Error, Result},
+    error::{DeviceRequestRefusal, Error, Result},
     executor::{
         FontReset, PresentOutcome, RasterBackend, RedrawOwed, ScopeEvent, SlotConfig,
         SlotFrameWaker, SlotId, SlotTarget,
@@ -1259,7 +1259,7 @@ impl RasterBackend for ScriptedSlots {
             drop(script);
             if !answered {
                 return Some(Err(Error::DeviceRequestRefused {
-                    cause: crate::error::DeviceRequestRefusal::NoRequestWaiting,
+                    cause: DeviceRequestRefusal::NoRequestWaiting,
                 }));
             }
         }
@@ -1338,8 +1338,11 @@ impl RasterBackend for ScriptedSlots {
         assert!(!panics, "scripted tick_not_presented panic");
     }
 
-    fn can_request_devices(&self) -> bool {
-        !self.script.lock().no_device_requests
+    fn device_request_refusal(&self) -> Option<DeviceRequestRefusal> {
+        self.script
+            .lock()
+            .no_device_requests
+            .then_some(DeviceRequestRefusal::NotOnThisBackend)
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {

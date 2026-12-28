@@ -56,11 +56,18 @@ impl GpuContext {
     )]
     pub async unsafe fn load_pipeline_cache(&mut self, storage: Arc<dyn flui_platform::Storage>) {
         let adapter = self.adapter.get_info();
+        let domain = Arc::clone(&self.domain);
         // SAFETY: this function's contract is `PipelineStore::load`'s: only
         // the engine's `save` writes the name, so an envelope for this
         // adapter, or for this compiler, carries what `save` put in it.
-        self.pipeline_store =
-            unsafe { PipelineStore::load(self.domain.device(), &adapter, storage) }.await;
+        let load = unsafe { PipelineStore::load(domain.device(), &adapter, storage) };
+        let mut load = std::pin::pin!(load);
+        // The mark is a thread's, so each poll carries its own.
+        self.pipeline_store = std::future::poll_fn(|task| {
+            let _engine = domain.enter();
+            load.as_mut().poll(task)
+        })
+        .await;
     }
 
     /// Nothing kept yet, and what this run compiles saved to `storage`, for a
@@ -69,6 +76,7 @@ impl GpuContext {
     /// on a backend that has nothing to keep.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_pipeline_cache_cold(&mut self, storage: Arc<dyn flui_platform::Storage>) {
+        let _engine = self.domain.enter();
         let adapter = self.adapter.get_info();
         self.pipeline_store = PipelineStore::cold(self.domain.device(), &adapter, storage);
     }

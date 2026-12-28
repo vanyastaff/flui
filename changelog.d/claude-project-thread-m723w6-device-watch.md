@@ -6,3 +6,8 @@
   sets them and the engine hears through them, or an application with handlers of its own passes on what they
   hear with `DeviceWatch::takes` and `DeviceWatch::lost`. A refused submission and a lost device are found
   without either. `Error::HostDeviceLimits` names every limit a device lacks.
+
+### Changed
+
+- **`flui-engine`**: `RasterBackend::device_request_refusal` answers why a backend requests no device, in place
+  of `can_request_devices`, so an executor on a lent device says that the application replaces it.

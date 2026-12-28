@@ -47,12 +47,20 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
 /// nobody.
 ///
 /// On a device an application lent, its watch tells the domain instead, and the
-/// device keeps the callback it has (ADR-0554 §6).
+/// device keeps the callback it has (ADR-0554 §6). In a browser the watch waits for the loss itself.
 pub(super) fn install_device_diagnostics(
     domain: &Arc<DeviceDomain>,
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     if let Some(watch) = domain.watch() {
+        if domain.uses_error_scopes() {
+            // A browser's loss is a promise that any number wait on, so the
+            // application's callback stays beside this one.
+            let watch = watch.clone();
+            domain
+                .device()
+                .set_device_lost_callback(move |_reason, _message| watch.lost());
+        }
         watch.tell_of_loss(domain, loss_wake);
         return;
     }
@@ -193,14 +201,16 @@ impl GpuContext {
             queue,
             recipe,
         } = probed;
+        self.warms_pipelines = true;
         self.leave_instance(instance, recipe);
         self.install(adapter, device, queue)
     }
 
-    /// Draws on `host` from now on, in place of the device an application
-    /// lent before, lost or not, and answers the slots it could not
+    /// Draws on `host` from now on, in place of the device before it, one an application
+    /// lent or the engine's own, lost or not, and answers the slots it could not
     /// configure there. Nothing drawn on the old device is kept: every slot's
-    /// next frame is drawn whole.
+    /// next frame is drawn whole. The memory budget and whether pipelines are warmed up are now what
+    /// `host` says, and the application alone replaces the device from here on.
     ///
     /// # Errors
     /// [`Error::DeviceLost`] and [`Error::GpuErrorHandlerReplaced`] for a device

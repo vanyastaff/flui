@@ -139,13 +139,17 @@ impl GpuContext {
         }
     }
 
-    /// Whether the frame that unwound with `caught` did so because the
-    /// application's device is lost, of which no callback told: wgpu panics
-    /// where the engine maps a buffer of a device that is gone. The panic is
-    /// then logged and the frame answers [`Error::DeviceLost`]; `caught` keeps
-    /// any other.
+    /// Whether the frame that unwound with `caught` ran on an application's
+    /// device that is lost: wgpu panics where the engine maps a buffer of a
+    /// device that is gone, and an application that draws an interface in a
+    /// loop of its own has no executor to catch that. The panic is then
+    /// logged and the frame answers [`Error::DeviceLost`], one of the scene's
+    /// own that fell on the same frame included: the two cannot be told
+    /// apart, and the scene, drawn whole on the next device, panics there
+    /// again. `caught` keeps a panic on a device that is there.
     pub(super) fn unwound_with_the_device(&self, caught: &mut FirstPanic) -> bool {
-        if !self.domain.finds_a_loss() {
+        // Asking submits, which may run the application's callbacks.
+        if caught.contain(|| self.domain.finds_a_loss()) != Some(true) {
             return false;
         }
         if let Some(caught) = std::mem::take(caught).into_caught() {
