@@ -119,6 +119,9 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<SeenFail
                 recovery: *recovery,
             },
             FrameFailureKind::GpuFault { fault } => SeenKind::GpuFault { fault: *fault },
+            FrameFailureKind::DestructorPanic { .. } => {
+                unreachable!("no destructor of a removed value panics here")
+            }
         };
         sink.borrow_mut().push(SeenFailure {
             presentation: report.address.presentation_id,
@@ -456,6 +459,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
             FrameFailureKind::CallbackPanic { .. } => "callback_panic",
             FrameFailureKind::DeviceLost { .. } => "device_lost",
             FrameFailureKind::GpuFault { .. } => "gpu_fault",
+            FrameFailureKind::DestructorPanic { .. } => "destructor_panic",
         });
         panic!("FrameFailureHandler — intentional embedder-bug test panic");
     })));

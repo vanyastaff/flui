@@ -4126,8 +4126,6 @@ fn a_scene_with_entries_that_wait_asks_after_every_draw() {
 /// `draw::draw` and the epoch moves.
 #[test]
 fn a_contained_panic_is_held_beside_the_frames_status() {
-    use flui_foundation::panic::{discard_payload, payload_text};
-
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let slot = at.slot;
@@ -4149,10 +4147,8 @@ fn a_contained_panic_is_held_beside_the_frames_status() {
     };
     let told = |rig: &Rig| {
         assert!(rig.sender.take_failure(slot).is_none());
-        let payload = rig.sender.take_left_out_panic(slot)?;
-        let text = payload_text(&*payload).map(str::to_owned);
-        discard_payload(payload);
-        text
+        let caught = rig.sender.take_left_out_panic(slot)?;
+        caught.text().map(str::to_owned)
     };
 
     for (answer, status) in [

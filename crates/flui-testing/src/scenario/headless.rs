@@ -99,8 +99,9 @@ pub struct Headless<S = Observed> {
     advanced: FrameReport,
     /// The frame an advance is reading, written over for each one before it joins `advanced`.
     per_frame: FrameReport,
-    /// Whether the end of the test runs: the calls of its settle and audit raise no paint panic,
-    /// which the end raises once after them ([`Headless::raise_paint_panic`]).
+    /// Whether the end of the test runs: the calls of its settle and audit raise no paint or
+    /// destructor panic,
+    /// which the end raises once after them ([`Headless::raise_contained_panic`]).
     ending: bool,
 }
 
@@ -149,9 +150,9 @@ fn open(window: &TestWindow) -> HeadlessHost {
         }),
         window.registrations.clone(),
     );
-    // The mount pumps twice: a paint panic of its frames is raised by the test's first verb
-    // ([`Headless::raise_paint_panic`]), not by the second pump.
-    host.raise_paint_panics_elsewhere();
+    // The mount pumps twice: a paint or destructor panic of its frames is raised by the test's first verb
+    // ([`Headless::raise_contained_panic`]), not by the second pump.
+    host.raise_contained_panics_elsewhere();
     host
 }
 
@@ -263,7 +264,7 @@ impl<S> Headless<S> {
     /// work the test holds (the one cause only the test clears) waits out `limit` and is named
     /// as what did not settle.
     fn settle_on_host(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
-        self.raise_paint_panic();
+        self.raise_contained_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
         let mut left = limit;
@@ -286,16 +287,17 @@ impl<S> Headless<S> {
         Ok(outcome)
     }
 
-    /// Raises the first render object's paint panic the frames before this step reported and
-    /// the test did not take ([`Tester::take_paint_panics`](super::Tester::take_paint_panics)):
-    /// the frame of a paint panic is presented (ADR-0478), so a test that does not expect one
+    /// Raises the first paint panic, or panic of a late destructor, the frames before this step reported and
+    /// the test did not take ([`Tester::take_paint_panics`](super::Tester::take_paint_panics),
+    /// [`Tester::take_destructor_panics`](super::Tester::take_destructor_panics)):
+    /// the frame of either is presented (ADR-0478, ADR-0541 §4), so a test that does not expect one
     /// fails at its next verb or its end, as a pump of [`HeadlessHost`] fails.
     #[track_caller]
-    pub(crate) fn raise_paint_panic(&self) {
+    pub(crate) fn raise_contained_panic(&self) {
         if let Some(host) = &self.host
             && !self.ending
         {
-            host.kept_paint_panics().raise_first();
+            host.raise_contained_panic();
         }
     }
 
@@ -339,10 +341,11 @@ impl<S> Headless<S> {
     ///
     /// The slot's copy of the view it replaces is dropped with no borrow of the slot held; the
     /// element built from that view keeps its own until the frame rebuilds the slot root, which
-    /// updates the tree in place or replaces it. A panic in that frame, a `Drop` or a `dispose`
-    /// of what it replaces among them, unwinds as an advance's does.
+    /// updates the tree in place or replaces it. A panic in that frame, a `dispose` or a state's `Drop`
+    /// of what it replaces among them, unwinds as an advance's does; one of a replaced view's
+    /// `Drop`, which runs once the frame is out, is raised by the next verb.
     pub(crate) fn replace_root(&mut self, view: BoxedView) -> Result<(), CallError> {
-        self.raise_paint_panic();
+        self.raise_contained_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         drop(self.root.replace(view));
         let due = host.time_to_next_frame().unwrap_or(Duration::ZERO);
@@ -366,7 +369,7 @@ impl<S> Headless<S> {
         to: flui_platform::WindowExtent,
         frames: NonZeroU32,
     ) -> Result<(), CallError> {
-        self.raise_paint_panic();
+        self.raise_contained_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let window = host.primary_window();
         let state = flui_platform::PlatformWindow::state(host.window_of(window));
@@ -450,6 +453,8 @@ impl<S> Headless<S> {
                 }
             });
         }
+        // What the unmount removed is destroyed by the turns above.
+        first.contain(|| self.raise_contained_panic());
         if first.is_held() {
             return first;
         }
@@ -530,7 +535,7 @@ impl Connection for Headless<Observed> {
     }
 
     fn call<M: WindowMethod>(&mut self, mut params: M::Params) -> Result<M::Output, CallError> {
-        self.raise_paint_panic();
+        self.raise_contained_panic();
         params.address(self.window);
         let holds = params.holds_for();
         // A call that does not repeat may have run when its answer does not come (ADR-0421 §4).
@@ -597,10 +602,10 @@ impl Connection for Headless<Observed> {
         if !self.window_closed() {
             unpassed.extend(checks.audited(self));
         }
-        // A paint panic the test did not take fails its end, the settle's frames included, once
+        // A paint or destructor panic the test did not take fails its end, the settle's frames included, once
         // the settle and the audit ran.
         self.ending = false;
-        first.contain(|| self.raise_paint_panic());
+        first.contain(|| self.raise_contained_panic());
         let lease = self.attached.lease.take();
         let first = self.teardown(first, lease, checks, &mut unpassed);
         let agent = self.attached.agent.take();
@@ -637,7 +642,7 @@ impl Ends for Headless<Unobserved> {
     /// its own and one the agent refuses; the refusal is the error object the agent answers it
     /// with, and nothing of the sequence is played.
     fn perform(&mut self, actions: &ActionSequence) -> Result<(), CallError> {
-        self.raise_paint_panic();
+        self.raise_contained_panic();
         let window = self.window;
         let host = self.host.as_mut().ok_or_else(ended)?;
         host.play(actions)
@@ -663,10 +668,10 @@ impl Ends for Headless<Unobserved> {
             let waited = first.contain(|| self.settle(SETTLE_LIMIT));
             unpassed.extend(waited.as_ref().and_then(EndChecks::judge_settle));
         }
-        // A paint panic the test did not take fails its end, the settle's frames included, once
+        // A paint or destructor panic the test did not take fails its end, the settle's frames included, once
         // the settle and the audit ran.
         self.ending = false;
-        first.contain(|| self.raise_paint_panic());
+        first.contain(|| self.raise_contained_panic());
         let first = self.teardown(first, None, checks, &mut unpassed);
         self.conclude(first, None, unpassed)
     }
@@ -689,7 +694,7 @@ impl Ends for Headless<Unobserved> {
 
 impl<S> VirtualClock for Headless<S> {
     fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
-        self.raise_paint_panic();
+        self.raise_contained_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
         self.advanced.clear();

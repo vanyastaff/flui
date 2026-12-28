@@ -61,11 +61,21 @@ struct Entry {
     last_taken: DrawTick,
 }
 
+/// The single-sample pool textures a four-sample pass of one size needs beside
+/// its attachments: the copy it is seeded from, and, over a rect, the one it
+/// resolves into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SampleScratches {
+    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) count: usize,
+}
+
 /// Why the cache gave a pass no attachments: the ledger's hard limit refused
 /// its bytes with everything else the engine holds, or its bytes overflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AttachmentRefused {
-    /// The bytes the missing attachments would hold, `u64::MAX` when they overflow.
+    /// The bytes the missing attachments and the scratches of their pass would
+    /// hold, `u64::MAX` when they overflow.
     pub(crate) requested: u64,
     /// The ledger's hard limit when it refused.
     pub(crate) limit: u64,
@@ -177,6 +187,25 @@ impl PassAttachments {
             return Err(AttachmentRefused::of(missing, ledger));
         }
         Ok(self.grant(keys))
+    }
+
+    /// Whether [`Self::take`] of these attachments would be granted with
+    /// `beside` bytes more, which the same pass needs.
+    pub(crate) fn room_for<const N: usize>(
+        &self,
+        ledger: &MemoryLedger,
+        (width, height): (u32, u32),
+        formats: [wgpu::TextureFormat; N],
+        samples: Samples,
+        beside: u64,
+    ) -> Result<(), AttachmentRefused> {
+        let missing = self
+            .missing_bytes(ledger, &keys(width, height, formats, samples))?
+            .saturating_add(beside);
+        if missing > 0 && !ledger.has_room(missing) {
+            return Err(AttachmentRefused::of(missing, ledger));
+        }
+        Ok(())
     }
 
     /// [`Self::take`] of one attachment for a pass whose draws have another

@@ -54,6 +54,12 @@ impl ElementDepth {
 /// This association is determined at compile time, avoiding runtime type
 /// checks.
 ///
+/// # Destruction
+///
+/// The view of a removed element is destroyed after the frame that removed it, and one that
+/// other elements share later still. A value it holds whose release has to be on time belongs in
+/// the state, which drops with the removal, or in `did_unmount_render_object` (ADR-0541).
+///
 /// # Downcasting
 ///
 /// `Any` is a supertrait, so a `&dyn View` upcasts to `&dyn Any` and

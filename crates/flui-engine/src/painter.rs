@@ -876,7 +876,6 @@ impl FramePainter {
         // Log rendering stats before finalising (so counts reflect pre-drain state).
         let glyph_count = self.current_segment.glyph_batch.len();
         let rect_count = self.current_segment.rect_batch.len();
-        let circle_count = self.current_segment.circle_batch.len();
         let buffer_stats = self.resources.buffer_pool_mut().stats();
 
         tracing::trace!(
@@ -884,7 +883,6 @@ impl FramePainter {
             indices = self.current_segment.indices.len(),
             glyphs = glyph_count,
             rects = rect_count,
-            circles = circle_count,
             segments = self.draw_order.len(),
             cache_hit_rate = format!("{:.0}%", buffer_stats.reuse_rate * 100.0),
             "Drawing commands"

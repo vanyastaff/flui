@@ -8,7 +8,9 @@
 //!   again. A handler that keeps answering an instant already past gets one
 //!   turn for it, never a loop that spins: work that is ready now is no
 //!   deadline, and the application does it in the turn it is in or asks for
-//!   an owner turn through the signal.
+//!   an owner turn through the signal. Work to run behind the input that
+//!   waits is planned at one instant after the turn, which stands however
+//!   often the application is asked (ADR-0541 §3).
 //! - The wake deadline (`AppHandler::wake_deadline`) is delivered as frame
 //!   requests, through [`WakeDeadline`], on every host with a window loop: the
 //!   Win32, X11, Wayland and Android loops wait with a timeout of their own,

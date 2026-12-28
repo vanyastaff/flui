@@ -17,10 +17,12 @@
 //! It stays while the scene plugin does (ADR-0311 §7).
 
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use flui_foundation::TreeError;
 use flui_foundation::geometry::Size;
+use flui_foundation::panic::{CaughtPanic, FirstPanic, PanicLocation};
 use flui_layer::{BoundaryContent, SceneOp, SceneOwner, SurfaceKey};
 use flui_layer::{Scene, SceneError};
 use flui_rendering::RenderError;
@@ -78,6 +80,20 @@ impl std::error::Error for PluginFrameError {
     }
 }
 
+/// The destructor of a view or render object that a plugin frame removed, and that panicked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DestructorPanic {
+    /// The type of the view, or the kind of the render object.
+    pub destroyed: &'static str,
+    /// The panic's text, when its payload is a string.
+    pub payload_text: Option<String>,
+    /// Where it was raised, when that is known (ADR-0537).
+    pub panic_location: Option<PanicLocation>,
+    /// How many more destructors panicked before this one was taken.
+    pub unreported: u32,
+}
+
 /// A widget pipeline of its own inside a scene plugin.
 ///
 /// Mount a root with [`mount`](Self::mount), then call
@@ -93,6 +109,7 @@ impl std::error::Error for PluginFrameError {
 pub struct PluginPipeline {
     widgets: WidgetsBinding,
     pipeline_owner: PipelineCell,
+    destructor_panic: Option<DestructorPanic>,
     #[cfg(test)]
     frame_boundary_probe: Option<Box<dyn FnMut()>>,
 }
@@ -132,6 +149,7 @@ impl PluginPipeline {
         Self {
             widgets,
             pipeline_owner,
+            destructor_panic: None,
             #[cfg(test)]
             frame_boundary_probe: None,
         }
@@ -150,7 +168,44 @@ impl PluginPipeline {
     /// negative, before anything is built; otherwise [`PluginFrameError`] when
     /// the frame produced no scene. Either way the pipeline is still usable
     /// and the next call draws again.
+    ///
+    /// What the frame took out of the trees is destroyed before this returns, whatever the
+    /// outcome; [`take_destructor_panic`](Self::take_destructor_panic) hands over a panic of it.
     pub fn draw_frame(&mut self, size: Size) -> Result<Scene, PluginFrameError> {
+        let mut failure = FirstPanic::new();
+        let scene = failure.contain(|| self.draw_scene(size));
+        failure.contain(|| self.free_retired());
+        failure.resume();
+        scene.expect("BUG: a frame that did not finish holds its panic")
+    }
+
+    /// Destroys what the frame took out of the trees, with neither borrowed.
+    fn free_retired(&mut self) {
+        let Self {
+            widgets,
+            pipeline_owner,
+            destructor_panic,
+            ..
+        } = self;
+        let on_panic = &mut |destroyed, panic: CaughtPanic| {
+            if let Some(first) = destructor_panic {
+                first.unreported = first.unreported.saturating_add(1);
+            } else {
+                *destructor_panic = Some(DestructorPanic {
+                    destroyed,
+                    payload_text: panic.text().map(str::to_owned),
+                    panic_location: panic.location().cloned(),
+                    unreported: 0,
+                });
+            }
+        };
+        widgets.with_global_key_registry(|| {
+            widgets.free_retired(NonZeroUsize::MAX, on_panic);
+            pipeline_owner.free_retired(NonZeroUsize::MAX, on_panic);
+        });
+    }
+
+    fn draw_scene(&mut self, size: Size) -> Result<Scene, PluginFrameError> {
         if !size.is_finite() || size.width < 0.0 || size.height < 0.0 {
             return Err(PluginFrameError::InvalidSize(size));
         }
@@ -233,6 +288,14 @@ impl PluginPipeline {
     pub fn take_paint_panics(&mut self) -> TakenPaintPanics {
         self.pipeline_owner
             .with_mut(PipelineOwner::take_paint_panics)
+    }
+
+    /// The first destructor that panicked since the last call as a frame's removed views and
+    /// render objects were destroyed (ADR-0541 §4). It fails no frame, so the plugin takes it
+    /// after each one and reports it where its platform shows it.
+    #[must_use]
+    pub fn take_destructor_panic(&mut self) -> Option<DestructorPanic> {
+        self.destructor_panic.take()
     }
 }
 
@@ -376,6 +439,44 @@ mod tests {
             .drive_frame(std::time::Instant::now(), || {}, || {})
             .expect("live owner frame");
         assert!(heard.get(), "and the watch is told of it");
+    }
+
+    /// A frame that ends with an error destroys what left its trees all the same.
+    #[test]
+    fn a_plugin_frame_that_fails_destroys_what_it_removed() {
+        use flui_objects::RenderCustomSingleChildLayoutBox;
+        use flui_rendering::delegates::SingleChildLayoutDelegate;
+
+        #[derive(Debug)]
+        struct Held;
+
+        impl SingleChildLayoutDelegate for Held {
+            fn should_relayout(&self, _: &dyn SingleChildLayoutDelegate) -> bool {
+                false
+            }
+        }
+
+        let root = KeyedRoot {
+            key: GlobalKey::<()>::new(),
+        };
+        let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone());
+        let held: Rc<dyn SingleChildLayoutDelegate> = Rc::new(Held);
+        let node = RenderCustomSingleChildLayoutBox::new(Rc::clone(&held));
+        let cell = pipeline.pipeline_owner.clone();
+        let shown = cell.with_mut(|owner| {
+            let shown = owner.insert(Box::new(node));
+            owner.set_root_id(Some(shown));
+            shown
+        });
+        pipeline.frame_boundary_probe = Some(Box::new(move || {
+            assert_eq!(cell.remove_render_object(shown), 1);
+            cell.with_mut(|owner| owner.set_root_id(None));
+        }));
+
+        assert_eq!(Rc::strong_count(&held), 2);
+        let failed = pipeline.draw_frame(Size::new(10.0, 10.0));
+        assert!(matches!(failed, Err(PluginFrameError::NothingPainted)));
+        assert_eq!(Rc::strong_count(&held), 1);
     }
 
     #[test]

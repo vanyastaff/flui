@@ -63,7 +63,7 @@ use super::observer::{NavigatorObserver, Notification, deliver};
 use super::overlay_route::NavigatorRoute;
 use super::page_stack::{OfEntry, PagesOf};
 use super::page_transitions::{AdoptedTransitions, PageTransitions};
-use super::pop_scope::PopOutcome;
+use super::pop_scope::{PopEntryRegistry, PopOutcome};
 use super::result::{ResultType, RouteResult};
 use super::route::{AnyResult, RouteId, RoutePopDisposition, UndeliveredResult};
 use super::subtree::RouteSubtree;
@@ -447,7 +447,15 @@ impl NavigatorShared {
                         let pages = self.pages_of_pop(modals.get(&left.route), left.route);
                         leaving.extend(tell_left(pages, left, operation, &mut failure));
                     }
-                    DeferredEffect::Completed(left) => leaving.push(left),
+                    DeferredEffect::Completed(mut left) => {
+                        // As above, while the stack still has the entry.
+                        if left.value.is_some()
+                            && let Some(stack) = self.stack_of(left.route)
+                        {
+                            left.awaited = stack.claim_result(left.route);
+                        }
+                        leaving.push(left);
+                    }
                     DeferredEffect::LocalHistoryPopped(route) => {
                         let modals =
                             modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
@@ -556,14 +564,15 @@ impl NavigatorShared {
 
     /// The pages whose scopes hear a pop of `route`, whose own page `modal` is:
     /// those inside a shell, innermost first, and then the page itself.
-    fn pages_of_pop(&self, modal: Option<&ModalHandle>, route: RouteId) -> Vec<ModalHandle> {
+    fn pages_of_pop(&self, modal: Option<&ModalHandle>, route: RouteId) -> Vec<PopEntryRegistry> {
         let inside = self
             .stack_of(route)
             .map_or_else(Vec::new, |stack| stack.pages_inside(route));
         inside
             .iter()
-            .filter_map(|(inner, page)| inner.route_modal(*page))
-            .chain(modal.cloned())
+            .filter_map(|(inner, page)| inner.route_scopes(*page))
+            .chain(modal.map(|modal| modal.scopes().clone()))
+            .flat_map(|scopes| scopes.hearers())
             .collect()
     }
 
@@ -1521,6 +1530,12 @@ impl NavigatorHandle {
             );
             return false;
         }
+        self.take_off(id, result)
+    }
+
+    /// Remove `id` for the stack its page is of, which decided it: no blocker
+    /// is asked.
+    pub(crate) fn take_off(&self, id: RouteId, result: Option<AnyResult>) -> bool {
         self.shared.mutate("remove_route", |history| {
             if self.removes_last_page(history, id) {
                 history.record_undelivered(result);
@@ -1734,7 +1749,7 @@ impl NavigatorHandle {
             // navigator was not asked for: its scopes hear this one too.
             let modal = self.route_modal(top);
             let pages = self.shared.pages_of_pop(modal.as_ref(), top);
-            if pages.iter().any(|page| page.scopes().is_hearing()) {
+            if pages.iter().any(PopEntryRegistry::is_hearing) {
                 return PopAnswer::Busy;
             }
             // Consult `NavigationBlocker` outside the history borrow when the
@@ -2042,6 +2057,24 @@ impl NavigatorHandle {
     /// `None` for a route that is not a `ModalRoute`, or one already disposed.
     pub(crate) fn route_modal(&self, id: RouteId) -> Option<ModalHandle> {
         self.shared.registries.modals.borrow().get(&id).cloned()
+    }
+
+    /// The scopes of `id`'s page, and those of the parts it shows.
+    pub(crate) fn route_scopes(&self, id: RouteId) -> Option<PopEntryRegistry> {
+        self.route_modal(id).map(|modal| modal.scopes().clone())
+    }
+
+    /// Build the entry of every route again, and no page: what a page answers
+    /// for itself changed with the shell around this navigator, which a route
+    /// hears nothing of.
+    pub(crate) fn refresh_pages(&self) {
+        let entries: Vec<_> = {
+            let entries = self.shared.registries.entries.borrow();
+            entries.values().cloned().collect()
+        };
+        for entry in entries {
+            entry.mark_needs_build();
+        }
     }
 
     /// Whether a swipe that takes the page `route` off takes one entry of the

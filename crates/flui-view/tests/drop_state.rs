@@ -1,7 +1,7 @@
 //! What an element owns apart from its view drops in the removal, for each kind of element that
 //! owns something, and the view drops with the element (ADR-0541 §1).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
@@ -12,9 +12,10 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::{
-    AnimatedView, BoxedView, BuildContext, IntoView, LifecycleContext, Provided, ProvidedValue,
-    RebuildReason, RenderObjectContext, RenderViewState, StatefulRenderView, StatefulView,
-    StatelessView, ViewExt, ViewState,
+    AnimatedView, BoxedView, BuildContext, BuildContextExt, FieldMask, InheritedData,
+    InheritedView, IntoView, LifecycleContext, Provided, ProvidedValue, RebuildReason,
+    RenderObjectContext, RenderViewState, StatefulRenderView, StatefulView, StatelessView, ViewExt,
+    ViewState,
 };
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -212,8 +213,16 @@ const KINDS: [(&str, MakeView, bool); 4] = [
 ];
 
 /// Mounts and builds the view that `make` gives, and removes it: what the log says while the
-/// element that left is still held, the text of the panic it raised, and the log at the end.
+/// element that left waits to be freed, the text of the panic it raised, and the log at the end.
 fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, Option<String>, Vec<&'static str>) {
+    remove_view(panics, make)
+}
+
+/// [`remove`] of a view that `make` closes over.
+fn remove_view(
+    panics: bool,
+    make: impl FnOnce(Held) -> BoxedView,
+) -> (Vec<&'static str>, Option<String>, Vec<&'static str>) {
     let log = Log::default();
     let view = make(Held::new(&log, panics));
     let mut tree = ElementTree::new();
@@ -232,7 +241,9 @@ fn remove(make: MakeView, panics: bool) -> (Vec<&'static str>, Option<String>, V
         .err()
         .and_then(|payload| payload_text(&**payload))
         .map(str::to_owned);
-    drop(removed);
+    while let Some(element) = owner.take_retired() {
+        drop(catch_unwind(AssertUnwindSafe(|| drop(element))));
+    }
     let at_the_end = log.borrow().clone();
     (in_removal, raised, at_the_end)
 }
@@ -256,14 +267,79 @@ fn a_state_and_what_it_provided_drop_in_the_removal_and_the_view_after_it() {
 #[test]
 fn destructors_that_panic_leave_the_removal_whole() {
     for (kind, make, has_state) in KINDS {
-        let (in_removal, raised, _) = remove(make, true);
+        let (in_removal, raised, at_the_end) = remove(make, true);
         let first = if has_state { "state" } else { "provided" };
         assert_eq!(raised.as_deref(), Some(first), "{kind}");
+        assert!(!in_removal.contains(&"view"), "{kind}");
         let states = usize::from(!has_state);
         assert_eq!(
-            in_removal,
+            at_the_end,
             ["state", "provided", "another", "view"][states..],
             "{kind}"
         );
     }
+}
+
+/// What [`Shaded`] provides. Not `Clone`: the element reads it from the view it holds.
+#[derive(PartialEq, InheritedData)]
+struct Shade {
+    tone: u32,
+}
+
+/// Provides a shade, and tells what its child reads.
+#[derive(Clone)]
+struct Shaded {
+    shade: Rc<Shade>,
+    _held: Held,
+    child: BoxedView,
+}
+
+impl InheritedView for Shaded {
+    type Data = Shade;
+
+    fn data(&self) -> &Shade {
+        &self.shade
+    }
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.shade != old.shade
+    }
+
+    fn changed_fields(&self, old: &Self) -> FieldMask<Shade> {
+        self.data().field_mask_diff(old.data())
+    }
+}
+
+flui_view::impl_inherited_view!(Shaded);
+
+#[derive(Clone, StatelessView)]
+struct ReadsTone(Rc<Cell<Option<u32>>>);
+
+impl StatelessView for ReadsTone {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        self.0
+            .set(ctx.depend_on_field::<Shaded, _>(Shade::FIELD_TONE, |view| view.data().tone));
+        Nothing
+    }
+}
+
+/// An inherited element owns nothing apart from its view: the removal drops nothing.
+#[test]
+fn an_inherited_element_keeps_its_data_in_the_view_it_drops_with() {
+    let read = Rc::new(Cell::new(None));
+    let child = ReadsTone(Rc::clone(&read)).boxed();
+    let removed = remove_view(false, |held| {
+        Shaded {
+            shade: Rc::new(Shade { tone: 7 }),
+            _held: held,
+            child,
+        }
+        .boxed()
+    });
+    assert_eq!(read.get(), Some(7));
+    assert_eq!(removed, (vec![], None, vec!["view"]));
 }

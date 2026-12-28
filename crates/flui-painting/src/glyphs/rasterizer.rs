@@ -10,8 +10,8 @@ use skrifa::{
     },
 };
 use zeno::{
-    Angle, Format, Mask, Origin, PathData, Placement, Point, Scratch, Style, Transform, Vector,
-    Verb,
+    Angle, Command, Format, Mask, Origin, PathData, Placement, Point, Scratch, Style, Transform,
+    Vector, Verb,
 };
 
 use rustc_hash::FxHashMap;
@@ -122,6 +122,19 @@ impl OutlineBuf {
 
     pub fn path(&self) -> impl PathData + '_ {
         (self.points.as_slice(), self.verbs.as_slice())
+    }
+
+    /// Draws what it holds with `pen`.
+    pub fn trace(&self, pen: &mut impl OutlinePen) {
+        for segment in self.path().commands() {
+            match segment {
+                Command::MoveTo(to) => pen.move_to(to.x, to.y),
+                Command::LineTo(to) => pen.line_to(to.x, to.y),
+                Command::QuadTo(by, to) => pen.quad_to(by.x, by.y, to.x, to.y),
+                Command::CurveTo(by, on, to) => pen.curve_to(by.x, by.y, on.x, on.y, to.x, to.y),
+                Command::Close => pen.close(),
+            }
+        }
     }
 
     pub fn maybe_close(&mut self) {

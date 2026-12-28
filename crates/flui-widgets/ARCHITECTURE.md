@@ -3870,10 +3870,27 @@ before it builds a page, so a page that fails to build parks nothing; the commit
 drops what is parked for the branch it shows and for a run that left. An
 entry's `RunRecord` and awaited result stay while it is parked. The runs
 inside a parked run may be branched and have parked runs of their own: those
-are held by the entries of the outer one, and leave with them. Nothing on a
-navigator reads `parked`, so no Back, pop or `can_pop` sees it; a handle of a
+are held by the entries of the outer one, and leave with them. No Back and no
+pop takes a parked entry; a page `Branches` keeps for one answers `can_pop` as it
+will once its branch is shown, and `dismiss` takes its entry out; a handle of a
 parked run reads its entries and refuses edits as `NotCurrent`.
-**Pinned by:** `tests/branches.rs`.
+
+`Branches` takes a branched run as an `Outlet` does (`src/router/registration.rs`)
+with no navigator (`RunPlacement::places_slots`). It mounts a slot for each run
+one level inside, on the stack or parked (`src/router/slots.rs`), and shows that
+of the top entry. A sync compares the slots with those it was last built from
+and asks for a build when they differ. A slot's shell keeps its state for as long
+as its run's `RunRecord` stands: one that route code dropped and an edit then
+kept has a new `RecordId`, and mounts again, since the `Outlet` registered in the
+old record is in none. The navigators of parked runs are mounted here, so a sync
+brings those into step too. No page stands for a slot, so a pop that leaves the
+upper of two shells of one branch is `pop_slot`, and `is_shown_on_top` asks the
+Router whether a page is in a slot out of sight. The `PopScope`s in a slot's shell
+register with a part of the enclosing page (`PopEntryRegistry::part`), which that
+page asks and tells while the slot is shown and `pop_slot` when it leaves alone.
+A sync that shows or hides a slot builds the entries of its pages again, so a
+page reads its `is_current` and `can_pop` anew.
+**Pinned by:** `tests/branches.rs`, `tests/branches/kept.rs`.
 
 The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a

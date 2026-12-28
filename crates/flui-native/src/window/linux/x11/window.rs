@@ -102,6 +102,7 @@ mod manager_hints;
 mod mode_wait;
 mod normal_place;
 mod platform_window;
+mod popups;
 mod present_events;
 mod resize;
 mod room;
@@ -135,6 +136,7 @@ use x11rb::protocol::xproto::{
 };
 
 use self::normal_place::{NormalPlace, resized};
+use self::popups::Popups;
 use self::present_events::PresentEvents;
 use self::screen::LitScreen;
 use self::sync::SyncCounters;
@@ -206,6 +208,7 @@ pub(crate) struct WindowAtoms {
     net_supporting_wm_check: xproto::Atom,
     net_wm_window_type: xproto::Atom,
     net_wm_window_type_normal: xproto::Atom,
+    net_wm_window_type_popup_menu: xproto::Atom,
     motif_wm_hints: xproto::Atom,
     /// The application id a window claims (GTK's, which shells read beside
     /// `WM_CLASS`).
@@ -238,7 +241,7 @@ impl WindowAtoms {
     /// [`PlatformError::Init`](crate::PlatformError::Init) when the server
     /// does not answer.
     pub(crate) fn intern(connection: &X11Connection) -> Result<Self, crate::PlatformError> {
-        const NAMES: [&[u8]; 29] = [
+        const NAMES: [&[u8]; 30] = [
             b"WM_PROTOCOLS",
             b"WM_DELETE_WINDOW",
             b"WM_STATE",
@@ -261,6 +264,7 @@ impl WindowAtoms {
             b"_NET_SUPPORTING_WM_CHECK",
             b"_NET_WM_WINDOW_TYPE",
             b"_NET_WM_WINDOW_TYPE_NORMAL",
+            b"_NET_WM_WINDOW_TYPE_POPUP_MENU",
             b"_MOTIF_WM_HINTS",
             b"_GTK_APPLICATION_ID",
             b"_NET_WM_MOVERESIZE",
@@ -315,6 +319,7 @@ impl WindowAtoms {
             net_supporting_wm_check,
             net_wm_window_type,
             net_wm_window_type_normal,
+            net_wm_window_type_popup_menu,
             motif_wm_hints,
             gtk_application_id,
             net_wm_moveresize,
@@ -347,6 +352,7 @@ impl WindowAtoms {
             net_supporting_wm_check,
             net_wm_window_type,
             net_wm_window_type_normal,
+            net_wm_window_type_popup_menu,
             motif_wm_hints,
             gtk_application_id,
             net_wm_moveresize,
@@ -436,6 +442,8 @@ struct Record {
     reveal_pending: bool,
     /// The window was asked to minimize while unmapped: it is, once mapped.
     minimize_on_map: bool,
+    /// The server had the window and what it lies in on the screen at the last read.
+    viewable: bool,
     /// The last visibility the server reported: fully covered.
     obscured: bool,
     /// The mode the server's properties said at the last read, which a
@@ -533,6 +541,8 @@ pub struct X11Window {
     /// What keeps the window's screen on; `None` in it where the platform is
     /// gone.
     screen_on: ScreenOn<Option<LitScreen>>,
+    /// The menus of the window on X windows of their own.
+    popups: Popups,
     closed: Cell<bool>,
     /// Where the X window is in its end.
     native: Cell<NativeWindow>,
@@ -804,6 +814,7 @@ impl X11Window {
         let frame = support.kept(read.frame);
         let mode = mode_of(support.kept(mode_flags(read.wm_state, read.net_state)));
         record.mode = mode;
+        record.viewable = read.map_state == MapState::VIEWABLE;
         let settled = self.settles_in(mode, Instant::now());
         let level = support.kept(read.level);
         let cursor_grab = self.input.pointer_grab(self.window_ref());
@@ -862,6 +873,8 @@ impl X11Window {
             windows.frame_inset.record(frame.added());
         }
         let metrics = WindowMetrics::try_new(read.content, scale).ok();
+        let popup_area =
+            crate::window::work_areas::popup_area(snapshot.as_ref(), read.origin, scale);
         Sample::read(geometry, |state| {
             let state = state
                 .with_mode(mode)
@@ -870,7 +883,8 @@ impl X11Window {
                 .with_constraints(record.constraints)
                 .with_resizable(record.resizable)
                 .with_frame(record.frame)
-                .with_display(display.map(DisplayFrame::display));
+                .with_display(display.map(DisplayFrame::display))
+                .with_popup_area(popup_area);
             ReportedFacts {
                 metrics,
                 brightness: self.appearance(),
@@ -1079,12 +1093,17 @@ impl X11Window {
             // window managers take (`_GTK_SHOW_WINDOW_MENU`); the press stays
             // the application's.
             ChromePress::App | ChromePress::WindowMenu => return false,
+            _ if self.input.dismiss_menu() => {
+                self.chrome.borrow_mut().presses.released();
+                return true;
+            }
             ChromePress::Move => {}
             ChromePress::Resize(edge) => {
                 let Some(direction) = moveresize_direction(edge) else {
                     return false;
                 };
                 self.move_resize(direction, press);
+                return true;
             }
             ChromePress::ToggleMaximize => {
                 let mode = match mode {
@@ -1116,6 +1135,8 @@ impl X11Window {
             chrome.held == Some(1) && chrome.presses.moved(point, scale.get())
         };
         if starts {
+            // The window manager takes the pointer, and with it the release.
+            self.chrome.borrow_mut().held = None;
             self.move_resize(MOVERESIZE_MOVE, motion);
         }
     }
@@ -1322,6 +1343,8 @@ impl X11Window {
             record.reveal_pending = false;
             record.shown = false;
         }
+        let mut failure = FirstPanic::new();
+        self.take_popups(&mut failure);
         // A hidden window holds no pointer.
         self.input.let_pointer_go(self.window_ref());
         if let Err(error) = self.xcb().unmap_window(self.xid) {
@@ -1334,6 +1357,7 @@ impl X11Window {
             window: self.xid,
             from_configure: false,
         });
+        failure.resume();
     }
 
     /// Give the window the focus: through the window manager where one speaks
@@ -1482,6 +1506,8 @@ impl X11Window {
         // later releases what this close skips. The first panic resumes at
         // the end.
         let mut failure = FirstPanic::new();
+        // Before the window they belong to.
+        self.take_popups(&mut failure);
         // The visible effect does not wait for the handler.
         if self.native.get() == NativeWindow::Live
             && let Err(error) = self.xcb().unmap_window(self.xid)
@@ -1503,6 +1529,7 @@ impl X11Window {
     /// whatever fails first, and the first failure goes on after it.
     fn forget_features(&self) {
         let mut failure = FirstPanic::new();
+        self.take_popups(&mut failure);
         failure.contain(|| self.input.window_closed(self.window_ref()));
         failure.contain(|| self.drag.window_closed(self.window_ref()));
         failure.contain(|| self.text.window_closed(self.window_ref()));

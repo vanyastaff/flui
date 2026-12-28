@@ -69,6 +69,8 @@ use crate::owner::windows::{
 use crate::owner::windows::{get_x_lparam, get_y_lparam};
 use crate::window::state::{ReportedFacts, Sample, WindowStateCell, mode_of, reported_frame};
 
+use super::popups::SETTLE_POPUPS;
+
 /// Posted to a window nothing paints, so its frame still runs: a hidden window
 /// never receives `WM_PAINT`. It names the window's identity ([`FramePost`]).
 pub(crate) const REQUEST_FRAME: u32 = WM_APP + 1;
@@ -245,6 +247,10 @@ pub(crate) struct WindowContext {
     /// Posted by the off-owner occlusion worker when the window's desktop
     /// covering boolean changes.
     pub(crate) covering_post: WindowPost,
+    /// The popups of the window (`window::windows::popups`).
+    pub(crate) popups: super::popups::Popups,
+    /// Asks for the turn that brings them up to date.
+    pub(crate) popup_post: WindowPost,
     /// Per-window timed frame state (`PlatformWindow::request_frame_at`).
     pub(crate) timed_frame: std::cell::RefCell<crate::owner::timed_frame::TimedFrame>,
     /// Set while an OLE drag started from this window is pending or running.
@@ -506,6 +512,25 @@ impl WindowContext {
         !self.frame.get().has_system_title_bar() && !self.mode.get().holds_fullscreen()
     }
 
+    /// Show the cursor its presentation selected, over its client area or a popup's; `false` where
+    /// the system refused it.
+    pub(super) fn show_cursor(&self) -> bool {
+        // A locked pointer stays hidden whatever the hovered region asks for.
+        let shown = if self.cursor_grab() == flui_platform::CursorGrab::Locked {
+            super::cursor::NativeCursor::Hidden.show()
+        } else {
+            self.cursor.borrow().show()
+        };
+        if let Err(error) = &shown {
+            tracing::warn!(
+                window_id = ?self.window_id,
+                ?error,
+                "failed to restore the presentation cursor"
+            );
+        }
+        shown.is_ok()
+    }
+
     /// What this context knows of the window beyond what Win32 reports.
     pub(crate) fn tracking(&self, hwnd: HWND) -> OwnerTracking {
         let (display, desktop) = window_display(&*self.displays, hwnd);
@@ -538,6 +563,7 @@ impl WindowContext {
     /// out: read the window again, and raise `WindowHandler::state_changed`
     /// when that produced a new revision.
     pub(crate) fn publish_window_state(&self, hwnd: HWND) {
+        self.popups_follow();
         // A change that takes several steps publishes once, when it is done:
         // a subscriber never sees the window half-changed.
         let record = (self.publish_hold.get() == 0)
@@ -564,6 +590,10 @@ impl WindowContext {
             return Ok(());
         }
         let set = super::capture::exclude(hwnd, excluded);
+        // A menu shows what its window does.
+        for popup in self.popups.natives() {
+            popup.exclude_from_capture(excluded);
+        }
         if set.is_ok() {
             self.out_of_captures.set(excluded);
         } else if excluded {
@@ -871,7 +901,7 @@ impl WindowMessages for WindowProc {
             | WM_WINDOWPOSCHANGED | CLOSE_WINDOW | DELIVER_QUEUED | WM_SETTEXT
             | WM_STYLECHANGED | WM_GETMINMAXINFO | REQUEST_FRAME | WM_SETCURSOR | WM_SETFOCUS
             | WM_KILLFOCUS | WM_ACTIVATE | WM_NCACTIVATE | WM_SETTINGCHANGE | WM_NCCALCSIZE
-            | WM_NCHITTEST | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE => true,
+            | WM_NCHITTEST | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE | SETTLE_POPUPS => true,
             WM_TIMER => wparam.0 == MODAL_DEADLINE_TIMER,
             WM_POWERBROADCAST => wparam.0 == PBT_APMRESUMESUSPEND as usize,
             WM_SYSCOMMAND => {
@@ -888,6 +918,17 @@ impl WindowMessages for WindowProc {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
+        if takes_the_menus_away(msg, wparam) {
+            // Heard, not answered: the message is the system's.
+            // SAFETY: as below.
+            unsafe {
+                with_message_context(hwnd, |ctx, _| {
+                    if let Some(ctx) = ctx {
+                        ctx.pressed_outside_popups();
+                    }
+                });
+            }
+        }
         if !self.answers(msg, wparam) {
             return None;
         }
@@ -895,6 +936,23 @@ impl WindowMessages for WindowProc {
         // procedure, which is `with_message_context`'s and `handle`'s
         // contract too.
         unsafe { with_message_context(hwnd, |ctx, _| Self::handle(hwnd, msg, wparam, lparam, ctx)) }
+    }
+}
+
+/// Whether `msg` says that the user turned to what no window of FLUI's hears a press on: the
+/// system's frame or menu of the window, another application, which deactivates this one, or another
+/// window or a modal dialog of this one.
+fn takes_the_menus_away(msg: u32, wparam: WPARAM) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_ACTIVATEAPP, WM_CANCELMODE, WM_ENTERMENULOOP, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN,
+        WM_NCPOINTERDOWN, WM_NCRBUTTONDOWN, WM_NCXBUTTONDOWN,
+    };
+    match msg {
+        WM_ACTIVATEAPP => wparam.0 == 0,
+        WM_ACTIVATE => (wparam.0 & 0xffff) as u32 == WA_INACTIVE,
+        WM_CANCELMODE | WM_ENTERMENULOOP | WM_NCLBUTTONDOWN | WM_NCMBUTTONDOWN
+        | WM_NCPOINTERDOWN | WM_NCRBUTTONDOWN | WM_NCXBUTTONDOWN => true,
+        _ => false,
     }
 }
 
@@ -1404,6 +1462,15 @@ impl WindowProc {
                     LRESULT(0)
                 }
 
+                SETTLE_POPUPS => {
+                    if let Some(ctx) = ctx
+                        && ctx.identity.halves() == (wparam.0, lparam.0)
+                    {
+                        ctx.settle_popups();
+                    }
+                    LRESULT(0)
+                }
+
                 // A close command applied off this thread. It names the
                 // window it closes, so a handle reused since is left alone,
                 // and it asks no veto, unlike `WM_CLOSE`.
@@ -1558,24 +1625,9 @@ impl WindowProc {
                 WM_SETCURSOR => {
                     if let Some(ctx) = ctx
                         && (lparam.0 as u32 & 0xffff) == HTCLIENT
+                        && ctx.show_cursor()
                     {
-                        // A locked pointer stays hidden whatever the hovered
-                        // region asks for.
-                        let shown = if ctx.cursor_grab() == flui_platform::CursorGrab::Locked {
-                            super::cursor::NativeCursor::Hidden.show()
-                        } else {
-                            ctx.cursor.borrow().show()
-                        };
-                        match shown {
-                            Ok(()) => return Some(LRESULT(1)),
-                            Err(error) => {
-                                tracing::warn!(
-                                    window_id = ?ctx.window_id,
-                                    ?error,
-                                    "failed to restore the presentation cursor"
-                                );
-                            }
-                        }
+                        return Some(LRESULT(1));
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
@@ -1930,6 +1982,8 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
             .unwrap_or((0, 0))
         },
     );
+    let client_at = (!mode.is_minimized()).then(|| super::popups::client_origin(hwnd));
+    let popup_area = super::popups::popup_area(&desktop, client_at.flatten(), scale_factor);
     Sample::read(geometry, |state| {
         let state = state
             .with_mode(mode_of(mode.flags()))
@@ -1938,7 +1992,8 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
             .with_constraints(constraints)
             .with_resizable(style & WS_THICKFRAME.0 != 0)
             .with_frame(reported_frame(style & WS_CAPTION.0 == WS_CAPTION.0, frame))
-            .with_display(display);
+            .with_display(display)
+            .with_popup_area(popup_area);
         ReportedFacts {
             // The client area in device pixels at the window's scale; a minimized
             // window's empty client area is not drawable and keeps the last.

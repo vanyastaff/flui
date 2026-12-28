@@ -25,10 +25,13 @@
 //! - [`poisoned`]: a frame drawn again without the entry whose recording panicked
 //! - [`textures`]: per-slot external texture staging, flush containment, and painter lending
 
-use std::{any::Any, cell::Cell, marker::PhantomData, sync::Arc};
+use std::{cell::Cell, marker::PhantomData, sync::Arc};
 
 use flui_foundation::{
-    FrameStamp, geometry::DeviceSize, memory::MemoryPressureLevel, panic::FirstPanic,
+    FrameStamp,
+    geometry::DeviceSize,
+    memory::MemoryPressureLevel,
+    panic::{CaughtPanic, FirstPanic},
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, DisplayConnection, SettledFrames, SubpixelOrder, SurfaceTarget};
@@ -1048,7 +1051,7 @@ impl RasterBackend for GpuContext {
         (self.slots.get(slot)).and_then(|record| record.target.owes_redraw())
     }
 
-    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<CaughtPanic> {
         self.take_slot_left_out_panic(slot)
     }
 

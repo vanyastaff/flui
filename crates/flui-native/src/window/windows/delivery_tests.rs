@@ -297,3 +297,59 @@ fn window_posts_under_a_full_queue() {
         ],
     );
 }
+
+/// A panic of what was queued for the handler, which runs as the first menu's window is destroyed,
+/// leaves neither the other menu nor the close undone.
+#[test]
+fn a_panic_as_a_menu_goes_still_closes_the_window() {
+    use std::num::NonZeroU64;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use flui_foundation::PopupId;
+    use flui_foundation::geometry::{Point, Rect, Size};
+    use flui_platform::popup::{
+        PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow, PopupSurfaceChange,
+    };
+    use flui_platform::{WindowCommand, WindowExtent};
+
+    let platform = WindowsPlatform::try_new().expect("native platform");
+    let handler = RecordingWindowHandler::new();
+    let window = platform
+        .open_window(WindowOptions::default(), handler.clone())
+        .expect("a window opens");
+    pump_until(|| false);
+    for id in [1, 2] {
+        let id = PopupId::from_wire(NonZeroU64::new(id).expect("counted from one"));
+        let size = WindowExtent::try_new(Size::new(100.0, 60.0)).expect("an extent");
+        let anchor = Rect::from_ltrb(20.0, 30.0, 120.0, 54.0);
+        let page = PopupPage::new(size, anchor, PopupPlacement::new(PlacementSide::Below));
+        let show = PopupShow::new(id, page.at(Point::new(20.0, 54.0)));
+        window
+            .admit_and_apply(WindowCommand::Popup(PopupCommand::Show(Box::new(show))))
+            .expect("admitted");
+    }
+    let is_release = |call: &HandlerCall| {
+        matches!(
+            call,
+            HandlerCall::PopupSurfaceChanged(_, PopupSurfaceChange::Release)
+        )
+    };
+    let shown = |call: &HandlerCall| {
+        matches!(call, HandlerCall::PopupSurfaceChanged(..)) && !is_release(call)
+    };
+    assert!(pump_until(|| {
+        handler.calls().iter().filter(|call| shown(call)).count() == 2
+    }));
+    handler.take_calls();
+
+    let panics = AtomicBool::new(true);
+    handler.react_to_state_change(move || {
+        assert!(!panics.swap(false, Ordering::SeqCst), "queued before");
+    });
+    window.delivery().state_changed_after_read();
+    let closed = catch_unwind(AssertUnwindSafe(|| window.close_now()));
+    assert!(closed.is_err(), "the panic goes on once the window closed");
+    let calls = handler.take_calls();
+    assert_eq!(calls.iter().filter(|call| is_release(call)).count(), 2);
+    assert!(calls.contains(&HandlerCall::Closed));
+}

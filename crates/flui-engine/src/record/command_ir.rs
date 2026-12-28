@@ -18,9 +18,9 @@ use crate::{
     record::effects::GradientStop,
     record::ink::PixelBox,
     record::instancing::{
-        ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, InstanceBatch,
-        LinearGradientInstance, RadialGradientInstance, RectInstance, ShadowInstance,
-        SweepGradientInstance, TextureInstance,
+        ArcInstance, EllipticalRectInstance, GlyphInstance, InstanceBatch, LinearGradientInstance,
+        RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
+        TextureInstance,
     },
     record::{run_order::RunOrder, vertex::Vertex},
     resources::{generation::Generation, texture_cache::TextureKey},
@@ -521,8 +521,6 @@ pub(crate) struct DrawSegment {
     /// Rounded boxes with elliptical corners, the variant beside `rect_batch`
     /// (ADR-0427 §1).
     pub(crate) elliptical_rect_batch: InstanceBatch<EllipticalRectInstance>,
-    /// Circle instance batch
-    pub(crate) circle_batch: InstanceBatch<CircleInstance>,
     /// Arc instance batch
     pub(crate) arc_batch: InstanceBatch<ArcInstance>,
     /// Shadow instance batch
@@ -565,8 +563,6 @@ pub(crate) struct DrawSegment {
     pub(crate) rect_scissors: crate::record::budget::BudgetVec<ScissorRegion>,
     /// Scissor regions for the elliptical rounded box batch
     pub(crate) elliptical_rect_scissors: crate::record::budget::BudgetVec<ScissorRegion>,
-    /// Scissor regions for circle instanced batch
-    pub(crate) circle_scissors: crate::record::budget::BudgetVec<ScissorRegion>,
     /// Scissor regions for arc instanced batch
     pub(crate) arc_scissors: crate::record::budget::BudgetVec<ScissorRegion>,
     /// Scissor regions for the analytic shadow batch. A shadow's penumbra
@@ -738,7 +734,6 @@ impl RecordedRun {
 pub(crate) enum DrawRun {
     Rect(std::ops::Range<usize>),
     EllipticalRect(std::ops::Range<usize>),
-    Circle(std::ops::Range<usize>),
     Arc(std::ops::Range<usize>),
     Shadow(std::ops::Range<usize>),
     LinearGradient(std::ops::Range<usize>),
@@ -765,11 +760,7 @@ impl DrawRun {
     /// (ADR-0427 §3).
     pub(crate) fn has_early_z_pipeline(&self) -> bool {
         match self {
-            Self::Rect(_)
-            | Self::Circle(_)
-            | Self::Shadow(_)
-            | Self::LinearGradient(_)
-            | Self::Glyph(_) => true,
+            Self::Rect(_) | Self::Shadow(_) | Self::LinearGradient(_) | Self::Glyph(_) => true,
             Self::EllipticalRect(_)
             | Self::Arc(_)
             | Self::RadialGradient(_)
@@ -792,7 +783,6 @@ impl DrawRun {
             Self::PathTiles(_) => Some(PathGeometry::Tiles),
             Self::Rect(_)
             | Self::EllipticalRect(_)
-            | Self::Circle(_)
             | Self::Arc(_)
             | Self::Shadow(_)
             | Self::LinearGradient(_)
@@ -812,7 +802,6 @@ impl DrawRun {
         match self {
             Self::Rect(range)
             | Self::EllipticalRect(range)
-            | Self::Circle(range)
             | Self::Arc(range)
             | Self::Shadow(range)
             | Self::LinearGradient(range)
@@ -847,7 +836,6 @@ impl DrawRun {
         match self {
             Self::Rect(_) => Self::Rect(range),
             Self::EllipticalRect(_) => Self::EllipticalRect(range),
-            Self::Circle(_) => Self::Circle(range),
             Self::Arc(_) => Self::Arc(range),
             Self::Shadow(_) => Self::Shadow(range),
             Self::LinearGradient(_) => Self::LinearGradient(range),
@@ -924,7 +912,6 @@ impl DrawSegment {
             DrawRun::PathTiles(_)
             | DrawRun::Rect(_)
             | DrawRun::EllipticalRect(_)
-            | DrawRun::Circle(_)
             | DrawRun::Arc(_)
             | DrawRun::Shadow(_)
             | DrawRun::CachedImage(_)
@@ -1005,7 +992,6 @@ impl DrawSegment {
             budget,
             rect_batch: InstanceBatch::new(0),
             elliptical_rect_batch: InstanceBatch::new(0),
-            circle_batch: InstanceBatch::new(0),
             arc_batch: InstanceBatch::new(0),
             shadow_batch: InstanceBatch::new(0),
             linear_gradient_batch: InstanceBatch::new(0),
@@ -1021,7 +1007,6 @@ impl DrawSegment {
             resident_mesh_batches: crate::record::budget::BudgetVec::new(),
             rect_scissors: crate::record::budget::BudgetVec::new(),
             elliptical_rect_scissors: crate::record::budget::BudgetVec::new(),
-            circle_scissors: crate::record::budget::BudgetVec::new(),
             arc_scissors: crate::record::budget::BudgetVec::new(),
             shadow_scissors: crate::record::budget::BudgetVec::new(),
             linear_gradient_runs: crate::record::budget::BudgetVec::new(),
@@ -1059,7 +1044,6 @@ impl DrawSegment {
         self.glyph_scissors.reset_with_budget(b);
         self.rect_scissors.reset_with_budget(b);
         self.elliptical_rect_scissors.reset_with_budget(b);
-        self.circle_scissors.reset_with_budget(b);
         self.arc_scissors.reset_with_budget(b);
         self.shadow_scissors.reset_with_budget(b);
         self.linear_gradient_runs.reset_with_budget(b);
@@ -1073,7 +1057,6 @@ impl DrawSegment {
         self.runs.reset_with_budget(b);
         self.rect_batch.instances.reset_with_budget(b);
         self.elliptical_rect_batch.instances.reset_with_budget(b);
-        self.circle_batch.instances.reset_with_budget(b);
         self.arc_batch.instances.reset_with_budget(b);
         self.shadow_batch.instances.reset_with_budget(b);
         self.linear_gradient_batch.instances.reset_with_budget(b);
@@ -1098,7 +1081,6 @@ impl DrawSegment {
             + self.glyph_scissors.clear_for_new_frame()
             + self.rect_scissors.clear_for_new_frame()
             + self.elliptical_rect_scissors.clear_for_new_frame()
-            + self.circle_scissors.clear_for_new_frame()
             + self.arc_scissors.clear_for_new_frame()
             + self.shadow_scissors.clear_for_new_frame()
             + self.linear_gradient_runs.clear_for_new_frame()
@@ -1112,7 +1094,6 @@ impl DrawSegment {
             + self.runs.clear_for_new_frame()
             + self.rect_batch.instances.clear_for_new_frame()
             + self.elliptical_rect_batch.instances.clear_for_new_frame()
-            + self.circle_batch.instances.clear_for_new_frame()
             + self.arc_batch.instances.clear_for_new_frame()
             + self.shadow_batch.instances.clear_for_new_frame()
             + self.linear_gradient_batch.instances.clear_for_new_frame()
@@ -1190,7 +1171,6 @@ impl DrawSegment {
             DrawRun::EllipticalRect(range) => {
                 pieces(&self.elliptical_rect_scissors, range, region, visit);
             }
-            DrawRun::Circle(range) => pieces(&self.circle_scissors, range, region, visit),
             DrawRun::Arc(range) => pieces(&self.arc_scissors, range, region, visit),
             DrawRun::Shadow(range) => pieces(&self.shadow_scissors, range, region, visit),
             DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => {
@@ -1252,7 +1232,6 @@ impl DrawSegment {
         add(self.glyph_scissors.charged_footprint());
         add(self.rect_scissors.charged_footprint());
         add(self.elliptical_rect_scissors.charged_footprint());
-        add(self.circle_scissors.charged_footprint());
         add(self.arc_scissors.charged_footprint());
         add(self.shadow_scissors.charged_footprint());
         add(self.linear_gradient_runs.charged_footprint());
@@ -1266,7 +1245,6 @@ impl DrawSegment {
         add(self.runs.charged_footprint());
         add(self.rect_batch.instances.charged_footprint());
         add(self.elliptical_rect_batch.instances.charged_footprint());
-        add(self.circle_batch.instances.charged_footprint());
         add(self.arc_batch.instances.charged_footprint());
         add(self.shadow_batch.instances.charged_footprint());
         add(self.linear_gradient_batch.instances.charged_footprint());
@@ -1347,9 +1325,8 @@ impl DrawSegment {
         }
         use crate::device::samples::SingleCoverage;
         use DrawRun::{
-            Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, GradientGlyph,
-            LinearGradient, PathTiles, RadialGradient, Rect, ResidentMesh, ShaderFill, Shadow,
-            SweepGradient, Tess,
+            Arc, CachedImage, EllipticalRect, ExternalImage, Glyph, GradientGlyph, LinearGradient,
+            PathTiles, RadialGradient, Rect, ResidentMesh, ShaderFill, Shadow, SweepGradient, Tess,
         };
         let incoming_steps = self.run_single_coverage_steps(&run);
         let drawn_alike = (self.runs.last()).is_none_or(|previous| {
@@ -1367,7 +1344,6 @@ impl DrawSegment {
             match (&mut previous.kind, &run) {
                 (Rect(a), Rect(b))
                 | (EllipticalRect(a), EllipticalRect(b))
-                | (Circle(a), Circle(b))
                 | (Arc(a), Arc(b))
                 | (Shadow(a), Shadow(b))
                 | (LinearGradient(a), LinearGradient(b))
@@ -1590,7 +1566,6 @@ impl DrawSegment {
             && self.budget.error().is_none()
             && self.rect_batch.is_empty()
             && self.elliptical_rect_batch.is_empty()
-            && self.circle_batch.is_empty()
             && self.arc_batch.is_empty()
             && self.shadow_batch.is_empty()
             && self.linear_gradient_batch.is_empty()

@@ -535,8 +535,9 @@ impl StatelessView for Actions {
     }
 
     fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+        // A dependency: scopes above may be built again alone, with other bindings.
         values.value(EnclosingActions(layered_chain(
-            ambient_action_chain(ctx),
+            EnclosingActions::depend_on(ctx),
             Rc::clone(&self.own),
         )));
     }

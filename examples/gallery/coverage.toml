@@ -67,6 +67,7 @@ support = [
     "BoxedResultFuture",
     "BoxedResultStream",
     "BoxedWidgetsLocalizations",
+    "BranchesState",
     "ButtonActivateIntent",
     "CallbackAction",
     "CapturedThemes",

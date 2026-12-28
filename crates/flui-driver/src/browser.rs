@@ -130,7 +130,7 @@ mod start {
         // On Linux Chrome's compositor draws by OpenGL and its WebGPU by Vulkan, and where the two
         // cannot share a texture (a host with no GPU) a canvas's first frame costs the page its
         // device: every frame lost it, and after a few losses close together Chrome gave the page
-        // none. The compositor draws by Vulkan too.
+        // none. The compositor draws by Vulkan too, which takes a Vulkan driver: Mesa's where there is no GPU.
         #[cfg(target_os = "linux")]
         "--enable-features=Vulkan",
         #[cfg(target_os = "linux")]

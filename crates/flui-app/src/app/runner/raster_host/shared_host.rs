@@ -84,13 +84,12 @@ pub(super) struct Deferred {
 /// another panic), say it before `FirstPanic` discards it.
 pub(super) fn resume_unless_unwinding(caught: FirstPanic) {
     if std::thread::panicking() {
-        if let Some(payload) = caught.into_payload() {
+        if let Some(caught) = caught.into_caught() {
             tracing::error!(
-                panic =
-                    flui_foundation::panic::payload_text(&*payload).unwrap_or("<non-text payload>"),
+                panic = caught.text().unwrap_or("<non-text payload>"),
+                panic_location = ?caught.location(),
                 "raster host: a GPU panic met another panic's unwind"
             );
-            flui_foundation::panic::discard_payload(payload);
         }
         return;
     }
@@ -100,13 +99,12 @@ pub(super) fn resume_unless_unwinding(caught: FirstPanic) {
 impl Drop for Deferred {
     fn drop(&mut self) {
         // The run ended before a wake resumed it: said, not lost silently.
-        if let Some(payload) = std::mem::take(self.panic.get_mut()).into_payload() {
+        if let Some(caught) = std::mem::take(self.panic.get_mut()).into_caught() {
             tracing::error!(
-                panic =
-                    flui_foundation::panic::payload_text(&*payload).unwrap_or("<non-text payload>"),
+                panic = caught.text().unwrap_or("<non-text payload>"),
+                panic_location = ?caught.location(),
                 "raster host: a closed window's GPU panic outlived the run"
             );
-            flui_foundation::panic::discard_payload(payload);
         }
     }
 }

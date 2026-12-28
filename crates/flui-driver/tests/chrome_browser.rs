@@ -246,9 +246,11 @@ fn a_page_hears_the_events_of_a_persons_devices() {
     }
 }
 
-/// A page that draws to its canvas by WebGPU, as FLUI does, keeps its device from frame to frame, on a host
-/// with no GPU too.
+/// A page that draws to its canvas by WebGPU, as FLUI does, keeps its device from frame to frame, on a Linux
+/// host with no GPU but Mesa's driver too. On Windows without a GPU it loses it
+/// (`docs/gaps.md#a-page-in-chrome-loses-its-webgpu-device-on-windows-without-a-gpu`).
 #[test]
+#[cfg(not(windows))]
 fn a_page_drawing_by_webgpu_keeps_its_device() {
     const DRAW: &str = "async () => {
         const canvas = document.createElement('canvas');
