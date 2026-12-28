@@ -28,8 +28,8 @@ use flui_foundation::{
     SurfaceGeneration,
 };
 use flui_layer::{
-    DamageRegion, PopupView, Scene, SceneSnapshot, SceneVersion, SceneVersionId, TrackCadence,
-    TrackTime,
+    DamageRegion, FullReason, PopupView, Scene, SceneSnapshot, SceneVersion, SceneVersionId,
+    TextureUpdates, TrackCadence, TrackTime,
 };
 use flui_platform::popup::{PopupSurface, PopupSurfaceChange};
 use flui_platform::{DisplayColor, SurfaceTarget};
@@ -95,6 +95,10 @@ pub(super) struct PopupSlot {
     /// The page last sent: what the surface shows once the frame settles. `None` while a frame is
     /// owed.
     sent: Option<Page>,
+    /// A texture the page draws has another image since it was sent last: the next frame draws it
+    /// whole,
+    /// though the scene changed nothing of it.
+    new_image: bool,
     /// The page whose drawing panicked, which it does again: its next change is drawn.
     panicked: Option<Page>,
     /// When a page that was not shown is drawn next.
@@ -144,6 +148,14 @@ impl PopupSlot {
         self.pace = RestorePace::default();
     }
 
+    /// The window's slot was sent another image of a texture the page draws, which a page that
+    /// panicked may be drawn with.
+    fn take_new_image(&mut self) {
+        self.sent = None;
+        self.panicked = None;
+        self.new_image = true;
+    }
+
     /// Bring the slot to what the window's has. Another colour or latency sets the surface up
     /// again, so the page is drawn on it again.
     fn follow(&mut self, window: &HostSlot, sender: &RasterSender) -> Result<(), RasterSendError> {
@@ -167,6 +179,21 @@ impl RasterHost {
     /// where it shows none.
     pub(super) fn keep_popup_scene(slot: &mut HostSlot, scene: PopupScene) {
         slot.popup_scene = scene.version.shows_popups().then_some(scene);
+    }
+
+    /// The slot of `address`'s window is sent `updates`, textures with another image or none: the
+    /// pages that draw one are drawn again after its frame.
+    pub(super) fn renew_popups(
+        popups: &mut [PopupSlot],
+        address: PresentationAddress,
+        scene: &SceneVersion,
+        updates: &TextureUpdates,
+    ) {
+        for popup in popups.iter_mut().filter(|popup| popup.address == address) {
+            if scene.popup_draws(popup.popup, updates.changed()) {
+                popup.take_new_image();
+            }
+        }
     }
 
     /// Popup `popup` of `address`'s window has the surface `change` names, and its page is drawn
@@ -211,6 +238,7 @@ impl RasterHost {
                         followed,
                         refused: false,
                         sent: None,
+                        new_image: false,
                         panicked: None,
                         pace: RestorePace::default(),
                     });
@@ -430,12 +458,12 @@ impl RasterHost {
         let stamp = FrameStamp::new(popup.address, scene.epoch, generation);
         // The damage of a version is of the window's surface; the engine knows what the popup's
         // shows, and draws the page where that is another.
-        let mut snapshot = SceneSnapshot::from_version(
-            stamp,
-            None,
-            DamageRegion::Unchanged,
-            scene.version.clone(),
-        );
+        let damage = if popup.new_image {
+            DamageRegion::Full(FullReason::Unbounded)
+        } else {
+            DamageRegion::Unchanged
+        };
+        let mut snapshot = SceneSnapshot::from_version(stamp, None, damage, scene.version.clone());
         snapshot.scene = Scene::of_popup(scene.version, page.1);
         if let Some(cadence) = scene.cadence {
             snapshot = snapshot.cadence(cadence);
@@ -444,6 +472,7 @@ impl RasterHost {
             .send(RasterCommand::Frame { slot, snapshot })
             .map_err(|error| refused(&error))?;
         popup.sent = Some(page);
+        popup.new_image = false;
         Ok(true)
     }
 
@@ -486,7 +515,10 @@ impl RasterHost {
                 popup.sent = None;
                 popup.pace = RestorePace::at_once(now);
             }
-            if matches!(failure, Some(SlotFailure::Panicked(_))) && !shown {
+            // The panic may be of a frame before the last, of the same page: that one is shown.
+            if shown {
+                popup.panicked = None;
+            } else if matches!(failure, Some(SlotFailure::Panicked(_))) {
                 popup.panicked = drawn;
             }
             let phase = sender.slot_status(slot).map(|record| record.phase);
@@ -631,6 +663,7 @@ fn popup_config(window: &HostSlot) -> SlotConfig {
         .debug_overlays(window.debug_overlays)
         .swap_mode(SwapMode::Newest)
         .may_show_material(true)
+        .textures_of(window.slot)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

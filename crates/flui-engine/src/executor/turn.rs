@@ -10,11 +10,13 @@
 //! turn lets go of, those failures the record had no place for and the `tracing` events, each of
 //! which can run user code of its own, come after the settlement.
 
+use std::sync::Arc;
+
 use flui_foundation::{
     DebugOverlays, FrameLatency, FrameStamp, GpuFault, PresentGrant, SurfaceGeneration, SwapMode,
     geometry::DeviceSize, panic::FirstPanic,
 };
-use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackTime};
+use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TextureUpdates, TrackTime};
 use flui_platform::{DisplayColor, SettledFrames, SubpixelOrder};
 use smallvec::SmallVec;
 
@@ -64,6 +66,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             fault_rebuilds,
             ..
         } = self;
+        let lender = lender_of(slots, index);
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
             return Serviced::default();
         };
@@ -87,6 +90,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
             turn.end_without_frame(size);
             return Serviced::default();
         };
+        if let Some((lender, inbox)) = lender {
+            turn.apply_lent_textures(lender, &inbox);
+        }
         turn.apply_textures(&mut frame);
         let sampling = Sampling::of(&frame, turn.slot.shows_tick(), ticks, &**clock, turn.first);
         let previous = turn.slot.forget_tracks();
@@ -117,6 +123,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
             rendered: ending.painted,
         }
     }
+}
+
+/// The slot whose textures slot `index` draws in place of its own, and its inbox.
+fn lender_of(slots: &[Option<ExecutorSlot>], index: usize) -> Option<(SlotId, Arc<SlotInbox>)> {
+    let id = slots.get(index)?.as_ref()?.textures_of?;
+    let lender = slots.get(id.index() as usize)?.as_ref()?;
+    (lender.id == id).then(|| (id, Arc::clone(&lender.inbox)))
 }
 
 /// What a turn takes out of its slot's inbox, in one hold of the lock.
@@ -426,6 +439,26 @@ impl<B: RasterBackend> Turn<'_, B> {
         if let Some(Err(error)) = self.ask(|backend, id| backend.apply_textures(id, updates)) {
             self.reports.push(Report::TexturesRefused {
                 slot: self.slot.id,
+                error,
+            });
+        }
+    }
+
+    /// Apply the images that wait in `inbox`, of the slot `lender` whose textures this one draws, with
+    /// a frame of that slot. The owner sent that frame before the one drawn now, and it may still wait:
+    /// it came after the lender's place in this turn, or the lender's surface is being restored. The
+    /// frame keeps the damage its images made.
+    fn apply_lent_textures(&mut self, lender: SlotId, inbox: &SlotInbox) {
+        let updates = (inbox.lock().frame.as_mut())
+            .map_or_else(TextureUpdates::default, |(waiting, _)| {
+                std::mem::take(&mut waiting.textures)
+            });
+        if updates.is_empty() {
+            return;
+        }
+        if let Some(Err(error)) = self.ask(|backend, _| backend.apply_textures(lender, updates)) {
+            self.reports.push(Report::TexturesRefused {
+                slot: lender,
                 error,
             });
         }
