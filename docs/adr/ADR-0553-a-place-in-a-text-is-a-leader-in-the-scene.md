@@ -28,7 +28,7 @@ can move its glyphs inside a box that keeps its size: another alignment, another
 lines, a font that arrives.
 
 Inside the framework the problem is solved once already. The ends of a selection are published by
-the text itself as leaders in the scene (`set_selection_handles` of both render objects). The touch
+the text itself as leaders in the scene, one link for each end of both render objects. The touch
 handles, the toolbar and the magnifier follow them at composite time, and a
 `LeaderWatch` tells the handles of a new line height after the frame that changed it, with nothing
 rebuilt to find out.
@@ -88,7 +88,8 @@ pub enum AnchoredText {
 ```
 
 An end inside a grapheme moves to its start, as a selection's end does, and one past the text is
-clamped. An empty range publishes nothing: a caret is asked for by name.
+clamped. An empty range publishes nothing: a caret is asked for by name. An ellipsis stands for the
+glyphs it hides of a range that shows others, and a range it hides whole has no place.
 
 The bytes are those of the text the controller holds (`TextEditingController::text`), what an input
 method composes included: the same offsets its caret and selection are given in, so an anchor at the
@@ -186,17 +187,17 @@ resumed once every delivery of the frame has run.
 `LeaderWatch::parts()`, and compares both.
 
 §6 **What it costs.** The anchors live in the boxed part of `RenderParagraph`, which a plain text
-does not allocate, and in `RenderEditable` they take the place of its two handle links. The parts
+does not allocate, and beside the selection in `RenderEditable`. The parts
 are computed when the text was laid out again or the range changed, in the text's own space, before
 the field's scroll: the scroll is in the leader's offset, applied at each paint. Equal parts keep the
 `Arc`, so the leader is equal and the scene keeps its entry. A frame that repaints the text in
-another colour, scrolls the field or does not touch the text computes no box and allocates nothing
-for its anchors.
+another colour, scrolls the field or does not touch the text measures no place: the text allocates
+nothing for its anchors, and each costs the scene what any other leader does.
 
-§7 **The handles move onto it; input methods and accessibility stay.** `set_selection_handles` of
-both render objects is replaced by the list of anchors, in which a handle is a `Caret`, and is
-deleted in the change that brings the list. An input method keeps asking the text store, which
-reads the field when it is asked (ADR-0090), and its cursor-area loop stays: it also tells the store
+§7 **The handles are on it; input methods and accessibility stay.** Both render objects publish
+their anchors through one `set_leaders(&[TextLeader])`, a `TextLeader` being an `AnchoredText` and
+its link, and a selection's handle is a `Caret` among them. An input method keeps asking the text
+store, which reads the field when it is asked (ADR-0090), and its cursor-area loop stays: it also tells the store
 of an edit and of a move of the field. Assistive technology keeps the text runs, which each layout
 describes again with their new places. An anchor adds no node to either: the content an application
 hangs beside a word says what it is with `Semantics`.
@@ -236,9 +237,9 @@ Each row is a test the change that builds the section brings.
 | §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing; one whose callback moves its own text is reported with the line of its anchor |
 | §5, a callback that panics | with two observers of one anchor and one of another, the others hear in the same frame, the panic leaves the frame once, and the next move is told to all three |
 | §6, the field's scroll | a scroll inside a field of many lines moves the follower and computes no box |
-| §6, no allocation | a row of the warm-frame allocation tests: a colour change over an anchored range |
+| §6, no allocation | `text_measures_its_places_once_per_layout`: a repaint with a range over a thousand lines asks the heap for what one with a caret does |
 | §6, size | the `size_of::<RenderParagraph>()` assertion of `paragraph.rs`, unchanged |
-| §7, one mechanism | `set_selection_handles` is gone from the tree; the widget tests of the handles of `SelectionArea` and `EditableText` pass unedited |
+| §7, one mechanism | the handles have no path of their own in either render object; the widget tests of the handles of `SelectionArea` and `EditableText` keep every assertion on what a handle does |
 
 ## Pros and cons of the options
 
