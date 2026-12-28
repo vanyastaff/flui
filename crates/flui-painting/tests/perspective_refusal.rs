@@ -329,13 +329,9 @@ pub(crate) fn a_color_fill_under_a_perspective_row_is_refused_by_its_kind() {
 /// counts under the transform's refusal, as a recorded op does: one refusal,
 /// under `perspective`.
 pub(crate) fn a_decoration_refused_under_a_perspective_row_counts_one_refusal() {
-    let decoration = BoxDecoration::new().set_box_shadow(Some(vec![BoxShadow {
-        color: Color::BLACK,
-        offset: Offset::ZERO,
-        blur_radius: f64::NAN,
-        spread_radius: 0.0,
-        inset: true,
-    }]));
+    let decoration = BoxDecoration::new().set_box_shadow(Some(vec![
+        BoxShadow::new(Color::BLACK, Offset::ZERO, f64::NAN, 0.0).with_inset(true),
+    ]));
     let list = flui_painting::testing::record(|canvas| {
         canvas.transform(exact_perspective(1.0));
         decoration.paint(

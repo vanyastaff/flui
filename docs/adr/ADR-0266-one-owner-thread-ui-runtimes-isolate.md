@@ -16,6 +16,8 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
+- **Superseded-by:** [ADR-0446](ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md) for §5's second bullet: a thread
+  per runtime, if it comes, is a field of `NewWindow`.
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md) (the
   `GlobalKey` scope a UI runtime owns), [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) (text
   per UI runtime), [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the host's `APP_RUNTIME`

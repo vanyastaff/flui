@@ -14,8 +14,8 @@ font faces in [`fonts`](../fonts.rs).
 | `text_spans` | `InlineSpan`, `TextSpan`, `TextLink`, `PlaceholderSpan` (a box among the words: its `PlaceholderSize`, stated or measured, its `PlaceholderAlignment` and the baseline it is read at), `PlaceholderDimensions` (the width, height and baseline offset measured for one, in logical pixels), `PlaceholderOrdinal` (which measured placeholder of the text) |
 | `text_alignment` | `TextAlign`, `TextAlignVertical`, `TextAffinity` |
 | `text_baseline` | `TextBaseline` |
-| `text_decoration` | `TextDecoration`, `TextDecorationLines`, `TextDecorationStyle`, `DecorationThickness`, `TextOverflow`, `TextWidthBasis`, `TextHeightBehavior`, `TextLeadingDistribution` |
-| `text_metrics` | `TextPosition`, `TextRange`, `TextBox`, `GlyphMetrics`, `LineMetrics` |
+| `text_decoration` | `TextDecoration`, `TextDecorationLines`, `TextDecorationStyle`, `TextDecorationSkipInk`, `DecorationThickness`, `TextOverflow`, `TextWidthBasis`, `TextHeightBehavior`, `TextLeadingDistribution` |
+| `text_metrics` | `TextPosition`, `TextRange`, `TextBox`, `LineMetrics` |
 
 The files are private: every item has the one path `flui_painting::typography::<Item>`. Text
 direction is `flui_foundation::TextDirection`.

@@ -28,7 +28,7 @@ use super::GpuContext;
 use super::tests::{context_or_skip, drawn_frame};
 use crate::ProgramDraws;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
-use crate::gpu_context::pipeline_warmup::Order;
+use crate::gpu_context::pipeline_warmup::{Order, WarmUpExtent};
 use crate::shaders::keys::{BlendSources, COEFFICIENT_MODES, PipelineKey};
 use crate::tests::support::half_float_image;
 
@@ -187,7 +187,7 @@ fn end_the_pass(canvas: &mut Canvas) {
 /// A scene that draws through every cache a pipeline set fills on first
 /// use: under each fixed-function blend mode a mesh, an anti-aliased path,
 /// the three gradients, an image of each route plain and through a colour filter,
-/// and an image shader over a quad and over a mesh; the three kinds of clip
+/// and an image shader over a quad, over a path's tiles and over a mesh; the three kinds of clip
 /// mask; the two-plane surface [`lend_nv12_stream`] lends the slot; a text in a gradient at
 /// each sample count and beside a stroke with depth; and `program`.
 pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
@@ -272,7 +272,10 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
             RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 12.0, 12.0), 3.0),
             &fill.clone().with_shader(shader()),
         );
-        canvas.draw_path(&path, &fill.clone().with_shader(shader()));
+        // The tiles of the path, then its triangles.
+        let shaded = fill.clone().with_shader(shader());
+        canvas.draw_path(&path, &shaded);
+        canvas.draw_path(&path, &shaded.with_anti_alias(false));
         canvas.draw_vertices(
             VertexMesh::new(
                 VertexMode::Triangles,
@@ -435,10 +438,10 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         ));
         canvas.draw_path(&path, &stroke.clone().with_shader(img_shader));
     }
-    canvas.draw_path(
-        &path,
-        &Paint::stroke(Color::WHITE, 4.0).with_shader(Shader::fragment(program.shader())),
-    );
+    let programmed =
+        Paint::stroke(Color::WHITE, 4.0).with_shader(Shader::fragment(program.shader()));
+    canvas.draw_path(&path, &programmed);
+    canvas.draw_path(&path, &programmed.with_shared_edges(true));
     canvas.draw_path(&path, &translucent_stroke);
     canvas.draw_texture(
         NV12_STREAM,
@@ -855,10 +858,49 @@ fn the_adapter_draws_through_every_cache_with_what_the_threads_built() {
     );
 }
 
+/// On an adapter that is the processor a window's warm-up builds what a plain first frame draws
+/// with and no more, on the device that replaces a lost one too. On another adapter it goes on
+/// to the rest of the key space.
+///
+/// Red-check: leave `rest` as it is in `PipelineWarmup::enqueue`, and the software rasterizer
+/// compiles some four hundred pipelines more.
+#[test]
+fn a_processors_warm_up_builds_the_likely_pipelines_alone() {
+    let mut reference = two_source_context();
+    reference.warm_up_extent = WarmUpExtent::Likely;
+    reference.order([Order::Frames(FORMAT)]);
+    reference.finish_warmup();
+    let likely = reference.builds().pipelines;
+    assert!((20..40).contains(&likely), "{likely}");
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let is_processor = context.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+    for device in ["the first device", "the one after it"] {
+        let before = context.builds().pipelines;
+        context.order([Order::Frames(FORMAT)]);
+        context.finish_warmup();
+        let built = context.builds().pipelines - before;
+        assert_eq!(built == likely, is_processor, "{device} built {built}");
+
+        let adapter = context.adapter.clone();
+        let (gpu, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: context.domain.device().features(),
+            ..Default::default()
+        }))
+        .expect("the adapter gives another device");
+        // What the replacement takes from the adapter is read anew.
+        context.warm_up_extent = WarmUpExtent::KeySpace;
+        assert!(context.install(adapter, gpu, queue).is_empty());
+    }
+}
+
 /// Builds every pipeline there is for a window of one format: those its frames draw with, those
 /// that put a finished frame on a surface and draw the overlays on it, and those of an
 /// application's program in each use and geometry.
 pub(super) fn warm_every_pipeline(context: &mut GpuContext) {
+    context.warm_the_whole_key_space();
     let draws = ProgramDraws::new(program())
         .mesh(true)
         .stroked_mesh(true)
@@ -909,7 +951,7 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
     warm_every_pipeline(&mut context);
     assert_eq!(
         context.programs.built(FORMAT).len(),
-        6,
+        7,
         "a use or a geometry each"
     );
 
@@ -978,8 +1020,8 @@ fn a_warm_up_that_built_every_order_leaves_no_parsed_shader() {
     let programs = context.programs.shaders();
     assert_eq!(
         programs.len(),
-        2,
-        "a program over a shape and over a vertex mesh"
+        3,
+        "a program over a shape, over tiles and over a vertex mesh"
     );
     let parsed = shaders.iter().chain(&programs);
     assert_eq!(parsed.filter(|shader| shader.is_parsed()).count(), 0);
@@ -1046,9 +1088,13 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
     let table = context.domain.pipeline_table();
     assert_eq!(context.builds().pipelines, table.pipelines());
     let mut compiled = table.watch.take_compiled();
-    // A program nobody registered is compiled by each set that draws it.
-    let program = crate::shaders::FRAGMENT_PROGRAM_PREFIX.wgsl();
-    compiled.retain(|text| !text.starts_with(&*program));
+    // A program nobody registered is compiled by each set that draws it, once a module.
+    let modules = [
+        crate::shaders::FRAGMENT_PROGRAM_PREFIX,
+        crate::shaders::FRAGMENT_PROGRAM_TILES_PREFIX,
+    ]
+    .map(crate::shaders::ShaderText::wgsl);
+    compiled.retain(|text| !modules.iter().any(|module| text.starts_with(&**module)));
     let texts: rustc_hash::FxHashSet<_> = compiled.iter().collect();
     assert_eq!(compiled.len(), texts.len(), "a shader compiled twice");
 }
@@ -1318,7 +1364,7 @@ fn a_registered_program_has_a_pipeline_a_format() {
         .expect("the program compiles");
     context.finish_warmup();
     for (slot, format) in [(rgba, FORMAT), (bgra, SECOND)] {
-        assert_eq!(context.programs.built(format).len(), 2, "{format:?}");
+        assert_eq!(context.programs.built(format).len(), 3, "{format:?}");
         let builds =
             |context: &mut GpuContext, program| builds_of(context, slot, &program_scene(program));
         assert_eq!(builds(&mut context, &registered), 0);
@@ -1401,7 +1447,7 @@ fn an_unregistered_programs_pipeline_leaves_the_table() {
 /// Red-check: leave out `ProgramTable::offer` in
 /// `FragmentProgramPipelines::follow_registrations` and nothing is there
 /// before the queue is served; keep the earlier keys in
-/// `ProgramTable::replace` and four are left.
+/// `ProgramTable::replace` and six are left.
 #[test]
 fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_draws() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1420,8 +1466,8 @@ fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_dra
     while context.step_warmup(web_time::Duration::ZERO) {}
     assert_eq!(
         context.programs.built(FORMAT).len(),
-        4,
-        "two modes under two geometries"
+        6,
+        "two modes under three geometries"
     );
     context
         .register_fragment_program(ProgramDraws::new(program.clone()))

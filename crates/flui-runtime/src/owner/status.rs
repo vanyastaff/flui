@@ -3,7 +3,7 @@
 use flui_foundation::{PresentationAddress, UiRuntimeId};
 use flui_scheduler::SchedulerPhase;
 
-use super::{DispatchError, OwnerHost, Residence, RuntimeEntry};
+use super::{DeliveryClaim, DispatchError, OwnerHost, Residence, RuntimeEntry};
 use crate::ui_runtime::UiRuntime;
 
 /// Current scheduling state of one published UI runtime.
@@ -59,6 +59,17 @@ impl OwnerHost {
             .try_borrow()
             .map(|state| state.active_runtime.is_some())
             .map_err(|_| DispatchError::Busy)
+    }
+
+    /// Whether an operation delivered now runs in that call. One delivered while another runs or
+    /// settles, behind work a turn carried over, or outside a callback of the host is queued.
+    #[must_use]
+    pub fn drives_now(&self) -> bool {
+        self.core.state.try_borrow().is_ok_and(|state| {
+            state.claim == DeliveryClaim::Idle
+                && state.queue.is_empty()
+                && state.callback_remaining != 0
+        })
     }
 
     /// Snapshot runtime identities in installation order. Closed hosts return none.
@@ -245,6 +256,26 @@ impl OwnerHost {
     /// # Errors
     /// A pure publication currently holds the registry.
     pub fn runtimes_without_frames(&self) -> Result<Vec<UiRuntimeId>, DispatchError> {
+        self.runtimes_where(UiRuntime::served_by_owner_turn)
+    }
+
+    /// The runtimes whose trees left something to destroy
+    /// ([`UiRuntime::has_retired`](crate::ui_runtime::UiRuntime::has_retired)), in installation
+    /// order. While there are any, the host gives each a
+    /// [`RuntimeOperation::FreeRetired`](super::RuntimeOperation::FreeRetired) in a turn of its
+    /// loop behind the input that waits (ADR-0541 §3). Empty for a closed host; a runtime leased
+    /// now is left out.
+    ///
+    /// # Errors
+    /// A pure publication currently holds the registry.
+    pub fn runtimes_to_free(&self) -> Result<Vec<UiRuntimeId>, DispatchError> {
+        self.runtimes_where(UiRuntime::has_retired)
+    }
+
+    fn runtimes_where(
+        &self,
+        serves: impl Fn(&UiRuntime) -> bool,
+    ) -> Result<Vec<UiRuntimeId>, DispatchError> {
         let state = self
             .core
             .state
@@ -255,7 +286,7 @@ impl OwnerHost {
             .iter()
             .filter(|entry| {
                 !state.closed
-                    && matches!(&entry.residence, Residence::Resident(runtime) if runtime.served_by_owner_turn())
+                    && matches!(&entry.residence, Residence::Resident(runtime) if serves(runtime))
             })
             .map(|entry| entry.id)
             .collect())

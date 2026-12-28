@@ -116,6 +116,7 @@ mod reload;
 mod render_mount;
 #[path = "render_update_borrow.rs"]
 mod render_update_borrow;
+mod retired_elements;
 #[path = "route_path.rs"]
 mod route_path;
 #[path = "runtime_seam.rs"]

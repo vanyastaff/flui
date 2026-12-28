@@ -1,9 +1,6 @@
 //! The guard of a `Router` (ADR-0443 §5): one function decides each entry an
 //! edit adds, before the edit moves the stack.
 //!
-//! The host is a [`HeadlessHost`]: a cold link and an intent are the platform's
-//! side of a window, which the scenario tester does not reach.
-//!
 //! # Scenarios
 //!
 //! A push, a replacement and a `go` are admitted, redirected with the same
@@ -23,8 +20,8 @@ use std::time::Duration;
 
 use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_testing::heap::{CountingAllocator, HeapCounts};
-use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_testing::log_capture;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::navigation::{
     NavigationIntent, NavigationOp, NavigationRefused, OpenDeclarations, OpenUrlRefused,
 };
@@ -156,33 +153,31 @@ fn router(
 
 /// A window whose Router opens on what the host was given.
 struct App {
-    host: HeadlessHost,
-    window: HeadlessWindowId,
+    t: Tester,
 }
 
 impl App {
     /// Open `router`, after the platform opened `url` for the window.
-    fn open<V: View + Clone + 'static>(url: Option<&str>, router: &V) -> Self {
-        let host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-        host.set_open_declarations(OpenDeclarations::new().url_schemes(&["myapp"]));
-        let window = host.primary_window();
+    fn open(url: Option<&str>, router: &(impl View + Clone)) -> Self {
+        let mut window = TestWindow::new(WindowSpec::new(400, 400))
+            .opens(OpenDeclarations::new().url_schemes(&["myapp"]));
         if let Some(url) = url {
-            assert_eq!(host.open_url(window, url), Ok(()));
+            window = window.launched_with(url);
         }
-        host.attach(router).expect("a fresh window");
-        let mut app = Self { host, window };
+        let t = Tester::mount_in(router.clone(), window);
+        let mut app = Self { t };
         app.settle();
         app
     }
 
     fn settle(&mut self) {
         for _ in 0..10 {
-            let _ = self.host.pump(FRAME);
+            self.t.pump_for(FRAME);
         }
     }
 
     fn navigate(&mut self, op: NavigationOp) -> Result<(), NavigationRefused> {
-        let applied = self.host.navigate(self.window, NavigationIntent::new(op));
+        let applied = self.t.platform().navigate(NavigationIntent::new(op));
         self.settle();
         applied
     }
@@ -971,7 +966,7 @@ fn an_intent_the_guard_refuses_is_refused() {
         assert_eq!(app.navigate(op.clone()), Err(refused.clone()), "{op:?}");
     }
     assert_eq!(
-        app.host.open_url(app.window, "myapp:///admin"),
+        app.t.platform().open_url("myapp:///admin"),
         Err(OpenUrlRefused::Navigation(refused))
     );
     assert_eq!(

@@ -32,6 +32,9 @@
   application's own task instead of starting a second runtime (ADR-0366 §2)
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask workspace` gate only (Confirmation): the rule stands and its reader confirms it.
+  [ADR-0546](ADR-0546-web-history-tracks-the-router-stack-with-multi-entry-navigation-and-falls-back-to-a-single-sentinel.md)
+  for the single entry of decision 19 where a `Router` publishes a stack: the browser holds one entry
+  per page. A window without a `Router` keeps the single entry, and `flui run`'s fallback stands.
 - **Superseded-by:** [ADR-0377](ADR-0377-non-rust-code-on-android-and-apple-is-a-leaf-by-rule.md)
   for decision 21 where it differs (every crate that declares a dex, not `flui-native`'s alone,
   has its digests checked from the list the manifests give, with a protocol constant per dex; the

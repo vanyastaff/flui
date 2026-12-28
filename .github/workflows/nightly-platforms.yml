@@ -714,6 +714,14 @@ jobs:
         with:
           tool: cargo-nextest@0.9,wasm-bindgen-cli@${{ steps.wasm_bindgen.outputs.version }}
 
+      # Without a Vulkan driver a page in Chrome loses its WebGPU device at its first frame: its
+      # compositor draws by Vulkan too (`flui-driver`'s switches), which here is Mesa's lavapipe.
+      - name: Install Mesa for Chrome
+        if: ${{ matrix.browser == 'chrome' }}
+        uses: ./.github/actions/apt-install
+        with:
+          packages: mesa-vulkan-drivers
+
       # The runner takes the driver whose variable is set, and one alone.
       - name: DOM suite in ${{ matrix.browser }}
         env:

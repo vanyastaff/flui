@@ -119,7 +119,7 @@ use super::subtree::{RouteSubtreeAnchor, RouteSubtreeCell};
 use super::transition_route::{
     TransitionHandle, TransitionRoute, unit_end_animation, unit_start_animation,
 };
-use flui_interaction::focus::FocusScopeNode;
+use flui_interaction::focus::{FocusScopeNode, TraversalEdgeBehavior};
 
 use flui_objects::StackFit;
 use flui_platform::TargetPlatform;
@@ -510,8 +510,9 @@ impl ModalInner {
     /// still run, its page still lays out at real size, and nothing of it paints.
     /// Inside it, `FocusScope::with_external_node` over
     /// [`focus_scope`](Self::focus_scope): heroes, text fields and `Focus`
-    /// widgets in the page attach under the route's own scope, so traversal stays
-    /// within the route (ADR-0026).
+    /// widgets in the page attach under the route's own scope. Tab stays within a
+    /// dialog or a menu and goes on from a page to what is around its navigator
+    /// (ADR-0026).
     fn build_scope(self: &Rc<Self>) -> BoxedView {
         let scope = match self.transition.get() {
             Some(transition) => ModalScope {
@@ -1068,6 +1069,13 @@ impl<T: 'static> ModalRoute<T> {
             inner: super::lifecycle::Terminal::new(inner),
             explicit: ExplicitTransition::default(),
         }
+    }
+
+    /// Let Tab go on past the last control of the route to what is around its
+    /// navigator, as a page does. A dialog or a menu keeps it inside.
+    pub(super) fn let_traversal_leave(&self) {
+        let edge = TraversalEdgeBehavior::ParentScope;
+        self.inner.focus_scope.set_traversal_edge_behavior(edge);
     }
 
     /// The builders below mutate `inner` *before* the route is pushed, so no

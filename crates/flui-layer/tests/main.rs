@@ -183,6 +183,26 @@ fn follower_resolution() {
                 f::a_follower_stands_where_nested_turns_show_its_leader,
             ),
             (
+                "a_follower_stands_past_the_end_of_its_leaders_range",
+                f::a_follower_stands_past_the_end_of_its_leaders_range,
+            ),
+            (
+                "an_end_of_a_leader_without_parts_is_the_whole_leader",
+                f::an_end_of_a_leader_without_parts_is_the_whole_leader,
+            ),
+            (
+                "hide_tests_the_end_a_follower_hangs_from",
+                f::hide_tests_the_end_a_follower_hangs_from,
+            ),
+            (
+                "an_end_turns_and_scales_with_its_leader",
+                f::an_end_turns_and_scales_with_its_leader,
+            ),
+            (
+                "leaders_that_differ_in_one_input_are_unequal",
+                f::leaders_that_differ_in_one_input_are_unequal,
+            ),
+            (
                 "an_unlinked_follower_takes_the_unlinked_contract",
                 f::an_unlinked_follower_takes_the_unlinked_contract,
             ),
@@ -536,6 +556,10 @@ fn scene_patch_damage() {
                 d::a_clip_on_the_leaders_branch_that_hides_its_follower_damages_it,
             ),
             (
+                "a_range_that_ends_elsewhere_damages_the_follower_at_its_end",
+                d::a_range_that_ends_elsewhere_damages_the_follower_at_its_end,
+            ),
+            (
                 "a_hidden_follower_hides_the_followers_of_the_leader_inside_it",
                 d::a_hidden_follower_hides_the_followers_of_the_leader_inside_it,
             ),
@@ -550,6 +574,10 @@ fn scene_patch_damage() {
             (
                 "a_page_changes_as_a_recording_leaves_its_effect",
                 popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
+            ),
+            (
+                "a_texture_draws_the_page_it_is_on",
+                popup_changes::a_texture_draws_the_page_it_is_on,
             ),
             (
                 "a_page_follows_what_moves_it_from_the_window",
@@ -1020,6 +1048,10 @@ fn track_damage() {
             (
                 "a_fade_and_a_clipped_slide_damage_what_they_show",
                 d::a_fade_and_a_clipped_slide_damage_what_they_show,
+            ),
+            (
+                "corners_damage_their_boxes_alone",
+                d::corners_damage_their_boxes_alone,
             ),
             (
                 "a_tick_closes_over_the_backdrops_it_meets",

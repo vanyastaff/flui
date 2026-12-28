@@ -124,6 +124,11 @@ impl WindowSet {
         Some((window, self.open.is_empty()))
     }
 
+    /// The handle of every open window.
+    pub(super) fn handles(&self) -> Vec<HWND> {
+        self.open.walk().map(|window| window.hwnd()).collect()
+    }
+
     /// The live native `HWND` of `id`, if it is currently open in this set.
     pub(super) fn hwnd_of(&self, id: WindowId) -> Option<HWND> {
         self.open.get(id).map(|window| window.hwnd())

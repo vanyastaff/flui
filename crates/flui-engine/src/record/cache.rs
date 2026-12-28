@@ -831,7 +831,6 @@ mod tests {
         ChunkRecording {
             rects: Vec::new(),
             elliptical_rects: Vec::new(),
-            circles: Vec::new(),
             arcs: Vec::new(),
             shadows: Vec::new(),
             linear_gradients: Vec::new(),
@@ -854,7 +853,6 @@ mod tests {
             glyph_scissors: Vec::new(),
             rect_scissors: Vec::new(),
             elliptical_rect_scissors: Vec::new(),
-            circle_scissors: Vec::new(),
             arc_scissors: Vec::new(),
             shadow_scissors: Vec::new(),
             linear_gradient_runs: Vec::new(),
@@ -1328,10 +1326,7 @@ mod tests {
     /// untouched.
     #[test]
     fn repainted_chunks_removed_slots_and_retired_nodes_evict_within_one_lineage() {
-        let surface = SurfaceKey {
-            size: (64, 64),
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new((64, 64), SurfaceGeneration::ZERO);
         let mut owner = SceneOwner::new();
         let root = owner.current().root();
         let (kept_node, gone_node): (SceneNodeId, SceneNodeId);
@@ -1590,10 +1585,7 @@ mod tests {
     #[test]
     fn retirements_since_the_last_check_evict_every_retired_node() {
         const LEAVES: usize = 600;
-        let surface = SurfaceKey {
-            size: (64, 64),
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new((64, 64), SurfaceGeneration::ZERO);
         let mut owner = SceneOwner::new();
         let root = owner.current().root();
         let (nodes, leaves, versions, contents) = {

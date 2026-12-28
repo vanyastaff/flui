@@ -1,11 +1,12 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
-use std::{any::Any, time::Duration};
+use std::time::Duration;
 
 use flui_foundation::{
     DebugOverlays, FrameStamp, PresentGrant, SwapMode,
     geometry::{DeviceRect, DeviceSize},
     memory::MemoryPressureLevel,
+    panic::CaughtPanic,
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, SettledFrames, SubpixelOrder};
@@ -108,7 +109,7 @@ pub trait RasterBackend {
     /// out for and answered all the same (ADR-0540 §5), taken once. The executor asks after
     /// each draw of a frame, whatever it answered, and holds it for the owner. `None` for a
     /// backend that leaves nothing out, which the default answers.
-    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<CaughtPanic> {
         let _ = slot;
         None
     }
@@ -466,7 +467,7 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).owes_redraw(slot)
     }
 
-    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<CaughtPanic> {
         (**self).take_left_out_panic(slot)
     }
 

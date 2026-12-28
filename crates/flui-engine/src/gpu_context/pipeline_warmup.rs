@@ -29,7 +29,8 @@ use crate::{
         frame_errors,
         pipeline_device::{BuildCount, PipelineSource},
     },
-    pipelines::{discard_logged, fragment_program::ProgramPipelineKey, registered::ProgramTable},
+    error::log_contained,
+    pipelines::{fragment_program::ProgramPipelineKey, registered::ProgramTable},
     replay::{pipeline_deferred::DeferredPipeline, pipeline_set::PipelineSet},
     resources::mipmap::MipmapPipeline,
 };
@@ -97,6 +98,30 @@ impl Entry {
             Self::Present(_, which) => Shaders::Present(which),
             Self::Frame(_, which) => Shaders::Frame(which.shaders()),
             Self::Mipmap(_) => Shaders::Mipmap,
+        }
+    }
+}
+
+/// How much of a format's key space a warm-up builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WarmUpExtent {
+    /// Every pipeline a frame can ask for.
+    KeySpace,
+    /// The registered programs and what a plain first frame draws with; a frame builds the others
+    /// it draws with.
+    Likely,
+}
+
+impl WarmUpExtent {
+    /// The likely entries alone on an adapter that is the processor (lavapipe, WARP): the
+    /// frames are rasterised on the cores the warm-up compiles on, and what it compiles is
+    /// memory of this process. The no-op backend compiles nothing.
+    pub(crate) fn of(adapter: &wgpu::AdapterInfo) -> Self {
+        let is_processor = adapter.device_type == wgpu::DeviceType::Cpu;
+        if is_processor && adapter.backend != wgpu::Backend::Noop {
+            Self::Likely
+        } else {
+            Self::KeySpace
         }
     }
 }
@@ -385,9 +410,9 @@ impl Shared {
         }
         self.queue.lock().ends(entry, built);
         self.changed.notify_all();
-        if let Some(payload) = caught.into_payload() {
-            discard_logged(
-                payload,
+        if let Some(caught) = caught.into_caught() {
+            log_contained(
+                caught,
                 "building a pipeline ahead of the frames panicked; the frame that needs it builds it",
             );
         }
@@ -476,6 +501,7 @@ pub(crate) struct PipelineWarmup {
     shared: Arc<Shared>,
     /// What was ordered for a format some slot draws, so that each is queued once.
     ordered: Vec<Order>,
+    extent: WarmUpExtent,
     can_mipmap_wide: bool,
     mipmaps_ordered: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -496,6 +522,7 @@ impl PipelineWarmup {
         programs: ProgramTable,
         #[cfg(not(target_arch = "wasm32"))] store: Option<PipelineStore>,
         can_mipmap_wide: bool,
+        extent: WarmUpExtent,
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let limits = ThreadLimits::of(domain.device());
@@ -515,6 +542,7 @@ impl PipelineWarmup {
                 pulse: Arc::default(),
             }),
             ordered: Vec::new(),
+            extent,
             can_mipmap_wide,
             mipmaps_ordered: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -542,7 +570,10 @@ impl PipelineWarmup {
         if self.ordered.contains(&order) {
             return false;
         }
-        let (programs, likely, rest) = self.entries(order);
+        let (programs, likely, mut rest) = self.entries(order);
+        if self.extent == WarmUpExtent::Likely {
+            rest.clear();
+        }
         if let Order::Programs(format, _) = order {
             // The list it names holds what is left of the one before.
             self.ordered
@@ -758,6 +789,12 @@ impl PipelineWarmup {
         self.refuses_threads = true;
     }
 
+    /// Has every order from now on name its whole key space, whatever the adapter is.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn cover_the_key_space(&mut self) {
+        self.extent = WarmUpExtent::KeySpace;
+    }
+
     /// Makes the next entry a thread takes panic.
     pub(crate) fn panic_in_next_entry(&self) {
         self.shared.queue.lock().panics = true;
@@ -797,6 +834,7 @@ mod tests {
 
     use super::{
         Entry, MipmapPipeline, Next, Order, PipelineWarmup, Queue, SAVE_EVERY, ThreadLimits,
+        WarmUpExtent,
     };
     use crate::{
         blit::PresentPipeline,
@@ -828,6 +866,7 @@ mod tests {
             ProgramTable::default(),
             None,
             false,
+            WarmUpExtent::KeySpace,
         );
         Arc::get_mut(&mut warmup.shared)
             .expect("no thread runs before the first order")
@@ -837,6 +876,49 @@ mod tests {
 
     const fn frame(which: DeferredPipeline) -> Entry {
         Entry::Frame(FORMAT, which)
+    }
+
+    /// An adapter that is the processor is warmed with the likely pipelines, whichever backend
+    /// names it, and any other with its whole key space.
+    ///
+    /// Red-check: leave the backend out of `WarmUpExtent::of` and the no-op device, which says
+    /// it is a processor, builds the likely alone.
+    #[test]
+    fn a_software_adapter_is_warmed_with_the_likely_alone() {
+        use wgpu::{Backend, DeviceType};
+        for (device_type, backend, extent) in [
+            (DeviceType::Cpu, Backend::Vulkan, WarmUpExtent::Likely),
+            (DeviceType::Cpu, Backend::Dx12, WarmUpExtent::Likely),
+            (DeviceType::Cpu, Backend::Gl, WarmUpExtent::Likely),
+            (DeviceType::Cpu, Backend::Noop, WarmUpExtent::KeySpace),
+            (
+                DeviceType::IntegratedGpu,
+                Backend::Vulkan,
+                WarmUpExtent::KeySpace,
+            ),
+            (
+                DeviceType::DiscreteGpu,
+                Backend::Dx12,
+                WarmUpExtent::KeySpace,
+            ),
+            (
+                DeviceType::VirtualGpu,
+                Backend::Vulkan,
+                WarmUpExtent::KeySpace,
+            ),
+            (
+                DeviceType::Other,
+                Backend::BrowserWebGpu,
+                WarmUpExtent::KeySpace,
+            ),
+        ] {
+            let adapter = wgpu::AdapterInfo::new(device_type, backend);
+            assert_eq!(
+                WarmUpExtent::of(&adapter),
+                extent,
+                "{device_type:?}, {backend:?}"
+            );
+        }
     }
 
     /// The likely pipelines leave one core to the application and the rest take a quarter, each

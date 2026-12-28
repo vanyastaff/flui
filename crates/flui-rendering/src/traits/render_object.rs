@@ -62,6 +62,7 @@ use flui_semantics::SemanticsConfiguration;
 /// sibling traversal behind it. `HitTestBehavior::Translucent` relies on that
 /// split: it contributes an entry but can still let lower siblings be tested.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HitTestOutcome {
     /// Whether the pipeline should append this render object to the global
     /// hit-test path.
@@ -112,6 +113,20 @@ impl HitTestOutcome {
             pointer_target: None,
             cursor: None,
         }
+    }
+
+    /// This outcome with `target` as the pointer target of the hit.
+    #[must_use]
+    pub fn with_pointer_target(mut self, target: PointerTarget) -> Self {
+        self.pointer_target = Some(target);
+        self
+    }
+
+    /// This outcome with `cursor` as the cursor the hit asks for.
+    #[must_use]
+    pub fn with_cursor(mut self, cursor: CursorRequest) -> Self {
+        self.cursor = Some(cursor);
+        self
     }
 }
 
@@ -750,7 +765,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     fn describe_semantics_configuration(&self, _config: &mut SemanticsConfiguration) {}
 
     /// Describes independently keyed accessible regions in committed local
-    /// geometry, before and after this object's actual children. Normal ancestor
+    /// geometry, before this object's actual children, among them and after them. Normal ancestor
     /// clipping, action blocking and merge/exclude policies apply to each region.
     fn semantics_regions(
         &self,
@@ -905,6 +920,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// is removed — but it is the point to drop a still-live
     /// `add_listener` subscription so a running notifier doesn't keep it
     /// alive for nothing.
+    ///
+    /// It is also the last call that comes on time: the render object itself is destroyed after
+    /// the frame (ADR-0541), so what must be released when the node leaves is released here and
+    /// not in a `Drop`.
     ///
     /// Default: no-op.
     fn detach(&mut self) {}

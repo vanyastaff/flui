@@ -867,23 +867,11 @@ fn non_finite_box_shadow_rows() -> Vec<(&'static str, Record, Refusal)> {
         });
         (name, record, Refusal::Omitted)
     };
-    let blur = |shadow: BoxShadow| BoxShadow {
-        blur_radius: NAN,
-        ..shadow
-    };
-    let spread = |shadow: BoxShadow| BoxShadow {
-        spread_radius: NAN,
-        ..shadow
-    };
-    let offset = |shadow: BoxShadow| BoxShadow {
-        offset: Offset::new(NAN, 0.0),
-        ..shadow
-    };
+    let blur = |shadow: BoxShadow| shadow.with_blur_radius(NAN);
+    let spread = |shadow: BoxShadow| shadow.with_spread_radius(NAN);
+    let offset = |shadow: BoxShadow| shadow.with_offset(Offset::new(NAN, 0.0));
     // A spread would give the shadow of an empty box an area.
-    let spreadless = BoxShadow {
-        spread_radius: 0.0,
-        ..offset(outer)
-    };
+    let spreadless = offset(outer).with_spread_radius(0.0);
     vec![
         row("outer shadow (blur)", rect, 0.0, blur(outer)),
         row("inset shadow (blur)", rect, 0.0, blur(inset)),
@@ -1409,11 +1397,8 @@ pub(crate) fn a_painter_that_reads_or_replaces_a_measure_is_told_of() {
 /// Fails against a drawing that says a measure would have answered: the painter's node is
 /// measured again before each of its paints.
 pub(crate) fn a_count_a_shadow_may_not_be_in_is_told_of() {
-    let shadowed = TextStyle::new().with_shadow(Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(0.0, 40.0),
-        blur_radius: 0.0,
-    });
+    let shadowed =
+        TextStyle::new().with_shadow(Shadow::new(Color::BLACK, Offset::new(0.0, 40.0), 0.0));
     let text = laid_out(
         flui_painting::TextPainter::new()
             .with_text(TextSpan::new("Ag\n").with_child(TextSpan::styled("cut", shadowed)))
@@ -2135,10 +2120,7 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
                 .expect("fixture font ids fit u64"),
         )
     };
-    let emboldened = Synthesis {
-        embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
-        ..Synthesis::default()
-    };
+    let emboldened = Synthesis::new(Synthesis::FULL_EMBOLDEN_WEIGHT, 0);
     let changed = [
         ("the face", faced(1).fingerprint(), faced(2).fingerprint()),
         (
@@ -2411,10 +2393,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
     };
     let plain = text(styled(Synthesis::default()));
     assert!(same(&plain, &text(shaped.clone())));
-    let emboldened = Synthesis {
-        embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
-        ..Synthesis::default()
-    };
+    let emboldened = Synthesis::new(Synthesis::FULL_EMBOLDEN_WEIGHT, 0);
     assert!(!same(&plain, &text(styled(emboldened))));
 }
 
@@ -2937,7 +2916,7 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
 }
 
 /// Each draw whose paint's mask filter no engine route draws (an image of
-/// every kind, an atlas, a vertex mesh, an arc, a double rounded rectangle)
+/// every kind, an atlas, a vertex mesh)
 /// is kept whole and counted once under `RefusedOps::dropped_mask_filters`,
 /// refused nowhere; the same draw without a mask filter, and a shape that
 /// blurs, add nothing there. A draw refused for its transform counts under
@@ -3031,12 +3010,12 @@ fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
             1,
         ),
         (
-            "arc",
+            "arc, which blurs",
             Box::new(move |c, paint| c.draw_arc(dst, 0.0, 1.0, true, paint)),
-            1,
+            0,
         ),
         (
-            "double rounded rectangle",
+            "double rounded rectangle, which blurs",
             Box::new(move |c, paint| {
                 c.draw_drrect(
                     RRect::from_rect_circular(dst, 2.0),
@@ -3044,7 +3023,7 @@ fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
                     paint,
                 );
             }),
-            1,
+            0,
         ),
         (
             "rectangle, which blurs",

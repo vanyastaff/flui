@@ -12,8 +12,8 @@ use flui_painting::styling::{
 };
 use flui_painting::testing::{record, text_context_shapings};
 use flui_painting::typography::{
-    TextAlign, TextDecoration, TextDecorationLines, TextDecorationStyle, TextFill, TextOverflow,
-    TextSpan, TextStyle,
+    TextAlign, TextDecoration, TextDecorationLines, TextDecorationSkipInk, TextDecorationStyle,
+    TextFill, TextOverflow, TextSpan, TextStyle,
 };
 use flui_painting::{
     DisplayList, DrawOp, FontCollection, GlyphFill, Invalidation, LongTextPainter, PlacedGradient,
@@ -481,7 +481,8 @@ pub(crate) fn each_word_has_the_fill_of_its_own() {
         }
         parent
     };
-    let underlined = style().with_decoration(TextDecoration::UNDERLINE);
+    let underlined = style()
+        .with_decoration(TextDecoration::UNDERLINE.with_skip_ink(TextDecorationSkipInk::None));
     let text = set(TextSpan::styled("", underlined), words, Color::BLACK);
     let white = TextSpan::styled("", TextStyle::new().with_color(Color::WHITE));
     let text = text.with_child(set(white, under_white, Color::WHITE));
@@ -594,12 +595,12 @@ pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
     let two = [Color::RED, Color::BLUE];
     let sweep = |start, end| SweepGradient::centered(two).angles(start, end);
     let too_many = ColorRamp::try_even(vec![Color::GREEN; 4097]).expect("4097 colours");
-    let endless = LinearGradient {
-        end: flui_painting::Alignment::new(f64::INFINITY, 0.0),
-        ..red_to_blue()
-    };
+    let mut endless = red_to_blue();
+    endless.end = flui_painting::Alignment::new(f64::INFINITY, 0.0);
+    let mut endless_clear = endless.clone();
+    endless_clear.ramp = ColorRamp::from([clear, Color::BLUE, Color::RED]);
     let rows: Vec<(&str, Gradient, Color)> = vec![
-        ("no finite geometry", endless.clone().into(), Color::RED),
+        ("no finite geometry", endless.into(), Color::RED),
         (
             "more stops than a draw takes",
             LinearGradient::horizontal(too_many).into(),
@@ -622,22 +623,10 @@ pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
         ),
         (
             "a circle whose radius is no number",
-            RadialGradient {
-                radius: f64::NAN,
-                ..RadialGradient::centered(1.0, two)
-            }
-            .into(),
+            RadialGradient::centered(f64::NAN, two).into(),
             Color::RED,
         ),
-        (
-            "a clear first stop",
-            LinearGradient {
-                ramp: ColorRamp::from([clear, Color::BLUE, Color::RED]),
-                ..endless
-            }
-            .into(),
-            Color::BLUE,
-        ),
+        ("a clear first stop", endless_clear.into(), Color::BLUE),
     ];
     let mut context = TextContext::new(&FontCollection::new());
     for (name, gradient, flat) in rows {

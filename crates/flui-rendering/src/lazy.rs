@@ -208,6 +208,10 @@ impl KeyRegion<usize> for IndexBand {
 /// The row and the column of a cell of a two-axis viewport, ordered by row and then by column:
 /// the cells of one row are adjacent, and the order is reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a cell of a table is in one row and one column"
+)]
 pub struct CellIndex {
     /// The row, from 0.
     pub row: usize,

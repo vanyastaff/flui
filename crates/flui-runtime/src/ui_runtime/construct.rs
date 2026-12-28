@@ -277,6 +277,7 @@ impl UiRuntime {
             press_commit: Cell::new(None),
             pressed: Cell::new(false),
             frame_failure_detail: Cell::new(FrameFailureDetail::default()),
+            free_budget: Cell::default(),
             session: Cell::new(crate::occluded_frame::Session::default()),
             _owner_affine: PhantomData,
         };
@@ -779,6 +780,24 @@ impl UiRuntime {
                     panic_message = %message,
                     panic_location = ?panic_location,
                     "application callback panic contained; the ui_runtime keeps running"
+                );
+            }
+            FrameFailureKind::DestructorPanic {
+                destroyed,
+                message,
+                internal_invariant,
+                panic_location,
+            } => {
+                tracing::error!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    ui_runtime_id = report.address.ui_runtime_id.as_u64(),
+                    internal_invariant,
+                    destroyed,
+                    panic_message = %message,
+                    panic_location = ?panic_location,
+                    "the destructor of a removed view or render object panicked; the rest of \
+                     what was removed is destroyed"
                 );
             }
         }));

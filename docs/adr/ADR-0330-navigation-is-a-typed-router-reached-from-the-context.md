@@ -185,7 +185,8 @@ link rebuilds. There is no other place the current page is recorded.
   back and dismiss keys and the typed result are the route's, so a dialog needs no second
   mechanism for any of them.
 - **Restoration** of the stack is ADR-0262 §6: `Router::restore` and `RouterHandle::stack`
-  carry the whole typed stack, and the application stores it as paths in its own document.
+  carry the whole typed stack, `Restore::park` and `RouterHandle::parked` those of the branches
+  not shown (ADR-0443 §4), and the application stores them as paths in its own document.
 
 ### §3. A widget reaches the Router and its page from the build context
 
@@ -539,5 +540,5 @@ navigator's state moves to `Rc`/`RefCell`; then the URL owner (the outermost `Ro
 registered as the presentation's `UrlOwner`, `UiRuntime::navigate`, `on_unknown`), and the URLs
 the platform opens routed to it (`AppHandler`, ADR-0254). Nesting (`#[nest]`), guards
 (`Router::guard(|from: Option<&R>, to: &R| -> Guard<R>)` with `Guard::{Allow, Redirect(R), Deny}`,
-synchronous, more than five redirects being `RouterError::RedirectLoop`), and web history
-(`pushState`/`popstate`, the fragment in `RoutePath`) follow as features.
+synchronous, more than five redirects being `RouterError::RedirectLoop`) follow as features, and web
+history is [ADR-0546](ADR-0546-web-history-tracks-the-router-stack-with-multi-entry-navigation-and-falls-back-to-a-single-sentinel.md)'s.

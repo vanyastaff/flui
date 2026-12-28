@@ -12,6 +12,9 @@ use crate::{
 /// The most pieces one fill may place: what the largest sheet holds.
 pub(crate) const LARGEST_SHEET: usize = Held::Pieces.largest_capacity() as usize;
 
+/// What the ledger is asked for when a page is made.
+const PAGE_BYTES: &str = "path tile page bytes";
+
 /// Where the tiles of one path were placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TilePlacement {
@@ -139,15 +142,36 @@ impl TilePages {
         uploads: &mut PageUploads<'_>,
         sheet_layout: &wgpu::BindGroupLayout,
     ) -> crate::error::Result<u64> {
-        const PAGE: &str = "path tile page bytes";
         let sheet = |device: &wgpu::Device, capacity| sheet(device, sheet_layout, capacity);
-        let mut uploaded = self.pieces.prepare(uploads, PAGE, sheet)?;
+        let mut uploaded = self.pieces.prepare(uploads, PAGE_BYTES, sheet)?;
         for (held, shelf) in [
             (Held::Vertices, &mut self.vertices),
             (Held::Indices, &mut self.indices),
         ] {
             let make = |device: &wgpu::Device, capacity| gpu_pages::buffer(device, held, capacity);
-            uploaded += shelf.prepare(uploads, PAGE, make)?;
+            uploaded += shelf.prepare(uploads, PAGE_BYTES, make)?;
+        }
+        Ok(uploaded)
+    }
+
+    /// [`Self::prepare`] of one path's pieces, vertices and indices alone: what other paths
+    /// placed stays staged.
+    pub(crate) fn prepare_placed(
+        &mut self,
+        placement: &TilePlacement,
+        uploads: &mut PageUploads<'_>,
+        sheet_layout: &wgpu::BindGroupLayout,
+    ) -> crate::error::Result<u64> {
+        let sheet = |device: &wgpu::Device, capacity| sheet(device, sheet_layout, capacity);
+        let mut uploaded =
+            self.pieces
+                .prepare_span(placement.pieces, uploads, PAGE_BYTES, sheet)?;
+        for (held, shelf, span) in [
+            (Held::Vertices, &mut self.vertices, placement.vertices),
+            (Held::Indices, &mut self.indices, placement.indices),
+        ] {
+            let make = |device: &wgpu::Device, capacity| gpu_pages::buffer(device, held, capacity);
+            uploaded += shelf.prepare_span(span, uploads, PAGE_BYTES, make)?;
         }
         Ok(uploaded)
     }
@@ -264,7 +288,8 @@ mod tests {
         assert_eq!(again, small, "the first fit is the room given back");
     }
 
-    /// A frame drawn from triangles uploads no page (ADR-0515 §2): what waits is
+    /// A frame drawn from triangles uploads no path but those an image or a program shades
+    /// (ADR-0515 §2, ADR-0555 §4): what waits is
     /// counted, and goes with the path it is of.
     #[test]
     fn bytes_no_frame_uploads_are_held_only_while_their_path_is() {

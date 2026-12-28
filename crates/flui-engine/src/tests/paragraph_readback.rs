@@ -678,6 +678,53 @@ fn selection_highlights_the_second_line(renderer: &crate::headless::HeadlessRend
     );
 }
 
+/// An underline stops short of a tail that crosses it and goes on past it: along the middle of
+/// the line there is paper on both sides of the stem of a `p`. Told to run on, it touches the
+/// stem (ADR-0552).
+///
+/// Red-check: record the underline whole and there is none.
+fn an_underline_leaves_paper_beside_a_tail(renderer: &crate::headless::HeadlessRenderer) {
+    use flui_painting::typography::{TextDecoration, TextDecorationSkipInk};
+
+    let fonts = FontCollection::new();
+    for (skip_ink, wanted) in [
+        (TextDecorationSkipInk::Auto, "line paper ink paper line"),
+        (TextDecorationSkipInk::None, "line ink line"),
+    ] {
+        let decoration = TextDecoration::UNDERLINE
+            .with_color(Color::rgb(255, 0, 0))
+            .with_skip_ink(skip_ink);
+        let style = black(96.0).with_decoration(decoration);
+        let painter = laid_out(&fonts, "npn", style, TextDirection::Ltr, 240.0);
+        let mut canvas = Canvas::new();
+        painter.paint(&mut canvas, ORIGIN);
+        let lines = canvas.finish();
+        let bars = lines.iter().filter_map(|command| match &command.op {
+            flui_painting::DrawOp::Rect { rect, .. } => Some(*rect),
+            _ => None,
+        });
+        let line = bars
+            .reduce(|line, bar| line.union(&bar))
+            .expect("an underline is drawn");
+        let pixels = read_back(renderer, &painter, 1.0);
+        let row = line.center().y as u32;
+        let mut seen: Vec<&str> = Vec::new();
+        for x in line.left().ceil() as u32 + 1..line.right() as u32 - 1 {
+            let shows = match pixel(&pixels, x, row) {
+                [255, 255, 255, _] => "paper",
+                [255, 0, 0, _] => "line",
+                [0, 0, 0, _] => "ink",
+                // The edge of one of them.
+                _ => continue,
+            };
+            if seen.last() != Some(&shows) {
+                seen.push(shows);
+            }
+        }
+        assert_eq!(seen.join(" "), wanted, "{skip_ink:?}, along row {row}");
+    }
+}
+
 /// Two image-local font namespaces can reuse a complete glyph key.
 fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
     let fonts = flui_painting::FontCollection::new();
@@ -685,22 +732,10 @@ fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
     let style = TextStyle::new().with_font_family(family);
     let spans = [(text.to_owned(), None)];
     let paragraph = context
-        .shape(&flui_painting::parley_text::ParagraphSpec {
-            font_weight_adjustment: 0,
-            spans: &spans,
-            inline_boxes: &[],
-            default_style: Some(&style),
-            font_size: 48.0,
-            max_width: None,
-            min_width: 0.0,
-            text_align: flui_painting::typography::TextAlign::Start,
-            line_height: None,
-            direction: TextDirection::Ltr,
-            max_lines: None,
-            wrap: true,
-            overflow: flui_painting::typography::TextOverflow::Visible,
-            max_height: None,
-        })
+        .shape(
+            &flui_painting::parley_text::ParagraphSpec::new(&spans, 48.0, TextDirection::Ltr)
+                .default_style(&style),
+        )
         .expect("readback fixture has valid shaping inputs")
         .to_shaped();
     let paragraph = std::sync::Arc::new(
@@ -831,22 +866,11 @@ fn changing_frames_register_only_the_faces_they_name(renderer: &crate::headless:
     let mut text = flui_painting::TextContext::new(&FontCollection::new());
     let mut shape = |label: &str, font_size: f32| {
         std::sync::Arc::new(
-            text.shape(&flui_painting::parley_text::ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &[(label.to_owned(), None)],
-                inline_boxes: &[],
-                default_style: None,
+            text.shape(&flui_painting::parley_text::ParagraphSpec::new(
+                &[(label.to_owned(), None)],
                 font_size,
-                max_width: None,
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
+                TextDirection::Ltr,
+            ))
             .expect("readback fixture has valid shaping inputs")
             .to_shaped(),
         )
@@ -887,22 +911,11 @@ fn off_scissor_paragraph_skips_atlas_rasterization() {
         .expect("capture target");
     let mut text = flui_painting::TextContext::new(&FontCollection::new());
     let paragraph = std::sync::Arc::new(
-        text.shape(&flui_painting::parley_text::ParagraphSpec {
-            font_weight_adjustment: 0,
-            spans: &[("Off-screen paragraph".to_owned(), None)],
-            inline_boxes: &[],
-            default_style: None,
-            font_size: 16.0,
-            max_width: None,
-            min_width: 0.0,
-            text_align: flui_painting::typography::TextAlign::Start,
-            line_height: None,
-            direction: TextDirection::Ltr,
-            max_lines: None,
-            wrap: true,
-            overflow: flui_painting::typography::TextOverflow::Visible,
-            max_height: None,
-        })
+        text.shape(&flui_painting::parley_text::ParagraphSpec::new(
+            &[("Off-screen paragraph".to_owned(), None)],
+            16.0,
+            TextDirection::Ltr,
+        ))
         .expect("readback fixture has valid shaping inputs")
         .to_shaped(),
     );
@@ -937,7 +950,7 @@ fn parley_runs_read_back() {
         return;
     };
     type Row = (&'static str, fn(&crate::headless::HeadlessRenderer));
-    let rows: [Row; 13] = [
+    let rows: [Row; 14] = [
         ("field_bold_inks_as_grid_bold", field_bold_inks_as_grid_bold),
         (
             "ordinary_to_plugin_repaints_with_the_new_font",
@@ -977,6 +990,10 @@ fn parley_runs_read_back() {
         (
             "selection_highlights_the_second_line",
             selection_highlights_the_second_line,
+        ),
+        (
+            "an_underline_leaves_paper_beside_a_tail",
+            an_underline_leaves_paper_beside_a_tail,
         ),
     ];
     let failed: Vec<&str> = rows
@@ -1106,6 +1123,69 @@ fn a_blurred_text_shadow_inks_outside_the_silhouette(renderer: &crate::headless:
     );
 }
 
+/// A text shadow's blur is the one a layer's filter draws, however wide: a sigma of 100 device
+/// pixels, stated or made of 50 by the scale, and one of 300.
+///
+/// Red-check: hold the shadow's deviation to 64 and the shadow is narrower than the filter's.
+fn a_wide_text_shadow_is_blurred_as_stated(renderer: &crate::headless::HeadlessRenderer) {
+    const WINDOW: (u32, u32) = (900, 700);
+    let fonts = FontCollection::new();
+    for (sigma, scale) in [(100.0, 1.0), (50.0, 2.0), (100.0, 3.0)] {
+        let size = 480.0 / scale;
+        let painter = laid_out(&fonts, "H", black(size), TextDirection::Ltr, f64::INFINITY);
+        let glyphs = recorded(&painter);
+        let at = Offset::new(240.0 / scale, 40.0 / scale);
+        let shadow = |sigma: flui_painting::BlurSigma| {
+            let mut canvas = Canvas::new();
+            canvas.scale(scale, scale);
+            canvas.draw_paragraph_shadow(&glyphs, at, Color::RED, sigma);
+            canvas.finish()
+        };
+        let draw = |builder: SceneBuilder| {
+            renderer
+                .render_scene(&builder.build(), WINDOW)
+                .expect("a wide blur renders")
+        };
+
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(shadow(
+            flui_painting::BlurSigma::try_new(sigma).expect("a sigma in range"),
+        ));
+        let drawn = draw(builder);
+
+        let mut builder = SceneBuilder::new();
+        let device = flui_painting::paint::FilterLength::new(sigma * scale);
+        builder.push_image_filter(flui_painting::paint::ImageFilter::blur_with_tile_mode(
+            device,
+            device,
+            flui_painting::paint::TileMode::Decal,
+        ));
+        builder.add_picture(shadow(flui_painting::BlurSigma::ZERO));
+        builder.pop();
+        let filtered = draw(builder);
+
+        let strongest = drawn
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0].saturating_sub(p[1]))
+            .max();
+        assert!(
+            strongest > Some(12),
+            "sigma {sigma} at {scale}x inks: {strongest:?}"
+        );
+        let apart = drawn
+            .iter()
+            .zip(&filtered)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(
+            apart <= Some(2),
+            "sigma {sigma} at {scale}x is up to {apart:?} levels from the filter's blur"
+        );
+    }
+}
+
 /// A blur radius far past the maximum is clamped, at every scale, and a
 /// sigma whose square the filter cannot weigh is drawn sharp: the frame
 /// renders and the text paints.
@@ -1133,8 +1213,8 @@ fn a_huge_text_shadow_blur_does_not_fail_the_frame(renderer: &crate::headless::H
         f64::INFINITY,
     );
     let mut canvas = Canvas::new();
-    // At 4x the clamped sigma is the device cap: past it the kernel outgrows
-    // the budget even over the text's box.
+    // At 4x a sigma of `BlurSigma::MAX` is close to the widest blur the renderer draws, over
+    // the text's box grown by it.
     canvas.scale(4.0, 4.0);
     // Away from the window's edges, so no edge cuts the layer short.
     shadowed.paint(&mut canvas, Offset::new(240.0, 120.0));
@@ -1280,10 +1360,14 @@ fn text_shadows_read_back() {
         return;
     };
     type Row = (&'static str, fn(&crate::headless::HeadlessRenderer));
-    let rows: [Row; 4] = [
+    let rows: [Row; 5] = [
         (
             "a_blurred_text_shadow_inks_outside_the_silhouette",
             a_blurred_text_shadow_inks_outside_the_silhouette,
+        ),
+        (
+            "a_wide_text_shadow_is_blurred_as_stated",
+            a_wide_text_shadow_is_blurred_as_stated,
         ),
         (
             "a_huge_text_shadow_blur_does_not_fail_the_frame",

@@ -56,7 +56,7 @@ mod page_route;
 pub(crate) mod page_stack;
 mod page_transitions;
 mod parallax_transition;
-mod pop_scope;
+pub(crate) mod pop_scope;
 pub(crate) mod result;
 pub(crate) mod route;
 mod route_keys;

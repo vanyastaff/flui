@@ -216,6 +216,7 @@ impl Shader {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct ImageShader {
     /// Optional image tiled by this shader.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -713,13 +714,15 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "spanInPixel"
             | "CIRCLE_CORNER_CUT"
             | "SQUIRCLE_CORNER_CUT"
-            | "UNIT_DISC_AREA"
             | "SubpixelShape"
             | "subpixelShape"
             | "subpixelCoverage"
             | "roundedBoxArea"
             | "bandCoverage"
-            | "ovalCoverage"
+            | "roundedBoxCoverage"
+            | "discCoverage"
+            | "meanDiscChord"
+            | "axisPixels"
             | "ellipticalRoundedBoxCoverage"
             | "ClipShape"
             | "CLIP_SUPERELLIPSE"
@@ -774,6 +777,23 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "buildHostVertexOutput"
             | "programUv"
             | "withVertexColor"
+            | "shapeCoverage"
+            | "path_sheet"
+            | "PATH_SHEET_WIDTH_SHIFT"
+            | "PATH_SHEET_WIDTH_MASK"
+            | "PATH_TILE"
+            | "PATH_REACH"
+            | "PATH_MAX_HALF_BOX"
+            | "PATH_UPRIGHT"
+            | "PATH_FIRST_BITS"
+            | "PATH_RIGHT_SHIFT"
+            | "PATH_BOTTOM_SHIFT"
+            | "PATH_EVEN_ODD"
+            | "pathCornerInReach"
+            | "pathHalfBox"
+            | "pathPieceArea"
+            | "pathCoverage"
+            | "vs_tiles"
             | "blendVertexColor"
             | "vs_main"
             | "vs_mesh"

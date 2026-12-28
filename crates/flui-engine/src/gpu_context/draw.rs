@@ -275,7 +275,7 @@ impl GpuContext {
     fn admit_texture_writes(&self, slot: SlotId) -> Result<()> {
         let pending = self
             .slots
-            .get(slot)
+            .get(self.slots.texture_owner(slot))
             .and_then(|record| record.textures.as_ref())
             .is_some_and(|kept| kept.has_pending_writes(&self.domain));
         if pending {

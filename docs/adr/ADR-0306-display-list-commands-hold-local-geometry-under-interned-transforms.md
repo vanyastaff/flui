@@ -231,8 +231,8 @@ match with no wildcard:
 | `SaveLayer` | recorded with `bounds: None`, so the layer opens and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | recorded under the identity: they hold no geometry, and every scope stays balanced |
 
-Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas, a vertex mesh, an
-arc or a double rounded rectangle whose paint holds a mask filter, which no engine route blurs
+Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas or a vertex mesh
+whose paint holds a mask filter, which no engine route blurs
 (ADR-0455 §2), is no refusal: the list records it whole, it draws sharp, and it counts in
 `dropped_mask_filters` (`DrawOp::drops_mask_filter`, exhaustive like `is_finite`). `append` sums
 the counts, `Canvas::finish` emits
@@ -338,7 +338,8 @@ code, after the list is complete.
   `commands_under_one_entry_reuse_the_installed_transform_by_address`
   (`crates/flui-engine/src/painter/tests/command_transform.rs`) dispatches three draws under one
   entry and one under another and counts one comparison by value.
-- The clip applied at the splice, in `crates/flui-engine/src/tests/version_readback.rs`:
+- The clip applied at the splice, in `scrolled_lists.rs` and `recordings.rs` of
+  `crates/flui-engine/src/tests/version_readback/`:
   `scroll_one_row_under_fixed_clip` scrolls a list of boxed labels by one row and by one pixel a
   frame under a clip whose edges cut a row and its glyphs: once admitted, every row the clip shows
   replays, the cut ones included, none records again, and each frame equals one drawn with the

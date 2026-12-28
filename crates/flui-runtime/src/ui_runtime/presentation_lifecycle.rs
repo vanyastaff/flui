@@ -497,6 +497,8 @@ impl UiRuntime {
         // reclaimed once per notice by the host, not once per runtime.
         let mut first = FirstPanic::new();
         if let flui_platform::HostNotice::MemoryPressure(level) = notice {
+            // What left the trees goes first: it holds texts and images the caches below count.
+            first.contain(|| self.free_all_retired());
             // `None` while a measurement has the context lent: it is
             // mid-layout, and the next notice reclaims it.
             first.contain(|| {

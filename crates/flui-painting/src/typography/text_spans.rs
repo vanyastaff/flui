@@ -7,6 +7,7 @@ use smallvec::SmallVec;
 
 use super::{TextBaseline, TextStyle};
 use crate::text_boundaries::OBJECT_REPLACEMENT;
+use flui_foundation::geometry::Size;
 
 /// Type-erased inline span wrapper.
 ///
@@ -63,7 +64,8 @@ impl InlineSpan {
     }
 
     /// Returns spoken text, replacing each span's own text with its authored
-    /// accessibility label. Child spans retain their own labels and order.
+    /// accessibility label. Child spans retain their own labels and order, and a placeholder
+    /// speaks nothing: what stands in it speaks for itself.
     /// This does not change shaping, selection offsets or painted text.
     #[must_use]
     pub fn to_semantics_text(&self) -> String {
@@ -136,7 +138,7 @@ impl InlineSpan {
 
     /// The placeholders of this span tree in document order, each with the byte offset of its
     /// character in [`Self::to_plain_text`].
-    pub(crate) fn placeholders(&self) -> impl Iterator<Item = (usize, &PlaceholderSpan)> {
+    pub fn placeholders(&self) -> impl Iterator<Item = (usize, &PlaceholderSpan)> {
         let mut end = 0;
         DocumentOrder::of(self).filter_map(move |span| {
             let offset = end;
@@ -231,11 +233,11 @@ fn plain_piece(span: &InlineSpan) -> &str {
 }
 
 /// The pieces of [`InlineSpan::to_semantics_text`] in order: each span's
-/// authored label, or else its text, before its children's.
+/// authored label, or else its text, before its children's, and nothing for a placeholder.
 fn semantics_pieces(span: &InlineSpan) -> impl Iterator<Item = &str> {
     DocumentOrder::of(span).filter_map(|span| match span {
         InlineSpan::Text(span) => span.semantics_label.as_deref().or(span.text.as_deref()),
-        InlineSpan::Placeholder(_) => Some(PlaceholderSpan::TEXT),
+        InlineSpan::Placeholder(_) => None,
     })
 }
 
@@ -312,6 +314,7 @@ impl std::fmt::Display for TextLink {
 /// unless a child sets its own.
 #[derive(Debug, Default, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextSpan {
     /// Text content.
     pub text: Option<String>,
@@ -547,6 +550,7 @@ pub enum PlaceholderSize {
 /// that holds it.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct PlaceholderSpan {
     /// Who gives the box its size.
     pub size: PlaceholderSize,
@@ -557,7 +561,7 @@ pub struct PlaceholderSpan {
 }
 
 impl PlaceholderSpan {
-    /// What a placeholder is in a paragraph's plain and spoken text, and the character it is
+    /// What a placeholder is in a paragraph's plain text, and the character it is
     /// shaped as: U+FFFC, the object replacement character.
     pub const TEXT: &str = {
         const UTF_8: [u8; OBJECT_REPLACEMENT.len_utf8()] = {
@@ -604,6 +608,7 @@ impl PlaceholderSpan {
 /// the alignment and the baseline it is read at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct PlaceholderDimensions {
     /// Width of the box.
     pub width: f64,
@@ -611,6 +616,25 @@ pub struct PlaceholderDimensions {
     pub height: f64,
     /// From the box's top down to its baseline; `None` is the bottom edge.
     pub baseline_offset: Option<f64>,
+}
+
+impl PlaceholderDimensions {
+    /// A box of `size`, whose baseline is its bottom edge.
+    #[must_use]
+    pub const fn new(size: Size<f64>) -> Self {
+        Self {
+            width: size.width,
+            height: size.height,
+            baseline_offset: None,
+        }
+    }
+
+    /// This box with its baseline `offset` down from its top, or at its bottom edge.
+    #[must_use]
+    pub fn with_baseline_offset(mut self, offset: impl Into<Option<f64>>) -> Self {
+        self.baseline_offset = offset.into();
+        self
+    }
 }
 
 /// The place of a measured placeholder among the measured placeholders of a span tree, in
@@ -628,7 +652,8 @@ impl PlaceholderOrdinal {
     }
 
     /// Its place in a list with one entry for each measured placeholder.
-    pub(crate) fn index(self) -> usize {
+    #[must_use]
+    pub fn index(self) -> usize {
         usize::try_from(self.0).unwrap_or(usize::MAX)
     }
 }

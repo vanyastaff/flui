@@ -54,6 +54,7 @@ pub enum TableCellVerticalAlignment {
 ///
 /// Extends `BoxParentData` with table-specific cell positioning and alignment.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct TableCellParentData {
     /// Offset from parent (table's top-left corner).
     pub offset: Offset,

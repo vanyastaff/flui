@@ -1144,26 +1144,22 @@ pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
         2
     );
     armed.set(true);
-    let mut result = Ok(());
     for _ in 0..4 {
-        result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            laid.pump_for(FRAME);
-        }));
-        if result.is_err() || !fail_once.get() {
+        laid.pump_for(FRAME);
+        if !fail_once.get() {
             break;
         }
     }
     armed.set(false);
     assert!(!fail_once.get(), "the actual outgoing capture must retire");
-    if let Err(failure) = result {
-        // The last owner of the shared view lets go inside a build, so the
-        // frame names the phase in front of the capture's own message.
-        assert!(
-            flui_foundation::panic::payload_text(failure.as_ref())
-                .is_some_and(|text| text.ends_with("outgoing switcher capture failed")),
-            "the outgoing capture's failure propagates"
-        );
-    }
+    // The last owner of the shared view is its element, freed once the frame is out: the frame is
+    // shown and the failure is told of by the view (ADR-0541 §4).
+    let late = laid.take_destructor_panics();
+    let [panic] = late.as_slice() else {
+        panic!("one failure, got {late:?}");
+    };
+    assert!(panic.destroyed.ends_with("ObservedView"), "{panic}");
+    assert_eq!(panic.message, "outgoing switcher capture failed");
     assert!(
         !drops
             .borrow()

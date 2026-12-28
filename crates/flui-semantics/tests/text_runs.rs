@@ -7,10 +7,10 @@ use accesskit::{Action, ActionData, ActionRequest, NodeId, TextPosition, TextSel
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_semantics::{
-    ActionCall, ActionDecodeError, MAX_RUN_CHARACTERS, SemanticsDiagnostic,
-    SemanticsIdentitySource, SemanticsNode, SemanticsRegionId, SemanticsRole, SemanticsTree,
-    TextContent, TextRun, TextRunError, TextRunParts, TextRunPosition, TextRunSelection,
-    TreeUpdate, tree_to_update,
+    ActionCall, ActionDecodeError, MAX_RUN_CHARACTERS, SemanticsAnchor, SemanticsConfiguration,
+    SemanticsDiagnostic, SemanticsIdentitySource, SemanticsNode, SemanticsRegionId, SemanticsRole,
+    SemanticsTree, TextContent, TextRun, TextRunError, TextRunParts, TextRunPosition,
+    TextRunSelection, TreeUpdate, tree_to_update,
 };
 use std::cell::RefCell;
 
@@ -444,4 +444,64 @@ fn a_run_is_checked_against_accesskits_model() {
         Err(TextRunError::LinesDecrease { run: 1 })
     );
     assert_eq!(TextContent::try_new(Vec::new()), Err(TextRunError::NoRuns));
+}
+
+/// A document lists a text nested in another after the text that holds it, and before the next
+/// text beside that one; a document nested in the outer one keeps its own.
+#[test]
+fn a_document_lists_a_text_nested_in_a_text_after_it() {
+    let mut source = SemanticsIdentitySource::default();
+    let anchors: [SemanticsAnchor; 4] = std::array::from_fn(|_| SemanticsAnchor::new());
+    let mut fixture = Fixture::new();
+    let document = |c: &mut SemanticsConfiguration| {
+        c.set_merge_boundary(true);
+        c.add_action(
+            flui_semantics::SemanticsAction::SetTextSelection,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
+    };
+    fixture
+        .add(None, 1, (0.0, 0.0, 400.0, 200.0), |c| c.set_label("Window"))
+        .add(Some(1), 2, (0.0, 0.0, 400.0, 200.0), document);
+    let mut add_text = |parent: u32, index: u32, anchor: usize| {
+        let (text, _) = content(
+            &mut source,
+            vec![run("abc", 0, 0, TextDirection::Ltr)],
+            None,
+        );
+        fixture.add(Some(parent), index, (0.0, 0.0, 30.0, 20.0), |c| {
+            c.set_text_content(text);
+            c.add_anchor(anchors[anchor].clone());
+        });
+    };
+    add_text(2, 3, 0);
+    add_text(3, 4, 1);
+    add_text(2, 5, 2);
+    fixture.add(Some(3), 6, (0.0, 0.0, 30.0, 20.0), document);
+    let (text, _) = content(
+        &mut source,
+        vec![run("abc", 0, 0, TextDirection::Ltr)],
+        None,
+    );
+    fixture
+        .add(Some(6), 7, (0.0, 0.0, 30.0, 20.0), |c| {
+            c.set_text_content(text);
+            c.add_anchor(anchors[3].clone());
+        })
+        .flush();
+
+    let position = |anchor: &SemanticsAnchor| anchors.iter().position(|known| known == anchor);
+    let read = |of: usize| -> Vec<Option<usize>> {
+        fixture
+            .owner
+            .document_texts(&anchors[of])
+            .expect("a document holds the text")
+            .iter()
+            .map(position)
+            .collect()
+    };
+    for of in 0..3 {
+        assert_eq!(read(of), [Some(0), Some(1), Some(2)], "asked for text {of}");
+    }
+    assert_eq!(read(3), [Some(3)], "the document nested in the first text");
 }

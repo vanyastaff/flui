@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use cursor_icon::CursorIcon;
+use flui_foundation::{IdMint, PressId};
 use flui_native::testing::keyboard_layout;
 use flui_native::testing::x11::run_for;
 use flui_platform::input::keyboard::{
@@ -608,21 +609,21 @@ fn a_window_follows_its_focus_when_a_handler_panics_at_its_loss() {
 pub(crate) mod keycode {
     pub(crate) const ESCAPE: u8 = 9;
     pub(super) const CONTROL_L: u8 = 37;
-    pub(super) const A: u8 = 38;
+    pub(crate) const A: u8 = 38;
     pub(crate) const SHIFT_L: u8 = 50;
     pub(crate) const F10: u8 = 76;
     pub(crate) const MENU: u8 = 135;
 }
 
 /// One XTest request at a time, each followed by turns of the host's loop.
-struct Xtest<'a> {
+pub(crate) struct Xtest<'a> {
     fixture: &'a X11Fixture,
     /// The window's content origin on the root window.
     origin: (i16, i16),
 }
 
 impl<'a> Xtest<'a> {
-    fn new(fixture: &'a X11Fixture) -> Self {
+    pub(crate) fn new(fixture: &'a X11Fixture) -> Self {
         let origin = fixture
             .server
             .translate_coordinates(fixture.xid, fixture.root(), 0, 0)
@@ -635,7 +636,12 @@ impl<'a> Xtest<'a> {
         }
     }
 
-    fn send(&self, kind: u8, detail: u8, at: (i16, i16)) {
+    /// Where the window's content is on the root window.
+    pub(crate) fn origin(&self) -> (i16, i16) {
+        self.origin
+    }
+
+    pub(crate) fn send(&self, kind: u8, detail: u8, at: (i16, i16)) {
         self.fixture
             .server
             .xtest_fake_input(kind, detail, 0, self.fixture.root(), at.0, at.1, 0)
@@ -645,7 +651,7 @@ impl<'a> Xtest<'a> {
     }
 
     /// Move the pointer to `(x, y)` of the window's content.
-    fn move_to(&self, x: i16, y: i16) {
+    pub(crate) fn move_to(&self, x: i16, y: i16) {
         self.send(
             MOTION_NOTIFY_EVENT,
             0,
@@ -654,16 +660,16 @@ impl<'a> Xtest<'a> {
     }
 
     /// Move the pointer to `(x, y)` of the root window.
-    fn move_to_root(&self, x: i16, y: i16) {
+    pub(crate) fn move_to_root(&self, x: i16, y: i16) {
         self.send(MOTION_NOTIFY_EVENT, 0, (x, y));
     }
 
-    fn click(&self, button: u8) {
+    pub(crate) fn click(&self, button: u8) {
         self.send(BUTTON_PRESS_EVENT, button, (0, 0));
         self.send(BUTTON_RELEASE_EVENT, button, (0, 0));
     }
 
-    fn key(&self, keycode: u8, pressed: bool) {
+    pub(crate) fn key(&self, keycode: u8, pressed: bool) {
         let kind = if pressed {
             KEY_PRESS_EVENT
         } else {
@@ -672,7 +678,7 @@ impl<'a> Xtest<'a> {
         self.send(kind, keycode, (0, 0));
     }
 
-    fn tap(&self, keycode: u8) {
+    pub(crate) fn tap(&self, keycode: u8) {
         self.key(keycode, true);
         self.key(keycode, false);
     }
@@ -815,21 +821,42 @@ fn xtest_pointer_buttons_and_wheel_reach_the_window() {
                 PointerEvent::DeviceAdded(_) | PointerEvent::DeviceRemoved(_)
             )
         };
-        let replayed: Vec<String> = recording
+        // A key takes an id of a press too, and this journal holds no key: the presses are the same,
+        // not their numbers.
+        let numbered = |events: Vec<PointerEvent>| -> Vec<String> {
+            let (mint, mut presses) = (IdMint::<PressId>::new(), Vec::new());
+            let mut renamed = |press: PressId| {
+                if let Some((_, name)) = presses.iter().find(|(told, _)| *told == press) {
+                    return *name;
+                }
+                let name = mint.next().expect("a fresh mint");
+                presses.push((press, name));
+                name
+            };
+            let events = events.into_iter().filter(|event| contact(&event));
+            let events = events.map(|event| match event {
+                PointerEvent::Down(down) => PointerEvent::Down(match down.press() {
+                    Some(press) => down.with_press(renamed(press)),
+                    None => down,
+                }),
+                PointerEvent::Up(up) => PointerEvent::Up(match up.press() {
+                    Some(press) => up.with_press(renamed(press)),
+                    None => up,
+                }),
+                other => other,
+            });
+            events.map(|event| format!("{event:?}")).collect()
+        };
+        let replayed = (recording
             .replay()
             .expect("a registry's recording replays")
-            .iter()
-            .filter_map(PlatformInput::as_pointer)
-            .filter(contact)
-            .map(|event| format!("{event:?}"))
-            .collect();
-        let delivered: Vec<String> = delivered
-            .iter()
-            .filter(contact)
-            .map(|event| format!("{event:?}"))
-            .collect();
+            .iter())
+        .filter_map(PlatformInput::as_pointer)
+        .cloned()
+        .collect();
         assert_eq!(
-            replayed, delivered,
+            numbered(replayed),
+            numbered(delivered),
             "the journal replays to what the window delivered"
         );
         crate::native_recording::capture::hold_against_golden(

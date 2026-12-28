@@ -727,13 +727,29 @@ pub(super) fn host_page(navigator: &NavigatorHandle) -> Option<(NavigatorHandle,
 
 /// Whether `route` is on top of `navigator`, and, for a navigator built in
 /// a page, that page is on top of its own navigator, up to the outermost:
-/// a page under a covered host page is not the one the user sees
+/// a page under a covered host page, or in a branch `Branches` does not show,
+/// is not the one the user sees
 /// (ADR-0330 §3).
 pub(super) fn is_shown_on_top(navigator: &NavigatorHandle, route: RouteId) -> bool {
+    is_on_top(navigator, route, |navigator, route| {
+        navigator.current() == Some(route)
+    })
+}
+
+/// [`is_shown_on_top`], where `tops` says whether a route is on top of a navigator.
+fn is_on_top(
+    navigator: &NavigatorHandle,
+    route: RouteId,
+    tops: impl Fn(&NavigatorHandle, RouteId) -> bool,
+) -> bool {
     let mut navigator = navigator.clone();
     let mut route = route;
     loop {
-        if navigator.current() != Some(route) {
+        if !tops(&navigator, route) {
+            return false;
+        }
+        let stack = super::page_stack::stack_of(&navigator, route);
+        if stack.is_some_and(|stack| stack.is_kept_hidden(route)) {
             return false;
         }
         match host_page(&navigator) {
@@ -747,57 +763,70 @@ pub(super) fn is_shown_on_top(navigator: &NavigatorHandle, route: RouteId) -> bo
 }
 
 /// Whether `route` is the topmost present page on `navigator` (ignoring
-/// pageless `PopupRoute`s pushed above it), and every enclosing host page up to
-/// the outermost navigator is likewise the topmost present page of its own
-/// navigator. If `route` itself is a `PopupRoute`, requires it to be the top
-/// route of its navigator.
+/// pageless `PopupRoute`s pushed above it), is not in a hidden `Branches` slot,
+/// and every enclosing host page up to the outermost navigator is likewise the
+/// topmost present page of its own navigator. If `route` itself is a
+/// `PopupRoute`, requires it to be the top route of its navigator.
 pub(super) fn is_shown_as_active_page(navigator: &NavigatorHandle, route: RouteId) -> bool {
-    if navigator.is_present_popup(route) {
-        if navigator.current() != Some(route) {
-            return false;
+    is_on_top(navigator, route, |navigator, route| {
+        if navigator.is_present_popup(route) {
+            navigator.current() == Some(route)
+        } else {
+            navigator.top_page() == Some(route)
         }
-    } else if navigator.top_page() != Some(route) {
-        return false;
-    }
-    let mut current_nav = navigator.clone();
-    while let Some((host, page)) = host_page(&current_nav) {
-        if host.top_page() != Some(page) {
-            return false;
-        }
-        current_nav = host;
-    }
-    true
+    })
 }
 
-/// Whether `route` on `navigator` is `target` itself or an active page inside a
-/// nested navigator hosted by `target` (excluding pages covered inside `target`
-/// by another page on that inner navigator).
+/// Whether `route` on `navigator` is `target` itself or an active page/popup
+/// inside a nested navigator hosted by `target` (excluding pages covered inside
+/// `target` by another page or hidden `Branches` slot).
 pub(super) fn is_active_within_route(
     navigator: &NavigatorHandle,
     route: RouteId,
     target: RouteId,
 ) -> bool {
-    if route == target {
-        return navigator.route_is_active(route);
-    }
-    if navigator.is_present_popup(route) {
-        if navigator.current() != Some(route) {
+    let mut navigator = navigator.clone();
+    let mut route = route;
+    loop {
+        if route == target {
+            return navigator.route_is_active(target);
+        }
+        let tops = match navigator.page_stack() {
+            Some(pages) => {
+                let mut shown = navigator.present_route_ids().into_iter().rev();
+                shown.find(|&over| over == route || pages.owns(over)) == Some(route)
+            }
+            None => navigator.current() == Some(route),
+        };
+        if !tops {
             return false;
         }
-    } else if navigator.top_page() != Some(route) {
-        return false;
-    }
-    let mut current_nav = navigator.clone();
-    while let Some((host, page)) = host_page(&current_nav) {
-        if page == target {
-            return host.route_is_active(target);
-        }
-        if host.top_page() != Some(page) {
+        if super::page_stack::stack_of(&navigator, route)
+            .is_some_and(|stack| stack.is_kept_hidden(route))
+        {
             return false;
         }
-        current_nav = host;
+        match host_page(&navigator) {
+            Some((host, page)) => {
+                navigator = host;
+                route = page;
+            }
+            None => return false,
+        }
     }
-    false
+}
+
+/// [`is_shown_on_top`], the popups over `route` aside where a stack owns the
+/// navigator's pages: they belong to the page under them, so an edit of the
+/// stack takes them off with it.
+pub(super) fn is_shown_under_popups(navigator: &NavigatorHandle, route: RouteId) -> bool {
+    is_on_top(navigator, route, |navigator, route| {
+        let Some(pages) = navigator.page_stack() else {
+            return navigator.current() == Some(route);
+        };
+        let mut shown = navigator.present_route_ids().into_iter().rev();
+        shown.find(|&over| over == route || pages.owns(over)) == Some(route)
+    })
 }
 
 /// The Back root above `navigator`: the outermost navigator its Back

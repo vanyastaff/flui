@@ -2,7 +2,9 @@
 //! measured, it is a scope of its canvas, and a build with debug assertions refuses ink that
 //! surely left the bound (ADR-0490 §4).
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
+#[cfg(debug_assertions)]
+use flui_foundation::geometry::{RRect, RSuperellipse};
 use flui_painting::paint::{BlendMode, Clip, ClipOp, FilterQuality, Paint, TextureId};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::record;
@@ -780,11 +782,7 @@ pub(crate) fn a_text_states_its_ink_where_its_lines_tell_it() {
         painter
     };
     let words = "Agjf words over lines";
-    let shadow = Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(0.0, 40.0),
-        blur_radius: 0.0,
-    };
+    let shadow = Shadow::new(Color::BLACK, Offset::new(0.0, 40.0), 0.0);
     let styled = |style| TextSpan::styled(words, style);
     let plain = TextStyle::new;
     let on_red = plain().with_background_color(Color::RED);

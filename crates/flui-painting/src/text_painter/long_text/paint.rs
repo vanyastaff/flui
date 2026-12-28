@@ -10,10 +10,10 @@ use super::blocks::LaidBlock;
 use super::{Block, Laid, LongTextPainter};
 use crate::canvas::Canvas;
 use crate::display_list::{PlacedFills, ShapedParagraph};
-use crate::parley_text::{DecoratedStretch, GlyphFills};
+use crate::parley_text::GlyphFills;
 use crate::text_layout::drawn_fill;
 use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
-use crate::text_painter::decoration::{self, Drawn, Fills, Pass};
+use crate::text_painter::decoration::{self, Drawn, Fills, Pass, Ruled};
 use crate::text_painter::footprint::Footprint;
 use crate::typography::SpanPaint;
 use crate::typography::TextDecoration;
@@ -139,7 +139,7 @@ impl LongTextPainter {
             .iter()
             .map(|shown| {
                 let layout = &shown.laid.layout;
-                let mut stretches: std::borrow::Cow<'_, [DecoratedStretch<Drawn>]> = shown
+                let mut stretches: std::borrow::Cow<'_, [Ruled]> = shown
                     .decor
                     .map_or(std::borrow::Cow::Borrowed(&[]), |decor| {
                         decor.decorated(layout, &GlyphFills::default(), &fill)
@@ -149,13 +149,11 @@ impl LongTextPainter {
                     if range.is_empty() {
                         continue;
                     }
-                    stretches
-                        .to_mut()
-                        .extend(layout.decorated_stretches(&|site| {
-                            let drawn =
-                                Drawn::of(*decoration, site.span, &GlyphFills::default(), &fill);
-                            drawn.filter(|_| site.is_in(&range))
-                        }));
+                    stretches.to_mut().extend(Ruled::along(layout, &|site| {
+                        let drawn =
+                            Drawn::of(*decoration, site.span, &GlyphFills::default(), &fill);
+                        drawn.filter(|_| site.is_in(&range))
+                    }));
                 }
                 stretches
             })

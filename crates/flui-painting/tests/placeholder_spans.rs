@@ -125,16 +125,13 @@ fn a_link_covers_content_only_where_there_is_some() {
     }
 }
 
-/// A placeholder is spoken as its character, and visiting the text spans passes over it.
+/// A placeholder speaks nothing (ADR-0452 §6), and visiting the text spans passes over it.
 #[test]
-fn a_placeholder_is_spoken_and_holds_no_span_to_visit() {
+fn a_placeholder_is_not_spoken_and_holds_no_span_to_visit() {
     let text = TextSpan::new("a ")
         .with_child(measured())
         .with_child(TextSpan::new(" b"));
-    assert_eq!(
-        InlineSpan::from(text.clone()).to_semantics_text(),
-        "a \u{FFFC} b"
-    );
+    assert_eq!(InlineSpan::from(text.clone()).to_semantics_text(), "a  b");
     let mut visited = Vec::new();
     text.visit(&mut |span| {
         visited.push(span.text().map(str::to_owned));

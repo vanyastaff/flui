@@ -46,17 +46,18 @@ pub(super) fn runtime_with_wake_on(
     wake: Arc<dyn Fn() + Send + Sync>,
     clock: flui_scheduler::ClockSource,
 ) -> UiRuntime {
-    UiRuntime::try_new(
-        window(),
-        1.0,
-        RuntimeHostServices::new(
-            wake,
-            Arc::new(AtomicBool::new(false)),
-            &flui_painting::FontCollection::new(),
-            clock,
-        ),
-    )
-    .expect("runtime")
+    runtime_with(wake, clock, |host| host)
+}
+
+/// [`runtime_with_wake_on`] with what `services` adds to its host.
+pub(super) fn runtime_with(
+    wake: Arc<dyn Fn() + Send + Sync>,
+    clock: flui_scheduler::ClockSource,
+    services: impl for<'a> FnOnce(RuntimeHostServices<'a>) -> RuntimeHostServices<'a>,
+) -> UiRuntime {
+    let fonts = flui_painting::FontCollection::new();
+    let host = RuntimeHostServices::new(wake, Arc::new(AtomicBool::new(false)), &fonts, clock);
+    UiRuntime::try_new(window(), 1.0, services(host)).expect("runtime")
 }
 
 struct RetirementCapture {

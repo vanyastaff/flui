@@ -386,6 +386,7 @@ where
                     first.contain(super::host::serve_clipboard_expiries);
                     first.contain(super::host::serve_raster_idle_release);
                     first.contain(super::owner_dispatch::serve_unseen_runtimes);
+                    first.contain(super::owner_dispatch::serve_freeing);
                     // What an opened URL's loan returned is routed here,
                     // outside the destructor that returned it.
                     first.contain(super::host::route_owed_opened_urls);

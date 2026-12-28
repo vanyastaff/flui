@@ -7,6 +7,7 @@ use std::num::NonZeroU8;
 
 use smallvec::SmallVec;
 
+use flui_foundation::PressId;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::EventTime;
 use flui_platform::PlatformInput;
@@ -588,6 +589,11 @@ impl X11Pointers {
         out
     }
 
+    /// Mint the press of a key (`ContactRegistry::key_pressed`).
+    pub fn key_pressed(&mut self) -> Option<PressId> {
+        self.contacts.key_pressed()
+    }
+
     /// A device's classes changed (`XIDeviceChanged`): a known slave reads
     /// its valuators and scroll valuators from what the event carries,
     /// and its scrolling starts over.
@@ -766,6 +772,22 @@ impl X11Pointers {
         }
         self.inside.retain(|(inside, _, _)| *inside != surface);
         self.contacts.cancel_surface(surface, time, reason)
+    }
+
+    /// Whether the contact `event` is of is pressed on `surface`.
+    pub fn is_pressed(&self, surface: NativeSurface, event: &XiEvent) -> bool {
+        self.target_of(event).is_some_and(|target| {
+            let buttons = (self.contacts).buttons(surface, Some(target.device), target.contact);
+            buttons.is_some_and(|buttons| !buttons.is_empty())
+        })
+    }
+
+    /// Whether the contact `event` is of entered `surface` and did not leave it.
+    pub fn is_over(&self, surface: NativeSurface, event: &XiEvent) -> bool {
+        (self.target_of(event)).is_some_and(|target| {
+            self.inside
+                .contains(&(surface, target.device, target.contact))
+        })
     }
 
     /// The contact `event` moves: a pen's own, a touch, or its master's

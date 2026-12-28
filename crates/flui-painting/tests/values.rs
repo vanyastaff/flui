@@ -1074,10 +1074,12 @@ pub(crate) fn an_interpolated_gradient_keeps_its_hard_edges() {
 /// variable font draws each frame's own weight.
 pub(crate) fn a_font_weight_is_any_css_weight() {
     use flui_foundation::geometry::Lerp;
-    use flui_painting::typography::{FontWeightError, TextStyle};
+    use flui_painting::typography::TextStyle;
 
-    assert_eq!(FontWeight::try_new(0), Err(FontWeightError(0)));
-    assert_eq!(FontWeight::try_new(1001), Err(FontWeightError(1001)));
+    for refused in [0, 1001] {
+        let named = FontWeight::try_new(refused).map_err(|error| error.0);
+        assert_eq!(named, Err(refused));
+    }
     for weight in [1, 350, 550, 1000] {
         let parsed = FontWeight::try_new(weight).expect("a CSS weight");
         assert_eq!(parsed.value(), weight);
@@ -1100,10 +1102,10 @@ pub(crate) fn a_font_weight_is_any_css_weight() {
 }
 
 fn radial(center: Alignment, focal: Option<Alignment>) -> RadialGradient {
-    RadialGradient {
-        focal,
-        ..RadialGradient::new(center, 0.5, [Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)])
-    }
+    let mut gradient =
+        RadialGradient::new(center, 0.5, [Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)]);
+    gradient.focal = focal;
+    gradient
 }
 
 /// A gradient without a focal point is focused on its center, so a focal
@@ -2300,6 +2302,15 @@ pub(crate) fn spoken_text_compares_without_being_built() {
         assert!(a.semantics_text_eq(&a.clone()), "{spoken_a:?} vs itself");
     }
     assert_eq!(labelled.to_semantics_text(), "Sign in");
+    let (placeholder, character) = &cases[6];
+    assert_eq!(
+        (
+            placeholder.to_semantics_text().as_str(),
+            character.to_semantics_text().as_str(),
+        ),
+        ("", "\u{FFFC}"),
+        "a placeholder speaks nothing, and the same character of a text is text"
+    );
 
     let (allocations, equal) = crate::foreign_image::allocations_during(|| {
         labelled.semantics_text_eq(&cases[1].1) && !labelled.semantics_text_is_empty()

@@ -32,6 +32,7 @@ use crate::{
         command_ir::{FillPass, PathFill, RecordedRun, ResidentMeshDraw, TessEdges, spans_within},
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
         instancing::GlyphInstance,
+        path_cache::PathCache,
     },
     replay::clip::MaskFootprint,
     replay::edge_rects::{EdgeRects, EdgeShape},
@@ -124,11 +125,13 @@ pub(super) struct PreparedSegment<'a> {
     pub(super) path_tiles: Option<&'a PreparedResidentMeshes<'a>>,
     cached_images: Option<&'a super::PreparedCachedImages>,
     external_images_buffer: Option<&'a wgpu::Buffer>,
-    pub(super) buffers: &'a [Option<wgpu::Buffer>; 9],
+    pub(super) buffers: &'a [Option<wgpu::Buffer>; 8],
     pub(super) gradient_mesh: Option<&'a MeshBuffers>,
     pub(super) textured_mesh: Option<&'a MeshBuffers>,
     /// What each fill of a shader binds, by its place in the segment.
     pub(super) shader_fills: &'a [PreparedFill],
+    /// The tiles of the paths such a fill draws.
+    pub(super) path_cache: Option<&'a PathCache>,
     pub(super) stop_binding: Option<&'a wgpu::BindGroup>,
     /// The glyph atlas and the stops in one group, for a segment that draws
     /// glyphs in gradients.
@@ -854,9 +857,9 @@ impl PassKind {
 /// [`PreparedSegment::buffers`]; `None` for a run of another family.
 pub(super) fn gradient_arena(run: &DrawRun) -> Option<(GradientKind, usize)> {
     match run {
-        DrawRun::LinearGradient(_) => Some((GradientKind::Linear, 4)),
-        DrawRun::RadialGradient(_) => Some((GradientKind::Radial, 5)),
-        DrawRun::SweepGradient(_) => Some((GradientKind::Sweep, 6)),
+        DrawRun::LinearGradient(_) => Some((GradientKind::Linear, 3)),
+        DrawRun::RadialGradient(_) => Some((GradientKind::Radial, 4)),
+        DrawRun::SweepGradient(_) => Some((GradientKind::Sweep, 5)),
         _ => None,
     }
 }
@@ -866,11 +869,10 @@ pub(super) fn gradient_arena(run: &DrawRun) -> Option<(GradientKind, usize)> {
 fn arena_slot(run: &DrawRun) -> Option<usize> {
     match run {
         DrawRun::Rect(_) => Some(0),
-        DrawRun::Circle(_) => Some(1),
-        DrawRun::Arc(_) => Some(2),
-        DrawRun::Shadow(_) => Some(3),
-        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => Some(7),
-        DrawRun::EllipticalRect(_) => Some(8),
+        DrawRun::Arc(_) => Some(1),
+        DrawRun::Shadow(_) => Some(2),
+        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => Some(6),
+        DrawRun::EllipticalRect(_) => Some(7),
         gradient => gradient_arena(gradient).map(|(_, slot)| slot),
     }
 }
@@ -1021,6 +1023,7 @@ impl GpuReplay {
             gradient_mesh: gradient_mesh.as_ref(),
             textured_mesh: textured_mesh.as_ref(),
             shader_fills: &shader_fills,
+            path_cache: ctx.path_cache,
             stop_binding: stop_binding.as_ref(),
             glyph_gradient_binding: glyph_gradient_binding.as_ref(),
             effective_clip_table: &effective_clip_table,
@@ -1100,12 +1103,11 @@ impl GpuReplay {
         segment: &DrawSegment,
         base_stop: u32,
         ctx: &mut ReplayContext<'_>,
-    ) -> [Option<wgpu::Buffer>; 9] {
+    ) -> [Option<wgpu::Buffer>; 8] {
         let [linear_bytes, radial_bytes, sweep_bytes, glyph_bytes] =
             self.gradient_stops.rebased_arenas(segment, base_stop);
-        let arenas: [&[u8]; 9] = [
+        let arenas: [&[u8]; 8] = [
             bytemuck::cast_slice(&segment.rect_batch.instances),
-            bytemuck::cast_slice(&segment.circle_batch.instances),
             bytemuck::cast_slice(&segment.arc_batch.instances),
             bytemuck::cast_slice(&segment.shadow_batch.instances),
             linear_bytes,
@@ -1476,12 +1478,6 @@ impl GpuReplay {
             ) {
                 Ok(Some(rect_pass)) => prepared.push(rect_pass),
                 Ok(None) => refused = true,
-                // The attachment fit and its scratch did not: the one-sample
-                // pass draws this rect's edges too.
-                Err(crate::error::Error::PreparedResourceLimit { .. }) => {
-                    ctx.encoder.count_sample_downgrade();
-                    refused = true;
-                }
                 Err(err) => return Err(err),
             }
         }
@@ -1689,7 +1685,6 @@ impl GpuReplay {
                 }
                 DrawRun::Rect(_)
                 | DrawRun::EllipticalRect(_)
-                | DrawRun::Circle(_)
                 | DrawRun::Arc(_)
                 | DrawRun::Shadow(_)
                 | DrawRun::Glyph(_)
@@ -1786,10 +1781,6 @@ impl GpuReplay {
         let (kind, regions, range) = match (run, unclipped) {
             (DrawRun::Rect(r), true) => (RunPipeline::RectUnclipped, &segment.rect_scissors, r),
             (DrawRun::Rect(r), false) => (RunPipeline::Rect, &segment.rect_scissors, r),
-            (DrawRun::Circle(r), true) => {
-                (RunPipeline::CircleUnclipped, &segment.circle_scissors, r)
-            }
-            (DrawRun::Circle(r), false) => (RunPipeline::Circle, &segment.circle_scissors, r),
             (DrawRun::EllipticalRect(r), _) => (
                 RunPipeline::EllipticalRect,
                 &segment.elliptical_rect_scissors,
@@ -1819,7 +1810,7 @@ impl GpuReplay {
             state.gradient_pipeline = None;
         }
         let target_family = match (run, unclipped) {
-            (DrawRun::Rect(_) | DrawRun::Circle(_) | DrawRun::Shadow(_), false)
+            (DrawRun::Rect(_) | DrawRun::Shadow(_), false)
             | (DrawRun::Arc(_) | DrawRun::EllipticalRect(_), _) => Some(1),
             (DrawRun::Glyph(_), false) => Some(2),
             (DrawRun::GradientGlyph(_), _) => Some(5),

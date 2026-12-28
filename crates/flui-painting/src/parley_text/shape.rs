@@ -44,6 +44,7 @@ mod display;
 mod kept_line;
 mod label;
 mod line_boxes;
+mod line_ink;
 mod shown;
 mod text_box;
 mod widths;
@@ -52,13 +53,15 @@ pub(super) use display::InkBox;
 pub(super) use kept_line::KeptLine;
 pub(super) use label::Label;
 use line_boxes::LineBoxes;
+pub(crate) use line_ink::LineBand;
 pub(super) use shown::Shows;
-use shown::{Piece, standing};
+use shown::{Piece, ShownLine, standing};
 use widths::Counted;
 pub(crate) use widths::Moved;
 
 /// What one paragraph is shaped from.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct ParagraphSpec<'a> {
     /// The styled spans, in order; their texts concatenate to the paragraph.
     /// Each span's style is already merged over its ancestors'.
@@ -101,6 +104,111 @@ pub struct ParagraphSpec<'a> {
 
 /// What stands for the text an ellipsis leaves out, in every script.
 const ELLIPSIS: &str = "…";
+
+impl<'a> ParagraphSpec<'a> {
+    /// The paragraph of `spans`, drawn at `font_size` where a span names no size, in a box with no
+    /// limits: every line is kept, and starts at the side `direction` says.
+    #[must_use]
+    pub const fn new(
+        spans: &'a [(String, Option<TextStyle>)],
+        font_size: f32,
+        direction: TextDirection,
+    ) -> Self {
+        Self {
+            spans,
+            inline_boxes: &[],
+            default_style: None,
+            font_size,
+            font_weight_adjustment: 0,
+            max_width: None,
+            min_width: 0.0,
+            text_align: TextAlign::Start,
+            line_height: None,
+            direction,
+            max_lines: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
+            max_height: None,
+        }
+    }
+
+    /// Sets [`Self::inline_boxes`].
+    #[must_use]
+    pub fn inline_boxes(mut self, inline_boxes: &'a [InlineBoxSpec]) -> Self {
+        self.inline_boxes = inline_boxes;
+        self
+    }
+
+    /// Sets [`Self::default_style`].
+    #[must_use]
+    pub fn default_style(mut self, default_style: impl Into<Option<&'a TextStyle>>) -> Self {
+        self.default_style = default_style.into();
+        self
+    }
+
+    /// Sets [`Self::font_weight_adjustment`].
+    #[must_use]
+    pub fn font_weight_adjustment(mut self, font_weight_adjustment: i32) -> Self {
+        self.font_weight_adjustment = font_weight_adjustment;
+        self
+    }
+
+    /// Sets [`Self::max_width`].
+    #[must_use]
+    pub fn max_width(mut self, max_width: impl Into<Option<f32>>) -> Self {
+        self.max_width = max_width.into();
+        self
+    }
+
+    /// Sets [`Self::min_width`].
+    #[must_use]
+    pub fn min_width(mut self, min_width: f32) -> Self {
+        self.min_width = min_width;
+        self
+    }
+
+    /// Sets [`Self::text_align`].
+    #[must_use]
+    pub fn text_align(mut self, text_align: TextAlign) -> Self {
+        self.text_align = text_align;
+        self
+    }
+
+    /// Sets [`Self::line_height`].
+    #[must_use]
+    pub fn line_height(mut self, line_height: impl Into<Option<f32>>) -> Self {
+        self.line_height = line_height.into();
+        self
+    }
+
+    /// Sets [`Self::max_lines`].
+    #[must_use]
+    pub fn max_lines(mut self, max_lines: impl Into<Option<usize>>) -> Self {
+        self.max_lines = max_lines.into();
+        self
+    }
+
+    /// Sets [`Self::wrap`].
+    #[must_use]
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// Sets [`Self::overflow`].
+    #[must_use]
+    pub fn overflow(mut self, overflow: TextOverflow) -> Self {
+        self.overflow = overflow;
+        self
+    }
+
+    /// Sets [`Self::max_height`].
+    #[must_use]
+    pub fn max_height(mut self, max_height: impl Into<Option<f32>>) -> Self {
+        self.max_height = max_height.into();
+        self
+    }
+}
 
 impl ParagraphSpec<'_> {
     /// Whether only a hard break ends a line, whatever the box: such a line is never broken at a
@@ -621,7 +729,7 @@ impl ParagraphLayout {
     ) -> Vec<DecoratedStretch<V>> {
         let ends = SpanEnds::of(&self.shaping.spans);
         let mut out: Vec<DecoratedStretch<V>> = Vec::new();
-        for line in self.shown_lines() {
+        for (index, line) in self.shown_lines().enumerate() {
             let baseline = f64::from(line.baseline);
             let trailing = self.trailing_whitespace_start(line.line.text_range());
             let mut open: Option<(DecoratedStretch<V>, f32)> = None;
@@ -666,6 +774,7 @@ impl ParagraphLayout {
                             DecoratedStretch {
                                 left: f64::from(left),
                                 right: f64::from(right),
+                                line: index,
                                 baseline,
                                 metrics: DecorationMetrics::of(&face, size),
                                 value,
@@ -812,6 +921,8 @@ impl ClusterSite {
 pub(crate) struct DecoratedStretch<V> {
     pub(crate) left: f64,
     pub(crate) right: f64,
+    /// Which of the kept lines it is on.
+    pub(crate) line: usize,
     /// The line's baseline.
     pub(crate) baseline: f64,
     pub(crate) metrics: DecorationMetrics,

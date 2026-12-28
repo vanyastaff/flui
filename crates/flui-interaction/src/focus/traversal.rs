@@ -265,8 +265,24 @@ pub(super) fn linear_step(
     direction: TraversalDirection,
 ) -> ResolvedStep {
     let Some(current) = current else {
-        return scope.step(None, direction);
+        // A scope that holds the focus with nothing in it to enter has no place in
+        // the order around it, so the scope around it is entered as if anew.
+        let mut scope = Rc::clone(scope);
+        loop {
+            let step = scope.step(None, direction);
+            let leaves = matches!(step, ResolvedStep::None)
+                && scope.traversal_edge_behavior() == TraversalEdgeBehavior::ParentScope;
+            match scope.as_focus_node().enclosing_scope() {
+                Some(around) if leaves => scope = around,
+                _ => return step,
+            }
+        }
     };
+    let transitions = manager.transitions();
+    let current_generation = current.attachment_generation();
+    let had_primary_in_current = manager
+        .primary_focus()
+        .is_some_and(|focused| Rc::ptr_eq(&focused.traversal_unit(), current));
     if let Some(target) = current.traversal_override_target(direction)
         && !Rc::ptr_eq(current, &target)
         && eligible(manager, &target)
@@ -349,10 +365,29 @@ pub(super) fn linear_step(
         }
     }
     let step = failure.finish_with(step);
-    // `current` is the primary focus lifted to its traversal unit.
-    if !manager
-        .primary_focus()
-        .is_some_and(|focused| Rc::ptr_eq(&focused.traversal_unit(), current))
+    // Discard the step if a policy callback moved focus, closed the manager,
+    // detached or reparented `current` (or moved an ancestor out of
+    // `selected_boundary`), or changed its traversal unit.
+    if manager.transitions() != transitions
+        || manager.is_closed()
+        || !current.is_attached()
+        || current.attachment_generation() != current_generation
+        || !current
+            .manager()
+            .is_some_and(|owner| std::ptr::eq(owner.as_ref(), manager))
+        || !Rc::ptr_eq(&current.traversal_unit(), current)
+    {
+        return ResolvedStep::None;
+    }
+    if !matches!(step, ResolvedStep::None)
+        && !selected_boundary.is_some_and(|id| current.ancestors().any(|parent| parent.id() == id))
+    {
+        return ResolvedStep::None;
+    }
+    if had_primary_in_current
+        && !manager
+            .primary_focus()
+            .is_some_and(|focused| Rc::ptr_eq(&focused.traversal_unit(), current))
     {
         return ResolvedStep::None;
     }

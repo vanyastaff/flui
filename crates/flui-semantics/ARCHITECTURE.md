@@ -51,6 +51,14 @@ second release changes nothing, and a slot at its last generation closes.
 `a_slot_at_its_last_generation_closes_at_its_release` pin it. Region actions use the same
 rooted-node and delivered-offer validation as render boundaries.
 
+A host authors three lists of regions, each a key namespace of its own: before its children, after
+them, and among them (`SemanticsRegions::among_children`), where each entry names the slot of the
+child it is read before
+([ADR-0452](../../docs/adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)
+§6). A paragraph writes its text there, so a widget among the words is read in its place. The walk is
+`flui-rendering`'s, and `regions_among_children_are_read_between_them` pins it. A document lists a text
+nested in another right after it (`a_document_lists_a_text_nested_in_a_text_after_it`).
+
 ### Scroll ranges retain their actual axis
 
 [ADR-0157](../../docs/adr/ADR-0157-native-scroll-range-actions.md) carries the
@@ -99,6 +107,21 @@ delivery; this boundary promises progress, not exactly-once delivery.
 `failed_incremental_delivery_preserves_retry_and_progress` checks failed label,
 focus, and removal updates, a retry without further mutation, an idle flush,
 and a subsequent independent change.
+
+### Publication does not wait for the frame to be shown
+
+The semantics phase publishes its update when the tree is assembled, before the frame's scene is
+submitted, and no verdict of the submit takes it back or holds it. A frame the sink fails, refuses
+or withholds leaves the tree ahead of the screen until a later frame is shown.
+
+The two are not tied on purpose. A person who reads a window through a screen reader does not need
+its pixels: a tree that waited for them would freeze when the GPU is lost or keeps refusing, and
+would say nothing of a window nobody shows. The published nodes are also the ones an action
+resolves against, and an action reaches the current tree. Flutter keeps the same order: it sends
+semantics right after compositing and waits for no rasterizer (`flutter/flutter@3.50.4`,
+`packages/flutter/lib/src/rendering/binding.dart:691-699`).
+`a_frame_nobody_saw_is_still_told_to_assistive_technology` (flui-runtime's `contracts`) holds it
+for each verdict that shows nothing.
 
 ### Action resolution admits what the current tree serves and the delivered update offered
 

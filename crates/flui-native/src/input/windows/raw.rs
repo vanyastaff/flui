@@ -180,8 +180,49 @@ use crate::owner::windows::{get_x_lparam, get_y_lparam};
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::PlatformInput;
 
-/// Every Win32 registry serves one window.
+/// The surface of the window itself: a Win32 registry serves one window, and the popups of it.
 pub(crate) const SURFACE: NativeSurface = NativeSurface(0);
+
+/// What of a window a message is for, the window itself or a popup of it, and where its content
+/// starts in the client area of the `HWND` the message is sent to.
+#[derive(Clone, Copy)]
+pub(super) struct Origin {
+    pub(super) surface: NativeSurface,
+    /// In device pixels: the room a popup keeps around its page for its shadow.
+    pub(super) corner: POINT,
+}
+
+impl Origin {
+    /// The window, whose content is its client area.
+    pub(super) const WINDOW: Self = Self {
+        surface: SURFACE,
+        corner: POINT { x: 0, y: 0 },
+    };
+
+    /// The point of a client message's `lparam` in the content.
+    fn point(self, lparam: LPARAM) -> (f64, f64) {
+        self.of_client(POINT {
+            x: get_x_lparam(lparam),
+            y: get_y_lparam(lparam),
+        })
+    }
+
+    fn of_client(self, client: POINT) -> (f64, f64) {
+        (
+            f64::from(client.x) - f64::from(self.corner.x),
+            f64::from(client.y) - f64::from(self.corner.y),
+        )
+    }
+}
+
+/// What a legacy mouse message is read at.
+#[derive(Clone, Copy)]
+pub(super) struct ReadAt {
+    pub(super) origin: Origin,
+    pub(super) scale: DevicePixelRatio,
+    /// The time of the message, on the event clock.
+    pub(super) time: u64,
+}
 
 /// A window's pointer registry on `clock`, with the OS double-click
 /// thresholds `clicks`.
@@ -426,6 +467,7 @@ pub(super) fn capture_changed_input(
     lparam: LPARAM,
     time: u64,
     registry: &RefCell<ContactRegistry>,
+    surface: NativeSurface,
 ) -> Vec<PlatformInput> {
     let gaining = HWND(lparam.0 as *mut core::ffi::c_void);
     let held = MOUSE_BUTTONS
@@ -435,7 +477,7 @@ pub(super) fn capture_changed_input(
         return Vec::new();
     }
     registry.borrow_mut().cancel_contact(
-        SURFACE,
+        surface,
         MOUSE_CONTACT,
         EventTime::from_nanos(time),
         NativeCancel::CaptureLost,
@@ -447,21 +489,17 @@ fn legacy_mouse_reading(
     action: ReadingAction,
     wparam: WPARAM,
     lparam: LPARAM,
-    scale_factor: DevicePixelRatio,
-    time: u64,
+    at: ReadAt,
 ) -> NativeReading {
+    let (x, y) = at.origin.point(lparam);
     NativeReading::new(
         MOUSE_CONTACT,
         PointerKind::Mouse,
         action,
-        ReadingTime::epoch(EventTime::from_nanos(time)),
+        ReadingTime::epoch(EventTime::from_nanos(at.time)),
     )
-    .on(SURFACE)
-    .at_device(
-        f64::from(get_x_lparam(lparam)),
-        f64::from(get_y_lparam(lparam)),
-        scale_factor,
-    )
+    .on(at.origin.surface)
+    .at_device(x, y, at.scale)
     .with_primary(true)
     .with_buttons(held_buttons(wparam))
     .with_modifiers(message_modifiers())
@@ -474,15 +512,14 @@ pub(super) fn mouse_button_input(
     is_down: bool,
     wparam: WPARAM,
     lparam: LPARAM,
-    scale_factor: DevicePixelRatio,
-    time: u64,
+    at: ReadAt,
 ) -> Assembled {
     let action = if is_down {
         ReadingAction::Press(button)
     } else {
         ReadingAction::Release(button)
     };
-    let reading = legacy_mouse_reading(action, wparam, lparam, scale_factor, time);
+    let reading = legacy_mouse_reading(action, wparam, lparam, at);
     decode(&mut registry.borrow_mut(), &reading).unwrap_or_else(DecodeError::into_inputs)
 }
 
@@ -491,23 +528,26 @@ pub(super) fn mouse_move_input(
     registry: &RefCell<ContactRegistry>,
     wparam: WPARAM,
     lparam: LPARAM,
-    scale_factor: DevicePixelRatio,
-    time: u64,
+    at: ReadAt,
 ) -> Assembled {
-    let reading = legacy_mouse_reading(ReadingAction::Move, wparam, lparam, scale_factor, time);
+    let reading = legacy_mouse_reading(ReadingAction::Move, wparam, lparam, at);
     decode(&mut registry.borrow_mut(), &reading).unwrap_or_else(DecodeError::into_inputs)
 }
 
 /// The primary mouse leaving at the point last delivered: the hover a
 /// caption button saw of it ends where the application hears no message.
-pub(super) fn mouse_leave_input(registry: &RefCell<ContactRegistry>, time: u64) -> Assembled {
+pub(super) fn mouse_leave_input(
+    registry: &RefCell<ContactRegistry>,
+    surface: NativeSurface,
+    time: u64,
+) -> Assembled {
     let reading = NativeReading::new(
         MOUSE_CONTACT,
         PointerKind::Mouse,
         ReadingAction::Leave,
         ReadingTime::epoch(EventTime::from_nanos(time)),
     )
-    .on(SURFACE)
+    .on(surface)
     .with_primary(true)
     .with_modifiers(message_modifiers());
     decode(&mut registry.borrow_mut(), &reading).unwrap_or_else(DecodeError::into_inputs)
@@ -569,8 +609,7 @@ pub(super) fn mouse_wheel_input(
     axis: WheelAxis,
     wparam: WPARAM,
     lparam: LPARAM,
-    scale_factor: DevicePixelRatio,
-    time: u64,
+    at: ReadAt,
 ) -> Option<PlatformInput> {
     let mut point = POINT {
         x: get_x_lparam(lparam),
@@ -586,9 +625,9 @@ pub(super) fn mouse_wheel_input(
     let reading = WheelReading {
         axis,
         distance: wheel_distance(wparam),
-        position: (f64::from(point.x), f64::from(point.y)),
-        scale: scale_factor,
-        time: EventTime::from_nanos(time),
+        position: at.origin.of_client(point),
+        scale: at.scale,
+        time: EventTime::from_nanos(at.time),
         modifiers: message_modifiers(),
     };
     registry.borrow().wheel(&reading)

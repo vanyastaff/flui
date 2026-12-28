@@ -145,7 +145,7 @@ pub(in crate::app) use associations::PendingRegistration;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 pub(in crate::app) use dev_agents::code_reloaded;
 pub use fonts::{FontRegistrationError, register_font};
-pub(in crate::app) use frame_pacing::BackgroundPace;
+pub(in crate::app) use frame_pacing::{BackgroundPace, FreeingTurn, NextFreeing};
 #[cfg(test)]
 pub(crate) use host::app_handler;
 #[cfg(driver_agent)]
@@ -736,12 +736,8 @@ pub(crate) use stand_in_renderer::StandInRenderers;
     not(target_arch = "wasm32")
 ))]
 pub(crate) use {
-    host::loop_presentation,
-    host::loop_turn_deadline,
-    host::loop_wake_deadline,
-    host::runtime_font_collection,
-    raster_host::RasterFactory,
-    terminal::{forget_unreported_panic, held_panic_text},
+    host::loop_presentation, host::loop_turn_deadline, host::loop_wake_deadline,
+    host::runtime_font_collection, raster_host::RasterFactory, terminal::held_panic_text,
 };
 
 /// Whether this loop journals its backend, so the agent's hello lists the `native` layer.

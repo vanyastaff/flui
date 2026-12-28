@@ -83,7 +83,6 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         // `splice_instances`
         rect_batch: _,
         elliptical_rect_batch: _,
-        circle_batch: _,
         arc_batch: _,
         shadow_batch: _,
         linear_gradient_batch: _,
@@ -110,7 +109,6 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         glyph_scissors: _,
         rect_scissors: _,
         elliptical_rect_scissors: _,
-        circle_scissors: _,
         arc_scissors: _,
         shadow_scissors: _,
         linear_gradient_runs: _,
@@ -125,7 +123,6 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         // `splice_instances`
         rects: _,
         elliptical_rects: _,
-        circles: _,
         arcs: _,
         shadows: _,
         linear_gradients: _,
@@ -148,7 +145,6 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         glyph_scissors: _,
         rect_scissors: _,
         elliptical_rect_scissors: _,
-        circle_scissors: _,
         arc_scissors: _,
         shadow_scissors: _,
         linear_gradient_runs: _,
@@ -294,7 +290,6 @@ impl DrawSegment {
         ArenaBases {
             rects: self.rect_batch.instances.len(),
             elliptical_rects: self.elliptical_rect_batch.instances.len(),
-            circles: self.circle_batch.instances.len(),
             arcs: self.arc_batch.instances.len(),
             shadows: self.shadow_batch.instances.len(),
             linear_gradients: self.linear_gradient_batch.instances.len(),
@@ -315,7 +310,6 @@ impl DrawSegment {
     fn clip_id_for(&mut self, recording: &ChunkRecording, clip: ClipSlot) -> u32 {
         let names_an_entry = !(recording.rects.is_empty()
             && recording.elliptical_rects.is_empty()
-            && recording.circles.is_empty()
             && recording.arcs.is_empty()
             && recording.shadows.is_empty()
             && recording.linear_gradients.is_empty()
@@ -338,7 +332,6 @@ impl DrawSegment {
         let ChunkRecording {
             rects,
             elliptical_rects,
-            circles,
             arcs,
             shadows,
             linear_gradients,
@@ -362,13 +355,6 @@ impl DrawSegment {
             budget,
             &mut self.elliptical_rect_batch.instances,
             elliptical_rects,
-            same,
-            |shape| moved(shape, shift).with_clip_id(clip_id),
-        );
-        extend_placed(
-            budget,
-            &mut self.circle_batch.instances,
-            circles,
             same,
             |shape| moved(shape, shift).with_clip_id(clip_id),
         );
@@ -551,7 +537,6 @@ impl DrawSegment {
                 &mut self.elliptical_rect_scissors,
                 &recording.elliptical_rect_scissors,
             ),
-            (&mut self.circle_scissors, &recording.circle_scissors),
             (&mut self.arc_scissors, &recording.arc_scissors),
             (&mut self.shadow_scissors, &recording.shadow_scissors),
         ] {

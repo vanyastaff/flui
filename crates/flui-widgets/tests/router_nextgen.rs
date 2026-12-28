@@ -951,7 +951,7 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
         &find::role(Role::Link).all().nth(0),
         name("About [inactive]"),
     );
-    t.press_keys(&["Tab", "Enter"]);
+    t.press_keys(&["Tab", "Shift+Tab", "Enter"]);
     t.wait_settled();
     assert_eq!(child.current(), Some(ShellChild::Detail { id: 9 }));
     t.expect(&find::text("Pane Detail 9"), exists());
@@ -2194,12 +2194,18 @@ pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blocke
         // Dismissing the bottom page of a 3-entry Outlet run must rebuild the outer shell page!
     );
 
-    // Push `Pick` via `push_for_result` as the 3rd entry of the surviving shell, cover with `Help`,
-    // and dismiss the outer shell with `Picked::Teal` while an observer panics on `did_remove`
-    // to pin `result_entry_of` over multi-entry shells and `FirstPanic` inner cleanup!
+    // Open a fresh multi-entry shell whose first entry is pushed via `push_for_result`,
+    // push a second entry into its `Outlet`, cover with `Help`, and dismiss the outer
+    // shell with `Picked::Teal` while an observer panics on `did_remove`: pins that the
+    // shell answers for its first entry (`ends_of` bottom) and cleans up inner pages under
+    // `FirstPanic`!
+    r.go("/").expect("go home");
+    t.wait_settled();
     let shell_pick_res = r
         .push_for_result::<Picked>(NestOuter::App(Nested::new(NestChild::Pick)))
-        .expect("push_for_result pick in multi-entry shell");
+        .expect("push_for_result pick opening multi-entry shell");
+    r.push(NestOuter::App(Nested::new(NestChild::Step { n: 2 })))
+        .expect("push step 2 in multi-entry shell");
     t.wait_settled();
     let shell_page = shell_page_slot.borrow().clone().expect("shell page");
     r.push(NestOuter::Help).expect("cover shell with help");

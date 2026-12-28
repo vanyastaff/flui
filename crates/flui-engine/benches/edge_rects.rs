@@ -124,10 +124,10 @@ impl Page {
             content: Arc::new(content.finish()),
         });
         owner
-            .apply(SurfaceKey {
-                size: self.size,
-                generation: flui_foundation::SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new(
+                self.size,
+                flui_foundation::SurfaceGeneration::ZERO,
+            ))
             .expect("the scene applies");
         Scene::from_version(owner.current().clone())
     }

@@ -685,11 +685,7 @@ impl GestureArenaEntry {
                     return;
                 }
                 let follow_up = match entry.close() {
-                    ArenaFollowUp::DeferDefault => entry
-                        .eager_winner
-                        .clone()
-                        .filter(|eager| !entry.is_blocked(eager))
-                        .map_or(ArenaFollowUp::DeferDefault, ArenaFollowUp::ResolveInFavorOf),
+                    ArenaFollowUp::DeferDefault => entry.follow_up(),
                     other => other,
                 };
                 (true, follow_up)
@@ -735,7 +731,7 @@ impl GestureArenaEntry {
             .withdraw_member_generation(&self.member, slot.generation);
         match follow_up {
             ArenaFollowUp::RemoveEmpty => {
-                slot.data.borrow_mut().is_resolved = true;
+                slot.data.borrow_mut().resolve_empty();
                 self.arena.remove_exact_slot(self.contest.pointer(), &slot);
             }
             ArenaFollowUp::DeferDefault | ArenaFollowUp::ResolveInFavorOf(_) => {
@@ -1476,7 +1472,7 @@ impl GestureArena {
         // Successors whose hold left fail with it, which can change the verdict.
         let mut pending = slot.data.borrow_mut().reject_orphans();
         self.record_verdicts(slot, &pending, RejectionReason::HoldFailed);
-        let follow_up = if pending.is_empty() {
+        let follow_up = if pending.is_empty() || matches!(follow_up, ArenaFollowUp::DeferDefault) {
             follow_up
         } else {
             slot.data.borrow().follow_up()
@@ -1484,7 +1480,7 @@ impl GestureArena {
         match follow_up {
             ArenaFollowUp::None => {}
             ArenaFollowUp::RemoveEmpty => {
-                slot.data.borrow_mut().is_resolved = true;
+                slot.data.borrow_mut().resolve_empty();
                 self.remove_exact_slot(pointer, slot);
             }
             ArenaFollowUp::DeferDefault => {
@@ -2290,10 +2286,7 @@ impl GestureArena {
     }
 
     fn hold_slot(slot: &Rc<ArenaSlot>) {
-        let mut entry = slot.data.borrow_mut();
-        if !entry.is_resolved {
-            entry.hold();
-        }
+        slot.data.borrow_mut().hold();
     }
 
     fn release_slot_with_recovery(&self, slot: &Rc<ArenaSlot>, recovery: &mut RecoveryScope<'_>) {
@@ -2392,6 +2385,18 @@ impl GestureArena {
         let mut pending = None;
         recovery.run_classified(FailureClass::Unknown, |_| {
             let mut entry = slot.data.borrow_mut();
+            if entry.is_resolved {
+                drop(entry);
+                self.remove_exact_slot(slot.pointer, slot);
+                // A resolved contest may still carry `Sequenced` successors
+                // for its hold: sweeping that contest ends only its own.
+                let contest = slot.contest();
+                let carried = self.take_carried(|carried| carried.contest == contest);
+                if !carried.is_empty() {
+                    pending = Some((PendingNotifications::new(), carried));
+                }
+                return;
+            }
             if entry.is_held || entry.has_blocked_fallback() {
                 // The pointer is up: its held generation leaves the active
                 // map, so the pointer's next Down opens a fresh arena instead
@@ -2410,12 +2415,7 @@ impl GestureArena {
             drop(entry);
             self.remove_exact_slot(slot.pointer, slot);
             self.record_verdicts(slot, &swept, RejectionReason::Unresolved);
-            // Only this contest's own successors end with it: a retained
-            // generation sweeps while the pointer's next contact, and the
-            // successors its hold carries, may be down.
-            let contest = slot.contest();
-            let carried = self.take_carried(|carried| carried.contest == contest);
-            pending = Some((swept, carried));
+            pending = Some((swept, CarriedVerdicts::new()));
         });
         if let Some((swept, carried)) = pending {
             Self::dispatch_pending_with_recovery(
@@ -2533,6 +2533,11 @@ impl GestureArena {
             for slot in batch.slots {
                 let pending = {
                     let mut entry = slot.data.borrow_mut();
+                    if entry.is_resolved {
+                        drop(entry);
+                        batch.deadlines.withdraw_generation(slot.generation);
+                        continue;
+                    }
                     if entry.is_held || entry.has_blocked_fallback() {
                         entry.has_pending_sweep = true;
                         self.shared
@@ -3005,6 +3010,7 @@ impl GestureArena {
                     self.queue_default_resolution(slot.pointer, &slot);
                 }
                 ArenaFollowUp::RemoveEmpty => {
+                    slot.data.borrow_mut().resolve_empty();
                     self.remove_exact_slot(slot.pointer, &slot);
                 }
                 ArenaFollowUp::None => {}
@@ -3047,7 +3053,13 @@ impl GestureArena {
                             ArenaFollowUp::ResolveInFavorOf(winner) => {
                                 Verdict::Winner(winner.upgrade(), Resolution::Claimed)
                             }
-                            ArenaFollowUp::None | ArenaFollowUp::RemoveEmpty => continue,
+                            ArenaFollowUp::RemoveEmpty => {
+                                entry.resolve_empty();
+                                drop(entry);
+                                self.remove_exact_slot(token.pointer, &slot);
+                                continue;
+                            }
+                            ArenaFollowUp::None => continue,
                         }
                     }
                 };
