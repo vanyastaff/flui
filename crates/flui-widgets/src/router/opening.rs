@@ -79,12 +79,13 @@ impl<R: Routable> Opening<R> {
     /// Copies of what `level` holds.
     pub(super) fn restored(level: &SavedLevel<R>) -> Self {
         let (routes, starts) = (&level.routes.0, &level.starts);
+        let by_place = starts.by_place(routes.len());
         let mut opening = Self::unrestored(Vec::new());
-        for (at, route) in routes.iter().enumerate() {
+        for ((at, route), starts) in routes.iter().enumerate().zip(by_place) {
             opening.routes.0.push(OpeningRoute {
                 route: route.clone(),
                 at: Some(at),
-                starts: starts.at(at),
+                starts,
             });
         }
         for run in &level.parked.0 {

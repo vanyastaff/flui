@@ -189,3 +189,89 @@ fn a_run_starts_with_the_first_entry_the_router_opens() {
     assert_eq!(saved.run_starts(), [RunStart::new(1, 1)]);
     assert_eq!(saved.parked()[0].at(), 1);
 }
+
+/// A stack opened with `start` in it, saved again.
+fn opened_with(locations: &[&str], start: RunStart) -> Restore<AppRoute> {
+    let mut restore = stack(locations);
+    restore.start_run(start).expect("it fits");
+    App::restoring(restore).saved()
+}
+
+/// A start parts runs of its depth and below, and those outside them stay one.
+#[test]
+fn a_run_start_leaves_the_runs_outside_it_whole() {
+    let inside = RunStart::new(1, 2);
+    let saved = opened_with(&["/search", "/search/item/2", "/"], inside);
+    assert_eq!(saved.stack(), [at("/")], "one run of tabs shows one branch");
+    let saved = opened_with(&["/search", "/search/item/2"], inside);
+    assert_eq!(saved.run_starts(), [inside]);
+    let mut restore = saved;
+    let feed = parked(0, 1, &["/"]);
+    restore.park(feed).expect("the tabs are one run");
+
+    // Two starts under one shown entry: the outer one parts more.
+    let mut restore = stack(&["/", "/library", "/library/sale", "/shop"]);
+    for start in [RunStart::new(1, 1), RunStart::new(2, 2)] {
+        restore.start_run(start).expect("it fits");
+    }
+    let saved = App::restoring(restore).saved();
+    assert_eq!(saved.stack(), [at("/"), at("/shop")]);
+    assert_eq!(saved.run_starts(), [RunStart::new(1, 1)]);
+}
+
+/// The start of a hidden entry in a branch that is not opened parts nothing of
+/// the branch that is.
+#[test]
+fn a_run_start_in_a_branch_not_opened_is_dropped() {
+    let saved = opened_with(
+        &["/shop/sale", "/library", "/library/sale", "/shop"],
+        RunStart::new(2, 2),
+    );
+    assert_eq!(saved.stack(), [at("/shop")]);
+    assert_eq!(saved.run_starts(), []);
+}
+
+/// The lower of two runs ends where the upper one starts, so a branch the upper
+/// one shows may be parked in it.
+#[test]
+fn the_lower_run_ends_where_the_upper_starts() {
+    let mut restore = stack(&["/", "/shop"]);
+    restore.start_run(RunStart::new(1, 1)).expect("it fits");
+    restore.park(parked(0, 1, &["/shop"])).expect("it fits");
+    let before = format!("{restore:?}");
+    assert_eq!(format!("{:?}", restore.clone()), before);
+    assert!(before.contains("run_starts: [RunStart"), "{before}");
+    assert_eq!(App::restoring(restore).state(), before);
+}
+
+/// Two branches of a run parked inside another open where a start parts them.
+#[test]
+fn a_run_start_in_a_parked_run_keeps_both_branches() {
+    let mut shop = parked(0, 1, &["/shop", "/shop/sale"]);
+    shop.start_run(RunStart::new(1, 2)).expect("it fits");
+    let mut restore = stack(&["/search"]);
+    restore.park(shop).expect("it fits");
+    let before = format!("{restore:?}");
+    assert_eq!(App::restoring(restore).state(), before);
+}
+
+/// Runs the routes show apart need no start.
+#[test]
+fn a_run_of_another_variant_is_saved_without_a_start() {
+    let app = App::open(&["/settings", "/", "/search"]);
+    assert_eq!(app.saved().run_starts(), []);
+    let app = App::open(&["/settings", "/"]);
+    assert_eq!(app.saved().run_starts(), []);
+}
+
+/// A handle kept after its run left saves the route its `stack` answers.
+#[test]
+fn a_handle_of_a_run_that_left_saves_its_last_route() {
+    let mut app = App::open(&["/about", "/search"]);
+    let tabs = app.seen.tabs.borrow().clone().expect("the handle");
+    assert_eq!(app.router().pop(), Ok(true));
+    app.settle();
+    let saved = tabs.save();
+    assert_eq!(saved.stack(), tabs.stack());
+    assert_eq!(saved.stack().len(), 1);
+}

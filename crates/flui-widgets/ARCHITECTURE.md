@@ -4191,7 +4191,7 @@ dropped, and all of them when the guard redirects the stack.
 
 A run that starts at an entry the one below it continues, which a page dismissed
 from between two runs leaves, is named by a `RunStart`: `LevelRoutes`
-(`src/router/parked.rs`) compares the `RunKey`s of neighbours as it reads a
+(`src/router/level_routes.rs`) compares the `RunKey`s of neighbours as it reads a
 level, and each `OpeningRoute` carries its start through the guard to `runs_for`,
 which mints new runs from that depth on. `hidden_in` and `branched_run` read the
 starts too, so two such runs may show two branches.

@@ -14,7 +14,7 @@ use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
-use super::parked::LevelRoutes;
+use super::level_routes::LevelRoutes;
 use super::placement::OWN_TYPE;
 use super::recheck::Recheck;
 use super::restore::Restore;
@@ -263,10 +263,13 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
 
     fn save(&self) -> Restore<P::Child> {
         let router = self.host.router().upgrade();
-        let (level, above) = router.map_or_else(
-            || (LevelRoutes::empty(), 0),
-            |router| router.level_in(self.run),
-        );
+        let level = router.map(|router| router.level_in(self.run));
+        let (level, above) = level
+            .filter(|(level, _)| !level.is_empty())
+            .unwrap_or_else(|| {
+                let mut routes = self.routes();
+                (LevelRoutes::left(std::mem::take(&mut routes.0)), 0)
+            });
         Restore::saved(level.read(above, &|route| self.child(route).clone()))
     }
 

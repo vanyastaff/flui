@@ -276,11 +276,10 @@ impl<R: Routable> Router<R> {
         })
     }
 
-    /// Open on the stack `restore` holds, bottom to top, in place of the
-    /// floor's: the one [`RouterHandle::stack`] read when the application last
-    /// ran, so Back leads through the same pages it did then, with the stacks of
-    /// the branches not shown, which [`RouterHandle::save`] read. An empty one
-    /// changes nothing.
+    /// Open on what `restore` holds, in place of the floor's stack: what
+    /// [`RouterHandle::save`] read when the application last ran, so Back leads
+    /// through the same pages it did then, and the branches not shown come back
+    /// with their stacks. An empty stack changes nothing.
     ///
     /// Every route becomes a page, bottom to top, without a transition; the
     /// top is the location the router opens at.

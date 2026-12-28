@@ -106,9 +106,9 @@ impl<R: Routable> Restore<R> {
     ///
     /// # Errors
     ///
-    /// A [`RunStartError`]; the rest of the restore stands, and the two runs
-    /// open as one, which shows one branch of a branched variant: the entries of
-    /// another are not opened.
+    /// A [`RunStartError`]; the rest of the restore stands. Two runs with no start
+    /// between them open as one, which shows one branch of a branched variant: the
+    /// entries of another are not opened.
     pub fn start_run(&mut self, start: RunStart) -> Result<(), RunStartError> {
         self.0.start_run(start, 0)
     }
@@ -141,8 +141,9 @@ impl<R: Routable> Restore<R> {
     }
 
     /// Where in the stack a run starts that the routes alone do not show, bottom
-    /// to top. Empty but for an application that dismissed a page from between
-    /// two runs of one variant and prefix.
+    /// to top: a page dismissed from between two runs of one variant and prefix,
+    /// say, leaves them side by side. What is parked is placed by these, so an
+    /// application saves them with it.
     #[must_use]
     pub fn run_starts(&self) -> &[RunStart] {
         &self.0.starts.0
@@ -232,10 +233,14 @@ impl RunStarts {
         }
     }
 
-    /// The depth at which the entry `at` starts a run of its own.
-    pub(super) fn at(&self, at: usize) -> Option<usize> {
-        let place = self.0.binary_search_by_key(&at, |held| held.at).ok()?;
-        Some(self.0[place].depth)
+    /// For each of `count` entries, the depth at which it starts a run of its
+    /// own.
+    pub(super) fn by_place(&self, count: usize) -> Vec<Option<usize>> {
+        let mut starts = vec![None; count];
+        for start in &self.0 {
+            starts[start.at] = Some(start.depth);
+        }
+        starts
     }
 }
 

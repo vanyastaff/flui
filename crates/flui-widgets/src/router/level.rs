@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap;
 use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
-use super::parked::LevelRoutes;
+use super::level_routes::LevelRoutes;
 use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};

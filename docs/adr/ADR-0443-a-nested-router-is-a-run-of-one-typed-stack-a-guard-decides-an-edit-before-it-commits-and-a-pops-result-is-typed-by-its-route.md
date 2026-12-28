@@ -171,7 +171,8 @@ bullet and §5 stand. Of ADR-0262 §6 it supersedes the
 constructor `Router::from_stack` and `RouterError::EmptyStack`: a restore opens over the Router's
 floor (`Router::new(floor, page).restore(Restore::new(stack))`, §5), so a restored stack is never
 the value a refusal falls back to, and an empty one changes nothing instead of failing.
-`RouterHandle::stack`, the application's codec and its fallback stand, and `RouterHandle::save` (§4) reads what is saved; the stack carried is the
+`RouterHandle::stack`, the application's codec and its fallback stand, and `RouterHandle::save` (§4)
+reads what is saved; the stack carried is the
 flat one, nested entries included.
 
 ### §1. `#[nest]` composes a child route type into the parent's path
@@ -592,15 +593,15 @@ impl<R: Routable> RouterHandle<R> { pub fn save(&self) -> Restore<R>; }
   three parts of it.
 
   A **run start** names an entry that is in a run of its own although its variants and prefixes
-  continue those of the entry below: `PageHandle::dismiss` of a page from between two runs leaves
-  them so, each with its shell and its tabs. The routes read as one run then, which shows one
+  continue those of the entry below. `PageHandle::dismiss` of a page from between two runs leaves
+  two so, each with its shell and its tabs. The routes read as one run then, which shows one
   branch and would hide the entries of the other, so the stack alone does not say it. `at` is the
   entry's place and `depth` that of the outermost run it starts; the runs inside start with it.
   `save` lists a start only where the routes do not show one, so a stack saved without starts
   opens as its routes read. Whether a start fits is judged by the entry and the one below it, so
   starts go in in any order; what is parked is placed by the runs they make, so a start after a
-  `park` is refused as `AfterPark`. The start of an entry that another above hides is that of the
-  first entry shown above it.
+  `park` is refused as `AfterPark`. Where another entry above hides the one a start names, the first
+  entry shown above it takes the start over if it is in the run that starts, and it is dropped if not.
 
   A parked run names its branched run by its **parent**, the sequence that holds that run's bottom
   entry, and two numbers: `at`, the index of that entry in the parent, and `depth`, the branched
@@ -1007,7 +1008,8 @@ pub enum PopOutcome { Popped, Refused }
   `ParkedRun::park`), `a_parked_run_fits_the_runs_the_router_opens_on` and
   `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`. Run starts:
   `two_runs_side_by_side_restore_as_two`, `two_runs_side_by_side_in_a_parked_run_restore_as_two`,
-  `a_stack_saved_without_run_starts_opens_as_one_run`, `a_run_start_is_refused_by_kind` and
+  `a_stack_saved_without_run_starts_opens_as_one_run`, `a_run_start_is_refused_by_kind`,
+  `a_run_start_leaves_the_runs_outside_it_whole`, `the_lower_run_ends_where_the_upper_starts` and
   `a_run_starts_with_the_first_entry_the_router_opens`.
 - §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,
