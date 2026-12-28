@@ -15,6 +15,7 @@ use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
 use super::parked::ParkedRoutes;
+use super::placement::OWN_TYPE;
 use super::recheck::Recheck;
 use super::restore::ParkedRun;
 use super::routable::Routable;
@@ -118,9 +119,7 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
         let (parked, above) = self.parked_routes(None);
         let route = |route: &RouteValue| {
             let route = route.downcast_ref::<R>();
-            route
-                .expect("BUG: a Router's entries hold values of its own route type")
-                .clone()
+            route.expect(OWN_TYPE).clone()
         };
         ParkedRoutes::read(parked, above, &route)
     }

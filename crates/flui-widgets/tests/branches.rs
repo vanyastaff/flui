@@ -151,6 +151,7 @@ fn at(location: &str) -> AppRoute {
 struct Seen {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     tabs: RefCell<Option<RouterHandle<TabRoute>>>,
+    library: RefCell<Option<RouterHandle<LibraryRoute>>>,
     /// The handle of the run each page is in, by the prefix of its branch.
     runs: RefCell<BTreeMap<String, RouterHandle<PageRoute>>>,
     /// Each page built, by its branch and its own location.
@@ -355,12 +356,13 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
             }
             TabRoute::Library(_) => {
                 let seen = Rc::clone(seen);
-                Outlet::new(
-                    move |route: &LibraryRoute, _: &dyn BuildContext| match route {
+                Outlet::new(move |route: &LibraryRoute, ctx: &dyn BuildContext| {
+                    *seen.library.borrow_mut() = Router::<LibraryRoute>::of(ctx).ok();
+                    match route {
                         LibraryRoute::Detail => SizedBox::new(10.0, 10.0).boxed(),
                         LibraryRoute::Shelves(_) => sections(&seen, ""),
-                    },
-                )
+                    }
+                })
                 .boxed()
             }
         }
@@ -381,7 +383,13 @@ impl App {
 
     /// [`open`](Self::open) with what `restore` holds.
     fn restoring(restore: Restore<AppRoute>) -> Self {
-        let seen = Rc::new(Seen::default());
+        Self::opening(restore, Seen::default())
+    }
+
+    /// [`restoring`](Self::restoring), with a guard that answers as `seen` says
+    /// from the start.
+    fn opening(restore: Restore<AppRoute>, seen: Seen) -> Self {
+        let seen = Rc::new(seen);
         seen.keeps.set(KEEPS.get());
         let (built, asked) = (Rc::clone(&seen), Rc::clone(&seen));
         let router = Router::new(at("/"), move |route: &AppRoute, ctx: &dyn BuildContext| {

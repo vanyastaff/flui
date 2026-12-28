@@ -4160,11 +4160,12 @@ A restored stack brings the parked runs of its branched runs
 (`src/router/restore.rs`). `attach` checks one against its parent, the stack or
 the parked run it is inside, before it is kept: what it names is untrusted
 input. Each route carries its index in the restored sequence through the guard
-(`OpeningRoute`), and `park_opening` (`src/router/opening.rs`) holds a run under
-the `RunKey` its branched run has now, found by any entry of that run still
-there. A run whose branched run lost every entry is dropped, and the guard is
-asked about a parked one only when it comes back or by a `recheck`.
-
+(`OpeningRoute`). `admit_parked` (`src/router/opening.rs`) then asks the guard
+about each parked run, before any page is built, since `Branches` builds the
+pages of the branches it hides, and cuts it as `recheck` does. `park_opening`
+holds what is left under the `RunKey` its branched run has now, found by any
+entry of that run still there. A run whose branched run lost every entry is
+dropped, and all of them when the guard redirects the stack.
 **Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
 `an_empty_restore_changes_nothing` (`tests/router.rs`), and
@@ -4172,6 +4173,8 @@ asked about a parked one only when it comes back or by a `recheck`.
 `router_and_widgets_app`. Parked runs: `parked_runs_restore`,
 `parked_runs_inside_a_parked_run_restore`,
 `a_restored_parked_run_is_refused_by_kind`,
+`a_parked_run_fits_the_runs_the_router_opens_on`,
+`a_restored_parked_run_is_cut_before_a_page_of_it_is_built`,
 `a_restored_parked_run_is_guarded_as_it_comes_back` and
 `a_restored_parked_run_leaves_with_its_branched_run`
 (`tests/branches/restored.rs`).

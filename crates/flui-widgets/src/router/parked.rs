@@ -91,21 +91,9 @@ fn parts_at(value: &dyn NestedValue, other: &dyn NestedValue) -> Option<usize> {
 /// page at `/`, say, which may be a branch of its own.
 pub(super) fn of_one_branch<R: Routable, T: Borrow<R>>(stack: Vec<T>) -> Vec<T> {
     let mut stack = RetiredValues(stack);
-    if !stack
-        .0
-        .iter()
-        .any(|route| is_branched(Borrow::<R>::borrow(route)))
-    {
+    let hidden = hidden_in::<R, T>(&stack.0);
+    if !hidden.contains(&true) {
         return std::mem::take(&mut stack.0);
-    }
-    let mut hidden = vec![false; stack.0.len()];
-    let mut above: Option<&R> = None;
-    for (route, hidden) in stack.0.iter().zip(&mut hidden).rev() {
-        let route: &R = route.borrow();
-        *hidden = above.is_some_and(|above| parts_at(route, above).is_some());
-        if !*hidden {
-            above = Some(route);
-        }
     }
     let mut hidden = hidden.into_iter();
     let (left, kept) = std::mem::take(&mut stack.0)
@@ -115,6 +103,27 @@ pub(super) fn of_one_branch<R: Routable, T: Borrow<R>>(stack: Vec<T>) -> Vec<T> 
     drop(RetiredValues::<T>(left));
     let mut kept = kept;
     std::mem::take(&mut kept.0)
+}
+
+/// Which entries of `stack` [`of_one_branch`] takes out. Empty when no entry is
+/// of a branched variant.
+fn hidden_in<R: Routable, T: Borrow<R>>(stack: &[T]) -> Vec<bool> {
+    if !stack
+        .iter()
+        .any(|route| is_branched(Borrow::<R>::borrow(route)))
+    {
+        return Vec::new();
+    }
+    let mut hidden = vec![false; stack.len()];
+    let mut above: Option<&R> = None;
+    for (route, hidden) in stack.iter().zip(&mut hidden).rev() {
+        let route: &R = route.borrow();
+        *hidden = above.is_some_and(|above| parts_at(route, above).is_some());
+        if !*hidden {
+            above = Some(route);
+        }
+    }
+    hidden
 }
 
 /// How many of the runs of `near` an entry for `route` is of the same variants
@@ -479,7 +488,9 @@ pub(super) fn in_one_run<R: Routable>(route: &R, other: &R, depth: usize) -> boo
 }
 
 /// Where in `routes`, bottom to top, the run of a branched variant at `depth`
-/// is whose bottom entry is the one `at`. `None` when none starts there.
+/// is whose bottom entry is the one `at`, as a Router that opens on them
+/// places it: without the entries [`of_one_branch`] takes out, which the
+/// answer may span. `None` when none starts there.
 pub(super) fn branched_run<R: Routable>(
     routes: &[R],
     at: usize,
@@ -487,11 +498,13 @@ pub(super) fn branched_run<R: Routable>(
 ) -> Option<Range<usize>> {
     let bottom = routes.get(at)?;
     branch_of(bottom, depth.checked_sub(1)?)?;
-    let starts = at == 0 || !in_one_run(&routes[at - 1], bottom, depth);
-    let above = || routes[at + 1..].iter();
+    let hidden = hidden_in::<R, R>(routes);
+    let shown = |places: Range<usize>| places.filter(|place| !hidden[*place]);
+    let in_run = |place: &usize| in_one_run(&routes[*place], bottom, depth);
+    let starts = !hidden[at] && !shown(0..at).next_back().is_some_and(|below| in_run(&below));
     starts.then(|| {
-        let held = above().take_while(|route| in_one_run(*route, bottom, depth));
-        at..at + 1 + held.count()
+        let above = shown(at + 1..routes.len()).take_while(in_run);
+        at..above.last().unwrap_or(at) + 1
     })
 }
 

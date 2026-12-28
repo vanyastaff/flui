@@ -579,9 +579,15 @@ impl<R: Routable> RouterHandle<R> { pub fn parked(&self) -> Vec<ParkedRun<R>>; }
   refusal costs one typed error, the rest of the restore stands, and a parked run that
   `Restore::park` refuses takes the runs parked inside it with it. The branch rules make
   `BRANCHES − 1` parked runs per branched run, at each level, the most a restore can attach, the
-  bound a running Router holds. A restored parked run is guarded when it comes back, as any parked
-  run is, and dropped with its branched run, the runs parked inside it included, if the mount's
-  guard pass cuts the stack below that run's bottom entry. `RouterHandle::parked` answers the same
+  bound a running Router holds. The rules are read on the entries the Router opens: an entry
+  that one above it hides, of another branch of one branched run, is not opened and starts no
+  run. The guard is asked about the entries of each restored parked run as the Router opens,
+  after those of the stack and with the cause `Restore`, an outer run before those inside it,
+  since `Branches` builds their pages in the first frame. A run is cut below the first entry it
+  does not admit, a redirect counting as a refusal, as in `recheck`, and one with none left is
+  dropped. A restored parked run is dropped with its branched run, the runs parked inside it
+  included, if the mount's guard pass admits no entry of that run or redirects the stack.
+  `RouterHandle::parked` answers the same
   tree, with each top-level `at` taken from the current flat stack and each nested `at` from its
   parent's entries, so a stored restore point round-trips.
 
@@ -964,7 +970,8 @@ pub enum PopOutcome { Popped, Refused }
   `Restore::park`: `parked_runs_restore`, `parked_runs_inside_a_parked_run_restore` and
   `a_restored_parked_run_is_refused_by_kind` (rows: no branched run at `at`, no entry, mixed
   variants, the active branch, a branch parked twice; each attached by `Restore::park` and by
-  `ParkedRun::park`).
+  `ParkedRun::park`), `a_parked_run_fits_the_runs_the_router_opens_on` and
+  `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`.
 - §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,
   `a_go_redirect_guards_each_entry_its_target_adds`,

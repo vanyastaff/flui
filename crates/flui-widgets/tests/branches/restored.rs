@@ -47,8 +47,12 @@ fn parked_runs_restore() {
         let mut reopened = App::restoring(app.saved());
         assert_eq!(reopened.state(), app.state());
         assert_eq!(reopened.stack(), ["/about", "/search", "/search/item/2"]);
+        // `Branches` keeps the pages of every tab, those restored included.
+        let mounted = reopened.seen.mounted.borrow().contains_key("feed/item/1");
+        assert_eq!(mounted, keeps);
         reopened.push("/");
         assert_eq!(reopened.stack(), ["/about", "/", "/item/1"]);
+        assert_eq!(reopened.current(), ["feed/item/1"]);
         app.push("/");
         assert_eq!(reopened.state(), app.state());
         KEEPS.set(false);
@@ -217,4 +221,147 @@ fn a_restored_parked_run_leaves_with_its_branched_run() {
     };
     assert_eq!(open("/search/item/2"), 1);
     assert_eq!(open("/search"), 0);
+}
+
+/// `Branches` builds the pages of a tab it does not show, so what is parked is
+/// guarded before the first frame.
+#[test]
+fn a_restored_parked_run_is_cut_before_a_page_of_it_is_built() {
+    // What the guard refuses, or redirects, and what is parked then.
+    let cases = [
+        ("/item/1", r#"[["/"], ["/shop", "/shop/item/3"]]"#, 1),
+        ("/", r#"[["/shop", "/shop/item/3"]]"#, 1),
+        (
+            "/shop/sale",
+            r#"[["/", "/item/1", "/item/2"], ["/shop", "/shop/item/3"]]"#,
+            0,
+        ),
+        ("/shop", r#"[["/", "/item/1", "/item/2"]]"#, 0),
+    ];
+    for (refused, left, inside) in cases {
+        for (keeps, redirects) in [(false, false), (true, false), (true, true)] {
+            KEEPS.set(keeps);
+            let mut restore = stack(&["/search"]);
+            let feed = parked(0, 1, &["/", "/item/1", "/item/2"]);
+            restore.park(feed).expect("it fits");
+            let mut shop = parked(0, 1, &["/shop", "/shop/item/3"]);
+            shop.park(parked(0, 2, &["/shop/sale"])).expect("it fits");
+            restore.park(shop).expect("it fits");
+            let seen = Seen::default();
+            seen.refuses.borrow_mut().push(refused);
+            seen.redirects.set(redirects);
+            let app = App::opening(restore, seen);
+            KEEPS.set(false);
+
+            let case = format!("{refused}, kept: {keeps}, redirected: {redirects}");
+            assert_eq!(app.stack(), ["/search"], "{case}");
+            let runs = app.router().parked();
+            let paths = |run: &ParkedRun<AppRoute>| -> Vec<String> {
+                let entries = run.entries().iter();
+                entries.map(|it| it.to_path().to_string()).collect()
+            };
+            let parked: Vec<_> = runs.iter().map(paths).collect();
+            assert_eq!(format!("{parked:?}"), left, "{case}");
+            let shops = runs.iter().map(|run| run.parked().len()).sum::<usize>();
+            assert_eq!(shops, inside, "{case}");
+            let page = match refused {
+                "/" => "feed/",
+                "/shop" => "new/",
+                "/shop/sale" => "sale/",
+                _ => "feed/item/1",
+            };
+            assert!(!app.seen.pages.borrow().contains_key(page), "{case}");
+        }
+    }
+}
+
+/// Entries that one above them hides are not opened, so what is parked is
+/// checked against the runs without them.
+#[test]
+fn a_parked_run_fits_the_runs_the_router_opens_on() {
+    use ParkedRunError::{ActiveBranch, NoBranchedRun};
+    let sale = &["/shop/sale"][..];
+    let mut restore = stack(&["/shop", "/search", "/shop/item/1"]);
+    for hidden in [1, 2] {
+        let refused = NoBranchedRun {
+            at: hidden,
+            depth: 2,
+        };
+        assert_eq!(restore.park(parked(hidden, 2, sale)), Err(refused));
+    }
+    restore.park(parked(0, 2, sale)).expect("the one shop");
+    let app = App::restoring(restore);
+    assert_eq!(app.stack(), ["/shop", "/shop/item/1"]);
+    assert_eq!(app.router().parked().len(), 1);
+    let _fits = app.saved();
+
+    let mut restore = stack(&["/shop", "/shop/sale", "/search", "/shop/item/1"]);
+    assert_eq!(
+        restore.park(parked(0, 2, &["/shop/item/9"])),
+        Err(ActiveBranch { branch: 0 })
+    );
+    // The branch shown is that of the run's top entry.
+    let mut restore = stack(&["/team/1", "/team/1/sale", "/about"]);
+    assert_eq!(
+        restore.park(parked(1, 2, &["/team/1/sale/item/1"])),
+        Err(ActiveBranch { branch: 1 })
+    );
+    restore.park(parked(1, 2, &["/team/1"])).expect("it fits");
+}
+
+/// A branch is parked once for each run it is a branch of.
+#[test]
+fn one_branch_parks_in_two_runs() {
+    let mut restore = stack(&["/search", "/about", "/shop"]);
+    restore.park(parked(0, 1, &["/"])).expect("the lower tabs");
+    restore.park(parked(2, 1, &["/"])).expect("the upper tabs");
+    // The search is the tabs' branch 1, and the sale the shop's.
+    restore.park(parked(2, 1, &["/search"])).expect("it fits");
+    restore
+        .park(parked(2, 2, &["/shop/sale"]))
+        .expect("it fits");
+    let before = format!("{restore:?}");
+    let app = App::restoring(restore);
+    assert_eq!(app.state(), before);
+}
+
+/// Of a parked run too, the entries that one above them hides do not open.
+#[test]
+fn a_restored_parked_run_opens_one_branch_of_each_run_inside_it() {
+    let mut restore = stack(&["/search"]);
+    let shop = parked(0, 1, &["/shop", "/shop/sale"]);
+    restore.park(shop).expect("it fits");
+    let app = App::restoring(restore);
+    assert_eq!(app.router().parked()[0].entries(), [at("/shop/sale")]);
+}
+
+/// The guard may leave out the bottom entry a parked run is attached by.
+#[test]
+fn a_restored_parked_run_stays_with_what_is_left_of_its_branched_run() {
+    let mut restore = stack(&["/", "/item/1"]);
+    restore.park(parked(0, 1, &["/search"])).expect("it fits");
+    let seen = Seen::default();
+    seen.refuses.borrow_mut().push("/");
+    let app = App::opening(restore, seen);
+    assert_eq!(app.stack(), ["/item/1"]);
+    let runs = app.router().parked();
+    assert_eq!((runs.len(), runs[0].at()), (1, 0));
+    assert_eq!(runs[0].entries(), [at("/search")]);
+}
+
+/// A handle of a run that is itself parked reads what is parked inside it.
+#[test]
+fn a_handle_of_a_parked_run_reads_what_is_parked_in_it() {
+    let mut app = App::open(&["/library"]);
+    app.push("/library/sale");
+    let library = app.seen.library.borrow().clone().expect("the handle");
+    let read = |library: &RouterHandle<LibraryRoute>| {
+        let runs = library.parked();
+        assert_eq!(runs.len(), 1);
+        (runs[0].at(), runs[0].depth(), runs[0].entries().to_vec())
+    };
+    let shown = read(&library);
+    assert_eq!((shown.0, shown.1, shown.2.len()), (0, 1, 1));
+    app.push("/search");
+    assert_eq!(read(&library), shown);
 }

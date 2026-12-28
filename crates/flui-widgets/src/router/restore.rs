@@ -46,11 +46,16 @@ impl<R: Routable> Restore<R> {
 
     /// Attach the stack of a branch that is not shown to the run of a
     /// `#[nest("…", branches)]` variant whose bottom entry is
-    /// `stack[run.at()]`, with what is parked inside it.
+    /// `stack[run.at()]`, with what is parked inside it. An entry the Router
+    /// does not open, since one above it is of another branch of its run, is
+    /// the bottom of none.
     ///
-    /// The guard is not asked about it as the router opens but when the branch
-    /// comes back, or by a [`recheck`](super::RouterHandle::recheck). It is
-    /// dropped if the guard leaves nothing of the run it is attached to.
+    /// The guard is asked about these entries as the router opens, once it has
+    /// admitted the stack, and a run is cut below the first it does not admit.
+    /// It is asked again as the branch comes back, and by a
+    /// [`recheck`](super::RouterHandle::recheck). A run leaves with the branched
+    /// run it is attached to: when the guard admits no entry of that one, and
+    /// when it redirects the stack, which opens elsewhere.
     ///
     /// # Errors
     ///

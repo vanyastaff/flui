@@ -6,6 +6,7 @@ use std::borrow::Borrow;
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::guard::NavigationCause;
 use super::parked::{Parked, branched_run, of_one_branch};
 use super::placement::StartedRuns;
 use super::restore::ParkedRun;
@@ -18,6 +19,13 @@ use crate::support::retirement::RetiredValues;
 pub(super) struct OpeningRoute<R> {
     pub(super) route: R,
     pub(super) at: Option<usize>,
+}
+
+impl<R> OpeningRoute<R> {
+    /// Whether it was restored from one of the places `holds`.
+    fn stood_in(&self, holds: &Range<usize>) -> bool {
+        self.at.is_some_and(|at| holds.contains(&at))
+    }
 }
 
 impl<R> Borrow<R> for OpeningRoute<R> {
@@ -90,9 +98,55 @@ impl<R: Routable> Opening<R> {
 pub(super) type OpenedEntry<R> = (Option<usize>, RouterEntry<R>);
 
 impl<R: Routable> RouterShared<R> {
-    /// Hold each of `runs`, those parked inside them included, in the branched
-    /// run that `opened`, entries on the stack or parked, holds it in. One whose
-    /// branched run the guard left nothing of is dropped.
+    /// Of `runs`, those whose branched run holds one of `opened`, the entries
+    /// the guard admitted, each cut below the first of its own it does not:
+    /// `Branches` builds the pages of what is parked with those shown. A run
+    /// left with no entry is dropped, with those inside it. A redirect cuts as
+    /// a refusal does: nobody is at a parked location.
+    pub(super) fn admit_parked(
+        &self,
+        mut runs: RetiredValues<OpeningRun<R>>,
+        opened: &[OpeningRoute<R>],
+    ) -> RetiredValues<OpeningRun<R>> {
+        let mut admitted = RetiredValues(Vec::new());
+        let mut waiting = RetiredValues(std::mem::take(&mut runs.0));
+        waiting.0.reverse();
+        while let Some(run) = waiting.0.pop() {
+            let OpeningRun {
+                holds,
+                depth,
+                opening: Opening { mut routes, parked },
+            } = run;
+            if !opened.iter().any(|route| route.stood_in(&holds)) {
+                continue;
+            }
+            // One branch of each branched run inside it is the one it shows.
+            let mut routes = RetiredValues(of_one_branch::<R, _>(std::mem::take(&mut routes.0)));
+            let stopped = self.guard().and_then(|guard| {
+                let asked = routes.0.iter().map(|opening| &opening.route);
+                self.decide(&guard, None, asked, NavigationCause::Restore)
+            });
+            if let Some(stopped) = stopped {
+                let refused = RetiredValues(routes.0.split_off(stopped.at));
+                drop(stopped);
+                drop(refused);
+            }
+            if routes.0.is_empty() {
+                continue;
+            }
+            let parked = self.admit_parked(parked, &routes.0);
+            admitted.0.push(OpeningRun {
+                holds,
+                depth,
+                opening: Opening { routes, parked },
+            });
+        }
+        admitted
+    }
+
+    /// Hold each of `runs`, [admitted](Self::admit_parked), those parked inside
+    /// them included, in the branched run that `opened`, entries on the stack or
+    /// parked, holds it in.
     pub(super) fn park_opening(
         &self,
         mut runs: RetiredValues<OpeningRun<R>>,
@@ -108,8 +162,6 @@ impl<R: Routable> RouterShared<R> {
                 continue;
             };
             let Opening { mut routes, parked } = run.opening;
-            // One branch of each branched run inside it is the one it shows.
-            let mut routes = RetiredValues(of_one_branch::<R, _>(std::mem::take(&mut routes.0)));
             let mut entries: Vec<OpenedEntry<R>> = Vec::with_capacity(routes.0.len());
             for OpeningRoute { route, at } in std::mem::take(&mut routes.0) {
                 let below = entries.last().map(|(_, below)| below);

@@ -31,7 +31,7 @@ use super::handle::{RouterError, RouterHandle};
 use super::level::{LevelHost, RootLevel, RouteValue};
 use super::opening::{OpenedEntry, Opening, OpeningRoute};
 use super::parked::Parked;
-use super::placement::{EntryPage, Follows, StartedRuns, entry_page};
+use super::placement::{EntryPage, Follows, OWN_TYPE, StartedRuns, entry_page};
 use super::restore::Restore;
 use super::routable::Routable;
 use super::run::{EntryKey, EntryRoute, Keys, RunKey, RunPath, RunRecord, Shown};
@@ -278,13 +278,16 @@ impl<R: Routable> Router<R> {
 
     /// Open on the stack `restore` holds, bottom to top, in place of the
     /// floor's: the one [`RouterHandle::stack`] read when the application last
-    /// ran, so Back leads through the same pages it did then. An empty one
+    /// ran, so Back leads through the same pages it did then, with the stacks of
+    /// the branches not shown, which [`RouterHandle::parked`] read. An empty one
     /// changes nothing.
     ///
     /// Every route becomes a page, bottom to top, without a transition; the
     /// top is the location the router opens at.
     ///
     /// The cost grows with the stack: the first frame builds all `N` pages,
+    /// those of the branches [`Branches`](super::Branches) keeps mounted
+    /// included,
     /// and every covered page then stays mounted with its state, since a
     /// router's pages keep their state while covered
     /// ([`PageRoute::maintain_state`](crate::PageRoute::maintain_state)). An application that saves deep
@@ -552,10 +555,13 @@ impl<R: Routable> StatefulView for Router<R> {
             slot,
             Some((ctx.signal(0_u64), ctx.writer_source())),
         );
-        let routes = std::mem::take(&mut state.opening.routes.0);
+        let given = std::mem::replace(&mut state.opening, Opening::unrestored(Vec::new()));
+        let Opening { mut routes, parked } = given;
+        let routes = std::mem::take(&mut routes.0);
         state.opening.routes.0 = state
             .shared
             .admit_opening(routes, cause, || stack_of(&**self.floor));
+        state.opening.parked = state.shared.admit_parked(parked, &state.opening.routes.0);
         if let Some(path) = unknown {
             state.report_unopened(path, ctx.post_frame_handle());
         }
@@ -1247,18 +1253,14 @@ impl<R: Routable> RouterShared<R> {
             move |ctx| {
                 let page = builder.borrow().clone();
                 let current = for_build.show();
-                page(
-                    host.value(&*current)
-                        .expect("BUG: a Router's entries hold values of its own route type"),
-                    ctx,
-                )
+                page(host.value(&*current).expect(OWN_TYPE), ctx)
             },
             route.to_path().as_str(),
             move || {
                 let current = for_label.route();
                 label_host
                     .value(&*current)
-                    .expect("BUG: a Router's entries hold values of its own route type")
+                    .expect(OWN_TYPE)
                     .semantics_label()
             },
             &self.transitions,
