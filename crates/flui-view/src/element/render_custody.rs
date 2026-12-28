@@ -343,10 +343,8 @@ fn push_any(
     }
 }
 
-/// Hands the live render object to the update of the element's [`RenderView`], as [`push`] does.
-///
-/// What a [`ConfiguredView`](crate::ConfiguredView) replaced is dropped last, with the object
-/// back in its slot, its impact applied and no borrow held.
+/// Hands the live render object to the update of the element's [`RenderView`], as [`push_lent`]
+/// does.
 pub(crate) fn push_view<V, A>(
     render_id: RenderId,
     core: &ElementCore<V, A>,
@@ -355,10 +353,29 @@ pub(crate) fn push_view<V, A>(
     V: RenderView,
     A: ElementArity,
 {
+    push_lent(render_id, core, owner, |apply| {
+        core.view().lend_update(apply);
+    });
+}
+
+/// Hands the live render object to the update that `lend` lends, as [`push`] does.
+///
+/// What the update of a configuration replaced is held by `lend` and dropped last, with the object
+/// back in its slot, its impact applied and no borrow held.
+pub(crate) fn push_lent<V, A, R>(
+    render_id: RenderId,
+    core: &ElementCore<V, A>,
+    owner: &mut crate::ElementOwner<'_>,
+    lend: impl FnOnce(&mut dyn FnMut(&mut RenderUpdate<'_, R>)),
+) where
+    V: Clone + 'static,
+    A: ElementArity,
+    R: 'static,
+{
     let mut updated = false;
     let mut caught = FirstPanic::new();
     caught.contain(|| {
-        core.view().lend_update(&mut |update| {
+        lend(&mut |update| {
             push(render_id, core, owner, |ctx, render_object| {
                 update(ctx, render_object)
             });
@@ -370,7 +387,7 @@ pub(crate) fn push_view<V, A>(
     }
 }
 
-/// The failure half of [`push_view`], compiled once. A failed update goes on, staged by [`push`].
+/// The failure half of [`push_lent`], compiled once. A failed update goes on, staged by [`push`].
 /// After a complete one a replaced value panicked in its `Drop`: that is recorded, and the
 /// element stays, configured by its new view.
 #[inline(never)]

@@ -724,7 +724,9 @@ impl<'a> RenderObjectContext<'a> {
 // ============================================================================
 
 /// The update of a render object of type `R`, as an element runs it.
-pub(crate) type RenderUpdate<'a, R> =
+///
+/// [`RenderViewState::lend_update`](crate::RenderViewState::lend_update) hands it over.
+pub type RenderUpdate<'a, R> =
     dyn FnMut(&RenderObjectContext<'_>, &mut R) -> flui_rendering::RenderUpdateImpact + 'a;
 
 /// A View that creates a RenderObject for layout and painting.
