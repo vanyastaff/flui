@@ -116,7 +116,7 @@ field. It carries four independent `(rx, ry)` corners and draws five forms:
   does not nest is the path of their difference, and so is one whose hole has such an arc and is
   under two device pixels on both axes;
 - the band of a border whose sides differ, each side in its colour
-  ([ADR-0559](ADR-0559-a-border-whose-sides-differ-is-one-band-and-each-pixel-takes-the-colour-of-its-nearest-side.md)).
+  ([ADR-0561](ADR-0561-a-border-whose-sides-differ-is-one-band-and-each-pixel-takes-the-colour-of-its-nearest-side.md)).
 
 A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
 off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart is drawn as a
