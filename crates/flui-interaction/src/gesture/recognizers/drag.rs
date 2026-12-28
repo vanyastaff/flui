@@ -65,6 +65,8 @@ pub struct DragDownDetails {
     /// The input sequence the binding minted at this Down; `None` in an
     /// arena no binding drives.
     pub sequence: Option<flui_foundation::InputSequenceId>,
+    /// The press of the contact, as its host names it; `None` where none did.
+    pub press: Option<flui_foundation::PressId>,
 }
 /// Details about an accepted drag.
 #[derive(Debug, Clone)]
@@ -82,6 +84,8 @@ pub struct DragStartDetails {
     /// binding minted at its Down; `None` in an arena no binding drives. A
     /// scroll consumer names its deltas by it (ADR-0209 §1).
     pub sequence: Option<flui_foundation::InputSequenceId>,
+    /// The press of the contact, as its host names it; `None` where none did.
+    pub press: Option<flui_foundation::PressId>,
     /// Event-clock instant at acceptance.
     pub timestamp: Instant,
 }
@@ -152,6 +156,8 @@ pub struct DragEndDetails {
     pub global_position: Offset<f64>,
     /// Final receiving-node position.
     pub local_position: Offset<f64>,
+    /// The press of the contact that ended the drag, as its host names it; `None` where none did.
+    pub press: Option<flui_foundation::PressId>,
     /// Exact axis component, or the vector magnitude for a free drag.
     /// An unrepresentable free-drag magnitude uses the finite scalar ceiling
     /// `f64::MAX`; the raw vector components remain available in [`Self::velocity`].
@@ -666,6 +672,7 @@ impl DragGestureRecognizer {
                 kind: snapshot.kind,
                 device: snapshot.device,
                 sequence: snapshot.sequence,
+                press: snapshot.press,
                 timestamp: state.last_time,
             };
             let delta = self.project_delta(state.last_position - snapshot.local);
@@ -882,6 +889,7 @@ impl DragGestureRecognizer {
                         .clamp(f64::MIN, f64::MAX),
                     fling_velocity,
                     global_fling_velocity,
+                    press: snapshot.press,
                 });
             });
         } else {
@@ -1015,10 +1023,8 @@ impl GestureRecognizer for DragGestureRecognizer {
         if previous.is_none() {
             self.active.set(Some(id));
         }
-        let sequence = tracked
-            .contact
-            .current()
-            .and_then(|snapshot| snapshot.sequence);
+        let snapshot = tracked.contact.current();
+        let (sequence, press) = snapshot.map_or((None, None), |held| (held.sequence, held.press));
         invoke_callback(
             self.callbacks.on_down.clone(),
             || {},
@@ -1029,6 +1035,7 @@ impl GestureRecognizer for DragGestureRecognizer {
                     kind: down.pointer.kind,
                     device: down.pointer.device,
                     sequence,
+                    press,
                 });
             },
         );

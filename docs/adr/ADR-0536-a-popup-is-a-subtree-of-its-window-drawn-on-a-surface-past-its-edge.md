@@ -198,14 +198,14 @@ hands placement to the system.
    application grabs at a time, whatever window it is of: Wayland ends the connection for a second grab
    that is not of the first one's popup. A popup shown again after its page had no area names no press,
    since the compositor answered that one. A menu opened by no press (a timer, a screen reader's
-   action) does not grab. A tap, a double tap, a long press and a pointer event name their press. A
+   action) does not grab. A tap, a double tap, a long press, the start and the end of a drag, a tap
+   of several fingers (its first contact), a tap a `TapRegion` hears and a pointer event name their press. A
    key is a press too: the host names it as it goes down (`KeyEvent::press`), and its repeats and its
    release name the same one, since a menu opens at either end; the runtime holds it as the press
    answered while the focus is told of the key. The window system knows it by the key-down, and by its
    release from then on, since Weston gives the seat for the newest event of a keyboard alone. A key an
    input method made up is of no press; one it kept whole and makes up later, with no button pressed
-   between, is taken for the key it kept. The end of a drag, a tap of several fingers and a tap a
-   `TapRegion` hears are to be named as well. On Wayland a menu opened while the one before it
+   between, is taken for the key it kept. On Wayland a menu opened while the one before it
    still leaves does not grab; on X11, where a client may take over a grab of its own, the newer menu
    takes it, and the older has it back as that one goes. A menu whose grab the X server refuses is
    dismissed (item 9), since nothing would tell it
@@ -294,7 +294,8 @@ hands placement to the system.
   `a_resized_window_dismisses_its_menus`, `a_popup_opened_while_minimized_is_shown_on_return`,
   `a_popup_follows_the_monitors_around_its_window`, `a_window_minimized_and_back_dismisses_its_popups`,
   `a_page_kept_inside_its_window_opens_no_popup`,
-  `a_menu_names_the_press_that_opened_it`, `a_menu_names_the_key_that_opened_it`, `a_grown_page_asks_for_its_new_size` and
+  `a_menu_names_the_press_that_opened_it`, `a_menu_names_the_key_that_opened_it`,
+  `a_menu_names_the_gesture_that_opened_it`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
 - `flui-widgets`, over a headless host that places as a compositor does:
