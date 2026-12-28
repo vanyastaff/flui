@@ -1,0 +1,49 @@
+error[E0277]: the trait bound `IndexBand: KeyRegion<Signed>` is not satisfied
+ --> tests/compile_fail/a_lazy_key_is_of_this_crate.rs:9:19
+  |
+9 |     type Region = IndexBand;
+  |                   ^^^^^^^^^ the trait `KeyRegion<Signed>` is not implemented for `IndexBand`
+  |
+help: the trait `KeyRegion<Signed>` is not implemented for `IndexBand`
+      but trait `KeyRegion<usize>` is implemented for it
+ --> src/lazy.rs
+  |
+  | impl KeyRegion<usize> for IndexBand {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `usize`, found `Signed`
+note: required by a bound in `flui_rendering::lazy::LazyKey::Region`
+ --> src/lazy.rs
+  |
+  | pub trait LazyKey: Copy + Ord + fmt::Debug + sealed::Sealed + 'static {
+  |     /// The set of keys a layout pass keeps built.
+  |     type Region: KeyRegion<Self>;
+  |                  ^^^^^^^^^^^^^^^ required by this bound in `LazyKey::Region`
+
+error[E0277]: the trait bound `Signed: lazy::sealed::Sealed` is not satisfied
+ --> tests/compile_fail/a_lazy_key_is_of_this_crate.rs:8:18
+  |
+8 | impl LazyKey for Signed {
+  |                  ^^^^^^ unsatisfied trait bound
+  |
+help: the trait `lazy::sealed::Sealed` is not implemented for `Signed`
+ --> tests/compile_fail/a_lazy_key_is_of_this_crate.rs:6:1
+  |
+6 | struct Signed(i64);
+  | ^^^^^^^^^^^^^
+  = note: `Signed` implements similarly named trait `unicode_width::private::Sealed`, but not `lazy::sealed::Sealed`
+help: the following other types implement trait `lazy::sealed::Sealed`
+ --> src/lazy.rs
+  |
+  |     impl Sealed for usize {}
+  |     ^^^^^^^^^^^^^^^^^^^^^ `usize`
+  |     impl Sealed for super::CellIndex {}
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `CellIndex`
+note: required by a bound in `LazyKey`
+ --> src/lazy.rs
+  |
+  | pub trait LazyKey: Copy + Ord + fmt::Debug + sealed::Sealed + 'static {
+  |                                              ^^^^^^^^^^^^^^ required by this bound in `LazyKey`
+  = note: `LazyKey` is a "sealed trait", because to implement it you also need to implement `flui_rendering::lazy::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+  = help: the following types implement the trait:
+            usize
+            flui_rendering::lazy::CellIndex

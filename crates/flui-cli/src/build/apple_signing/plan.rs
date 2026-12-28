@@ -614,10 +614,11 @@ impl Plan {
 
     /// The name of the entitlements file of `bundle`: `<Name>.entitlements`.
     fn entitlements_file_name(bundle: &Path) -> String {
-        let stem = bundle.file_stem().map_or_else(
-            || std::borrow::Cow::Borrowed("bundle"),
-            |stem| stem.to_string_lossy(),
-        );
+        let stem = bundle
+            .file_stem()
+            .map_or(std::borrow::Cow::Borrowed("bundle"), |stem| {
+                stem.to_string_lossy()
+            });
         format!("{stem}.entitlements")
     }
 

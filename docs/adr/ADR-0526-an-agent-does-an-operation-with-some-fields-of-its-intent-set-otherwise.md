@@ -140,7 +140,7 @@ only text.
 - **Kept by the declared action.** The form is a part of the handler the custom action names in `SemanticsConfiguration` and goes
   with it through a merge. A read takes the form from the state it takes the label from, delivered or not yet flushed, so the two
   never disagree. A label stays the identity: two commands of one label are `ambiguous` as today.
-- **Compared where the action is.** `RenderSemanticsAnnotations::set_custom_actions` says that the description did not change when
+- **Compared where the action is.** `RenderSemanticsAnnotations` says that the description did not change when
   label, handler and gate are the same; a handler is the same when what it runs and what it takes are, so a rebuild that changes no
   form changes nothing after it.
 

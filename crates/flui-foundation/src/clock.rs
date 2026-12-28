@@ -98,6 +98,12 @@ impl ManualClock {
     }
 
     /// Move the virtual timeline forward by `dt`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the elapsed time overflows [`Duration`]. A later
+    /// [`now`](MonotonicClock::now) also panics once the epoch plus the
+    /// elapsed time overflows [`Instant`].
     pub fn advance(&self, dt: Duration) {
         *self.elapsed_guard() += dt;
     }

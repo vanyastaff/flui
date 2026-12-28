@@ -64,7 +64,7 @@ pub(super) fn quarter_turn_backdrops_match_baked_axes(renderer: &HeadlessRendere
             "public rotation_z({angle}) differs at {mismatch:?}"
         );
     }
-    // Any other turn draws the kernel that bounds the turned one, and the
+    // Any other turn draws the turned kernel itself, and the
     // smallest one draws all but what no turn does.
     let skewed = Matrix4::translation(32.0, 32.0, 0.0)
         * Matrix4::rotation_z(0.01)

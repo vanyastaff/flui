@@ -559,8 +559,8 @@ impl Walk<'_> {
                 );
             }
             // The subtree is drawn on a mesh of a scene, not in this space: what it paints has
-            // no backdrop here to read (ADR-0438).
-            Layer::MeshSurface(_) => return None,
+            // no backdrop here to read (ADR-0438), and a popup's on another surface (ADR-0536 §5).
+            Layer::MeshSurface(_) | Layer::Popup(_) => return None,
             Layer::Follower(_) => {
                 let transform = self.version.follower_transform(at)?;
                 inner.transform = scope.transform * transform;
@@ -852,8 +852,7 @@ impl Walk<'_> {
     }
 
     /// A shadow of `silhouette`, in the space `transform` maps from, whose blur reaches `spread`
-    /// past it. The renderer blurs by the transform's largest scale the same along both device
-    /// axes, so the reach grows the mapped silhouette and not the local one.
+    /// past it, both carried by the map (ADR-0545 §1).
     fn paint_blurred(
         &mut self,
         transform: &Matrix4,
@@ -861,10 +860,7 @@ impl Walk<'_> {
         spread: f64,
         current: &Scope,
     ) {
-        let extent = DamageExtent::Bounded {
-            rect: silhouette,
-            spread,
-        };
+        let extent = DamageExtent::Bounded(silhouette.expand(spread));
         self.paint_other(extent.transformed(transform).covering_rect(), current);
     }
 

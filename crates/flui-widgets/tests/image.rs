@@ -189,6 +189,66 @@ fn changing_an_images_colour_blend_mode_or_opacity_repaints_it() {
     t.finish();
 }
 
+/// `Image::invert_colors` reaches the drawn image on mount, composed after the
+/// tint into one filter, and a rebuild that changes only the inversion repaints
+/// it, in both directions.
+#[test]
+fn changing_an_images_inversion_repaints_it() {
+    use flui_painting::DrawOp;
+    use flui_painting::paint::{BlendMode, ColorFilter, ColorMatrix};
+    use flui_painting::styling::Color;
+    use flui_testing::scenario::Tester;
+
+    let pixels = solid_image(4, 4);
+    let image = || Image::from_image(pixels.clone());
+    let drawn = |t: &mut Tester| {
+        t.frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::ImageRegion { region, .. } => Some(command.payload(*region).filter),
+                _ => None,
+            })
+            .collect::<Vec<Option<ColorFilter>>>()
+    };
+    let invert = ColorMatrix::invert();
+    let tinted_then_inverted = Some(ColorFilter::mode_then_matrix(
+        Color::GREEN,
+        BlendMode::SrcIn,
+        invert,
+    ));
+
+    let mut t = Tester::mount(image().color(Color::GREEN).invert_colors(true));
+    assert_eq!(
+        drawn(&mut t),
+        [tinted_then_inverted],
+        "mounted tinted and inverted"
+    );
+    let rows = [
+        (
+            "the inversion unset",
+            image().color(Color::GREEN),
+            Some(ColorFilter::mode(Color::GREEN, BlendMode::SrcIn)),
+        ),
+        (
+            "the inversion set again",
+            image().color(Color::GREEN).invert_colors(true),
+            tinted_then_inverted,
+        ),
+        (
+            "the colour unset",
+            image().invert_colors(true),
+            Some(ColorFilter::matrix(invert)),
+        ),
+        ("neither", image().invert_colors(false), None),
+    ];
+    for (case, view, expected) in rows {
+        t.replace_root(view);
+        assert_eq!(drawn(&mut t), [expected], "{case}");
+    }
+    t.finish();
+}
+
 /// The `Image` widget: an eagerly decoded image lays out at its intrinsic size, and a
 /// synchronous provider swap replaces the displayed image rather than keeping the stale one.
 #[test]

@@ -518,7 +518,7 @@ fn render_scene_rgba8(
     painter.begin_frame().expect("begin_frame");
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             scene.version(),
             None,
             crate::record::cache::CachePolicy::Enabled,

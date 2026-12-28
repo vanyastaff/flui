@@ -103,14 +103,14 @@ pub use node::SemanticsNode;
 pub use numeric_range::{NumericRange, NumericRangeError};
 pub use owner::{
     DuplicateIdentifier, InapplicableAttribute, SemanticsActionError, SemanticsActionInvocation,
-    SemanticsDiagnostic, SemanticsOwner, SemanticsUpdateCallback, TextRunsWithheld,
+    SemanticsDiagnostic, SemanticsOwner, SemanticsUpdateCallback, TextRunsWithheld, TreeDefect,
     report_diagnostic,
 };
 pub use properties::{HeadingLevel, SemanticsSortKey};
 pub use reading_order::reading_order;
 pub use regions::{
-    SemanticsIdentityExhausted, SemanticsIdentitySource, SemanticsRegion, SemanticsRegionId,
-    SemanticsRegionKey, SemanticsRegions,
+    InterleavedRegion, SemanticsIdentityExhausted, SemanticsIdentitySource, SemanticsRegion,
+    SemanticsRegionId, SemanticsRegionKey, SemanticsRegions,
 };
 pub use relation::{SemanticsAnchor, SemanticsRelation};
 pub use role::{LiveSetting, SemanticsRole, Urgency};
@@ -119,7 +119,7 @@ pub use text_content::{
     MAX_RUN_CHARACTERS, TextContent, TextRun, TextRunError, TextRunParts, TextRunPosition,
     TextRunSelection,
 };
-pub use tree::SemanticsTree;
+pub use tree::{RefusedEdit, SemanticsTree};
 
 // `SemanticsUpdateCallback` names `TreeUpdate` in its signature, so a consumer
 // implementing that callback must be able to name it without adding accesskit

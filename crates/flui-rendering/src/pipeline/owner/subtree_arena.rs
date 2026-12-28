@@ -3,7 +3,7 @@
 //! The pipeline takes one lease on the render tree ([`crate::storage::RenderTree`]'s `lease`, see
 //! ADR-0252) and a walk enters each node as it reaches it, so the cost of a walk follows the nodes
 //! it touches, not the size of the dirty subtree. [`SubtreeArena`] holds that lease for the layout
-//! walk, with the sinks the walk records into; [`QueryWalk`] holds one for the memoizing query
+//! walk, with the sinks the walk records into; [`QueryWalk`] borrows one for the memoizing query
 //! walks of `query.rs`.
 //!
 //! A walk borrows a node only through an [`EnteredNode`] (`storage/node_slab.rs`, the one module
@@ -17,13 +17,14 @@
 //! The walk runs on the thread that took the lease: [`SubtreeArena`] is `!Send + !Sync` (pinned
 //! in `tests`), so no callback it hands a render object can carry it elsewhere.
 
+use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
 use crate::parent_data::CloneParentData;
 use crate::pipeline::TextLender;
 use crate::storage::{EnterRefusal, EnteredNode, TreeLease};
 
 use std::marker::PhantomData;
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, SlotSet};
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -32,12 +33,15 @@ use std::cell::{Cell, RefCell};
 use crate::{
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry},
     parent_data::ParentData,
-    protocol::{BoxProtocol, DegradationProbe, Protocol, ProvisionalProbe, SliverProtocol},
+    protocol::{
+        BoxProtocol, DegradationProbe, LazyHostRecord, Protocol, ProvisionalProbe, SliverProtocol,
+    },
     storage::{ErasedConstraints, RenderNode, RenderTree},
 };
 
 use super::buffer_pool::{BufferPool, Pooled};
 use super::poison::{LayoutFailureKind, LayoutPoison};
+use super::query::{Memo, QueryPoisonContext, dry_baseline_query, dry_layout_query};
 
 /// The child lists a layout walk checks out for each node it lays out, kept
 /// by the owner across frames so a pass over a settled tree allocates none.
@@ -294,7 +298,8 @@ impl<T: WalkedChild> Drop for LentChildren<'_, '_, T> {
 ///
 /// `SubtreeArena` is `!Send + !Sync` (pinned by `static_assertions::assert_not_impl_any!` in
 /// `tests`, below): the lease's slot pointer, the `RefCell` sinks and the `Cell` counters each
-/// block the auto-traits, so safe code cannot move an arena to another thread.
+/// block the auto-traits, so safe code cannot move an arena to another thread. No borrow of a sink
+/// is held across user code.
 pub(super) struct SubtreeArena<'tree> {
     /// The walk's lease on the render tree: nodes are entered as the walk reaches them, with the
     /// in-flight bit and the parent link in the slot headers, which the walk reads while the
@@ -303,24 +308,6 @@ pub(super) struct SubtreeArena<'tree> {
     /// The node whose walk frame is innermost, the parent of whatever the next
     /// [`LayoutFrame::enter`] is asked to enter. `None` before the dirty root.
     current: Cell<Option<RenderId>>,
-    /// Child-build requests from `RenderSliverList`: `(sliver_id,
-    /// logical_index)` pairs recorded when an absent in-band child is
-    /// encountered.  No render object is pre-built here — the element tree
-    /// decides what to build.  Drained in `layout_dirty_root` and moved into
-    /// `PipelineOwner::pending_child_requests` for the binding layer, which
-    /// services it between layout passes of the same frame's fixpoint.
-    /// A `RefCell`, like every sink here: the arena is `!Send + !Sync`
-    /// (see the pin in `tests`), and no borrow is held across user code.
-    pending_child_requests: RefCell<Vec<(flui_foundation::RenderId, usize)>>,
-    /// Retain-band signals from element-owned slivers.
-    ///
-    /// Each entry is `(sliver_id, cache_first, cache_last)` — the `[first,
-    /// last)` band the sliver retained this pass.  Drained after the walk
-    /// (after `pending_child_requests`, after `drop(arena)`) and moved into
-    /// `PipelineOwner::pending_retain_bands` for the binding layer.  Same
-    /// `RefCell` discipline as the other sinks.  Empty unless an element-owned
-    /// sliver (`RenderSliverList`) completed layout this frame.
-    pending_retain_bands: RefCell<Vec<(flui_foundation::RenderId, usize, usize)>>,
     /// Ids of the repaint BOUNDARIES this walk actually laid out.
     ///
     /// Recorded once the short-circuit has declined to fire, so a boundary
@@ -404,6 +391,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// The owner's record of the baseline reads whose chain crossed a
     /// relayout boundary (ADR-0433 §2), written as each read returns.
     baseline_reads: &'tree super::baseline_reads::BaselineReads,
+    /// The owner's set of the hosts with a committed demand, written as each demand commits, so
+    /// that a walk that unwinds has recorded what a finished one has.
+    lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -433,13 +423,12 @@ impl<'tree> SubtreeArena<'tree> {
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
         baseline_reads: &'tree super::baseline_reads::BaselineReads,
+        lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
         text: TextLender<'tree>,
     ) -> Self {
         Self {
             lease,
             current: Cell::new(None),
-            pending_child_requests: RefCell::new(Vec::new()),
-            pending_retain_bands: RefCell::new(Vec::new()),
             laid_out: RefCell::new(buffers.laid_out.take()),
             laid_out_count: Cell::new(0),
             acquired_count: Cell::new(0),
@@ -452,31 +441,10 @@ impl<'tree> SubtreeArena<'tree> {
             baseline_reads,
             degradation_events: Cell::new(0),
             provisional_events: Cell::new(0),
+            lazy_hosts,
             dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
-    }
-
-    /// Takes the child-build requests recorded by request-strategy slivers
-    /// during this walk.  Returns `(sliver_id, logical_index)` pairs
-    /// for the binding layer to service after the frame.  Called in
-    /// `layout_dirty_root` once the walk has returned.
-    pub(super) fn take_pending_child_requests(&self) -> Vec<(flui_foundation::RenderId, usize)> {
-        std::mem::take(&mut *self.pending_child_requests.borrow_mut())
-    }
-
-    /// Takes the retain-band signals recorded by element-owned slivers
-    /// (`RenderSliverList`) during this walk.  Returns `(sliver_id,
-    /// cache_first, cache_last)` triples — the `[first, last)` band each
-    /// element-owned sliver retained this frame.  Called in `layout_dirty_root`
-    /// after `take_pending_child_requests`, once the walk has returned.
-    ///
-    /// Symmetric to [`Self::take_pending_child_requests`].  The binding layer
-    /// drives `SparseChildren::retain_band` from these entries.
-    pub(super) fn take_pending_retain_bands(
-        &self,
-    ) -> Vec<(flui_foundation::RenderId, usize, usize)> {
-        std::mem::take(&mut *self.pending_retain_bands.borrow_mut())
     }
 
     /// Drains the ids this walk actually laid out — see [`Self::laid_out`].
@@ -493,6 +461,11 @@ impl<'tree> SubtreeArena<'tree> {
 
     fn record_dry_cache_invalidation(&self, id: flui_foundation::RenderId) {
         self.dry_cache_invalidations.borrow_mut().push(id);
+    }
+
+    /// Where the node `id` records that it committed a demand.
+    fn lazy_host(&self, id: RenderId) -> LazyHostRecord<'tree> {
+        LazyHostRecord::new(self.lazy_hosts, id)
     }
 
     fn note_provisional(&self) {
@@ -599,6 +572,33 @@ impl<'tree> SubtreeArena<'tree> {
         std::mem::take(&mut *self.layout_successes.borrow_mut())
     }
 
+    /// Runs `query`, a dry question a node of this walk asks of a child it is measuring an
+    /// intrinsic with, as the query walk it is, over this walk's lease. What the query records of
+    /// failures, recoveries and stand-ins becomes this walk's. The nodes it visits are not laid
+    /// out and are left out of [`Self::acquired_count`].
+    fn dry_query<T>(
+        &self,
+        query: impl FnOnce(
+            &QueryWalk<'_, '_>,
+            &mut QueryPoisonContext<'_>,
+        ) -> crate::error::RenderResult<T>,
+    ) -> crate::error::RenderResult<T> {
+        let mut ctx = QueryPoisonContext::new(self.layout_poison, self.text, Memo::Cache);
+        let result = query(&QueryWalk::over(&self.lease), &mut ctx);
+        let QueryPoisonContext {
+            failures,
+            successes,
+            stand_ins,
+            ..
+        } = ctx;
+        if stand_ins > 0 || !failures.is_empty() {
+            self.note_degradation();
+        }
+        self.layout_failures.borrow_mut().extend(failures);
+        self.layout_successes.borrow_mut().extend(successes);
+        result
+    }
+
     /// Lays out the box node identified by `id` under `constraints`, walking its subtree.
     pub(super) fn layout_child(
         &self,
@@ -622,6 +622,7 @@ impl<'tree> SubtreeArena<'tree> {
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
         baseline_reads: &'tree super::baseline_reads::BaselineReads,
+        lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
         text: TextLender<'tree>,
     ) -> crate::error::RenderResult<Self> {
         let lease = render_tree.lease();
@@ -633,6 +634,7 @@ impl<'tree> SubtreeArena<'tree> {
             layout_poison,
             buffers,
             baseline_reads,
+            lazy_hosts,
             text,
         ))
     }
@@ -789,22 +791,24 @@ pub(super) fn distance_to_actual_baseline(
 // QueryWalk — the dry intrinsic/layout/baseline query walks' view of the tree
 // ============================================================================
 
-/// The memoizing query walks' lease on the render tree. Like [`SubtreeArena`] it enters a node
-/// when the walk reaches it, so a query costs the nodes it visits and not the subtree it sits on.
-pub(super) struct QueryWalk<'tree> {
-    lease: TreeLease<'tree>,
+/// The memoizing query walks' view of a lease on the render tree. Like [`SubtreeArena`] it enters
+/// a node when the walk reaches it, so a query costs the nodes it visits and not the subtree it
+/// sits on.
+#[derive(Clone, Copy)]
+pub(super) struct QueryWalk<'lease, 'tree> {
+    lease: &'lease TreeLease<'tree>,
 }
 
-impl<'tree> QueryWalk<'tree> {
-    pub(super) fn new(render_tree: &'tree mut RenderTree) -> Self {
-        Self {
-            lease: render_tree.lease(),
-        }
+impl<'lease, 'tree> QueryWalk<'lease, 'tree> {
+    /// A walk over `lease`: one taken for the query alone, or a layout walk's, whose entered nodes
+    /// the query is refused as the layout walk is.
+    pub(super) fn over(lease: &'lease TreeLease<'tree>) -> Self {
+        Self { lease }
     }
 
     /// Enters `id`: sets its in-flight bit and lends its node until the entry drops.
     #[inline]
-    pub(super) fn enter(&self, id: RenderId) -> Result<EnteredNode<'_, 'tree>, EnterRefusal> {
+    pub(super) fn enter(&self, id: RenderId) -> Result<EnteredNode<'lease, 'tree>, EnterRefusal> {
         self.lease.enter(id)
     }
 
@@ -1197,6 +1201,7 @@ fn layout_subtree_borrowed_impl(
                 constraints,
                 arena.text.source(id),
                 arena.lease.parent(id).is_some(),
+                Some(arena.lazy_host(id)),
                 &mut dry_invalidated,
                 &mut provisional,
             );
@@ -1307,6 +1312,7 @@ fn layout_subtree_borrowed_impl(
             children: &mut child_states,
             degradation: DegradationProbe::new(&arena.degradation_events),
             provisional: ProvisionalProbe::new(&arena.provisional_events),
+            lazy_host: arena.lazy_host(id),
             layout_child: &lay_out_box,
             actual_baseline: &read_baseline,
             layout_sliver_child: &lay_out_sliver,
@@ -1469,7 +1475,9 @@ fn box_intrinsic_query_borrowed_impl(
 
     let degradations_before = arena.degradation_count();
     let value = {
-        let mut child_query = |index: usize, dim: crate::storage::IntrinsicDimension, ext: f64| {
+        let mut child_query = |index: usize,
+                               request: DryLayoutChildRequest|
+         -> crate::error::RenderResult<DryLayoutChildResponse> {
             let Some(&child_id) = child_ids.get(index) else {
                 let err = crate::error::RenderError::contract_violation(
                     "sliver box child intrinsic query",
@@ -1478,15 +1486,27 @@ fn box_intrinsic_query_borrowed_impl(
                 arena.note_layout_failure(id, id, &err, None);
                 return Err(err);
             };
-            match box_intrinsic_query_borrowed(arena, child_id, dim, ext) {
-                Ok(value) => {
-                    arena.note_layout_success(child_id);
-                    Ok(value)
+            match request {
+                DryLayoutChildRequest::Intrinsic(dim, ext) => {
+                    match box_intrinsic_query_borrowed(arena, child_id, dim, ext) {
+                        Ok(value) => {
+                            arena.note_layout_success(child_id);
+                            Ok(DryLayoutChildResponse::Intrinsic(value))
+                        }
+                        Err(err) => {
+                            arena.note_layout_failure(id, child_id, &err, None);
+                            Err(err)
+                        }
+                    }
                 }
-                Err(err) => {
-                    arena.note_layout_failure(id, child_id, &err, None);
-                    Err(err)
-                }
+                DryLayoutChildRequest::DryLayout(constraints) => arena
+                    .dry_query(|walk, ctx| dry_layout_query(walk, ctx, child_id, constraints))
+                    .map(DryLayoutChildResponse::DryLayout),
+                DryLayoutChildRequest::Baseline(constraints, baseline) => arena
+                    .dry_query(|walk, ctx| {
+                        dry_baseline_query(walk, ctx, child_id, constraints, baseline)
+                    })
+                    .map(DryLayoutChildResponse::Baseline),
             }
         };
         let mut query = crate::context::BoxIntrinsicsContext::new(
@@ -1610,18 +1630,12 @@ fn layout_sliver_subtree_borrowed_impl(
         arena.laid_out.borrow_mut().push(id);
     }
 
-    // No early-return here for the empty case: a lazy sliver (e.g.
-    // `RenderSliverList`) starts with zero attached children and must
-    // call `request_child_build` on its first frame to schedule
-    // initial requests via `pending_child_requests`.  The
-    // `DriverSliverLayoutContext` path is always taken for slivers so that the
-    // context's `pending_child_requests` / `pending_retain_bands` sinks are
-    // wired in — even when the current child list is empty.
+    // No early return for a sliver without children: a lazy one starts empty, and its layout names
+    // the first keys it wants.
     //
     // Seeded before `perform_layout` runs, as in the Box walk. The lent parent data lets lazy
-    // sliver consumers (e.g. `RenderSliverList`) read the logical index the element tree stamped
-    // on insertion (`stamp_sliver_logical_index` in
-    // `flui-view/src/element/behavior_commons.rs`) on a previous frame.
+    // slivers (e.g. `RenderSliverList`) read the position the element tree stamped on each child
+    // before this pass.
     let mut child_states = LentChildren::new(arena, id, child_states);
     child_states.seed(|cs, child| cs.offset = child.offset_placed_by(id));
 
@@ -1721,12 +1735,10 @@ fn layout_sliver_subtree_borrowed_impl(
             children: &mut child_states,
             degradation: DegradationProbe::new(&arena.degradation_events),
             provisional: ProvisionalProbe::new(&arena.provisional_events),
+            lazy_host: arena.lazy_host(id),
             layout_child: &lay_out_sliver,
             layout_box_child: &measure_box,
             box_child_intrinsic: &box_intrinsic,
-            node_id: id,
-            pending_child_requests: &arena.pending_child_requests,
-            pending_retain_bands: &arena.pending_retain_bands,
         };
 
         // See the box twin: the delta over this call is this subtree's.
@@ -1827,7 +1839,8 @@ mod tests {
             let stale = tree.insert_box(Box::new(LeafStub));
             tree.remove_shallow(stale);
 
-            let walk = QueryWalk::new(&mut tree);
+            let lease = tree.lease();
+            let walk = QueryWalk::over(&lease);
             let held = walk.enter(root).expect("BUG: first entry of a live node");
             assert!(held.node().children().contains(&child));
             assert!(matches!(walk.enter(root), Err(EnterRefusal::InFlight)));

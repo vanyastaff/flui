@@ -1,13 +1,15 @@
 //! A path made as one shape is drawn and clipped as that shape.
 
 use super::{
-    clip_frames::{FOUR_SAMPLES, RAMP, Rendered, SAMPLED, Stage, contour_of},
+    clip_frames::{
+        FOUR_SAMPLES, RAMP, Rendered, SAMPLED, Stage, contour_of, past_the_work_of_a_frame,
+    },
     *,
 };
 use crate::record::clip_chain::ClipOp;
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
 use flui_painting::{
-    paint::{BlendMode, Clip, Paint, Path, Shader, TileMode},
+    paint::{BlendMode, BlurStyle, Clip, MaskFilter, Paint, Path, Shader, TileMode},
     styling::Color,
 };
 
@@ -332,17 +334,7 @@ fn a_path_made_as_a_shape_clips_as_it_at_any_size() {
 #[test]
 fn a_path_clip_past_the_work_of_a_frame_is_refused_and_the_next_draws() {
     let window = Rect::from_ltrb(0.0, 0.0, 96.0, 96.0);
-    // Each curve crosses the window twice, some 200 pieces of it.
-    let mut scribble = Path::new();
-    scribble.move_to(Point::new(0.0, 0.0));
-    for _ in 0..20_000 {
-        scribble.cubic_to(
-            Point::new(300.0, 90.0),
-            Point::new(-200.0, 90.0),
-            Point::new(90.0, 0.0),
-        );
-        scribble.line_to(Point::new(0.0, 0.0));
-    }
+    let scribble = past_the_work_of_a_frame();
     let mut triangle = Path::new();
     triangle.move_to(Point::new(0.0, 0.0));
     triangle.line_to(Point::new(96.0, 0.0));
@@ -531,25 +523,13 @@ fn steady_work(mut work: crate::device::encoder::GpuWork) -> crate::device::enco
     work
 }
 
-/// A plain fill of a path made as one shape is the draw of that shape: the
-/// same pixels for the same work, one draw in the frame's single-sample
-/// content pass, on the grid, off it, stretched and turned. The contour of
-/// the path, which no route reads a shape from, opens a four-sample pass
-/// (`multisample_passes == 1`). Wherever the shape's draw stands where the
-/// contour does, it covers the area each pixel has inside the contour: all of
-/// it for a rectangle on the axes, and within the ramp of its antialiasing
-/// for a curve or a turned edge.
-///
-/// Red-check: with a path's fill left on the path route, the rectangle on
-/// the grid opens a four-sample pass (`multisample_passes == 1`) where this
-/// expects none.
-#[test]
-fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
-    type Draw = fn(&mut FramePainter, &Paint);
-    type Transform = fn(&mut FramePainter);
+/// A path made as one shape, by its name, the draw of that shape, and what of the draw fits the
+/// grid.
+type ShapeRow = (&'static str, Path, fn(&mut FramePainter, &Paint), Fits);
+
+fn shapes_of_paths() -> [ShapeRow; 8] {
     const CIRCLE: Rect<f64> = Rect::from_ltrb(20.0, 10.0, 64.0, 54.0);
-    // The path, the draw of its shape, and what of that draw fits the grid.
-    let shapes: [(&str, Path, Draw, Fits); 8] = [
+    [
         (
             "rectangle",
             Path::rectangle(BOUNDS),
@@ -605,7 +585,25 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
             |painter, paint| painter.draw_oval(CIRCLE, paint),
             Fits::Nothing,
         ),
-    ];
+    ]
+}
+
+/// A plain fill of a path made as one shape is the draw of that shape: the
+/// same pixels for the same work, one draw in the frame's single-sample
+/// content pass, on the grid, off it, stretched and turned. The contour of
+/// the path, which no route reads a shape from, opens a four-sample pass
+/// (`multisample_passes == 1`). Wherever the shape's draw stands where the
+/// contour does, it covers the area each pixel has inside the contour: all of
+/// it for a rectangle on the axes, and within the ramp of its antialiasing
+/// for a curve or a turned edge.
+///
+/// Red-check: with a path's fill left on the path route, the rectangle on
+/// the grid opens a four-sample pass (`multisample_passes == 1`) where this
+/// expects none.
+#[test]
+fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
+    type Transform = fn(&mut FramePainter);
+    let shapes = shapes_of_paths();
     // The transform, whether a draw that fits the grid stays where its
     // contour is under it, and whether it keeps the axes.
     let transforms: [(&str, Transform, bool, bool); 4] = [
@@ -705,107 +703,161 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
     }
 }
 
-/// Any other paint of a path made as one shape reads its curves: a stroke,
-/// an aliased fill, a blend other than `SrcOver` and a non-gradient shader
-/// (or a gradient shader on an oval) draw what the contour of the path draws,
-/// pixel for pixel and pass for pass, off the grid, where the draw of a
-/// rectangle would fit its edges.
+/// Any other paint of a path made as one shape is the draw of its shape too: the same pixels for
+/// the same work, off the grid and turned, for a stroke with each join and dashed, an aliased
+/// fill, a blend in place and one that reads what is under it, a gradient, an image and a blurred
+/// mask. Only a smooth fill that shares its edges is drawn from the contour.
+///
+/// Red-check: with a stroke left on the path route, the rectangle's stands off the grid.
 #[test]
-fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
-    use flui_painting::paint::{Image, ImageShader};
+fn every_paint_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
+    use flui_painting::paint::{Image, ImageShader, StrokeJoin};
 
-    let red_px = Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
-    let image_shader = Shader::Image(ImageShader::from_image(
-        red_px,
+    type Transform = fn(&mut FramePainter);
+
+    let image = Shader::Image(ImageShader::from_image(
+        Image::from_rgba8(1, 1, vec![255, 0, 0, 255]),
         TileMode::Clamp,
         TileMode::Clamp,
     ));
     let across = Shader::linear_gradient(
         Offset::new(BOUNDS.left(), BOUNDS.top()),
         Offset::new(BOUNDS.right(), BOUNDS.top()),
-        [Color::RED, Color::GREEN],
+        [Color::RED, Color::rgb(128, 64, 0)],
         TileMode::Clamp,
     );
-    let paints: [(&str, Paint); 4] = [
+    let (fill, stroke) = (Paint::fill(Color::RED), Paint::stroke(Color::RED, 3.0));
+    let blur = MaskFilter::blur(BlurStyle::Normal, 2.0).expect("a finite sigma");
+    let paints: [(&str, Paint); 12] = [
+        ("a stroke", stroke.clone()),
         (
-            "a stroke",
-            Paint::stroke(Color::RED, 3.0).with_shared_edges(true),
+            "a stroke that asks to share its edges",
+            stroke.clone().with_shared_edges(true),
+        ),
+        (
+            "a stroke with a round join",
+            stroke.clone().with_stroke_join(StrokeJoin::Round),
+        ),
+        (
+            "a stroke with a bevel join",
+            stroke.clone().with_stroke_join(StrokeJoin::Bevel),
+        ),
+        (
+            "a dashed stroke",
+            stroke.clone().with_dash(vec![6.0, 4.0], 0.0),
+        ),
+        ("a stroke in a gradient", stroke.with_shader(across.clone())),
+        ("an aliased fill", fill.clone().with_anti_alias(false)),
+        (
+            "a blend in place",
+            fill.clone().with_blend_mode(BlendMode::Plus),
+        ),
+        (
+            "a blend that reads what is under it",
+            fill.clone().with_blend_mode(BlendMode::Difference),
+        ),
+        ("a gradient", fill.clone().with_shader(across)),
+        ("an image", fill.clone().with_shader(image)),
+        ("a blurred mask", fill.clone().with_mask_filter(blur)),
+    ];
+    let places: [(&str, Transform); 2] = [
+        ("off the grid", |painter| {
+            painter.translate(Offset::new(0.4, 0.6));
+        }),
+        ("turned", turned),
+    ];
+    let mut stage = Stage::new((SIZE, SIZE));
+    for (shape, path, draw, _) in &shapes_of_paths() {
+        for (name, paint) in &paints {
+            for (place, transform) in places {
+                let what = format!("{shape}, {name}, {place}");
+                let mut frame = |draw: &dyn Fn(&mut FramePainter)| {
+                    stage
+                        .frame(|painter| {
+                            transform(painter);
+                            draw(painter);
+                        })
+                        .expect("the frame renders")
+                };
+                // The first frame leaves the tiles of a contour to the next.
+                frame(&|painter| draw(painter, paint));
+                let of_shape = frame(&|painter| draw(painter, paint));
+                let of_path = frame(&|painter| painter.draw_path(path, paint));
+                assert_eq!(
+                    steady_work(of_path.work),
+                    steady_work(of_shape.work),
+                    "{what}"
+                );
+                assert!(
+                    of_path.pixels == of_shape.pixels,
+                    "{what}: the shape's pixels"
+                );
+                let inked = of_path.pixels.as_chunks::<4>().0.iter();
+                assert!(inked.clone().any(|pixel| pixel[0] > 0), "{what}: it draws");
+            }
+        }
+        let sharing = fill.clone().with_shared_edges(true);
+        let shared = stage
+            .frame(|painter| painter.draw_path(path, &sharing))
+            .expect("the frame renders");
+        assert_eq!(
+            shared.work.multisample_passes, 1,
+            "{shape}: a fill that shares its edges is drawn from its contour"
+        );
+    }
+}
+
+/// A rectangle without a width is drawn as its contour is by the paints that ink one, and by none
+/// that fills: a stroke of it is a line, in a colour and in a gradient.
+#[test]
+fn a_rectangle_without_a_width_is_drawn_as_its_contour() {
+    let line = Path::rectangle(Rect::from_ltrb(40.0, 10.0, 40.0, 54.0));
+    let down = Shader::linear_gradient(
+        Offset::new(40.0, 10.0),
+        Offset::new(40.0, 54.0),
+        [Color::RED, Color::rgb(128, 64, 0)],
+        TileMode::Clamp,
+    );
+    let mut stage = Stage::new((SIZE, SIZE));
+    for (name, paint, inks) in [
+        ("a stroke", Paint::stroke(Color::RED, 4.0), true),
+        (
+            "a stroke in a gradient",
+            Paint::stroke(Color::RED, 4.0).with_shader(down.clone()),
+            true,
         ),
         (
             "an aliased fill",
             Paint::fill(Color::RED).with_anti_alias(false),
+            false,
         ),
         (
-            "a blend other than SrcOver",
-            Paint::fill(Color::RED).with_blend_mode(BlendMode::Plus),
+            "a gradient",
+            Paint::fill(Color::RED).with_shader(down),
+            false,
         ),
-        (
-            "an image shader",
-            Paint::fill(Color::RED).with_shader(image_shader),
-        ),
-    ];
-    let shapes: [(&str, Path); 3] = [
-        ("rectangle", Path::rectangle(BOUNDS)),
-        (
-            "rounded rectangle",
-            Path::from_rrect(rrect_of(BOUNDS, circular_corners())),
-        ),
-        ("oval", Path::oval(BOUNDS)),
-    ];
-    let mut stage = Stage::new((SIZE, SIZE));
-    for (shape, path) in &shapes {
-        let contour = contour_of(path);
-        for (name, paint) in &paints {
-            let mut frame = |path: &Path| {
-                stage
-                    .frame(|painter| {
-                        painter.translate(Offset::new(0.4, 0.6));
-                        painter.draw_path(path, paint);
-                    })
-                    .expect("the frame renders")
-            };
-            let of_path = frame(path);
-            let of_contour = frame(&contour);
-            assert_eq!(
-                steady_work(of_path.work),
-                steady_work(of_contour.work),
-                "{shape}, {name}"
-            );
-            assert!(
-                of_path.pixels == of_contour.pixels,
-                "{shape}, {name}: the contour's pixels"
-            );
-            assert!(
-                of_path
-                    .pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|pixel| pixel[0] > 0),
-                "{shape}, {name}: the paint draws"
-            );
-        }
+    ] {
+        let [of_path, of_contour] = [&line, &contour_of(&line)].map(|path| {
+            stage
+                .frame(|painter| painter.draw_path(path, &paint))
+                .expect("the frame renders")
+                .pixels
+        });
+        assert_eq!(
+            of_path.iter().step_by(4).any(|&red| red > 0),
+            inks,
+            "{name}"
+        );
+        let apart = of_path
+            .iter()
+            .zip(&of_contour)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(
+            apart <= Some(2),
+            "{name}: {apart:?} levels from its contour"
+        );
     }
-    // An oval in a gradient is drawn as its contour is: the contour finds the
-    // tiles the oval was cut to, and uploads its instance alone.
-    let oval = Path::oval(BOUNDS);
-    let oval_contour = contour_of(&oval);
-    let grad_paint = Paint::fill(Color::RED).with_shader(across);
-    let of_oval = stage
-        .frame(|painter| {
-            painter.translate(Offset::new(0.4, 0.6));
-            painter.draw_path(&oval, &grad_paint);
-        })
-        .expect("the oval gradient frame renders");
-    let of_oval_contour = stage
-        .frame(|painter| {
-            painter.translate(Offset::new(0.4, 0.6));
-            painter.draw_path(&oval_contour, &grad_paint);
-        })
-        .expect("the oval contour gradient frame renders");
-    assert_eq!((of_oval.work.draws, of_oval_contour.work.draws), (1, 1));
-    assert_eq!(of_oval_contour.work.uploaded_bytes, 40);
-    assert!(of_oval.pixels == of_oval_contour.pixels);
 }
 
 /// A `Material` fills its surface with the path of its shape and clips its

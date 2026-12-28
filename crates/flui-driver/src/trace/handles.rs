@@ -306,7 +306,11 @@ impl<'a> Place<'a> {
                 .get("properties")
                 .and_then(|properties| properties.get(name))
                 // A type that takes no other field has none here.
-                .or_else(|| schema.get("additionalProperties").filter(|extra| **extra != Value::Bool(false)))
+                .or_else(|| {
+                    schema
+                        .get("additionalProperties")
+                        .filter(|extra| **extra != Value::Bool(false))
+                })
         }))
     }
 

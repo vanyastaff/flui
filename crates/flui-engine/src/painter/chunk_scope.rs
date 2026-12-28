@@ -350,7 +350,8 @@ impl FramePainter {
             };
             let open = std::mem::replace(&mut self.current_segment, layer.saved_segment);
             self.segment_pool.park_segment(open);
-            self.draw_order = layer.saved_draw_order;
+            let items = std::mem::replace(&mut self.draw_order, layer.saved_draw_order);
+            self.segment_pool.recycle_draw_items(items);
         }
         self.suppressed_layer_depth = entry.layers.suppressed;
         let _ = self.compositor.replace_floor(entry.floor);
@@ -370,11 +371,8 @@ impl FramePainter {
                 let open = std::mem::replace(&mut self.current_segment, marked);
                 self.segment_pool.park_segment(open);
             }
-            for item in self.draw_order.drain(entry.items..) {
-                if let DrawItem::Segment(sealed) = item {
-                    self.segment_pool.park_segment(sealed.into_boxed());
-                }
-            }
+            self.segment_pool
+                .recycle_draw_items(self.draw_order.drain(entry.items..));
         }
         debug_assert!(
             std::ptr::eq::<DrawSegment>(&raw const *self.current_segment, entry.segment),

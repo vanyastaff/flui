@@ -14,10 +14,18 @@ use crate::context::{BuildContext, LifecycleContext};
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```rust
 /// use flui_view::{BuildContextExt, LifecycleContext, Signal, StatefulView, ViewState, BuildContext, IntoView};
+/// # #[derive(Clone, flui_view::StatelessView)]
+/// # struct Text(String);
+/// # impl Text { fn new(text: impl Into<String>) -> Self { Self(text.into()) } }
+/// # impl flui_view::StatelessView for Text {
+/// #     fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
+/// #         flui_view::ErrorView::new(self.0.clone())
+/// #     }
+/// # }
 ///
-/// #[derive(Clone)]
+/// #[derive(Clone, StatefulView)]
 /// struct Counter {
 ///     initial: i32,
 /// }

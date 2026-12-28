@@ -290,7 +290,9 @@ impl HeadlessHost {
     ///
     /// # Panics
     ///
-    /// With the first panic of a `dispose` or a destructor the unmount runs.
+    /// With the first panic of a `dispose` or of a state's destructor. The views and render
+    /// objects are destroyed by the next [`pump`](Self::pump), which keeps their panics
+    /// ([`Self::take_destructor_panics`]).
     pub(crate) fn unmount_root(&self) {
         let Some(runtime) = self.try_ui_runtime() else {
             return;
@@ -332,6 +334,68 @@ impl HeadlessHost {
     /// consumed it.
     pub fn simulate_system_back(&self, window: HeadlessWindowId) -> bool {
         self.ui_runtime().handle_system_back(window.0)
+    }
+
+    /// Simulate a platform-initiated history traversal to `location` on
+    /// `window` ([`UiRuntime::handle_system_location`], ADR-0546).
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`UiRuntime::handle_system_location`] returns.
+    pub fn simulate_system_location(
+        &self,
+        window: HeadlessWindowId,
+        location: &str,
+    ) -> Result<(), flui_view::navigation::NavigationRefused> {
+        self.ui_runtime().handle_system_location(window.0, location)
+    }
+
+    /// Simulate a live predictive-back gesture update on `window`
+    /// ([`UiRuntime::handle_back_gesture`], ADR-0547).
+    pub fn simulate_back_gesture(
+        &self,
+        window: HeadlessWindowId,
+        event: flui_platform::BackGestureEvent,
+    ) -> bool {
+        self.ui_runtime().handle_back_gesture(window.0, event)
+    }
+
+    /// Move `window` among its monitors, or change what of them is free: the
+    /// window reports `area` around it from the next state on, as a runner
+    /// delivers the platform's report. For a window that shows popups
+    /// ([`HeadlessWindow::with_popups`]).
+    ///
+    /// # Panics
+    ///
+    /// If `window` was not opened by this host.
+    pub fn set_popup_area(
+        &mut self,
+        window: HeadlessWindowId,
+        area: flui_platform::popup::PopupArea,
+    ) {
+        let native = self.window_of(window);
+        native.popup_area.replace(area);
+        native.advance_revision();
+        self.observe(window.0, flui_runtime::owner::WindowObservation::State);
+    }
+
+    /// Report what the simulated window system made of popup `id` of `window`,
+    /// as a host does: it placed the popup, or took it away, off the screen
+    /// ([`HeadlessWindow::popups`]). A popup the window does not show has
+    /// nothing to report.
+    pub fn report_popup(
+        &self,
+        window: HeadlessWindowId,
+        id: flui_foundation::PopupId,
+        event: flui_platform::popup::PopupEvent,
+    ) {
+        let Some(open) = self.open.iter().find(|open| open.id == window.0) else {
+            return;
+        };
+        let reported = open.window.popups.borrow_mut().report(id, &event);
+        if reported {
+            self.ui_runtime().handle_popup(window.0, id, event);
+        }
     }
 
     /// Open `url` in `window`, as a runner opens a URL the platform hands
@@ -742,6 +806,10 @@ impl HeadlessHost {
     ) -> flui_interaction::ids::InputSurface {
         match surface {
             flui_runtime::RecordedSurface::Window => flui_interaction::ids::InputSurface::Window,
+            // The runtime refuses one whose page its tree does not hold, as it did when recorded.
+            flui_runtime::RecordedSurface::Popup(popup) => {
+                flui_interaction::ids::InputSurface::Popup(popup)
+            }
             flui_runtime::RecordedSurface::Embedded(raw) => self
                 .embedded
                 .iter()
@@ -789,6 +857,7 @@ impl HeadlessHost {
         };
         let closed = self.open.remove(position);
         closed.window.closed.set(true);
+        closed.window.popups.borrow_mut().clear();
         if let Some(exports) = &closed.window.portal_exports {
             exports.release_all();
         }

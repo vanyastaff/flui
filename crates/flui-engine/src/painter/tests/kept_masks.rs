@@ -198,13 +198,8 @@ fn rectangle(right: f64) -> ClipContours {
         )
         .expect("within budget");
     let mut contours = ClipContours::default();
-    clip.contours_into(
-        glam::DAffine2::IDENTITY,
-        (32, 32),
-        usize::MAX,
-        &mut contours,
-    )
-    .expect("finite");
+    clip.contours_into(glam::DVec2::ZERO, (32, 32), usize::MAX, &mut contours)
+        .expect("finite");
     contours
 }
 
@@ -310,8 +305,7 @@ fn the_budget_takes_the_mask_used_longest_ago() {
         let mask = pool.acquire(32, 32, wgpu::TextureFormat::R8Unorm);
         assert!(kept.keep(key(contours), contours, mask, false).is_none());
         kept.commit();
-        kept.end_frame(&mut pool);
-        pool.end_frame();
+        kept.end_frame();
     }
     ledger.sweep(SubmissionSerial::default(), SubmissionSerial::new(4));
     // The current draw reads the first and has drawn the last.

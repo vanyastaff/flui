@@ -34,7 +34,9 @@ use flui_sdk::view::handler::{event_callback, ref_callback};
 /// [`FormField<String>`]: flui_sdk::widgets::FormField
 #[derive(Clone)]
 pub struct TextFormField {
+    /// Everything but `enabled`, which [`TextFormField::resolved_config`] settles.
     config: TextFormFieldConfig,
+    enabled: Option<bool>,
     decoration: InputDecoration,
     site: CreationSite,
 }
@@ -43,6 +45,7 @@ impl std::fmt::Debug for TextFormField {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextFormField")
             .field("config", &self.config)
+            .field("enabled", &self.enabled)
             .field("decoration", &self.decoration)
             .finish_non_exhaustive()
     }
@@ -56,6 +59,7 @@ impl TextFormField {
     pub fn new(controller: TextEditingController) -> Self {
         Self {
             config: TextFormFieldConfig::with_controller(controller),
+            enabled: None,
             decoration: InputDecoration::default(),
             site: CreationSite::here(),
         }
@@ -67,6 +71,7 @@ impl TextFormField {
     pub fn with_initial_value(value: impl Into<String>) -> Self {
         Self {
             config: TextFormFieldConfig::with_initial_value(value.into()),
+            enabled: None,
             decoration: InputDecoration::default(),
             site: CreationSite::here(),
         }
@@ -114,10 +119,11 @@ impl TextFormField {
         self
     }
 
-    /// Whether the field accepts input and autovalidates (default `true`).
+    /// Whether the field accepts input and autovalidates. Unset, the decoration's
+    /// [`InputDecoration::enabled`] decides, as in [`TextField`].
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
-        self.config.enabled = enabled;
+        self.enabled = Some(enabled);
         self
     }
 
@@ -193,6 +199,13 @@ impl TextFormField {
         self.config.handle = Some(handle);
         self
     }
+
+    /// The configuration with `enabled` settled: the field's own, else its decoration's.
+    fn resolved_config(&self) -> TextFormFieldConfig {
+        let mut config = self.config.clone();
+        config.enabled = self.enabled.unwrap_or(self.decoration.enabled);
+        config
+    }
 }
 
 impl View for TextFormField {
@@ -229,7 +242,7 @@ impl ViewState<TextFormField> for TextFormFieldState {
 
     fn build(&self, view: &TextFormField, _ctx: &dyn BuildContext) -> impl IntoView {
         let decoration = view.decoration.clone();
-        self.core.build(&view.config, move |input| {
+        self.core.build(&view.resolved_config(), move |input| {
             let mut decoration = decoration.clone();
             // `copyWith(errorText: field.errorText)`: a field error replaces
             // the caller's, and no field error keeps it.

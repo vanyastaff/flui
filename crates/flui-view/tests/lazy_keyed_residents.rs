@@ -114,6 +114,7 @@ fn keyed_viewport(item_count: usize, order: Order, copies: &Rc<Cell<usize>>) -> 
         })
     });
     LazyViewport {
+        pixels: 0.0,
         slivers: vec![SliverList::new(item_count, ITEM_EXTENT, builder)],
     }
 }

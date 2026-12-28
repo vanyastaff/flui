@@ -180,7 +180,7 @@ impl ShapeHint {
 /// A rounded rectangle or rounded superellipse made by its constructor that the GPU fills
 /// from its hint (see `ShapeHint::may_defer`), and an empty path,
 /// leave their curves unbuilt until something reads them ([`Self::commands`],
-/// [`Self::contains`], a stroke or an edit), and a [`Self::translate`] of such a path only
+/// [`Self::contains`], a dashed stroke or an edit), and a [`Self::translate`] of such a path only
 /// records the move, even once the original has built its curves: the moved copy builds its
 /// own if read. Reading builds the curves an eager build would have laid down, moved the
 /// same way; a clone taken before that builds its own on its own read. A shape recorded,
@@ -1186,8 +1186,11 @@ impl Path {
         PathMeasure::new(self)
     }
 
-    /// Combine `self` and `other` with boolean set operation `op`, returning `None` if either
-    /// path contains non-finite coordinates.
+    /// Combine `self` and `other` with boolean set operation `op`.
+    ///
+    /// Returns `None` if either path has a non-finite coordinate or one beyond
+    /// ±1e9, or if the two paths flatten to more than 8192 line segments
+    /// together (a very large curve, or many small contours).
     #[must_use]
     pub fn op(&self, other: &Self, op: PathOp) -> Option<Self> {
         ops::compute_path_op(self, other, op)

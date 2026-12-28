@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-11-30)
 - **Date:** 2026-11-23
+- **Revised:** 2026-12-25: a build with `flui-app`'s `testing` feature alone no longer exports the image's symbols
+  from `#[flui::main]` (§1), since an application's own tests turn that feature on
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md)
   §7's exit only: images replace the worker path, not a code patcher (§7)
 - **Related:** [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
@@ -103,7 +105,7 @@ Chosen option: 3.
   which loads the first image, runs its entry, and starts the event loop with the hook
   installed. The application's manifest, its `main.rs` and its features do not change, and the
   application does not depend on the reload package.
-- Under `cfg(flui_dev_reload)` (or `flui-app`'s `testing` feature), on the hosts that load images
+- Under `cfg(flui_dev_reload)`, on the hosts that load images
   (Linux, macOS, Windows), `#[flui::main]` writes the image's two exports beside the author's
   function, as it writes `android_main` on Android, through `flui-app`'s `image_exports!`, so the
   cfg is evaluated in `flui-app` alone. `flui_image_entry` runs the author's function for the

@@ -9,7 +9,7 @@ use std::{
 };
 
 use flui_foundation::geometry::{Offset, Point};
-use flui_foundation::{CreationSite, ValueKey};
+use flui_foundation::{CreationSite, PressId, ValueKey};
 use flui_interaction::events::{PointerButton, PointerEvent};
 use flui_interaction::gesture::{
     DownTake, GestureComposition, MultiTapDetails, PanZoomDisposition, ScaleEndDetails,
@@ -1115,12 +1115,13 @@ fn mark_pressed(live: &dyn PressLive, pressed: bool) {
 fn deliver_press<T>(
     live: &dyn PressLive,
     writer: &WriterSource,
+    press: Option<PressId>,
     read: impl FnOnce(&PressCallbacks) -> Option<ValueCallback<T>>,
     value: T,
 ) {
     let callback = read(&live.press());
     if let Some(callback) = callback {
-        writer.write(|ctx| callback(ctx, value));
+        writer.write_for_press(press, |ctx| callback(ctx, value));
     }
 }
 
@@ -1128,11 +1129,12 @@ fn deliver_press<T>(
 fn deliver_press_event(
     live: &dyn PressLive,
     writer: &WriterSource,
+    press: Option<PressId>,
     read: impl FnOnce(&PressCallbacks) -> Option<EventCallback>,
 ) {
     let callback = read(&live.press());
     if let Some(callback) = callback {
-        writer.write(|ctx| callback(ctx));
+        writer.write_for_press(press, |ctx| callback(ctx));
     }
 }
 
@@ -1183,33 +1185,43 @@ impl PressMembers {
             let (up, up_writer) = (Rc::clone(live), ctx.writer().clone());
             TapGestureRecognizer::builder(tap_arena)
                 .settings(settings.clone())
-                .on_tap(move |_| {
-                    deliver_press_event(&*primary, &primary_writer, |press| press.tap.clone());
+                .on_tap(move |details| {
+                    deliver_press_event(&*primary, &primary_writer, details.press, |press| {
+                        press.tap.clone()
+                    });
                 })
                 .on_tap_down(move |details| {
                     mark_pressed(&*down, true);
                     deliver_press(
                         &*down,
                         &down_writer,
+                        details.press,
                         |press| press.tap_down.clone(),
                         details,
                     );
                 })
                 .on_tap_up(move |details| {
                     mark_pressed(&*up, false);
-                    deliver_press(&*up, &up_writer, |press| press.tap_up.clone(), details);
+                    deliver_press(
+                        &*up,
+                        &up_writer,
+                        details.press,
+                        |press| press.tap_up.clone(),
+                        details,
+                    );
                 })
                 .on_tap_cancel(move |details| {
                     mark_pressed(&*cancel, false);
                     deliver_press(
                         &*cancel,
                         &cancel_writer,
+                        details.press,
                         |press| press.tap_cancel.clone(),
                         details,
                     );
                 })
-                .on_secondary_tap(move |_| {
-                    deliver_press_event(&*secondary, &secondary_writer, |press| {
+                .on_secondary_tap(move |details| {
+                    deliver_press_event(&*secondary, &secondary_writer, details.press, |press| {
                         press.secondary_tap.clone()
                     });
                 })
@@ -1220,8 +1232,10 @@ impl PressMembers {
             let writer = ctx.writer().clone();
             LongPressGestureRecognizer::builder(arena.clone())
                 .settings(settings.clone())
-                .on_long_press(move || {
-                    deliver_press_event(&*live, &writer, |press| press.long_press.clone());
+                .on_long_press_start(move |details| {
+                    deliver_press_event(&*live, &writer, details.press, |press| {
+                        press.long_press.clone()
+                    });
                 })
                 .build()
         });
@@ -1230,13 +1244,16 @@ impl PressMembers {
             let (done_writer, down_writer) = (ctx.writer().clone(), ctx.writer().clone());
             DoubleTapGestureRecognizer::builder(double_tap_arena)
                 .settings(settings.clone())
-                .on_double_tap(move |_| {
-                    deliver_press_event(&*done, &done_writer, |press| press.double_tap.clone());
+                .on_double_tap(move |details| {
+                    deliver_press_event(&*done, &done_writer, details.press, |press| {
+                        press.double_tap.clone()
+                    });
                 })
                 .on_double_tap_down(move |details| {
                     deliver_press(
                         &*down,
                         &down_writer,
+                        details.press,
                         |press| press.double_tap_down.clone(),
                         details,
                     );

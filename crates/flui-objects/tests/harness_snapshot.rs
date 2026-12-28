@@ -91,12 +91,12 @@ fn decorated_box_snapshot() {
 //
 // What a render-only harness CAN still verify is the render-side half of the
 // seam: the layout pass's own windowing math must ask for the right logical
-// indices via `request_child_build`, tracking scroll position, regardless of
+// indices in the list's demand, tracking scroll position, regardless of
 // who services the request.  That is what the test below checks.
 
 /// Scrolls a `RenderSliverList` of 1 000 declared items from the top, to a
 /// mid offset (~item 500), to a deep offset (the tail), and at each stop
-/// asserts the logical indices requested via `request_child_build` are both
+/// asserts the logical indices the list's demand wants are both
 /// bounded (virtualization: distant items are never requested) and correctly
 /// windowed (the requested band tracks the scroll position, not a stale one).
 ///
@@ -105,9 +105,11 @@ fn decorated_box_snapshot() {
 /// test is about the freshly computed window each pass, not about anything
 /// persisting across passes.
 pub fn scrolling_lazy_sliver_request_band_tracks_scroll_position_and_stays_bounded() {
+    use super::lazy_demand::take_wanted;
     use flui_objects::RenderSliverList;
     use flui_rendering::constraints::AxisDirection;
-    use flui_rendering::{testing::sliver_node, view::ScrollPosition};
+    use flui_rendering::testing::{Probe as _, sliver_node};
+    use flui_rendering::view::ScrollPosition;
 
     let n_items = 1_000usize;
     let item_height = 50.0_f64;
@@ -130,14 +132,8 @@ pub fn scrolling_lazy_sliver_request_band_tracks_scroll_position_and_stays_bound
     let vp_id = run.root();
 
     let requested_indices = |run: &mut flui_rendering::testing::LayoutRun| -> Vec<usize> {
-        let mut indices: Vec<usize> = run
-            .owner_mut()
-            .take_pending_child_requests()
-            .into_iter()
-            .map(|(_sliver_id, logical_index)| logical_index)
-            .collect();
-        indices.sort_unstable();
-        indices
+        let list = run.id("list");
+        take_wanted::<RenderSliverList>(run.owner_mut(), list)
     };
 
     let scroll_to = |run: &mut flui_rendering::testing::LayoutRun, pixels: f64| {

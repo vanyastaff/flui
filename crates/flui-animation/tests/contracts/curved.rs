@@ -48,3 +48,48 @@ fn reverse_curve_locked_to_run_entry_direction() {
 
     drop(controller);
 }
+
+/// A run that comes to rest between the bounds, stopped there or sent there, leaves the parent's
+/// value where it is, and so the curved one. The next run picks its own curve.
+#[test]
+fn a_reverse_run_resting_between_the_bounds_keeps_its_curve() {
+    let ms = Duration::from_millis;
+    type Rest = fn(&AnimationController);
+    let rests: [(&str, Rest); 2] = [
+        ("stopped", |controller| {
+            controller.reverse().expect("a run");
+            controller.tick_at(Duration::from_millis(50));
+            controller.stop().expect("no build is running");
+        }),
+        ("sent halfway back", |controller| {
+            controller.animate_back(0.5, None).expect("a run");
+            controller.tick_at(Duration::from_millis(1000));
+        }),
+    ];
+    for (case, rest) in rests {
+        let controller = std::rc::Rc::new(AnimationController::builder(ms(100)).build());
+        let curved = CurvedAnimation::new(
+            controller.clone() as std::rc::Rc<dyn Animation<f64>>,
+            Cubic::new(0.0, 0.0, 1.0, 1.0),
+        )
+        .reverse_curve(curves::EASE_IN_QUINT);
+        controller.set_value(1.0).expect("no build is running");
+        rest(&controller);
+
+        assert!((controller.value() - 0.5).abs() < 1e-9, "{case}");
+        assert!(!controller.is_animating(), "{case}");
+        let expected = curves::EASE_IN_QUINT.transform(0.5);
+        let resting = curved.value();
+        assert!(
+            (resting - expected).abs() < 1e-3,
+            "{case}: rests at {resting}, on the reverse curve {expected}"
+        );
+
+        let _ = controller.forward();
+        let forward = curved.value();
+        assert!(
+            (forward - 0.5).abs() < 1e-3,
+            "{case}: a forward run takes the forward curve, not {forward}"
+        );
+    }
+}

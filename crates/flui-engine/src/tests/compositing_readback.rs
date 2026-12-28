@@ -209,7 +209,7 @@ fn readback_rgba_pixel(
 //
 // Render-object-harness-level testing cannot check on-screen positioning
 // (explicitly out of harness scope) — these
-// tests exercise the REAL layer walk's (`layers::walk::record_scene`) Follower special case
+// tests exercise the REAL layer walk's (`layers::recorder::record_scene`) Follower special case
 // (not a hand-rolled stand-in) against a real GPU texture, reading back
 // actual rendered pixels.
 // =========================================================================
@@ -339,7 +339,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
     );
     let mut backend = LayerDispatcher::new(&mut painter);
 
-    crate::layers::walk::record_scene(
+    crate::layers::recorder::record_scene(
         &flui_layer::SceneVersion::from_tree(&tree),
         None,
         crate::record::cache::CachePolicy::Enabled,
@@ -381,7 +381,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
 
 // =========================================================================
 // `Layer::ShaderMask` GPU readback: the layer's shader and blend mode must
-// reach the pixels. `walk::record_scene` records a shader mask itself
+// reach the pixels. `recorder::record_scene` records a shader mask itself
 // (`FramePainter::begin_shader_mask` and `end_shader_mask`), and
 // `LayerDispatcher::enter_layer` opens nothing for it. These tests exercise
 // that path against a real GPU texture, reading back actual rendered pixels,
@@ -446,7 +446,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
     );
     let mut backend = LayerDispatcher::new(&mut painter);
 
-    crate::layers::walk::record_scene(
+    crate::layers::recorder::record_scene(
         &flui_layer::SceneVersion::from_tree(&tree),
         None,
         crate::record::cache::CachePolicy::Enabled,

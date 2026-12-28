@@ -14,6 +14,9 @@ pub(crate) enum ResampleFilter {
     Nearest,
     /// Bilinear interpolation between the four texels around it.
     Linear,
+    /// Bilinear interpolation where the map enlarges the source, and the mean of what the output
+    /// pixel covers where it shrinks it.
+    Mean,
     /// Separable 4x4 Mitchell-Netravali bicubic interpolation.
     Cubic(flui_painting::paint::CubicResampler),
 }
@@ -34,24 +37,51 @@ impl ResampleFilter {
     pub(crate) fn reach(self) -> f64 {
         match self {
             Self::Nearest => ImageSampling::Nearest.reach(),
-            Self::Linear => ImageSampling::Linear.reach(),
+            Self::Linear | Self::Mean => ImageSampling::Linear.reach(),
             Self::Cubic(cubic) => ImageSampling::Cubic(cubic).reach(),
         }
     }
 
-    /// The texels one output pixel reads.
-    pub(crate) fn taps(self) -> usize {
+    /// How far past an output pixel the points it shows may lie, in output pixels: the grid of a
+    /// [`Mean`](Self::Mean) is a pixel wide each way and turned, so its corners stand out of the
+    /// pixel by less than a quarter of one.
+    pub(crate) fn spill(self) -> f64 {
+        match self {
+            Self::Mean => 0.25,
+            Self::Nearest | Self::Linear | Self::Cubic(_) => 0.0,
+        }
+    }
+
+    /// The texels one sample reads.
+    fn taps(self) -> usize {
         match self {
             Self::Nearest => 1,
-            Self::Linear => 4,
+            Self::Linear | Self::Mean => 4,
             Self::Cubic(_) => 16,
         }
+    }
+
+    /// The samples a pixel takes whose neighbours show points `steps` input texels away, along the
+    /// direction the map shrinks the most and across it (`mean_over_pixel` in `resample.wgsl`).
+    pub(crate) fn samples(self, steps: [f64; 2]) -> usize {
+        match self {
+            Self::Mean => steps
+                .map(|texels| (texels - 0.25).ceil().clamp(1.0, 16.0) as usize)
+                .iter()
+                .product(),
+            Self::Nearest | Self::Linear | Self::Cubic(_) => 1,
+        }
+    }
+
+    /// The texels `samples` samples read.
+    pub(crate) fn fetches(self, samples: usize) -> Option<usize> {
+        samples.checked_mul(self.taps())
     }
 
     pub(crate) fn filter_mode(self) -> wgpu::FilterMode {
         match self {
             Self::Nearest => wgpu::FilterMode::Nearest,
-            Self::Linear | Self::Cubic(_) => wgpu::FilterMode::Linear,
+            Self::Linear | Self::Mean | Self::Cubic(_) => wgpu::FilterMode::Linear,
         }
     }
 }

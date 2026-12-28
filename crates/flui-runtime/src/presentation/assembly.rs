@@ -347,6 +347,7 @@ impl PresentationState {
             window_closer,
             overlay_style: crate::overlay_style::OverlayStyleCoalescer::default(),
             system_navigation: crate::system_navigation::SystemNavigationCoalescer::default(),
+            predictive_back_active: Cell::new(None),
             scene: crate::presentation_scene::SceneSlot::default(),
             textures,
             lifecycle: Cell::new(PresentationLifecycle::Created),
@@ -365,7 +366,7 @@ impl PresentationState {
             window: Rc::downgrade(&window),
             accessibility: accessibility.as_ref().map(Rc::downgrade),
             gestures,
-            embedded_roots: RefCell::default(),
+            surface_roots: RefCell::default(),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),
@@ -526,6 +527,7 @@ impl PresentationState {
             window_closer: flui_platform::capability::WindowCloser::new().0,
             overlay_style: crate::overlay_style::OverlayStyleCoalescer::default(),
             system_navigation: crate::system_navigation::SystemNavigationCoalescer::default(),
+            predictive_back_active: Cell::new(None),
             scene: crate::presentation_scene::SceneSlot::default(),
             textures,
             lifecycle: Cell::new(PresentationLifecycle::Created),
@@ -544,7 +546,7 @@ impl PresentationState {
             window: Rc::downgrade(&window),
             accessibility: accessibility.as_ref().map(Rc::downgrade),
             gestures,
-            embedded_roots: RefCell::default(),
+            surface_roots: RefCell::default(),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),

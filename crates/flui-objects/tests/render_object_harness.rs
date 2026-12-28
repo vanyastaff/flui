@@ -11,7 +11,7 @@
 //! | `RenderErrorBox` | `harness_render_error_box_*` | yes | — | — | yes | — |
 //! | `RenderCustomPaint` | `harness_custom_paint_*` | yes | yes | yes | yes | order, paint size, poison |
 //! | `RenderImage` | `harness_image_*` | yes | — | yes | yes | intrinsics before the image resolves |
-//! | `RenderParagraph` | `harness_paragraph_*` | yes | — | yes | yes | semantics runs |
+//! | `RenderParagraph` | `harness_paragraph_*` | yes | yes | yes | yes | queries with inline children, shown children, semantics runs |
 //! | `RenderIcon` | `harness_icon_*` | yes | — | yes | yes | — |
 //! | `RenderEditable` | `harness_editable_*` | yes | yes | yes | yes | — |
 //! | `RenderPadding` | `harness_padding_*` | yes | yes | — | yes | queries |
@@ -37,6 +37,7 @@
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
 //! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
+//! | `RenderPopup` | `popup::*` | yes | yes | yes | no | past the window: clips, fades, semantics, regions |
 //! | `RenderSkeleton` | `harness_skeleton_*` | yes | — | yes | — | tick repaint, shared band |
 //! | `RenderShimmerMask` | `harness_shimmer_mask_*` | yes | yes | yes | — | mask only mid-sweep |
 //! | `RenderTransform` | `harness_transform_*` | yes | — | yes | yes | paint transform |
@@ -175,6 +176,8 @@ mod harness_snapshot;
 mod blend_group;
 #[path = "harness/child_sized_header.rs"]
 mod child_sized_header;
+#[path = "harness/column_content.rs"]
+mod column_content;
 #[path = "harness/configuration.rs"]
 mod configuration;
 #[path = "harness/editable_lines.rs"]
@@ -195,8 +198,12 @@ mod grid;
 mod icon;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
+#[path = "harness/inline_children.rs"]
+mod inline_children;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
+#[path = "harness/lazy_demand.rs"]
+mod lazy_demand;
 #[path = "harness/live_paint.rs"]
 mod live_paint;
 #[path = "harness/overflow_bar.rs"]
@@ -205,6 +212,8 @@ mod overflow_bar;
 mod paragraph_overflow;
 #[path = "harness/pointer_areas.rs"]
 mod pointer_areas;
+#[path = "harness/popup.rs"]
+mod popup;
 #[path = "harness/predictions.rs"]
 mod predictions;
 #[path = "harness/shown.rs"]
@@ -247,10 +256,10 @@ use flui_animation::SharedCurve;
 use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
 };
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
+use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, HitTestResult, MouseRegionCallbacks,
 };
@@ -268,6 +277,7 @@ use flui_painting::{
 };
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::layout::{Mounted, Render, Targets};
+use flui_rendering::lazy::IndexBand;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::{
     RenderUpdateImpact,
@@ -282,6 +292,7 @@ use flui_rendering::{
         HorizontalInsets, MultiChildLayoutParentData, SliverMultiBoxAdaptorParentData,
         StackParentData, TableCellParentData,
     },
+    protocol::SliverProtocol,
     testing::{
         BoxQueryRun, FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode,
         assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
@@ -290,7 +301,9 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
-use flui_semantics::{SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, Toggled};
+use flui_semantics::{
+    SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, SetSize, Toggled,
+};
 use live_paint::{
     ELEVATION, FILL, OneValue, SHADOW, SurfacePaint, SurfaceSource, Written, live, one_value, set,
 };
@@ -342,6 +355,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedInset",
     "RenderAnimatedDecoratedBox",
     "RenderPaintAnchor",
+    "RenderPopup",
     "RenderSkeleton",
     "RenderShimmerMask",
     "RenderTransform",
@@ -448,6 +462,11 @@ fn labelled(label: &str) -> SemanticsConfiguration {
     let mut configuration = SemanticsConfiguration::new();
     configuration.set_label(label);
     configuration
+}
+
+/// A node of `annotations`.
+fn annotated(annotations: RenderSemanticsAnnotations) -> TreeNode {
+    box_node(Mounted::new(annotations))
 }
 
 // ============================================================================
@@ -1636,23 +1655,20 @@ fn harness_interactive_describes_one_semantics_configuration() {
     configuration.set_enabled(Some(true));
 
     let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-    let (previous, impact) = interactive.set_semantics(Some(
-        RenderSemanticsAnnotations::from_configuration(configuration).with_container(true),
-    ));
-    assert!(previous.is_none());
-    assert_eq!(impact, flui_rendering::RenderUpdateImpact::SEMANTICS);
+    let mut named = |container| {
+        interactive.set_semantics(Some(
+            RenderSemanticsAnnotations::from_configuration(configuration.clone())
+                .with_container(container),
+        ))
+    };
+    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
     assert_eq!(
-        interactive
-            .semantics_mut()
-            .expect("the part was set")
-            .set_container(false),
+        named(false),
         flui_rendering::RenderUpdateImpact::SEMANTICS,
         "the part is configured as the object it is",
     );
-    let _ = interactive
-        .semantics_mut()
-        .expect("the part was set")
-        .set_container(true);
+    assert_eq!(named(false), flui_rendering::RenderUpdateImpact::NONE);
+    assert_eq!(named(true), flui_rendering::RenderUpdateImpact::SEMANTICS);
 
     let run = RenderTester::mount(
         box_node(interactive)
@@ -1672,7 +1688,7 @@ fn harness_interactive_describes_one_semantics_configuration() {
     assert_eq!(node.config().is_enabled(), Some(true));
 
     let labelled_child = || {
-        box_node(RenderSemanticsAnnotations::from_configuration(labelled(
+        annotated(RenderSemanticsAnnotations::from_configuration(labelled(
             "Label",
         )))
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -1699,6 +1715,41 @@ fn harness_interactive_describes_one_semantics_configuration() {
         trees[0], trees[1],
         "a control with no semantics leaves its child's tree as it is",
     );
+}
+
+/// A semantics part set on a mounted object listens to its source, and one removed does not.
+fn harness_interactive_listens_for_the_part_it_has() {
+    let changed = ChangeNotifier::new();
+    let mut run = RenderTester::mount(
+        box_node(RenderInteractive::new(RenderListener::new(
+            HitTestBehavior::Opaque,
+        )))
+        .label("interactive")
+        .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+    )
+    .with_constraints(loose(200.0))
+    .with_semantics_enabled()
+    .run_frame();
+    let node = run.id("interactive");
+    let mut marks_with = |part: Option<RenderSemanticsAnnotations>| {
+        update_render_object::<RenderInteractive>(run.owner_mut(), node, |interactive| {
+            interactive.set_semantics(part)
+        });
+        run.pump();
+        assert!(!run.owner().has_dirty_nodes(), "at rest");
+        changed.notify_listeners();
+        let marked = run.owner().has_dirty_nodes();
+        run.pump();
+        marked
+    };
+    let part = || {
+        RenderSemanticsAnnotations::from_configuration(labelled("Submit"))
+            .with_refresh_sources([changed.clone()])
+    };
+    assert!(marks_with(Some(part())), "set");
+    assert!(marks_with(Some(part())), "kept");
+    assert!(!marks_with(None), "removed");
+    assert!(!changed.has_listeners());
 }
 
 /// The ring is the last thing painted, inside the box, and only while shown.
@@ -1732,11 +1783,13 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
     );
 }
 
-/// A control that takes presses is cut out of a window's move area.
+/// A control that takes presses is cut out of a window's move area while it is shown: not under a
+/// follower whose leader is not.
 fn harness_interactive_claims_presses_for_the_input_regions() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-    let regions = |claims: bool| {
+    let regions = |claims: bool, shown: bool| {
         let listener = RenderListener::new(HitTestBehavior::Opaque).with_claims_presses(claims);
+        let follower = RenderFollowerLayer::new(LayerLink::new()).with_show_when_unlinked(shown);
         let run = RenderTester::mount(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
@@ -1745,8 +1798,11 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                 box_node(RenderStack::new())
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(
-                        box_node(RenderInteractive::new(listener))
-                            .child(box_node(RenderColoredBox::green(20.0, 20.0)))
+                        box_node(Mounted::new(follower))
+                            .child(
+                                box_node(RenderInteractive::new(listener))
+                                    .child(box_node(RenderColoredBox::green(20.0, 20.0))),
+                            )
                             .with_stack_parent_data(
                                 StackParentData::new().with_top(6.0).with_left(10.0),
                             ),
@@ -1761,9 +1817,10 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
         InputRegionKind::WindowMove,
         Rect::from_ltrb(0.0, 0.0, 200.0, 32.0),
     );
-    assert_eq!(regions(false), vec![move_area]);
+    assert_eq!(regions(false, true), vec![move_area]);
+    assert_eq!(regions(true, false), vec![move_area]);
     assert_eq!(
-        regions(true),
+        regions(true, true),
         vec![
             move_area,
             InputRegion::new(
@@ -2348,6 +2405,7 @@ fn harness_paragraph_paints_text_frame() {
 /// A paragraph describes its text from the span, without building a string: one run is the
 /// `text` field and several are the `text_runs` sequence, which `paragraph_text` joins.
 fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
+    use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan};
     use flui_rendering::testing::inspect::paragraph_text;
 
     let single = RenderTester::mount(box_node(RenderParagraph::new(
@@ -2379,6 +2437,24 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
         "several runs are not one string"
     );
     assert_eq!(paragraph_text(node).as_deref(), Some("Hello, rich text"));
+
+    // A placeholder among them is its one character.
+    let boxed = TextSpan::new("a ")
+        .with_child(PlaceholderSpan::fixed(
+            8.0,
+            8.0,
+            PlaceholderAlignment::Baseline,
+        ))
+        .with_child(TextSpan::new(" box"));
+    let run = RenderTester::mount(box_node(RenderParagraph::new(boxed, TextDirection::Ltr)))
+        .with_size(Size::new(200.0, 100.0))
+        .run_frame();
+    let snapshot = run.render_snapshot();
+    let node = snapshot
+        .find_by_kind("RenderParagraph")
+        .unique()
+        .expect("one paragraph");
+    assert_eq!(paragraph_text(node).as_deref(), Some("a \u{FFFC} box"));
 }
 
 /// A selectable paragraph merges its descendants, declares its anchor and
@@ -2514,6 +2590,36 @@ fn harness_paragraph_tells_which_links_show_whenever_its_links_change() {
     );
 }
 
+/// A link behind a box covers its own words, which start behind the box's one character: the
+/// one that is cut shows nothing, though the box before it is seen, and one that is seen shows.
+fn harness_paragraph_finds_a_link_behind_a_box() {
+    use flui_objects::ShownLinksListener;
+    use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan};
+
+    for (width, shown) in [(60.0, false), (200.0, true)] {
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = {
+            let heard = std::rc::Rc::clone(&heard);
+            ShownLinksListener::new(move |shown| heard.borrow_mut().push(shown.to_vec()))
+        };
+        // The line breaks behind the box, whose character is as long as the link.
+        let text = TextSpan::new("")
+            .with_child(PlaceholderSpan::fixed(
+                50.0,
+                8.0,
+                PlaceholderAlignment::Baseline,
+            ))
+            .with_child(TextSpan::new("cut").with_link("a"));
+        let paragraph = RenderParagraph::new(text, TextDirection::Ltr)
+            .with_max_lines(Some(1))
+            .with_shown_links_listener(listener);
+        let _run = RenderTester::mount(box_node(paragraph))
+            .with_constraints(loose(width))
+            .run_frame();
+        assert_eq!(*heard.borrow(), [[shown]], "in a box {width} wide");
+    }
+}
+
 /// A paragraph given the same words in another size says its semantics changed with its layout: the
 /// text it reads is the same, and the boxes of its links are not.
 fn harness_paragraph_in_another_size_changes_its_semantics_too() {
@@ -2522,7 +2628,10 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
 
     let text = |size| TextSpan::styled("words", TextStyle::default().with_font_size(size));
     let mut paragraph = RenderParagraph::new(text(14.0), TextDirection::Ltr);
-    assert_eq!(paragraph.set_text(text(14.0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_text(text(14.0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
     assert_eq!(
         paragraph.set_text(text(20.0)),
         RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
@@ -4445,6 +4554,93 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
     );
 }
 
+/// A child inset by a margin and a padding is hit across its own box, out to its far corner, and
+/// not in the inset around it.
+///
+/// Fails where the container hands its child the parent's point unmoved, so the far corner no
+/// longer hits; where the child's entry on the path is not moved by the inset, so the child reads
+/// the pointer in the container's frame; where a hit child leaves the container off the path; or
+/// where an aligned child that answers past its box is reached in the padding around its content
+/// box. The parity rows compare child ids with the stack the container collapses, so they see none
+/// of these but the first.
+fn harness_container_hits_its_child_across_its_inset_box() {
+    let run = RenderTester::mount(
+        box_node(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_padding(EdgeInsets::all(3.0)),
+        )
+        .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let child = run.id("child");
+
+    // The tight 100×100 box insets its child by 5 on each side: the child is 90×90 at (5, 5).
+    assert_eq!(run.box_geometry(child), Size::new(90.0, 90.0));
+    for (x, y) in [
+        (5.5, 5.5),
+        (50.0, 50.0),
+        (94.5, 94.5),
+        (94.5, 5.5),
+        (5.5, 94.5),
+    ] {
+        assert_eq!(
+            run.hit(x, y),
+            vec![child, run.root()],
+            "inside the child at ({x}, {y})"
+        );
+    }
+    for (x, y) in [(4.5, 50.0), (95.5, 50.0), (50.0, 4.5), (50.0, 95.5)] {
+        assert!(
+            !run.hit(x, y).contains(&child),
+            "in the inset at ({x}, {y})"
+        );
+    }
+    // The child's entry carries the inset, so the child reads the pointer at (45, 45).
+    let path = run.hit_with_transforms(50.0, 50.0);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("the child's entry records a transform"),
+        50.0,
+        50.0,
+    );
+    assert_eq!(
+        local,
+        Some(Offset::new(45.0, 45.0)),
+        "the child's local point"
+    );
+
+    // Aligned, the child sits at the centre of the 90×90 content box, and a slop of 60 makes it
+    // answer for the whole box and the padding around it. The padding still gates it.
+    let aligned = RenderTester::mount(
+        box_node(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_padding(EdgeInsets::all(3.0))
+                .with_alignment(Alignment::CENTER),
+        )
+        .child(
+            box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::all(60.0), 0.0)))
+                .label("slop")
+                .child(box_node(RenderColoredBox::blue(20.0, 20.0))),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let slop = aligned.id("slop");
+    assert!(aligned.hit(6.0, 50.0).contains(&slop), "in the content box");
+    for (x, y) in [(3.5, 50.0), (96.5, 50.0), (50.0, 3.5), (50.0, 96.5)] {
+        assert!(
+            !aligned.hit(x, y).contains(&slop),
+            "in the padding at ({x}, {y})"
+        );
+    }
+}
+
 /// Paints its children through one matrix.
 #[derive(Debug)]
 struct MatrixFlowDelegate(Matrix4);
@@ -4557,7 +4753,7 @@ fn harness_offstage_hidden_collapses_and_misses_hits() {
 /// labelled semantics node reappears in the tree.
 fn harness_offstage_hidden_drops_its_semantics_subtree() {
     let annotated = || {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled("Hidden")).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -5033,9 +5229,9 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             run.hit(1.6, 1.6).contains(&child),
             "a hit meets the shape at rest"
         );
-        change(&mut run, cut(Clip::None));
+        let _ = change(&mut run, cut(Clip::None));
         assert_eq!(shapes(&run, half), [card(5.0)], "nothing to move");
-        change(&mut run, cut(Clip::AntiAlias));
+        let _ = change(&mut run, cut(Clip::AntiAlias));
         assert_eq!(shapes(&run, half), [card(10.0)], "the same motion");
         assert_eq!(
             change::<S>(&mut run, |node| node.track_settled(start)),
@@ -5193,7 +5389,7 @@ fn harness_animated_opacity_semantics_follow_accepted_visibility() {
     for sliver in [false, true] {
         for always_include in [false, true] {
             let controller = ticking_controller(100, 0.0);
-            let child = box_node(
+            let child = annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Fade content"))
                     .with_container(true),
             )
@@ -5372,7 +5568,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
             let mut config = labelled("Static fade content");
             config.set_role(SemanticsRole::Button);
             config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
-            let child = box_node(
+            let child = annotated(
                 RenderSemanticsAnnotations::from_configuration(config).with_container(true),
             )
             .label("content")
@@ -5437,7 +5633,7 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
             .label("offstage")
             .child(
                 sliver_node(RenderSliverToBoxAdapter::new()).child(
-                    box_node(
+                    annotated(
                         RenderSemanticsAnnotations::from_configuration(config).with_container(true),
                     )
                     .label("content")
@@ -5495,7 +5691,7 @@ fn harness_sliver_animated_opacity_completion_survives_wake_failure() {
 fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
     for reverse in [false, true] {
         let controller = ticking_controller(100, 0.5);
-        let content = box_node(
+        let content = annotated(
             RenderSemanticsAnnotations::from_configuration(labelled("Completing fade"))
                 .with_container(true),
         )
@@ -5825,7 +6021,7 @@ fn harness_animated_transform_singular_paints_and_hits_nothing() {
 fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
     fn mount(controller: &AnimationController) -> FrameRun {
         RenderTester::mount(
-            box_node(
+            annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Root"))
                     .with_container(true),
             )
@@ -5835,7 +6031,7 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
                         scale: animation_from(controller),
                     }))
                     .child(
-                        box_node(
+                        annotated(
                             RenderSemanticsAnnotations::from_configuration(labelled(
                                 "Animated target",
                             ))
@@ -6489,7 +6685,7 @@ fn harness_nested_extreme_alignments_keep_paint_and_semantics_finite() {
     let run = RenderTester::mount(
         box_node(RenderAlign::new(extreme)).child(
             box_node(RenderAlign::new(extreme).with_height_factor(2.0)).child(
-                box_node(
+                annotated(
                     RenderSemanticsAnnotations::from_configuration(labelled("Deep"))
                         .with_container(true),
                 )
@@ -6534,7 +6730,7 @@ fn harness_oversized_child_keeps_paint_and_semantics_finite() {
             Clip::None,
         ))
         .child(
-            box_node(
+            annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Wide"))
                     .with_container(true),
             )
@@ -6879,7 +7075,7 @@ fn harness_animated_inset_clips_its_child_semantics() {
             RelativeRect::from_ltrb(-20.0, -20.0, 20.0, 20.0),
         )))
         .child(
-            box_node(
+            annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled("Moving"))
                     .with_container(true),
             )
@@ -7450,7 +7646,7 @@ fn harness_semantics_annotations_builds_semantics_node_and_passes_layout() {
     configuration.set_toggled(Some(Toggled::Off));
 
     let run = RenderTester::mount(
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(configuration).with_container(true),
         )
         .label("semantics")
@@ -7486,11 +7682,13 @@ fn harness_semantics_annotations_are_published_with_their_scroll_position() {
         |position: &ScrollPosition| Some((position.clone(), AxisDirection::TopToBottom));
     let (mut first, writes_first) = ScrollPosition::with_writer(0.0);
     let (second, writes_second) = ScrollPosition::with_writer(5.0);
-    let mut annotations =
-        RenderSemanticsAnnotations::from_configuration(labelled("List")).with_container(true);
-    let _before_mount = annotations.set_scroll_source(described(&first));
+    let list = |position: &ScrollPosition| {
+        RenderSemanticsAnnotations::from_configuration(labelled("List"))
+            .with_container(true)
+            .with_scroll_source(described(position))
+    };
     let mut run = RenderTester::mount(
-        box_node(annotations)
+        annotated(list(&first))
             .label("semantics")
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
     )
@@ -7512,8 +7710,8 @@ fn harness_semantics_annotations_are_published_with_their_scroll_position() {
     assert_eq!(published(&run), (Some(40.0), Some(300.0)));
 
     let node = run.id("semantics");
-    update_render_object::<RenderSemanticsAnnotations>(run.owner_mut(), node, |annotations| {
-        annotations.set_scroll_source(described(&second))
+    update_render_object::<Mounted<RenderSemanticsAnnotations>>(run.owner_mut(), node, |shown| {
+        shown.update(&mut list(&second))
     });
     run.pump();
     assert_eq!(published(&run).0, Some(5.0));
@@ -7657,7 +7855,7 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
 
 fn harness_custom_paint_region_barriers_follow_painter_placement_and_updates() {
     let annotation = |label| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(40.0))))
@@ -8097,7 +8295,7 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
             ))
             .label("paint")
             .child(
-                box_node(
+                annotated(
                     RenderSemanticsAnnotations::from_configuration(labelled("real child"))
                         .with_container(true),
                 )
@@ -8218,7 +8416,7 @@ fn harness_custom_paint_regions_obey_merge_exclude_and_action_blocking() {
         let spec = match policy {
             "merge" => box_node(Mounted::new(RenderMergeSemantics::default())).child(child),
             "exclude" => box_node(Mounted::new(RenderExcludeSemantics::new(true))).child(child),
-            _ => box_node(RenderSemanticsAnnotations::default().with_block_user_actions(true))
+            _ => annotated(RenderSemanticsAnnotations::default().with_block_user_actions(true))
                 .child(child),
         };
         let run = RenderTester::mount(spec)
@@ -8255,7 +8453,7 @@ fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
     let mut spec = box_node(RenderFlex::row());
     for (index, regions) in lists.iter().enumerate() {
         spec = spec.child(
-            box_node(RenderSemanticsAnnotations::default().with_container(true)).child(
+            annotated(RenderSemanticsAnnotations::default().with_container(true)).child(
                 box_node(RenderCustomPaint::new(
                     Some(Rc::new(RegionPainter {
                         regions: regions.clone(),
@@ -8423,7 +8621,7 @@ fn harness_indexed_semantics_reports_its_index_and_only_republishes_on_change() 
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderIndexedSemantics::new(11)))
             .label("indexed")
-            .child(box_node(RenderSemanticsAnnotations::from_configuration(
+            .child(annotated(RenderSemanticsAnnotations::from_configuration(
                 labelled("Row"),
             ))),
     )
@@ -8463,10 +8661,10 @@ fn harness_merge_semantics_collapses_descendant_boundaries() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderMergeSemantics::default()))
             .label("merge")
-            .child(box_node(RenderSemanticsAnnotations::from_configuration(
+            .child(annotated(RenderSemanticsAnnotations::from_configuration(
                 alpha,
             )))
-            .child(box_node(
+            .child(annotated(
                 RenderSemanticsAnnotations::from_configuration(beta).with_container(true),
             )),
     )
@@ -8496,7 +8694,7 @@ fn harness_exclude_semantics_drops_descendant_content_but_keeps_layout() {
         box_node(Mounted::new(RenderExcludeSemantics::new(true)))
             .label("exclude")
             .child(
-                box_node(RenderSemanticsAnnotations::from_configuration(hidden))
+                annotated(RenderSemanticsAnnotations::from_configuration(hidden))
                     .child(box_node(RenderSizedBox::new(Some(24.0), Some(16.0)))),
             ),
     )
@@ -8561,6 +8759,53 @@ fn harness_fractionally_sized_box_applies_width_factor() {
     .run_layout();
 
     assert_eq!(run.box_geometry(run.id("child")).width, 100.0);
+}
+
+/// A box half the size of its tight 100×100 box each way centres its 50×50 child at (25, 25), and is
+/// hit where the child is and nowhere else, with the child's entry moved by the offset its layout
+/// committed.
+///
+/// Fails where the box answers for its whole size, answers for nothing, tests no child or the
+/// wrong one, or hands the child a point its offset did not move.
+fn harness_fractionally_sized_box_hits_its_child_where_layout_put_it() {
+    let run = RenderTester::mount(
+        box_node(
+            RenderFractionallySizedBox::new()
+                .with_width_factor(FractionFactor::HALF)
+                .with_height_factor(FractionFactor::HALF),
+        )
+        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let child = run.id("child");
+
+    assert_eq!(run.box_geometry(child), Size::new(50.0, 50.0));
+    for (x, y) in [(25.5, 25.5), (50.0, 50.0), (74.5, 74.5)] {
+        assert_eq!(
+            run.hit(x, y),
+            vec![child, run.root()],
+            "on the child at ({x}, {y})"
+        );
+    }
+    for (x, y) in [(24.5, 50.0), (75.5, 50.0), (50.0, 24.5), (50.0, 75.5)] {
+        assert!(run.hit(x, y).is_empty(), "beside the child at ({x}, {y})");
+    }
+    let path = run.hit_with_transforms(50.0, 50.0);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("the child's entry records a transform"),
+        50.0,
+        50.0,
+    );
+    assert_eq!(
+        local,
+        Some(Offset::new(25.0, 25.0)),
+        "the child's local point"
+    );
 }
 
 fn harness_fractional_translation_hits_shifted_child_outside_own_bounds() {
@@ -9981,7 +10226,7 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
                         .with_clip_behavior(initial),
                 )
                 .child(
-                    box_node(
+                    annotated(
                         RenderSemanticsAnnotations::from_configuration(labelled("Surface child"))
                             .with_container(true),
                     )
@@ -10561,7 +10806,7 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
     let painted = |run: &FrameRun| run.draw_list().colors();
     let item = |label: &'static str, inner: &'static str, color: [f32; 4], width: f64| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .label(label)
@@ -10887,7 +11132,7 @@ fn harness_pointer_blockers_withhold_the_actions_of_their_subtree() {
     let button = || {
         let mut config = labelled("Button");
         config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
-        box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+        annotated(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
             .child(box_node(RenderColoredBox::red(40.0, 20.0)))
     };
     let offers_click = |run: &FrameRun| {
@@ -11491,8 +11736,8 @@ fn harness_sliver_fixed_extent_list_geometry() {
 // helpers inside
 // `crates/flui-objects/src/sliver/sliver_fixed_extent_list.rs` (the tolerance
 // nudges are `f64`-scaled there, see that module's mapping decisions).
-// Child-manager residency is covered by the pins above through the request
-// and retain-band sinks.
+// Child-manager residency is covered by the pins above through the demand
+// the walk commits.
 //
 // Non-finite scroll-window edges (`NaN` / `±∞`) cannot be injected through a
 // healthy viewport host; the finite-domain contract and empty-band fallback
@@ -11616,33 +11861,11 @@ fn harness_sliver_carousel_frames_listeners_hear_each_changed_layout() {
 // `harness_placed_generation_gate_excludes_a_dropped_child_from_semantics`
 // pins the same stamp on the semantics walk.
 
-// Not covered here: a grid scroll scenario that constructs 60 pre-existing
-// `RenderBox` children via a fake child manager, scrolls the SAME mounted
-// `RenderViewport` through four offsets, and asserts which of the 60 boxes are
-// attached at each position — i.e. a genuine child-manager
-// request/attach/evict protocol across multiple relayouts of one persistent
-// tree. The reason is a TEST-HARNESS gap, not a production one. This
-// harness's `LayoutRun::update`/`relayout` (`crates/flui-rendering/src/testing/
-// harness.rs`) DOES support mutating and re-laying-out an already-mounted
-// tree — the mechanism itself is not the blocker. The blocker is
-// `RenderSliverGrid::perform_layout` (`crates/flui-objects/src/sliver/
-// sliver_grid.rs`): resident (already-attached, pre-seeded) slots inside
-// the current window get laid out, and absent slots get a
-// `ctx.request_child_build` — but nothing detaches slots that fall OUTSIDE
-// the window (`ctx.emit_retain_band` only signals the ELEMENT tree's
-// `SparseChildren::retain_band` to evict them later — the render level has
-// no eviction call of its own; only the element tree can retire a slot,
-// which is what prevents an ABA double-remove between the two sides). Since
-// this harness mounts render objects directly with no element tree at all,
-// there is no consumer for that retain-band signal — pre-seeding all 60
-// children and scrolling would show every one still `.attached` forever,
-// the OPPOSITE of what such a scenario asserts. Reproducing it needs a fake
-// render-level child-manager that creates/disposes real `RenderBox`
-// children on demand; this harness's
-// `viewport()`/`sliver_node()` builders have no such concept for ANY lazy
-// sliver, grid or list alike — a test-infrastructure gap, not something
-// wrong in `RenderSliverGrid`'s own (correct, checked separately by the two
-// hit-test cases above) behavior.
+// Not covered here: a grid scroll scenario that asserts which of 60 children are
+// attached at each of four offsets of one mounted viewport. A lazy object states
+// the keys it wants and the region it keeps, and detaches nothing itself: the
+// element tree evicts a child, and this harness mounts none. The keys and the
+// region are read in `harness/lazy_demand.rs`, the eviction in flui-view's tests.
 
 fn harness_sliver_padding_insets_geometry() {
     let run = RenderTester::mount(viewport(
@@ -11805,11 +12028,11 @@ fn harness_sliver_subtree_anchor_publishes_its_id_and_the_child_geometry() {
 fn harness_sliver_list_seeded_residents_laid_out_at_expected_offsets() {
     // Pre-seed 2 arena-resident children at logical indices 0 and 1 (48 px
     // each).  With no scrolling and a 3-item list, items 0 and 1 are present
-    // in the tree; the band walk lays them out from `logical_to_slot` and only
+    // in the tree; the band walk lays them out by their stamped keys and only
     // emits a request for the absent index 2.
     //
     // Fails before SliverMultiBoxAdaptor seeding is wired: without the seed the
-    // parent-data index is never stamped, logical_to_slot stays empty, and the
+    // parent-data index is never stamped, no child is found at its key, and the
     // walk fires requests for ALL 3 indices instead of just index 2.
     let mut run = RenderTester::mount(viewport(
         sliver_node(RenderSliverList::new(3, 48.0))
@@ -11846,12 +12069,8 @@ fn harness_sliver_list_seeded_residents_laid_out_at_expected_offsets() {
     );
 
     // Only the absent item — index 2 — should be requested.
-    let pending = run.owner_mut().take_pending_child_requests();
-    let indices: Vec<usize> = {
-        let mut v: Vec<usize> = pending.iter().map(|&(_, i)| i).collect();
-        v.sort_unstable();
-        v
-    };
+    let list = run.id("list");
+    let indices = lazy_demand::take_wanted::<RenderSliverList>(run.owner_mut(), list);
     assert_eq!(
         indices,
         &[2],
@@ -11870,65 +12089,71 @@ enum LazySliver {
     Tree,
 }
 
+/// The node of `sliver` with the residents at `pinned` kept outside its band.
+fn pinning<R>(mut sliver: R, pinned: &[usize]) -> TreeNode
+where
+    R: lazy_demand::LazySliverObject + flui_rendering::traits::RenderObject<SliverProtocol>,
+{
+    let _impact = sliver.set_pinned(pinned);
+    sliver_node(sliver)
+}
+
 impl LazySliver {
+    const ALL: [Self; 6] = [
+        Self::List,
+        Self::FixedExtentList,
+        Self::Grid,
+        Self::Carousel,
+        Self::VariedExtentList,
+        Self::Tree,
+    ];
+
+    /// A sliver of `count` items 50 px long, none of them mounted.
+    fn empty(self, count: usize, pinned: &[usize]) -> TreeNode {
+        match self {
+            Self::List => pinning(RenderSliverList::new(count, 50.0), pinned),
+            Self::FixedExtentList => pinning(RenderSliverFixedExtentList::new(50.0, count), pinned),
+            // Six 50 px columns across the 300 px viewport.
+            Self::Grid => pinning(
+                RenderSliverGrid::new(SliverGridDelegateWithFixedCrossAxisCount::new(6), count),
+                pinned,
+            ),
+            // Uncontained 50 px items, one after another like a list.
+            Self::Carousel => {
+                let layout = CarouselLayout::uncontained(50.0).expect("a positive extent");
+                let config = CarouselConfig::new(layout, 0.0);
+                pinning(
+                    RenderSliverCarousel::new(config, count, CarouselItemFrames::new()),
+                    pinned,
+                )
+            }
+            Self::VariedExtentList => {
+                let extents = Rc::new(varied_extent::Extents::fixed(50.0));
+                pinning(RenderSliverVariedExtentList::new(extents, count), pinned)
+            }
+            Self::Tree => {
+                let rows = tree_sliver::Tree::flat(count, 50.0).revision();
+                pinning(
+                    RenderTreeSliver::new(rows, TreeIndentation::STANDARD),
+                    pinned,
+                )
+            }
+        }
+        .label("sliver")
+    }
+
     /// A sliver over `count` resident 50 px children seeded with their
     /// logical indices, each announced as `row{index}`; row 0 paints blue and
     /// every other row red.
-    fn mount(self, count: usize, pinned: &std::collections::BTreeSet<usize>) -> TreeNode {
-        let mut node = match self {
-            Self::List => {
-                let mut list = RenderSliverList::new(count, 50.0);
-                let _ = list.set_pinned_indices(pinned);
-                sliver_node(list)
-            }
-            Self::FixedExtentList => {
-                let mut list = RenderSliverFixedExtentList::new(50.0, count);
-                let _ = list.set_pinned_indices(pinned);
-                sliver_node(list)
-            }
-            Self::Grid => {
-                // Six 50 px columns across the 300 px viewport.
-                let mut grid =
-                    RenderSliverGrid::new(SliverGridDelegateWithFixedCrossAxisCount::new(6), count);
-                let _ = grid.set_pinned_indices(pinned);
-                sliver_node(grid)
-            }
-            Self::Carousel => {
-                // Uncontained 50 px items, one after another like a list.
-                let layout = CarouselLayout::uncontained(50.0).expect("a positive extent");
-                let mut carousel = RenderSliverCarousel::new(
-                    CarouselConfig::new(layout, 0.0),
-                    count,
-                    CarouselItemFrames::new(),
-                );
-                let _ = carousel.set_pinned_indices(pinned);
-                sliver_node(carousel)
-            }
-            Self::VariedExtentList => {
-                let mut list = RenderSliverVariedExtentList::new(
-                    Rc::new(varied_extent::Extents::fixed(50.0)),
-                    count,
-                );
-                let _ = list.set_pinned_indices(pinned);
-                sliver_node(list)
-            }
-            Self::Tree => {
-                let mut tree = RenderTreeSliver::new(
-                    tree_sliver::Tree::flat(count, 50.0).revision(),
-                    TreeIndentation::STANDARD,
-                );
-                let _ = tree.set_pinned_indices(pinned);
-                sliver_node(tree)
-            }
-        }
-        .label("sliver");
+    fn mount(self, count: usize, pinned: &[usize]) -> TreeNode {
+        let mut node = self.empty(count, pinned);
         for index in 0..count {
             let paint = if index == 0 {
                 RenderColoredBox::blue(300.0, 50.0)
             } else {
                 RenderColoredBox::red(300.0, 50.0)
             };
-            let mut row = box_node(
+            let mut row = annotated(
                 RenderSemanticsAnnotations::from_configuration(labelled(&format!("row{index}")))
                     .with_container(true),
             )
@@ -11944,31 +12169,36 @@ impl LazySliver {
         node
     }
 
-    fn set_pinned(self, run: &mut FrameRun, pinned: &std::collections::BTreeSet<usize>) {
-        let sliver = run.id("sliver");
+    fn set_pinned(self, run: &mut FrameRun, pinned: &[usize]) {
+        fn pin<R: lazy_demand::LazySliverObject>(run: &mut FrameRun, pinned: &[usize]) {
+            let sliver = run.id("sliver");
+            run.update::<R>(sliver, |sliver| {
+                let _impact = sliver.set_pinned(pinned);
+            });
+        }
         match self {
-            Self::List => run.update::<RenderSliverList>(sliver, |list| {
-                let _ = list.set_pinned_indices(pinned);
-            }),
-            Self::FixedExtentList => run.update::<RenderSliverFixedExtentList>(sliver, |list| {
-                let _ = list.set_pinned_indices(pinned);
-            }),
-            Self::Grid => run.update::<RenderSliverGrid>(sliver, |grid| {
-                let _ = grid.set_pinned_indices(pinned);
-            }),
-            Self::Carousel => run.update::<RenderSliverCarousel>(sliver, |carousel| {
-                let _ = carousel.set_pinned_indices(pinned);
-            }),
-            Self::VariedExtentList => {
-                run.update::<RenderSliverVariedExtentList>(sliver, |list| {
-                    let _ = list.set_pinned_indices(pinned);
-                });
-            }
-            Self::Tree => {
-                run.update::<RenderTreeSliver>(sliver, |tree| {
-                    let _ = tree.set_pinned_indices(pinned);
-                });
-            }
+            Self::List => pin::<RenderSliverList>(run, pinned),
+            Self::FixedExtentList => pin::<RenderSliverFixedExtentList>(run, pinned),
+            Self::Grid => pin::<RenderSliverGrid>(run, pinned),
+            Self::Carousel => pin::<RenderSliverCarousel>(run, pinned),
+            Self::VariedExtentList => pin::<RenderSliverVariedExtentList>(run, pinned),
+            Self::Tree => pin::<RenderTreeSliver>(run, pinned),
+        }
+    }
+
+    /// Takes the sliver's demand, as [`lazy_demand::take_demand`] does.
+    fn take_demand(self, run: &mut FrameRun) -> Option<(Vec<usize>, IndexBand)> {
+        use lazy_demand::take_demand;
+
+        let sliver = run.id("sliver");
+        let owner = run.owner_mut();
+        match self {
+            Self::List => take_demand::<RenderSliverList>(owner, sliver),
+            Self::FixedExtentList => take_demand::<RenderSliverFixedExtentList>(owner, sliver),
+            Self::Grid => take_demand::<RenderSliverGrid>(owner, sliver),
+            Self::Carousel => take_demand::<RenderSliverCarousel>(owner, sliver),
+            Self::VariedExtentList => take_demand::<RenderSliverVariedExtentList>(owner, sliver),
+            Self::Tree => take_demand::<RenderTreeSliver>(owner, sliver),
         }
     }
 }
@@ -11990,27 +12220,18 @@ fn announced_labels(run: &FrameRun) -> Vec<String> {
 /// on every lazy multi-box sliver and under either viewport clip, since a
 /// clip is no reason a child is not painted.
 fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
-    use std::collections::BTreeSet;
-
     // Rows of 50 px; the band at a 1000 px scroll offset starts well past
     // row 0 (the cache extent reaches back 250 px).
     const SCROLLED: f64 = 1000.0;
-    let pinned = BTreeSet::from([0]);
-    for sliver in [
-        LazySliver::List,
-        LazySliver::FixedExtentList,
-        LazySliver::Grid,
-        LazySliver::Carousel,
-        LazySliver::VariedExtentList,
-        LazySliver::Tree,
-    ] {
+    let pinned = [0];
+    for sliver in LazySliver::ALL {
         // The grid fits six tiles a row; give it as many rows as a list.
         let count = match sliver {
             LazySliver::Grid => 240,
             _ => 40,
         };
         for clip in [Clip::HardEdge, Clip::None] {
-            let frame = |pins: &BTreeSet<usize>| {
+            let frame = |pins: &[usize]| {
                 // A scrollable answers `ScrollIntoView` above its viewport,
                 // which keeps a laid-out row past the cache addressable.
                 let mut revealing = SemanticsConfiguration::new();
@@ -12019,7 +12240,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
                     SemanticsActionHandler::new(|_| {}),
                 );
                 let scrollable =
-                    box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+                    annotated(RenderSemanticsAnnotations::from_configuration(revealing))
                         .child(viewport_with_scroll(0.0, sliver.mount(count, pins)));
                 let mut run = RenderTester::mount(scrollable)
                     .with_size(Size::new(300.0, 100.0))
@@ -12034,7 +12255,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
                 run
             };
             let case = format!("{sliver:?} under {clip:?}");
-            let unpinned = frame(&BTreeSet::new());
+            let unpinned = frame(&[]);
             let mut run = frame(&pinned);
             let row = run.id("item0");
 
@@ -12064,7 +12285,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
                 "{case}: a pinned row adds nothing to the geometry"
             );
 
-            sliver.set_pinned(&mut run, &BTreeSet::new());
+            sliver.set_pinned(&mut run, &[]);
             run.pump();
             assert!(
                 announced_labels(&run).iter().all(|label| label != "row0"),
@@ -12077,18 +12298,9 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
 /// A pinned child stays laid out and announced when the whole sliver is behind the cache band,
 /// with another sliver filling the viewport. The same on every lazy multi-box sliver.
 fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
-    use std::collections::BTreeSet;
-
     // 2 000 px of rows; the band starts 250 px before the offset, past the last of them.
     const SCROLLED: f64 = 2500.0;
-    for sliver in [
-        LazySliver::List,
-        LazySliver::FixedExtentList,
-        LazySliver::Grid,
-        LazySliver::Carousel,
-        LazySliver::VariedExtentList,
-        LazySliver::Tree,
-    ] {
+    for sliver in LazySliver::ALL {
         let count = match sliver {
             LazySliver::Grid => 240,
             _ => 40,
@@ -12098,9 +12310,9 @@ fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
             flui_semantics::SemanticsAction::ScrollIntoView,
             flui_semantics::SemanticsActionHandler::new(|_| {}),
         );
-        let slivers = [sliver.mount(count, &BTreeSet::from([0])), filler_sliver()];
+        let slivers = [sliver.mount(count, &[0]), filler_sliver()];
         let mut run = RenderTester::mount(
-            box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+            annotated(RenderSemanticsAnnotations::from_configuration(revealing))
                 .child(viewport_multi_with_scroll(0.0, slivers)),
         )
         .with_size(Size::new(300.0, 100.0))
@@ -12547,6 +12759,38 @@ fn harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_part
             );
         }
     }
+}
+
+/// The slivers before one are those between it and the center, whichever way it grows.
+fn harness_viewport_names_the_slivers_laid_out_before_one() {
+    let sliver = || {
+        sliver_node(RenderSliverToBoxAdapter::new())
+            .child(box_node(RenderSizedBox::fixed(10.0, 10.0)))
+    };
+    let mut viewport = RenderViewport::new(AxisDirection::TopToBottom);
+    let _ = viewport.set_center(Some(2));
+    let mut node = box_node(viewport).label("viewport");
+    for _ in 0..5 {
+        node = node.child(sliver());
+    }
+    let mut run = RenderTester::mount(node)
+        .with_size(Size::new(100.0, 100.0))
+        .run_layout();
+    let viewport = run.id("viewport");
+    run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+        let before: Vec<_> = (0..6).map(|at| viewport.laid_out_before(at)).collect();
+        assert_eq!(
+            before,
+            [
+                Some(1..2),
+                Some(2..2),
+                Some(2..2),
+                Some(2..3),
+                Some(2..4),
+                None
+            ]
+        );
+    });
 }
 
 fn harness_viewport_stacks_two_slivers() {
@@ -14167,7 +14411,7 @@ fn semantic_flow(delegate: SemanticFlowDelegate) -> FrameRun {
             flui_semantics::SemanticsAction::Click,
             SemanticsActionHandler::new(|_| {}),
         );
-        box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+        annotated(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)))
     };
     RenderTester::mount(
@@ -14693,19 +14937,161 @@ fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
     let decorations = vec![Some(BoxDecoration::with_color(Color::RED))];
 
-    assert_eq!(table.set_border(Some(border)), RenderUpdateImpact::PAINT);
+    assert_eq!(
+        table.set_border(Some(border)),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
     assert_eq!(
         table.set_row_decorations(decorations),
         RenderUpdateImpact::PAINT
     );
 }
 
+/// A row of a larger table is a node of its own under any parent, and so is each of its cells.
+fn harness_table_with_a_row_index_is_a_row_of_nodes() {
+    let mut config = SemanticsConfiguration::new();
+    RenderBox::describe_semantics_configuration(&RenderTable::new(1), &mut config);
+    assert!(!config.is_semantics_boundary());
+
+    let mut row = RenderTable::new(1);
+    let third = std::num::NonZeroUsize::new(3);
+    assert_eq!(
+        row.set_row_index(third),
+        flui_rendering::RenderUpdateImpact::SEMANTICS
+    );
+    assert_eq!(
+        row.set_row_index(third),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    RenderBox::describe_semantics_configuration(&row, &mut config);
+    assert_eq!(config.role(), SemanticsRole::Row);
+    assert_eq!(config.row_index(), third);
+    assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
+
+    assert_eq!(row.set_row_index(None), RenderUpdateImpact::SEMANTICS);
+    let mut config = SemanticsConfiguration::new();
+    RenderBox::describe_semantics_configuration(&row, &mut config);
+    assert_eq!(config.row_index(), None);
+    assert!(!config.is_semantics_boundary());
+}
+
+/// Until something else is declared, the set that a lazy sliver announces is all its items, under
+/// the label it was given.
+fn harness_sliver_lists_announce_all_their_items() {
+    macro_rules! announces {
+        ($sliver:expr) => {{
+            let mut sliver = $sliver;
+            let label = std::sync::Arc::from("Orders");
+            for impact in [RenderUpdateImpact::SEMANTICS, RenderUpdateImpact::NONE] {
+                assert_eq!(sliver.set_collection_label(Some(&label)), impact);
+            }
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            let collection = config.collection().expect("a set");
+            assert_eq!(
+                (config.label(), collection.count()),
+                (Some("Orders"), Some(7))
+            );
+
+            for impact in [RenderUpdateImpact::SEMANTICS, RenderUpdateImpact::NONE] {
+                assert_eq!(sliver.set_semantic_set(None), impact);
+            }
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            assert_eq!((config.label(), config.collection()), (None, None));
+            // Nobody is told the name of what is no set, until it is one again.
+            let label = std::sync::Arc::from("Invoices");
+            assert_eq!(
+                sliver.set_collection_label(Some(&label)),
+                RenderUpdateImpact::NONE
+            );
+            assert_eq!(
+                sliver.set_semantic_set(Some(SetSize::Known(9))),
+                RenderUpdateImpact::SEMANTICS
+            );
+            let mut config = SemanticsConfiguration::new();
+            sliver.describe_semantics_configuration(&mut config);
+            assert_eq!(config.label(), Some("Invoices"));
+        }};
+    }
+    use flui_rendering::traits::RenderSliver as _;
+
+    announces!(RenderSliverList::new(7, 50.0));
+    announces!(RenderSliverFixedExtentList::new(50.0, 7));
+    announces!(RenderSliverVariedExtentList::new(
+        Rc::new(varied_extent::Extents::fixed(50.0)),
+        7,
+    ));
+    announces!(RenderSliverGrid::new(
+        SliverGridDelegateWithFixedCrossAxisCount::new(6),
+        7,
+    ));
+    announces!(RenderSliverCarousel::new(
+        CarouselConfig::new(
+            CarouselLayout::uncontained(50.0).expect("a positive extent"),
+            0.0,
+        ),
+        7,
+        CarouselItemFrames::new(),
+    ));
+    announces!(RenderTreeSliver::new(
+        tree_sliver::Tree::flat(7, 50.0).revision(),
+        TreeIndentation::STANDARD,
+    ));
+}
+
+/// A table whose rows go on in another one draws the line between two rows on that edge.
+fn harness_table_draws_the_line_it_shares_with_another() {
+    let side = |color| BorderSide::new(color, 2.0, BorderStyle::Solid);
+    let border = TableBorder::symmetric(side(Color::BLUE), side(Color::RED));
+    for (above, below, expected) in [
+        (false, false, &[10.0][..]),
+        (true, false, &[0.0, 10.0]),
+        (false, true, &[10.0, 20.0]),
+        (true, true, &[0.0, 10.0, 20.0]),
+    ] {
+        let mut table = RenderTable::new(1).with_border(Some(border));
+        let changes = [
+            (table.set_line_above(above), above),
+            (table.set_line_below(below), below),
+        ];
+        for (impact, changed) in changes {
+            assert_eq!(impact.needs_paint(), changed);
+            assert!(!impact.needs_layout());
+        }
+        let run = RenderTester::mount(
+            box_node(table)
+                .child(box_node(RenderColoredBox::green(20.0, 10.0)))
+                .child(box_node(RenderColoredBox::green(20.0, 10.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let mut lines = Vec::new();
+        for command in &run.draw_list() {
+            if let DrawOp::Line { p1, p2, .. } = &command.op {
+                assert_eq!(p1.y, p2.y);
+                lines.push(p1.y);
+            }
+        }
+        assert_eq!(lines, expected, "above {above}, below {below}");
+    }
+}
+
 /// `max_lines` of zero is no limit, so setting it again changes nothing.
 fn harness_paragraph_max_lines_of_zero_changes_nothing() {
     let mut paragraph = RenderParagraph::new(TextSpan::new("text"), TextDirection::Ltr);
-    assert_eq!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
-    assert_ne!(paragraph.set_max_lines(Some(2)), RenderUpdateImpact::NONE);
-    assert_ne!(paragraph.set_max_lines(Some(0)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        paragraph.set_max_lines(Some(0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_ne!(
+        paragraph.set_max_lines(Some(2)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_ne!(
+        paragraph.set_max_lines(Some(0)),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
 }
 
 /// A quarter turn keeps rectangles upright to the last bit, which the engine asks for before it
@@ -15752,21 +16138,13 @@ fn harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_
         "the defining pinned behavior: the child stays at 0.0",
     );
 
-    // Trap #5 regression: the pinned header's `max_scroll_obstruction_extent`
-    // (min_extent) must be visible to the viewport's own accounting for the
-    // FOLLOWING sliver via `max_scroll_obstruction_extent_before` — this is
-    // the mechanism `max_scroll_obstruction_extent` actually feeds (see the
-    // module-level note above the correction to the source plan's citation).
-    let mut obstruction_before_filler = None;
+    // What follows the header asks the viewport which slivers precede it, and reads the obstruction
+    // asserted above from each.
+    let mut before_filler = None;
     run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
-        obstruction_before_filler = vp.max_scroll_obstruction_extent_before(1);
+        before_filler = vp.laid_out_before(1);
     });
-    assert_eq!(
-        obstruction_before_filler,
-        Some(40.0),
-        "the pinned header's max_scroll_obstruction_extent must accumulate into \
-         the viewport's max_scroll_obstruction_extent_before for slivers after it",
-    );
+    assert_eq!(before_filler, Some(0..1));
 }
 
 fn harness_swapping_the_snap_controller_moves_the_layout_listener() {
@@ -16277,6 +16655,7 @@ macro_rules! family_files {
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     blend_group,
     child_sized_header,
+    column_content,
     configuration,
     editable_lines,
     filters,
@@ -16287,11 +16666,14 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     icon,
     image_paint,
+    inline_children,
     layout_geometry,
+    lazy_demand,
     live_paint,
     overflow_bar,
     paragraph_overflow,
     pointer_areas,
+    popup,
     predictions,
     shown,
     single_child_viewport,
@@ -17668,7 +18050,7 @@ fn harness_placed_generation_gate_excludes_a_dropped_child_from_hits() {
 /// alone the ones it never touched, which is what that harness fixture has.
 fn harness_placed_generation_gate_excludes_a_dropped_child_from_semantics() {
     let labelled = |label: &str| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -17740,7 +18122,7 @@ fn harness_placed_generation_gate_excludes_a_dropped_child_from_semantics() {
 /// is announced.
 fn harness_theater_offstage_from_the_first_pass_publishes_no_semantics() {
     let labelled = |label: &str| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -17783,7 +18165,7 @@ fn harness_theater_offstage_from_the_first_pass_publishes_no_semantics() {
 /// `visits_child_for_semantics`: the page under the dialog is announced.
 fn harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced() {
     let labelled = |label: &str| {
-        box_node(
+        annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
         )
         .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0))))
@@ -18018,6 +18400,10 @@ fn family_sizing() {
                 harness_fractionally_sized_box_applies_width_factor,
             ),
             (
+                "fractionally_sized_box_hits_its_child_where_layout_put_it",
+                harness_fractionally_sized_box_hits_its_child_where_layout_put_it,
+            ),
+            (
                 "constrained_overflow_box_max_fit_claims_full_parent",
                 harness_constrained_overflow_box_max_fit_claims_full_parent,
             ),
@@ -18203,6 +18589,10 @@ fn family_content_paint() {
                 harness_container_singular_transform_paints_and_hits_nothing,
             ),
             (
+                "container_hits_its_child_across_its_inset_box",
+                harness_container_hits_its_child_across_its_inset_box,
+            ),
+            (
                 "a_transform_of_no_depth_shows_and_hits_its_child",
                 harness_a_transform_of_no_depth_shows_and_hits_its_child,
             ),
@@ -18262,6 +18652,10 @@ fn family_text_and_image() {
             (
                 "paragraph_tells_which_links_show_whenever_its_links_change",
                 harness_paragraph_tells_which_links_show_whenever_its_links_change,
+            ),
+            (
+                "paragraph_finds_a_link_behind_a_box",
+                harness_paragraph_finds_a_link_behind_a_box,
             ),
             (
                 "paragraph_in_another_size_changes_its_semantics_too",
@@ -18873,6 +19267,10 @@ fn family_pointer() {
                 harness_interactive_describes_one_semantics_configuration,
             ),
             (
+                "interactive_listens_for_the_part_it_has",
+                harness_interactive_listens_for_the_part_it_has,
+            ),
+            (
                 "interactive_paints_the_focus_ring_over_its_child",
                 harness_interactive_paints_the_focus_ring_over_its_child,
             ),
@@ -19099,6 +19497,7 @@ fn family_layout_geometry() {
             ("align_places_its_child_at_each_of_nine_alignments", layout_geometry::harness_align_places_its_child_at_each_of_nine_alignments),
             ("align_factors_size_the_box_from_its_child", layout_geometry::harness_align_factors_size_the_box_from_its_child),
             ("flex_main_axis_alignment_distributes_free_space", layout_geometry::harness_flex_main_axis_alignment_distributes_free_space),
+            ("flex_main_axis_alignment_mirrors_a_lone_child", layout_geometry::harness_flex_main_axis_alignment_mirrors_a_lone_child),
             ("flex_cross_axis_alignment_places_children_across", layout_geometry::harness_flex_cross_axis_alignment_places_children_across),
             ("flex_main_axis_size_decides_the_main_extent", layout_geometry::harness_flex_main_axis_size_decides_the_main_extent),
             ("flex_factors_split_the_remaining_space", layout_geometry::harness_flex_factors_split_the_remaining_space),
@@ -19112,6 +19511,7 @@ fn family_layout_geometry() {
             ("wrap_run_alignment_distributes_the_runs", layout_geometry::harness_wrap_run_alignment_distributes_the_runs),
             ("wrap_cross_alignment_places_children_in_their_run", layout_geometry::harness_wrap_cross_alignment_places_children_in_their_run),
             ("wrap_spacing_and_directions_place_children", layout_geometry::harness_wrap_spacing_and_directions_place_children),
+            ("wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap", layout_geometry::harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap),
             ("fitted_box_maps_its_child_for_each_fit", layout_geometry::harness_fitted_box_maps_its_child_for_each_fit),
             ("fitted_box_alignment_places_the_fitted_child", layout_geometry::harness_fitted_box_alignment_places_the_fitted_child),
             ("fractionally_sized_box_sizes_and_aligns_its_child", layout_geometry::harness_fractionally_sized_box_sizes_and_aligns_its_child),
@@ -19186,6 +19586,10 @@ fn family_image_paint() {
                 "image_filter_quality_marks_needs_paint_and_reaches_display_list",
                 image_paint::harness_image_filter_quality_marks_needs_paint_and_reaches_display_list,
             ),
+            (
+                "image_draws_its_tint_then_its_inversion_as_one_filter",
+                image_paint::harness_image_draws_its_tint_then_its_inversion_as_one_filter,
+            ),
         ],
     );
 }
@@ -19234,6 +19638,10 @@ fn family_shown() {
             (
                 "single_child_viewport_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "paragraph_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_paragraph_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
                 "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
@@ -20072,6 +20480,83 @@ fn family_tree_sliver() {
 }
 
 #[test]
+fn family_inline_children() {
+    run_family(
+        "inline_children",
+        &[
+            (
+                "paragraph_places_an_inline_child_on_its_line",
+                inline_children::harness_paragraph_places_an_inline_child_on_its_line,
+            ),
+            (
+                "paragraph_aligns_an_inline_child_to_the_baseline",
+                inline_children::harness_paragraph_aligns_an_inline_child_to_the_baseline,
+            ),
+            (
+                "paragraph_lays_each_inline_child_out_once",
+                inline_children::harness_paragraph_lays_each_inline_child_out_once,
+            ),
+            (
+                "paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics",
+                inline_children::harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics,
+            ),
+            (
+                "paragraph_places_a_child_after_a_truncated_one",
+                inline_children::harness_paragraph_places_a_child_after_a_truncated_one,
+            ),
+            (
+                "paragraph_places_a_child_after_a_fixed_placeholder",
+                inline_children::harness_paragraph_places_a_child_after_a_fixed_placeholder,
+            ),
+            (
+                "paragraph_orders_inline_children_right_to_left_in_rtl",
+                inline_children::harness_paragraph_orders_inline_children_right_to_left_in_rtl,
+            ),
+            (
+                "paragraph_places_inline_children_in_mixed_direction_text",
+                inline_children::harness_paragraph_places_inline_children_in_mixed_direction_text,
+            ),
+            (
+                "paragraph_moves_an_inline_child_with_justified_text",
+                inline_children::harness_paragraph_moves_an_inline_child_with_justified_text,
+            ),
+            (
+                "paragraph_intrinsics_include_inline_children",
+                inline_children::harness_paragraph_intrinsics_include_inline_children,
+            ),
+            (
+                "paragraph_dry_layout_includes_inline_children",
+                inline_children::harness_paragraph_dry_layout_includes_inline_children,
+            ),
+            (
+                "paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap",
+                inline_children::harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap,
+            ),
+            (
+                "paragraph_refuses_children_that_differ_from_its_placeholders",
+                inline_children::harness_paragraph_refuses_children_that_differ_from_its_placeholders,
+            ),
+            (
+                "paragraph_shows_no_child_after_a_failed_layout",
+                inline_children::harness_paragraph_shows_no_child_after_a_failed_layout,
+            ),
+            (
+                "paragraph_without_inline_children_lays_out_as_before",
+                inline_children::harness_paragraph_without_inline_children_lays_out_as_before,
+            ),
+            (
+                "paragraph_highlights_a_selected_inline_child_over_it",
+                inline_children::harness_paragraph_highlights_a_selected_inline_child_over_it,
+            ),
+("paragraph_reads_a_link_by_its_words", inline_children::harness_paragraph_reads_a_link_by_its_words),
+("paragraph_reads_the_widget_of_a_link_whose_words_are_cut", inline_children::harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut),
+("paragraph_reads_its_children_by_the_box_that_clips_them", inline_children::harness_paragraph_reads_its_children_by_the_box_that_clips_them),
+("paragraph_reads_the_children_of_a_silenced_text", inline_children::harness_paragraph_reads_the_children_of_a_silenced_text),
+        ],
+    );
+}
+
+#[test]
 fn family_paragraph_overflow() {
     run_family(
         "paragraph_overflow",
@@ -20225,6 +20710,18 @@ fn family_wrap_flow_table() {
             (
                 "table_paints_a_new_border_and_decoration_without_a_layout",
                 harness_table_paints_a_new_border_and_decoration_without_a_layout,
+            ),
+            (
+                "table_draws_the_line_it_shares_with_another",
+                harness_table_draws_the_line_it_shares_with_another,
+            ),
+            (
+                "table_with_a_row_index_is_a_row_of_nodes",
+                harness_table_with_a_row_index_is_a_row_of_nodes,
+            ),
+            (
+                "sliver_lists_announce_all_their_items",
+                harness_sliver_lists_announce_all_their_items,
             ),
             (
                 "paragraph_max_lines_of_zero_changes_nothing",
@@ -20389,6 +20886,10 @@ fn family_viewport() {
             (
                 "viewport_stacks_two_slivers",
                 harness_viewport_stacks_two_slivers,
+            ),
+            (
+                "viewport_names_the_slivers_laid_out_before_one",
+                harness_viewport_names_the_slivers_laid_out_before_one,
             ),
             (
                 "viewport_predicts_the_size_it_takes",
@@ -20765,7 +21266,7 @@ fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test()
             leaf
         };
         flow = flow.child(
-            box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+            annotated(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
                 .child(leaf),
         );
     }
@@ -21140,14 +21641,7 @@ fn sliver_band_steady_scroll_allocates_zero_heap() {
     })
     .child(list);
 
-    // A 1-row lead sliver warms `SubtreeArena::pending_retain_bands`'s initial 4-entry vector
-    // before `SliverLayoutHeapMeter` runs so the meter isolates `RenderSliverList::perform_layout`.
-    let lead = sliver_node(RenderSliverFixedExtentList::new(10.0, 1)).child(
-        box_node(RenderColoredBox::blue(300.0, 10.0)).with_parent_data_seed(
-            ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(0)),
-        ),
-    );
-    let mut run = RenderTester::mount(viewport_multi([lead, meter]))
+    let mut run = RenderTester::mount(viewport(meter))
         .with_size(Size::new(300.0, 200.0))
         .run_frame();
     let vp = run.root();
@@ -21157,8 +21651,6 @@ fn sliver_band_steady_scroll_allocates_zero_heap() {
             vp,
             |viewport| viewport.set_offset(ScrollPosition::fixed(offset)),
         );
-        let _ = run.owner_mut().take_pending_retain_bands();
-        let _ = run.owner_mut().take_pending_child_requests();
         run.pump_frames(1);
     }
     let counts = last_layout.get();

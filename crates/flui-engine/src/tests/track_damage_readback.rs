@@ -17,7 +17,7 @@ use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Ti
 use flui_painting::{Canvas, styling::Color};
 
 use crate::frame::damage::FramePlan;
-use crate::headless::RetainedCapture;
+use crate::tests::retained_capture::RetainedCapture;
 
 /// Wide enough that a pass for each place costs less than one over all of them
 /// (`region_cost`): the ground between two places is then not drawn again, and a place left out shows.
@@ -428,7 +428,7 @@ fn a_tick_of_corners_draws_what_a_full_frame_does() {
         * Matrix4::rotation_z(0.4)
         * Matrix4::scaling(3.0, 1.0, 1.0);
     // So wide that its corners alone would be a pass each.
-    let wide = Rect::from_xywh(-100.2, -280.3, 200.0, 560.0);
+    let wide = Rect::from_xywh(-100.2, -220.3, 200.0, 440.0);
     for (map, card, (from, to), places) in [
         (Matrix4::IDENTITY, page, (120.0, 8.0), 4),
         (Matrix4::IDENTITY, page, (4.0, 90.0), 4),

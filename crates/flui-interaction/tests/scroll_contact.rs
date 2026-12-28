@@ -550,3 +550,31 @@ fn a_scroll_target_with_nowhere_to_go_sits_the_contest_out() {
         "an ineligible target neither competes nor keeps the pan"
     );
 }
+
+#[test]
+fn cancel_active_pointers_retires_live_scroll_arbitration_proxy() {
+    let contest = contest(true, true);
+    contest.send(ScrollPhase::Began, 0.0, 0.0, 1);
+    contest.send(ScrollPhase::Changed, 0.0, 2.0, 2);
+    assert!(
+        !contest.binding.arena().is_empty(),
+        "precondition: scroll arbitration proxy and feed recognizer are competing in the arena"
+    );
+
+    contest.lane.enter(|| {
+        contest.binding.cancel_active_pointers();
+    });
+    assert!(
+        contest.binding.arena().is_empty(),
+        "cancelling active pointers must retire the scroll arbitration proxy and clear its arena entry"
+    );
+
+    // A fresh trackpad pan afterward still arbitrates cleanly.
+    contest.send(ScrollPhase::Began, 0.0, 0.0, 3);
+    contest.send(ScrollPhase::Changed, 0.0, 80.0, 4);
+    contest.send(ScrollPhase::Ended, 0.0, 0.0, 5);
+    assert_eq!(
+        *contest.scrolled.borrow(),
+        vec![(0.0, 0.0), (0.0, 80.0), (0.0, 0.0)]
+    );
+}

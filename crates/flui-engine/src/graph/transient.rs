@@ -17,14 +17,14 @@ pub(crate) struct TransientBindings {
 }
 
 impl TransientBindings {
-    /// Materialize single-sample color transient textures for `schedule` from `pool`.
+    /// Materialize the transient textures for `schedule` from `pool`.
     pub(crate) fn materialize(
         &mut self,
         textures: &[TextureNode],
         schedule: &Schedule,
         pool: &mut TexturePool,
     ) {
-        self.release(pool);
+        self.release();
         self.virtual_to_physical.resize(textures.len(), None);
 
         let slot_count = schedule
@@ -52,22 +52,15 @@ impl TransientBindings {
                     .passes
                     .get(interval.first_step)
                     .is_some_and(|first_pass| {
-                        first_pass.color_attachments.iter().any(|att| {
-                            att.target == interval.texture
-                                || att.resolve_target == Some(interval.texture)
-                        }) || first_pass
-                            .depth_attachment
-                            .is_some_and(|att| att.target == interval.texture)
+                        first_pass
+                            .color_attachments
+                            .iter()
+                            .any(|att| att.target == interval.texture)
                     }),
                 "BUG: a materialized transient's first scheduled touch writes it"
             );
-            let is_poolable_color =
-                desc.sample_count == 1 && !desc.format.is_depth_stencil_format();
-            if is_poolable_color {
-                self.slot_descs[interval.physical_slot] = Some(desc);
-                self.virtual_to_physical[interval.texture.0 as usize] =
-                    Some(interval.physical_slot);
-            }
+            self.slot_descs[interval.physical_slot] = Some(desc);
+            self.virtual_to_physical[interval.texture.0 as usize] = Some(interval.physical_slot);
         }
 
         self.physical.reserve(slot_count);
@@ -96,11 +89,9 @@ impl TransientBindings {
         self.physical.get(slot)?.as_ref()
     }
 
-    /// Return all acquired physical textures back to `pool`.
-    pub(crate) fn release(&mut self, pool: &mut TexturePool) {
-        for tex in self.physical.drain(..).flatten() {
-            pool.release(tex);
-        }
+    /// Gives back every physical texture acquired.
+    pub(crate) fn release(&mut self) {
+        self.physical.clear();
         self.virtual_to_physical.clear();
         self.slot_descs.clear();
     }

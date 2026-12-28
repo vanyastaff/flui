@@ -198,10 +198,6 @@ impl RenderBox for RenderBaseline {
         if !ctx.is_within_own_size() {
             return false;
         }
-        if self.has_child {
-            ctx.hit_test_child_at_layout_offset(0)
-        } else {
-            false
-        }
+        self.has_child && ctx.hit_test_child_at_layout_offset(0)
     }
 }

@@ -8,7 +8,6 @@ use std::sync::{
 };
 
 use crossbeam_channel::{Sender, TrySendError};
-#[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{
     SurfaceGeneration,
@@ -25,10 +24,13 @@ use super::{
         ExecutorFailure, ExecutorHealth, RasterCommand, RasterSendError, SlotConfig, SlotTarget,
     },
     inbox::{INLINE_DEPTH, SlotInbox},
-    sender::DeviceSnapshot,
     snapshot::SnapshotTicket,
 };
-use crate::{PendingSurface, device::DeviceReport, error::Error};
+use crate::{
+    PendingSurface,
+    device::{DeviceReport, DeviceSnapshot},
+    error::Error,
+};
 
 /// A lifecycle command as it travels the queue: the owner's command plus the
 /// inbox it shares with the executor.
@@ -247,8 +249,9 @@ impl SharedState {
         self.device.lock()
     }
 
-    /// The executor let its painter go: counted for every window's owner
-    /// ([`DeviceSnapshot::painter_epoch`]).
+    /// The executor let its painter go with a frame that failed, or with its device: counted for
+    /// every window's owner ([`DeviceSnapshot::painter_epoch`]). A panic a frame was shown without
+    /// is not counted (ADR-0540 §5).
     pub(crate) fn note_painter_reset(&self) {
         let mut record = self.device.lock();
         record.snapshot.painter_epoch = record.snapshot.painter_epoch.next();
@@ -270,6 +273,21 @@ impl SharedState {
     pub(crate) fn work_goes_on(&self) -> bool {
         crate::pulse::beat();
         self.health() != ExecutorHealth::Died
+    }
+
+    /// The next backend call of a turn: contained in `caught`, and not made where the executor
+    /// died during a call before it (ADR-0305 §9), or while its caller got here. `None` for a call
+    /// that was not made, and for one that panicked, whose panic `caught` then holds.
+    pub(crate) fn ask_backend<T>(
+        &self,
+        caught: &mut FirstPanic,
+        call: impl FnOnce() -> T,
+    ) -> Option<T> {
+        if self.work_goes_on() {
+            caught.contain(call)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn depth(&self) -> usize {
@@ -306,12 +324,8 @@ impl SharedState {
         if let Some(wait) = &doorbell.owner_wait {
             let mut caught = FirstPanic::new();
             caught.contain(|| wait.notify());
-            if let Some(payload) = caught.into_payload() {
-                let message = flui_foundation::panic::payload_text(&*payload)
-                    .unwrap_or("a panic without a message")
-                    .to_owned();
-                flui_foundation::panic::discard_payload(payload);
-                return self.hold_failure(ExecutorFailure::TurnPanicked { message });
+            if let Some(caught) = caught.into_caught() {
+                return self.hold_failure(ExecutorFailure::of_panic(caught));
             }
         }
         false
@@ -426,12 +440,8 @@ impl SharedState {
             logged.contain(|| {
                 tracing::error!(%cause, "the raster executor died; rendering stopped for every window");
             });
-            if let Some(payload) = logged.into_payload() {
-                let message = flui_foundation::panic::payload_text(&*payload)
-                    .unwrap_or("a panic without a message")
-                    .to_owned();
-                flui_foundation::panic::discard_payload(payload);
-                let _kept = self.hold_failure(ExecutorFailure::TurnPanicked { message });
+            if let Some(caught) = logged.into_caught() {
+                let _kept = self.hold_failure(ExecutorFailure::of_panic(caught));
             }
         }
     }
@@ -703,7 +713,7 @@ mod death_log {
             shared.die(ExecutorFailure::Wedged { waited });
         });
         assert_eq!(shared.death(), Some(ExecutorFailure::Wedged { waited }));
-        let Some(ExecutorFailure::TurnPanicked { message }) = shared.take_failure() else {
+        let Some(ExecutorFailure::TurnPanicked { message, .. }) = shared.take_failure() else {
             panic!("the subscriber's panic is held");
         };
         assert!(

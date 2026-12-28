@@ -23,8 +23,10 @@
 //!
 //! - `xdg_surface.invalid_serial`: an `ack_configure` of a serial it never
 //!   sent the surface, or of one older than a serial already acknowledged;
-//! - `xdg_surface.unconfigured_buffer`: a toplevel's buffer committed before
+//! - `xdg_surface.unconfigured_buffer`: a buffer of a toplevel or a popup committed before
 //!   its first configure is acknowledged;
+//! - `invalid_popup_parent` and `invalid_positioner`, posted on the popup: one of a parent that is
+//!   not mapped, or placed with no size or no anchor rectangle;
 //! - `wl_surface.invalid_scale`: a buffer scale below one;
 //! - `wl_surface.invalid_size`: a buffer whose sides its buffer scale does
 //!   not divide, with no viewport destination to size the surface;
@@ -80,6 +82,7 @@ use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_manager_v2::{self, Zw
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_seat_v2::{self, ZwpTabletSeatV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
 use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_v2::{self, ZwpTabletV2};
+use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::server::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::server::wp_viewporter::{self, WpViewporter};
 use wayland_protocols::xdg::activation::v1::server::xdg_activation_token_v1::{
@@ -94,7 +97,6 @@ use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1
 };
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exported_v2::{self, ZxdgExportedV2};
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exporter_v2::{self, ZxdgExporterV2};
-use wayland_protocols::xdg::shell::server::xdg_positioner::{self, XdgPositioner};
 use wayland_protocols::xdg::shell::server::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
@@ -111,7 +113,6 @@ use wayland_server::protocol::wl_compositor::{self, WlCompositor};
 use wayland_server::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_server::protocol::wl_output::{self, WlOutput};
 use wayland_server::protocol::wl_pointer::{self, WlPointer};
-use wayland_server::protocol::wl_region::{self, WlRegion};
 use wayland_server::protocol::wl_seat::{self, WlSeat};
 use wayland_server::protocol::wl_shm::{self, WlShm};
 use wayland_server::protocol::wl_shm_pool::{self, WlShmPool};
@@ -122,8 +123,12 @@ use wayland_server::{
     Resource,
 };
 
+mod popup;
 mod screen;
+mod text_input;
 
+pub use popup::{AskedPlace, AskedPopup, Ended};
+use popup::{Place, Popup, Region};
 use screen::{Commit, Screen};
 pub use screen::{Refreshes, Shown};
 
@@ -231,6 +236,7 @@ pub struct Offer {
     tablet: bool,
     icon_sizes: Option<Vec<i32>>,
     idle_inhibit: bool,
+    text_input: bool,
     refreshes: Option<Refreshes>,
 }
 
@@ -254,6 +260,7 @@ impl Default for Offer {
             tablet: false,
             icon_sizes: None,
             idle_inhibit: false,
+            text_input: false,
             refreshes: None,
         }
     }
@@ -391,6 +398,13 @@ impl Offer {
         self
     }
 
+    /// Offer `zwp_text_input_manager_v3`: [`Heard::carets`] is where its client's carets are.
+    #[must_use]
+    pub fn text_input(mut self) -> Self {
+        self.text_input = true;
+        self
+    }
+
     /// Offer `zwp_idle_inhibit_manager_v1`: [`Heard::inhibitors`] counts what
     /// keeps the toplevel's output from idling.
     #[must_use]
@@ -461,6 +475,32 @@ impl Configure {
 pub enum Step {
     /// Configure the last toplevel the client made.
     Configure(Configure),
+    /// Ask the client to close the toplevel (`xdg_toplevel.close`).
+    CloseToplevel,
+    /// Say where a popup is, in the toplevel's window geometry, answering its last request for
+    /// another place. The compositor configures no popup by itself.
+    ConfigurePopup {
+        /// The popup ([`AskedPopup::number`]).
+        popup: u32,
+        /// Its corner and its size, in logical pixels.
+        placed: (i32, i32, i32, i32),
+    },
+    /// Take away the popup of this number (`xdg_popup.popup_done`).
+    DismissPopup(u32),
+    /// The seat's pointer leaves the surface it is on and enters that of a popup at this point.
+    PointerEnterPopup {
+        /// The popup ([`AskedPopup::number`]).
+        popup: u32,
+        /// Logical x on the surface.
+        x: f64,
+        /// Logical y on the surface.
+        y: f64,
+    },
+    /// The primary button of the seat's pointer goes down or up.
+    PointerButton {
+        /// Down or up.
+        down: bool,
+    },
     /// Prefer this whole scale for the toplevel's surface
     /// (`wl_surface.preferred_buffer_scale`, `wl_compositor` version 6).
     PreferBufferScale(i32),
@@ -480,6 +520,19 @@ pub enum Step {
     },
     /// The seat's keyboard enters the toplevel's surface.
     KeyboardEnter,
+    /// The seat's keyboard moves from the toplevel's surface to a popup's, as it does when one
+    /// grabs.
+    KeyboardEnterPopup {
+        /// The popup ([`AskedPopup::number`]).
+        popup: u32,
+    },
+    /// The seat's text input enters a popup's surface.
+    TextInputEnterPopup {
+        /// The popup ([`AskedPopup::number`]).
+        popup: u32,
+    },
+    /// The input method writes this into what the seat's text input is in.
+    InputMethodWrites(&'static str),
     /// A key of the seat's keyboard, by evdev code, goes down or up.
     Key {
         /// The evdev code ([`KEY_A`] is the keymap's one key).
@@ -741,6 +794,14 @@ pub struct Heard {
     pub icon: Vec<IconPicture>,
     /// How many idle inhibitors the toplevel's surface has.
     pub inhibitors: u32,
+    /// The popups the client has now, in the order it made them.
+    pub popups: Vec<AskedPopup>,
+    /// The roles the client destroyed, in order.
+    pub ended: Vec<Ended>,
+    /// The serial of each press of the pointer's button, in order.
+    pub presses: Vec<u32>,
+    /// Where each `zwp_text_input_v3.set_cursor_rectangle` put the caret, in order.
+    pub carets: Vec<(i32, i32)>,
     /// The toplevel's buffers a screen that refreshes showed, in order
     /// ([`Offer::refreshes`]).
     pub shown: Vec<Shown>,
@@ -949,6 +1010,7 @@ enum Role {
     None,
     Toplevel,
     Cursor,
+    Popup,
 }
 
 /// What a surface holds: the state its next commit applies, and the state it
@@ -1057,6 +1119,11 @@ struct Compositor {
     connections: Vec<UnixStream>,
     surfaces: Vec<SurfaceState>,
     toplevel: Option<ShellWindow>,
+    popups: Vec<Popup>,
+    popups_made: u32,
+    text_inputs: Vec<text_input::TextInput>,
+    /// The surface the pointer is on.
+    pointed: Option<WlSurface>,
     outputs: Vec<OutputSlot>,
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
@@ -1096,6 +1163,9 @@ impl Compositor {
         if offer.icon_sizes.is_some() {
             display.create_global::<Self, XdgToplevelIconManagerV1, ()>(1, ());
         }
+        if offer.text_input {
+            display.create_global::<Self, ZwpTextInputManagerV3, ()>(1, ());
+        }
         if offer.idle_inhibit {
             display.create_global::<Self, ZwpIdleInhibitManagerV1, ()>(1, ());
         }
@@ -1131,6 +1201,10 @@ impl Compositor {
             connections: Vec::new(),
             surfaces: Vec::new(),
             toplevel: None,
+            popups: Vec::new(),
+            popups_made: 0,
+            text_inputs: Vec::new(),
+            pointed: None,
             outputs,
             pointers: Vec::new(),
             keyboards: Vec::new(),
@@ -1265,8 +1339,53 @@ impl Compositor {
                 let Some(toplevel) = &self.toplevel else {
                     return;
                 };
+                self.pointed = Some(toplevel.surface.clone());
                 for pointer in &self.pointers {
                     pointer.enter(serial, &toplevel.surface, x, y);
+                    if pointer.version() >= 5 {
+                        pointer.frame();
+                    }
+                }
+            }
+            Step::CloseToplevel => {
+                if let Some(toplevel) = &self.toplevel {
+                    toplevel.xdg_toplevel.close();
+                }
+            }
+            Step::ConfigurePopup { popup, placed } => self.place_popup(popup, placed),
+            Step::DismissPopup(popup) => self.dismiss_popup(popup),
+            Step::PointerEnterPopup { popup, x, y } => {
+                let left = self.next_serial();
+                let serial = self.next_serial();
+                let Some(surface) = self.popup_surface(popup).cloned() else {
+                    return;
+                };
+                let before = self.pointed.replace(surface.clone());
+                for pointer in &self.pointers {
+                    if let Some(before) = before.as_ref().filter(|before| before.is_alive()) {
+                        pointer.leave(left, before);
+                    }
+                    pointer.enter(serial, &surface, x, y);
+                    if pointer.version() >= 5 {
+                        pointer.frame();
+                    }
+                }
+            }
+            Step::PointerButton { down } => {
+                /// `BTN_LEFT`.
+                const PRIMARY: u32 = 0x110;
+                let serial = self.next_serial();
+                if down {
+                    self.shared.note(|heard| heard.presses.push(serial));
+                }
+                let time = self.time();
+                let state = if down {
+                    wl_pointer::ButtonState::Pressed
+                } else {
+                    wl_pointer::ButtonState::Released
+                };
+                for pointer in &self.pointers {
+                    pointer.button(serial, time, PRIMARY, state);
                     if pointer.version() >= 5 {
                         pointer.frame();
                     }
@@ -1282,6 +1401,21 @@ impl Compositor {
                     keyboard.modifiers(serial, 0, 0, 0, 0);
                 }
             }
+            Step::KeyboardEnterPopup { popup } => {
+                let left = self.next_serial();
+                let serial = self.next_serial();
+                let popup = self.popup_surface(popup).cloned();
+                let Some((popup, toplevel)) = popup.zip(self.toplevel.as_ref()) else {
+                    return;
+                };
+                for keyboard in &self.keyboards {
+                    keyboard.leave(left, &toplevel.surface);
+                    keyboard.enter(serial, &popup, Vec::new());
+                    keyboard.modifiers(serial, 0, 0, 0, 0);
+                }
+            }
+            Step::TextInputEnterPopup { popup } => self.text_input_enters_popup(popup),
+            Step::InputMethodWrites(text) => self.input_method_writes(text),
             Step::Key { code, down } => {
                 let serial = self.next_serial();
                 let time = self.time();
@@ -1659,6 +1793,11 @@ impl Compositor {
                     });
                 }
             }
+            Role::Popup => {
+                let size = size.filter(|_| new_buffer);
+                let size = size.map(|size| (size.width, size.height));
+                self.popup_committed(surface, size, destination, display);
+            }
             Role::None => {}
         }
     }
@@ -1705,23 +1844,10 @@ impl Dispatch<WlCompositor, ()> for Compositor {
                 });
             }
             wl_compositor::Request::CreateRegion { id } => {
-                data_init.init(id, ());
+                data_init.init(id, Region::default());
             }
             _ => {}
         }
-    }
-}
-
-impl Dispatch<WlRegion, ()> for Compositor {
-    fn request(
-        _: &mut Self,
-        _: &Client,
-        _: &WlRegion,
-        _: wl_region::Request,
-        (): &(),
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
     }
 }
 
@@ -1759,6 +1885,9 @@ impl Dispatch<WlSurface, ()> for Compositor {
                 if let Some(held) = state.surface_mut(surface) {
                     held.pending_scale = Some(scale);
                 }
+            }
+            wl_surface::Request::SetInputRegion { region } => {
+                state.popup_input(surface, region.as_ref());
             }
             wl_surface::Request::Commit => state.commit(surface, display),
             _ => {}
@@ -2361,23 +2490,10 @@ impl Dispatch<XdgWmBase, ()> for Compositor {
                 }
             }
             xdg_wm_base::Request::CreatePositioner { id } => {
-                data_init.init(id, ());
+                data_init.init(id, Place::default());
             }
             _ => {}
         }
-    }
-}
-
-impl Dispatch<XdgPositioner, ()> for Compositor {
-    fn request(
-        _: &mut Self,
-        _: &Client,
-        _: &XdgPositioner,
-        _: xdg_positioner::Request,
-        (): &(),
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
     }
 }
 
@@ -2417,6 +2533,18 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
                     state.hang_up_now = true;
                 }
             }
+            xdg_surface::Request::GetPopup {
+                id,
+                parent,
+                positioner,
+            } => state.open_popup(
+                (xdg, surface),
+                id,
+                (parent, &positioner),
+                display,
+                data_init,
+            ),
+            request if state.popup_request(surface, &request, display) => {}
             xdg_surface::Request::AckConfigure { serial } => {
                 state.shared.note(|heard| heard.acknowledged.push(serial));
                 let Some(toplevel) = state
@@ -2504,7 +2632,10 @@ impl Dispatch<XdgToplevel, WlSurface> for Compositor {
     fn destroyed(state: &mut Self, _: ClientId, toplevel: &XdgToplevel, _: &WlSurface) {
         if state.is_last_toplevel(toplevel) {
             state.toplevel = None;
-            state.shared.note(|heard| heard.toplevel = None);
+            state.shared.note(|heard| {
+                heard.toplevel = None;
+                heard.ended.push(Ended::Toplevel);
+            });
         }
     }
 }

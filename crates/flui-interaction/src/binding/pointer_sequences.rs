@@ -106,6 +106,7 @@ pub(super) struct ClaimDebt {
 pub(super) struct ResamplerSnapshot {
     pub(super) pointer_id: PointerId,
     pub(super) sequence: PointerSequence,
+    pub(super) surface: InputSurface,
     pub(super) token: Option<ResolvedRouteToken>,
     pub(super) resampler: PointerEventResampler,
     pub(super) capture: Rc<ContactCapture>,
@@ -386,6 +387,7 @@ impl PointerSequences {
             .map(|(&pointer_id, cached)| ResamplerSnapshot {
                 pointer_id,
                 sequence: cached.sequence,
+                surface: cached.surface,
                 token: cached.token.clone(),
                 resampler: cached.resampler.clone(),
                 capture: Rc::clone(&cached.capture),

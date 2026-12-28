@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too)
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised)
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -53,6 +53,10 @@
   for §2's "The executor makes no surface either" only, on a window its host composes of layers: the
   slot makes a surface on each layer, and asks for a replacement where the window shows neither them
   nor a swap chain of its own.
+  [ADR-0540](ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md)
+  for §7's clauses that a panicking frame settles `Retry` and that its payload goes into the slot's
+  record as its failure only, where the panic came from recording a display list or opening an effect
+  layer: the frame is drawn again at once without it and settles as that draw does.
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -482,7 +486,8 @@ presentation's raster owner.
 §7. **A panic is contained per command, and costs the shared caches, not the pipelines.** The
 executor runs each command under its own catch, in both placements.
 
-- The panicking frame settles `Retry`; its payload goes into the slot's record, the first one kept
+- The panicking frame settles `Retry`, unless its panic came from a list or a layer the frame can do
+  without (ADR-0540); its payload goes into the slot's record, the first one kept
   and later ones discarded under containment (ADR-0281). The owner reports it at the slot's address
   through `UiRuntime::report_contained_panic` (ADR-0258 §1), and the next attempt waits out
   ADR-0258 §6's backoff, so a panic on every frame costs one attempt per backoff interval.
@@ -507,8 +512,8 @@ executor runs each command under its own catch, in both placements.
   contained and costs the caches above.
 - A panic outside a slot's command (the host's wake, a trim, a destructor) is resumed on the
   owner once the turn is committed, inline. On a raster thread it cannot be resumed on the owner's
-  thread: the thread contains it, keeps serving, discards the payload once its text is read, and
-  hands the text to the owner as `ExecutorFailure::TurnPanicked`, which the owner reports as it
+  thread: the thread contains it, keeps serving, discards the payload once its text and place are read, and
+  hands both to the owner as `ExecutorFailure::TurnPanicked` ([ADR-0537](ADR-0537-a-contained-panic-keeps-where-it-was-raised.md)), which the owner reports as it
   reports a device's failure.
 
 §8. **A lost device is the context's, and the rebuild keeps the surfaces.**
@@ -851,7 +856,10 @@ the facade. Every production use of `with_backend` becomes:
   `a_command_sent_during_the_stop_comes_back_gone`; on the raster thread, in
   `crates/flui-engine/tests/raster_thread.rs`, `a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline`
   `a_frame_queued_behind_a_wedged_render_settles_after_it` and
-  `a_frame_whose_resize_the_executor_died_during_is_not_rendered` and
+  `a_frame_whose_resize_the_executor_died_during_is_not_rendered`,
+  `a_dead_executor_asks_nothing_about_the_render_it_died_during`,
+  `an_executor_that_died_on_a_memory_budget_reclaims_nothing`,
+  `an_executor_that_died_at_the_clock_asks_for_no_device` and
   `a_scene_dropped_at_the_death_panics_into_its_own_slot` (§9),
   `the_owner_waits_for_the_threads_answer_to_an_attach`,
   `a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline`,

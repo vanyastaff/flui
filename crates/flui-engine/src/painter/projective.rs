@@ -5,7 +5,7 @@
 //! transform layer with a perspective row records its subtree into an
 //! image-filter group, drawn under the transform outside the layer, and the
 //! group composites through a [`ImageFilterPass::Projective`] pass: each output
-//! pixel shows the input point the inverse projection sends it to, divided by
+//! pixel shows the mean of the input the inverse projection sends it to, divided by
 //! its camera depth, and nothing at or behind the camera plane. A canvas
 //! refuses an op recorded under a matrix with a perspective row (ADR-0465 §2),
 //! so no command of a display list carries one.
@@ -152,8 +152,18 @@ impl FramePainter {
             return TransformScope::Saved;
         };
         let pivot = device.transform_point2(DVec2::ZERO);
-        let shown = self.clip_bounds();
-        let scale = projection.largest_scale(shown).clamp(1.0, MAX_SUPERSAMPLE);
+        // Judged over the whole viewport: a scale that followed the clip would redraw a damaged part
+        // of the layer at another one than the pixels beside it.
+        let viewport = match self.whole_demand() {
+            Ok(viewport) => viewport,
+            Err(error) => {
+                self.current_segment.budget.record_error(error);
+                return TransformScope::Saved;
+            }
+        };
+        let scale = projection
+            .largest_scale(viewport)
+            .clamp(1.0, MAX_SUPERSAMPLE);
         let supersample = DMat3::from_translation(pivot)
             * DMat3::from_scale(DVec2::splat(scale))
             * DMat3::from_translation(-pivot);
@@ -173,7 +183,7 @@ impl FramePainter {
         self.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![
             ImageFilterPass::Projective(Box::new(ProjectivePass {
                 map,
-                filter: ResampleFilter::Linear,
+                filter: ResampleFilter::Mean,
                 input_limit,
             }))
         ]));

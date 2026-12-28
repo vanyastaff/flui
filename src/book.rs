@@ -104,6 +104,20 @@ mod tests {
         );
     }
 
+    /// The info string of the fence `line` opens, or an empty one where it closes a sample. A
+    /// fence may sit in a block quote or a list item, and open with backticks or tildes.
+    fn fence(line: &str) -> Option<&str> {
+        let fenced = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
+        fenced
+            .strip_prefix("```")
+            .or_else(|| fenced.strip_prefix("~~~"))
+    }
+
+    /// A fence's attributes: rustdoc splits them on commas, spaces, braces and quotes.
+    fn attributes(info: &str) -> impl Iterator<Item = &str> {
+        info.split(|c: char| matches!(c, ',' | '{' | '}' | '"') || c.is_whitespace())
+    }
+
     #[test]
     fn no_rust_sample_in_the_book_is_ignored() {
         let mut ignored = Vec::<String>::new();
@@ -112,21 +126,11 @@ mod tests {
                 "BUG: every listed chapter exists, as mdBook's create-missing = false checks",
             );
             for (index, line) in text.lines().enumerate() {
-                // a fence may sit in a block quote or a list item, and open
-                // with backticks or tildes
-                let fenced = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
-                let Some(info) = fenced
-                    .strip_prefix("```")
-                    .or_else(|| fenced.strip_prefix("~~~"))
-                else {
-                    continue;
-                };
-                // rustdoc splits a fence's attributes on commas, spaces, braces and
-                // quotes, and `ignore-<target>` skips the sample on that target
-                if info
-                    .split(|c: char| matches!(c, ',' | '{' | '}' | '"') || c.is_whitespace())
-                    .any(|attribute| attribute == "ignore" || attribute.starts_with("ignore-"))
-                {
+                // `ignore-<target>` skips the sample on that target
+                if fence(line).is_some_and(|info| {
+                    attributes(info)
+                        .any(|attribute| attribute == "ignore" || attribute.starts_with("ignore-"))
+                }) {
                     ignored.push(format!("{chapter}:{}", index + 1));
                 }
             }
@@ -135,5 +139,42 @@ mod tests {
             ignored.is_empty(),
             "a book sample compiles as a doctest; mark text that is not Rust `text`: {ignored:?}"
         );
+    }
+
+    /// The root README's Rust samples are copies: each names its file on its first line and
+    /// stands in it word for word, so the README shows what the workspace compiles.
+    #[test]
+    fn every_rust_sample_of_the_readme_stands_in_the_file_it_names() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |path: &str| {
+            std::fs::read_to_string(root.join(path))
+                .unwrap_or_else(|error| panic!("{path}: {error}"))
+                .replace("\r\n", "\n")
+        };
+        let readme = read("README.md");
+        let mut lines = readme.lines();
+        let mut samples = 0;
+        while let Some(line) = lines.next() {
+            let Some(info) = fence(line) else { continue };
+            let sample = lines
+                .by_ref()
+                .take_while(|line| fence(line).is_none())
+                .collect::<Vec<&str>>();
+            if !attributes(info).any(|attribute| matches!(attribute, "rust" | "rs")) {
+                continue;
+            }
+            samples += 1;
+            let path = sample
+                .first()
+                .and_then(|first| first.strip_prefix("// "))
+                .unwrap_or_else(|| panic!("the first line names a file: {sample:?}"));
+            let body = sample[1..].join("\n");
+            assert!(!body.trim().is_empty(), "the sample of {path} shows code");
+            assert!(
+                read(path).contains(&body),
+                "the sample is not in {path}:\n{body}"
+            );
+        }
+        assert!(samples > 0, "the README shows Rust");
     }
 }

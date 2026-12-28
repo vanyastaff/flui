@@ -5851,9 +5851,8 @@ mod native_windows {
 /// AppKit's nested-pump row of ADR-0207 §7. A `keyDown:` AppKit delivers to
 /// the content view while the window's input callback runs (a modal run loop
 /// pumped from inside it) is queued behind the running callback and
-/// delivered once, after it returns. AppKit's `keyDown:` takes no answer, and
-/// the backend implements no `performKeyEquivalent:`, so no AppKit key needs
-/// a synchronous one.
+/// delivered once, after it returns. AppKit's `keyDown:` takes no answer; a key
+/// equivalent's waits for the handler (ADR-0535 §4).
 ///
 /// Type-checked on every host by `cargo check --target aarch64-apple-darwin`;
 /// it runs only in an AppKit-run-loop-pumping macOS process.

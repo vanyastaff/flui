@@ -83,9 +83,11 @@ fn display_adapters() -> Vec<DisplayAdapter> {
             let desktop_outputs = (0..)
                 // SAFETY: as above, an index into the live adapter's outputs.
                 .map_while(|index| unsafe { adapter.EnumOutputs(index) }.ok())
-                // SAFETY: a read of the live output's description, returned
-                // by value.
-                .filter(|output| unsafe { output.GetDesc() }.is_ok_and(|d| d.AttachedToDesktop.as_bool()))
+                .filter(|output| {
+                    // SAFETY: a read of the live output's description, returned
+                    // by value.
+                    unsafe { output.GetDesc() }.is_ok_and(|d| d.AttachedToDesktop.as_bool())
+                })
                 .count();
             Some(DisplayAdapter {
                 vendor_id: description.VendorId,
@@ -120,6 +122,11 @@ impl WindowSet {
     pub(crate) fn remove(&self, id: WindowId) -> Option<(Rc<WindowsWindow>, bool)> {
         let window = self.open.remove(id)?;
         Some((window, self.open.is_empty()))
+    }
+
+    /// The handle of every open window.
+    pub(super) fn handles(&self) -> Vec<HWND> {
+        self.open.walk().map(|window| window.hwnd()).collect()
     }
 
     /// The live native `HWND` of `id`, if it is currently open in this set.

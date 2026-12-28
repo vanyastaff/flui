@@ -128,11 +128,17 @@ slow-timeout = { period = "600s", terminate-after = 6 }
 # it there (`FLUI_CLI_LIVE_DEVICE`, or `FLUI_CLI_TALKBACK_EMULATOR` for the one heard through TalkBack,
 # each set only by the nightly platform workflow): a cold Android build of the app, its APK and an
 # emulator boot run well past the nested budget, and the reload and export scenarios each build a
-# development dylib of their own on the desktop before their app starts, and the exploration builds
+# development dylib on the desktop before their app starts, and the exploration builds
 # its counter and then a run of it. Without its variable each returns at once.
 [[profile.default.overrides]]
 filter = 'binary_id(flui-cli::cli_it) & (test(=cli_drive_explore::a_counter_that_fails_at_three_is_found) | test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_talkback::the_counter_is_used_by_ear_through_talkback))'
 slow-timeout = { period = "600s", terminate-after = 6 }
+
+# On the desktop three of them build into one target directory (`CounterTarget`), so that the
+# framework is built once for them, and one at a time: the agent's session file lies there too.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-cli::cli_it) & (test(=cli_drive_explore::a_counter_that_fails_at_three_is_found) | test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images))'
+test-group = 'live-counter'
 
 # The store package scenarios each build a counter's release from cold, the app bundle's for two
 # Android ABIs, and read or run the package (`FLUI_CLI_LIVE_BUNDLE`, `FLUI_CLI_LIVE_IPA`,
@@ -247,6 +253,8 @@ x11-server = { max-threads = 1 }
 # The acceptance application's build, then its scenario on the same target
 # directory (see the overrides at the top).
 live-acceptance-app = { max-threads = 1 }
+# The counter's scenarios on the target directory they share (see the override at the top).
+live-counter = { max-threads = 1 }
 # One Orca per user (see the override at the top).
 orca = { max-threads = 1 }
 # Named, not limited: see the trybuild and nested-cargo overrides at the top.
@@ -255,7 +263,7 @@ trybuild = { max-threads = "num-cpus" }
 
 [[profile.default.overrides]]
 platform = 'cfg(not(target_os = "linux"))'
-filter = 'binary_id(flui-engine::golden) | (binary_id(flui::facade_it) & test(/^(composited_layer_update_readback|focus_ring_readback|image_paint_readback|sliver_clip_readback)::/)) | (binary_id(flui-engine::painter_warm_path_allocation) & test(=warm_path_recording_has_no_per_draw_vertex_allocation)) | (binary_id(flui-engine) & (test(/^(tests::[a-z0-9_]+_readback|tests::layer_effect|headless::[a-z_]+_readback_tests)::/) | test(/^tests::blur_filter::foreground::/) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(=painter::tests::painter_vertices_use_effective_colors_for_compositing) | test(=painter::tests::painter_solid_shaders_use_effective_colors_for_compositing) | test(=device::domain::tests::prepared_quota_failure_and_retirement)))'
+filter = 'binary_id(flui-engine::golden) | (binary_id(flui::facade_it) & test(/^(composited_layer_update_readback|focus_ring_readback|image_paint_readback|sliver_clip_readback)::/)) | (binary_id(flui-engine::painter_warm_path_allocation) & test(=warm_path_recording_has_no_per_draw_vertex_allocation)) | (binary_id(flui-engine) & (test(/^(tests::[a-z0-9_]+_readback|tests::layer_effect|headless::tests)::/) | test(/^tests::blur_filter::foreground::/) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(=painter::tests::painter_vertices_use_effective_colors_for_compositing) | test(=painter::tests::painter_solid_shaders_use_effective_colors_for_compositing) | test(=device::domain::tests::prepared_quota_failure_and_retirement) | test(=device::readback::tests::a_readback_on_a_destroyed_device_answers_device_lost)))'
 test-group = 'gpu-readback'
 priority = 90
 
@@ -306,7 +314,7 @@ test-group = 'desktop-foreground'
 # moved meanwhile makes a report not their own, and the drag tests press the server's one pointer
 # and own `XdndSelection`, whose conversions another process's source would answer. Nextest runs a
 # process per test, so no in-process lock keeps them apart. A test outside these modules opens its
-# windows hidden, or on a server of its own (`testing::xvfb`).
+# windows hidden, or on a server of its own (`flui_platform::testing::xvfb`).
 [[profile.default.overrides]]
 filter = 'package(flui-native) & test(/^(window|owner|drag)::linux::x11::/)'
 test-group = 'x11-server'

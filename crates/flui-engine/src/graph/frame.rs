@@ -12,13 +12,12 @@
 //! them onto [`TexturePool`] slots, so the textures of one item reuse those of
 //! an earlier item, and one materialize acquires the slots.
 //!
-//! Outside this graph: four-sample multisample attachments live in
-//! [`SampleAttachments`](crate::resources::sample_attachments::SampleAttachments)
+//! Outside this graph: the attachments one pass alone touches live in
+//! [`PassAttachments`](crate::resources::pass_attachments::PassAttachments)
 //! (ADR-0454 §3); clip masks ([`clip_mask`](crate::replay::clip_mask)),
-//! isolated coverage scratch and an advanced blend's backdrop copy take
-//! [`TexturePool`] textures directly; and 3D targets (`Scene3d` and
-//! `CardScene3d`, plus their resolved and live-surface textures) schedule
-//! through `Scene3dResources`'s own [`RenderGraph`] and attachments.
+//! isolated coverage scratch, an advanced blend's backdrop copy and the live 2D
+//! surfaces of a 3D scene take [`TexturePool`] textures directly; and a 3D
+//! scene plans its own passes ([`scene3d`](crate::replay::scene3d), ADR-0542).
 //!
 //! The lowering writes a [`StageId`] into each op it lowered; replay finds the
 //! op's textures and attachment operations through it and encodes the passes
@@ -40,7 +39,7 @@ use crate::{
         blur_plan::{BlurPlan, MAX_PASSES},
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
-            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer,
+            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer, blur_kernel,
         },
         morph_plan::MorphPlan,
         spatial::IsolatedSurface,
@@ -195,7 +194,7 @@ impl FrameGraph {
         max_extent: u32,
         pool: &mut TexturePool,
     ) -> Result<(), CompileError> {
-        let mut builder = self.begin(format, max_extent, pool);
+        let mut builder = self.begin(format, max_extent);
         let attachment = builder.frame.graph.import_texture("Frame Attachment", true);
         builder.items(
             items,
@@ -215,9 +214,8 @@ impl FrameGraph {
         &mut self,
         format: wgpu::TextureFormat,
         max_extent: u32,
-        pool: &mut TexturePool,
     ) -> FrameGraphBuilder<'_> {
-        self.bindings.release(pool);
+        self.bindings.release();
         self.graph.reset();
         self.plans.clear();
         self.steps.clear();
@@ -243,9 +241,9 @@ impl FrameGraph {
         Ok(())
     }
 
-    /// Returns every bound texture to `pool`.
-    pub(crate) fn release(&mut self, pool: &mut TexturePool) {
-        self.bindings.release(pool);
+    /// Gives back every bound texture.
+    pub(crate) fn release(&mut self) {
+        self.bindings.release();
     }
 
     /// Holds `texture` as a bound texture of the frame, as a replay that
@@ -424,7 +422,6 @@ impl FrameGraphBuilder<'_> {
                 width: size.0.max(1),
                 height: size.1.max(1),
                 format,
-                sample_count: 1,
             },
         )
     }
@@ -750,37 +747,38 @@ impl FrameGraphBuilder<'_> {
                 pass: mask_pass,
                 texture: mask,
             });
-            let across = self.transient("Path Shadow Blur Across", tile.extent, COVERAGE_FORMAT);
-            let across_pass = self.frame.graph.add_pass(
-                "Path Shadow Blur Across Pass",
+            let blurred = self.transient("Path Shadow First Blur", tile.extent, COVERAGE_FORMAT);
+            let first_pass = self.frame.graph.add_pass(
+                "Path Shadow First Blur Pass",
                 PassKind::Filter,
                 |pass| {
                     pass.read(mask)
-                        .write_color(across, Some(wgpu::Color::TRANSPARENT));
+                        .write_color(blurred, Some(wgpu::Color::TRANSPARENT));
                 },
             );
             self.frame.steps.push(Step {
-                pass: across_pass,
-                texture: across,
+                pass: first_pass,
+                texture: blurred,
             });
             let format = self.format();
-            let down = self.transient("Path Shadow Blur Down Pass", tile.extent, format);
-            let down_pass =
-                self.frame
-                    .graph
-                    .add_pass("Path Shadow Blur Down Pass", PassKind::Filter, |pass| {
-                        pass.read(across)
-                            .read(mask)
-                            .write_color(down, Some(wgpu::Color::TRANSPARENT));
-                    });
+            let shadow = self.transient("Path Shadow Second Blur Pass", tile.extent, format);
+            let second_pass = self.frame.graph.add_pass(
+                "Path Shadow Second Blur Pass",
+                PassKind::Filter,
+                |pass| {
+                    pass.read(blurred)
+                        .read(mask)
+                        .write_color(shadow, Some(wgpu::Color::TRANSPARENT));
+                },
+            );
             self.frame.steps.push(Step {
-                pass: down_pass,
-                texture: down,
+                pass: second_pass,
+                texture: shadow,
             });
             self.frame
                 .graph
                 .add_pass("Path Shadow Composite", PassKind::Composite, |pass| {
-                    pass.read(down).write_color(attachment, None);
+                    pass.read(shadow).write_color(attachment, None);
                 });
         }
         self.push_plan(StagePlan::PathShadow {
@@ -817,12 +815,18 @@ pub(crate) fn pass_target_sizes(
         ImageFilterPass::Blur {
             sigma_x,
             sigma_y,
+            correlation,
             tile_mode,
-        } => BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent)
-            .passes()
-            .iter()
-            .map(|pass| pass.target.size())
-            .collect(),
+        } => BlurPlan::new(
+            blur_kernel([*sigma_x, *sigma_y], *correlation),
+            *tile_mode,
+            step,
+            max_extent,
+        )
+        .passes()
+        .iter()
+        .map(|pass| pass.target.size())
+        .collect(),
         ImageFilterPass::Morph { radius, .. } => MorphPlan::new(*radius)
             .passes()
             .iter()
@@ -871,9 +875,15 @@ pub(crate) fn chain_cost<'a>(
             ImageFilterPass::Blur {
                 sigma_x,
                 sigma_y,
+                correlation,
                 tile_mode,
             } => {
-                let plan = BlurPlan::new([*sigma_x, *sigma_y], *tile_mode, step, max_extent);
+                let plan = BlurPlan::new(
+                    blur_kernel([*sigma_x, *sigma_y], *correlation),
+                    *tile_mode,
+                    step,
+                    max_extent,
+                );
                 (plan.fetches().ok_or_else(overflow)?, plan.passes().len())
             }
             ImageFilterPass::Morph { radius, .. } => {
@@ -887,11 +897,12 @@ pub(crate) fn chain_cost<'a>(
             | ImageFilterPass::Lut(_)
             | ImageFilterPass::Program(_) => (read, 1),
             ImageFilterPass::Resample { filter, .. } => {
-                (written.checked_mul(filter.taps()).ok_or_else(overflow)?, 1)
+                (filter.fetches(written).ok_or_else(overflow)?, 1)
             }
             ImageFilterPass::Projective(projective) => (
-                written
-                    .checked_mul(projective.filter.taps())
+                projective
+                    .filter
+                    .fetches(projective.samples(step.output))
                     .ok_or_else(overflow)?,
                 1,
             ),
@@ -917,7 +928,7 @@ pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
     let (textures, schedule) = graph.textures_and_schedule();
     let bytes = |desc: &TransientTextureDesc| {
         let texel = u64::from(desc.format.block_copy_size(None).unwrap_or(4));
-        u64::from(desc.width) * u64::from(desc.height) * texel * u64::from(desc.sample_count)
+        u64::from(desc.width) * u64::from(desc.height) * texel
     };
     let mut declared = 0;
     let mut slots: SmallVec<[(usize, u64); 16]> = SmallVec::new();
@@ -953,7 +964,7 @@ mod tests {
         let mut frame = FrameGraph::default();
 
         let scheduled_step = {
-            let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+            let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
             let target = builder.import_attachment("target");
             let input = builder.filter_input((64, 64));
             let _ = builder.filter_chain(input, &[], &[], target);
@@ -963,7 +974,7 @@ mod tests {
         assert!(frame.is_scheduled(scheduled_step));
 
         let unwritten = {
-            let builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+            let builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
             let target = builder.frame.graph.import_texture("target", true);
             let stale = builder.frame.graph.create_transient(
                 "unwritten",
@@ -971,7 +982,6 @@ mod tests {
                     width: 64,
                     height: 64,
                     format: wgpu::TextureFormat::Rgba8Unorm,
-                    sample_count: 1,
                 },
             );
             let pass = builder

@@ -26,22 +26,11 @@
 use super::generated::mode;
 use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
-// ── Byte-identity gate ────────────────────────────────────────────────────────
+// ── Layout gate ───────────────────────────────────────────────────────────────
 //
-// These const assertions are the layout gate.  If wgsl_bindgen generates a
-// struct whose layout differs from the former hand-written `ModeUniform`, this
-// file fails to compile — the layout drift must be fixed, not suppressed.
-//
-// Generated `ModeUniforms` must match `ModeUniforms` in `mode.wgsl` and the
-// former hand-written struct byte-for-byte:
-//
-// | Byte offset | Size | Field        | WGSL member |
-// |-------------|------|--------------|-------------|
-// | 0           | 16   | `color`      | `vec4<f32>` |
-// | 16          | 4    | `blend_mode` | `u32`       |
-// | 20          | 12   | `_pad*`      | `u32` × 3   |
-//
-// Total = 32 bytes (multiple of 16 ✓).
+// The uniform bytes go to the GPU as the Rust struct lays them out, so the
+// generated `ModeUniforms` must place every field where `mode.wgsl` reads
+// it: a generator or a type map that moves one fails these assertions.
 
 /// The generated `ModeUniforms` must be exactly 32 bytes.
 const _GENERATED_MODE_UNIFORMS_SIZE_CHECK: () = {
@@ -70,11 +59,9 @@ const _GENERATED_MODE_BLEND_MODE_OFFSET_CHECK: () = {
 /// | 1       | FS    | 2D float texture      | Source layer (premultiplied) |
 /// | 2       | FS    | Non-filtering sampler | Nearest + ClampToEdge        |
 ///
-/// The `Stage` column is the actual shader usage.  The generated
-/// `WgpuBindGroup0` layout marks every binding `VERTEX_FRAGMENT` (wgsl_bindgen
-/// does not derive per-stage visibility); this is wider than the former
-/// hand-written FRAGMENT-only descriptor but permissive — wgpu accepts it and
-/// the GPU readback suite confirms bit-identical output.
+/// The `Stage` column is where the shader reads the binding. The generated
+/// layout marks every binding `VERTEX_FRAGMENT`, because `wgsl_bindgen` derives
+/// no per-stage visibility; wgpu accepts a layout wider than its use.
 ///
 /// ## Blend state
 ///

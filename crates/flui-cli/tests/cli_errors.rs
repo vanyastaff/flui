@@ -57,6 +57,13 @@ fn a_project_name_containing_dot_is_rejected() {
 fn a_fn_project_name_is_rejected() {
     assert_invalid_project_name("fn");
 }
+/// Cargo builds no program named as a directory of its `target/`, and a crate named `flui` cannot
+/// depend on `flui`: the project would be created and never compile.
+fn a_project_name_that_could_never_build_is_rejected() {
+    for name in ["build", "deps", "examples", "incremental", "flui"] {
+        assert_invalid_project_name(name);
+    }
+}
 fn a_struct_project_name_is_rejected() {
     assert_invalid_project_name("struct");
 }
@@ -89,6 +96,10 @@ fn create_with_an_invalid_project_name_is_rejected() {
         (
             "a_fn_project_name_is_rejected",
             a_fn_project_name_is_rejected,
+        ),
+        (
+            "a_project_name_that_could_never_build_is_rejected",
+            a_project_name_that_could_never_build_is_rejected,
         ),
         (
             "a_struct_project_name_is_rejected",

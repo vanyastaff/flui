@@ -164,9 +164,10 @@ and leaves the still-live `LayoutBuilder` registry entry intact. Normal scope
 unmount owns deregistration, while the registry's existing stale-entry pruning
 remains the defensive fallback.
 
-Lazy delegates are bounded separately. A mounted-item builder records the host
-and logical index; `find_index_by_key` records the host with no index and
-declines the move. `probe_item_count` and `regrown_item_count` catch, construct
+Lazy delegates are bounded separately. A mounted-item builder records the host and
+the item's position, a `LazySlot`; the key lookup (`find_index_by_key` of a list)
+records the host with no position and declines the move. `probe_item_count` and
+`regrown_item_count` catch, construct
 an unmounted recovery-view value, and discard it without recording. A later
 mounted-item call may mount and record the same index, or the probed index may
 never become production content.
@@ -229,11 +230,11 @@ re-exports the types):
 - `FrameFailureKind::Pipeline { error: RenderError }` is a terminal
   `FrameDropped` report for a structured pipeline failure. The handler keeps
   the typed error.
-- `FrameFailureKind::SegmentPanic { message, phase, internal_invariant }` is a
+- `FrameFailureKind::SegmentPanic { message, phase, internal_invariant, panic_location }` is a
   terminal `FrameDropped` report for a panic escaping Build, Finalize,
   Pipeline, Tail, or Scene. `phase` is written before the matching work.
 - `FrameFailureKind::RecoveredPanic { at, view_type_id, hook, message,
-  internal_invariant }` is a `Contained` report for a narrower lifecycle
+  internal_invariant, panic_location }` is a `Contained` report for a narrower lifecycle
   recovery. It does not by itself drop the surrounding frame or arm a retry.
 - `FrameFailureReport { address, kind, disposition, consecutive_failures }`
   carries the generational presentation address (#552). The streak counts

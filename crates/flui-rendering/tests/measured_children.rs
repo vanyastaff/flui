@@ -126,7 +126,7 @@ pub(crate) fn a_paint_that_panics_out_of_view_is_caught_once() {
 }
 
 /// Lays "Ag" out and paints it at the node's origin.
-fn draw_label(ctx: &mut PaintContext<'_, Variable>) {
+pub(crate) fn draw_label(ctx: &mut PaintContext<'_, Variable>) {
     draw_text(ctx, TextSpan::new("Ag"));
 }
 

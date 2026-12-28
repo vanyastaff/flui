@@ -3,7 +3,7 @@
 //! This module provides `RenderNode`, an enum that wraps protocol-specific
 //! `RenderEntry<P>` variants for storage in `RenderTree`.
 
-use flui_foundation::RenderId;
+use flui_foundation::{PopupId, RenderId};
 
 use super::{entry::RenderEntry, links::NodeLinks};
 use crate::protocol::{BoxProtocol, RenderObject, SliverProtocol};
@@ -456,6 +456,18 @@ impl RenderNode {
     /// node (`RenderObject::is_paint_anchor`).
     pub fn is_paint_anchor(&self) -> bool {
         with_entry!(self, entry => entry.render_object().is_paint_anchor())
+    }
+
+    /// Whether this node's subtree is shown on a popup's surface
+    /// (`RenderObject::popup`). Only a repaint boundary is asked, so the walks that
+    /// ask each node pay a flag read for the others.
+    pub(crate) fn is_popup_boundary(&self) -> bool {
+        self.is_repaint_boundary_flag() && self.popup().is_some()
+    }
+
+    /// The popup the render object names, whatever the flag.
+    pub(crate) fn popup(&self) -> Option<PopupId> {
+        with_entry!(self, entry => entry.render_object().popup())
     }
 
     /// Reads the `IS_REPAINT_BOUNDARY` storage flag.
@@ -958,10 +970,21 @@ impl CheckedOutObject {
 /// the rest of the node went with its slot.
 #[must_use = "dropping it runs the application's destructors"]
 pub(crate) struct RemovedNode {
-    #[expect(dead_code, reason = "held for its destructor")]
     object: Option<CheckedOutObject>,
     #[expect(dead_code, reason = "held for its destructor")]
     parent_data: Option<Box<dyn crate::parent_data::ParentData>>,
+}
+
+impl RemovedNode {
+    /// What the render object calls itself; "render object" when it was checked out as its node
+    /// left.
+    pub(crate) fn kind(&self) -> &'static str {
+        match &self.object {
+            Some(CheckedOutObject::Box(object)) => object.kind(),
+            Some(CheckedOutObject::Sliver(object)) => object.kind(),
+            None => "render object",
+        }
+    }
 }
 
 impl std::fmt::Debug for RemovedNode {

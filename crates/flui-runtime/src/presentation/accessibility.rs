@@ -208,7 +208,7 @@ impl PresentationState {
         &self,
         request: SemanticsActionRequest,
     ) -> Result<ActionOutcome, SemanticsActionError> {
-        if self.refuses_actions() {
+        if self.has_begun_closing() {
             return Err(SemanticsActionError::PresentationClosed);
         }
         let activation = request.action();
@@ -228,7 +228,7 @@ impl PresentationState {
         } else {
             FirstPanic::new()
         };
-        if self.refuses_actions() {
+        if self.has_begun_closing() {
             // The handler's captures are application code: dropped under containment.
             first.contain(|| drop(invocation));
             first.resume();
@@ -245,8 +245,8 @@ impl PresentationState {
         Ok(did.unwrap_or(Ok(ActionOutcome::NotPerformed))?)
     }
 
-    /// Whether this presentation has begun closing, so that an action reaches no handler.
-    fn refuses_actions(&self) -> bool {
+    /// Whether this presentation has begun closing, so that nothing reaches a handler of it.
+    pub(crate) fn has_begun_closing(&self) -> bool {
         self.closing_requested.get()
             || matches!(
                 self.lifecycle.get(),

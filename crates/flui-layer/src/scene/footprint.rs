@@ -84,6 +84,13 @@ pub(crate) struct DamageScratch {
     closures: Closures,
 }
 
+impl DamageScratch {
+    /// The followers whose transform the last patch changed, before and after it.
+    pub(super) fn moved_followers(&self) -> &[(Address, Address)] {
+        &self.moved
+    }
+}
+
 /// The vectors the general pairing of one republished content uses.
 #[derive(Debug, Default)]
 struct ContentScratch {
@@ -265,6 +272,27 @@ pub struct RedrawScratch {
     closures: Closures,
 }
 
+/// Whether `layer` shows otherwise at `to` than at `from`.
+pub(super) fn moves(layer: &Layer, from: TrackTime, to: TrackTime) -> bool {
+    match layer {
+        Layer::Transform(transform) => transform.sample(from) != transform.sample(to),
+        Layer::Opacity(opacity) => opacity.composite_at(from) != opacity.composite_at(to),
+        Layer::ImageFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
+        Layer::BackdropFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
+        _ => moving_corners(layer)
+            .is_some_and(|corners| corners.radius_at(from) != corners.radius_at(to)),
+    }
+}
+
+/// The track the corners of a clip follow, where `layer` is one that cuts.
+fn moving_corners(layer: &Layer) -> Option<&CornerTrack> {
+    match layer {
+        Layer::ClipRRect(clip) if clip.is_clipping() => clip.track(),
+        Layer::ClipSuperellipse(clip) if clip.is_clipping() => clip.track(),
+        _ => None,
+    }
+}
+
 /// The damage the tracks of `version` make as they move on from `from` to `to`, on a surface
 /// of `surface` device pixels (ADR-0530 §1): where each layer that a track shows otherwise at
 /// the two times stood and where it stands, closed over what filters read at either. The way
@@ -292,48 +320,21 @@ pub(crate) fn track_damage(
         // The end of the last scope damaged at both times, which holds all under it.
         let mut held = 0;
         for (entry, layer) in content.tracked_effects() {
-            if entry.get() < held {
+            if entry.get() < held || !moves(layer, from, to) {
                 continue;
             }
-            match layer {
-                Layer::Transform(transform) if transform.sample(from) != transform.sample(to) => {
-                    held = content.scope_end(entry.get());
-                    footprints.add(before.entry_reach(key, entry));
-                    footprints.add(after.entry_reach(key, entry));
-                }
-                Layer::Opacity(opacity)
-                    if opacity.composite_at(from) != opacity.composite_at(to) =>
-                {
-                    footprints.add(after.entry_reach(key, entry));
-                }
-                // Both are drawn within the reach of the strongest blur of the motion.
-                Layer::ImageFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
-                    footprints.add(after.entry_reach(key, entry));
-                }
-                // It shows in its box alone; the closure adds what it reads around it.
-                Layer::BackdropFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
-                    footprints.add(after.entry_reach(key, entry));
-                }
-                Layer::ClipRRect(clip) if clip.is_clipping() => {
-                    corners_damage(
-                        after,
-                        (key, entry),
-                        clip.track(),
-                        (from, to),
-                        &mut footprints,
-                    );
-                }
-                Layer::ClipSuperellipse(clip) if clip.is_clipping() => {
-                    corners_damage(
-                        after,
-                        (key, entry),
-                        clip.track(),
-                        (from, to),
-                        &mut footprints,
-                    );
-                }
-                _ => {}
+            if let Some(corners) = moving_corners(layer) {
+                corners_damage(after, (key, entry), corners, (from, to), &mut footprints);
+                continue;
             }
+            if let Layer::Transform(_) = layer {
+                held = content.scope_end(entry.get());
+                footprints.add(before.entry_reach(key, entry));
+            }
+            // A filter is drawn at both times within the reach of the strongest blur of the
+            // motion, and a backdrop filter shows in its box alone: the closure adds what it
+            // reads around it.
+            footprints.add(after.entry_reach(key, entry));
         }
     }
     let region = footprints.region(surface);
@@ -355,24 +356,18 @@ pub(crate) fn track_damage(
 /// `flui-engine`, whose least bend is 1.05).
 const CURVED: f64 = 2.0;
 
-/// Adds what the clip `entry` of `node` shows otherwise where its track has another radius at the
+/// Adds what the clip `entry` of `node` shows otherwise as its `track` has another radius at the
 /// two times. That is its four corners where every one of them is cut by its curve at both, and the
 /// whole clip where one is too small for it, or where a map above it that scales the axes apart or
 /// shears lets the renderer change how it cuts with the radius.
 fn corners_damage(
     geometry: Geometry<'_>,
     (node, entry): (NodeKey, EntryIndex),
-    track: Option<&CornerTrack>,
+    track: &CornerTrack,
     (from, to): (TrackTime, TrackTime),
     footprints: &mut Footprints<'_>,
 ) {
-    let Some(track) = track else {
-        return;
-    };
     let (from, to) = (track.radius_at(from), track.radius_at(to));
-    if from == to {
-        return;
-    }
     let Some(chain) = geometry.entry_chain(node, entry) else {
         return;
     };
@@ -629,7 +624,7 @@ fn pairing_key(entry: &Entry) -> PairingKey {
 
 /// Whether the paired entries at `old_index` of `before` and `index` of
 /// `after` draw as before, their own part of the stream.
-fn same_entry(
+pub(super) fn same_entry(
     before: &BoundaryContent,
     old_index: usize,
     after: &BoundaryContent,

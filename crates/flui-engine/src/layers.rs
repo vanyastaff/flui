@@ -4,5 +4,6 @@
 //! offscreen and compositing helpers that render a layer to a texture.
 
 pub(crate) mod dispatcher;
+pub(crate) mod recorder;
 pub(crate) mod routing;
 pub(crate) mod walk;

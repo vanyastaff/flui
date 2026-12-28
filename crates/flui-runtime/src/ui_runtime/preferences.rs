@@ -1,4 +1,4 @@
-use std::{cell::RefCell, panic::resume_unwind, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use flui_foundation::{
     MonotonicClock, PresentationId, geometry::DevicePixelRatio, panic::FirstPanic,
@@ -332,9 +332,7 @@ impl UiRuntime {
             // A redraw request runs contained so other presentations are refreshed.
             first_failure.contain(|| self.request_redraw_for(presentation));
         }
-        if let Some(failure) = first_failure.into_payload() {
-            resume_unwind(failure);
-        }
+        first_failure.resume();
     }
 
     pub(crate) fn begin_geometry_turn(&self) -> GeometryTurn {
@@ -470,9 +468,7 @@ impl UiRuntime {
                 );
             });
         }
-        if let Some(failure) = first_failure.into_payload() {
-            resume_unwind(failure);
-        }
+        first_failure.resume();
     }
 
     pub(crate) fn preferences_belong_to(&self, origin: &Rc<()>) -> bool {
@@ -539,9 +535,7 @@ impl UiRuntime {
         if self.begin_recorded_input() {
             self.record_preferences(snapshot.revision, Arc::clone(&snapshot.values));
         }
-        if let Some(failure) = first_failure.into_payload() {
-            resume_unwind(failure);
-        }
+        first_failure.resume();
     }
 
     /// Apply `values` as this runtime's next system-preference revision, as

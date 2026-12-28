@@ -161,3 +161,15 @@ pub(crate) fn other_types_and_regions_elsewhere_are_skipped() {
         [7]
     );
 }
+
+/// A region on a popup's page is not the window's, wherever the page lies over it.
+pub(crate) fn a_popups_regions_are_not_the_windows() {
+    let page = Rect::from_xywh(0.0, 0.0, 50.0, 50.0);
+    let id = flui_foundation::IdMint::new().next().expect("an id");
+    let mut tree = tree();
+    let root = tree.root();
+    tree.push_child(root, region(page, "window"));
+    let popup = tree.push_child(root, Layer::from(flui_layer::PopupLayer::new(id, page)));
+    tree.push_child(popup, region(page, "page"));
+    assert_eq!(labels(&tree, 5.0, 5.0), ["window"]);
+}

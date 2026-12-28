@@ -1,0 +1,58 @@
+error[E0277]: can't compare `Watched<ChangeNotifier>` with `Watched<ChangeNotifier>`
+  --> tests/compile_fail/a_watched_source_is_seen_by_the_derive.rs:10:13
+   |
+10 |     source: Hidden,
+   |             ^^^^^^ no implementation for `Watched<ChangeNotifier> == Watched<ChangeNotifier>`
+   |
+   = help: the trait `PartialEq` is not implemented for `Watched<ChangeNotifier>`
+
+error[E0277]: `(Watched<ChangeNotifier>, bool)` is not a field of watched sources
+  --> tests/compile_fail/a_watched_source_is_seen_by_the_derive.rs:16:13
+   |
+16 |     source: (Watched<ChangeNotifier>, bool),
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `flui_rendering::layout::Watches` is not implemented for `(Watched<ChangeNotifier>, bool)`
+   |
+   = note: a `Watched` stands in a configuration by itself, in an `Option` or in a `Vec`
+help: the following other types implement trait `flui_rendering::layout::Watches`
+  --> src/layout/watched.rs
+   |
+   |           impl<S: Source> Watches for $field {
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |           |
+   |           `Option<Watched<S>>`
+   |           `Vec<Watched<S>>`
+   |           `Watched<S>`
+...
+   | / watches! {
+   | |     Watched<S>: std::slice::from_mut;
+   | |     Option<Watched<S>>: Option::as_mut_slice;
+   | |     Vec<Watched<S>>: Vec::as_mut_slice;
+   | | }
+   | |_- in this macro invocation
+   = note: this error originates in the macro `watches` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `(Watched<ChangeNotifier>, bool)` is not a field of watched sources
+  --> tests/compile_fail/a_watched_source_is_seen_by_the_derive.rs:13:10
+   |
+13 | #[derive(RenderConfig)]
+   |          ^^^^^^^^^^^^ the trait `flui_rendering::layout::Watches` is not implemented for `(Watched<ChangeNotifier>, bool)`
+   |
+   = note: a `Watched` stands in a configuration by itself, in an `Option` or in a `Vec`
+help: the following other types implement trait `flui_rendering::layout::Watches`
+  --> src/layout/watched.rs
+   |
+   |           impl<S: Source> Watches for $field {
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |           |
+   |           `Option<Watched<S>>`
+   |           `Vec<Watched<S>>`
+   |           `Watched<S>`
+...
+   | / watches! {
+   | |     Watched<S>: std::slice::from_mut;
+   | |     Option<Watched<S>>: Option::as_mut_slice;
+   | |     Vec<Watched<S>>: Vec::as_mut_slice;
+   | | }
+   | |_- in this macro invocation
+   = note: required for the cast from `&mut (Watched<ChangeNotifier>, bool)` to `&mut dyn flui_rendering::layout::Watches`
+   = note: this error originates in the derive macro `RenderConfig` which comes from the expansion of the macro `watches` (in Nightly builds, run with -Z macro-backtrace for more info)

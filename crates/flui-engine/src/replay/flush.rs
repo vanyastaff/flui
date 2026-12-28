@@ -837,10 +837,6 @@ impl GpuReplay {
         }
     }
 
-    // =========================================================================
-    // Texture-batch flush methods (shared plumbing now lives on self)
-    // =========================================================================
-
     pub(crate) fn flush_texture_batch_premultiplied_with_mode_and_clip(
         &mut self,
         draw: TextureBatchDraw<'_>,

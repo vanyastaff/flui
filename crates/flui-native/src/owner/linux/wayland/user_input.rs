@@ -84,7 +84,7 @@ impl<Seat: Clone + PartialEq, Surface: PartialEq> Inputs<Seat, Surface> {
         self.last.as_ref().filter(|_| !self.last_left)
     }
 
-    /// `surface`'s window closed: an input that went to it names no
+    /// `surface` is gone, its window closed or a popup taken away: an input that went to it names no
     /// surface any more, so it is no longer the last input, and a grab on
     /// it ends.
     pub(crate) fn surface_gone(&mut self, surface: &Surface) {

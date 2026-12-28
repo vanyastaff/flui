@@ -191,9 +191,9 @@ impl Session {
 }
 
 /// Start Xvfb on a display number no other server holds
-/// (`flui_native::testing::xvfb`).
+/// (`flui_platform::testing::xvfb`).
 fn x_server() -> (Child, String) {
-    flui_native::testing::xvfb::start(|command| {
+    flui_platform::testing::xvfb::start(|command| {
         command.args(["-screen", "0", "1024x768x24"]);
     })
     .expect("Xvfb starts")

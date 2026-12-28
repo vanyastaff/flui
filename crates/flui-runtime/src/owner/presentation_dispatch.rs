@@ -466,6 +466,52 @@ impl PresentationDispatcher {
         core.deliver(RuntimeWork::SystemBack(self.address), effects)
     }
 
+    /// Deliver a platform-initiated location traversal
+    /// (`UiRuntime::handle_system_location`, ADR-0546) to this presentation in
+    /// order with already accepted input and frames.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn system_location(
+        &self,
+        location: String,
+        effects: &dyn OwnerEffects,
+    ) -> Result<Delivery, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        core.deliver(RuntimeWork::SystemLocation(self.address, location), effects)
+    }
+
+    /// Deliver a live predictive-back gesture update
+    /// (`UiRuntime::handle_back_gesture`, ADR-0547) to this presentation in
+    /// order with already accepted input and frames.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn back_gesture(
+        &self,
+        event: flui_platform::BackGestureEvent,
+        effects: &dyn OwnerEffects,
+    ) -> Result<Delivery, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        core.deliver(RuntimeWork::BackGesture(self.address, event), effects)
+    }
+
+    /// Deliver what the window system made of popup `id` of this presentation's
+    /// window (`UiRuntime::handle_popup`), in order with already accepted input
+    /// and frames.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn popup(
+        &self,
+        id: flui_foundation::PopupId,
+        event: flui_platform::popup::PopupEvent,
+        effects: &dyn OwnerEffects,
+    ) -> Result<Delivery, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        core.deliver(RuntimeWork::Popup(self.address, id, event), effects)
+    }
+
     /// Fence new presentation work immediately and close after already accepted work.
     ///
     /// # Errors
@@ -560,7 +606,7 @@ impl PresentationDispatcher {
     }
 
     /// [`dispatch`](Self::dispatch) platform input a surface of this
-    /// presentation's window reported: the window itself, or a surface
+    /// presentation's window reported: the window itself, a popup of it, or a surface
     /// embedded in it that its gesture binding minted, whose contacts, hover
     /// and latches stay its own (ADR-0207 §5). The same owner FIFO admits it.
     ///

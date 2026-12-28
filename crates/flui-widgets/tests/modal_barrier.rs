@@ -24,6 +24,7 @@ use flui_platform::TargetPlatform;
 use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
 use flui_protocol::tree::Node;
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
@@ -158,7 +159,7 @@ fn a_dismissible_barrier_is_a_dismiss_button_whose_action_pops_the_route() {
     t.expect(&barrier, matcher::gone());
     assert!(page.is_current(), "the popup was popped");
     assert!(
-        matches!(result.try_take(), Some(Ok(None))),
+        matches!(result.try_take(), Some(None)),
         "a dismissal pops with no value"
     );
     t.finish();
@@ -201,8 +202,12 @@ fn a_barrier_that_is_not_dismissible_offers_no_action() {
     assert_eq!(invocable(&mut t), Vec::<Option<String>>::new());
     let keyed = t
         .frame()
-        .read_all::<RenderSemanticsAnnotations, bool>(|annotations| {
-            annotations.configuration().sort_key().is_some()
+        .read_all::<Mounted<RenderSemanticsAnnotations>, bool>(|annotations| {
+            annotations
+                .configuration()
+                .configuration()
+                .sort_key()
+                .is_some()
         })
         .into_iter()
         .filter(|(_, keyed)| *keyed)
@@ -472,7 +477,7 @@ fn a_tap_on_a_settled_barrier_pops_its_popup() {
     t.wait_settled();
     t.expect(&find::text("Popup body"), matcher::gone());
     assert!(
-        matches!(result.try_take(), Some(Ok(None))),
+        matches!(result.try_take(), Some(None)),
         "the tap popped the popup with no value"
     );
     t.finish();
@@ -592,7 +597,7 @@ fn a_barrier_builder_wraps_the_barrier_and_keeps_its_dismissal() {
     t.expect(&find::text("Frosted"), matcher::gone());
     assert_eq!(animation.value(), 0.0, "the route's finished exit");
     assert!(
-        matches!(result.try_take(), Some(Ok(None))),
+        matches!(result.try_take(), Some(None)),
         "the wrapped barrier's tap popped the popup with no value"
     );
     t.finish();

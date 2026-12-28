@@ -17,6 +17,10 @@
 //! it has no I/O variant; GPU-side init failures use [`Error::SurfaceCreation`]
 //! / [`Error::DeviceCreation`] / [`Error::AdapterRequest`].
 
+mod contained;
+
+pub(crate) use contained::log_contained;
+
 use std::error::Error as StdError;
 use std::fmt;
 
@@ -105,6 +109,27 @@ impl fmt::Display for BackendFailure {
             self.backend, self.reason, self.detail
         )
     }
+}
+
+/// Why no device replaced a lost one ([`Error::DeviceRequestRefused`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum DeviceRequestRefusal {
+    /// The backend replaces a lost device instead of requesting one on this
+    /// thread: the web, where nothing may block the owner thread.
+    #[error("this backend replaces a lost device instead of requesting one")]
+    NotOnThisBackend,
+    /// Every request ticket was spent, so no answer could be told from an
+    /// earlier one and no request starts.
+    #[error("every device request ticket is spent")]
+    TicketsExhausted,
+    /// The driver did not answer the request before its deadline; its worker
+    /// is left to end on its own.
+    #[error("the driver did not answer the device request in time")]
+    Overdue,
+    /// An answer was asked for under a ticket no request in flight carries.
+    #[error("no device request is waiting under this ticket")]
+    NoRequestWaiting,
 }
 
 /// Geometry rejected before recording or GPU packing.
@@ -363,9 +388,13 @@ pub enum Error {
     /// A prepared submission or reservation belongs to a different device owner.
     #[error("prepared submission belongs to another device domain")]
     DeviceDomainMismatch,
-    /// The device owner is closing or no longer accepts preparation.
-    #[error("GPU preparation is unavailable")]
-    GpuUnavailable,
+    /// No device replaced a lost one (ADR-0305 §8): the request did not
+    /// start, or its answer did not come.
+    #[error("no GPU device could be requested: {cause}")]
+    DeviceRequestRefused {
+        /// Why the request did not start or did not finish.
+        cause: DeviceRequestRefusal,
+    },
     /// The caller tried to open another frame before finishing the active one.
     #[error("a frame is already active on this device domain")]
     FrameAlreadyActive,
@@ -375,13 +404,11 @@ pub enum Error {
     /// Outstanding submissions must complete before another may be admitted.
     #[error("GPU submission capacity exhausted")]
     GpuBackpressure,
-    /// Nonblocking progress on the device failed.
-    #[error("GPU progress failed: {source}")]
-    GpuProgress {
-        /// The wgpu progress failure.
-        #[source]
-        source: wgpu::PollError,
-    },
+    /// A readback asked to wait on a backend that cannot block, as on WebGPU,
+    /// where the browser drives the device's progress: the readback cannot
+    /// complete there.
+    #[error("the GPU backend cannot wait for a readback")]
+    CannotWait,
     /// The device refused the frame's own work (ADR-0460 §1): the first error
     /// in time that wgpu raised on the frame's thread while the frame
     /// allocated, encoded or submitted it. The frame was neither committed
@@ -482,32 +509,18 @@ pub enum Error {
     /// Android window between `MainEvent::TerminateWindow` and the next
     /// `MainEvent::InitWindow`).
     ///
-    /// Distinguished from [`Error::SurfaceCreation`] on purpose: wgpu's
-    /// `CreateSurfaceError` boxes the `raw_window_handle::HandleError` it
-    /// hits internally but does not expose it via `source()` — only the
-    /// formatted `Display` text survives. Verified against
-    /// `wgpu-30.0.1/src/api/surface.rs`'s `CreateSurfaceError::source()`:
-    /// its `CreateSurfaceErrorKind::RawHandle` arm returns `None` directly
-    /// when wgpu's own `std` feature is off (this workspace's resolved
-    /// feature set — confirmed via `cargo metadata`, wgpu carries no `std`
-    /// feature here); with that feature on it instead forwards to
-    /// `HandleError::source()`, which is `None` too (raw-window-handle's
-    /// `impl std::error::Error for HandleError {}` has no override) — either
-    /// way the `HandleError` itself never survives the `source()` chain.
-    /// Without probing the target directly first, "the owner says the
-    /// window is gone/suspended"
-    /// and "the GPU driver refused for some unrelated reason" would collapse
-    /// into one undifferentiated variant that a caller cannot tell apart —
-    /// which matters because the first is often transient (wait for the next
-    /// resume) and the second usually is not. Use
-    /// [`Error::surface_target_unavailable`] to construct this from the
-    /// original, typed [`raw_window_handle::HandleError`].
+    /// Apart from [`Error::SurfaceCreation`], because an unavailable target often passes
+    /// (the window resumes) and a refusal of the driver usually does not, and
+    /// wgpu does not say which it met: its `CreateSurfaceError` holds the
+    /// `raw_window_handle::HandleError` in a private field, shows its text, and
+    /// never answers it as a `source()` (`wgpu-31.0.1/src/api/surface.rs`). So the
+    /// engine asks the target for its handles before it asks wgpu for a surface.
     #[error(
         "surface target unavailable: the window owner reports its native handle is gone or \
          suspended: {source}"
     )]
     SurfaceTargetUnavailable {
-        /// The owner's report — `Unavailable` for a destroyed/suspended
+        /// The owner's report: `Unavailable` for a destroyed or suspended
         /// window, `NotSupported` when the owner never implements this
         /// handle kind at all.
         #[source]
@@ -547,7 +560,7 @@ pub enum Error {
     /// adapter-acquisition error) via `#[source]` so operators get the full
     /// diagnostic context (`NotFound { active_backends, ... }`,
     /// `EnvNotSet`, ...). The structured payload is the reason this variant
-    /// exists rather than a sentinel: wgpu 30's `request_adapter` returns a
+    /// exists rather than a sentinel: wgpu's `request_adapter` returns a
     /// `Result` whose error names which backends were tried and why each was
     /// rejected.
     #[error("GPU adapter request failed: {0}")]

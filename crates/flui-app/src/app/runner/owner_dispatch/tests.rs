@@ -473,6 +473,85 @@ fn background_owner_pump_drains_before_polling_without_a_frame() {
     teardown_platform_ui_runtime();
 }
 
+/// A turn of the loop that a runtime's own code runs, in a modal loop of the system, frees
+/// nothing and queues nothing, of that runtime or of another: it plans a turn a pace later,
+/// whether or not values are seen to wait. Once the code returned each turn frees a portion and
+/// plans the next, at an instant that stands however often the loop asks.
+/// Red-check: free where the delivery is only queued, and the other runtime's portion runs with
+/// the operation; look only at the runtimes that can be served now, and nothing is planned; answer
+/// the time of the question, and the answers differ.
+fn what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns() {
+    let _clear = OwnerHostClearGuard::arm();
+    let of_a_value_a_turn = || {
+        let ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
+        ui_runtime.set_free_budget(flui_runtime::ui_runtime::FreeBudget::Values(
+            std::num::NonZeroUsize::MIN,
+        ));
+        ui_runtime
+    };
+    let on_the_stack = install_platform_ui_runtime(of_a_value_a_turn(), &test_window());
+    let other = install_ui_runtime_alongside(of_a_value_a_turn(), &test_window())
+        .expect("a second runtime");
+    let run = |dispatcher, run: fn(&crate::app::ui_runtime::UiRuntime)| {
+        let task = RuntimeTask::TestCallback(Box::new(run));
+        dispatch_platform_ui_runtime(dispatcher, task).expect("the runtime is there");
+    };
+    let planned = || APP_RUNTIME.with(|slot| slot.borrow().freeing_turn.next());
+    let waiting = Rc::new(Cell::new(0));
+    let count = || {
+        let waiting = Rc::clone(&waiting);
+        let count = move |ui_runtime: &crate::app::ui_runtime::UiRuntime| {
+            waiting.set(ui_runtime.widgets().retired_count().expect("not borrowed"));
+        };
+        dispatch_platform_ui_runtime(other, RuntimeTask::TestCallback(Box::new(count)))
+            .expect("the runtime is there");
+    };
+    let pace = std::time::Duration::from_millis(16);
+
+    let before = web_time::Instant::now();
+    run(on_the_stack, |_| super::serve_freeing());
+    assert!(planned().expect("the leased runtime cannot be asked") >= before + pace);
+    super::serve_freeing();
+    assert_eq!(planned(), None, "nothing waited");
+
+    let removes_three_roots = |ui_runtime: &crate::app::ui_runtime::UiRuntime| {
+        for _ in 0..3 {
+            ui_runtime
+                .attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0))
+                .expect("mount the root");
+            ui_runtime.widgets().detach_root_widget();
+        }
+    };
+    run(on_the_stack, removes_three_roots);
+    run(other, removes_three_roots);
+    count();
+    let held = waiting.get();
+    assert_eq!(held, 3, "the element of each root");
+    let before = web_time::Instant::now();
+    run(on_the_stack, |_| super::serve_freeing());
+    assert!(planned().expect("values wait") >= before + pace);
+    count();
+    assert_eq!(waiting.get(), held, "none was queued");
+
+    let mut turns = 0;
+    while planned().is_some() {
+        let before = web_time::Instant::now();
+        super::serve_freeing();
+        let next = planned();
+        assert!(next.is_none_or(|next| next > before && next < web_time::Instant::now() + pace));
+        assert_eq!(planned(), next, "the same answer to each question");
+        turns += 1;
+        assert!(turns < 40);
+    }
+    assert_eq!(
+        turns, 6,
+        "three elements and three render objects, one a turn"
+    );
+    count();
+    assert_eq!(waiting.get(), 0);
+    teardown_platform_ui_runtime();
+}
+
 /// A turn of the loop that a runtime's own code runs, in a modal loop of the system, serves
 /// every other runtime without frames; that one is owed a turn, since the wake which gave this
 /// one may have been its own.
@@ -493,6 +572,35 @@ fn a_runtime_on_the_stack_is_owed_the_owners_turn() {
     .expect("its code runs the loop");
     assert!(owed().is_some());
     teardown_platform_ui_runtime();
+}
+
+/// What a loop planned to free, on its clock, and how much at a time end with it: the thread's
+/// next loop starts with nothing planned and the default budget.
+#[cfg(not(target_os = "ios"))]
+fn the_end_of_a_loop_forgets_its_next_freeing_and_its_budget() {
+    use flui_runtime::ui_runtime::FreeBudget;
+
+    let clear = OwnerHostClearGuard::arm();
+    let platform: Box<dyn flui_native::Platform> =
+        Box::new(flui_native::testing::HeadlessPlatform::new());
+    platform
+        .run_raising(crate::app::runner::app_handler(|owner| {
+            install_owner_platform(owner);
+            APP_RUNTIME.with(|slot| {
+                let state = slot.borrow();
+                let behind_input = crate::app::runner::NextFreeing::BehindInput;
+                (state.freeing_turn).plan(web_time::Instant::now(), behind_input);
+                state.free_budget.set(FreeBudget::EVERYTHING);
+            });
+            Ok(())
+        }))
+        .expect("headless run");
+    drop(clear);
+    APP_RUNTIME.with(|slot| {
+        let state = slot.borrow();
+        assert_eq!(state.freeing_turn.next(), None);
+        assert_eq!(state.free_budget.get(), FreeBudget::default());
+    });
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -985,6 +1093,7 @@ fn native_keyboard_cannot_overtake_queued_window_changes_and_keys() {
                     if width == 810.0 {
                         dispatch_platform_input(
                             dispatcher,
+                            None,
                             PlatformInput::Keyboard(KeyEventBuilder::new(Code::F4).build()),
                         );
                     }
@@ -3243,6 +3352,15 @@ fn owner_dispatch_matrix() {
             (
                 "a_runtime_on_the_stack_is_owed_the_owners_turn",
                 a_runtime_on_the_stack_is_owed_the_owners_turn as fn(),
+            ),
+            (
+                "what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns",
+                what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns as fn(),
+            ),
+            #[cfg(not(target_os = "ios"))]
+            (
+                "the_end_of_a_loop_forgets_its_next_freeing_and_its_budget",
+                the_end_of_a_loop_forgets_its_next_freeing_and_its_budget as fn(),
             ),
             #[cfg(not(target_os = "ios"))]
             (

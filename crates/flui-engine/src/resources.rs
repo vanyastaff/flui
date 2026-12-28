@@ -1,38 +1,14 @@
-//! The GPU resources a painter owns: the vertex/index buffer pool, the image
-//! texture cache, the layer texture pool, the registry of external textures,
-//! the glyph atlas and the uniform pool.
+//! What a painter keeps on the device, and the book that counts it.
 //!
-//! [`GpuResources`] is the single owner of the four per-painter resource
-//! managers behind [`crate::painter::FramePainter`]:
+//! [`GpuResources`] owns the pools and caches behind [`crate::painter::FramePainter`]: the image
+//! cache, the pool of offscreen textures, the attachments of one pass, the vertex, index and uniform
+//! buffers, the external textures of the slot being drawn, and the [`memory::MemoryLedger`] each of
+//! them charges (ADR-0461). The glyph atlas, the path cache and the replay's caches are of the same
+//! kind and belong to the modules that fill them.
 //!
-//! | Resource                     | Sub-field                               |
-//! |------------------------------|-----------------------------------------|
-//! | vertex/index buffer pool     | `GpuResources::buffer_pool`             |
-//! | image texture cache          | `GpuResources::texture_cache`           |
-//! | layer texture pool           | `GpuResources::layer_texture_pool`      |
-//! | external textures            | `GpuResources::external_texture_registry` |
-//!
-//! **Ownership note:** `layer_texture_pool` is owned here so that the
-//! offscreen-effect passes can *borrow* it from `GpuResources` without
-//! requiring a separate field on the painter. Those borrowers are the passes
-//! that render into an intermediate texture — `advanced_blend`, `blur`,
-//! `color_matrix`, `gamma`, and `mode` — each reaching it through
-//! [`GpuResources::layer_texture_pool_mut`].
-//!
-//! **Lifecycle:** `PooledTexture` returns explicitly through `TexturePool::release`, `BufferPool`
-//! resets its per-bucket allocation cursors on `BufferPool::reset()`, and every pool and cache
-//! here is a holder of [`memory::MemoryLedger`], whose one order the painter's memory pass runs
-//! over [`GpuResources::memory_holders`] (ADR-0461).
-//!
-//! ## Borrow-split safety
-//!
-//! All four sub-fields are distinct struct fields. No method on this struct
-//! takes `&mut` references to two sub-fields simultaneously; callers reach each
-//! pool via its independent accessor. The one call site that accesses both
-//! `texture_cache` and `buffer_pool` in sequence (`flush_segment_cached_images`
-//! in `painter`) borrows them sequentially — `texture_cache.get()` returns a
-//! cloned view before `flush_texture_batch` (which uses `buffer_pool`) is
-//! called — so no `&mut` aliasing issue arises at the call site.
+//! A pool is reached through an accessor of its own; a caller that needs two at once asks for the pair
+//! ([`GpuResources::texture_cache_and_memory_mut`], [`GpuResources::layer_pool_and_phases_mut`]). At
+//! the end of a turn the painter's memory pass runs over [`GpuResources::memory_holders`].
 
 mod atlas;
 pub(crate) mod buffer_pool;
@@ -43,8 +19,8 @@ pub(crate) mod glyph_coverage;
 pub(crate) mod image_range;
 pub(crate) mod memory;
 pub(crate) mod mipmap;
+pub(crate) mod pass_attachments;
 pub(crate) mod recency;
-pub(crate) mod sample_attachments;
 pub(crate) mod small_lru;
 pub(crate) mod texture_cache;
 pub(crate) mod texture_pool;
@@ -61,9 +37,6 @@ use crate::{
 };
 
 /// Single owner of the GPU resource pools and caches used by [`crate::painter::FramePainter`].
-///
-/// Provides `pub(crate)` accessors for each sub-pool so call sites reach them
-/// without coupling to the other pools.
 pub(crate) struct GpuResources {
     domain: Arc<crate::device::domain::DeviceDomain>,
     /// The book every holder of the painter charges what it keeps to
@@ -85,16 +58,12 @@ pub(crate) struct GpuResources {
     /// holder of `memory`.
     texture_cache: TextureCache,
 
-    /// Pool of offscreen textures used for opacity-layer compositing.
-    ///
-    /// Owned here so `LayerCompositor` can borrow it via
-    /// `layer_texture_pool_mut`. Each acquire returns a `PooledTexture` handle
-    /// that callers return via `TexturePool::release`.
+    /// The offscreen textures of layers, filters, blends and masks. A `PooledTexture`
+    /// goes back to it as the handle drops.
     layer_texture_pool: TexturePool,
 
-    /// The four-sample attachments of the passes that draw tessellated
-    /// geometry (ADR-0454 §3), a holder of `memory`.
-    sample_attachments: sample_attachments::SampleAttachments,
+    /// The attachments one pass alone touches (ADR-0542 §2), a holder of `memory`.
+    pass_attachments: pass_attachments::PassAttachments,
 
     /// Registry for externally-managed textures (video, camera, platform).
     ///
@@ -118,8 +87,6 @@ pub(crate) struct GpuResources {
     frame_clip_work: usize,
     /// Cumulative per-frame offscreen filter sampling work (reset each frame).
     frame_effect_work: usize,
-    /// Frame-path textures created outside a sub-pool's own counter.
-    texture_creations: u64,
     /// Frame-path bind groups created outside a sub-pool's own counter.
     bind_group_creations: u64,
     /// Image shader or fragment program draws refused because a referenced
@@ -142,12 +109,8 @@ impl GpuResources {
         Self::with_source(domain, source)
     }
 
-    /// Construct all four resource managers; the image cache finds the
+    /// The resources of a painter over `domain`; the image cache finds the
     /// pipelines that draw mip levels through `source`.
-    ///
-    /// `layer_texture_pool` is built **last** because it consumes `device` by
-    /// value (`TexturePool::with_capacity(device, …)`); the other three clone
-    /// the `Arc` first.
     pub(crate) fn with_source(
         domain: Arc<crate::device::domain::DeviceDomain>,
         source: crate::device::pipeline_device::PipelineSource,
@@ -162,7 +125,7 @@ impl GpuResources {
         let memory = memory::MemoryLedger::on(&device, None);
         let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
-        let sample_attachments = sample_attachments::SampleAttachments::new(Arc::clone(&device));
+        let pass_attachments = pass_attachments::PassAttachments::new(Arc::clone(&device));
         let layer_texture_pool = TexturePool::with_capacity(device, texture_pool::MAX_IDLE);
 
         Self {
@@ -174,13 +137,12 @@ impl GpuResources {
             buffer_pool,
             texture_cache,
             layer_texture_pool,
-            sample_attachments,
+            pass_attachments,
             external_texture_registry,
             uniform_pool,
             content_phases: crate::device::phases::ContentPhases::default(),
             frame_clip_work: 0,
             frame_effect_work: 0,
-            texture_creations: 0,
             bind_group_creations: 0,
             shader_images_missing: 0,
         }
@@ -450,45 +412,43 @@ impl GpuResources {
     // TexturePool accessor
     // -------------------------------------------------------------------------
 
-    /// Exclusive reference to the offscreen layer texture pool.
-    ///
-    /// `LayerCompositor` borrows this from `GpuResources` to
-    /// acquire and return offscreen compositing textures.
+    /// The pool of offscreen textures, to take one from it.
     pub(crate) fn layer_texture_pool_mut(&mut self) -> &mut TexturePool {
         &mut self.layer_texture_pool
     }
 
-    /// The attachment of `width` by `height` in `format` at `samples` for a
-    /// pass opening now (ADR-0454 §3, ADR-0481 §3): one the cache holds, or one
-    /// it creates once the memory ledger admits its bytes under the hard limit.
-    pub(crate) fn take_sample_attachment(
+    /// The attachments of `width` by `height` at `samples` for the passes
+    /// opening now, one for each of `formats`, all or none (ADR-0454 §3,
+    /// ADR-0481 §3): those the cache holds, and those it creates once the
+    /// memory ledger admits their bytes together under the hard limit.
+    pub(crate) fn take_pass_attachments<const N: usize>(
         &mut self,
         width: u32,
         height: u32,
+        formats: [wgpu::TextureFormat; N],
+        samples: crate::device::samples::Samples,
+    ) -> Result<[wgpu::TextureView; N], pass_attachments::AttachmentRefused> {
+        self.pass_attachments
+            .take(&mut self.memory, width, height, formats, samples)
+    }
+
+    /// An attachment of a pass whose draws have another route, refused where it
+    /// does not fit and never the reason a request of the frame that makes it is
+    /// ([`pass_attachments::PassAttachments::take_spare`]).
+    pub(crate) fn take_spare_attachment(
+        &mut self,
+        (width, height): (u32, u32),
         format: wgpu::TextureFormat,
         samples: crate::device::samples::Samples,
-    ) -> Result<wgpu::TextureView, sample_attachments::AttachmentRefused> {
-        self.sample_attachments
-            .take(&mut self.memory, width, height, format, samples)
+    ) -> Result<wgpu::TextureView, pass_attachments::AttachmentRefused> {
+        self.pass_attachments
+            .take_spare(&mut self.memory, width, height, format, samples)
     }
 
-    /// Atomically admits and returns `(colour, Depth16Unorm)` attachments of
-    /// `width` by `height` at `samples` (ADR-0481 §3).
-    pub(crate) fn take_sample_attachment_pair(
-        &mut self,
-        width: u32,
-        height: u32,
-        color_format: wgpu::TextureFormat,
-        samples: crate::device::samples::Samples,
-    ) -> Result<(wgpu::TextureView, wgpu::TextureView), sample_attachments::AttachmentRefused> {
-        self.sample_attachments
-            .take_pair(&mut self.memory, width, height, color_format, samples)
-    }
-
-    /// Read-only access to the sample attachment cache for tests.
+    /// The attachments one pass alone touches.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn sample_attachments(&self) -> &sample_attachments::SampleAttachments {
-        &self.sample_attachments
+    pub(crate) fn pass_attachments(&self) -> &pass_attachments::PassAttachments {
+        &self.pass_attachments
     }
 
     /// Exclusive access to the memory ledger for tests.
@@ -497,44 +457,60 @@ impl GpuResources {
         &mut self.memory
     }
 
-    /// Admits the single-sample scratch a four-sample pass that loads seeds
-    /// from (ADR-0454 §3), when the layer pool holds no idle texture of its
-    /// size and so creates one: its bytes under the memory ledger's hard
-    /// limit and its objects. A texture already in the pool, whoever created
-    /// it, the ledger counts already.
+    /// What a four-sample pass takes that a one-sample pass does not (ADR-0551
+    /// §1), all or none: its attachments, one for each of `formats`
+    /// ([`Self::take_pass_attachments`]), and room for the single-sample
+    /// `scratches` it is seeded from and resolves into, for as many as the
+    /// layer pool holds no idle texture and so creates. The ledger's hard
+    /// limit answers for the whole at once, so a refusal takes nothing and the
+    /// pass draws at one sample.
     ///
     /// # Errors
     ///
-    /// [`Error::PreparedResourceLimit`] past the hard limit or the device's
-    /// objects, [`Error::PreparedResourceOverflow`], and the device domain's
-    /// [`Error::GpuBackpressure`] and [`Error::GpuUnavailable`].
+    /// The device domain's refusal of the scratches' objects:
+    /// [`Error::PreparedResourceLimit`], [`Error::PreparedResourceOverflow`],
+    /// [`Error::GpuBackpressure`] and [`Error::DeviceLost`].
     ///
     /// [`Error::PreparedResourceLimit`]: crate::error::Error::PreparedResourceLimit
     /// [`Error::PreparedResourceOverflow`]: crate::error::Error::PreparedResourceOverflow
     /// [`Error::GpuBackpressure`]: crate::error::Error::GpuBackpressure
-    /// [`Error::GpuUnavailable`]: crate::error::Error::GpuUnavailable
-    pub(crate) fn admit_seed_scratch(
+    /// [`Error::DeviceLost`]: crate::error::Error::DeviceLost
+    pub(crate) fn take_four_samples<const N: usize>(
         &mut self,
-        width: u32,
-        height: u32,
-        format: wgpu::TextureFormat,
-    ) -> crate::error::Result<()> {
-        if self.layer_texture_pool.holds_idle(width, height, format) {
-            return Ok(());
-        }
-        let bytes = texture_pool::TextureDesc {
+        (width, height): (u32, u32),
+        formats: [wgpu::TextureFormat; N],
+        scratches: pass_attachments::SampleScratches,
+    ) -> crate::error::Result<Result<[wgpu::TextureView; N], pass_attachments::AttachmentRefused>>
+    {
+        use crate::device::samples::Samples;
+
+        let idle = self
+            .layer_texture_pool
+            .idle_count(width, height, scratches.format);
+        let created = scratches.count.saturating_sub(idle);
+        let scratch_bytes = texture_pool::TextureDesc {
             width: width.max(1),
             height: height.max(1),
-            format,
+            format: scratches.format,
         }
-        .size_bytes();
-        self.memory.admit("multisample seed scratch bytes", bytes)?;
-        self.reserve_prepared(crate::device::domain::PreparedCost::objects(2))
-    }
-
-    /// Tallies one texture created on the frame path.
-    pub(crate) fn count_texture_creation(&mut self) {
-        self.texture_creations = self.texture_creations.saturating_add(1);
+        .size_bytes()
+        .saturating_mul(created as u64);
+        if let Err(refused) = self.pass_attachments.room_for(
+            &self.memory,
+            (width, height),
+            formats,
+            Samples::Four,
+            scratch_bytes,
+        ) {
+            return Ok(Err(refused));
+        }
+        if created > 0 {
+            // A texture and its view each.
+            self.reserve_prepared(crate::device::domain::PreparedCost::objects(2 * created))?;
+            self.memory
+                .admit("multisample scratch bytes", scratch_bytes)?;
+        }
+        Ok(self.take_pass_attachments(width, height, formats, Samples::Four))
     }
 
     /// Tallies one bind group created on the frame path.
@@ -545,9 +521,9 @@ impl GpuResources {
     /// The textures created for the frame since the last call, which a frame
     /// reports as `GpuWork::texture_creations`.
     pub(crate) fn take_texture_creations(&mut self) -> u64 {
-        std::mem::take(&mut self.texture_creations)
-            .saturating_add(self.layer_texture_pool.take_creations())
-            .saturating_add(self.sample_attachments.take_creations())
+        self.layer_texture_pool
+            .take_creations()
+            .saturating_add(self.pass_attachments.take_creations())
             .saturating_add(self.texture_cache.take_creations())
             .saturating_add(self.external_texture_registry.take_creations())
     }
@@ -603,7 +579,7 @@ impl GpuResources {
             &mut self.memory,
             [
                 &mut self.layer_texture_pool,
-                &mut self.sample_attachments,
+                &mut self.pass_attachments,
                 &mut self.buffer_pool,
                 &mut self.uniform_pool,
                 &mut self.texture_cache,
@@ -612,11 +588,9 @@ impl GpuResources {
         )
     }
 
-    /// The frame ended: every texture the layer pool lent it is back or gone,
-    /// and no pass holds a multisample attachment.
-    pub(crate) fn end_frame_loans(&mut self) {
-        self.layer_texture_pool.end_frame();
-        self.sample_attachments.end_frame();
+    /// The frame ended: no pass holds an attachment.
+    pub(crate) fn end_pass_attachments(&mut self) {
+        self.pass_attachments.end_frame();
     }
 
     /// Idle bytes of the pooled offscreen textures and capacity bytes of the

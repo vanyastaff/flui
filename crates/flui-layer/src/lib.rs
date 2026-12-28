@@ -108,8 +108,8 @@ pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
     FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip, LayerFilter, LeaderClip,
-    LeaderLayer, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, RoundedShape,
-    SemanticLabel, ShaderMaskLayer, TransformLayer,
+    LeaderLayer, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, PopupLayer,
+    RoundedShape, SemanticLabel, ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
@@ -117,8 +117,8 @@ pub use scene::SubtreeBounds;
 pub use scene::{
     AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
     ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, Placement,
-    Reclaimed, RedrawScratch, ReleasedContents, Scene, SceneBackground, SceneError, SceneNode,
-    SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion,
+    PopupView, Reclaimed, RedrawScratch, ReleasedContents, Scene, SceneBackground, SceneError,
+    SceneNode, SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion,
     SceneVersionId, SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey, WatchedLeaders,
 };
 pub use scene_snapshot::SceneSnapshot;

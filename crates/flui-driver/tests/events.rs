@@ -11,6 +11,7 @@ use std::time::Duration;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::events::Event;
 use flui_driver::protocol::framing::{BlobId, Frame};
+use flui_driver::protocol::report::Report;
 use flui_driver::protocol::version::PROTOCOL_VERSION;
 use flui_driver::testing::{AfterLines, Reply, ScriptedAgent};
 use flui_driver::trace::TraceOptions;
@@ -134,6 +135,42 @@ fn a_sink_has_every_event_sent_before_an_answer() {
     session.windows().expect("the answer");
     let (events, dropped) = session.take_events();
     assert_eq!((events.len(), dropped), (1024, SENT - 1024));
+}
+
+/// A trace takes the events once a command has ended, so what a long one hears waits for it: more
+/// events than a caller's room are all with the trace, and none is marked lost.
+#[test]
+fn a_trace_loses_none_of_the_events_a_long_command_heard() {
+    const SENT: u64 = 5_000;
+    let agent = ScriptedAgent::start(
+        &["window.list"],
+        Box::new(|_, _| Reply::LinesThenResult {
+            lines: (1..=SENT).map(|number| frame(number, 0)).collect(),
+            result: json!({ "windows": ["w1"] }),
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut session = attach(&agent);
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let trace = || TraceOptions::new(root.path().join("long.flui-trace"));
+    session.start_trace(trace()).expect("the trace starts");
+    session.windows().expect("the answer");
+    let summary = session
+        .finish_trace(&mut Report::new())
+        .expect("the trace finishes");
+    assert_eq!(summary.gaps, 0, "{summary:?}");
+
+    // The room is the caller's again, after a trace and after one that did not start.
+    let _ = session.take_events();
+    for refuses_a_trace in [false, true] {
+        if refuses_a_trace {
+            assert!(session.start_trace(trace()).is_err(), "it holds a trace");
+            let _ = session.take_events();
+        }
+        session.windows().expect("the answer");
+        let (events, dropped) = session.take_events();
+        assert_eq!((events.len(), dropped), (1024, SENT - 1024));
+    }
 }
 
 /// An answer that comes after its call gave up, and the pixels it announced, are passed over, with a

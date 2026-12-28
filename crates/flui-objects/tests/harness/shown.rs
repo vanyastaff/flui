@@ -29,6 +29,9 @@
 //! it. Its shared row is driven by a [`FirstThatFitsKeeper`] over three such
 //! children, `target` in the one it shows.
 //!
+//! `RenderParagraph` keeps the shown answer of a text that places the children its spans embed.
+//! Its shared row is driven by a [`ParagraphKeeper`] whose first child is `target`.
+//!
 //! `RenderSingleChildViewport` is an overflow box with no clip to set and a semantics clip of its
 //! own, so its shared row is driven by a [`SingleChildViewportKeeper`], and what it adds to an
 //! overflow box is in `single_child_viewport.rs`.
@@ -44,13 +47,13 @@ use flui_animation::{
 };
 use flui_foundation::geometry::{Axis, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_foundation::{Leaf, RenderId};
+use flui_foundation::{Leaf, RenderId, TextDirection};
 use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
     HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
     RenderFirstThatFits, RenderFittedBox, RenderGrid, RenderIgnorePointer, RenderIndexedStack,
-    RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
+    RenderInputRegion, RenderParagraph, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
     RenderSingleChildViewport, RenderSizedBox, RenderSliverCarousel, RenderSliverClip,
     RenderSliverClipRRect, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
     RenderSliverResizingHeader, RenderSliverToBoxAdapter, RenderSliverVariedExtentList,
@@ -60,6 +63,7 @@ use flui_objects::{
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
+use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan, TextOverflow, TextSpan};
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
@@ -81,8 +85,8 @@ use flui_rendering::{RenderError, RenderResult};
 use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration};
 
 use super::{
-    LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
-    tree_sliver, varied_extent, viewport_with_scroll,
+    LazySliver, annotated, announced_labels, code_of, labelled, names_whole_identifier,
+    records_a_clip, tree_sliver, varied_extent, viewport_with_scroll,
 };
 
 // ============================================================================
@@ -104,7 +108,7 @@ const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
 /// the leaf labelled `label` for hit testing: one child seen by paint, hits,
 /// semantics and regions.
 fn seen_child(label: &'static str, leaf: TreeNode) -> TreeNode {
-    box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
+    annotated(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
         .child(box_node(Mounted::new(RenderInputRegion::new(EXCLUSION))).child(leaf.label(label)))
 }
 
@@ -817,6 +821,86 @@ pub(super) fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_p
     hits_and_publishes_a_child_only_where_it_paints::<RenderFirstThatFits>(
         FirstThatFitsKeeper,
         first_that_fits,
+    );
+}
+
+// ============================================================================
+// The paragraph with inline children
+// ============================================================================
+
+/// `RenderParagraph` as the shared row drives it, over text that speaks nothing, so the row reads
+/// the nodes of its children alone. `target`, higher than the box, is its first child and is cut
+/// by the box as the text is; its early exit is a layout that hides both children behind an
+/// ellipsis.
+#[derive(Clone, Copy)]
+struct ParagraphKeeper;
+
+/// The box of the paragraph.
+const PARAGRAPH: Rect = Rect::from_ltrb(0.0, 0.0, 100.0, 25.0);
+
+/// `words`, spoken as nothing, before the placeholders of the paragraph's two children.
+fn silent_text(words: &str) -> TextSpan {
+    TextSpan::new(words)
+        .with_semantics_label("")
+        .with_child(PlaceholderSpan::measured(PlaceholderAlignment::Baseline))
+        .with_child(PlaceholderSpan::measured(PlaceholderAlignment::Baseline))
+}
+
+fn paragraph_over_children() -> TreeNode {
+    let paragraph = RenderParagraph::new(silent_text(""), TextDirection::Ltr)
+        .with_max_lines(Some(1))
+        .with_overflow(TextOverflow::Ellipsis);
+    let of = |width, height| leaf_of(Rect::from_ltrb(0.0, 0.0, width, height));
+    box_node(RenderConstrainedBox::new(BoxConstraints::tight(
+        PARAGRAPH.size(),
+    )))
+    .child(
+        box_node(paragraph)
+            .label("box")
+            .child(seen_child("target", of(40.0, 40.0)))
+            .child(seen_child("beside", of(20.0, 10.0))),
+    )
+}
+
+impl Keeper for ParagraphKeeper {
+    fn name(self) -> &'static str {
+        "paragraph"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderParagraph>(id)
+            .expect("the keeper is a paragraph")
+            .describe_approximate_paint_clip(0, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, _target: Rect) -> Option<Rect> {
+        Some(PARAGRAPH)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        let id = run.id("box");
+        flui_rendering::testing::update_render_object::<RenderParagraph>(
+            run.owner_mut(),
+            id,
+            |paragraph| paragraph.set_text(silent_text("words that fill the line on their own")),
+        );
+    }
+}
+
+pub(super) fn harness_paragraph_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderParagraph>(
+        ParagraphKeeper,
+        paragraph_over_children,
     );
 }
 
@@ -2233,7 +2317,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         LazySliver::Grid => 240,
         _ => 40,
     };
-    let frame = |pins: &BTreeSet<usize>| {
+    let frame = |pins: &[usize]| {
         // A scrollable answers `ScrollIntoView` above its viewport, which
         // keeps a laid-out row past the cache addressable.
         let mut revealing = SemanticsConfiguration::new();
@@ -2241,7 +2325,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
             SemanticsAction::ScrollIntoView,
             SemanticsActionHandler::new(|_| {}),
         );
-        let scrollable = box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+        let scrollable = annotated(RenderSemanticsAnnotations::from_configuration(revealing))
             .child(viewport_with_scroll(0.0, sliver.mount(count, pins)));
         let mut run = RenderTester::mount(scrollable)
             .with_size(Size::new(300.0, 100.0))
@@ -2254,8 +2338,8 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         run.pump();
         run
     };
-    let unpinned = frame(&BTreeSet::new());
-    let run = frame(&BTreeSet::from([0]));
+    let unpinned = frame(&[]);
+    let run = frame(&[0]);
     let id = run.id("sliver");
     let row = run.id("item0");
     assert_eq!(
@@ -2318,7 +2402,7 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
         ))))
     };
     let mut list = RenderSliverList::new(COUNT, 50.0);
-    let _impact = list.set_pinned_indices(&BTreeSet::from([0]));
+    let _impact = list.set_pinned(&[0]);
     let list = (0..COUNT).fold(sliver_node(list).label("sliver"), |list, index| {
         let child = if index == 0 {
             row(50.0)
@@ -3788,7 +3872,7 @@ pub(super) fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_onl
 // ============================================================================
 
 /// The record types whose keepers must run the shared row.
-const RECORD_TYPES: [&str; 3] = ["OverflowClip", "SliverParts", "ShownClip"];
+const RECORD_TYPES: [&str; 4] = ["OverflowClip", "SliverParts", "ShownClip", "InlineParts"];
 
 /// The shared row's generic function; a call names the keeper it runs as its
 /// type argument.

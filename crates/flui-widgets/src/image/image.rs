@@ -105,8 +105,8 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 /// # Colour and opacity
 ///
 /// [`color`] blends a colour into each pixel with [`color_blend_mode`]
-/// (source-in by default), and [`opacity`] then fades the result. Both only
-/// repaint; neither changes the layout.
+/// (source-in by default), [`invert_colors`] then inverts it, and [`opacity`]
+/// fades the result. Each only repaints; none changes the layout.
 ///
 /// # Scope
 ///
@@ -124,6 +124,7 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 /// [`height`]: Image::height
 /// [`color`]: Image::color
 /// [`color_blend_mode`]: Image::color_blend_mode
+/// [`invert_colors`]: Image::invert_colors
 /// [`opacity`]: Image::opacity
 #[derive(Clone, Debug, StatefulView)]
 pub struct Image {
@@ -133,6 +134,7 @@ pub struct Image {
     height: Option<f64>,
     color: Option<Color>,
     color_blend_mode: BlendMode,
+    invert_colors: bool,
     opacity: f64,
     filter_quality: FilterQuality,
     gapless_playback: bool,
@@ -145,7 +147,7 @@ impl Image {
     /// Creates an `Image` widget backed by the given provider.
     ///
     /// Defaults: [`BoxFit::Contain`] at [`Alignment::CENTER`], not repeated,
-    /// no forced width or height, no colour, fully opaque.
+    /// no forced width or height, no colour, not inverted, fully opaque.
     ///
     /// `provider` must be `'static` because the widget is stored in the
     /// element tree. It carries no thread bound: the owner thread alone holds
@@ -160,6 +162,7 @@ impl Image {
             height: None,
             color: None,
             color_blend_mode: BlendMode::SrcIn,
+            invert_colors: false,
             opacity: 1.0,
             filter_quality: FilterQuality::Low,
             gapless_playback: false,
@@ -315,8 +318,8 @@ impl Image {
     }
 
     /// Blends `color` into each pixel of the image with
-    /// [`color_blend_mode`](Image::color_blend_mode), before the
-    /// [`opacity`](Image::opacity) applies.
+    /// [`color_blend_mode`](Image::color_blend_mode), before the inversion of
+    /// [`invert_colors`](Image::invert_colors) and the [`opacity`](Image::opacity).
     ///
     /// With the default source-in mode the colour takes the image's alpha: an
     /// opaque colour paints the image's silhouette in that colour, and a fully
@@ -347,8 +350,24 @@ impl Image {
         self
     }
 
+    /// Replaces the red, green and blue of each pixel by their complements,
+    /// after [`color`](Image::color) is blended and before the
+    /// [`opacity`](Image::opacity) applies, the order Flutter applies a
+    /// colour filter and `invertColors` in. Alpha is kept. Defaults to
+    /// `false`.
+    ///
+    /// Flutter's `Image` takes the value from the platform's colour
+    /// inversion setting; FLUI's `MediaQuery` does not carry that setting,
+    /// so the application states it here.
+    #[must_use]
+    pub fn invert_colors(mut self, invert_colors: bool) -> Self {
+        self.invert_colors = invert_colors;
+        self
+    }
+
     /// Multiplies the alpha of each pixel by `opacity` after the colour is
-    /// blended: `0.0` paints nothing, `1.0` (the default) paints the image as
+    /// blended and the pixel inverted: `0.0` paints nothing, `1.0` (the default)
+    /// paints the image as
     /// it is. Values outside `0.0..=1.0` are clamped, and NaN is `0.0`.
     ///
     /// The fade is applied to each pixel as the image is drawn; it pushes no
@@ -435,6 +454,7 @@ impl Image {
             height: self.height,
             color: self.color,
             color_blend_mode: self.color_blend_mode,
+            invert_colors: self.invert_colors,
             opacity: self.opacity,
             filter_quality: self.filter_quality,
         }
@@ -533,6 +553,7 @@ struct RawImage {
     height: Option<f64>,
     color: Option<Color>,
     color_blend_mode: BlendMode,
+    invert_colors: bool,
     opacity: f64,
     filter_quality: FilterQuality,
 }
@@ -544,6 +565,7 @@ impl RawImage {
         render.set_placement(self.placement)
             | render.set_color(self.color)
             | render.set_color_blend_mode(self.color_blend_mode)
+            | render.set_invert_colors(self.invert_colors)
             | render.set_opacity(self.opacity)
             | render.set_filter_quality(self.filter_quality)
     }

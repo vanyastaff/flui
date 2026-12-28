@@ -3,13 +3,14 @@
 
 use std::ops::Range;
 
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Offset, Rect, Size};
 
 use super::blocks::{Block, LaidBlock};
 use super::{Laid, LongTextPainter, first_baseline};
 use crate::text_boundaries::word_at;
 use crate::typography::{
-    TextBaseline, TextBox, TextLineBounds, TextLineLayout, TextPosition, TextRange,
+    PlaceholderOrdinal, TextBaseline, TextBox, TextLineBounds, TextLineLayout, TextPosition,
+    TextRange,
 };
 
 /// Some lines of a [`LongTextPainter`]'s text as the layout they came from
@@ -89,6 +90,19 @@ impl LongTextPainter {
     pub fn first_baseline(&self, baseline: TextBaseline) -> f64 {
         let _ = self.measured("first_baseline");
         first_baseline(&self.laid(0).1.layout, baseline)
+    }
+
+    /// Where the last layout put the measured placeholder at `ordinal`, from the top-left of the
+    /// text: `None` for an ordinal the text does not hold.
+    #[must_use]
+    pub fn placeholder_rect(&self, ordinal: PlaceholderOrdinal) -> Option<Rect<f64>> {
+        let _ = self.measured("placeholder_rect");
+        let index = ordinal.index();
+        let offset = *self.placeholders.get(index)?;
+        let (block, laid) = self.laid(self.blocks.holding(offset));
+        let first = self.placeholders.partition_point(|&at| at < block.start);
+        let rect = (*laid.box_rects().get(index - first)?)?;
+        Some(rect.translate_offset(Offset::new(0.0, block.top)))
     }
 
     // ===== Carets and lines =====

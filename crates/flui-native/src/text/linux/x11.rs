@@ -532,7 +532,7 @@ impl X11Ime {
             Some((held.text.client()?, Rc::clone(&held.wire)))
         });
         if let Some((client, wire)) = target {
-            failure.contain(|| client.window_moved(&*wire));
+            failure.contain(|| client.surface_moved(&*wire));
         }
     }
 
@@ -873,7 +873,7 @@ impl LoopText for X11Ime {
             // As the input does: a grab's focus change is the grab's, and a
             // child taking the focus keeps it in the window.
             Event::FocusOut(focus)
-                if focus.mode == NotifyMode::NORMAL
+                if matches!(focus.mode, NotifyMode::NORMAL | NotifyMode::WHILE_GRABBED)
                     && focus.detail != NotifyDetail::INFERIOR
                     && focus.detail != NotifyDetail::POINTER =>
             {

@@ -73,7 +73,9 @@ use flui_platform::text::store::{
 use flui_rendering::pipeline::PipelineCell;
 
 use super::controller::{self, ComposingState, SessionWrite, TextEditingController};
-use super::editable_text::{EditObserver, FieldCommands, TextChanged, bounds_from_rect, obscure};
+use super::editable_text::{
+    EditObserver, FieldCommands, TextChanged, admitted, bounds_from_rect, obscure,
+};
 use super::shared_text::SharedText;
 
 /// The committed `RenderEditable` under `inner_anchor` and its transform to
@@ -165,6 +167,35 @@ impl Doc {
         )
     }
 
+    /// Takes the line breaks a session wrote as a field of `lines` takes them
+    /// from any other outside source ([`admitted`]). Breaks `original` held
+    /// already are the application's own and stay.
+    fn admit_breaks(&mut self, original: &Self, lines: FieldLines) {
+        let (before, after): (&str, &str) = (&original.text, &self.text);
+        let start = common_prefix(before.chars(), after.chars());
+        let end = after.len()
+            - common_prefix(before[start..].chars().rev(), after[start..].chars().rev());
+        let written = &after[start..end];
+        let Cow::Owned(kept) = admitted(written, lines) else {
+            return;
+        };
+        let moved = |offset: usize| {
+            if offset <= start {
+                offset
+            } else if offset >= end {
+                offset - (written.len() - kept.len())
+            } else {
+                start + admitted(&written[..offset - start], lines).len()
+            }
+        };
+        self.anchor = moved(self.anchor);
+        self.caret = moved(self.caret);
+        if let Some((composed, _)) = &mut self.composing {
+            *composed = moved(composed.start)..moved(composed.end);
+        }
+        self.text.replace(start..end, &kept);
+    }
+
     fn units(&self, byte: usize) -> Utf16Offset {
         utf16::utf16_offset(&self.text, byte).unwrap_or_else(|_| utf16::utf16_len(&self.text))
     }
@@ -212,6 +243,14 @@ impl Doc {
             new_end: Utf16Offset::new(range.start().get() + utf16::utf16_len(text).get()),
         })
     }
+}
+
+/// How many bytes `a` and `b` start with alike.
+fn common_prefix(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+    a.zip(b)
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum()
 }
 
 /// A mounted field's text store. Built in `EditableTextState::init_state`
@@ -590,6 +629,7 @@ impl EditableTextStore {
                     store: self,
                     doc,
                     ledger,
+                    breaks: false,
                 });
             }
             LockGrant::ReadWrite(body) => {
@@ -598,11 +638,13 @@ impl EditableTextStore {
                     store: self,
                     doc: original.clone(),
                     ledger: original.ledger(),
+                    breaks: false,
                 };
                 body(&mut session);
                 session.doc.origin = session.ledger.origin(&session.doc.text).unwrap_or_default();
                 if session.doc != original {
-                    self.write_back(&controller, generation, session.doc, &original);
+                    let (doc, breaks) = (session.doc, session.breaks);
+                    self.write_back(&controller, generation, doc, breaks, &original);
                 }
             }
         }
@@ -614,13 +656,17 @@ impl EditableTextStore {
     /// platform hears of the edit once the lock is released (ADR-0142
     /// item 3). A controller whose edit count ran out drops every session.
     ///
+    /// `breaks` says that the session wrote a line break, which the field may
+    /// not take.
+    ///
     /// The listeners and `on_changed` are owed, not called: they run in
     /// [`Self::settle`], after the lock is released.
     fn write_back(
         &self,
         controller: &TextEditingController,
         generation: EditGeneration,
-        doc: Doc,
+        mut doc: Doc,
+        breaks: bool,
         original: &Doc,
     ) {
         // A grant that unmounted the field (its owner code detached the
@@ -632,7 +678,12 @@ impl EditableTextStore {
         if !current.is_same_controller(controller) {
             return;
         }
+        // The platform holds what it wrote; the settle tells it of a break the
+        // field did not take, as of any other change it did not make.
         let reported = doc.clone();
+        if breaks {
+            doc.admit_breaks(original, self.lines.get());
+        }
         // A session that moved only the selection leaves the committed text
         // as it was; building it twice is the cost of a long field.
         let committed_after = (doc.text != original.text
@@ -942,6 +993,8 @@ struct Session<'a> {
     doc: Doc,
     /// What the composition stands for as the session edits it.
     ledger: CompositionLedger,
+    /// Whether the session wrote a line break.
+    breaks: bool,
 }
 
 impl Session<'_> {
@@ -1278,7 +1331,9 @@ impl TextStoreEdit for Session<'_> {
     fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(&self.doc.text, range)?;
         self.ledger.replace(&self.doc.text, bytes, text);
-        self.doc.replace(range, text)
+        let change = self.doc.replace(range, text)?;
+        self.breaks |= text.contains(['\n', '\r']);
+        Ok(change)
     }
 
     fn insert_at_selection(&mut self, text: &str) -> Result<TextChange, TextStoreError> {

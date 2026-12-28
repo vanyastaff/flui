@@ -142,9 +142,9 @@ fn hundred_material_cards_draw_in_four_calls_without_tessellation() {
 }
 
 /// A run that overlaps a run of a family batched after its own keeps the
-/// recorded order: a blue rounded rect painted over a green circle that sits
+/// recorded order: a blue rounded rect painted over a green box with elliptical corners that sits
 /// over a red rounded rect stays on top: rounded rects must draw both before
-/// and after circles, so no order of one batch per family keeps it.
+/// and after the green one, so no order of one batch per family keeps it.
 #[test]
 fn interleaved_families_that_overlap_keep_paint_order() {
     const SIDE: u32 = 48;
@@ -156,9 +156,8 @@ fn interleaved_families_that_overlap_keep_paint_order() {
         RRect::from_rect_circular(Rect::from_xywh(4.0, 4.0, 40.0, 40.0), 4.0),
         &Paint::fill(Color::rgb(255, 0, 0)),
     );
-    canvas.draw_circle(
-        Point::new(24.0, 24.0),
-        16.0,
+    canvas.draw_rrect(
+        RRect::from_rect_xy(Rect::from_xywh(8.0, 8.0, 32.0, 32.0), 8.0, 4.0),
         &Paint::fill(Color::rgb(0, 255, 0)),
     );
     canvas.draw_rrect(
@@ -175,7 +174,11 @@ fn interleaved_families_that_overlap_keep_paint_order() {
         [pixels[index], pixels[index + 1], pixels[index + 2]]
     };
     assert_eq!(at(24, 24), [0, 0, 255], "the last rounded rect is on top");
-    assert_eq!(at(24, 11), [0, 255, 0], "the circle covers the first one");
+    assert_eq!(
+        at(24, 11),
+        [0, 255, 0],
+        "the elliptical box covers the first one"
+    );
     assert_eq!(
         at(6, 24),
         [255, 0, 0],
@@ -183,8 +186,9 @@ fn interleaved_families_that_overlap_keep_paint_order() {
     );
 }
 
-/// Rounded rects and circles that do not overlap each other's later family
-/// batch into one call each, whatever order they were recorded in.
+/// Rounded rects and boxes with elliptical corners that do not overlap each other's later family
+/// batch into one call each, whatever order they were recorded in, and a circle is a rounded
+/// rect (ADR-0427 §1).
 #[test]
 fn interleaved_families_apart_batch_once_each() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -202,11 +206,15 @@ fn interleaved_families_apart_batch_once_each() {
             8.0,
             &Paint::fill(Color::rgb(0, 0, 255)),
         );
+        canvas.draw_rrect(
+            RRect::from_rect_xy(Rect::from_xywh(x, 48.0, 16.0, 16.0), 6.0, 3.0),
+            &Paint::fill(Color::rgb(0, 128, 0)),
+        );
     }
     let mut builder = SceneBuilder::new();
     builder.add_picture(canvas.finish());
     let mut capture = renderer
-        .retained_capture((200, 48))
+        .retained_capture((200, 72))
         .expect("a capture is allocated");
     capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
     capture
@@ -216,9 +224,9 @@ fn interleaved_families_apart_batch_once_each() {
 }
 
 /// A family that first appears above nothing but is later painted over a run
-/// of another family batches after that family: a circle drawn first, apart,
-/// and a second circle drawn over a rounded rect put the circles' batch after
-/// the rounded rects', in two calls with the second circle on top.
+/// of another family batches after that family: a box with elliptical corners drawn first, apart,
+/// and a second one drawn over a rounded rect put their batch after
+/// the rounded rects', in two calls with the second one on top.
 #[test]
 fn a_family_batches_after_the_family_it_is_painted_over() {
     const WIDTH: u32 = 96;
@@ -227,18 +235,16 @@ fn a_family_batches_after_the_family_it_is_painted_over() {
         return;
     };
     let mut canvas = Canvas::new();
-    canvas.draw_circle(
-        Point::new(12.0, 12.0),
-        8.0,
+    canvas.draw_rrect(
+        RRect::from_rect_xy(Rect::from_xywh(4.0, 4.0, 16.0, 16.0), 6.0, 3.0),
         &Paint::fill(Color::rgb(0, 0, 255)),
     );
     canvas.draw_rrect(
         RRect::from_rect_circular(Rect::from_xywh(40.0, 8.0, 32.0, 32.0), 4.0),
         &Paint::fill(Color::rgb(255, 0, 0)),
     );
-    canvas.draw_circle(
-        Point::new(56.0, 24.0),
-        8.0,
+    canvas.draw_rrect(
+        RRect::from_rect_xy(Rect::from_xywh(48.0, 16.0, 16.0, 16.0), 6.0, 3.0),
         &Paint::fill(Color::rgb(0, 255, 0)),
     );
     let mut builder = SceneBuilder::new();
@@ -259,7 +265,7 @@ fn a_family_batches_after_the_family_it_is_painted_over() {
     assert_eq!(
         at(56, 24),
         [0, 255, 0],
-        "the circle over the rounded rect is on top"
+        "the elliptical box over the rounded rect is on top"
     );
     assert_eq!(at(44, 12), [255, 0, 0], "the rounded rect shows around it");
 }

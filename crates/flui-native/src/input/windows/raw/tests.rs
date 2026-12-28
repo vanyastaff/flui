@@ -178,6 +178,7 @@ mod native_pointer_contracts {
             packets.iter().copied(),
             message,
             Moment {
+                surface: SURFACE,
                 client_offset: POINT { x: -100, y: -200 },
                 scale: TWO,
                 now_ms: 0,
@@ -412,6 +413,7 @@ mod native_pointer_contracts {
             packet,
             WM_POINTERUPDATE,
             Moment {
+                surface: SURFACE,
                 client_offset: POINT::default(),
                 scale: DevicePixelRatio::ONE,
                 now_ms: 0,
@@ -570,6 +572,7 @@ mod native_pointer_contracts {
             [start],
             WM_POINTERDOWN,
             Moment {
+                surface: SURFACE,
                 client_offset: POINT { x: -100, y: -200 },
                 scale: TWO,
                 now_ms: 5_020,
@@ -588,6 +591,7 @@ mod native_pointer_contracts {
             burst,
             WM_POINTERUPDATE,
             Moment {
+                surface: SURFACE,
                 client_offset: POINT { x: -100, y: -200 },
                 scale: TWO,
                 now_ms: 5_020,
@@ -640,6 +644,7 @@ mod native_pointer_contracts {
             [packet],
             WM_POINTERDOWN,
             Moment {
+                surface: SURFACE,
                 client_offset: POINT::default(),
                 scale: DevicePixelRatio::ONE,
                 now_ms: 5_020,

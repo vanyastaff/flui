@@ -22,9 +22,8 @@
 use std::any::Any;
 #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
 use std::cell::RefCell;
-use std::panic::resume_unwind;
 
-use flui_foundation::panic::catch;
+use flui_foundation::panic::{CaughtPanic, catch};
 use flui_foundation::sync::CrossThreadMutex;
 
 use super::panic_boundary::contain_owner_callback;
@@ -89,62 +88,48 @@ impl<R> Called<R> {
     }
 }
 
-/// A handler's panic, caught by [`call`].
+/// A handler's panic, caught by [`call`], with where it was raised.
 ///
 /// Dropping it discards the payload under containment: an opaque payload's
 /// destructor is user code too (ADR-0281).
-pub(crate) struct Failure(Option<Box<dyn Any + Send>>);
+pub(crate) struct Failure(Option<CaughtPanic>);
 
 impl Failure {
-    fn take(&mut self) -> Box<dyn Any + Send> {
+    fn take(&mut self) -> CaughtPanic {
         self.0
             .take()
             .expect("BUG: a failure holds its payload until consumed")
     }
 
     /// The payload, for a caller that folds it into a `FirstPanic` behind or
-    /// ahead of other failures.
+    /// ahead of other failures. Its location stays behind.
     pub(crate) fn into_payload(mut self) -> Box<dyn Any + Send> {
-        self.take()
+        self.take().into_payload()
     }
 
     /// Resume the handler's unwind with its own payload.
     pub(crate) fn resume(mut self) -> ! {
-        resume_unwind(self.take())
+        self.take().raise()
     }
 
     /// Log the panic under `handler` and discard its payload.
     pub(crate) fn contain(mut self, handler: &'static str) {
-        let payload = self.take();
+        let caught = self.take();
         contain_owner_callback(|| {
             tracing::error!(
                 handler,
-                panic = flui_foundation::panic::payload_text(&*payload)
-                    .unwrap_or("non-string panic payload"),
+                panic = caught.text().unwrap_or("non-string panic payload"),
                 "a handler panicked; the platform carries on without its answer"
             );
         });
-        flui_foundation::panic::discard_payload(payload);
-    }
-}
-
-impl Drop for Failure {
-    fn drop(&mut self) {
-        if let Some(payload) = self.0.take() {
-            flui_foundation::panic::discard_payload(payload);
-        }
+        drop(caught);
     }
 }
 
 impl std::fmt::Debug for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Failure")
-            .field(
-                &self
-                    .0
-                    .as_deref()
-                    .and_then(flui_foundation::panic::payload_text),
-            )
+            .field(&self.0.as_ref().and_then(CaughtPanic::text))
             .finish()
     }
 }
@@ -169,7 +154,7 @@ where
     retire(displaced);
     match outcome {
         Ok(value) => Called::Returned(value),
-        Err(failure) => Called::Panicked(Failure(Some(failure.into_payload()))),
+        Err(caught) => Called::Panicked(Failure(Some(caught))),
     }
 }
 

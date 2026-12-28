@@ -167,7 +167,7 @@ fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> Left {
     let textures_on_device = attached.then(|| rig.textures_on_device(path));
     let flushes = rig.context.texture_flushes() - flushes;
     let unwound_fault = rig.context.take_unwound_fault();
-    let _ = rig.context.domain.poll();
+    rig.context.domain.poll();
     let memory = rig.context.memory();
     let holders_charged = memory.pinned + memory.cache + memory.transient > 0;
     let (next, counters) = draw.run(&mut rig);

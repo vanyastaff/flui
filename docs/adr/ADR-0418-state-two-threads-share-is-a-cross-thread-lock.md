@@ -1,11 +1,13 @@
 # ADR-0418: State two threads share is a `CrossThreadMutex`
 
-- **Status:** Accepted (2026-12-08)
+- **Status:** Implemented (2026-12-25)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-25: every crate has moved, so §3 and §4 state the finished rule, and clippy lists the
+  calls that take a std guard beside the lock types (§4)
 - **Supersedes:** [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) §1, §3
-  and §4 and its Confirmation's "Current forms" line only (the choice of `parking_lot`'s types
+  and §4 and its Confirmation only (the choice of `parking_lot`'s types
   at each site: a FLUI crate locks through `flui_foundation::sync`, which wraps them; that no
-  lock poisons and std's locks as disallowed methods stand; §4's move to
+  lock poisons stands; §4's move to
   `std::sync::nonpoison` now changes `flui_foundation::sync` alone), and
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   Confirmation's §5 bullet only (a `CrossThreadMutex`, not a raw lock under `#[expect]`)
@@ -52,7 +54,7 @@ that does not?
 
 1. `flui_foundation::sync::{CrossThreadMutex, CrossThreadCondvar}` over `parking_lot`; a
    `deny.toml` ban on `parking_lot` whose `wrappers` shrink a crate at a time, then the root
-   `disallowed-types` refuses the raw lock types.
+   `disallowed-types` refuses std's lock types.
 2. Each owner-local crate's own `clippy.toml` lists the lock types (the `flui-painting` form).
 3. Keep ADR-0408: raw `parking_lot` everywhere, and §5 held by the readers of a review.
 4. A lock annotated with the state it guards, checked for thread affinity (the `GUARDED_BY` form).
@@ -79,15 +81,15 @@ holds it for each crate as soon as that crate moves.
    `RebuildHandle`'s inbox), a host pool's queue, a handle's shared state, a callback the
    signature makes `Send + Sync` because another thread calls it. Owner-thread state stays `Rc`,
    `Cell`, `RefCell` (ADR-0323 §1).
-3. `deny.toml` bans `parking_lot` with `flui-foundation`, `wgpu-core`, `wgpu-hal` and the FLUI
-   crates not yet moved as its `wrappers`. A crate that moves leaves the list in that change, so
-   a raw lock cannot come back to it through a new dependency on `parking_lot`. A read-write
-   shape gets its `CrossThread*` form with the first crate
-   that needs it, in the change that moves that crate.
-4. When `flui-foundation` is the only FLUI crate left in the `wrappers`, the root `clippy.toml`'s
-   `disallowed-types` lists std's `Mutex`, `RwLock` and `Condvar`, which `deny.toml` cannot ban.
+3. `deny.toml` bans `parking_lot` with `flui-foundation` as the only FLUI crate among its
+   `wrappers`; the others are third-party parents. A read-write shape gets its `CrossThread*`
+   form with the first site that needs one.
+4. The root `clippy.toml`'s `disallowed-types` lists std's `Mutex`, `RwLock` and `Condvar`, which
+   `deny.toml` cannot ban, in test code too, and `disallowed-methods` lists the calls that take
+   their guards, for a site that never writes the type or whose file carries a `disallowed_types`
+   exception for its tables.
    `flui-painting`'s `clippy.toml` stays as ADR-0416 §3's rung: it is the root file with the
-   text path's entries added (`CrossThreadMutex` and the raw locks), and a change to the root
+   text path's entry added (`CrossThreadMutex`), and a change to the root
    file is copied into it in the same change.
 5. Names weighed: `CrossThreadMutex` uses the field's term for the shape (`Mutex`,
    `MutexGuard`) and leaves room for a `CrossThreadRwLock`; `CrossThreadLock` names the family,
@@ -123,10 +125,9 @@ holds it for each crate as soon as that crate moves.
 - `flui-foundation`'s `tests/ui/cross_thread_mutex_needs_send.rs` and
   `cross_thread_reentrant_mutex_needs_send.rs` (an `Rc` refused, the diagnostic pinned by
   trybuild) and the `const` size assertions in `crates/flui-foundation/src/sync.rs`.
-- `cargo deny check bans` (CI's `deps` job) refuses `parking_lot` in a crate outside the
-  `wrappers`; [gaps](../gaps.md#crates-still-lock-with-raw-parking_lot-types) lists the crates
-  still in them.
-- AGENTS.md "Current forms" names `CrossThreadMutex` in its "Use" column and a raw lock in "Not".
+- `cargo deny check bans` (CI's `deps` job) refuses `parking_lot` in every other FLUI crate, and clippy's
+  `disallowed_types` refuses std's locks in each target it builds.
+- `docs/agents/rust.md` "Current forms" names `CrossThreadMutex` in its "Use" column and a raw lock in "Not".
 
 ## Pros and cons of the options
 

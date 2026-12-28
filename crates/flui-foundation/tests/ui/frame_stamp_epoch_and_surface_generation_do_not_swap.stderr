@@ -9,6 +9,8 @@ error[E0308]: arguments to this function are incorrect
 note: associated function defined here
   --> src/frame_stamp.rs
    |
+   | impl FrameStamp {
+...
    |     pub fn new(
    |            ^^^
 help: swap these arguments

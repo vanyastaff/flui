@@ -93,6 +93,14 @@ impl RasterHost {
             );
             damage = slot.base.thresholded(damage.union(users), key.size);
         }
+        Self::keep_popup_scene(
+            slot,
+            super::popup_slots::PopupScene {
+                epoch,
+                version: publication.scene.clone(),
+                cadence: publication.cadence,
+            },
+        );
         let shown = publication.scene.id();
         let cadence = publication.cadence;
         let keep_image = slot.owes_kept_image();
@@ -567,6 +575,15 @@ impl RasterHost {
         self.placed.as_ref().is_some_and(|placed| {
             let slot = placed.slots.get(&address);
             slot.is_some_and(|slot| placed.sender.take_tracks_cut(slot.slot))
+        })
+    }
+
+    /// Take the executor's report that the image `address`'s window shows lacks glyphs the next
+    /// draw of its scene has (ADR-0511 §2), once.
+    pub(super) fn take_redraw_owed(&self, address: PresentationAddress) -> bool {
+        self.placed.as_ref().is_some_and(|placed| {
+            let slot = placed.slots.get(&address);
+            slot.is_some_and(|slot| placed.sender.take_redraw_owed(slot.slot))
         })
     }
 

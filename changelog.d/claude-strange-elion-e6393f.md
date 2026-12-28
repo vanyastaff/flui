@@ -5,7 +5,7 @@
   the link's glyphs goes through the gesture arena, the pointer over it is a pointing hand, and
   each handled link is an accessible link node with a click action; hit testing and node bounds
   follow the text scale. `InlineSpan::links` lists a span tree's links in document order,
-  leaving out a link that covers no text (`TextSpan::link_covers_text`).
+  leaving out a link that covers no content (`TextSpan::link_covers_content`).
 - **Keyboard access to links**: each handled link is a focus stop measured by its glyphs, so
   Tab reaches links in reading order and a focused link scrolls into view. Enter and Select open
   it through the new `ActivateLinkIntent`, and Space does not (ADR-0079, amended for links). A

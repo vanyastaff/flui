@@ -171,6 +171,8 @@ impl BuildOwner {
     pub(super) fn unmount_inactive_elements(&mut self, tree: &mut ElementTree) -> FirstPanic {
         let mut failure = FirstPanic::new();
         if self.inactive_elements.is_empty() {
+            let now = self.retired.mark();
+            self.retired.end_pass(now);
             return failure;
         }
 
@@ -224,7 +226,12 @@ impl BuildOwner {
             });
         }
 
-        tree.retire_sparse_children(&elements_to_unmount, &self.child_manager_registry);
+        tree.retire_lazy_children(&elements_to_unmount, &self.child_manager_registry);
+
+        // These left later than their parents let them go, and count as older than what the
+        // frame's build retired: a parent that shares its view with one is freed before it
+        // (ADR-0541 §5).
+        let late = self.retired.mark();
 
         // Build the split-borrow handle once for the entire unmount sweep.
         // The handle survives `tree.get_mut` borrows because it points into
@@ -238,6 +245,7 @@ impl BuildOwner {
             partitioned_dirty_count,
             dirty_reasons: &mut self.dirty_reasons,
             inactive_elements: &mut self.inactive_elements,
+            retired: &mut self.retired,
             pending_dependency_changes: &mut self.pending_dependency_changes,
             inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
@@ -282,6 +290,7 @@ impl BuildOwner {
         // anything still in the inactive queue is genuinely going away,
         // so we slab-remove + unregister the GlobalKey directly.
         failure.absorb(tree.remove_finalized_in_reverse(&elements_to_unmount, &mut element_owner));
+        self.retired.end_pass(late);
 
         failure.contain(|| tracing::debug!("Inactive-element sweep complete"));
         failure
@@ -304,7 +313,7 @@ impl BuildOwner {
     /// also had). To preserve the recursive
     /// shape's visit order on a LIFO stack, children are pushed in
     /// reverse slot order so the leftmost child is popped next — same
-    /// discipline as `WidgetsBinding::collect_all_elements`.
+    /// discipline as `ElementTree::visit_mounted`.
     ///
     /// Complexity: O(n) time over the n reachable nodes, average and
     /// worst case (each node pushed/popped exactly once); the work-stack

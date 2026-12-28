@@ -38,6 +38,9 @@ mod placement;
 #[cfg(target_os = "macos")]
 #[path = "appkit_window/application.rs"]
 mod application;
+#[cfg(target_os = "macos")]
+#[path = "appkit_window/popups.rs"]
+mod popups;
 
 #[cfg(target_os = "macos")]
 mod cases {
@@ -60,13 +63,17 @@ mod cases {
         NSVisualEffectMaterial, NSVisualEffectView, NSWindow, NSWindowOcclusionState, NSWorkspace,
     };
 
-    use super::application;
     use super::placement::{self, Place};
+    use super::{application, popups};
 
     pub(super) const CASES: &[(&str, fn())] = &[
         (
             "a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent",
             application::a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent,
+        ),
+        (
+            "application::the_standard_menus_are_there_while_the_loop_runs",
+            application::the_standard_menus_are_there_while_the_loop_runs,
         ),
         (
             "a_link_reaches_the_running_application",
@@ -146,6 +153,10 @@ mod cases {
             keys_reach_the_window_with_their_modifiers_and_repeat,
         ),
         (
+            "the_content_hears_a_key_before_the_menu_bar",
+            the_content_hears_a_key_before_the_menu_bar,
+        ),
+        (
             "the_pointer_entering_and_leaving_reaches_the_view",
             the_pointer_entering_and_leaving_reaches_the_view,
         ),
@@ -160,6 +171,34 @@ mod cases {
         (
             "the_keyboard_layout_is_read_and_its_change_heard",
             the_keyboard_layout_is_read_and_its_change_heard,
+        ),
+        (
+            "popups::a_menu_goes_past_the_edge_in_a_panel_that_is_never_key",
+            popups::a_menu_goes_past_the_edge_in_a_panel_that_is_never_key,
+        ),
+        (
+            "popups::a_press_on_a_menu_is_its_input",
+            popups::a_press_on_a_menu_is_its_input,
+        ),
+        (
+            "popups::a_press_outside_takes_a_menu_away",
+            popups::a_press_outside_takes_a_menu_away,
+        ),
+        (
+            "popups::a_press_held_on_a_menu_ends_with_it",
+            popups::a_press_held_on_a_menu_ends_with_it,
+        ),
+        (
+            "popups::a_menu_moves_and_hides_with_its_window",
+            popups::a_menu_moves_and_hides_with_its_window,
+        ),
+        (
+            "popups::a_menu_is_moved_and_keeps_the_scale_of_its_window",
+            popups::a_menu_is_moved_and_keeps_the_scale_of_its_window,
+        ),
+        (
+            "popups::a_kept_menu_outlives_its_window",
+            popups::a_kept_menu_outlives_its_window,
         ),
         // Last: one that fails before the other application yields leaves
         // this one behind, where a later case in the same process would
@@ -337,12 +376,12 @@ mod cases {
     /// An AppKit window for the conformance checks. Dropping it closes the
     /// window and settles, so a case that fails part way leaves no window for
     /// the next one.
-    struct AppKitFixture {
+    pub(super) struct AppKitFixture {
         app: Retained<NSApplication>,
-        platform: MacOSPlatform,
-        window: Rc<dyn HostWindow>,
-        ns_window: Retained<NSWindow>,
-        handler: Rc<RecordingWindowHandler>,
+        pub(super) platform: MacOSPlatform,
+        pub(super) window: Rc<dyn HostWindow>,
+        pub(super) ns_window: Retained<NSWindow>,
+        pub(super) handler: Rc<RecordingWindowHandler>,
         /// How many drawables the fixture presented into the window.
         presents: u64,
         /// The window that took the keyboard focus away
@@ -563,7 +602,9 @@ mod cases {
 
     /// A shown AppKit window with the options `options` gives for its platform,
     /// settled.
-    fn open_with(options: impl FnOnce(&MacOSPlatform) -> WindowOptions) -> AppKitFixture {
+    pub(super) fn open_with(
+        options: impl FnOnce(&MacOSPlatform) -> WindowOptions,
+    ) -> AppKitFixture {
         let mtm = MainThreadMarker::new().expect("the cases run on the main thread");
         let app = launched(mtm);
         let platform = MacOSPlatform::try_new().expect("the AppKit platform");
@@ -1150,7 +1191,7 @@ mod cases {
     }
 
     /// `command` applied to the fixture's window.
-    fn command(fixture: &AppKitFixture, command: WindowCommand) {
+    pub(super) fn command(fixture: &AppKitFixture, command: WindowCommand) {
         command_to(&*fixture.window, command);
     }
 
@@ -1203,7 +1244,7 @@ mod cases {
     }
 
     /// AppKit run until `done`, for 5 s at most: whether it is.
-    fn run_until(done: impl Fn() -> bool) -> bool {
+    pub(super) fn run_until(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() && Instant::now() < deadline {
             appkit::run_for(Duration::from_millis(50));
@@ -1572,6 +1613,99 @@ mod cases {
             assert_eq!(key.code, Code::KeyK);
             assert!(key.modifiers.contains(Modifiers::SHIFT), "{key:?}");
         }
+    }
+
+    /// A key equivalent is the content's first and the menu bar's next, an entry
+    /// that copies presses Command-C, and a key nobody takes is heard once
+    /// (ADR-0535 §3, §5).
+    #[expect(unsafe_code, reason = "the action of the menu's entry")]
+    fn the_content_hears_a_key_before_the_menu_bar() {
+        use std::cell::Cell;
+
+        use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers};
+        use flui_platform::{DispatchEventResult, PlatformInput};
+        use objc2::sel;
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem};
+        use objc2_foundation::{NSPoint, NSString};
+
+        let fixture = open("keys before menus");
+        assert!(fixture.ns_window.isKeyWindow(), "the window is in front");
+        let view = ns_view_of(fixture.window.as_ref());
+        assert!(fixture.ns_window.makeFirstResponder(Some(&view)));
+        let main = MainThreadMarker::new().expect("the cases run on the main thread");
+
+        // An entry the user gave another key than Command-C.
+        let copy = NSMenuItem::new(main);
+        copy.setTitle(&NSString::from_str("Copy"));
+        // SAFETY: `copy:` is an action, which takes the sender alone.
+        unsafe { copy.setAction(Some(sel!(copy:))) };
+        copy.setKeyEquivalent(&NSString::from_str("k"));
+        let (bar, edit, column) = (NSMenu::new(main), NSMenu::new(main), NSMenuItem::new(main));
+        edit.addItem(&copy);
+        column.setSubmenu(Some(&edit));
+        bar.addItem(&column);
+        fixture.app.setMainMenu(Some(&bar));
+
+        let command = |letter: &str, code: u16| {
+            let letter = NSString::from_str(letter);
+            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown,
+                NSPoint::new(0.0, 0.0),
+                NSEventModifierFlags::Command,
+                0.0,
+                fixture.ns_window.windowNumber(),
+                None,
+                &letter,
+                &letter,
+                false,
+                code,
+            )
+            .expect("AppKit makes a key event")
+        };
+        let heard = |from: usize| -> Vec<KeyEvent> {
+            let keys = (fixture.handler.inputs().into_iter()).filter_map(|input| match input {
+                PlatformInput::Keyboard(key) => Some(key),
+                _ => None,
+            });
+            keys.skip(from).collect()
+        };
+        let (k, j) = (command("k", 0x28), command("j", 0x26));
+
+        assert!(view.performKeyEquivalent(&k), "the entry took it");
+        let keys = heard(0);
+        let names: Vec<_> = keys.iter().map(|key| key.key.clone()).collect();
+        assert_eq!(names, ["k", "c", "c"].map(Key::character));
+        assert!(keys.iter().all(|key| key.modifiers == Modifiers::META));
+        assert!(matches!(keys[1].state, KeyState::Down(_)));
+        assert_eq!(keys[2].state, KeyState::Up);
+
+        assert!(!view.performKeyEquivalent(&j), "nobody took it");
+        view.keyDown(&j);
+        assert_eq!(heard(3).len(), 1, "and it is heard once");
+
+        fixture
+            .handler
+            .react_to_input(|_| DispatchEventResult::resolved(false, true));
+        assert!(view.performKeyEquivalent(&command("k", 0x28)));
+        let names: Vec<_> = heard(4).into_iter().map(|key| key.key).collect();
+        assert_eq!(names, [Key::character("k")], "the menu bar is not asked");
+
+        // A key that comes while the handler runs is the view's until the handler
+        // left it.
+        let (inside, late) = (view.clone(), command("k", 0x28));
+        let answer = Rc::new(Cell::new(None));
+        let answered = Rc::clone(&answer);
+        fixture.handler.react_to_input(move |input| {
+            if matches!(&input, PlatformInput::Keyboard(key) if key.key == Key::character("j")) {
+                answered.set(Some(inside.performKeyEquivalent(&late)));
+            }
+            DispatchEventResult::default()
+        });
+        assert!(!view.performKeyEquivalent(&command("j", 0x26)));
+        assert_eq!(answer.get(), Some(true), "it answers for the key");
+        let names: Vec<_> = heard(5).into_iter().map(|key| key.key).collect();
+        assert_eq!(names, ["j", "k", "c", "c"].map(Key::character));
+        fixture.app.setMainMenu(None);
     }
 
     /// The tracking area's `mouseEntered:` and `mouseExited:` reach the view

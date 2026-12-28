@@ -139,7 +139,9 @@ impl SceneHost {
             return (answer, false);
         }
         let released = self.apply_patch();
-        drop(pipeline.scene_applied(self.owner.current()));
+        if let Some(applied) = pipeline.scene_applied(self.owner.current()) {
+            applied.announce();
+        }
         self.restock(released);
         (answer, true)
     }

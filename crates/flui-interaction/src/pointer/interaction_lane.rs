@@ -101,6 +101,54 @@ macro_rules! impl_lane_ticket {
     };
 }
 
+impl PointerTarget {
+    /// Remove an internal proxy pointer target from its lane even when called
+    /// outside `lane.enter(...)` (for example during binding close or focus loss).
+    pub(crate) fn retire_proxy(&self) {
+        let Some(lane) = self.lane.upgrade() else {
+            return;
+        };
+        let removed = {
+            lane.target_owners.borrow_mut().remove(&self.target_id);
+            lane.scroll_contact_feeds
+                .borrow_mut()
+                .remove(&self.target_id);
+            lane.targets.borrow_mut().remove(&self.target_id)
+        };
+        if let Some(cell) = &removed {
+            cell.retired.set(true);
+        }
+        drop(removed);
+    }
+}
+
+impl ScrollTarget {
+    /// Handle carrying the presentation owner latch of this scroll target so
+    /// temporary arbitration proxies retire when that presentation closes.
+    pub(crate) fn owner_lane_handle(
+        &self,
+    ) -> Result<InteractionDispatchHandle, InteractionDispatchError> {
+        let lane = self
+            .lane
+            .upgrade()
+            .ok_or(InteractionDispatchError::OwnerGone)?;
+        if lane.owner.is_closed() {
+            return Err(InteractionDispatchError::OwnerGone);
+        }
+        if lane.entered_depth.get() == 0 {
+            return Err(InteractionDispatchError::InactiveRuntime);
+        }
+        if !lane.scroll_targets.borrow().contains_key(&self.target_id) {
+            return Err(InteractionDispatchError::TargetGone);
+        }
+        Ok(InteractionDispatchHandle {
+            lane_id: self.lane_id,
+            lane: Weak::clone(&self.lane),
+            owner: lane.owner_latch(self.target_id),
+        })
+    }
+}
+
 /// Opaque owner-local identity for an ordinary pointer event target.
 ///
 /// Framework authors store this value in render objects and hit-test entries
@@ -266,6 +314,63 @@ pub struct ResolvedRouteToken {
 
 impl_lane_ticket!(ResolvedRouteToken, route_id);
 
+impl ResolvedRouteToken {
+    /// Remove this cached route from its lane even when called outside
+    /// `lane.enter(...)` (for example during lifecycle pause, focus-loss
+    /// teardown, or binding close), retiring each handler cell individually
+    /// under `FirstPanic` containment.
+    pub(crate) fn retire_route_capturing_panic(&self) -> FirstPanic {
+        let Some(lane) = self.lane.upgrade() else {
+            return FirstPanic::new();
+        };
+        let Some(removed) = lane.routes.borrow_mut().remove(&self.route_id) else {
+            return FirstPanic::new();
+        };
+        retire_resolved_route_entries(removed)
+    }
+
+    /// Remove this cached route from its lane during a binding close even when
+    /// called outside `lane.enter(...)`, retiring its handler cells under
+    /// `failure`.
+    pub(crate) fn retire_route_for_close(&self, failure: &mut crate::close::ClosePanic) {
+        let Some(lane) = self.lane.upgrade() else {
+            return;
+        };
+        let Some(removed) = lane.routes.borrow_mut().remove(&self.route_id) else {
+            return;
+        };
+        match Rc::try_unwrap(removed) {
+            Ok(mut route) => {
+                for entry in std::mem::take(&mut route.entries) {
+                    failure.retire(entry.handler_cell);
+                }
+            }
+            Err(shared) => failure.retire(shared),
+        }
+    }
+}
+
+fn retire_resolved_route_entries(removed: Rc<ResolvedHitRoute>) -> FirstPanic {
+    let mut first = FirstPanic::new();
+    match Rc::try_unwrap(removed) {
+        Ok(mut route) => {
+            for entry in std::mem::take(&mut route.entries) {
+                keep_first(
+                    &mut first,
+                    caught(|| drop(entry.handler_cell)),
+                    "cached route handler retirement",
+                );
+            }
+        }
+        Err(shared) => keep_first(
+            &mut first,
+            caught(|| drop(shared)),
+            "cached route retirement",
+        ),
+    }
+    first
+}
+
 /// One target omitted while resolving a partial route.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,7 +419,10 @@ impl RouteResolution {
 /// [`InteractionDispatchHandle::withdraw_targets_since`] takes out.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
-pub struct TargetMark(u64);
+pub struct TargetMark {
+    lane_id: LaneId,
+    last: u64,
+}
 
 /// One lane-local id domain, refusing with the lane's error once spent.
 struct MonotonicIdSource(IdMint<NonZeroU64>);
@@ -670,22 +778,73 @@ impl MouseRegionCell {
         self.current.borrow().clone()
     }
 
+    fn hover_callback(&self) -> Option<MouseHoverCallback> {
+        self.current.borrow().on_hover.clone()
+    }
+
     fn replace(&self, callbacks: MouseRegionCallbacks) -> MouseRegionCallbacks {
         std::mem::replace(&mut *self.current.borrow_mut(), callbacks)
+    }
+
+    pub(super) fn retire_with_first_panic(cell: Rc<Self>, first_panic: &mut FirstPanic) {
+        match Rc::try_unwrap(cell) {
+            Ok(cell) => {
+                let callbacks = cell.current.into_inner();
+                retire_mouse_region_callbacks(callbacks, first_panic);
+            }
+            Err(shared) => keep_first(
+                first_panic,
+                caught(|| drop(shared)),
+                "mouse region cell cleanup",
+            ),
+        }
     }
 
     pub(super) fn retire(cell: Rc<Self>, failure: &mut crate::close::ClosePanic) {
         match Rc::try_unwrap(cell) {
             Ok(cell) => {
                 let callbacks = cell.current.into_inner();
-                // These are separate callback owners, not one user aggregate.
-                failure.retire(callbacks.on_enter);
-                failure.retire(callbacks.on_exit);
-                failure.retire(callbacks.on_hover);
+                retire_mouse_region_callbacks_for_close(callbacks, failure);
             }
             Err(shared) => failure.retire(shared),
         }
     }
+}
+
+/// Separate callback owners must not drop in one frame or two panicking
+/// destructors would abort the process.
+fn retire_mouse_region_callbacks(callbacks: MouseRegionCallbacks, first_panic: &mut FirstPanic) {
+    keep_first(
+        first_panic,
+        caught(|| drop(callbacks.on_enter)),
+        "mouse enter callback cleanup",
+    );
+    keep_first(
+        first_panic,
+        caught(|| drop(callbacks.on_exit)),
+        "mouse exit callback cleanup",
+    );
+    keep_first(
+        first_panic,
+        caught(|| drop(callbacks.on_hover)),
+        "mouse hover callback cleanup",
+    );
+}
+
+fn retire_mouse_region_callbacks_for_close(
+    callbacks: MouseRegionCallbacks,
+    failure: &mut crate::close::ClosePanic,
+) {
+    // These are separate callback owners, not one user aggregate.
+    failure.retire(callbacks.on_enter);
+    failure.retire(callbacks.on_exit);
+    failure.retire(callbacks.on_hover);
+}
+
+fn drop_mouse_region_callbacks(callbacks: MouseRegionCallbacks) {
+    let mut first = FirstPanic::new();
+    retire_mouse_region_callbacks(callbacks, &mut first);
+    first.resume();
 }
 
 /// The current handler of a claiming target (scroll, pan-zoom, smart zoom),
@@ -939,7 +1098,7 @@ impl ResolvedHitRoute {
 /// invoked once, inline, with nothing stored in `lane.routes`.
 struct ResolvedHoverInterleavedEntry {
     pointer: Option<(Rc<HandlerCell>, LocalEventTransform, OwnerLatch)>,
-    hover_callback: Option<(MouseHoverCallback, OwnerLatch)>,
+    hover_cell: Option<(Rc<MouseRegionCell>, OwnerLatch)>,
 }
 
 /// Runs a fresh hit test against a live render tree.
@@ -1064,9 +1223,13 @@ impl LocalLaneInner {
                 feeds.remove(id);
             }
         }
+        let pointers = take_targets(&self.targets, ids);
+        for cell in &pointers {
+            cell.retired.set(true);
+        }
         DispatchCustody {
             failure: Some(failure),
-            pointers: take_targets(&self.targets, ids),
+            pointers,
             mice: take_targets(&self.mouse_targets, ids),
             scrolls: take_targets(&self.scroll_targets, ids),
             scroll_axes: take_targets(&self.scroll_target_axes, ids),
@@ -1252,6 +1415,8 @@ impl Drop for InteractionLane {
         let targets = self.inner.targets.take();
         let mouse_targets = self.inner.mouse_targets.take();
         let scroll_targets = self.inner.scroll_targets.take();
+        let scroll_target_axes = self.inner.scroll_target_axes.take();
+        let _ = self.inner.scroll_contact_feeds.take();
         let pan_zoom_targets = self.inner.pan_zoom_targets.take();
         let smart_zoom_targets = self.inner.smart_zoom_targets.take();
         let path_clip_targets = self.inner.path_clip_targets.take();
@@ -1279,6 +1444,9 @@ impl Drop for InteractionLane {
         }
         for target in ordered_lane_values(scroll_targets) {
             failure.retire(target);
+        }
+        for (_, can_scroll) in ordered_lane_values(scroll_target_axes) {
+            failure.retire(can_scroll);
         }
         for target in ordered_lane_values(pan_zoom_targets) {
             failure.retire(target);
@@ -1496,8 +1664,8 @@ impl OwnerLatch {
 /// capture's last owners. Each is destroyed under containment: the callback's
 /// failure, or else the first failing destructor, is the one resumed, and a
 /// later destructor panic is discarded behind it (ADR-0281 §3).
-fn invoke_snapshot<C, S, R>(cell: C, snapshot: S, call: impl FnOnce(&S) -> R) -> R {
-    let outcome = catch(|| call(&snapshot));
+fn invoke_snapshot<C, S, R>(cell: C, snapshot: S, call: impl FnOnce(&C, &S) -> R) -> R {
+    let outcome = catch(|| call(&cell, &snapshot));
     let mut first = FirstPanic::new();
     let retired = caught(|| drop(snapshot));
     keep_first(&mut first, retired, "dispatch snapshot retirement");
@@ -1651,6 +1819,19 @@ impl InteractionDispatchHandle {
         Ok(value)
     }
 
+    fn admit_mouse_region(
+        &self,
+        callbacks: MouseRegionCallbacks,
+    ) -> Result<MouseRegionCallbacks, InteractionDispatchError> {
+        if self.owner.is_closed() {
+            let mut failure = crate::close::ClosePanic::for_rejection(self.owner.rejection_mode());
+            retire_mouse_region_callbacks_for_close(callbacks, &mut failure);
+            failure.finish();
+            return Err(InteractionDispatchError::OwnerGone);
+        }
+        Ok(callbacks)
+    }
+
     fn stamp(&self, lane: &LocalLaneInner, id: TargetId) {
         if let Some(owner) = &self.owner.presentation {
             lane.target_owners.borrow_mut().insert(id, Rc::clone(owner));
@@ -1724,7 +1905,10 @@ impl InteractionDispatchHandle {
     /// [`Self::withdraw_targets_since`]; `None` once the lane is gone.
     pub fn target_mark(&self) -> Option<TargetMark> {
         let lane = self.lane.upgrade()?;
-        Some(TargetMark(lane.target_ids.last()))
+        Some(TargetMark {
+            lane_id: self.lane_id,
+            last: lane.target_ids.last(),
+        })
     }
 
     /// Withdraw every target this owner registered since `mark` that is still
@@ -1737,14 +1921,23 @@ impl InteractionDispatchHandle {
     /// Resumes the first panic of a destructor among what their handlers
     /// captured, once every target is withdrawn and its handler destroyed.
     pub fn withdraw_targets_since(&self, mark: TargetMark) {
+        if mark.lane_id != self.lane_id {
+            return;
+        }
         let Some(lane) = self.lane.upgrade() else {
             return;
         };
-        let ids: Vec<_> = (mark.0..lane.target_ids.last())
-            .filter_map(|before| NonZeroU64::new(before + 1))
-            .map(TargetId)
-            .filter(|&id| self.validate_target(&lane, self.lane_id, id).is_ok())
-            .collect();
+        let ids: Vec<_> = {
+            let owners = lane.target_owners.borrow();
+            (mark.last..lane.target_ids.last())
+                .filter_map(|before| NonZeroU64::new(before + 1))
+                .map(TargetId)
+                .filter(|id| match &self.owner.presentation {
+                    Some(owner) => owners.get(id).is_some_and(|held| Rc::ptr_eq(held, owner)),
+                    None => !owners.contains_key(id),
+                })
+                .collect()
+        };
         let mode = self.owner.rejection_mode();
         let failure = crate::close::ClosePanic::for_rejection(mode);
         lane.detach_targets(&ids, failure).retire(mode);
@@ -1877,6 +2070,9 @@ impl InteractionDispatchHandle {
     ) -> Result<(), InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_target(&lane, target.lane_id, target.target_id)?;
+        if !lane.targets.borrow().contains_key(&target.target_id) {
+            return Err(InteractionDispatchError::TargetGone);
+        }
         lane.scroll_contact_feeds
             .borrow_mut()
             .insert(target.target_id);
@@ -1945,9 +2141,21 @@ impl InteractionDispatchHandle {
         &self,
         callbacks: MouseRegionCallbacks,
     ) -> Result<MouseRegionTarget, InteractionDispatchError> {
-        let callbacks = self.admit(callbacks)?;
-        let lane = self.active_lane()?;
-        let target_id = TargetId(lane.target_ids.try_next()?);
+        let callbacks = self.admit_mouse_region(callbacks)?;
+        let lane = match self.active_lane() {
+            Ok(lane) => lane,
+            Err(error) => {
+                drop_mouse_region_callbacks(callbacks);
+                return Err(error);
+            }
+        };
+        let target_id = match lane.target_ids.try_next() {
+            Ok(id) => TargetId(id),
+            Err(error) => {
+                drop_mouse_region_callbacks(callbacks);
+                return Err(error);
+            }
+        };
         self.stamp(&lane, target_id);
         lane.mouse_targets
             .borrow_mut()
@@ -1965,17 +2173,25 @@ impl InteractionDispatchHandle {
         target: MouseRegionTarget,
         callbacks: MouseRegionCallbacks,
     ) -> Result<(), InteractionDispatchError> {
-        let callbacks = self.admit(callbacks)?;
-        let lane = self.active_lane()?;
-        self.validate_target(&lane, target.lane_id, target.target_id)?;
-        let cell = lane
-            .mouse_targets
-            .borrow()
-            .get(&target.target_id)
-            .cloned()
-            .ok_or(InteractionDispatchError::TargetGone)?;
+        let callbacks = self.admit_mouse_region(callbacks)?;
+        let lane = match self.active_lane() {
+            Ok(lane) => lane,
+            Err(error) => {
+                drop_mouse_region_callbacks(callbacks);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.validate_target(&lane, target.lane_id, target.target_id) {
+            drop_mouse_region_callbacks(callbacks);
+            return Err(error);
+        }
+        let cell = lane.mouse_targets.borrow().get(&target.target_id).cloned();
+        let Some(cell) = cell else {
+            drop_mouse_region_callbacks(callbacks);
+            return Err(InteractionDispatchError::TargetGone);
+        };
         let old_callbacks = cell.replace(callbacks);
-        drop(old_callbacks);
+        drop_mouse_region_callbacks(old_callbacks);
         Ok(())
     }
 
@@ -2005,7 +2221,10 @@ impl InteractionDispatchHandle {
         &self,
         target: MouseRegionTarget,
     ) -> Result<(), InteractionDispatchError> {
-        drop(self.take_mouse_region_cell(target)?);
+        let cell = self.take_mouse_region_cell(target)?;
+        let mut first = FirstPanic::new();
+        MouseRegionCell::retire_with_first_panic(cell, &mut first);
+        first.resume();
         Ok(())
     }
 
@@ -2033,7 +2252,11 @@ impl InteractionDispatchHandle {
         target: MouseRegionTarget,
     ) -> Result<(), InteractionDispatchError> {
         let cell = self.take_mouse_region_cell(target)?;
-        drop(cell.replace(MouseRegionCallbacks::default()));
+        let old_callbacks = cell.replace(MouseRegionCallbacks::default());
+        let mut first = FirstPanic::new();
+        retire_mouse_region_callbacks(old_callbacks, &mut first);
+        MouseRegionCell::retire_with_first_panic(cell, &mut first);
+        first.resume();
         Ok(())
     }
 
@@ -2122,7 +2345,18 @@ impl InteractionDispatchHandle {
             .scroll_target_axes
             .borrow_mut()
             .remove(&target.target_id);
-        drop((removed, declared));
+        let mut first = FirstPanic::new();
+        keep_first(
+            &mut first,
+            caught(|| drop(removed)),
+            "scroll target cleanup",
+        );
+        keep_first(
+            &mut first,
+            caught(|| drop(declared)),
+            "scroll target axis cleanup",
+        );
+        first.resume();
         Ok(())
     }
 
@@ -2141,8 +2375,12 @@ impl InteractionDispatchHandle {
         axis: flui_foundation::geometry::Axis,
         can_scroll: impl Fn() -> bool + 'static,
     ) -> Result<(), InteractionDispatchError> {
+        let can_scroll = self.admit(can_scroll)?;
         let lane = self.active_lane()?;
         self.validate_target(&lane, target.lane_id, target.target_id)?;
+        if !lane.scroll_targets.borrow().contains_key(&target.target_id) {
+            return Err(InteractionDispatchError::TargetGone);
+        }
         let replaced = lane
             .scroll_target_axes
             .borrow_mut()
@@ -2208,7 +2446,7 @@ impl InteractionDispatchHandle {
             return Err(InteractionDispatchError::TargetGone);
         }
         let handler = cell.snapshot();
-        Ok(invoke_snapshot(cell, handler, |handler| {
+        Ok(invoke_snapshot(cell, handler, |_cell, handler| {
             let propagation = handler(event);
             if propagation.should_stop() {
                 claimed();
@@ -2321,7 +2559,7 @@ impl InteractionDispatchHandle {
             return Err(InteractionDispatchError::TargetGone);
         }
         let handler = cell.snapshot();
-        Ok(invoke_snapshot(cell, handler, |handler| {
+        Ok(invoke_snapshot(cell, handler, |_cell, handler| {
             let propagation = handler(event);
             if propagation.should_stop() {
                 claimed();
@@ -2426,7 +2664,9 @@ impl InteractionDispatchHandle {
             return Err(InteractionDispatchError::TargetGone);
         }
         let handler = cell.snapshot();
-        Ok(invoke_snapshot(cell, handler, |handler| handler(event)))
+        Ok(invoke_snapshot(cell, handler, |_cell, handler| {
+            handler(event)
+        }))
     }
 
     /// Register a path clipper in the active owner lane.
@@ -2492,7 +2732,7 @@ impl InteractionDispatchHandle {
         target: PathClipTarget,
         size: Size,
     ) -> Result<Path, InteractionDispatchError> {
-        Ok(Self::ask_path(&self.path_clip_cell(target)?, size))
+        Ok(Self::ask_path(self.path_clip_cell(target)?, size))
     }
 
     /// The path a registered path clipper last gave for `size`; the clipper is
@@ -2503,15 +2743,15 @@ impl InteractionDispatchHandle {
         size: Size,
     ) -> Result<Path, InteractionDispatchError> {
         let cell = self.path_clip_cell(target)?;
-        Ok(cell
-            .given(size)
-            .unwrap_or_else(|| Self::ask_path(&cell, size)))
+        if let Some(path) = cell.given(size) {
+            return Ok(path);
+        }
+        Ok(Self::ask_path(cell, size))
     }
 
-    fn ask_path(cell: &Rc<PathClipCell>, size: Size) -> Path {
-        invoke_snapshot(Rc::clone(cell), cell.snapshot(), |clipper| {
-            cell.ask(clipper, size)
-        })
+    fn ask_path(cell: Rc<PathClipCell>, size: Size) -> Path {
+        let snapshot = cell.snapshot();
+        invoke_snapshot(cell, snapshot, |cell, clipper| cell.ask(clipper, size))
     }
 
     fn path_clip_cell(
@@ -2607,7 +2847,9 @@ impl InteractionDispatchHandle {
             return Err(InteractionDispatchError::TargetGone);
         }
         let factory = cell.snapshot();
-        Ok(invoke_snapshot(cell, factory, |factory| factory(bounds)))
+        Ok(invoke_snapshot(cell, factory, |_cell, factory| {
+            factory(bounds)
+        }))
     }
 
     /// Register an owner-local payload in the active owner lane.
@@ -2837,34 +3079,7 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .remove(&token.route_id)
             .ok_or(InteractionDispatchError::StaleRoute)?;
-        drop(removed);
-        Ok(())
-    }
-
-    pub(crate) fn release_route_for_close(
-        &self,
-        token: ResolvedRouteToken,
-        failure: &mut crate::close::ClosePanic,
-    ) -> Result<(), InteractionDispatchError> {
-        let lane = self.active_lane()?;
-        self.validate_lane(token.lane_id)?;
-        let removed = lane
-            .routes
-            .borrow_mut()
-            .remove(&token.route_id)
-            .ok_or(InteractionDispatchError::StaleRoute)?;
-        if failure.preserving() {
-            failure.retire(removed);
-        } else {
-            match Rc::try_unwrap(removed) {
-                Ok(mut route) => {
-                    for entry in std::mem::take(&mut route.entries) {
-                        failure.retire(entry.handler_cell);
-                    }
-                }
-                Err(shared) => failure.retire(shared),
-            }
-        }
+        retire_resolved_route_entries(removed).resume();
         Ok(())
     }
 
@@ -2949,7 +3164,14 @@ impl InteractionDispatchHandle {
             PointerEvent::Move(update) if update.buttons.is_empty()
         );
 
-        let resolved: Vec<ResolvedHoverInterleavedEntry> = {
+        // Resolve pointer cells first and drop the `targets` borrow before
+        // resolving mouse regions or emitting tracing events, which may reenter
+        // the lane.
+        struct StagedHoverInterleavedEntry {
+            pointer: Option<(Rc<HandlerCell>, LocalEventTransform, OwnerLatch)>,
+            mouse_target: Option<MouseRegionTarget>,
+        }
+        let staged: Vec<StagedHoverInterleavedEntry> = {
             let targets = lane.targets.borrow();
             path.iter()
                 .filter_map(|entry| {
@@ -2962,32 +3184,45 @@ impl InteractionDispatchHandle {
                             )
                         })
                     });
-                    let hover_callback = hover_qualifies
+                    let mouse_target = hover_qualifies
                         .then_some(entry.mouse_annotation.as_ref())
                         .flatten()
-                        .and_then(|annotation| {
-                            match self.resolve_mouse_region(annotation.target.clone()) {
-                                Ok((cell, latch)) => {
-                                    cell.snapshot().on_hover.map(|callback| (callback, latch))
-                                }
-                                Err(error) => {
-                                    tracing::debug!(
-                                        ?error,
-                                        "mouse-hover target unavailable during interleaved dispatch"
-                                    );
-                                    None
-                                }
-                            }
-                        });
-                    (pointer.is_some() || hover_callback.is_some()).then_some(
-                        ResolvedHoverInterleavedEntry {
+                        .map(|annotation| annotation.target.clone());
+                    (pointer.is_some() || mouse_target.is_some()).then_some(
+                        StagedHoverInterleavedEntry {
                             pointer,
-                            hover_callback,
+                            mouse_target,
                         },
                     )
                 })
                 .collect()
         };
+        let resolved: Vec<ResolvedHoverInterleavedEntry> = staged
+            .into_iter()
+            .filter_map(|staged| {
+                let StagedHoverInterleavedEntry {
+                    pointer,
+                    mouse_target,
+                } = staged;
+                let hover_cell =
+                    mouse_target.and_then(|target| match self.resolve_mouse_region(target) {
+                        Ok((cell, latch)) => Some((cell, latch)),
+                        Err(error) => {
+                            tracing::debug!(
+                                ?error,
+                                "mouse-hover target unavailable during interleaved dispatch"
+                            );
+                            None
+                        }
+                    });
+                (pointer.is_some() || hover_cell.is_some()).then_some(
+                    ResolvedHoverInterleavedEntry {
+                        pointer,
+                        hover_cell,
+                    },
+                )
+            })
+            .collect();
 
         let pointer = crate::events::pointer_source(event).copied();
         let position = event.position();
@@ -2999,8 +3234,10 @@ impl InteractionDispatchHandle {
                     LocalEventTransform::Local(local) => local_event.localize(event, local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 };
-                // An earlier callback may have closed this entry's owner.
+                // An earlier callback may have closed this entry's owner or
+                // unregistered this target.
                 if !latch.is_closed()
+                    && cell.hears(event)
                     && !matches!(transform, LocalEventTransform::NonInvertible)
                     && (!matches!(transform, LocalEventTransform::Local(_)) || heard.is_some())
                 {
@@ -3043,9 +3280,10 @@ impl InteractionDispatchHandle {
                     "pointer target cell cleanup (hover-interleaved)",
                 );
             }
-            if let Some((callback, latch)) = entry.hover_callback {
+            if let Some((cell, latch)) = entry.hover_cell {
                 if !latch.is_closed()
                     && let (Some(pointer), Some(position)) = (pointer, position)
+                    && let Some(callback) = cell.hover_callback()
                 {
                     let delivered = caught(|| callback(pointer, position));
                     keep_first(
@@ -3053,16 +3291,24 @@ impl InteractionDispatchHandle {
                         delivered,
                         "mouse hover callback (hover-interleaved)",
                     );
+                    let snapshot_cleanup = caught(|| drop(callback));
+                    keep_first(
+                        &mut first_panic,
+                        snapshot_cleanup,
+                        "mouse hover snapshot cleanup (hover-interleaved)",
+                    );
                 }
-                let snapshot_cleanup = caught(|| drop(callback));
-                keep_first(
-                    &mut first_panic,
-                    snapshot_cleanup,
-                    "mouse hover snapshot cleanup (hover-interleaved)",
-                );
+                MouseRegionCell::retire_with_first_panic(cell, &mut first_panic);
             }
         }
         first_panic
+    }
+}
+
+impl InteractionLane {
+    #[cfg(test)]
+    pub(crate) fn pointer_target_count(&self) -> usize {
+        self.inner.targets.borrow().len()
     }
 }
 
@@ -3409,5 +3655,44 @@ mod tests {
                 .expect("replace probe handler");
             assert!(completed.get());
         });
+    }
+
+    #[test]
+    fn retire_proxy_marks_pointer_retired_for_resolved_routes() {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let moves = Rc::new(Cell::new(0_u32));
+        let moves_cb = Rc::clone(&moves);
+        let move_event = crate::events::make_move_event_for_id(
+            crate::ids::PointerId::try_from(1).expect("pid"),
+            Offset::new(10.0, 10.0),
+            crate::events::PointerKind::Touch,
+        )
+        .expect("move");
+
+        lane.enter(|| {
+            let target = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(dispatch.local, PointerEvent::Move(_)) {
+                        moves_cb.set(moves_cb.get() + 1);
+                    }
+                })
+                .expect("register proxy");
+            let route = handle
+                .resolve_pointer_route(&[HitTestEntry::new(flui_foundation::RenderId::new(1))
+                    .pointer_target(target.clone())])
+                .expect("resolve route")
+                .token();
+            target.retire_proxy();
+            handle
+                .invoke_pointer_route(route, &move_event)
+                .expect("invoke route")
+                .resume();
+        });
+        assert_eq!(
+            moves.get(),
+            0,
+            "retire_proxy must mark the handler retired so resolved routes skip Move"
+        );
     }
 }

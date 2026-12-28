@@ -7,9 +7,6 @@
   nested `Transform`s about Y, is hit, announced to a screen reader, outlined by an inspector, judged
   by the contrast audit and found by `PipelineOwner::transform_to` where it is drawn. Each read took
   the product of the two matrices, where the drawing keeps no depth from one layer for the next.
-- **`flui-rendering`**: a child beside a clip under a turned or sheared transform is left out of a
-  paint only when it lies past the whole reach of a device pixel there, up to √2 times what was
-  read before, so the pixels a clip's antialiased edge shares with it are drawn.
 - **`flui-layer`**, **`flui-rendering`**: two values of an application that panic as a frame drops them, each
   in a repaint boundary of its own or left by a paint of its own that panicked, no longer abort the process: the rest
   is let go of, and the first panic goes on. A value in a content that one patch both publishes and

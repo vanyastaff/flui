@@ -17,6 +17,9 @@ pub enum RuntimeOperation {
     FontsChanged,
     /// Drain accepted commands and poll ready async work without producing a frame.
     Background,
+    /// Destroy a portion of what left the trees, and nothing else
+    /// ([`UiRuntime::free_retired`], ADR-0541 §3).
+    FreeRetired,
     /// Apply the host lifecycle to all presentations in this runtime.
     Lifecycle(AppLifecycleState),
     /// Deliver a system notice to every presentation in this runtime.
@@ -100,6 +103,17 @@ pub(super) enum RuntimeWork {
     OpenUrl(PresentationAddress, String),
     /// A system Back action from the platform shell (`UiRuntime::handle_system_back`).
     SystemBack(PresentationAddress),
+    /// A browser history traversal to `location` (`UiRuntime::handle_system_location`, ADR-0546).
+    SystemLocation(PresentationAddress, String),
+    /// A live predictive-back gesture update (`UiRuntime::handle_back_gesture`, ADR-0547).
+    BackGesture(PresentationAddress, flui_platform::BackGestureEvent),
+    /// What the window system made of a popup of the presentation's window
+    /// (`UiRuntime::handle_popup`).
+    Popup(
+        PresentationAddress,
+        flui_foundation::PopupId,
+        flui_platform::popup::PopupEvent,
+    ),
     TextSizingSettled(
         PresentationAddress,
         crate::ui_runtime::TextSizingWork,
@@ -109,6 +123,9 @@ pub(super) enum RuntimeWork {
     ),
     Runtime(UiRuntimeId, RuntimeOperation),
     Preferences(UiRuntimeId, super::SystemPreferencesSnapshot),
+    /// The user pressed in a window of another UI runtime, with these popups open
+    /// (`UiRuntime::dismiss_popups_for_a_press`).
+    PressedElsewhere(UiRuntimeId, crate::ui_runtime::popups::OpenPopups),
     #[cfg(feature = "testing")]
     TestCallback(PresentationAddress, Box<dyn FnOnce(&UiRuntime)>),
     Input {
@@ -133,12 +150,17 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::SystemLocation(address, _)
+            | Self::BackGesture(address, _)
+            | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => *address,
-            Self::Runtime(_, _) | Self::Preferences(_, _) => PresentationAddress {
-                ui_runtime_id: runtime.id(),
-                presentation_id: runtime.presentation_id(),
-            },
+            Self::Runtime(_, _) | Self::Preferences(_, _) | Self::PressedElsewhere(..) => {
+                PresentationAddress {
+                    ui_runtime_id: runtime.id(),
+                    presentation_id: runtime.presentation_id(),
+                }
+            }
             #[cfg(feature = "testing")]
             Self::TestCallback(address, _) => *address,
         }
@@ -205,9 +227,14 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::SystemLocation(address, _)
+            | Self::BackGesture(address, _)
+            | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.authorizer(*address),
-            Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
+            Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id, _) => {
+                state.runtime_index(*id)
+            }
             #[cfg(feature = "testing")]
             Self::TestCallback(address, _) => state.authorizer(*address),
         }
@@ -230,23 +257,47 @@ impl RuntimeWork {
             | Self::TextSizingWithdraw(address, _)
             | Self::OpenUrl(address, _)
             | Self::SystemBack(address)
+            | Self::SystemLocation(address, _)
+            | Self::BackGesture(address, _)
+            | Self::Popup(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.presentation_index(*address),
-            Self::Runtime(id, _) | Self::Preferences(id, _) => state.runtime_index(*id),
+            Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id, _) => {
+                state.runtime_index(*id)
+            }
             #[cfg(feature = "testing")]
             Self::TestCallback(address, _) => state.presentation_index(*address),
         }
         .map_err(DispatchError::from)
     }
 
+    /// Whether the work can bring a press to a window of `runtime`: input that is one, or, while a
+    /// development agent is attached, whatever may run what the agent injects.
+    fn may_press(&self, runtime: &UiRuntime) -> bool {
+        match self {
+            Self::Input { input, .. } => crate::ui_runtime::begins_contact(input),
+            _ => runtime.may_inject_input(),
+        }
+    }
+
     pub(super) fn run(self, core: &OwnerCore, runtime: &mut UiRuntime, effects: &dyn OwnerEffects) {
         let mut first = FirstPanic::new();
+        // Read before the press reaches the application, whose handler may open a popup in another
+        // window.
+        let popups = if self.may_press(runtime) {
+            core.popups_elsewhere(runtime.id())
+        } else {
+            Vec::new()
+        };
         first.contain(|| self.run_in_turn(core, runtime, effects));
         // The dispatch's turn has closed. Every entry of a host's loop comes through here, and a
         // turn the runtime ran inside it was not the outermost: a host that composes no half of
         // its own has the waits that read settledness answered now, from the runtime's
         // (ADR-0400 §3), behind the work's own failure.
         first.contain(|| runtime.answer_settled_from_own_half());
+        if runtime.take_press() {
+            core.dismiss_next(popups);
+        }
         first.resume();
     }
 
@@ -271,6 +322,9 @@ impl RuntimeWork {
             }),
             Self::Preferences(_, snapshot) => {
                 runtime.enter(|runtime| runtime.apply_preferences(snapshot));
+            }
+            Self::PressedElsewhere(_, popups) => {
+                runtime.dismiss_popups_for_a_press(popups).resume();
             }
             #[cfg(feature = "testing")]
             Self::TestCallback(_, run) => runtime.enter(run),
@@ -328,6 +382,15 @@ impl RuntimeWork {
             Self::SystemBack(address) => {
                 let _ = runtime.handle_system_back(address.presentation_id);
             }
+            Self::SystemLocation(address, location) => {
+                let _ = runtime.handle_system_location(address.presentation_id, &location);
+            }
+            Self::BackGesture(address, event) => {
+                let _ = runtime.handle_back_gesture(address.presentation_id, event);
+            }
+            Self::Popup(address, id, event) => {
+                runtime.handle_popup(address.presentation_id, id, event);
+            }
             Self::TextSizingSettled(address, work, outcome, held) => {
                 runtime.enter(|runtime| {
                     runtime.settle_text_sizing(work, outcome);
@@ -359,6 +422,9 @@ impl RuntimeWork {
             }
             Self::Runtime(id, RuntimeOperation::Background) => {
                 effects.background(id, runtime);
+            }
+            Self::Runtime(_, RuntimeOperation::FreeRetired) => {
+                let _: crate::ui_runtime::Freed = runtime.free_retired();
             }
             Self::Runtime(id, RuntimeOperation::Lifecycle(state)) => {
                 effects.runtime_lifecycle(id, state);

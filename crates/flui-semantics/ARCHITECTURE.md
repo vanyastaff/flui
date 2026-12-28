@@ -51,6 +51,14 @@ second release changes nothing, and a slot at its last generation closes.
 `a_slot_at_its_last_generation_closes_at_its_release` pin it. Region actions use the same
 rooted-node and delivered-offer validation as render boundaries.
 
+A host authors three lists of regions, each a key namespace of its own: before its children, after
+them, and among them (`SemanticsRegions::among_children`), where each entry names the slot of the
+child it is read before
+([ADR-0452](../../docs/adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)
+§6). A paragraph writes its text there, so a widget among the words is read in its place. The walk is
+`flui-rendering`'s, and `regions_among_children_are_read_between_them` pins it. A document lists a text
+nested in another right after it (`a_document_lists_a_text_nested_in_a_text_after_it`).
+
 ### Scroll ranges retain their actual axis
 
 [ADR-0157](../../docs/adr/ADR-0157-native-scroll-range-actions.md) carries the
@@ -99,6 +107,21 @@ delivery; this boundary promises progress, not exactly-once delivery.
 `failed_incremental_delivery_preserves_retry_and_progress` checks failed label,
 focus, and removal updates, a retry without further mutation, an idle flush,
 and a subsequent independent change.
+
+### Publication does not wait for the frame to be shown
+
+The semantics phase publishes its update when the tree is assembled, before the frame's scene is
+submitted, and no verdict of the submit takes it back or holds it. A frame the sink fails, refuses
+or withholds leaves the tree ahead of the screen until a later frame is shown.
+
+The two are not tied on purpose. A person who reads a window through a screen reader does not need
+its pixels: a tree that waited for them would freeze when the GPU is lost or keeps refusing, and
+would say nothing of a window nobody shows. The published nodes are also the ones an action
+resolves against, and an action reaches the current tree. Flutter keeps the same order: it sends
+semantics right after compositing and waits for no rasterizer (`flutter/flutter@3.50.4`,
+`packages/flutter/lib/src/rendering/binding.dart:691-699`).
+`a_frame_nobody_saw_is_still_told_to_assistive_technology` (flui-runtime's `contracts`) holds it
+for each verdict that shows nothing.
 
 ### Action resolution admits what the current tree serves and the delivered update offered
 
@@ -827,10 +850,18 @@ out. A node with no declared role (`SemanticsRole::None`) is not checked: it nam
 role whose table could reject anything. A set's position and size are not checked: the framework
 derives them from the collection a node sits in, whatever role the node itself declares.
 
-The owner queues what a publication left out, once per node and attribute within it, and reports
-nothing itself: a flush runs inside the pipeline's checkout and the widgets binding's lock, and a
-`tracing` subscriber is user code that may reach either. After each flush the pipeline moves the
-queue onto itself, so disabling semantics or replacing the owner does not drop it. Every frame
+The owner queues what a publication left out, once per node and attribute within it, with what is
+wrong with the tree as a whole: several nodes that claim focus, or a defect of its assembly for
+which nothing is published (`TreeDefect`: a node reached twice, two rooted nodes under one
+identity). It reports nothing itself: a flush runs inside the pipeline's checkout and the widgets
+binding's lock, and a `tracing` subscriber is user code that may reach either. A read of such a tree
+runs inside the checkout too, so it answers `Malformed` and logs nothing; the publication that met
+the defect has queued it, once for as long as the defect lasts. An edit the tree refuses while it is
+assembled (`RefusedEdit`: a child that is missing, has a parent or is above the node, a link or a
+removal that meets a cycle) logs nothing either: the tree keeps the first few until the owner's next
+report, and a custom action added without its label is reported by the publication of its node. After
+each flush, and before it lets an owner go, the pipeline moves the queue onto itself, so neither
+disabling semantics, nor replacing the owner, nor a publication that panicked drops it. Every frame
 driver reports it once its locks are released (`PipelineCell::report_semantics_diagnostics`: the
 runtime's frame, a failed one included, once layout availability reflects it;
 the headless harness's frames): the findings move out under one
@@ -840,7 +871,7 @@ anything queued since. The runtime contains a reporting panic, so the frame's ou
 stays the one returned; the runtime also schedules another frame to retry the report.
 A finding still queued and the same finding from a
 newer change are two reports. `flui-testing`'s `HeadlessHost::pump` fails every frame in which an open window's publication
-left anything out (`a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support`), from a record the pipeline keeps apart from the
+left anything out or first showed a defect of the tree (`a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support`), from a record the pipeline keeps apart from the
 report queue (`PipelineOwner::take_unchecked_semantics_diagnostics`, with the `testing` feature),
 so a reporting subscriber cannot hide a finding and a widget's author error surfaces in its own
 tests.
@@ -859,6 +890,14 @@ and `a_range_is_supported_on_a_separator_only_when_focusable` in `src/applicabil
 `an_inapplicable_attribute_is_reported_once_per_change` and
 `a_queued_diagnostic_and_a_newer_change_are_two_reports` and
 `a_state_the_role_does_not_support_routes_no_action` in `owner.rs`;
+`a_defect_of_the_tree_is_queued_by_its_publication_and_never_logged_by_it_or_a_read` and
+`a_defect_that_lasts_is_queued_once_and_again_when_it_returns` and
+`an_installed_callback_queues_what_its_first_publication_finds` and
+`a_refused_edit_is_reported_with_the_diagnostics_and_never_logged` and
+`a_custom_action_without_a_label_is_reported_by_its_nodes_publication` in `tests/tree_defects.rs`;
+`a_subscriber_reads_the_window_while_a_tree_defect_is_reported` and
+`a_retiring_semantics_owner_leaves_its_findings_to_the_pipeline` in
+`crates/flui-rendering/tests/semantics_assembly.rs`;
 `a_diagnostic_is_reported_outside_the_pipeline_checkout` in
 `crates/flui-widgets/tests/semantics.rs`; `a_selectable_tile_is_an_option_whether_or_not_selected`
 and `a_filter_chip_announces_its_selection_as_pressed` in `packages/flui-material/tests/`;

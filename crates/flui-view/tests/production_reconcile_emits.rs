@@ -22,7 +22,7 @@
     reason = "a panic is the failure report in a test scenario"
 )]
 
-use std::{any::TypeId, rc::Rc};
+use std::{any::TypeId, cell::Cell, rc::Rc};
 
 use flui_foundation::{ElementId, ValueKey, ViewKey};
 use flui_objects::RenderSizedBox;
@@ -35,6 +35,7 @@ use flui_view::{
 use serial_test::serial;
 
 use crate::dense_reconcile_containment::DensePanicsOnCreate;
+use crate::dense_update_containment::DenseDidUpdateView;
 use crate::reconcile_capture::capture;
 
 #[derive(Clone)]
@@ -496,5 +497,158 @@ pub(crate) fn object_keys_follow_retained_allocations_through_reorder() {
     assert!(
         retained.upgrade().is_some(),
         "keys retain the source allocation"
+    );
+}
+
+thread_local! {
+    /// The calls of [`HashCounted`]'s `Hash` on this thread.
+    static KEY_HASHES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A key value that counts each hash taken of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HashCounted(u32);
+
+impl std::hash::Hash for HashCounted {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        KEY_HASHES.with(|count| count.set(count.get() + 1));
+        self.0.hash(state);
+    }
+}
+
+fn counted_rows(ids: impl IntoIterator<Item = u32>) -> MultiBox {
+    MultiBox::host(
+        0,
+        ids.into_iter()
+            .map(|id| {
+                KeyedLeafBox {
+                    key: ValueKey::new(HashCounted(id)),
+                }
+                .boxed()
+            })
+            .collect(),
+    )
+}
+
+/// Filtering keyed children to their even half hashes each key once, to
+/// index the old children and to look each new one up, and no more: no
+/// subscriber listens for the reconcile's events, so none is built, and a
+/// candidate is matched by `key_eq` alone. A mount hashes nothing.
+#[serial]
+pub(crate) fn a_keyed_filter_hashes_each_key_once_for_its_index() {
+    // The binary installs a global subscriber for its captures: this case runs
+    // under none, with the callsite cache made to ask the thread's dispatcher.
+    flui_testing::log_capture::disarm_interest_cache();
+    tracing::dispatcher::with_default(&tracing::Dispatch::none(), filter_hashing_each_key_once);
+}
+
+fn filter_hashing_each_key_once() {
+    const ROWS: u32 = 10;
+    let pipeline = PipelineCell::new(PipelineOwner::new(
+        flui_rendering::TextContextHandle::standalone(),
+    ));
+    let mut owner = BuildOwner::new();
+    let mut tree = ElementTree::new();
+    KEY_HASHES.with(|count| count.set(0));
+    let root_id = tree.mount_root_with_pipeline_owner(
+        &counted_rows(0..ROWS).boxed(),
+        Some(pipeline),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root_id, 0, flui_view::RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    let before = direct_children_in_slot_order(&tree, root_id);
+    assert_eq!(before.len(), ROWS as usize);
+    assert_eq!(KEY_HASHES.with(Cell::get), 0, "a mount hashes no key");
+
+    tree.update(
+        root_id,
+        &counted_rows((0..ROWS).filter(|id| id % 2 == 0)),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root_id, 0, flui_view::RebuildReason::ParentUpdate);
+    owner.build_scope(&mut tree);
+
+    let kept: Vec<ElementId> = before.iter().copied().step_by(2).collect();
+    assert_eq!(
+        direct_children_in_slot_order(&tree, root_id),
+        kept,
+        "each even row keeps its element"
+    );
+    // Row 0 matches in place; the old rows 1 to 9 are indexed, and the new rows
+    // 2, 4, 6 and 8 are looked up.
+    assert_eq!(KEY_HASHES.with(Cell::get), 9 + 4);
+}
+
+/// What the `Unmount` events of a rebuild from `old` to `new` say of the
+/// children it dropped: slot, key hash and view type. `armed` is set between
+/// the two, for a child that panics when it is updated.
+fn dropped_children(
+    old: Vec<BoxedView>,
+    armed: &Cell<bool>,
+    new: Vec<BoxedView>,
+) -> Vec<(u64, Option<u64>, String)> {
+    let pipeline = PipelineCell::new(PipelineOwner::new(
+        flui_rendering::TextContextHandle::standalone(),
+    ));
+    let mut owner = BuildOwner::new();
+    let mut tree = ElementTree::new();
+    let root_id = tree.mount_root_with_pipeline_owner(
+        &MultiBox::host(0, old).boxed(),
+        Some(pipeline),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root_id, 0, flui_view::RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+
+    armed.set(true);
+    tree.update(
+        root_id,
+        &MultiBox::host(0, new),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root_id, 0, flui_view::RebuildReason::ParentUpdate);
+    capture(|| owner.build_scope(&mut tree))
+        .into_iter()
+        .filter(|event| event.kind == ReconcileEventKind::Unmount)
+        .filter(|event| event.parent == root_id.as_u64())
+        .map(|event| (event.slot, event.child_key, event.view_type_id))
+        .collect()
+}
+
+/// A subscriber is told each child a rebuild dropped by the slot, the key and
+/// the type it had, which the tree no longer holds when the event goes out:
+/// a child no view claims, and one whose update panicked on its way to
+/// another slot.
+#[serial]
+pub(crate) fn a_dropped_child_is_named_by_what_it_was() {
+    let named = |slot: u64, key: u32, view_type: TypeId| {
+        let key = ValueKey::new(key).key_hash();
+        (slot, Some(key), format!("{view_type:?}"))
+    };
+    let leaves = |keys: &[u32]| -> Vec<BoxedView> {
+        keys.iter()
+            .map(|&key| KeyedLeafBox::new(key).boxed())
+            .collect()
+    };
+    let armed = Rc::new(Cell::new(false));
+
+    let leaf = TypeId::of::<KeyedLeafBox>();
+    assert_eq!(
+        dropped_children(leaves(&[10, 11, 12, 13]), &armed, leaves(&[10, 12])),
+        [named(1, 11, leaf), named(3, 13, leaf)],
+        "the rows a filter hides"
+    );
+
+    armed.set(false);
+    let failing = || DenseDidUpdateView::new(11, armed.clone()).boxed();
+    let mut old = leaves(&[10]);
+    old.push(failing());
+    let mut new = leaves(&[10, 17]);
+    new.push(failing());
+    assert_eq!(
+        dropped_children(old, &armed, new),
+        [named(1, 11, TypeId::of::<DenseDidUpdateView>())],
+        "the child an error view replaced"
     );
 }

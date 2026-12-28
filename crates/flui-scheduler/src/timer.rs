@@ -269,8 +269,8 @@ mod fire_due_tests {
         deadlines.set_clock(ClockSource::Manual(manual.clone()));
         let handle = TimerHandle::new(&deadlines);
 
-        let mut first_sleep = Box::pin(handle.sleep(Duration::from_millis(10)));
-        let mut second_sleep = Box::pin(handle.sleep(Duration::from_millis(10)));
+        let mut first_sleep = std::pin::pin!(handle.sleep(Duration::from_millis(10)));
+        let mut second_sleep = std::pin::pin!(handle.sleep(Duration::from_millis(10)));
 
         let panic_waker = flui_foundation::testing::CountingWaker::calling(|| {
             panic!("first timer waker panicked");

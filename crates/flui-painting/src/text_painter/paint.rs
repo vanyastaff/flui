@@ -9,7 +9,7 @@ use crate::typography::{
 };
 use flui_foundation::geometry::{Offset, Rect};
 
-use super::decoration::{self, Drawn, Fills, Pass};
+use super::decoration::{self, Drawn, Fills, Pass, Ruled};
 use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
 use crate::canvas::Canvas;
@@ -23,7 +23,7 @@ impl TextPainter {
     ///
     /// Panics if [`layout`](super::TextPainter::layout) has not been called.
     #[expect(clippy::panic, reason = "documented precondition: layout() runs first")]
-    fn laid_out(&self, query: &str) -> &TextLayoutCache {
+    pub(super) fn laid_out(&self, query: &str) -> &TextLayoutCache {
         self.layout_cache.as_ref().unwrap_or_else(|| {
             panic!(
                 "BUG: TextPainter::layout() must be called before {query}() — it reads the cached \
@@ -255,15 +255,12 @@ impl TextPainter {
             }
             stretches
                 .to_mut()
-                .extend(cache.layout.decorated_stretches(&|site| {
+                .extend(Ruled::along(&cache.layout, &|site| {
                     let drawn = Drawn::of(*decoration, site.span, &cache.fills, &fill);
                     drawn.filter(|_| site.is_in(range))
                 }));
         }
-        let spans = if stretches
-            .iter()
-            .any(|stretch| stretch.value.takes_a_spans_gradient())
-        {
+        let spans = if stretches.iter().any(Ruled::takes_a_spans_gradient) {
             cache.fills.placed(&cache.layout)
         } else {
             PlacedFills::default()

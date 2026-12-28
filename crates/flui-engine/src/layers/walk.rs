@@ -21,8 +21,8 @@
 //!
 //! [`SubtreeCull::missed`]: flui_layer::SubtreeCull::missed
 //!
-//! The explicit stack owns traversal order; `record_scene` is the shared
-//! window/capture recorder. Shader masks and backdrops lower into ordered IR;
+//! The explicit stack owns traversal order; [`recorder`](super::recorder) holds the shared
+//! window/capture visitor. Shader masks and backdrops lower into ordered IR;
 //! followers resolve against the scene they stand in and scope their offset
 //! until exit. GPU replay chooses each effect's active attachment after
 //! recording.
@@ -32,7 +32,6 @@ use std::ops::ControlFlow;
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{
     Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, SubtreeCull,
-    TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -79,7 +78,7 @@ impl Site<'_> {
     }
 
     /// An identity for matching a follower's enter with its exit.
-    fn key(self) -> Option<EntryAddress> {
+    pub(crate) fn key(self) -> Option<EntryAddress> {
         match self {
             Self::Entry(_, at) => Some(at),
             Self::Node(..) => None,
@@ -165,13 +164,15 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
     visitor: &mut V,
 ) -> u64 {
     let mut scratch = WalkScratch::default();
-    walk_scene_with_scratch(version, cull, &mut scratch, visitor)
+    walk_scene_with_scratch(version, None, cull, &mut scratch, visitor)
 }
 
 /// As `walk_scene`, reusing `scratch`'s cull path and traversal stack across
-/// frames so a warm walk of any depth allocates nothing (ADR-0463 §6).
+/// frames so a warm walk of any depth allocates nothing (ADR-0463 §6), and visiting only what
+/// is under the layer at `under`, where it names one.
 pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
     version: &SceneVersion,
+    under: Option<EntryAddress>,
     cull: Option<Rect<f64>>,
     scratch: &mut WalkScratch,
     visitor: &mut V,
@@ -180,7 +181,16 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
         cull.map(|rect| version.subtree_cull_with(rect, std::mem::take(&mut scratch.cull)));
     let stack = &mut scratch.stack;
     stack.clear();
-    stack.push(Visit::Node(version.root()));
+    let content_of = |node| version.node(node).map(flui_layer::SceneNode::content);
+    stack.push(match under {
+        None => Visit::Node(version.root()),
+        Some(at) => Visit::Entries {
+            node: at.node,
+            next: at.entry.get() + 1,
+            end: content_of(at.node).map_or(0, |content| content.scope_end(at.entry.get())),
+            open: SmallVec::new(),
+        },
+    });
     while let Some(visit) = stack.pop() {
         match visit {
             Visit::Node(id) => {
@@ -195,6 +205,7 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
                 stack.push(Visit::Entries {
                     node: id,
                     next: 0,
+                    end: node.content().entries().len(),
                     open: SmallVec::new(),
                 });
             }
@@ -207,13 +218,14 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
             Visit::Entries {
                 node: id,
                 next,
+                end,
                 mut open,
             } => {
                 let Some(node) = version.node(id) else {
                     continue;
                 };
                 let content = node.content();
-                let entries = content.entries();
+                let entries = &content.entries()[..end];
                 let mut position = next;
                 let mut descended = false;
                 while let Some(entry) = entries.get(position) {
@@ -256,6 +268,7 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
                             stack.push(Visit::Entries {
                                 node: id,
                                 next: position + 1,
+                                end,
                                 open: std::mem::take(&mut open),
                             });
                             stack.push(Visit::Node(*child));
@@ -298,381 +311,6 @@ fn close_until<V: SceneVisitor>(
             .expect("BUG: an entered effect's node and layer outlive its scope");
         let at = EntryAddress { node, entry };
         visitor.exit(Site::Entry(version, at), &Item::Layer(layer));
-    }
-}
-
-/// Record every consumer through the same layer semantics; GPU effects remain
-/// ordered IR. A partial frame passes its damage as `cull`, and a full frame
-/// is culled by the surface: a node nothing of which lands on it is not
-/// entered. `reads` says whether a chunk may replay its kept recording.
-/// Answers what the walk and the recording did.
-///
-/// A display list or an effect layer whose recording meets a fault of its own
-/// is left out inside its [`ChunkScope`] and counted in the answer
-/// (ADR-0463); every other error is the frame's.
-///
-/// [`ChunkScope`]: crate::painter::ChunkScope
-pub(crate) fn record_scene(
-    scene: &SceneVersion,
-    cull: Option<Rect<f64>>,
-    reads: crate::record::cache::CachePolicy,
-    backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
-) -> crate::Result<flui_foundation::RasterCounters> {
-    let mut left_out = LeftOutTally::default();
-    let mut counters = record_pass(scene, cull, reads, backend, &mut left_out)?;
-    left_out.write_into(&mut counters);
-    Ok(counters)
-}
-
-/// The display lists and effect layers one frame left out, over every
-/// region pass of it: each counted once however many passes reach it, and
-/// the first's region the union of what each pass left out of it.
-#[derive(Default)]
-pub(crate) struct LeftOutTally {
-    sites: rustc_hash::FxHashSet<EntryAddress>,
-    count: u64,
-    first: Option<(Option<EntryAddress>, flui_foundation::LeftOut)>,
-}
-
-impl LeftOutTally {
-    /// Notes the list or layer at `site` left out for `kind`; `bounds`
-    /// answers where, in the frame's device pixels, this pass left it out.
-    fn note(
-        &mut self,
-        site: Option<EntryAddress>,
-        kind: flui_foundation::LayerFault,
-        bounds: impl FnOnce() -> Rect<i32>,
-    ) {
-        // A site no pass left out before counts; a node's own site has no
-        // address and counts each time.
-        if site.is_none_or(|at| self.sites.insert(at)) {
-            self.count = self.count.saturating_add(1);
-        }
-        match &mut self.first {
-            None => self.first = Some((site, flui_foundation::LeftOut::new(kind, bounds()))),
-            Some((first, left_out)) if site.is_some() && *first == site => {
-                left_out.bounds = union_of_pixels(left_out.bounds, bounds());
-            }
-            Some(_) => {}
-        }
-    }
-
-    /// Sets the frame's count and first region on `counters`.
-    pub(crate) fn write_into(self, counters: &mut flui_foundation::RasterCounters) {
-        counters.chunks_left_out = self.count;
-        counters.first_left_out = self.first.map(|(_, left_out)| left_out);
-    }
-}
-
-/// The smallest rect of whole pixels holding both; one that holds no pixel
-/// adds none.
-fn union_of_pixels(a: Rect<i32>, b: Rect<i32>) -> Rect<i32> {
-    let holds_none = |rect: &Rect<i32>| rect.right() <= rect.left() || rect.bottom() <= rect.top();
-    if holds_none(&b) {
-        return a;
-    }
-    if holds_none(&a) {
-        return b;
-    }
-    Rect::from_min_max(
-        flui_foundation::geometry::Point::new(a.left().min(b.left()), a.top().min(b.top())),
-        flui_foundation::geometry::Point::new(a.right().max(b.right()), a.bottom().max(b.bottom())),
-    )
-}
-
-/// One pass of [`record_scene`], culled by `cull`: what it left out goes to
-/// `left_out`, which the frame's passes share, and not to its answer.
-pub(crate) fn record_pass(
-    scene: &SceneVersion,
-    cull: Option<Rect<f64>>,
-    reads: crate::record::cache::CachePolicy,
-    backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
-    left_out: &mut LeftOutTally,
-) -> crate::Result<flui_foundation::RasterCounters> {
-    use crate::record::fault::{ErrorScope, error_scope};
-
-    struct Recorder<'a, 'b> {
-        backend: &'a mut crate::layers::dispatcher::LayerDispatcher<'b>,
-        error: Option<crate::Error>,
-        counters: flui_foundation::RasterCounters,
-        reads: crate::record::cache::CachePolicy,
-        left_out: &'a mut LeftOutTally,
-    }
-    impl Recorder<'_, '_> {
-        /// Notes the list or layer at `site` left out for `fault`, `local`
-        /// its bounds where the painter stands now. When an unregistered
-        /// external texture caused the fault, records its bounds on the
-        /// registry so registering that id owes them to the slot's damage
-        /// tracker (ADR-0463 §3).
-        fn leave_out(
-            &mut self,
-            site: Site<'_>,
-            fault: crate::record::budget::ScopeFault,
-            local: Option<Rect<f64>>,
-        ) {
-            let bounds = self.backend.painter().left_out_bounds(local);
-            if let Some(texture_id) = fault.missing_texture {
-                self.backend
-                    .painter_mut()
-                    .note_missing_texture(texture_id, bounds);
-            }
-            self.left_out.note(site.key(), fault.kind, || bounds);
-        }
-
-        /// Takes an error an effect's entry returned: refused inside the
-        /// entry's scope when it is the layer's own, the frame's otherwise.
-        fn refuse(&mut self, scope: &mut crate::painter::ChunkScope, error: crate::Error) {
-            match error_scope(&error) {
-                ErrorScope::Layer(kind) => scope.refuse(kind),
-                ErrorScope::Frame => {
-                    self.error.get_or_insert(error);
-                }
-            }
-        }
-
-        fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {
-            match layer {
-                Layer::MeshSurface(layer) => {
-                    return if self.backend.painter_mut().begin_mesh_surface(layer) {
-                        Step::Descend
-                    } else {
-                        Step::SkipSubtree
-                    };
-                }
-                Layer::Picture(picture) => {
-                    let scope = self.backend.painter_mut().begin_list();
-                    crate::layers::routing::dispatch_commands(picture.picture(), self.backend);
-                    match scope.finish(self.backend.painter_mut(), None) {
-                        None => self
-                            .backend
-                            .painter_mut()
-                            .note_recorded_chunk(picture.picture().bounds()),
-                        Some(kind) => self.leave_out(site, kind, picture.picture().bounds()),
-                    }
-                    return Step::Descend;
-                }
-                _ => {}
-            }
-            // An effect whose own input is refused opens nothing: its entry
-            // records inside a scope that takes back whatever it began.
-            let mut scope = self.backend.painter_mut().begin_effect_entry();
-            let mut local = None;
-            let mut kernels = None;
-            let step = match layer {
-                Layer::Follower(_) => match (site.follower_transform(), site.key()) {
-                    (Some(transform), Some(at)) => {
-                        self.backend
-                            .push_follower(at, &TransformLayer::at_rest(transform));
-                        Step::Descend
-                    }
-                    _ => Step::SkipSubtree,
-                },
-                Layer::ImageFilter(layer) => {
-                    kernels = self.backend.enter_image_filter(layer);
-                    Step::Descend
-                }
-                Layer::BackdropFilter(layer) => {
-                    local = Some(layer.bounds());
-                    let filter = layer.filter_at(self.backend.painter_mut().track_time());
-                    match self.backend.painter_mut().record_backdrop_filter(
-                        layer.bounds(),
-                        &filter,
-                        layer.blend_mode(),
-                        layer.group(),
-                    ) {
-                        Ok(drawn) => {
-                            kernels = drawn;
-                            Step::Descend
-                        }
-                        Err(error) => {
-                            self.refuse(&mut scope, error);
-                            Step::SkipSubtree
-                        }
-                    }
-                }
-                Layer::ShaderMask(layer) => {
-                    local = Some(layer.bounds());
-                    match self
-                        .backend
-                        .painter_mut()
-                        .begin_shader_mask(layer.bounds(), layer.shader())
-                    {
-                        Ok(true) => Step::Descend,
-                        Ok(false) => Step::SkipSubtree,
-                        Err(error) => {
-                            self.refuse(&mut scope, error);
-                            Step::SkipSubtree
-                        }
-                    }
-                }
-                _ => {
-                    self.backend.enter_layer(layer);
-                    Step::Descend
-                }
-            };
-            if let Some(kind) = scope.finish(self.backend.painter_mut(), None) {
-                self.leave_out(site, kind, local);
-                return Step::SkipSubtree;
-            }
-            if let (Some(at), Some(kernels)) = (site.key(), kernels) {
-                self.backend.painter_mut().note_kernels(at, kernels);
-            }
-            step
-        }
-
-        fn exit_layer(&mut self, site: Site<'_>, layer: &Layer) {
-            match layer {
-                Layer::Follower(_) => {
-                    if let Some(at) = site.key() {
-                        self.backend.pop_follower(at);
-                    }
-                }
-                Layer::ShaderMask(layer) => {
-                    if let Err(error) = self.backend.painter_mut().end_shader_mask(
-                        layer.bounds(),
-                        layer.shader(),
-                        layer.blend_mode(),
-                    ) && self.error.is_none()
-                    {
-                        self.error = Some(error);
-                    }
-                }
-                Layer::BackdropFilter(_) => {}
-                Layer::MeshSurface(_) => self.backend.painter_mut().end_mesh_surface(),
-                _ => self.backend.exit_layer(layer),
-            }
-        }
-    }
-    impl SceneVisitor for Recorder<'_, '_> {
-        fn enter(&mut self, site: Site<'_>, item: &Item<'_>) -> Step {
-            if self.error.is_some() {
-                return Step::SkipSubtree;
-            }
-            if let Err(error) = self.backend.painter().recording_result() {
-                self.error = Some(error);
-                return Step::SkipSubtree;
-            }
-            self.backend.flush_active_transform();
-            if let Site::Node(version, id) = site {
-                self.counters.nodes_entered = self.counters.nodes_entered.saturating_add(1);
-                if let Some(node) = version.node(id) {
-                    self.backend
-                        .painter_mut()
-                        .sync_scene_node(id, node.content());
-                }
-            }
-            let step = match item {
-                Item::Layer(layer) => self.enter_layer(site, layer),
-                Item::Placed(offset) => {
-                    self.backend.enter_offset(offset);
-                    Step::Descend
-                }
-                Item::Chunk(chunk) => {
-                    use crate::painter::ChunkStart;
-                    match self.backend.painter_mut().begin_chunk(chunk, self.reads) {
-                        ChunkStart::Replayed => {
-                            self.counters.recording_cache_hits =
-                                self.counters.recording_cache_hits.saturating_add(1);
-                        }
-                        ChunkStart::Record(scope) => {
-                            crate::layers::routing::dispatch_commands(
-                                chunk.commands(),
-                                self.backend,
-                            );
-                            let origin = match site {
-                                Site::Entry(version, at) => version.node(at.node).map(|node| {
-                                    crate::record::cache::ChunkOrigin {
-                                        slot: crate::record::cache::ChunkSlot {
-                                            node: at.node,
-                                            owner: chunk.owner(),
-                                            ordinal: chunk.ordinal(),
-                                        },
-                                        content: node.content(),
-                                    }
-                                }),
-                                Site::Node(..) => None,
-                            };
-                            match scope.finish(self.backend.painter_mut(), origin) {
-                                None => {
-                                    self.counters.chunks_recorded =
-                                        self.counters.chunks_recorded.saturating_add(1);
-                                    self.backend
-                                        .painter_mut()
-                                        .note_recorded_chunk(chunk.commands().bounds());
-                                }
-                                Some(kind) => {
-                                    self.leave_out(site, kind, chunk.commands().bounds());
-                                }
-                            }
-                        }
-                    }
-                    Step::Descend
-                }
-            };
-            if step == Step::Descend
-                && let Err(error) = self.backend.painter().recording_result()
-            {
-                self.error = Some(error);
-            }
-            step
-        }
-
-        fn exit(&mut self, site: Site<'_>, item: &Item<'_>) {
-            self.backend.flush_active_transform();
-            match item {
-                Item::Layer(layer) => self.exit_layer(site, layer),
-                Item::Placed(offset) => self.backend.exit_offset(offset),
-                Item::Chunk(_) => {}
-            }
-            if self.error.is_none()
-                && let Err(error) = self.backend.painter().recording_result()
-            {
-                self.error = Some(error);
-            }
-        }
-    }
-    /// Ends the walk's mesh surfaces on every exit: one a panic left open gives the frame's
-    /// recording back, and a surface no scene took goes (ADR-0438).
-    struct MeshSurfaceScope<'a, 'b>(&'a mut crate::layers::dispatcher::LayerDispatcher<'b>);
-    impl Drop for MeshSurfaceScope<'_, '_> {
-        fn drop(&mut self) {
-            self.0.painter_mut().end_mesh_surfaces();
-        }
-    }
-    backend.painter_mut().evict_retired_scene_nodes(scene);
-    backend.painter_mut().forget_gone_filters(scene);
-    backend.painter_mut().end_mesh_surfaces();
-    let cull = cull.unwrap_or_else(|| backend.painter().viewport_bounds());
-    let surfaces = MeshSurfaceScope(backend);
-    let mut scratch = surfaces.0.painter_mut().take_walk_scratch();
-    let mut recorder = Recorder {
-        backend: &mut *surfaces.0,
-        error: None,
-        counters: flui_foundation::RasterCounters::default(),
-        reads,
-        left_out,
-    };
-    let cull_tests = walk_scene_with_scratch(scene, Some(cull), &mut scratch, &mut recorder);
-    let error = recorder.error;
-    let mut counters = recorder.counters;
-    surfaces.0.painter_mut().restore_walk_scratch(scratch);
-    if let Some(error) = error {
-        return Err(error);
-    }
-    counters.cull_tests = cull_tests;
-    Ok(counters)
-}
-
-/// Warns once for a frame that left anything out, with the count and the
-/// first region (ADR-0463 §4); a frame that left nothing out says nothing.
-pub(crate) fn report_left_out(counters: &flui_foundation::RasterCounters) {
-    if counters.chunks_left_out != 0 {
-        tracing::warn!(
-            event = "frame_left_out",
-            left_out = counters.chunks_left_out,
-            first = ?counters.first_left_out,
-            "the frame left out display lists or effect layers that faulted; the rest drew"
-        );
     }
 }
 

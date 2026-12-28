@@ -1036,67 +1036,6 @@ impl WindowDisplay {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The id space is used up at its terminal boundary, so no id wraps or
-    /// repeats; this needs the private counter.
-    #[test]
-    fn exhausted_counter_refuses_without_wrapping() {
-        let registry = DisplayRegistry::starting_after(u64::MAX - 1);
-        let last = registry
-            .mint(&DisplayKey::Injected(1))
-            .expect("the last id is still issued");
-        assert_eq!(last.get(), u64::MAX);
-        for attempt in 0..3 {
-            assert_eq!(
-                registry.mint(&DisplayKey::Injected(2)),
-                Err(DisplayIdsExhausted),
-                "a new key after exhaustion (attempt {attempt}) must be refused for good"
-            );
-            assert_eq!(
-                registry.mint(&DisplayKey::Unkeyed),
-                Err(DisplayIdsExhausted),
-                "an unkeyed output after exhaustion (attempt {attempt}) must be refused"
-            );
-        }
-        assert_eq!(
-            registry.mint(&DisplayKey::Injected(1)),
-            Ok(last),
-            "a key issued before exhaustion keeps resolving to its id"
-        );
-    }
-
-    #[test]
-    fn exhausted_revision_refuses_without_wrapping() {
-        let at_last = DisplaySnapshot {
-            revision: DisplayRevision(u64::MAX),
-            displays: Arc::from([]),
-        };
-        let registry = DisplayRegistry::new();
-        let id = registry.mint(&DisplayKey::Injected(1)).expect("id");
-        let bounds =
-            DisplayBounds::whole(flui_foundation::geometry::Size::new(1.0, 1.0)).expect("an area");
-        let display = DisplayDescription::new(
-            id,
-            "d",
-            DesktopOrigin::default(),
-            bounds,
-            DevicePixelRatio::ONE,
-        );
-        assert_eq!(
-            at_last.successor(vec![display]),
-            Err(DisplayRevisionExhausted),
-            "the revision after the last must be refused, not wrapped"
-        );
-        let unchanged = at_last
-            .successor(Vec::new())
-            .expect("an unchanged sample needs no new revision");
-        assert_eq!(unchanged.revision(), at_last.revision());
-    }
-}
-
 /// The fields of a [`DisplayDescription`] other than its id, public: the boundary
 /// every serialization and mirror of a display goes through (a recording's
 /// schema).
@@ -1192,5 +1131,66 @@ impl DisplayParts {
             color,
             subpixels,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The id space is used up at its terminal boundary, so no id wraps or
+    /// repeats; this needs the private counter.
+    #[test]
+    fn exhausted_counter_refuses_without_wrapping() {
+        let registry = DisplayRegistry::starting_after(u64::MAX - 1);
+        let last = registry
+            .mint(&DisplayKey::Injected(1))
+            .expect("the last id is still issued");
+        assert_eq!(last.get(), u64::MAX);
+        for attempt in 0..3 {
+            assert_eq!(
+                registry.mint(&DisplayKey::Injected(2)),
+                Err(DisplayIdsExhausted),
+                "a new key after exhaustion (attempt {attempt}) must be refused for good"
+            );
+            assert_eq!(
+                registry.mint(&DisplayKey::Unkeyed),
+                Err(DisplayIdsExhausted),
+                "an unkeyed output after exhaustion (attempt {attempt}) must be refused"
+            );
+        }
+        assert_eq!(
+            registry.mint(&DisplayKey::Injected(1)),
+            Ok(last),
+            "a key issued before exhaustion keeps resolving to its id"
+        );
+    }
+
+    #[test]
+    fn exhausted_revision_refuses_without_wrapping() {
+        let at_last = DisplaySnapshot {
+            revision: DisplayRevision(u64::MAX),
+            displays: Arc::from([]),
+        };
+        let registry = DisplayRegistry::new();
+        let id = registry.mint(&DisplayKey::Injected(1)).expect("id");
+        let bounds =
+            DisplayBounds::whole(flui_foundation::geometry::Size::new(1.0, 1.0)).expect("an area");
+        let display = DisplayDescription::new(
+            id,
+            "d",
+            DesktopOrigin::default(),
+            bounds,
+            DevicePixelRatio::ONE,
+        );
+        assert_eq!(
+            at_last.successor(vec![display]),
+            Err(DisplayRevisionExhausted),
+            "the revision after the last must be refused, not wrapped"
+        );
+        let unchanged = at_last
+            .successor(Vec::new())
+            .expect("an unchanged sample needs no new revision");
+        assert_eq!(unchanged.revision(), at_last.revision());
     }
 }

@@ -3,10 +3,11 @@
 
 use std::rc::Rc;
 
-use flui_platform::input::pointer::PointerPress;
+use flui_platform::input::pointer::{CancelReason, PointerCancel, PointerPress};
 
 use super::{
-    GestureBinding, MAX_SIMULTANEOUS_POINTERS, first_click_route, keep_only,
+    DetachedPointerSequence, GestureBinding, MAX_SIMULTANEOUS_POINTERS, first_click_route,
+    keep_only,
     pointer_sequences::{CachedPointerRoute, PointerSequence},
     tap_contact::{TapContact, TapEnd},
 };
@@ -42,6 +43,15 @@ impl GestureBinding {
         if has_superseded_sequence {
             let cleanup = self.supersede(pointer_id);
             keep_first(&mut first_panic, cleanup, "superseded pointer teardown");
+            if self.close.is_closed() {
+                keep_first(
+                    &mut first_panic,
+                    caught(|| drop(hit_test_fn)),
+                    "closed down hit test retirement",
+                );
+                first_panic.resume();
+                return;
+            }
         }
         let position = event
             .position()
@@ -57,6 +67,7 @@ impl GestureBinding {
                     .expect("BUG: a Down hit-tests its position once");
                 match catch(|| hit_test_fn(position)) {
                     Ok(DownHit::Unanswered) => (HitTestResult::new(), None),
+                    Ok(DownHit::ScrollFed(path)) => (path, None),
                     Ok(DownHit::Answered {
                         path,
                         enclosing,
@@ -74,8 +85,7 @@ impl GestureBinding {
                             },
                             first_panic,
                         );
-                        let retired = caught(|| drop(enclosing));
-                        keep_first(first_panic, retired, "embedded surface hit metadata");
+                        DownHit::retire_enclosing_metadata(enclosing, first_panic);
                         (path, record)
                     }
                     Err(panic) => {
@@ -107,6 +117,11 @@ impl GestureBinding {
         };
         let first_click_path = if down.is_first_click() {
             let (mut result, record) = hit_test(&mut first_panic);
+            if self.close.is_closed() {
+                retire_first_click((result, record), &mut first_panic);
+                first_panic.resume();
+                return;
+            }
             let Some(route) = first_click_route(&result) else {
                 self.contacts.refuse(pointer_id);
                 retire_first_click((result, record), &mut first_panic);
@@ -118,6 +133,11 @@ impl GestureBinding {
                 return;
             };
             keep_only(&mut result, route, &mut first_panic);
+            if self.close.is_closed() {
+                retire_first_click((result, record), &mut first_panic);
+                first_panic.resume();
+                return;
+            }
             Some((result, record))
         } else {
             None
@@ -155,6 +175,18 @@ impl GestureBinding {
                 cleanup,
                 "oldest contact at the pointer cap",
             );
+            if self.close.is_closed() {
+                if let Some(found) = first_click_path {
+                    retire_first_click(found, &mut first_panic);
+                }
+                keep_first(
+                    &mut first_panic,
+                    caught(|| drop(hit_test_fn)),
+                    "closed down hit test retirement",
+                );
+                first_panic.resume();
+                return;
+            }
         }
 
         // The cancellation's callbacks may have admitted contacts of their own; then this
@@ -173,17 +205,33 @@ impl GestureBinding {
             first_panic.resume();
             return;
         }
-        self.publish_contact_sequence(pointer_id, sequence.0, surface);
-
         let (result, tap) = match first_click_path {
             Some(found) => found,
             None => hit_test(&mut first_panic),
         };
+        if self.close.is_closed() {
+            retire_first_click((result, tap), &mut first_panic);
+            first_panic.resume();
+            return;
+        }
 
         let token = Self::resolve_route(&result);
         // Hit entries contain inert target identities and transforms; the resolved token
-        // owns the actual admitted handler route.
-        drop(result);
+        // owns the actual admitted handler route. Retire metadata under containment so a
+        // panicking payload destructor cannot leak `token` or replace `first_panic`.
+        result.retire_metadata(&mut first_panic);
+        if self.close.is_closed() {
+            let release = Self::release_route_capturing_panic(token);
+            keep_first(&mut first_panic, release, "closed down route release");
+            keep_first(
+                &mut first_panic,
+                caught(|| drop(tap)),
+                "closed down tap record drop",
+            );
+            first_panic.resume();
+            return;
+        }
+        self.publish_contact_sequence(pointer_id, sequence.0, surface);
         let capture = ContactCapture::new(
             down.pointer,
             sequence.0.get(),
@@ -193,8 +241,10 @@ impl GestureBinding {
         if self.is_resampling_enabled() {
             resampler.start_tracking();
         }
+        // Clear any stale motion latch on this pointer before admitting the fresh contact.
+        self.arena.arena().release_motion_latch(pointer_id);
         // 1. `admit`. A route a callback earlier in this arm admitted for the pointer
-        //    ends here, and the regions that heard its down hear its cancel.
+        //    ends here: its targets, regions and arena members hear its cancel.
         let replaced = self.contacts.admit(
             pointer_id,
             CachedPointerRoute {
@@ -210,11 +260,33 @@ impl GestureBinding {
         );
         if let Some(replaced) = replaced {
             let (route, owed) = replaced.end(TapEnd::Cancel);
-            if let Some(owed) = owed {
-                owed.tell(&mut first_panic);
+            route.capture.end();
+            let cancel = PointerEvent::Cancel(PointerCancel::new(
+                route.pointer,
+                route.time,
+                CancelReason::Superseded,
+            ));
+            // The cancellation belongs to the replaced contact's own sequence, not to the
+            // incoming one's.
+            let _dispatched = self.scoped_dispatched();
+            self.publish_contact_sequence(pointer_id, route.sequence.0, route.surface);
+            let cleanup = self.finish_terminal_sequence(
+                &cancel,
+                DetachedPointerSequence {
+                    cached: Some(route),
+                    tap: owed,
+                    pending_moves: self.moves.remove_pointer(pointer_id),
+                    arena: self.arena.detach(pointer_id),
+                },
+            );
+            keep_first(&mut first_panic, cleanup, "replaced pointer teardown");
+            self.arena.arena().release_motion_latch(pointer_id);
+            // Callbacks during replaced-contact cleanup may have cancelled or
+            // replaced this newly admitted contact before steps 2 and 3 run.
+            if !self.contacts.is_current(pointer_id, sequence) {
+                first_panic.resume();
+                return;
             }
-            let dropped = caught(|| drop(route));
-            keep_first(&mut first_panic, dropped, "replaced pointer route drop");
         }
         // 2. The hold, before any target hears the down.
         if let Some(tap) = tap.as_ref() {
@@ -229,13 +301,23 @@ impl GestureBinding {
                 tap.latch_hold(self.arena.arena(), pointer_id);
             }
             // 5. The regions hear `Down`, each only while the record is open.
-            tap.deliver_down(|| self.close.withholds_delivery(), &mut first_panic);
+            if let Some(owed) =
+                tap.deliver_down(|| self.close.withholds_delivery(), &mut first_panic)
+            {
+                self.owed_taps.borrow_mut().push(owed);
+            }
             // 6. A contact that ended in step 3 or 5 had its terminal run for its targets
             //    and its arena by whatever ended it; the pointer may name another contact.
             if tap.is_ended() {
                 first_panic.resume();
                 return;
             }
+        }
+        // A handler in step 3 may have ended or replaced this contact even with no tap
+        // region registered; closing the arena then would close the replacement's contest.
+        if !self.contacts.is_current(pointer_id, sequence) {
+            first_panic.resume();
+            return;
         }
         // 7. The arena's close for the pointer.
         let lifecycle = caught(|| self.arena.arena().close(pointer_id));

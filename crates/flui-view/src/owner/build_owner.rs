@@ -22,7 +22,7 @@ use std::{
 };
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{ElementId, RebuildReasons, SlotSet};
+use flui_foundation::{ElementId, RebuildReasons, Retired, SlotSet};
 use flui_interaction::focus::FocusManager;
 use flui_interaction::pointer::TapRegionRegistry;
 
@@ -36,6 +36,7 @@ use crate::{
         inherited_dependencies::InheritedDependencies,
         layout_builder::LayoutBuilderRegistry,
     },
+    tree::ElementNode,
 };
 
 use super::external_build_inbox::BuildPremise;
@@ -56,6 +57,7 @@ mod inactive_elements;
 mod layout_scopes;
 mod presentation_handles;
 mod reclaim;
+mod retired_elements;
 
 use build_pass::MAX_MID_DRAIN_ABSORBS;
 pub(crate) use build_profile::BuildProfiles;
@@ -129,6 +131,10 @@ pub struct BuildOwner {
     /// `pub(crate)` for the [`ElementOwner`](super::ElementOwner)
     /// split-borrow.
     pub(crate) inactive_elements: Vec<InactiveElement>,
+
+    /// The elements that left the tree and wait for their memory to be freed: their hooks have
+    /// run and their states are dropped (ADR-0541).
+    pub(crate) retired: Retired<ElementNode>,
 
     /// Elements that received an inherited-dependency change since their
     /// last build. `build_scope` consults this set right before each
@@ -294,6 +300,9 @@ pub struct BuildOwner {
     /// long service call.
     pub(crate) child_manager_registry: ChildManagerRegistry,
 
+    /// What serving the lazy hosts keeps between passes.
+    lazy_service: child_requests::LazyServiceState,
+
     /// The build phase's scratch lists (ADR-0328 §3), reset as the render-edge sync ends.
     frame_arena: flui_foundation::arena::FrameArena,
 
@@ -453,6 +462,7 @@ impl BuildOwner {
             global_key_reservations: Box::new(GlobalKeyReservations::new()),
             global_key_diagnostics: Vec::new(),
             inactive_elements: Vec::new(),
+            retired: Retired::new(),
             pending_dependency_changes: SlotSet::new(),
             inherited_dependencies: InheritedDependencies::default(),
             reactive: crate::reactive::Reactive::new(),
@@ -478,6 +488,7 @@ impl BuildOwner {
             element_counts: ElementCounts::default(),
             build_profiles: BuildProfiles::default(),
             child_manager_registry: RefCell::new(FxHashMap::default()),
+            lazy_service: child_requests::LazyServiceState::default(),
             frame_arena: flui_foundation::arena::FrameArena::new(),
             layout_builder_registry: LayoutBuilderRegistry::default(),
             lazy_band_pass_budget: super::layout_builder::MAX_LAZY_BAND_PASSES,
@@ -562,6 +573,7 @@ impl BuildOwner {
             partitioned_dirty_count,
             dirty_reasons: &mut self.dirty_reasons,
             inactive_elements: &mut self.inactive_elements,
+            retired: &mut self.retired,
             pending_dependency_changes: &mut self.pending_dependency_changes,
             inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
@@ -770,11 +782,10 @@ fn notify_detached(observer: Rc<dyn flui_foundation::observe::TreeObserver>) {
 /// Raise the panic a contained step left in `caught`, for a seam that cannot
 /// go on once the step failed.
 fn raise(caught: FirstPanic) -> ! {
-    std::panic::resume_unwind(
-        caught
-            .into_payload()
-            .expect("BUG: a contained step that returned nothing holds its panic"),
-    )
+    caught
+        .into_caught()
+        .expect("BUG: a contained step that returned nothing holds its panic")
+        .raise()
 }
 
 #[cfg(test)]

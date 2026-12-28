@@ -1,7 +1,6 @@
 //! The faces a build embeds (`crate::fonts`), the generic families they serve and the icon
 //! families a host never supplies (ADR-0397).
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::FontCollection;
@@ -92,6 +91,7 @@ impl FontCollection {
 ))]
 pub(super) fn register_embedded_faces(collection: &mut parley::fontique::Collection) {
     use parley::fontique::Blob;
+    use std::sync::Arc;
 
     let mut register =
         |bytes: &'static [u8]| collection.register_fonts(Blob::new(Arc::new(bytes)), None);

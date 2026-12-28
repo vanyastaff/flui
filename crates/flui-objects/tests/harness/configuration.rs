@@ -25,7 +25,7 @@ use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, FilterLength, FilterQuality, ImageFilter, Shader, TextureId,
 };
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_painting::typography::{TextSpan, TextStyle};
+use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan, TextSpan, TextStyle};
 use flui_painting::{Alignment, BoxFit, ImagePlacement, PaintRecord, PaintValue};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
@@ -150,10 +150,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderScene3dView::new(super::cube_scene()))
     }),
     ("RenderParagraph", || {
-        box_node(RenderParagraph::new(
-            TextSpan::new("a paragraph of text"),
-            TextDirection::Ltr,
-        ))
+        let text = TextSpan::new("a paragraph of text with ")
+            .with_child(PlaceholderSpan::measured(PlaceholderAlignment::Baseline))
+            .with_child(TextSpan::new(" in it"));
+        box_node(RenderParagraph::new(text, TextDirection::Ltr))
+            .child(box_node(RenderColoredBox::red(20.0, 10.0)))
     }),
     ("RenderIcon", || {
         box_node(RenderIcon::new(20.0, Some('A'), TextStyle::default()))
@@ -280,6 +281,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPaintAnchor", || {
         box_node(Mounted::new(RenderPaintAnchor)).child(leaf())
     }),
+    ("RenderPopup", || {
+        let id = flui_foundation::IdMint::new()
+            .next()
+            .expect("a fresh mint issues");
+        box_node(Mounted::new(RenderPopup::new(id))).child(leaf())
+    }),
     ("RenderSkeleton", || {
         box_node(RenderSkeleton::new(
             Color::rgb(200, 200, 200),
@@ -404,7 +411,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderSubtreeAnchor::new(SubtreeAnchor::new()))).child(leaf())
     }),
     ("RenderSemanticsAnnotations", || {
-        box_node(
+        super::annotated(
             RenderSemanticsAnnotations::from_configuration(super::labelled("label"))
                 .with_container(true),
         )
@@ -1157,7 +1164,7 @@ fn an_annotation_describes_what_it_annotates() {
         Annotated::new(
             "RenderSemanticsAnnotations",
             || {
-                box_node(RenderSemanticsAnnotations::from_configuration(
+                super::annotated(RenderSemanticsAnnotations::from_configuration(
                     super::labelled("Save"),
                 ))
                 .child(leaf())
@@ -1169,16 +1176,15 @@ fn an_annotation_describes_what_it_annotates() {
             || {
                 let mut route = SemanticsConfiguration::new();
                 route.set_scopes_route(true);
-                box_node(RenderSemanticsAnnotations::from_configuration(route)).child(leaf())
+                super::annotated(RenderSemanticsAnnotations::from_configuration(route))
+                    .child(leaf())
             },
             "scopes_route=true",
         ),
         Annotated::new(
             "RenderSemanticsAnnotations",
             || {
-                let mut annotations =
-                    RenderSemanticsAnnotations::from_configuration(SemanticsConfiguration::new());
-                let _ = annotations.set_custom_actions(
+                let annotations = RenderSemanticsAnnotations::default().with_custom_actions(
                     0,
                     vec![GatedCustomAction::new(
                         "Archive",
@@ -1186,7 +1192,7 @@ fn an_annotation_describes_what_it_annotates() {
                         None,
                     )],
                 );
-                box_node(annotations).child(leaf())
+                super::annotated(annotations).child(leaf())
             },
             "gated_custom_actions=[\"Archive\"]",
         ),

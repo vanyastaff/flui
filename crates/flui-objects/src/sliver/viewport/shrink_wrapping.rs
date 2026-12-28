@@ -66,12 +66,7 @@ impl PassRecord for ShrinkWrappingLayout {
         &mut self.staged_positions
     }
 
-    fn record_child(
-        &mut self,
-        _slot: usize,
-        growth_direction: GrowthDirection,
-        geometry: &SliverGeometry,
-    ) {
+    fn record_child(&mut self, growth_direction: GrowthDirection, geometry: &SliverGeometry) {
         debug_assert_eq!(
             growth_direction,
             GrowthDirection::Forward,

@@ -1267,3 +1267,47 @@ fn a_panicking_outside_callback_leaves_the_registry_usable() {
     );
     assert_eq!(bed.binding.tap_regions().len(), 2);
 }
+
+/// A touchpad pan over content that takes it as a contact is a press on nothing: a region it runs
+/// outside of hears no `Down`, `Up` or `Tap`, so a menu stays open, and a consuming region takes
+/// no hold that would keep the pan from the content.
+///
+/// Red-check: answer `DownHit::answered` for the contact a scroll feeds, and the region hears
+/// `Down` and `Up` of each pan, and `Tap` of the one of 2 px.
+#[test]
+fn a_touchpad_pan_is_no_press_outside_a_region() {
+    use flui_platform::input::pointer::{
+        PointerSource, ScrollDelta, ScrollEvent, ScrollPhase, ScrollPrecision, ScrollUnit,
+    };
+
+    let pan = |phase, dy, nanos| {
+        let source = PointerSource::new(id(3), PointerKind::Mouse)
+            .with_device(DeviceId::try_from(1_u64).expect("device"));
+        let position = PointerPosition::try_new(Point::new(50.0, 60.0)).expect("position");
+        let delta = ScrollDelta::try_new(ScrollUnit::Pixels, 0.0, dy).expect("delta");
+        let event = ScrollEvent::new(source, EventTime::from_nanos(nanos), position, delta);
+        PointerEvent::Scroll(
+            event
+                .with_precision(ScrollPrecision::Precise)
+                .with_phase(phase),
+        )
+    };
+    for (length, consumes) in [(2.0, false), (80.0, false), (2.0, true), (80.0, true)] {
+        let bed = Bed::new();
+        let region = bed.region("menu");
+        region.set_consumes_outside(consumes);
+        let content = bed.listener("content");
+        bed.lane.enter(|| {
+            bed.lane
+                .dispatch_handle()
+                .declare_scroll_contact_feed(content.clone())
+                .expect("feed");
+        });
+        let route = path([listener_entry(&content, 1)]);
+        bed.send(&pan(ScrollPhase::Began, 0.0, 1), &route);
+        bed.send(&pan(ScrollPhase::Changed, length, 2), &route);
+        bed.send(&pan(ScrollPhase::Ended, 0.0, 3), &route);
+        assert_eq!(region.phases(), [], "{length} px, consuming: {consumes}");
+        assert!(!bed.log.borrow().is_empty(), "the content takes the pan");
+    }
+}

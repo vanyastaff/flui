@@ -34,6 +34,7 @@ use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
 use flui_painting::{Alignment, DrawOp};
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
@@ -201,8 +202,12 @@ fn frame(t: &mut Tester) -> FrameBuildReport {
 /// Every [`child_box`] or other [`probe`] in the frame, in tree order.
 fn children(t: &mut Tester) -> Vec<RenderGeometry> {
     t.frame()
-        .read_all::<RenderSemanticsAnnotations, Option<String>>(|annotations| {
-            annotations.configuration().identifier().map(str::to_owned)
+        .read_all::<Mounted<RenderSemanticsAnnotations>, Option<String>>(|annotations| {
+            annotations
+                .configuration()
+                .configuration()
+                .identifier()
+                .map(str::to_owned)
         })
         .into_iter()
         .filter(|(_, identifier)| identifier.as_deref() == Some(CHILD))

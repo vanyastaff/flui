@@ -95,9 +95,11 @@ fn navigator_with(built: &Built) -> (NavigatorHandle, Harness) {
 fn layers(harness: &mut Harness) -> Vec<ElementId> {
     let root = harness.root();
     // `Navigator::build` wraps its `Overlay` in a `HeroControllerScope`
-    // (a `.none`), so the overlay is now one level below the navigator's element.
+    // (a `.none`) and a `CapturedThemes` boundary, so the overlay sits two
+    // levels below the navigator's element.
     let scope = harness.only_child(root);
-    let overlay = harness.only_child(scope);
+    let boundary = harness.only_child(scope);
+    let overlay = harness.only_child(boundary);
     let anchor = harness.only_child(overlay);
     let stack = harness.only_child(anchor);
     harness.children_of(stack)
@@ -142,7 +144,7 @@ pub(crate) fn navigator_pop_removes_top_route_and_completes_result() {
     assert!(handle.pop_with(42_i32));
     harness.tick();
 
-    assert_eq!(result.try_take(), Some(Ok(Some(42))), "the future resolved");
+    assert_eq!(result.try_take(), Some(Some(42)), "the future resolved");
     assert_eq!(handle.route_ids().len(), 1);
     assert_eq!(handle.overlay().len(), 1);
     assert_eq!(layers(&mut harness).len(), 1, "the top layer is gone");
@@ -198,8 +200,8 @@ pub(crate) fn navigator_of_then_push_from_a_route_build_does_not_deadlock() {
 /// `PopScope` — ADR-0019's deferred veto, landed via the route's `PopEntry`
 /// registry. A `can_pop(false)` scope makes
 /// `maybe_pop` refuse-and-report-handled — the route stays, and every scope
-/// hears `on_pop_invoked(false)`. A programmatic `pop()` is **not** blocked
-/// (`canPop` guards the user's back navigation, not code) and reports `true`.
+/// hears `PopOutcome::Refused`. A programmatic `pop()` is **not** blocked
+/// (`canPop` guards the user's back navigation, not code) and reports `Popped`.
 /// Unmounting the scope deregisters it: the next `maybe_pop` pops normally.
 ///
 /// Red-check: drop the `vetoes_pop` arm from `pop_disposition_of_top` — the
@@ -208,9 +210,9 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     use std::cell::Cell;
 
     use flui_widgets::PageRoute;
-    use flui_widgets::PopScope;
+    use flui_widgets::{PopOutcome, PopScope};
 
-    let outcomes: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let outcomes: Rc<RefCell<Vec<PopOutcome>>> = Rc::new(RefCell::new(Vec::new()));
     let blocking = Rc::new(Cell::new(true));
 
     let built = Built::default();
@@ -222,7 +224,7 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
         let outcomes = Rc::clone(&outcomes_for_scope);
         let scope = PopScope::new(SizedBox::new(10.0, 10.0))
             .can_pop(!blocking_for_page.get())
-            .on_pop_invoked(move |_ctx, did_pop| outcomes.borrow_mut().push(did_pop));
+            .on_pop_invoked(move |_ctx, pop| outcomes.borrow_mut().push(pop.outcome()));
         scope.into_view().boxed()
     }));
     harness.tick();
@@ -237,7 +239,7 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     );
     assert_eq!(
         outcomes.borrow_mut().as_slice(),
-        [false],
+        [PopOutcome::Refused],
         "the scope heard the refusal"
     );
 
@@ -247,7 +249,7 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     assert_eq!(handle.route_ids().len(), 1, "pop() ignores can_pop");
     assert_eq!(
         outcomes.borrow_mut().as_slice(),
-        [false, true],
+        [PopOutcome::Refused, PopOutcome::Popped],
         "the scope heard the successful pop"
     );
 }
@@ -682,6 +684,27 @@ pub(crate) mod local_history {
             written.borrow()
         );
         assert_eq!(drops.get(), 1, "its captures are dropped once");
+    }
+
+    /// A handle that outlives its navigator keeps the stack, and no pop will
+    /// deliver what its pages were pushed for.
+    pub(crate) fn an_unmounting_navigator_completes_what_is_awaited() {
+        let built = Built::default();
+        let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+        handle.seed_initial(page(&built, "/"));
+        let stage = |mounted| Stage {
+            navigator: handle.clone(),
+            mounted,
+            pop_in_build: Rc::default(),
+        };
+        let mut harness = mount(stage(true));
+        let result = handle.push(page(&built, "/awaited"));
+        harness.tick();
+        assert_eq!(result.try_take(), None, "the page is shown");
+
+        harness.swap_root(stage(false));
+        harness.tick();
+        assert_eq!(result.try_take(), Some(None), "completed with no value");
     }
 }
 

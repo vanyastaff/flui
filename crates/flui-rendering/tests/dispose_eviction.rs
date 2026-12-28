@@ -59,12 +59,12 @@ pub(crate) fn removing_a_subtree_evicts_its_dirty_entries() {
 struct RetirementProbe {
     label: &'static str,
     fail: bool,
-    log: std::sync::Arc<parking_lot::Mutex<Vec<&'static str>>>,
+    log: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
 }
 
 impl Drop for RetirementProbe {
     fn drop(&mut self) {
-        self.log.lock().push(self.label);
+        self.log.borrow_mut().push(self.label);
         if self.fail {
             std::panic::panic_any(self.label);
         }
@@ -93,7 +93,7 @@ impl flui_rendering::parent_data::ParentData for RetirementProbe {}
 
 fn retirement_child(mode: &str) {
     use flui_rendering::{pipeline::PipelineCell, storage::RenderTree};
-    let log = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut tree = RenderTree::new();
     let vacant = (mode == "sparse").then(|| {
         raw_tree::insert_box(
@@ -145,7 +145,7 @@ fn retirement_child(mode: &str) {
             if mode == "shared" {
                 let alias = cell.clone();
                 drop(cell);
-                assert!(log.lock().is_empty(), "alias keeps physical owner");
+                assert!(log.borrow().is_empty(), "alias keeps physical owner");
                 assert_eq!(alias.with(|owner| owner.render_tree().len()), 2);
                 drop(alias);
             } else {
@@ -167,7 +167,7 @@ fn retirement_child(mode: &str) {
         _ => panic!("unexpected retirement outcome for {mode}"),
     }
     assert_eq!(
-        *log.lock(),
+        *log.borrow(),
         expected.1,
         "healthy order and untouched tail custody"
     );
@@ -242,7 +242,7 @@ fn panics_when_dropped(label: &'static str) -> BoxedRenderObject {
     Box::new(RetirementProbe {
         label,
         fail: true,
-        log: std::sync::Arc::default(),
+        log: std::rc::Rc::default(),
     })
 }
 
@@ -572,7 +572,7 @@ fn a_removal_finishes_past_every_hook_that_panics() {
                     cell.with_mut(|owner| owner.remove_render_object(outer))
                 }
             };
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if !failing.contains(&Hook::Event) {
                     return remove();
                 }
@@ -583,22 +583,39 @@ fn a_removal_finishes_past_every_hook_that_panics() {
                     tracing::callsite::rebuild_interest_cache();
                     remove()
                 })
-            }))
-            .expect_err("the panic goes on");
+            }));
 
+            // Through a cell the destructors run when the nodes are freed, after the removal.
+            let mut late = Vec::new();
+            cell.free_retired(std::num::NonZeroUsize::MAX, &mut |_, panic| {
+                late.push(panic.payload().downcast_ref::<Hook>().copied());
+            });
+            let raised = match removed {
+                Ok(_) => late.first().copied().flatten(),
+                Err(payload) => payload.downcast_ref::<Hook>().copied(),
+            };
             assert_eq!(
-                payload.downcast_ref::<Hook>(),
-                Some(&first),
+                raised,
+                Some(first),
                 "{row}: the first panic is the one raised"
             );
+            let destroyed = if through_cell {
+                if failing.contains(&Hook::Destructor) {
+                    assert_eq!(late, [Some(Hook::Destructor); 2], "{row}: each is told of");
+                }
+                ["outer", "inner"]
+            } else {
+                assert!(late.is_empty(), "{row}: the owner destroyed them itself");
+                ["inner", "outer"]
+            };
             assert_eq!(
                 *hooks.ran.borrow(),
                 [
                     (Hook::ParentData, "outer"),
                     (Hook::Detach, "outer"),
                     (Hook::Detach, "inner"),
-                    (Hook::Destructor, "inner"),
-                    (Hook::Destructor, "outer"),
+                    (Hook::Destructor, destroyed[0]),
+                    (Hook::Destructor, destroyed[1]),
                 ],
                 "{row}: every hook ran once"
             );

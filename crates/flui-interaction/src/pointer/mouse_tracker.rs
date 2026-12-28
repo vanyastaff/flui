@@ -178,6 +178,13 @@ impl ResolvedMouseTrackerAnnotation {
             .on_hover
             .map(|callback| (callback, self.latch.clone()))
     }
+
+    fn retire_for_close(mut self, failure: &mut crate::close::ClosePanic) {
+        if let Some(cell) = self.cell.take() {
+            MouseRegionCell::retire(cell, failure);
+        }
+        failure.retire(self);
+    }
 }
 
 impl Drop for ResolvedMouseTrackerAnnotation {
@@ -575,6 +582,7 @@ impl Drop for CursorOverride {
         let Some(tracker) = self.tracker.upgrade() else {
             return;
         };
+        let panicking = std::thread::panicking();
         {
             let mut inner = tracker.borrow_mut();
             if inner
@@ -584,8 +592,19 @@ impl Drop for CursorOverride {
                 return;
             }
             inner.cursor_override = None;
+            if panicking {
+                let shown = inner.shown(inner.resolved());
+                if inner.cursor_publication.published != shown {
+                    inner.cursor_publication.pending = true;
+                    if matches!(inner.cursor_owner, CursorOwner::Unobserved) {
+                        inner.cursor_owner = CursorOwner::Removed(self.pointer);
+                    }
+                }
+            }
         }
-        publish_shown(&tracker, self.pointer);
+        if !panicking {
+            publish_shown(&tracker, self.pointer);
+        }
     }
 }
 
@@ -648,12 +667,15 @@ impl MouseTracker {
             }
             token
         };
-        publish_shown(&self.inner, pointer);
-        CursorOverride {
+        // Construct the guard before `publish_shown` so a panicking cursor
+        // callback rolls back `cursor_override` on unwind instead of leaking it.
+        let guard = CursorOverride {
             tracker: Rc::downgrade(&self.inner),
             token,
             pointer,
-        }
+        };
+        publish_shown(&self.inner, pointer);
+        guard
     }
 
     /// A handle that reaches this tracker without keeping it alive.
@@ -724,11 +746,12 @@ impl MouseTracker {
 
     /// The source `pointer` left `surface`: a pen lifted out of range, a
     /// mouse's own `Leave`. It exits every region it hovered there and is
-    /// forgotten; leaving the window leaves every surface embedded in it.
+    /// forgotten; leaving the window leaves every surface embedded in it, and no popup of it.
     pub(crate) fn dispatch_source_left(&self, surface: InputSurface, pointer: &PointerSource) {
         let source = SourceKey::from_pointer(pointer);
         self.remove_sources(|(on, key)| {
-            *key == source && (surface == InputSurface::Window || *on == surface)
+            *key == source
+                && (*on == surface || (surface == InputSurface::Window && on.is_left_with_window()))
         });
     }
 
@@ -785,9 +808,9 @@ impl MouseTracker {
         ))
     }
 
-    /// Fires exit callbacks for every region every device currently hovers,
+    /// Fires exit callbacks for every region every device currently hovers but on a popup,
     /// clears that hover state, and resets the cursor — the cursor has left
-    /// the window, so nothing is hovered any more.
+    /// the window, so nothing in it is hovered any more.
     ///
     /// The window-leave signal is not a pointer remove event, so it calls this
     /// directly. Without it, a widget hovered at the moment the cursor
@@ -806,12 +829,19 @@ impl MouseTracker {
                 return;
             }
             let inner = &mut *inner;
-            if let CursorOwner::Physical(_, pointer) = inner.cursor_owner {
+            if let CursorOwner::Physical(surface, pointer) = inner.cursor_owner
+                && surface.is_left_with_window()
+            {
                 inner.cursor_owner = CursorOwner::Removed(pointer);
                 inner.cursor_publication.pending |= inner.cursor_publication.published != ARROW;
             }
             let mut sweeps: SmallVec<[DeviceWork; 1]> = SmallVec::new();
-            let keys: SmallVec<[TrackedSource; 2]> = inner.devices.keys().copied().collect();
+            let keys: SmallVec<[TrackedSource; 2]> = inner
+                .devices
+                .keys()
+                .copied()
+                .filter(|(surface, _)| surface.is_left_with_window())
+                .collect();
             for key in keys {
                 let state = inner
                     .devices
@@ -837,7 +867,7 @@ impl MouseTracker {
                     exit_callbacks,
                 ));
             }
-            // Nothing is hovered any more: every region is released.
+            // Every region no device on a popup hovers is released.
             (sweeps, inner.take_unheld())
         };
         // Every device is swept even if an earlier device's callback
@@ -888,6 +918,7 @@ impl MouseTracker {
         state.pointer = pointer;
         state.last_position = position;
         state.inside_window = true;
+        state.advance_observation();
     }
 
     /// Updates the hover state `surface` holds for the move's source.
@@ -933,12 +964,26 @@ impl MouseTracker {
             return;
         };
         let pointer = update.pointer;
-        if self.inner.borrow().closed
-            || !matches!(pointer.kind, PointerKind::Mouse | PointerKind::Pen { .. })
-        {
+        let closed_rejection = {
+            let inner = self.inner.borrow();
+            if inner.closed {
+                Some(inner.close_mode.mode())
+            } else {
+                None
+            }
+        };
+        if let Some(mode) = closed_rejection {
+            let mut failure = crate::close::ClosePanic::for_rejection(mode);
+            for (_, annotation) in resolution.annotations {
+                annotation.retire_for_close(&mut failure);
+            }
+            failure.finish();
+            return;
+        }
+        if !matches!(pointer.kind, PointerKind::Mouse | PointerKind::Pen { .. }) {
             let mut failure = crate::close::ClosePanic::new();
             for (_, annotation) in resolution.annotations {
-                failure.retire(annotation);
+                annotation.retire_for_close(&mut failure);
             }
             failure.finish();
             return;
@@ -958,6 +1003,17 @@ impl MouseTracker {
 
         let work = {
             let mut inner = self.inner.borrow_mut();
+            // A tracing subscriber above may have closed the tracker.
+            if inner.closed {
+                let mode = inner.close_mode.mode();
+                drop(inner);
+                let mut failure = crate::close::ClosePanic::for_rejection(mode);
+                for (_, annotation) in annotations {
+                    annotation.retire_for_close(&mut failure);
+                }
+                failure.finish();
+                return;
+            }
             if pointer.kind == PointerKind::Mouse {
                 inner.mouse_connected = true;
             }
@@ -1040,6 +1096,11 @@ impl MouseTracker {
             let cleanup = caught(|| drop(callback));
             keep_first(&mut first_panic, cleanup, "mouse hover snapshot cleanup");
         }
+        for (_, mut annotation) in resolved {
+            if let Some(cell) = annotation.cell.take() {
+                MouseRegionCell::retire_with_first_panic(cell, &mut first_panic);
+            }
+        }
         first_panic
     }
 
@@ -1068,6 +1129,14 @@ impl MouseTracker {
     {
         let device_positions: SmallVec<[Probe; 2]> = {
             let mut inner = self.inner.borrow_mut();
+            if inner.closed {
+                let mode = inner.close_mode.mode();
+                drop(inner);
+                let mut failure = crate::close::ClosePanic::for_rejection(mode);
+                failure.retire(hit_test_fn);
+                failure.finish();
+                return;
+            }
             // A publication a callback failed or deferred is paid, for a cursor a device owns,
             // by observing that device's cursor again, which only a probe does. A removed
             // owner's debt is paid without a probe, and an unobserved one's waits for a move.
@@ -1094,8 +1163,19 @@ impl MouseTracker {
             }
         };
 
+        let is_current = |device_id, observation: &Rc<()>| {
+            let inner = self.inner.borrow();
+            !inner.closed
+                && inner.devices.get(&device_id).is_some_and(|state| {
+                    state.inside_window && Rc::ptr_eq(&state.observation, observation)
+                })
+        };
+
         let mut failure = crate::close::ClosePanic::new();
         for (device_id, pointer, position, observation) in device_positions {
+            if !is_current(device_id, &observation) {
+                continue;
+            }
             let Some(resolution) = failure
                 .invoke(|| Self::resolve_motion(&hit_test_fn(device_id.0, position, pointer.kind)))
             else {
@@ -1106,16 +1186,9 @@ impl MouseTracker {
 
             // User hit testing may admit newer work, even for the same source
             // at the same position. Only the captured admission can commit.
-            let current = {
-                let inner = self.inner.borrow();
-                !inner.closed
-                    && inner.devices.get(&device_id).is_some_and(|state| {
-                        state.inside_window && Rc::ptr_eq(&state.observation, &observation)
-                    })
-            };
-            if !current {
+            if !is_current(device_id, &observation) {
                 for (_, annotation) in resolution.annotations {
-                    failure.retire(annotation);
+                    annotation.retire_for_close(&mut failure);
                 }
                 continue;
             }
@@ -1150,6 +1223,7 @@ impl MouseTracker {
         if let Some(work) = self.fallback_cursor_work() {
             work.invoke(&mut failure);
         }
+        failure.retire(hit_test_fn);
         failure.finish();
     }
 
@@ -1549,6 +1623,287 @@ mod tests {
             later_exit.get(),
             1,
             "a later mouse callback must still run before the first panic resumes"
+        );
+    }
+
+    #[test]
+    fn override_cursor_rolls_back_when_cursor_callback_panics() {
+        let tracker = MouseTracker::new();
+        let fail = Rc::new(Cell::new(true));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let fail_cb = Rc::clone(&fail);
+        let seen_cb = Rc::clone(&seen);
+        tracker.set_cursor_change_callback(Rc::new(move |_pointer, cursor| {
+            seen_cb.borrow_mut().push(cursor.clone());
+            assert!(!fail_cb.get(), "cursor callback failure");
+        }));
+
+        let pointer = PointerSource::new(
+            crate::ids::PointerId::try_from(1).expect("nonzero pointer"),
+            PointerKind::Mouse,
+        );
+        let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            let _override = tracker.override_cursor(pointer, CursorIcon::Grabbing);
+        }));
+        assert!(
+            panicked.is_err(),
+            "panicking cursor callback must propagate from override_cursor"
+        );
+        assert!(
+            tracker.inner.borrow().cursor_override.is_none(),
+            "cursor_override must be rolled back on unwind instead of leaking"
+        );
+
+        fail.set(false);
+        let guard = tracker.override_cursor(pointer, CursorIcon::Pointer);
+        assert!(tracker.inner.borrow().cursor_override.is_some());
+        drop(guard);
+        assert!(tracker.inner.borrow().cursor_override.is_none());
+    }
+
+    #[test]
+    fn cursor_override_drop_during_unwind_marks_pending_debt_for_next_refresh() {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let tracker = MouseTracker::new();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let seen_cb = Rc::clone(&seen);
+        tracker.set_cursor_change_callback(Rc::new(move |_pointer, cursor| {
+            seen_cb.borrow_mut().push(cursor.clone());
+        }));
+
+        let target = lane.enter(|| {
+            handle
+                .register_mouse_region(MouseRegionCallbacks::default())
+                .expect("region")
+        });
+        let mut hit = HitTestResult::new();
+        hit.add(
+            HitTestEntry::new(RenderId::new(1))
+                .mouse_annotation(MouseTrackerAnnotation::new(RenderId::new(1), target))
+                .cursor(Cursor::Icon(CursorIcon::Pointer)),
+        );
+        let pointer = PointerSource::new(
+            crate::ids::PointerId::try_from(1).expect("nonzero pointer"),
+            PointerKind::Mouse,
+        )
+        .with_device(crate::ids::DeviceId::try_from(1).expect("device"));
+        let hover = PointerEvent::Move(flui_platform::input::pointer::PointerMove::new(
+            pointer,
+            flui_platform::input::pointer::PointerButtons::NONE,
+            flui_platform::input::pointer::PointerSample::new(
+                flui_platform::EventTime::from_nanos(1_000_000),
+                flui_platform::input::pointer::PointerPosition::try_new(
+                    flui_foundation::geometry::Point::new(10.0, 10.0),
+                )
+                .expect("finite"),
+            ),
+        ));
+        let rev1 = HitRevision::new(1);
+
+        lane.enter(|| {
+            tracker.update_with_motion(&hover, PointerMotionKind::Hover, &hit);
+            tracker.refresh_devices(Some(rev1), |_, _, _| hit.clone());
+        });
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&Cursor::Icon(CursorIcon::Pointer))
+        );
+
+        let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            let _override = tracker.override_cursor(pointer, CursorIcon::Grabbing);
+            panic!("drag callback failed");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&Cursor::Icon(CursorIcon::Grabbing)),
+            "precondition: Grabbing was published before unwind"
+        );
+
+        lane.enter(|| {
+            tracker.refresh_devices(Some(rev1), |_, _, _| hit.clone());
+        });
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&Cursor::Icon(CursorIcon::Pointer)),
+            "next refresh at same revision must restore hovered cursor after unwind dropped CursorOverride"
+        );
+
+        // Unobserved cursor owner: override published Grabbing before any mouse hovered,
+        // unwound across `CursorOverride::drop`, and next refresh must still reset to Default.
+        let tracker_unobserved = MouseTracker::new();
+        let seen_unobserved = Rc::new(RefCell::new(Vec::new()));
+        let seen_u_cb = Rc::clone(&seen_unobserved);
+        tracker_unobserved.set_cursor_change_callback(Rc::new(move |_pointer, cursor| {
+            seen_u_cb.borrow_mut().push(cursor.clone());
+        }));
+        let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            let _override = tracker_unobserved.override_cursor(pointer, CursorIcon::Grabbing);
+            panic!("unobserved drag callback failed");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(
+            seen_unobserved.borrow().last(),
+            Some(&Cursor::Icon(CursorIcon::Grabbing))
+        );
+        tracker_unobserved.refresh_devices(Some(rev1), |_, _, _| HitTestResult::new());
+        assert_eq!(
+            seen_unobserved.borrow().last(),
+            Some(&Cursor::Icon(CursorIcon::Default)),
+            "next refresh must restore Default cursor when CursorOverride unwound under Unobserved owner"
+        );
+    }
+
+    #[test]
+    fn follow_frozen_on_advances_observation_so_refresh_skips_stale_position() {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let tracker = Rc::new(MouseTracker::new());
+        let entered = Rc::new(Cell::new(0_u32));
+        let entered_cb = Rc::clone(&entered);
+        let target = lane.enter(|| {
+            handle
+                .register_mouse_region(MouseRegionCallbacks {
+                    on_enter: Some(Rc::new(move |_, _| {
+                        entered_cb.set(entered_cb.get() + 1);
+                    })),
+                    on_exit: None,
+                    on_hover: None,
+                })
+                .expect("region")
+        });
+        let mut hit = HitTestResult::new();
+        hit.add(
+            HitTestEntry::new(RenderId::new(1))
+                .mouse_annotation(MouseTrackerAnnotation::new(RenderId::new(1), target)),
+        );
+        let pointer = PointerSource::new(
+            crate::ids::PointerId::try_from(1).expect("nonzero pointer"),
+            PointerKind::Mouse,
+        )
+        .with_device(crate::ids::DeviceId::try_from(1).expect("device"));
+        let hover_at = |x: f64| {
+            PointerEvent::Move(flui_platform::input::pointer::PointerMove::new(
+                pointer,
+                flui_platform::input::pointer::PointerButtons::NONE,
+                flui_platform::input::pointer::PointerSample::new(
+                    flui_platform::EventTime::from_nanos(1_000_000),
+                    flui_platform::input::pointer::PointerPosition::try_new(
+                        flui_foundation::geometry::Point::new(x, 10.0),
+                    )
+                    .expect("finite"),
+                ),
+            ))
+        };
+
+        lane.enter(|| {
+            tracker.update_with_motion(
+                &hover_at(10.0),
+                PointerMotionKind::Hover,
+                &HitTestResult::new(),
+            );
+            let moved_frozen = hover_at(90.0);
+            let tracker_cb = Rc::clone(&tracker);
+            let hit_cb = hit.clone();
+            tracker.refresh_devices(None, move |_surface, _pos, _kind| {
+                tracker_cb.follow_frozen_on(InputSurface::Window, &moved_frozen);
+                hit_cb.clone()
+            });
+        });
+        assert_eq!(
+            entered.get(),
+            0,
+            "refresh_devices must not commit stale hit result after follow_frozen_on moved device"
+        );
+    }
+
+    #[test]
+    fn apply_motion_on_during_preserving_close_discards_two_panicking_callbacks() {
+        struct DropBomb(&'static str);
+        impl Drop for DropBomb {
+            fn drop(&mut self) {
+                panic!("{}", self.0);
+            }
+        }
+        struct ReenterApplyMotion {
+            tracker: Rc<MouseTracker>,
+            event: PointerEvent,
+            resolution: RefCell<Option<HoverResolution>>,
+            completed: Rc<Cell<bool>>,
+        }
+        impl Drop for ReenterApplyMotion {
+            fn drop(&mut self) {
+                if let Some(resolution) = self.resolution.borrow_mut().take() {
+                    self.tracker.apply_motion_on(
+                        InputSurface::Window,
+                        &self.event,
+                        PointerMotionKind::Hover,
+                        resolution,
+                    );
+                }
+                self.completed.set(true);
+            }
+        }
+
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let tracker = Rc::new(MouseTracker::new());
+        let pointer = PointerSource::new(
+            crate::ids::PointerId::try_from(1).expect("nonzero pointer"),
+            PointerKind::Mouse,
+        )
+        .with_device(crate::ids::DeviceId::try_from(1).expect("device"));
+        let hover = PointerEvent::Move(flui_platform::input::pointer::PointerMove::new(
+            pointer,
+            flui_platform::input::pointer::PointerButtons::NONE,
+            flui_platform::input::pointer::PointerSample::new(
+                flui_platform::EventTime::from_nanos(1_000_000),
+                flui_platform::input::pointer::PointerPosition::try_new(
+                    flui_foundation::geometry::Point::new(10.0, 10.0),
+                )
+                .expect("finite"),
+            ),
+        ));
+
+        // Resolve while live, then unregister so `resolution` owns the sole `Rc<MouseRegionCell>`.
+        let resolution = lane.enter(|| {
+            let enter_bomb = DropBomb("apply-motion-enter-drop");
+            let exit_bomb = DropBomb("apply-motion-exit-drop");
+            let target = handle
+                .register_mouse_region(MouseRegionCallbacks {
+                    on_enter: Some(Rc::new(move |_, _| {
+                        let _ = &enter_bomb;
+                    })),
+                    on_exit: Some(Rc::new(move |_, _| {
+                        let _ = &exit_bomb;
+                    })),
+                    on_hover: None,
+                })
+                .expect("region");
+            let mut hit = HitTestResult::new();
+            hit.add(HitTestEntry::new(RenderId::new(1)).mouse_annotation(
+                MouseTrackerAnnotation::new(RenderId::new(1), target.clone()),
+            ));
+            let res = MouseTracker::resolve_motion(&hit);
+            handle.unregister_mouse_region(target).expect("unregister");
+            res
+        });
+
+        let completed = Rc::new(Cell::new(false));
+        let guard = ReenterApplyMotion {
+            tracker: Rc::clone(&tracker),
+            event: hover,
+            resolution: RefCell::new(Some(resolution)),
+            completed: Rc::clone(&completed),
+        };
+        tracker.set_cursor_change_callback(Rc::new(move |_, _| {
+            let _ = &guard;
+        }));
+        tracker.close_with_mode(crate::close::CloseMode::PreservingFailure);
+        assert!(
+            completed.get(),
+            "apply_motion_on during active PreservingFailure close must discard both callback drops without aborting"
         );
     }
 }

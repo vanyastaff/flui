@@ -38,17 +38,25 @@
 //!
 //! [`RouteTransitionsBuilder`]: super::overlay_route::RouteTransitionsBuilder
 
+use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::Rect;
 use flui_painting::styling::Color;
+use flui_platform::popup::PopupPlacement;
 use flui_view::{BoxedView, BuildContext};
 
+use super::anchored_page::PageAnchor;
 use super::binding::{RouteBindingSlot, TransitionGroup};
 use super::modal_route::{BarrierName, ModalRoute};
-use super::overlay_route::{NavigatorRoute, RouteAnimation, RouteContentBuilder, RoutePageBuilder};
+use super::overlay_route::{
+    NavigatorRoute, RouteAnimation, RouteContentBuilder, RoutePageBuilder, RouteTransitionsBuilder,
+};
 use super::page_transitions::{PageTransitionBuilder, chrome_of, transitions_of};
+use super::pop_scope::PopOutcome;
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 
 /// The default transition duration for both route shapes.
@@ -107,6 +115,10 @@ macro_rules! delegate_modal_route {
                 self.modal.vetoes_pop()
             }
 
+            fn predictive_back_controller(&self) -> Option<flui_animation::AnimationController> {
+                self.modal.predictive_back_controller()
+            }
+
             fn install(&mut self) {
                 self.modal.install();
             }
@@ -143,8 +155,8 @@ macro_rules! delegate_modal_route {
                 self.modal.did_change_previous(previous);
             }
 
-            fn on_pop_invoked(&mut self, did_pop: bool) {
-                self.modal.on_pop_invoked(did_pop);
+            fn on_pop_invoked(&mut self, outcome: PopOutcome, result: Option<&dyn Any>) {
+                self.modal.on_pop_invoked(outcome, result);
             }
 
             fn dispose(&mut self) {
@@ -222,12 +234,24 @@ impl<T: 'static> PageRoute<T> {
     where
         F: Fn(&dyn BuildContext, &RouteAnimation, &RouteAnimation) -> BoxedView + 'static,
     {
-        Self {
-            modal: ModalRoute::new(DEFAULT_TRANSITION_DURATION, page_builder(page))
-                .opaque(true)
-                // Coordinates transitions only with other `PageRoute`s.
-                .group(TransitionGroup::Page),
+        Self::from_builders(page_builder(page), None)
+    }
+
+    /// [`new`](Self::new) and [`transitions`](Self::transitions) from closures
+    /// already erased: the Router builds a page before it knows the page's
+    /// result type.
+    pub(crate) fn from_builders(
+        page: RoutePageBuilder,
+        transitions: Option<RouteTransitionsBuilder>,
+    ) -> Self {
+        let mut modal = ModalRoute::new(DEFAULT_TRANSITION_DURATION, page)
+            .opaque(true)
+            // Coordinates transitions only with other `PageRoute`s.
+            .group(TransitionGroup::Page);
+        if let Some(transitions) = transitions {
+            modal = modal.transitions(transitions);
         }
+        Self { modal }
     }
 
     /// Wrap the page in its entrance and exit animation.
@@ -392,7 +416,7 @@ delegate_modal_route!(PageRoute);
 /// ```
 ///
 /// A dismissible barrier pops the route with no value, so `RouteResult<bool>`
-/// resolves to `Ok(None)`.
+/// resolves to `None`.
 ///
 /// A popup given no transitions adopts the [`PageTransitions`](super::PageTransitions)
 /// popup builder in scope where its navigator is mounted, as a [`PageRoute`] adopts
@@ -474,6 +498,61 @@ impl<T: 'static> PopupRoute<T> {
         self
     }
 
+    /// Hang the page from `anchor`, a rectangle in the coordinates of the
+    /// navigator's overlay, by `placement`, whose sides follow `direction`.
+    ///
+    /// Where the window can show the page past its edge, the page is on a popup
+    /// of its own, placed on the monitor the anchor is on, or by the window
+    /// system where that places popups itself, the page being shown once it
+    /// did. Elsewhere it stays
+    /// in the overlay, placed clear of the keyboard and the safe area. Its
+    /// theme, its focus and its semantics are the window's in both. A popup
+    /// goes with its route, and a route with its popup: a window that moves, is
+    /// resized or hidden, or a system that takes the popup away, removes the
+    /// route with no value and no exit transition.
+    ///
+    /// ```
+    /// use flui_foundation::TextDirection;
+    /// use flui_foundation::geometry::Rect;
+    /// use flui_widgets::prelude::*;
+    /// use flui_widgets::{PlacementSide, PopupPlacement, PopupRoute, Text};
+    ///
+    /// let button = Rect::from_ltwh(16.0, 40.0, 96.0, 32.0);
+    /// let route = PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
+    ///     Text::new("Saved").into_view().boxed()
+    /// })
+    /// .anchored(
+    ///     button,
+    ///     PopupPlacement::new(PlacementSide::Below).fallback(PlacementSide::Above),
+    ///     TextDirection::Ltr,
+    /// );
+    /// # let _ = route;
+    /// ```
+    #[must_use]
+    pub fn anchored(
+        mut self,
+        anchor: Rect,
+        placement: PopupPlacement,
+        direction: TextDirection,
+    ) -> Self {
+        self.modal = self.modal.anchored(PageAnchor {
+            anchor,
+            placement,
+            direction,
+            opened_by: None,
+        });
+        self
+    }
+
+    /// Keep an [`anchored`](Self::anchored) page in the overlay, inside the
+    /// window, though the window shows popups past its edge. A page that is
+    /// not anchored is in the overlay anyway.
+    #[must_use]
+    pub fn inside_window(mut self) -> Self {
+        self.modal = self.modal.inside_window();
+        self
+    }
+
     /// Name a dismissible barrier by another string of the
     /// [`WidgetsLocalizations`](crate::WidgetsLocalizations) in scope where it
     /// is built, as a menu's "Dismiss menu".
@@ -537,6 +616,13 @@ impl<T: 'static> PopupRoute<T> {
     #[must_use]
     pub fn with_current_result(mut self, result: T) -> Self {
         self.modal = self.modal.with_current_result(result);
+        self
+    }
+
+    /// Replay `themes` around this popup's route subtree.
+    #[must_use]
+    pub(crate) fn with_captured_themes(mut self, themes: crate::app::CapturedThemes) -> Self {
+        self.modal = self.modal.captured_themes(themes);
         self
     }
 }

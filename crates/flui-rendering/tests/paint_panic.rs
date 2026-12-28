@@ -46,6 +46,14 @@ fn bump(count: &Cell<usize>) {
     count.set(count.get() + 1);
 }
 
+/// The line [`fail_if_armed`]'s panic is raised at.
+const TRIP_ARMED_LINE: u32 = line!() + 4;
+
+/// `Trip`'s armed paint: panics while `failing`.
+fn fail_if_armed(failing: bool) {
+    assert!(!failing, "Trip: armed");
+}
+
 impl Switches {
     fn armed() -> Self {
         let switches = Self::default();
@@ -153,7 +161,7 @@ impl RenderBox for Trip {
                 .fails_after
                 .get()
                 .is_some_and(|after| self.switches.paints.get() > after);
-        assert!(!failing, "Trip: armed");
+        fail_if_armed(failing);
         ctx.paint_children();
     }
 }
@@ -1632,4 +1640,24 @@ fn a_removed_poisoned_node_leaves_the_table() {
     );
     frame(&mut run);
     assert_eq!(run.draw_list().rects_of(error_fill()), [], "and not drawn");
+}
+
+/// A paint panic's report names where the paint panicked, in a debug build whose process
+/// records where panics are raised (ADR-0537), and nowhere in a release build.
+///
+/// Fails against a paint catch that drops the location it caught with the payload.
+#[test]
+fn a_paint_panic_report_names_where_it_was_raised() {
+    flui_foundation::panic::location::install_hook();
+    let switches = Switches::armed();
+    let run = trip_beside_a_sibling(&switches);
+    let [panic] = run.paint_panics() else {
+        panic!("one report, got {:?}", run.paint_panics());
+    };
+    let raised_at = panic
+        .panic_location
+        .as_ref()
+        .map(|at| (at.file(), at.line()));
+    let expected = cfg!(debug_assertions).then_some((file!(), TRIP_ARMED_LINE));
+    assert_eq!(raised_at, expected);
 }

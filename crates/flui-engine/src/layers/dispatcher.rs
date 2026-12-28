@@ -86,9 +86,7 @@ impl<'frame> LayerDispatcher<'frame> {
     /// Every one of the four `push_clip_*` sites installs a clip, so there is no
     /// additional condition asking whether one landed: a mode that asks for NO clip
     /// is refused a layer earlier, by [`clip_is_disabled`] on the canvas route
-    /// and by the layer's own `is_clipping()` gate on the layer route. See
-    /// `ARCHITECTURE.md` for why that condition once existed and what removing
-    /// it proved.
+    /// and by the layer's own `is_clipping()` gate on the layer route.
     fn opens_offscreen(behavior: flui_painting::paint::Clip) -> bool {
         clip_opens_a_layer(behavior)
     }
@@ -190,49 +188,22 @@ impl Drop for LayerDispatcher<'_> {
     }
 }
 
-/// Whether a clip layer's mode wants a hard boundary.
-///
-/// `HardEdge` is the scissor for a rect, and a thresholded SDF for a rounded
-/// one. `AntiAlias` feathers.
-///
-/// `None` is **not** handled here: it means "do not clip at all", and mapping
-/// it to any rounding would clip. It is filtered by [`clip_is_disabled`] before
-/// this is consulted. A render object choosing `Clip::None` pushes no clip
-/// LAYER, which is what made this look unreachable — but `Canvas::clip_rect_with`
-/// and its siblings emit a `DrawCommand` unconditionally, so the canvas path
-/// reaches it with any mode the caller passes.
-///
-/// `AntiAliasWithSaveLayer` answers `false`, and that is right as far as this
-/// question goes — the mode is anti-aliased. What distinguishes it from
-/// `AntiAlias` is decided by [`clip_opens_a_layer`] instead: its coverage is
-/// applied once, to a group composite, rather than per draw. `push_clip_rrect`
-/// therefore never consults this function for that mode.
-///
-/// The CANVAS clip commands (`clip_rect` / `clip_rrect` / `clip_rsuperellipse`
-/// in `commands`, the `DrawCommand` path) still do, and for them
-/// the mode really is approximated by `AntiAlias`. The natural shape for it
-/// on a canvas — clip anti-aliased, then `saveLayer` — would here be a
-/// `save_layer_alpha(.., 255)`, but that layer composites at opacity 1.0 with a
-/// white tint and `SrcOver`, which `LayerCompositor::pop_layer` reintegrates
-/// rather than compositing, and a group composited that way is arithmetically
-/// identical to drawing straight through. Tying the two commands together needs
-/// a `DrawCommand` carrying the clip and the layer as one, which is a change to
-/// the canvas vocabulary rather than to this backend, so the approximation
-/// stands. No in-repo caller reaches it: `RenderClip` and `RenderPhysicalModel` both
-/// paint through `PaintContext::with_clip_*`, which pushes a clip LAYER.
 /// Whether a clip layer's mode asks for an offscreen around the clipped
 /// subtree.
 ///
-/// `AntiAliasWithSaveLayer` and nothing else. That mode renders the clipped
-/// subtree into an offscreen so the group composites against the clip edge
-/// ONCE; applying the coverage per draw instead makes the edge darker or more
-/// opaque wherever the content overlaps itself, because each draw is attenuated
-/// by the clip and then blended over an already-attenuated one. The offscreen
-/// is also what isolates a destructive or advanced blend inside the clip from
-/// the backdrop behind it — a semantic change, not a side effect.
+/// `AntiAliasWithSaveLayer` alone: the group meets the clip's edge once, at
+/// its composite. With the coverage on each draw instead, the edge grows
+/// darker or more opaque wherever the content overlaps itself. The offscreen
+/// also keeps a destructive or advanced blend inside the clip from the
+/// backdrop behind it. Image filters keep nested layers in order, so the mode
+/// opens an offscreen inside a filter as well.
 ///
-/// Image filters preserve ordered nested layers, so this mode also opens an
-/// offscreen inside a filter.
+/// A canvas clip command (`clip_rect`, `clip_rrect`, `clip_rsuperellipse` in
+/// `commands`) draws the mode as `AntiAlias`: a group opened there at full
+/// opacity with `SrcOver` would be spliced into its parent
+/// (`LayerCompositor::pop_layer`), so applying the coverage once takes a
+/// `DrawCommand` that carries the clip and the group together. `RenderClip`
+/// and `RenderPhysicalModel` do not meet this: they push clip layers.
 const fn clip_opens_a_layer(behavior: flui_painting::paint::Clip) -> bool {
     matches!(behavior, flui_painting::paint::Clip::AntiAliasWithSaveLayer)
 }

@@ -74,51 +74,6 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
     }
 }
 
-/// Stamp `render_id`'s node with `SliverMultiBoxAdaptorParentData { index }`
-/// so its lazy-sliver parent can map `logical -> dense slot` from parent
-/// data alone.
-///
-/// Two callers, one invariant ("every direct render child of a sparse
-/// sliver host carries its logical index"): `render_custody::create`
-/// stamps a render object as it attaches, however deep below the sparse
-/// child it sits; `SparseChildren::ensure` stamps the first render
-/// descendants of a subtree that arrived by GlobalKey relocation, whose
-/// render objects exist already.
-///
-/// A node that already carries `SliverMultiBoxAdaptorParentData` — a
-/// relocated child that was laid out under its previous host — has only its
-/// `index` rewritten: `layout_offset` is the sliver's own state, and replacing
-/// the box would reset it until the next layout recomputed it. A fresh node
-/// (no parent data) or one carrying another type gets a new box.
-///
-/// Keep-alive is deliberately absent from this: a hold lives on the element
-/// side, keyed by element identity, so relocation carries it with no help from
-/// the stamp (ADR-0056).
-pub(crate) fn stamp_sliver_slot(
-    owner: &mut flui_rendering::pipeline::PipelineOwner,
-    render_id: flui_foundation::RenderId,
-    slot: flui_rendering::parent_data::SliverSlot,
-) {
-    use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
-    // The sliver reads the stamp at its next layout; the stamp itself
-    // reports no impact, so it marks nothing.
-    let _ = owner.update_parent_data(render_id, |parent_data| {
-        // Both halves, always together. Writing only the logical index on the
-        // update path would leave a stale semantic position beside a fresh
-        // logical one, which is the exact drift `SliverSlot` exists to make
-        // impossible.
-        if let Some(existing) = parent_data.downcast_mut::<SliverMultiBoxAdaptorParentData>() {
-            existing.index = slot.logical;
-            existing.semantic_index = slot.semantic;
-        } else {
-            parent_data.set(Box::new(
-                SliverMultiBoxAdaptorParentData::with_semantic_index(slot.logical, slot.semantic),
-            ));
-        }
-        flui_rendering::RenderUpdateImpact::NONE
-    });
-}
-
 /// Run a user `build()` closure under [`std::panic::catch_unwind`] and,
 /// on a caught panic, substitute the registered `ErrorView`.
 ///
@@ -164,8 +119,8 @@ pub(crate) fn stamp_sliver_slot(
 /// skipped and a `tracing::error!` is the only signal.
 ///
 /// `T` is what the build answers: the one child of most behaviors, or a
-/// [`Child`](crate::Child) where there may be none. The `ErrorView` of a
-/// failed build is a child in either.
+/// [`ChildViews`](crate::view::ChildViews) where there may be none or several. The `ErrorView` of a
+/// failed build is the only child in either.
 pub(crate) fn build_or_recover_begun<V, A, F, T>(
     core: &mut ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
@@ -223,8 +178,8 @@ fn recover_build(
     caught: FirstPanic,
 ) -> BoxedView {
     let building = state.self_id;
-    let payload = caught
-        .into_payload()
+    let caught = caught
+        .into_caught()
         .expect("BUG: a build that returned no view holds its panic");
     // Below an error view there is no other to stand in: the failure takes the
     // whole substitute out of the tree, in the seam this panic goes on to.
@@ -236,7 +191,7 @@ fn recover_build(
         if let Some(element) = building {
             owner.reactive.end_element_build(element, false);
         }
-        std::panic::resume_unwind(payload);
+        caught.raise();
     };
     {
         // Classification borrows the original; retire it before recovery
@@ -244,8 +199,8 @@ fn recover_build(
         // could otherwise abort even after successful ErrorView substitution.
         let Some(element) = building else {
             let error =
-                FrameworkError::from_panic(payload.as_ref(), format!("building {behavior_name}"));
-            flui_foundation::panic::discard_payload(payload);
+                FrameworkError::from_panic(caught.payload(), format!("building {behavior_name}"));
+            drop(caught);
             // A panicking log is contained so ErrorView substitution
             // proceeds.
             FirstPanic::new().contain(|| {
@@ -265,11 +220,12 @@ fn recover_build(
             },
             view_type,
             LifecycleHook::Build,
-            payload.as_ref(),
+            caught.payload(),
+            caught.location(),
             format!("building {behavior_name}"),
         )
         .with_site(state.site);
-        flui_foundation::panic::discard_payload(payload);
+        drop(caught);
         owner.reactive.end_element_build(element, false);
         // A recovery factory failure retains its existing authority. No
         // successful recovery record is published until it returns a view.
@@ -347,23 +303,8 @@ where
     child
 }
 
-/// [`single_child_views`] for a behavior whose build half may produce no
-/// child, a render object that takes none.
-#[must_use]
-pub(crate) fn optional_child_views(
-    core: &CoreState,
-    child: crate::Child,
-    behavior_name: &'static str,
-) -> crate::view::ChildViews {
-    let child = child
-        .into_inner()
-        .map_or_else(crate::view::ChildViews::none, crate::view::ChildViews::one);
-    finish_child_views(core, behavior_name);
-    child
-}
-
 /// Clears the dirty flag once a build half is complete, and traces it.
-fn finish_child_views(state: &CoreState, behavior_name: &'static str) {
+pub(crate) fn finish_child_views(state: &CoreState, behavior_name: &'static str) {
     state.clear_dirty();
     tracing::debug!("{}::build_into_views completed", behavior_name);
 }
@@ -425,8 +366,8 @@ pub(crate) fn remove_render_object_from_tree(
         // when a parent element unmounts, all descendant render objects must
         // come down with it.
 
-        // Dispose protocol: evict dirty entries, free the slots, and drop the
-        // removed render objects outside the pipeline borrow.
+        // The dirty entries are evicted and the slots freed here; the render objects wait
+        // in the pipeline cell until the frame is out (ADR-0541).
         let _removed = pipeline_owner.remove_render_object(render_id);
         tracing::debug!(
             "{}::on_unmount removed render_id={:?}",

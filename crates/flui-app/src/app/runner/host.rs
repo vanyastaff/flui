@@ -433,6 +433,7 @@ pub(super) fn build_lending_ui_runtime(
     let native = Rc::clone(window.window());
     let ui_runtime = crate::app::ui_runtime::UiRuntime::try_new(window, scale_factor, host)?;
     attach_window_control(&ui_runtime, &native);
+    ui_runtime.set_free_budget(APP_RUNTIME.with(|slot| slot.borrow().free_budget.get()));
     // Before its root mounts, so every window's widgets reach the loop's
     // window table, the first window's included (ADR-0446).
     if let Some(windows) = super::loop_windows() {
@@ -935,6 +936,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 commands.contain(serve_raster_programs);
                 commands.contain(serve_raster_idle_release);
                 commands.contain(super::owner_dispatch::serve_unseen_runtimes);
+                commands.contain(super::owner_dispatch::serve_freeing);
                 commands.contain(super::way_back::serve_way_back);
                 let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
                 super::owner_dispatch::with_owner_callback(|_| {
@@ -1750,9 +1752,10 @@ pub(super) fn install_wake_deadline_hook() {
 
 /// Route the loop's turn deadline to this owner installation's
 /// `AppRuntime::turn_deadline`, on every host: an expiring clipboard entry's
-/// clear (ADR-0363), and on the desktop the owner turns window placements
-/// need, which no frame serves and the main window waiting for its placement
-/// read has none for. A later installation's route answers for itself.
+/// clear (ADR-0363) and the next portion of what left the trees (ADR-0541
+/// §3), and on the desktop the owner turns window placements need, which no
+/// frame serves and the main window waiting for its placement read has none
+/// for. A later installation's route answers for itself.
 fn install_turn_deadline_route() {
     let installed = APP_RUNTIME.with(|slot| slot.borrow().owner_install_generation);
     route_turn_deadline(move || {
@@ -2048,6 +2051,9 @@ impl Drop for OwnerHostClearGuard {
             if runtime.owner_install_generation == self.expected_generation {
                 // The thread's next loop may run on another clock.
                 runtime.background_pace = super::BackgroundPace::default();
+                runtime.freeing_turn = super::FreeingTurn::default();
+                // Nor under another budget (`HeadlessRun`).
+                runtime.free_budget = std::cell::Cell::default();
                 (
                     runtime.owner_platform.take(),
                     runtime.owner_turn_wake.take(),

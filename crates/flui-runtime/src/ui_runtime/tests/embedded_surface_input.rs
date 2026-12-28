@@ -607,7 +607,10 @@ pub(crate) fn ending_a_surfaces_input_asks_for_a_frame_and_raises_a_handler_pani
         );
         let presentation = ui_runtime.presentations.get(id).expect("installed");
         assert_eq!(presentation.gestures().active_pointer_count(), 0);
-        assert_eq!(presentation.shows_surface(embedded), !release);
+        assert_eq!(
+            presentation.shows_surface(InputSurface::Embedded(embedded)),
+            !release
+        );
     }
 }
 

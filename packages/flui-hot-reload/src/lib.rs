@@ -193,7 +193,8 @@ pub use flui_sdk::hooks::{PluginFrameError, PluginPipeline};
 /// `dlopen`ed image, so this writes to logcat on Android and to stderr
 /// elsewhere. Each render object whose paint panicked in the frame, which the
 /// scene shows as a filled box (ADR-0478), is written there too, once per
-/// failure streak. `#[doc(hidden)]`, never named outside this crate's own
+/// failure streak, as is the first destructor of what the frame removed that panicked.
+/// `#[doc(hidden)]`, never named outside this crate's own
 /// macros.
 #[cfg(feature = "app-plugin")]
 #[doc(hidden)]
@@ -219,6 +220,19 @@ pub fn __private_draw_frame(pipeline: &mut PluginPipeline, width: f64, height: f
             "PluginPipeline: {} more render objects panicked during paint",
             taken.unreported
         ));
+    }
+    if let Some(panic) = pipeline.take_destructor_panic() {
+        entry::report(&format!(
+            "PluginPipeline: the destructor of a removed {} panicked: {}",
+            panic.destroyed,
+            panic.payload_text.as_deref().unwrap_or("<no text>"),
+        ));
+        if panic.unreported > 0 {
+            entry::report(&format!(
+                "PluginPipeline: {} more destructors panicked",
+                panic.unreported
+            ));
+        }
     }
     scene
 }

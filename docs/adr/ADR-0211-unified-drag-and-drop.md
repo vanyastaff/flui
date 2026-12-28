@@ -14,6 +14,8 @@
   12's type only: `TransferActions` is the contract's own flag set, not a `bitflags` type,
   because a Stable signature names no upstream type outside ADR-0089 §2; `COPY`, `MOVE`, `LINK`
   and the set algebra stay.
+- **Superseded-by:** [ADR-0446](ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md), decision 4's `WindowPolicy::Shared`
+  sentence: windows share state through an app-scope signal graph (ADR-0266 §5).
 - **Related:** [ADR-0312](ADR-0312-drag-and-drop-owns-the-transfer-transport-and-the-clipboard-stays-plain-text.md)
   (the transport these sessions run on, which states this record's concurrent offers, OS-only
   `DragDropEvent` and Web target in its §2 and §5),

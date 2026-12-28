@@ -340,7 +340,11 @@ pub fn cupertino_app_page_pops_on_an_edge_swipe() {
         .borrow()
         .clone()
         .expect("the home page is mounted under the Router");
-    assert_eq!(router.current(), Screen::Next, "the pushed page settled");
+    assert_eq!(
+        router.current(),
+        Some(Screen::Next),
+        "the pushed page settled"
+    );
 
     // The drag starts on the window's leading edge, where no element's
     // centre is.
@@ -359,7 +363,7 @@ pub fn cupertino_app_page_pops_on_an_edge_swipe() {
     drop(t.settle());
     assert_eq!(
         router.current(),
-        Screen::Home,
+        Some(Screen::Home),
         "a drag from the leading edge past half way pops the page"
     );
     assert!(

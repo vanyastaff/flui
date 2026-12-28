@@ -220,6 +220,8 @@ objc2-app-kit = { workspace = true, features = [
     "NSRunningApplication",
     "NSView",
     "NSWindow",
+    # The window of a popup, which never becomes key.
+    "NSPanel",
     "NSResponder",
     "NSEvent",
     "NSAccessibility",
@@ -227,6 +229,9 @@ objc2-app-kit = { workspace = true, features = [
     "NSScreen",
     "NSPasteboard",
     "NSGraphics",
+    # The menu bar of standard menus (ADR-0535).
+    "NSMenu",
+    "NSMenuItem",
     "NSCursor",
     # A cursor of the application's image: its pixels in a bitmap
     # representation of an image.
@@ -457,6 +462,8 @@ x11rb = { workspace = true, optional = true, features = [
     "dri3",
     # The server's screen saver, suspended for a window that keeps its screen on.
     "screensaver",
+    # Which part of a popup takes a press: its page, and not its shadow.
+    "shape",
 ] }
 # libxkbcommon and libxkbcommon-x11, loaded at run time:
 # the keymap, the keyboard state and compose, which both Linux hosts read

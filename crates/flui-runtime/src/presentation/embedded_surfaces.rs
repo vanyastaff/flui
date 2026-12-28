@@ -27,10 +27,7 @@ impl PresentationState {
     pub(crate) fn embed_surface(&self, root: RenderId) -> Result<InputSurface, EmbedSurfaceError> {
         self.check_surface_root(root)?;
         let surface = self.gestures.embed_surface()?;
-        let InputSurface::Embedded(id) = surface else {
-            unreachable!("BUG: the gesture binding mints only embedded surfaces")
-        };
-        self.embedded_roots.borrow_mut().insert(id, root);
+        self.surface_roots.borrow_mut().insert(surface, root);
         Ok(surface)
     }
 
@@ -45,11 +42,15 @@ impl PresentationState {
         surface: EmbeddedSurfaceId,
         root: RenderId,
     ) -> Result<(), EmbedSurfaceError> {
-        if !self.shows_surface(surface) {
+        if !self.shows_surface(InputSurface::Embedded(surface)) {
             return Err(EmbedSurfaceError::UnboundSurface(surface));
         }
         self.check_surface_root(root)?;
-        if let Some(bound) = self.embedded_roots.borrow_mut().get_mut(&surface) {
+        if let Some(bound) = self
+            .surface_roots
+            .borrow_mut()
+            .get_mut(&InputSurface::Embedded(surface))
+        {
             *bound = root;
         }
         Ok(())
@@ -60,12 +61,16 @@ impl PresentationState {
     /// caller then ends what the surface had open
     /// ([`Self::end_surface_input`]).
     pub(crate) fn release_surface(&self, surface: EmbeddedSurfaceId) -> bool {
-        self.embedded_roots.borrow_mut().remove(&surface).is_some()
+        self.surface_roots
+            .borrow_mut()
+            .remove(&InputSurface::Embedded(surface))
+            .is_some()
     }
 
-    /// Whether `surface` shows a subtree of this presentation's tree.
-    pub(crate) fn shows_surface(&self, surface: EmbeddedSurfaceId) -> bool {
-        self.embedded_roots.borrow().contains_key(&surface)
+    /// Whether `surface`, embedded in the window or a popup of it, shows a subtree of this
+    /// presentation's tree.
+    pub(crate) fn shows_surface(&self, surface: InputSurface) -> bool {
+        self.surface_roots.borrow().contains_key(&surface)
     }
 
     /// End what `surface` had open once it stops showing the subtree its input
@@ -109,10 +114,10 @@ impl PresentationState {
     ) -> ViewHitTest {
         match surface {
             InputSurface::Window => self.renderer().hit_test(result, position, query),
-            InputSurface::Embedded(id) => {
+            InputSurface::Embedded(_) | InputSurface::Popup(_) => {
                 // Copied out before the walk: a render object's hit test may
                 // rebind or release a surface.
-                let root = self.embedded_roots.borrow().get(&id).copied();
+                let root = self.surface_roots.borrow().get(&surface).copied();
                 match root {
                     Some(root) => self.renderer().hit_test_from(result, root, position, query),
                     None => ViewHitTest::Answered { panic: None },
@@ -128,10 +133,10 @@ impl PresentationState {
         surface: InputSurface,
         marks: &mut EnclosingMarks,
     ) -> ViewHitTest {
-        let InputSurface::Embedded(id) = surface else {
+        if surface == InputSurface::Window {
             return ViewHitTest::Answered { panic: None };
-        };
-        let root = self.embedded_roots.borrow().get(&id).copied();
+        }
+        let root = self.surface_roots.borrow().get(&surface).copied();
         match root {
             Some(root) => self.renderer().enclosing_marks(root, marks),
             None => ViewHitTest::Answered { panic: None },

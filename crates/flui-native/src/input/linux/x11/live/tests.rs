@@ -47,6 +47,23 @@ impl WindowHandler for ResetsTheCursor {
     fn surface_changed(&self, _change: SurfaceChange) {}
 
     fn back_requested(&self) {}
+    fn location_requested(&self, _: String) {}
+    fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
+
+    fn popup_input(
+        &self,
+        _: flui_foundation::PopupId,
+        _: flui_platform::PlatformInput,
+    ) -> flui_platform::DispatchEventResult {
+        flui_platform::DispatchEventResult::default()
+    }
+    fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+    fn popup_surface_changed(
+        &self,
+        _: flui_foundation::PopupId,
+        _: flui_platform::popup::PopupSurfaceChange,
+    ) {
+    }
 }
 
 impl Drop for ResetsTheCursor {
@@ -288,6 +305,23 @@ impl WindowHandler for KeysHeard {
     fn surface_changed(&self, _change: SurfaceChange) {}
 
     fn back_requested(&self) {}
+    fn location_requested(&self, _: String) {}
+    fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
+
+    fn popup_input(
+        &self,
+        _: flui_foundation::PopupId,
+        _: flui_platform::PlatformInput,
+    ) -> flui_platform::DispatchEventResult {
+        flui_platform::DispatchEventResult::default()
+    }
+    fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+    fn popup_surface_changed(
+        &self,
+        _: flui_foundation::PopupId,
+        _: flui_platform::popup::PopupSurfaceChange,
+    ) {
+    }
 }
 
 /// A key an input method forwards reaches its window as the key it made,

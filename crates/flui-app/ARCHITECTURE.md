@@ -266,6 +266,20 @@ the dispatch layer moves there too.
   (`OwnerHostClearGuard`), never in the thread's teardown, where wgpu's own
   thread-locals are gone. `two_windows_draw_on_one_device` and `native_linux`
   exercise it.
+- **A popup's input waits with its window's.** `WindowRoutes` holds what a window and its popups report
+  before the route is there in one queue, and hands each input on with the popup that reported it, which
+  the runner addresses as `InputSurface::Popup` (ADR-0536 §6).
+  `a_press_on_a_popup_chooses_the_item_under_it` exercises it.
+- **A popup is drawn on its own surface, after its window.** The host hands the surface over through
+  `WindowHandler::popup_surface_changed`, and `RasterHost` keeps a slot for it beside its window's
+  (`raster_host/popup_slots.rs`, ADR-0536 §5). The page is drawn from the scene the window last sent,
+  kept for as long as it shows a popup, so a surface that comes late needs no frame of the window's.
+  What becomes of the page's frame never changes the window's verdict: one that was not shown is
+  drawn again on a pace of its own, and one a panic or a lost device took waits for its next change or
+  the new device. The slot follows its window's visibility, display colour and latency. It lets go of
+  the surface before the call that releases it
+  returns, a raster thread waited for (an inline executor that met the host turning does when the turn
+  ends, as for a window), and before its window's slot goes.
 - **A run reads time from its own clock.** `AppRuntime::clock` is a `ClockSource`, the system's
   or the `ManualClock` `HeadlessRun::start_on_clock` installs, and the runner's deadlines, its UI
   runtimes, the placement host, clipboard expiries and the raster executors read it
@@ -281,10 +295,14 @@ the dispatch layer moves there too.
   No other turn of the executor draws a tick, so a frame with a
   scene of its own draws once, and the host paces the tracks at the display's rate.
   Each window's settle and pump take `RasterSender::take_track_settled` for its
-  slot and hand it to `UiRuntime::settle_tracks` (`RasterSlot::settle_tracks`), with no borrow
+  slot and hand it to `UiRuntime::settle_tracks` (`RasterSlot::settle_picture`), with no borrow
   of the host held; the hooks' first panic is resumed with the wake's or the frame's own. They take
   `RasterSender::take_tracks_cut` there too, and where a slot is hidden, and repaint a window whose
-  tracks were cut on their way: a hidden one once it is seen.
+  tracks were cut on their way: a hidden one once it is seen. `RasterSender::take_redraw_owed` they
+  answer with `UiRuntime::redraw_primary_scene`: the picture lacks glyphs that the next draw of
+  the same scene has (ADR-0511 §2), or a list waits to be drawn again after a panic (ADR-0540 §2).
+  Such a panic, of a frame that was shown, is reported as a failed frame's is
+  (`RasterHost::take_frame_panics`) and refuses no frame.
 - **The platform owns a window's surface.** Android and iOS take a window's
   native surface away (`TerminateWindow`, a backgrounded scene) and give it
   back; desktop platforms never do. The runner reports both to
@@ -614,7 +632,8 @@ run with nothing borrowed.
 - **The owner's turns come from the turn deadline (ADR-0343 §1).**
   `AppRuntime::turn_deadline` answers `AppHandler::turn_deadline` with the
   placements' next due instant and the main window's read bound (and, on every
-  host, the next expiring clipboard entry's clear, below); every host
+  host, the next expiring clipboard entry's clear, below, and the next portion
+  of what left the trees); every host
   gives the owner a turn at it, with or without a window open, and asks no
   window for a frame. The answer may be past: a held write's
   `last_attempt + interval` is, when the change arrives after the interval
@@ -623,6 +642,10 @@ run with nothing borrowed.
   never arms an instant not later than the last turn it served. Work ready now
   is no deadline: a storage answer wakes the owner itself, and a close carried
   over asks for a turn (`PlacementShared::ask_turn`).
+  What left the trees is freed behind the input (ADR-0541 §3): `serve_freeing`
+  frees a portion and plans the next turn at one instant after it
+  (`FreeingTurn`), a pace later where another operation is under way (a modal
+  loop of the system inside a runtime's own code) and nothing can be freed.
   Placement adds nothing to the frame deadline. A change made outside an owner
   turn (a window's report, a close, a display change, a window queued for its
   read) that moves the deadline asks for a turn

@@ -33,6 +33,7 @@ fn fonts() -> FontCollection {
 fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
     ParagraphSpec {
         spans,
+        inline_boxes: &[],
         default_style: None,
         font_size: 16.0,
         font_weight_adjustment: 0,

@@ -8,7 +8,7 @@ use std::any::TypeId;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_view::navigation::{RouteParseError, RoutePath};
 use flui_widgets::__derive::Nest;
-use flui_widgets::{Nested, Routable};
+use flui_widgets::{Nested, ResultType, Routable};
 use proptest::prelude::*;
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -1016,4 +1016,181 @@ fn two_nests_of_one_child_type_round_trip() {
     assert_eq!(admin_site.prefix(&admin), Some(location("/admin")));
     assert_eq!(me_site.prefix(&admin), None);
     assert!(AccountRoute::Home.__nest_site().is_none());
+}
+
+#[test]
+fn a_variant_returns_what_it_declares_and_a_nest_what_its_child_does() {
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Outer {
+        #[route("/")]
+        Home,
+        #[route("/pick/:id", returns = Vec<String>)]
+        Pick { id: u32 },
+        #[nest("/pane")]
+        Pane(Nested<Pane>),
+        #[nest("/org/:org")]
+        Org { org: u32, pane: Nested<Pane> },
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Pane {
+        #[route("/", returns = u8,)]
+        Index,
+        #[route("/plain")]
+        Plain,
+    }
+    let unit = ResultType::of::<()>();
+    for (route, returns) in [
+        (Outer::Home, unit),
+        (Outer::Pick { id: 1 }, ResultType::of::<Vec<String>>()),
+        (
+            Outer::Pane(Nested::new(Pane::Index)),
+            ResultType::of::<u8>(),
+        ),
+        (Outer::Pane(Nested::new(Pane::Plain)), unit),
+        (
+            Outer::Org {
+                org: 1,
+                pane: Nested::new(Pane::Index),
+            },
+            ResultType::of::<u8>(),
+        ),
+    ] {
+        assert_eq!(route.result_type(), returns, "{route:?}");
+        assert_eq!(Outer::from_path(&route.to_path()), Ok(route));
+    }
+    assert_eq!(TestRoute::Home.result_type(), unit, "none declared");
+    assert_ne!(ResultType::of::<u8>(), unit);
+}
+
+#[test]
+fn nest_prefix_respects_segment_boundaries() {
+    // A `#[nest("/me")]` prefix must match `/me` and `/me/...`, never a
+    // sibling segment sharing the same string prefix (remix-run/react-router#7529).
+    for non_matching in ["/me-extra", "/me2", "/admin2", "/admin-panel/colour/red"] {
+        assert_eq!(
+            AccountRoute::parse(non_matching),
+            Err(RouteParseError::NoMatch {
+                path: location(non_matching),
+            }),
+            "{non_matching} must not match a #[nest] prefix without a segment boundary"
+        );
+    }
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum AuthFlowRoute {
+    #[route("/")]
+    Home,
+    #[route("/note/:id")]
+    Note { id: u32 },
+    #[route("/login", root)]
+    Login,
+    #[route("/login/reset")]
+    LoginReset,
+}
+
+#[test]
+fn root_route_opens_without_home_in_its_back_stack() {
+    assert_eq!(
+        AuthFlowRoute::back_stack(&location("/login")),
+        Ok(vec![AuthFlowRoute::Login]),
+        "a `root` route must not synthesize `/` beneath it"
+    );
+    assert_eq!(
+        AuthFlowRoute::back_stack(&location("/login/reset")),
+        Ok(vec![AuthFlowRoute::Login, AuthFlowRoute::LoginReset]),
+        "a descendant of a `root` route truncates ancestors below the root"
+    );
+    assert_eq!(
+        AuthFlowRoute::back_stack(&location("/note/5")),
+        Ok(vec![AuthFlowRoute::Home, AuthFlowRoute::Note { id: 5 }]),
+        "non-root routes still synthesize their prefix back-stack"
+    );
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum RedirectBackStackRoute {
+    #[route("/")]
+    Home,
+    #[route("/settings")]
+    Settings,
+    #[route("/settings/profile")]
+    #[redirect("/profile")]
+    Profile,
+    #[route("/a/b")]
+    #[redirect("/a")]
+    Ab,
+    #[route("/a/b/c")]
+    Abc,
+}
+
+#[test]
+fn redirect_back_stack_uses_canonical_ancestors_and_avoids_duplicates() {
+    assert_eq!(
+        RedirectBackStackRoute::back_stack(&location("/profile")),
+        Ok(vec![
+            RedirectBackStackRoute::Home,
+            RedirectBackStackRoute::Settings,
+            RedirectBackStackRoute::Profile,
+        ]),
+        "redirected path synthesizes ancestors from its canonical route"
+    );
+    assert_eq!(
+        RedirectBackStackRoute::back_stack(&location("/a/b")),
+        Ok(vec![
+            RedirectBackStackRoute::Home,
+            RedirectBackStackRoute::Ab,
+        ]),
+        "redirect prefix resolving to the target route must not duplicate it"
+    );
+    assert_eq!(
+        RedirectBackStackRoute::back_stack(&location("/a/b/c")),
+        Ok(vec![
+            RedirectBackStackRoute::Home,
+            RedirectBackStackRoute::Ab,
+            RedirectBackStackRoute::Abc,
+        ]),
+        "consecutive prefixes resolving to one route via redirect must not duplicate it"
+    );
+}
+
+macro_rules! define_macro_routes {
+    ($opt_ty:ty, $vec_ty:ty, $nest_ty:ty) => {
+        #[derive(Routable, Debug, Clone, PartialEq)]
+        enum MacroExpandedRoute {
+            #[route("/", r#root)]
+            Home,
+            #[route("/search")]
+            Search {
+                #[query]
+                q: $opt_ty,
+            },
+            #[route("/files/:..rest")]
+            Files { rest: $vec_ty },
+            #[nest("/sub")]
+            Sub($nest_ty),
+        }
+    };
+}
+
+define_macro_routes!(Option<String>, Vec<String>, Nested<SettingsRoute>);
+
+#[test]
+fn macro_rules_type_groups_and_raw_options_derive_cleanly() {
+    assert_eq!(
+        MacroExpandedRoute::parse("/search?q=rust"),
+        Ok(MacroExpandedRoute::Search {
+            q: Some("rust".to_owned()),
+        })
+    );
+    assert_eq!(
+        MacroExpandedRoute::parse("/files/a/b"),
+        Ok(MacroExpandedRoute::Files {
+            rest: vec!["a".to_owned(), "b".to_owned()],
+        })
+    );
+    assert_eq!(
+        MacroExpandedRoute::parse("/sub/privacy"),
+        Ok(MacroExpandedRoute::Sub(Nested::new(SettingsRoute::Privacy)))
+    );
 }

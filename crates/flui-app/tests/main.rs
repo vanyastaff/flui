@@ -64,6 +64,15 @@ mod runner_close;
 #[path = "runner_unseen.rs"]
 mod runner_unseen;
 
+// The same kit, with a budget of one value for what left a window's trees.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "runner_freeing.rs"]
+mod runner_freeing;
+
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
@@ -74,6 +83,10 @@ fn runner_unseen() {
     run_table(
         "runner_unseen",
         &[
+            (
+                "runner_freeing::what_left_a_window_is_freed_between_its_frames",
+                runner_freeing::what_left_a_window_is_freed_between_its_frames as fn(),
+            ),
             (
                 "runner_unseen::a_timer_goes_on_in_a_window_nobody_sees",
                 runner_unseen::a_timer_goes_on_in_a_window_nobody_sees as fn(),
@@ -164,6 +177,15 @@ mod headless_storage;
 ))]
 #[path = "native_window.rs"]
 mod native_window;
+
+// The reports of a window's popups, through the same headless kit.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "popups.rs"]
+mod popups;
 
 #[cfg(all(
     feature = "native",

@@ -1,10 +1,9 @@
 //! Readback evidence that a gradient honours the blend mode its paint carries.
 //!
-//! Gradients are instanced, not tessellated, so they never reach
-//! `add_tessellated_with_key` and the blend funnel that keys the shape path's
-//! pipelines by mode. Every Porter-Duff mode a caller set used to fall through
-//! to gradient pipelines built with a constant `ALPHA_BLENDING` — accepted,
-//! carried on the paint, and dropped.
+//! Gradients are instances, not triangles, so they never reach
+//! `add_tessellated_with_key`, which keys the shape path's pipelines by mode: a
+//! gradient pipeline picks its blend state on its own, and one built with a
+//! constant `ALPHA_BLENDING` would drop the mode without a word.
 //!
 //! The gradient is a CONSTANT colour in every oracle that asserts a blended
 //! byte, so the value under test is the blender's, not `interpolateGradient`'s —

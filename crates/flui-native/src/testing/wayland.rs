@@ -112,6 +112,15 @@ pub fn present(window: &dyn HostWindow) -> bool {
         .is_some_and(WaylandWindow::present_blank)
 }
 
+/// [`present`] on the surface of popup `popup` of `window`, as a renderer that was told of the
+/// surface draws the page; `false` while it was told of none.
+#[must_use]
+pub fn present_popup(window: &dyn HostWindow, popup: flui_foundation::PopupId) -> bool {
+    (window as &dyn Any)
+        .downcast_ref::<WaylandWindow>()
+        .is_some_and(|window| window.present_blank_popup(popup))
+}
+
 /// What the compositor sent a Wayland window, as the protocol carried it:
 /// nothing here went through the window's own decoding, so a test that reads
 /// it checks the window's snapshot against the compositor, not against

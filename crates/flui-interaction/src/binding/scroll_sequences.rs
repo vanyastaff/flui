@@ -219,10 +219,16 @@ impl ScrollSequences {
         }
     }
 
-    /// Release every latch. The records own no user code.
-    pub(super) fn drain(&self) {
-        drop(self.latches.take());
+    /// Release every latch, returning any open scroll-fed contacts so their
+    /// proxy targets are unregistered from the interaction lane.
+    #[must_use]
+    pub(super) fn drain(&self) -> Vec<ScrollContact> {
+        let latches = self.latches.take();
         self.momentum_dropped.take();
+        latches
+            .into_values()
+            .filter_map(|sequence| sequence.contact.take())
+            .collect()
     }
 }
 

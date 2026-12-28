@@ -93,6 +93,7 @@ fn shape(text_ctx: &mut TextContext, text: &str) -> Arc<ShapedParagraph> {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: FONT_SIZE,
                 max_width: Some(WIDTH as f32 - 32.0),

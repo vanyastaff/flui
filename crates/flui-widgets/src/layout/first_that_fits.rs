@@ -36,12 +36,18 @@ use crate::support::generic_render_view_element;
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_objects::FitAxes;
+/// # use flui_widgets::FirstThatFits;
+/// # let _ = {
 /// FirstThatFits::new((
 ///     Row::new((Text::new("Reply to all"), Text::new("Forward"), Text::new("Archive"))),
 ///     Row::new((Text::new("Reply"), Text::new("More"))),
 /// ))
 /// .axes(FitAxes::Horizontal)
+/// # };
 /// ```
 #[derive(Clone)]
 pub struct FirstThatFits<C = Vec<BoxedView>> {

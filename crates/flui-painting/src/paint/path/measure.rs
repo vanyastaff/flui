@@ -147,7 +147,16 @@ impl ContourMeasure {
 fn segment_unit_tangent(curve: kurbo::PathSeg, t: f64) -> Vec2<f64> {
     let raw = match curve {
         kurbo::PathSeg::Line(line) => line.p1 - line.p0,
-        kurbo::PathSeg::Quad(quad) => quad.deriv().eval(t).to_vec2(),
+        kurbo::PathSeg::Quad(quad) => {
+            let d = quad.deriv().eval(t).to_vec2();
+            if d.hypot() > 1e-12 {
+                d
+            } else {
+                // The control point stands on the end `t` names, and the curve leaves that end
+                // along the chord.
+                quad.p2 - quad.p0
+            }
+        }
         kurbo::PathSeg::Cubic(cubic) => {
             let d = cubic.deriv().eval(t).to_vec2();
             if d.hypot() > 1e-12 {

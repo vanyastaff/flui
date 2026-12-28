@@ -16,7 +16,8 @@ The report of `tools/preflight.sh` at the head the review reads (AGENTS.md, "Bef
 with the author's answer under each line: why each edited expectation was wrong, what each name
 still named becomes, and whether each surviving or uncovered mutant is a missing test (added) or
 an equivalent mutant. A fix after a review adds the report of `tools/preflight.sh --since <that
-head>`.
+head>`. Once the review ends, the report's `### Review record` names the readers, the rounds and
+the output tokens the reads cost.
 
 ## Review
 

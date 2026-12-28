@@ -303,6 +303,10 @@ fn theme_and_color_resolution() {
             "theme::readers under one context share one resolution",
             theme::readers_under_one_context_share_one_resolution,
         ),
+        (
+            "theme::local cupertino theme is captured by popup opened from page handle",
+            theme::local_cupertino_theme_is_captured_by_popup_opened_from_page_handle,
+        ),
     ]);
 }
 

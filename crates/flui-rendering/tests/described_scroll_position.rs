@@ -133,8 +133,10 @@ fn scrolled(position: &ScrollPosition) -> FrameRun {
                     .label("node")
                     // Tight, so that the viewport lays out and nothing above it does.
                     .child(
-                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(10.0, 10.0))))
-                            .child(box_node(viewport).label("viewport")),
+                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                            10.0, 10.0,
+                        ))))
+                        .child(box_node(viewport).label("viewport")),
                     ),
             )
             .child(box_node(SemanticsContainer::default().with_boundary())),

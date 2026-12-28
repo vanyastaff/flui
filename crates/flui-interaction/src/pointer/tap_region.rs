@@ -318,6 +318,7 @@ impl TapRegionRegistry {
                 // A member whose state is gone, unmounted by an earlier callback, is skipped.
                 if let Some(cell) = cell.upgrade() {
                     let _: Option<()> = first.contain(|| cell.deliver(&event, *side));
+                    let _: Option<()> = first.contain(|| drop(cell));
                 }
             }
         }
@@ -337,6 +338,9 @@ impl TapRegionRegistry {
             .into_iter()
             .filter_map(|(_, cell)| {
                 let cell = cell.upgrade()?;
+                if !cell.is_live(scopes) {
+                    return None;
+                }
                 let group = cell.group();
                 let inside = cell.render_id().is_some_and(is_inside);
                 Some((cell, group, inside))
@@ -349,7 +353,6 @@ impl TapRegionRegistry {
             .collect();
         regions
             .into_iter()
-            .filter(|(cell, _, _)| cell.is_live(scopes))
             .map(|(cell, group, inside)| {
                 let side = if inside || inside_groups.contains(&group) {
                     TapSide::Inside
@@ -414,6 +417,9 @@ pub enum DownHit {
     /// The tree could not be read: its layout is withdrawn or a frame phase holds it. A down
     /// answered so reaches no region.
     Unanswered,
+    /// The path of a contact a scroll feeds (ADR-0251 §2). It is a press on nothing, inside a
+    /// region or outside it, so no region hears of it and none takes a hold on it.
+    ScrollFed(HitTestResult),
     /// The tree was walked.
     Answered {
         /// The hit path, leaf first.
@@ -439,11 +445,29 @@ impl DownHit {
         }
     }
 
-    /// The path, empty for an unanswered walk.
-    pub(crate) fn into_path(self) -> HitTestResult {
+    /// The path, empty for an unanswered walk, retiring any enclosing metadata
+    /// entries individually into `first`.
+    pub(crate) fn into_path_retiring(self, first: &mut FirstPanic) -> HitTestResult {
         match self {
             Self::Unanswered => HitTestResult::new(),
-            Self::Answered { path, .. } => path,
+            Self::ScrollFed(path) => path,
+            Self::Answered {
+                path, enclosing, ..
+            } => {
+                Self::retire_enclosing_metadata(enclosing, first);
+                path
+            }
+        }
+    }
+
+    /// Retire each enclosing hit-metadata entry individually under `first` so two
+    /// panicking payloads never double-panic abort.
+    pub(crate) fn retire_enclosing_metadata(
+        enclosing: SmallVec<[(RenderId, HitMetadata); 2]>,
+        first: &mut FirstPanic,
+    ) {
+        for (_, metadata) in enclosing {
+            let _: Option<()> = first.contain(|| drop(metadata));
         }
     }
 }
@@ -458,6 +482,7 @@ impl std::fmt::Debug for DownHit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unanswered => f.write_str("Unanswered"),
+            Self::ScrollFed(path) => f.debug_tuple("ScrollFed").field(&path.len()).finish(),
             Self::Answered {
                 path,
                 enclosing,

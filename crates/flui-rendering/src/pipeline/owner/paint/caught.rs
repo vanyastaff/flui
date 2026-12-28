@@ -68,6 +68,7 @@ impl CaughtPaints {
         caught: CaughtPanic,
     ) {
         let payload_text = caught.text().map(Box::<str>::from);
+        let panic_location = caught.location().cloned();
         // The payload's destructor is user code; it runs contained as the panic drops.
         drop(caught);
         if self.status.insert(id, PassPaint::Caught) == Some(PassPaint::Caught) {
@@ -91,6 +92,7 @@ impl CaughtPaints {
                 site,
                 payload_text,
                 internal_invariant,
+                panic_location,
                 context: owner.tree_context(id),
             });
         } else {

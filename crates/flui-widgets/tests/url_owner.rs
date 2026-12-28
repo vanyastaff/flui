@@ -20,7 +20,7 @@ use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationOp, NavigationRefused, RouteParseError};
 use flui_view::navigation::{OpenDeclarations, OpenUrlRefused, OpenedUrl};
 use flui_widgets::prelude::*;
-use flui_widgets::{AnimatedBuilder, PopScope, SizedBox, Stack};
+use flui_widgets::{AnimatedBuilder, PopOutcome, PopScope, Restore, SizedBox, Stack};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -455,7 +455,9 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
                         let invoked = Rc::clone(&invoked);
                         PopScope::new(page)
                             .can_pop(false)
-                            .on_pop_invoked(move |_ctx, did_pop| invoked.borrow_mut().push(did_pop))
+                            .on_pop_invoked(move |_ctx, pop| {
+                                invoked.borrow_mut().push(pop.outcome());
+                            })
                             .into_view()
                             .boxed()
                     }
@@ -477,7 +479,7 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
     assert_eq!(stack(&captured), [AppRoute::Home, AppRoute::Note { id: 1 }]);
     assert_eq!(
         *invoked.borrow(),
-        [false],
+        [PopOutcome::Refused],
         "the scope heard the refused pop"
     );
 }
@@ -988,6 +990,43 @@ pub(crate) fn a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame() {
     );
 }
 
+/// A link that launches the application replaces a restored stack; one no
+/// route matches is reported, and the restored stack opens.
+pub(crate) fn a_cold_url_replaces_a_restored_stack() {
+    let restored = [AppRoute::Home, AppRoute::Note { id: 9 }];
+    for (url, opened, reported) in [
+        (
+            "myapp:///note/3",
+            [AppRoute::Home, AppRoute::Note { id: 3 }],
+            vec![],
+        ),
+        ("myapp:///nowhere", restored.clone(), vec![path("/nowhere")]),
+    ] {
+        let mut host = declaring_host();
+        let window = host.primary_window();
+        assert_eq!(host.open_url(window, url), Ok(()));
+        let captured = Captured::default();
+        let built = Built::default();
+        let unknown = Rc::new(RefCell::new(Vec::new()));
+        let hook = {
+            let unknown = Rc::clone(&unknown);
+            move |path: &RoutePath| unknown.borrow_mut().push(path.clone())
+        };
+        host.attach(
+            &recording_router(AppRoute::Home, &captured, &built)
+                .restore(Restore::new(restored.to_vec()))
+                .on_unknown(hook),
+        )
+        .expect("a fresh window");
+        settle(&mut host);
+
+        assert_eq!(stack(&captured), opened, "{url}");
+        assert_eq!(*unknown.borrow(), reported, "{url}");
+        let restored_is_built = built.borrow().contains(&AppRoute::Note { id: 9 });
+        assert_eq!(restored_is_built, opened == restored, "{url}");
+    }
+}
+
 pub(crate) fn a_cold_url_no_router_took_is_dropped_after_the_first_frame() {
     let mut host = declaring_host();
     let window = host.primary_window();
@@ -1073,8 +1112,8 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
                                 let root_invoked = Rc::clone(&root_invoked);
                                 PopScope::new(SizedBox::new(10.0, 10.0))
                                     .can_pop(root_can_pop.get())
-                                    .on_pop_invoked(move |_ctx, did_pop| {
-                                        root_invoked.borrow_mut().push(did_pop);
+                                    .on_pop_invoked(move |_ctx, pop| {
+                                        root_invoked.borrow_mut().push(pop.outcome());
                                     })
                                     .into_view()
                                     .boxed()
@@ -1093,8 +1132,8 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
 
     assert_eq!(
         host.window().system_navigation_state(),
-        SystemNavigationState::new(false, Some("/".to_owned())),
-        "unguarded root page reports handles_back = false and root location"
+        SystemNavigationState::with_stack(false, Some("/".to_owned()), vec!["/".to_owned()]),
+        "unguarded root page reports handles_back = false, root location, and stack"
     );
     assert!(
         !host.simulate_system_back(window),
@@ -1104,8 +1143,12 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
     assert_eq!(host.navigate(window, push("/note/7")), Ok(()));
     assert_eq!(
         host.window().system_navigation_state(),
-        SystemNavigationState::new(true, Some("/note/7".to_owned())),
-        "pushed page updates handles_back and location synchronously"
+        SystemNavigationState::with_stack(
+            true,
+            Some("/note/7".to_owned()),
+            vec!["/".to_owned(), "/note/7".to_owned()]
+        ),
+        "pushed page updates handles_back, location, and stack synchronously"
     );
 
     assert!(
@@ -1116,7 +1159,7 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
     assert_eq!(stack(&captured), [AppRoute::Home]);
     assert_eq!(
         host.window().system_navigation_state(),
-        SystemNavigationState::new(false, Some("/".to_owned()))
+        SystemNavigationState::with_stack(false, Some("/".to_owned()), vec!["/".to_owned()])
     );
 
     // Guard the root page with PopScope(can_pop: false) without ever pressing Tab.
@@ -1125,7 +1168,7 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
     settle(&mut host);
     assert_eq!(
         host.window().system_navigation_state(),
-        SystemNavigationState::new(true, Some("/".to_owned())),
+        SystemNavigationState::with_stack(true, Some("/".to_owned()), vec!["/".to_owned()]),
         "root PopScope(can_pop: false) reports handles_back = true"
     );
     assert!(
@@ -1134,5 +1177,465 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
     );
     settle(&mut host);
     assert_eq!(stack(&captured), [AppRoute::Home]);
-    assert_eq!(*root_invoked.borrow(), [false]);
+    assert_eq!(*root_invoked.borrow(), [PopOutcome::Refused]);
+}
+
+/// Multi-entry web history seam (ADR-0546): `SystemNavigationState` publishes
+/// the full flat `stack`, `simulate_system_location` applies `Go` and notifies
+/// `RouterHandle` listeners (`Dioxus#1657`), and a guard refusal still resyncs
+/// `SystemNavigationState` so the browser rolls back.
+pub(crate) fn system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal() {
+    use flui_foundation::Listenable;
+    use flui_widgets::Guard;
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let captured: Captured<AppRoute> = Captured::default();
+    let captured_p = Rc::clone(&captured);
+
+    let app = Router::new(
+        AppRoute::Home,
+        move |_route: &AppRoute, ctx: &dyn BuildContext| {
+            *captured_p.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            SizedBox::new(10.0, 10.0).boxed()
+        },
+    )
+    .guard(|nav| match nav.to() {
+        AppRoute::Note { id: 99 } => Guard::Refuse,
+        _ => Guard::Allow,
+    });
+    host.attach(&app).expect("attach router");
+    settle(&mut host);
+
+    let handle = captured.borrow().clone().expect("router handle");
+    let listener_hits = Rc::new(Cell::new(0usize));
+    let hits_clone = Rc::clone(&listener_hits);
+    let _sub = handle.listen(Rc::new(move || {
+        hits_clone.set(hits_clone.get() + 1);
+    }));
+
+    // Initial state publishes stack `["/"]`.
+    let nav_state = host.window().system_navigation_state();
+    assert_eq!(nav_state.stack, vec!["/".to_owned()]);
+    assert!(!nav_state.handles_back);
+
+    // Simulated browser Forward / history jump to `/note/7` applies `Go`, updates
+    // `SystemNavigationState::stack` to `["/", "/note/7"]`, and notifies listeners.
+    assert_eq!(host.simulate_system_location(window, "/note/7"), Ok(()));
+    settle(&mut host);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 7 }]
+    );
+    assert!(
+        listener_hits.get() >= 1,
+        "RouterHandle Listenable must fire on browser location traversal (Dioxus#1657)"
+    );
+    let nav_state = host.window().system_navigation_state();
+    assert_eq!(nav_state.stack, vec!["/".to_owned(), "/note/7".to_owned()]);
+    assert!(nav_state.handles_back);
+
+    // Guard-refused traversal returns `Refused`, keeps the published stack
+    // intact, and delivers a fresh resync to the host so a browser adapter rolls back.
+    let deliveries_before_refusal = host.window().system_navigation_delivery_count();
+    assert_eq!(
+        host.simulate_system_location(window, "/note/99"),
+        Err(NavigationRefused::Refused(
+            RoutePath::parse("/note/99").unwrap()
+        ))
+    );
+    assert!(
+        host.window().system_navigation_delivery_count() > deliveries_before_refusal,
+        "guard refusal must push a fresh SystemNavigationState delivery to resync the host"
+    );
+    settle(&mut host);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 7 }]
+    );
+    let nav_state = host.window().system_navigation_state();
+    assert_eq!(nav_state.stack, vec!["/".to_owned(), "/note/7".to_owned()]);
+
+    // Oversized location strings above `OpenedUrl::MAX_LEN` are rejected before
+    // parsing and still resync the host.
+    let deliveries_before_oversized = host.window().system_navigation_delivery_count();
+    let oversized = format!("/{}", "a".repeat(OpenedUrl::MAX_LEN));
+    assert_eq!(
+        host.simulate_system_location(window, &oversized),
+        Err(NavigationRefused::NoMatch(RoutePath::root()))
+    );
+    assert!(host.window().system_navigation_delivery_count() > deliveries_before_oversized);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 7 }]
+    );
+}
+
+/// Live predictive-back gesture (ADR-0547): `Started` + `Progressed(p)` scrubs
+/// the top `TransitionRoute`'s animation to `1.0 - p`, `Cancelled` restores it
+/// to `1.0` without popping, `Committed` pops cleanly, and a `PopScope(can_pop: false)`
+/// refuses scrubbing and still hears `PopOutcome::Refused` on commit.
+pub(crate) fn predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope()
+{
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+    use flui_widgets::{PopOutcome, PopScope};
+
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let captured: Captured<AppRoute> = Captured::default();
+    let captured_p = Rc::clone(&captured);
+    let last_anim: Rc<RefCell<Option<flui_widgets::RouteAnimation>>> = Rc::default();
+    let last_anim_t = Rc::clone(&last_anim);
+    let veto_note = Rc::new(Cell::new(false));
+    let veto_p = Rc::clone(&veto_note);
+    let refused_count = Rc::new(Cell::new(0usize));
+    let refused_p = Rc::clone(&refused_count);
+
+    let app = Router::new(
+        AppRoute::Home,
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *captured_p.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            match route {
+                AppRoute::Note { id: 2 } => {
+                    let refused_p = Rc::clone(&refused_p);
+                    PopScope::new(SizedBox::new(10.0, 10.0))
+                        .can_pop(!veto_p.get())
+                        .on_pop_invoked(move |_ctx, pop| {
+                            if pop.outcome() == PopOutcome::Refused {
+                                refused_p.set(refused_p.get() + 1);
+                            }
+                        })
+                        .boxed()
+                }
+                _ => SizedBox::new(10.0, 10.0).boxed(),
+            }
+        },
+    )
+    .transitions(move |_ctx, anim, _secondary, child| {
+        *last_anim_t.borrow_mut() = Some(anim.clone());
+        child
+    });
+
+    host.attach(&app).expect("attach router");
+    settle(&mut host);
+
+    let handle = captured.borrow().clone().expect("router handle");
+    handle.push(AppRoute::Note { id: 1 }).expect("push note 1");
+    settle(&mut host);
+    let anim = last_anim.borrow().clone().expect("note 1 animation");
+    assert!((anim.value() - 1.0).abs() < 1e-6);
+
+    // 1. Start + Progress(0.4) -> animation scrubs live to 0.6.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 200.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            progress: 0.4,
+            edge: BackGestureEdge::Left,
+            touch_x: 80.0,
+            touch_y: 200.0,
+        }
+    ));
+    assert!(
+        (anim.value() - 0.6).abs() < 1e-4,
+        "predictive progress 0.4 must scrub route animation to 0.6, got {}",
+        anim.value()
+    );
+
+    // 2. Cancelled -> restores animation to 1.0 and keeps Note(1) on stack.
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Cancelled));
+    settle(&mut host);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 1 }]
+    );
+    assert!((anim.value() - 1.0).abs() < 1e-4);
+
+    // 3. Start + Progress(0.75) + Committed -> pops Note(1) back to Home.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Right,
+            touch_x: 400.0,
+            touch_y: 200.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            progress: 0.75,
+            edge: BackGestureEdge::Right,
+            touch_x: 100.0,
+            touch_y: 200.0,
+        }
+    ));
+    assert!((anim.value() - 0.25).abs() < 1e-4);
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(handle.stack(), vec![AppRoute::Home]);
+
+    // 4. PopScope(can_pop: false) refuses scrubbing on Started, and Committed
+    //    falls back to handle_system_back so PopScope hears `Refused`.
+    veto_note.set(true);
+    handle
+        .push(AppRoute::Note { id: 2 })
+        .expect("push vetoed note 2");
+    settle(&mut host);
+    let anim2 = last_anim.borrow().clone().expect("note 2 animation");
+    assert!(!host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 200.0,
+        }
+    ));
+    assert!(!host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            progress: 0.5,
+            edge: BackGestureEdge::Left,
+            touch_x: 100.0,
+            touch_y: 200.0,
+        }
+    ));
+    assert!(
+        (anim2.value() - 1.0).abs() < 1e-6,
+        "vetoed route must not scrub off-screen"
+    );
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 2 }]
+    );
+    assert_eq!(refused_count.get(), 1);
+}
+
+/// Predictive-back hardening (ADR-0547):
+/// - Unbalanced `Progressed`/`Cancelled` without `Started` are rejected at the
+///   runtime seam;
+/// - Pushing a new route mid-gesture supersedes the gesture so `Committed`
+///   restores the previous route's animation without popping the newer route;
+/// - An inner nested `Outlet` whose top route has `PopScope(can_pop: false)`
+///   stops the search instead of falling through and scrubbing the outer shell.
+pub(crate) fn predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events() {
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+    use flui_widgets::{Nested, Outlet, PopScope};
+
+    // Part 1: Unbalanced events + mid-gesture push superseding the scrubbed route.
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let captured: Captured<AppRoute> = Captured::default();
+    let captured_p = Rc::clone(&captured);
+    let anims: Rc<RefCell<Vec<flui_widgets::RouteAnimation>>> = Rc::default();
+    let anims_t = Rc::clone(&anims);
+
+    let app = Router::new(
+        AppRoute::Home,
+        move |_route: &AppRoute, ctx: &dyn BuildContext| {
+            *captured_p.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            SizedBox::new(10.0, 10.0).boxed()
+        },
+    )
+    .transitions(move |_ctx, anim, _secondary, child| {
+        let mut list = anims_t.borrow_mut();
+        if !list.iter().any(|existing| Rc::ptr_eq(existing, anim)) {
+            list.push(anim.clone());
+        }
+        child
+    });
+    host.attach(&app).expect("attach router");
+    settle(&mut host);
+
+    let handle = captured.borrow().clone().expect("router handle");
+    handle.push(AppRoute::Note { id: 1 }).expect("push note 1");
+    settle(&mut host);
+    let anim1 = anims.borrow().last().cloned().expect("note 1 animation");
+
+    // Unbalanced Progressed and Cancelled before Started return false.
+    assert!(!host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            progress: 0.4,
+            edge: BackGestureEdge::Left,
+            touch_x: 40.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(!host.simulate_back_gesture(window, BackGestureEvent::Cancelled));
+    assert!((anim1.value() - 1.0).abs() < 1e-6);
+
+    // Start + scrub Note(1), then push Note(2) mid-gesture.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            progress: 0.5,
+            edge: BackGestureEdge::Left,
+            touch_x: 100.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!((anim1.value() - 0.5).abs() < 1e-4);
+
+    handle.push(AppRoute::Note { id: 2 }).expect("push note 2");
+    settle(&mut host);
+
+    // An extra Progressed frame after the push must mark the gesture Superseded
+    // (restoring Note(1) to 1.0) rather than dropping state to Idle.
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.6,
+            touch_x: 120.0,
+            touch_y: 100.0,
+        }
+    ));
+    // Committed must return true (no fallback pop of Note(2)), leave Note(2) on
+    // top, and settle Note(1)'s animation back to 1.0.
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(
+        handle.stack(),
+        vec![
+            AppRoute::Home,
+            AppRoute::Note { id: 1 },
+            AppRoute::Note { id: 2 },
+        ],
+        "a superseded predictive-back commit after Progressed must not pop the newly pushed route"
+    );
+    assert!(
+        (anim1.value() - 1.0).abs() < 1e-4,
+        "superseded route animation must settle back to 1.0, got {}",
+        anim1.value()
+    );
+
+    // Part 1b: Transitioning to Detached mid-gesture (without any further
+    // BackGestureEvent) must synthesize Cancelled, settle the route back to
+    // 1.0, and allow a fresh predictive-back gesture after returning to Running.
+    let anim2 = anims.borrow().last().cloned().expect("note 2 animation");
+    assert!((anim2.value() - 1.0).abs() < 1e-4);
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Progressed {
+            edge: BackGestureEdge::Left,
+            progress: 0.4,
+            touch_x: 80.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!((anim2.value() - 0.6).abs() < 1e-4);
+    host.set_window_execution(window, flui_platform::WindowExecutionState::Detached);
+    host.set_window_execution(window, flui_platform::WindowExecutionState::Running);
+    settle(&mut host);
+    assert!(
+        (anim2.value() - 1.0).abs() < 1e-4,
+        "Detached mid-gesture must synthesize Cancelled and settle animation back to 1.0, got {}",
+        anim2.value()
+    );
+    assert!(host.simulate_back_gesture(
+        window,
+        BackGestureEvent::Started {
+            edge: BackGestureEdge::Left,
+            touch_x: 0.0,
+            touch_y: 100.0,
+        }
+    ));
+    assert!(host.simulate_back_gesture(window, BackGestureEvent::Committed));
+    settle(&mut host);
+    assert_eq!(
+        handle.stack(),
+        vec![AppRoute::Home, AppRoute::Note { id: 1 }],
+        "a fresh predictive-back gesture after Detached -> Running must work cleanly"
+    );
+
+    // Part 2: Nested Outlet with inner PopScope(can_pop: false) must not fall
+    // through and scrub the outer shell page.
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Inner {
+        #[route("/")]
+        Index,
+        #[route("/edit")]
+        Edit,
+    }
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Outer {
+        #[route("/")]
+        Home,
+        #[nest("/docs")]
+        Docs(Nested<Inner>),
+    }
+
+    let mut host2 = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window2 = host2.primary_window();
+    let outer_handle: Captured<Outer> = Captured::default();
+    let outer_p = Rc::clone(&outer_handle);
+    let shell_anim: Rc<RefCell<Option<flui_widgets::RouteAnimation>>> = Rc::default();
+    let shell_anim_t = Rc::clone(&shell_anim);
+
+    let nested_app = Router::new(Outer::Home, move |route: &Outer, ctx| {
+        *outer_p.borrow_mut() = Router::<Outer>::of(ctx).ok();
+        match route {
+            Outer::Home => SizedBox::new(10.0, 10.0).boxed(),
+            Outer::Docs(_) => Outlet::<Inner>::new(|sub: &Inner, _ctx| match sub {
+                Inner::Index => SizedBox::new(10.0, 10.0).boxed(),
+                Inner::Edit => PopScope::new(SizedBox::new(10.0, 10.0))
+                    .can_pop(false)
+                    .boxed(),
+            })
+            .boxed(),
+        }
+    })
+    .transitions(move |_ctx, anim, _secondary, child| {
+        *shell_anim_t.borrow_mut() = Some(anim.clone());
+        child
+    });
+    host2.attach(&nested_app).expect("attach nested router");
+    settle(&mut host2);
+
+    let outer = outer_handle.borrow().clone().expect("outer handle");
+    outer.go("/docs/edit").expect("go /docs/edit");
+    settle(&mut host2);
+    let outer_anim = shell_anim.borrow().clone().expect("shell animation");
+    assert!((outer_anim.value() - 1.0).abs() < 1e-6);
+
+    assert!(
+        !host2.simulate_back_gesture(
+            window2,
+            BackGestureEvent::Started {
+                edge: BackGestureEdge::Left,
+                touch_x: 0.0,
+                touch_y: 100.0,
+            }
+        ),
+        "inner PopScope veto must stop predictive-back search rather than scrubbing outer shell"
+    );
+    assert!(
+        (outer_anim.value() - 1.0).abs() < 1e-6,
+        "outer shell animation must remain untouched at 1.0"
+    );
 }

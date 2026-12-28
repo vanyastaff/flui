@@ -252,7 +252,7 @@ impl<D> std::ops::BitOrAssign for FieldMask<D> {
 /// per field. Whole-type dependents (`depend_on`) still rebuild on any change.
 ///
 /// [`BuildContextExt::depend_on_field`]: crate::BuildContextExt::depend_on_field
-pub trait InheritedData: Clone + 'static {
+pub trait InheritedData: Sized + 'static {
     /// The fields whose values differ between `self` and `other`.
     fn field_mask_diff(&self, other: &Self) -> FieldMask<Self>;
 }
@@ -264,14 +264,16 @@ pub trait InheritedData: Clone + 'static {
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use flui_view::{BoxedView, BuildContext, InheritedView, IntoView};
+/// ```rust
+/// use flui_painting::styling::Color;
+/// use flui_view::{BoxedView, BuildContext, BuildContextExt, InheritedView, IntoView};
 ///
 /// #[derive(Clone)]
 /// struct Theme {
 ///     primary_color: Color,
 /// }
 ///
+/// #[derive(Clone)]
 /// struct ThemeProvider {
 ///     theme: Theme,
 ///     child: BoxedView,
@@ -293,10 +295,11 @@ pub trait InheritedData: Clone + 'static {
 ///     }
 /// }
 ///
-/// // Usage in a descendant:
-/// fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-///     let theme = ctx.depend_on::<ThemeProvider>().unwrap();
-///     Container::new().color(theme.primary_color)
+/// flui_view::impl_inherited_view!(ThemeProvider);
+///
+/// // Usage in a descendant's build: the descendant rebuilds when the color changes.
+/// fn primary_color(ctx: &dyn BuildContext) -> Option<Color> {
+///     ctx.depend_on::<ThemeProvider, _>(|provider| provider.theme.primary_color)
 /// }
 /// ```
 #[diagnostic::on_unimplemented(
@@ -306,7 +309,7 @@ pub trait InheritedData: Clone + 'static {
 )]
 pub trait InheritedView: Clone + 'static + Sized {
     /// The data type this InheritedView provides.
-    type Data: Clone + 'static;
+    type Data: 'static;
 
     /// Get the data to provide to descendants.
     fn data(&self) -> &Self::Data;

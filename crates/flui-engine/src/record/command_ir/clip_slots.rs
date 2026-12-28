@@ -18,9 +18,6 @@ impl DrawSegment {
             DrawRun::EllipticalRect(range) => self.elliptical_rect_batch.instances[range.clone()]
                 .iter()
                 .all(|draw| draw.clip_id != 0),
-            DrawRun::Circle(range) => self.circle_batch.instances[range.clone()]
-                .iter()
-                .all(|draw| draw.clip_id != 0),
             DrawRun::Arc(range) => self.arc_batch.instances[range.clone()]
                 .iter()
                 .all(|draw| draw.clip_id != 0),
@@ -70,7 +67,7 @@ impl DrawSegment {
     pub(crate) fn uncut_held_draws(&mut self, drawn: &mut Vec<PixelBox>) {
         for at in 0..self.runs.len() {
             let run = &self.runs[at];
-            if run.clip.form_through(self.attachment_to_root) != ClipForm::Slot {
+            if run.clip.form() != ClipForm::Slot {
                 continue;
             }
             let kind = run.kind.clone();
@@ -110,7 +107,6 @@ impl DrawSegment {
         let id = match run {
             DrawRun::Rect(_) => self.rect_batch.instances.get(first)?.clip_id,
             DrawRun::EllipticalRect(_) => self.elliptical_rect_batch.instances.get(first)?.clip_id,
-            DrawRun::Circle(_) => self.circle_batch.instances.get(first)?.clip_id,
             DrawRun::Arc(_) => self.arc_batch.instances.get(first)?.clip_id,
             DrawRun::Shadow(_) => self.shadow_batch.instances.get(first)?.clip_id(),
             DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => {
@@ -147,11 +143,6 @@ impl DrawSegment {
             DrawRun::EllipticalRect(_) => {
                 let draws = &mut self.elliptical_rect_batch.instances[range];
                 each(draws, held, |draw| draw.clip_id = 0);
-            }
-            DrawRun::Circle(_) => {
-                each(&mut self.circle_batch.instances[range], held, |draw| {
-                    draw.clip_id = 0;
-                });
             }
             DrawRun::Arc(_) => each(&mut self.arc_batch.instances[range], held, |draw| {
                 draw.clip_id = 0;
@@ -211,7 +202,6 @@ const fn has_a_box_a_draw(run: &DrawRun) -> bool {
     match run {
         DrawRun::Rect(_)
         | DrawRun::EllipticalRect(_)
-        | DrawRun::Circle(_)
         | DrawRun::Arc(_)
         | DrawRun::Shadow(_)
         | DrawRun::CachedImage(_)

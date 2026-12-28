@@ -2,12 +2,14 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-25: §1 plans the passes of a scene where it compiled a graph for it
+  ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §1)
 - **Superseded-by:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   for §3 only (instances in a per-instance vertex buffer, bind groups kept across frames)
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the raster executor that drives the painter), [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   (what crosses a thread), [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
-  (the scene's own `RenderGraph`), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
+  (3D scenes as commands of a canvas), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (the frame graph and its declaration-order schedule)
 - **Sources:** wgpu 30 `CommandEncoder::finish` (wgpu-core `command/mod.rs`, `encode_commands`:
   validation, barriers and HAL encoding run in `finish`, on the calling thread);
@@ -48,7 +50,7 @@ zero-allocation recording, or ADR-0323's rule that a job owns what it reads?
 
 1. Keep recording in place in the frame's one encoder.
 2. Record each top-level scene on a worker thread into its own command buffer, placed by a split
-   of the frame's encoder; the scene keeps its own graph (Bevy's parallel node recording).
+   of the frame's encoder; the scene plans its own passes (Bevy's parallel node recording).
 3. Move the scene onto the frame graph first and record every graph pass on a pool of threads.
 4. Record the scene's opaque draws into a `RenderBundle` once and replay it each frame (WebGPU
    render bundles; Metal's indirect command buffers).
@@ -64,8 +66,8 @@ Chosen option: 2, with the bind group cost removed from the recording itself.
 `FrameEncoder` holds an ordered list of finished buffers (`FrameCommands`, at most four inline).
 `split` finishes what has been recorded and continues in a fresh encoder; `insert` places a
 buffer at a position a split returned. Before the walk, `GpuReplay::prepare_scenes_ahead`
-prepares each top-level `Scene3d` on the replaying thread (live surfaces rasterized, graph
-compiled, meshes resident, uniforms written, attachments sized, timestamp slots taken) into a
+prepares each top-level `Scene3d` on the replaying thread (live surfaces rasterized, passes
+planned, meshes resident, uniforms written, attachments taken, timestamp slots taken) into a
 `Scene3dRecording` of owned handle clones and dispatches it. Then it splits. After the walk,
 `join_scenes_ahead` splits again, so the walk's own `finish` runs while the worker still records,
 and inserts each scene's buffer after the first split, in draw order. A frame with one scene
@@ -138,8 +140,8 @@ triple of material views. `GpuWork` counts are unchanged: each draw still sets i
 
 ### 2. A worker per painter, buffers placed by splits
 
-- Good, because order is the submission's, which the GPU guarantees, and the scene's own graph
-  keeps its culling and `StoreOp` synthesis unchanged.
+- Good, because order is the submission's, which the GPU guarantees, and the scene's own passes
+  keep their order and their loads and stores.
 - Good, because a job owns clones of `Send + Sync` handles (ADR-0323 §2 `job`, `worker-result`).
 - Bad, because a frame with scenes submits up to four buffers instead of one.
 

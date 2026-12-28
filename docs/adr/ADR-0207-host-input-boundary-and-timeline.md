@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-10-13)
 - **Date:** 2026-10-13
+- **Superseded-by:** [ADR-0535](ADR-0535-a-macos-application-has-the-standard-menus-and-its-content-hears-a-key-before-them.md)
+  for §7 only (AppKit's key equivalents: the default of a key that waits for the running callback waits with it)
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md) (owner-affine runtimes, the
   runtime-local FIFO), [ADR-0082](ADR-0082-platform-api-contract-crate.md) (§4: callbacks lose
   `Send`), [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md),
@@ -83,7 +85,8 @@ gestures on its UI thread; the ones that scroll off-thread make chaining declara
    once exhausted. Events, gesture details, the scroll channel (which mints none of its own), DnD
    sessions, recordings and observers carry it; a haptic request carries it only as optional
    diagnostic context (`None` outside dispatch, ADR-0210), so programmatic haptics mint nothing.
-5. **`InputSurface`.** A window or an embedded surface is the routing and recording root. Pointer
+5. **`InputSurface`.** A window, a surface embedded in it or a popup of it (ADR-0536 §6) is the
+   routing and recording root. Pointer
    sequences, capture, hover, coalescing and latch are keyed by `(InputSurface, DeviceId)` from
    their first implementation, never by a process-wide "current pointer". The set is closed (no
    `#[non_exhaustive]`): a new kind of routing root changes every owner keyed by it and the

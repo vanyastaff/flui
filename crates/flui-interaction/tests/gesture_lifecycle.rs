@@ -30,8 +30,8 @@ use flui_interaction::{
     binding::GestureBinding,
     gesture::{
         DoubleTapGestureRecognizer, DragAxis, DragGestureRecognizer, GestureEndReason,
-        GestureRecognizer, LongPressGestureRecognizer, MultiDragAxis, MultiDragEndDetails,
-        MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails,
+        GestureRecognizer, HoldGestureRecognizer, LongPressGestureRecognizer, MultiDragAxis,
+        MultiDragEndDetails, MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails,
         MultiTapGestureRecognizer, ScaleGestureRecognizer, TapAndDragGestureRecognizer,
         TapGestureRecognizer,
     },
@@ -477,6 +477,78 @@ fn assert_drag_terminal_callback_admits_the_next_contact_once(started: bool) {
         Some(&(GestureEndReason::Completed, at(340.0, 30.0)))
     );
     assert!(arena.is_empty());
+}
+
+/// A second press another member already owns, such as a hold on moving content, ends the double
+/// tap that waited for it, and the next double tap is heard.
+///
+/// Red-check: leave the attempt waiting when the arena refuses its second Down, and no later press
+/// is taken.
+fn a_refused_second_press_ends_the_double_tap_that_waited() {
+    let mut lane = Lane::new();
+    let hold = HoldGestureRecognizer::builder(lane.arena.clone()).build();
+    let (moving, taken) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (gate, takes) = (Rc::clone(&moving), Rc::clone(&taken));
+    let member = Rc::clone(&hold);
+    lane.binding
+        .pointer_router()
+        .add_global_handler(Rc::new(move |event| {
+            let dispatch = PointerDispatch::at_root(event);
+            if !matches!(event, PointerEvent::Down(_)) {
+                member.handle_event(dispatch);
+            } else if gate.get() {
+                takes.set(true);
+                member.add_pointer(dispatch);
+            }
+        }));
+    let (doubles, cancels) = (counter(), counter());
+    let (d, c) = (Rc::clone(&doubles), Rc::clone(&cancels));
+    let failing = Rc::new(Cell::new(false));
+    let fails = Rc::clone(&failing);
+    let double_tap = DoubleTapGestureRecognizer::builder(lane.arena.clone())
+        .on_double_tap(move |_| d.set(d.get() + 1))
+        .on_double_tap_cancel(move |_| {
+            c.set(c.get() + 1);
+            assert!(!fails.get(), "cancel failed");
+        })
+        .build();
+    lane.join(&double_tap);
+    let (touch, spot) = (PointerKind::Touch, at(10.0, 10.0));
+
+    click(&lane, id(2), spot, touch);
+    lane.frames(80);
+    moving.set(true);
+    click(&lane, id(3), spot, touch);
+    moving.set(false);
+    assert!(taken.get(), "premise: the hold took that press");
+    assert_eq!((doubles.get(), cancels.get()), (0, 1));
+    assert!(lane.arena.is_empty(), "nothing of the first press is held");
+
+    let double = |first: u64| {
+        for pointer in [first, first + 1] {
+            click(&lane, id(pointer), spot, touch);
+            lane.frames(80);
+        }
+    };
+    double(4);
+    assert_eq!((doubles.get(), cancels.get()), (1, 1));
+
+    // The callback that hears it may panic: its failure is the press's, and the attempt still ends.
+    lane.frames(600);
+    click(&lane, id(6), spot, touch);
+    lane.frames(80);
+    moving.set(true);
+    failing.set(true);
+    let press = down(id(7), spot, touch);
+    let failure = catch_unwind(AssertUnwindSafe(|| lane.send(&press)));
+    moving.set(false);
+    failing.set(false);
+    let failure = failure.expect_err("the cancel callback's failure");
+    assert_eq!(failure.downcast_ref::<&str>(), Some(&"cancel failed"));
+    lane.send(&up(id(7), spot, touch));
+    double(8);
+    assert_eq!((doubles.get(), cancels.get()), (2, 2));
+    assert!(lane.arena.is_empty());
 }
 
 fn other_finger_does_not_complete_a_double_tap_contact() {
@@ -1577,6 +1649,10 @@ fn gesture_lifecycle_matrix() {
             second_finger_leaves_a_long_press_alone,
         ),
         (
+            "a_refused_second_press_ends_the_double_tap_that_waited",
+            a_refused_second_press_ends_the_double_tap_that_waited,
+        ),
+        (
             "other_finger_does_not_complete_a_double_tap_contact",
             other_finger_does_not_complete_a_double_tap_contact,
         ),
@@ -1681,6 +1757,22 @@ fn gesture_lifecycle_matrix() {
             arena_ownership::a_swept_earlier_generation_keeps_the_next_contacts_successors,
         ),
         (
+            "a_waiting_fallback_wins_once_its_preferred_member_is_gone",
+            arena_ownership::a_waiting_fallback_wins_once_its_preferred_member_is_gone,
+        ),
+        (
+            "a_successor_votes_until_its_contact_is_handed_off",
+            arena_ownership::a_successor_votes_until_its_contact_is_handed_off,
+        ),
+        (
+            "a_close_ends_the_contact_a_successor_waits_for",
+            arena_ownership::a_close_ends_the_contact_a_successor_waits_for,
+        ),
+        (
+            "hover_freezes_under_a_drag_a_long_press_handed_over",
+            arena_ownership::hover_freezes_under_a_drag_a_long_press_handed_over,
+        ),
+        (
             "sequenced_successor_fails_with_its_hold",
             arena_ownership::sequenced_successor_fails_with_its_hold,
         ),
@@ -1719,6 +1811,14 @@ fn gesture_lifecycle_matrix() {
         (
             "a_hold_tracks_its_contact_before_beaten_members_hear",
             arena_ownership::a_hold_tracks_its_contact_before_beaten_members_hear,
+        ),
+        (
+            "a_viewer_leaves_a_list_the_drag_along_its_axis",
+            arena_ownership::a_viewer_leaves_a_list_the_drag_along_its_axis,
+        ),
+        (
+            "a_viewer_takes_a_pinch_over_two_lists",
+            arena_ownership::a_viewer_takes_a_pinch_over_two_lists,
         ),
         (
             "an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact",

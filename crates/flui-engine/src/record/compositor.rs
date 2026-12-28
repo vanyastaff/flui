@@ -95,6 +95,8 @@ pub(crate) enum RestoreOutcome {
     /// had no content) and its mode keeps the destination under a transparent
     /// source.  The painter restores draw-record state but emits nothing.
     Empty {
+        /// The layer's own segment, which recorded nothing and goes back to the pool.
+        offscreen_final_segment: Box<DrawSegment>,
         /// Parent segment saved before `save_layer` — splice back into `current_segment`.
         saved_segment: Box<DrawSegment>,
         /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
@@ -367,6 +369,7 @@ impl LayerCompositor {
             && !saved.composite.reaches_past_its_content()
         {
             return RestoreOutcome::Empty {
+                offscreen_final_segment,
                 saved_segment: saved.saved_segment,
                 saved_draw_order: saved.saved_draw_order,
             };

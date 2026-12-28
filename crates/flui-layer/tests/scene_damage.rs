@@ -2940,14 +2940,13 @@ pub(crate) fn an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares() 
     }
 }
 
-/// The renderer blurs a shadow as wide along both axes of the surface as the transform stretches
-/// the longer one. Under a transform that squeezes one axis the shadow reaches past its box
-/// along that axis by as much as along the other, and a repaint, a move and a cull take it so,
-/// whether the transform stands in the content of the shadow or above its boundary, and through
-/// a clip between the two.
+/// A shadow's blur is scaled with its box, so a transform that squeezes one axis squeezes its reach
+/// along it: a repaint, a move and a cull take the pixels it reaches there and none further,
+/// whether the transform stands in the content of the shadow or above its boundary, and through a
+/// clip between the two.
 ///
-/// Fails against bounds grown by the blur in the shadow's own space and mapped after.
-pub(crate) fn a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both() {
+/// Fails against a reach taken by the longer axis, which meets the pixels further out.
+pub(crate) fn a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box() {
     let blurred = |version: ContentVersion| {
         let mut canvas = Canvas::new();
         let blur = MaskFilter::blur(BlurStyle::Normal, 5.0).expect("a positive sigma");
@@ -2961,9 +2960,10 @@ pub(crate) fn a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both()
             0.0, 0.0, 800.0, 9000.0,
         )))
     };
-    // The box shows from 100 to 200 on the surface, and the blur ten pixels above and below it.
-    let above = Rect::from_ltrb(140.0, 90.0, 150.0, 91.0);
-    let below = Rect::from_ltrb(140.0, 209.0, 150.0, 210.0);
+    // The box shows from 100 to 200 on the surface, and the blur a pixel and a half past it.
+    let above = Rect::from_ltrb(140.0, 98.75, 150.0, 99.0);
+    let below = Rect::from_ltrb(140.0, 201.0, 150.0, 201.25);
+    let past = Rect::from_ltrb(140.0, 90.0, 150.0, 91.0);
     for (named, around, inside) in [
         ("over its boundary", vec![squeezed()], vec![]),
         ("in its content", vec![], vec![squeezed()]),
@@ -3012,6 +3012,10 @@ pub(crate) fn a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both()
                 "{named}: a cull of {pixel:?} keeps the shadow"
             );
         }
+        assert!(
+            !subtree_meets(owner.current(), past, holder),
+            "{named}: a cull of {past:?} leaves the boundary"
+        );
         let version = owner.writer().next_content_version().expect("a version");
         owner.writer().push(publish(holder, shadow(version)));
         owner.apply(SURFACE).expect("the shadow repaints");
@@ -3029,6 +3033,13 @@ pub(crate) fn a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both()
                     "{named}: {how} damages {pixel:?}: {damage:?}"
                 );
             }
+            let past = DamageRect::try_covering(past, SURFACE.size)
+                .expect("finite")
+                .expect("on the surface");
+            assert!(
+                !covered(&damage, past),
+                "{named}: {how} leaves {past:?}: {damage:?}"
+            );
         }
     }
 }
@@ -3220,6 +3231,49 @@ pub(crate) fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
         covered(&damage, covering(199.25, 29.5, 211.25, 41.5)),
         "the placement it comes to: {damage:?}"
     );
+}
+
+/// A popup's subtree is on a surface of its own: neither its arrival nor a repaint inside it
+/// damages the window, by the patch or by the tree diff (ADR-0536 §5).
+///
+/// Red-check: give `Layer::Popup` no link, or have the differ descend into it.
+pub(crate) fn a_popups_subtree_reaches_nothing_of_its_window() {
+    let page = Rect::from_xywh(100.0, 100.0, 200.0, 150.0);
+    let popup = flui_foundation::IdMint::new().next().expect("an id");
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let mut child = None;
+    writer.push(publish(root, BoundaryContent::builder().finish()));
+    owner.apply(SURFACE).expect("an empty window");
+
+    let mut oracle = Oracle::new();
+    let _ = oracle.diff(owner.current());
+    let mut paint = |arrives: bool| {
+        let mut writer = owner.writer();
+        let child = *child.get_or_insert_with(|| writer.mint_node());
+        let version = writer.next_content_version().expect("a version");
+        let mut leaf = BoundaryContent::builder();
+        leaf.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+        writer.push(publish(child, leaf.finish()));
+        if arrives {
+            let mut top = BoundaryContent::builder();
+            top.push_effect(
+                Effect::from(flui_layer::PopupLayer::new(popup, page)),
+                RenderId::new(1),
+                0,
+            );
+            top.slot(child);
+            top.pop_effect();
+            writer.push(publish(root, top.finish()));
+            writer.push(place(child, 100.0, 100.0));
+        }
+        owner.apply(SURFACE).expect("a child under a popup");
+        (owner.patch_damage(), oracle.diff(owner.current()).0)
+    };
+    let none = (DamageRegion::Unchanged, DamageRegion::Unchanged);
+    assert_eq!(paint(true), none, "the popup opened");
+    assert_eq!(paint(false), none, "its page repainted");
 }
 
 /// A repaint inside a mesh surface damages the whole viewport the scene showing it is drawn

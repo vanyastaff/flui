@@ -144,7 +144,7 @@ fn etagere_atlas_reclaims_slots_preserves_sub_permille_entries_and_batches_sprit
 
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             scene.version(),
             None,
             crate::record::cache::CachePolicy::Enabled,
@@ -359,7 +359,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
     let img_scene = img_sb.build();
     {
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-        crate::layers::walk::record_scene(
+        crate::layers::recorder::record_scene(
             img_scene.version(),
             None,
             crate::record::cache::CachePolicy::Enabled,

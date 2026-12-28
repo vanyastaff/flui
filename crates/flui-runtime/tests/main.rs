@@ -141,12 +141,16 @@ mod close_vetoes;
 mod device_loss;
 #[path = "contracts/display_timing.rs"]
 mod display_timing;
+#[path = "contracts/due_work.rs"]
+mod due_work;
 #[path = "contracts/failed_frame.rs"]
 mod failed_frame;
 #[path = "contracts/frame_rate_demand.rs"]
 mod frame_rate_demand;
 #[path = "contracts/frame_settlement.rs"]
 mod frame_settlement;
+#[path = "contracts/freeing.rs"]
+mod freeing;
 #[path = "contracts/gpu_fault.rs"]
 mod gpu_fault;
 #[path = "contracts/host_capabilities.rs"]

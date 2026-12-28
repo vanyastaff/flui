@@ -21,10 +21,12 @@ use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Locator};
 
-use crate::linux_desktop::{Desktop, app_window, foreign_motion_on, give_keyboard, pointer_to};
+use crate::linux_desktop::{
+    Desktop, app_window, foreign_motion_on, give_keyboard, pointer_to, wait_for_press,
+};
 use crate::scenarios::{self, certify};
 use crate::trees::find;
-use crate::waits::{holds, is_named, shows, started};
+use crate::waits::{contacts_once_ended, holds, is_named, shows, started};
 use flui_testing::scenario::matcher::name;
 
 fn failed(report: &Report) -> Vec<&flui_driver::protocol::report::Check> {
@@ -472,7 +474,7 @@ fn a_foreign_motion_mid_run_ends_it_and_releases_its_button() {
     // The rest of the desktop lives to the end of the test.
     let display = desktop.display;
     let intruder = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
+        wait_for_press(&display);
         foreign_motion_on(&display);
     });
     let mut window = driver.main_window().expect("a window");
@@ -482,19 +484,7 @@ fn a_foreign_motion_mid_run_ends_it_and_releases_its_button() {
         matches!(&outcome, Err(Error::PartlySent { first, .. }) if matches!(**first, Error::InterruptedByUser { .. })),
         "the run ended on the foreign motion: {outcome:?}"
     );
-    let journal = window.journal().expect("the journal");
-    let mouse: Vec<InputKind> = journal
-        .entries
-        .iter()
-        .filter(|entry| entry.device == DeviceClass::Mouse)
-        .map(|entry| entry.kind)
-        .filter(|kind| {
-            matches!(
-                kind,
-                InputKind::PointerDown | InputKind::PointerUp | InputKind::PointerCancel
-            )
-        })
-        .collect();
+    let mouse = contacts_once_ended(&mut driver, DeviceClass::Mouse);
     assert_eq!(mouse.first(), Some(&InputKind::PointerDown), "{mouse:?}");
     assert!(
         matches!(

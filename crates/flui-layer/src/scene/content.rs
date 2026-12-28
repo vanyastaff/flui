@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Rect;
+use flui_foundation::{PopupId, RenderId};
 use flui_painting::paint::Paint;
 use flui_painting::paint::TextureId;
-use flui_painting::{DamageExtent, DisplayList, DrawOp};
+use flui_painting::{DisplayList, DrawOp};
 use smallvec::SmallVec;
 
 use super::geometry::{Reach, Scope};
@@ -67,9 +67,6 @@ pub struct Chunk {
     version: ContentVersion,
     commands: DisplayList,
     bounds: Bounds,
-    /// How far a blur in it reaches, already in `bounds`, equally in every direction of the
-    /// surface ([`Scope::spread`]).
-    spread: f64,
     textures: SmallVec<[TextureId; 1]>,
     reads_destination: bool,
 }
@@ -91,7 +88,6 @@ impl Chunk {
             version,
             commands,
             bounds: Bounds::Finite(Rect::ZERO),
-            spread: 0.0,
             textures: SmallVec::new(),
             reads_destination: false,
         };
@@ -122,7 +118,6 @@ impl Chunk {
     /// so a caller runs this with no borrow held.
     pub(crate) fn empty(&mut self) {
         self.bounds = Bounds::Finite(Rect::ZERO);
-        self.spread = 0.0;
         self.reads_destination = false;
         self.textures.clear();
         self.commands.clear();
@@ -138,10 +133,6 @@ impl Chunk {
     fn measure(&mut self) {
         let commands = &self.commands;
         let extent = commands.damage_extent();
-        self.spread = match extent {
-            Some(DamageExtent::Bounded { spread, .. }) => spread,
-            Some(DamageExtent::Unbounded) | None => 0.0,
-        };
         self.bounds = match extent {
             None => Bounds::Finite(Rect::ZERO),
             Some(extent) => match extent.covering_rect() {
@@ -198,10 +189,7 @@ impl Chunk {
 
     /// What replaying it draws, in the boundary's space.
     pub(crate) fn scope(&self) -> Scope {
-        Scope {
-            spread: self.spread,
-            ..Scope::drawn(Reach::of(self.bounds))
-        }
+        Scope::drawn(Reach::of(self.bounds))
     }
 
     /// The external textures it draws, each once.
@@ -699,6 +687,8 @@ fn children<'s>(
 struct LayerIndexes {
     /// Each link layer, in paint order.
     links: Vec<(LayerLink, LinkRole, EntryIndex)>,
+    /// Each popup layer, by popup, in paint order.
+    popups: Vec<(PopupId, EntryIndex)>,
     /// Each texture layer, by texture, in paint order.
     textures: Vec<(TextureId, EntryIndex)>,
     /// Each effect that reads pixels other than those it draws, in paint
@@ -761,6 +751,7 @@ impl LayerIndexes {
                 Layer::Leader(leader) => {
                     self.links.push((leader.link(), LinkRole::Leader, index));
                 }
+                Layer::Popup(popup) => self.popups.push((popup.id(), index)),
                 Layer::Follower(follower) => {
                     self.links
                         .push((follower.link(), LinkRole::Follower, index));
@@ -780,6 +771,7 @@ impl LayerIndexes {
 
     fn clear(&mut self) {
         self.links.clear();
+        self.popups.clear();
         self.textures.clear();
         self.closures.clear();
         self.tracked.clear();
@@ -790,6 +782,7 @@ impl LayerIndexes {
     /// The room its vectors hold but for the blocks, summed.
     fn room(&self) -> usize {
         self.links.capacity()
+            + self.popups.capacity()
             + self.textures.capacity()
             + self.closures.capacity()
             + self.tracked.capacity()
@@ -947,6 +940,10 @@ impl BoundaryContent {
     /// Whether `other` holds this very stream, its layers aside.
     pub(crate) fn shares_stream(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.stream, &other.stream)
+    }
+
+    pub(crate) fn popups(&self) -> &[(PopupId, EntryIndex)] {
+        &self.indexes.popups
     }
 
     pub(crate) fn links(&self) -> &[(LayerLink, LinkRole, EntryIndex)] {
@@ -1177,12 +1174,13 @@ impl BoundaryContent {
         self.layer_room() > 0 || self.holds_stream()
     }
 
-    /// Whether `other` puts the same entries into the three indexes.
+    /// Whether `other` puts the same entries into the indexes.
     pub(crate) fn same_indexes(&self, other: &Self) -> bool {
         // Chunk and effect textures are compared apart: equal halves are
         // equal lists, and halves that differ only reindex.
         (self.shares_stream(other) || self.stream.chunk_textures == other.stream.chunk_textures)
             && self.indexes.links == other.indexes.links
+            && self.indexes.popups == other.indexes.popups
             && self.indexes.textures == other.indexes.textures
             && self.is_filtered() == other.is_filtered()
             && self.tracks_settle_at().is_some() == other.tracks_settle_at().is_some()

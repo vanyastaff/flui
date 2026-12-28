@@ -283,7 +283,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
         if asks {
             let interval = tracked.cadence.interval();
             let mut caught = FirstPanic::new();
-            let Some(room) = caught.contain(|| backend.tick_has_room(slot.id, interval)) else {
+            let Some(room) =
+                shared.ask_backend(&mut caught, || backend.tick_has_room(slot.id, interval))
+            else {
                 hold_panic(&slot.inbox, caught, first);
                 slot.owe_full(RESET);
                 return Self::cut_tracks(slot, tracked, None, first);
@@ -320,11 +322,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
         );
         let mut caught = FirstPanic::new();
         if asks && unshown {
-            caught.contain(|| backend.tick_not_presented(slot.id));
+            shared.ask_backend(&mut caught, || backend.tick_not_presented(slot.id));
         }
         // The draw's own failure is held first, a later backend call's after it.
         let mut ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
-        ticked.told |= after.is_some() || caught.is_held();
+        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
         if let Some(payload) = after {
             hold(&slot.inbox, SlotFailure::Panicked(payload), first);
         }
@@ -342,15 +344,26 @@ impl<B: RasterBackend> RasterExecutor<B> {
         first: &mut FirstPanic,
     ) -> Ticked {
         let ended = match drawn {
-            Drawn::Shown { outcome, .. } => {
+            Drawn::Shown {
+                outcome,
+                owes_redraw,
+                ..
+            } => {
                 let presented = outcome == PresentOutcome::Presented;
                 let passed_over = slot.shows_tracks(tracked.cadence, at, tracked.settles);
+                let rests = at >= tracked.settles;
                 // A tick that changed nothing on the screen hides no late one before it.
                 if presented {
                     slot.full_redraw = None;
-                    slot.inbox.lock().count_ticks(1, passed_over);
+                    let mut state = slot.inbox.lock();
+                    state.count_ticks(1, passed_over);
+                    // The next tick draws the scene again; the last one asks the owner.
+                    slot.asked_to_redraw.presented(
+                        tracked.frame.scene.version().id(),
+                        owes_redraw.filter(|_| rests),
+                        &mut state.redraw_owed,
+                    );
                 }
-                let rests = at >= tracked.settles;
                 if rests {
                     // The last track rests in what the slot shows now: the ticks end.
                     slot.tracks_rest(tracked.frame.stamp, at, tracked.settles);

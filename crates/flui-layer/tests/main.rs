@@ -31,6 +31,8 @@ mod inspect;
 mod leader_placement;
 #[path = "pending_log.rs"]
 mod pending_log;
+
+mod popup_changes;
 #[path = "region.rs"]
 mod region;
 #[path = "scene.rs"]
@@ -75,6 +77,10 @@ fn annotation_lookup() {
         "annotation_lookup",
         &[
             ("topmost_first", a::topmost_first),
+            (
+                "a_popups_regions_are_not_the_windows",
+                a::a_popups_regions_are_not_the_windows,
+            ),
             (
                 "offsets_and_transforms_map_the_point",
                 a::offsets_and_transforms_map_the_point,
@@ -147,6 +153,10 @@ fn follower_resolution() {
             (
                 "a_cycle_through_leaders_resolves_to_nothing",
                 f::a_cycle_through_leaders_resolves_to_nothing,
+            ),
+            (
+                "hide_ends_at_the_page_of_a_popup",
+                f::hide_ends_at_the_page_of_a_popup,
             ),
             (
                 "hide_follows_the_anchor_through_the_leader_clip",
@@ -313,6 +323,14 @@ fn scene_apply_contract() {
     run_rows(
         "scene_apply_contract",
         &[
+            (
+                "a_popup_view_keeps_a_finite_corner",
+                s::a_popup_view_keeps_a_finite_corner,
+            ),
+            (
+                "a_version_finds_the_page_of_a_popup",
+                s::a_version_finds_the_page_of_a_popup,
+            ),
             (
                 "a_patch_is_empty_until_an_op_is_buffered",
                 s::a_patch_is_empty_until_an_op_is_buffered,
@@ -526,6 +544,34 @@ fn scene_patch_damage() {
                 d::a_motion_flip_damages_the_scope_once,
             ),
             (
+                "a_popups_subtree_reaches_nothing_of_its_window",
+                d::a_popups_subtree_reaches_nothing_of_its_window,
+            ),
+            (
+                "a_page_changes_as_a_recording_leaves_its_effect",
+                popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
+            ),
+            (
+                "a_page_follows_what_moves_it_from_the_window",
+                popup_changes::a_page_follows_what_moves_it_from_the_window,
+            ),
+            (
+                "a_follower_on_a_page_is_found_past_one_that_arrives",
+                popup_changes::a_follower_on_a_page_is_found_past_one_that_arrives,
+            ),
+            (
+                "a_popup_on_the_page_of_another_is_no_part_of_it",
+                popup_changes::a_popup_on_the_page_of_another_is_no_part_of_it,
+            ),
+            (
+                "a_popup_shown_by_another_node_has_another_page",
+                popup_changes::a_popup_shown_by_another_node_has_another_page,
+            ),
+            (
+                "damage_under_a_popup_counts_toward_its_surface",
+                popup_changes::damage_under_a_popup_counts_toward_its_surface,
+            ),
+            (
                 "a_repaint_inside_a_mesh_surface_damages_its_viewport",
                 d::a_repaint_inside_a_mesh_surface_damages_its_viewport,
             ),
@@ -574,8 +620,8 @@ fn scene_patch_damage() {
                 d::an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares,
             ),
             (
-                "a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both",
-                d::a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both,
+                "a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box",
+                d::a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box,
             ),
             (
                 "a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel",
@@ -724,6 +770,10 @@ fn scene_bounds_follow_the_scene() {
             (
                 "a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts",
                 b::a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts,
+            ),
+            (
+                "how_far_a_turned_pixel_stands_is_kept_in_pixels",
+                b::how_far_a_turned_pixel_stands_is_kept_in_pixels,
             ),
             (
                 "an_effect_update_still_holds_its_children",
@@ -1025,6 +1075,14 @@ fn leader_placement() {
         "leader_placement",
         &[
             ("no_clip_on_the_chain", p::no_clip_on_the_chain),
+            (
+                "a_popup_gives_its_page_past_the_clips_above",
+                p::a_popup_gives_its_page_past_the_clips_above,
+            ),
+            (
+                "a_scale_above_a_popup_moves_its_corner_alone",
+                p::a_scale_above_a_popup_moves_its_corner_alone,
+            ),
             (
                 "a_follower_on_the_chain_places_the_leader_and_its_clip",
                 p::a_follower_on_the_chain_places_the_leader_and_its_clip,

@@ -367,3 +367,47 @@ fn a_kept_image_composites_what_its_render_drew() {
         differing.first()
     );
 }
+
+/// An image drawn at one sample because the memory ledger refused the scene's
+/// four is not kept: once there is room the still scene is drawn at four
+/// (ADR-0542 §3).
+///
+/// Red-check: leave `targets.samples() == asked` out of what makes a render
+/// complete in `prepare_scene3d` and the last frame composites the jagged
+/// image of the second.
+#[test]
+fn an_image_drawn_at_fewer_samples_than_asked_is_not_kept() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let size = (64_u32, 48_u32);
+    let turned = Matrix4::rotation_z(0.3);
+    let scene = |samples| {
+        orthographic()
+            .with_msaa_samples(samples)
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::quad(1.0, 1.0),
+                PbrMaterial::from_color(Color::WHITE, 0.9),
+                turned,
+            ))
+    };
+    let still = scene(4);
+    let draw = |scene: &Scene3d| alone(&renderer, scene, size);
+    let jagged = draw(&scene(1));
+    // Four samples of colour and depth are 32 bytes a pixel, past the hard
+    // limit of four budgets of seven; the image is four of them.
+    let pixels = u64::from(size.0 * size.1);
+    renderer
+        .set_memory_budget(Some(7 * pixels))
+        .expect("between captures");
+    for frame in 0..2 {
+        assert!(draw(&still) == jagged, "frame {frame}: drawn at one sample");
+    }
+    renderer.set_memory_budget(None).expect("between captures");
+
+    let before = renderer.context().scene3d_passes_prepared();
+    let smooth = draw(&still);
+    let passes = renderer.context().scene3d_passes_prepared() - before;
+    assert_eq!(passes, 1, "the scene is drawn again");
+    assert!(smooth != jagged, "at four samples");
+}

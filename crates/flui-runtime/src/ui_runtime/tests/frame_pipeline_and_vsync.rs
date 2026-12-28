@@ -200,33 +200,22 @@ pub(crate) fn surface_lost_keeps_needs_redraw_armed_for_a_retry() {
 #[derive(Clone)]
 struct LabelledLeafView;
 
-impl flui_view::RenderView for LabelledLeafView {
+impl flui_view::ConfiguredView for LabelledLeafView {
     type Protocol = flui_rendering::protocol::BoxProtocol;
-    type RenderObject = flui_objects::RenderSemanticsAnnotations;
+    type Render = flui_objects::RenderSemanticsAnnotations;
 
-    fn create_render_object(
+    fn configure(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _shown: Option<&Self::Render>,
+    ) -> Self::Render {
         let mut configuration = flui_semantics::SemanticsConfiguration::new();
         configuration.set_label("Leaf");
         flui_objects::RenderSemanticsAnnotations::from_configuration(configuration)
     }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        flui_rendering::RenderUpdateImpact::NONE
-    }
 }
 
-impl flui_view::View for LabelledLeafView {
-    fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
-        flui_view::element::ElementKind::render_variable(self)
-    }
-}
+flui_view::impl_render_view!(LabelledLeafView);
 
 /// A root unmounted while the semantics tree holds its nodes asks for the frame that removes
 /// them, though the unmount leaves no render node dirty, and that frame empties the tree.

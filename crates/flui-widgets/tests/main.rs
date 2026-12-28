@@ -31,6 +31,7 @@ mod creation_site;
 mod frame_partitions;
 mod gesture_alternatives;
 mod gesture_settings;
+mod inline_content;
 mod interactive_viewer;
 mod keep_screen_on;
 mod keyboard_focus;
@@ -84,6 +85,8 @@ mod binding_animation;
 mod blend_group;
 #[path = "block_semantics.rs"]
 mod block_semantics;
+#[path = "branches.rs"]
+mod branches;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
@@ -201,6 +204,7 @@ mod layout_options;
 mod lazy_grid;
 #[path = "lazy_list.rs"]
 mod lazy_list;
+mod lazy_window_cap;
 #[path = "listenable_relays.rs"]
 mod listenable_relays;
 #[path = "listener.rs"]
@@ -225,6 +229,11 @@ mod navigator;
 )]
 #[path = "navigator_public.rs"]
 mod navigator_public;
+#[path = "nested_router.rs"]
+mod nested_router;
+#[path = "outlet.rs"]
+mod outlet;
+mod outlet_pages;
 #[path = "overflow_bar.rs"]
 mod overflow_bar;
 #[path = "overflow_probe.rs"]
@@ -251,12 +260,22 @@ mod parent_data_ancestry;
 #[path = "particles.rs"]
 mod particles;
 mod performs;
+#[path = "pop_scope.rs"]
+mod pop_scope;
+#[path = "popup_surfaces.rs"]
+mod popup_surfaces;
 #[path = "raw_button.rs"]
 mod raw_button;
 #[path = "routable_derive.rs"]
 mod routable_derive;
 #[path = "router.rs"]
 mod router;
+mod router_guard;
+#[path = "router_nextgen.rs"]
+mod router_nextgen;
+mod run_back;
+mod run_depth;
+mod run_popups;
 #[path = "scene3d_view.rs"]
 mod scene3d_view;
 #[path = "screen_reader_reach.rs"]
@@ -293,6 +312,8 @@ mod selection_area_input;
 )]
 #[path = "selection_area_menu.rs"]
 mod selection_area_menu;
+#[path = "selection_area_nested.rs"]
+mod selection_area_nested;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -325,6 +346,9 @@ mod sliver_fractional_padding;
 mod sliver_layout_builder;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
+mod sliver_table;
+#[path = "sliver_table_reveal.rs"]
+mod sliver_table_reveal;
 #[path = "sliver_visibility.rs"]
 mod sliver_visibility;
 #[path = "stack_positioned.rs"]

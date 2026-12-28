@@ -65,14 +65,11 @@
 //!    exists for pointer and wheel scrolling.
 //! 5. `max_scroll_obstruction_extent` must be reported on the Pinned /
 //!    FloatingPinned variants even though nothing inside this render object
-//!    consumes it: it feeds `RenderViewport::max_scroll_obstruction_extent_before`
-//!    (`crates/flui-objects/src/sliver/viewport/viewport.rs`), which
-//!    scrolling a child into view would use. It does **not** feed the *next sibling's*
+//!    consumes it: a reveal of a child after it reads it, for each sliver that
+//!    `RenderViewport::laid_out_before` names. It does **not** feed the *next sibling's*
 //!    `SliverConstraints.overlap`: the viewport computes `overlap` from an
 //!    accumulated paint offset built from `paint_extent`
-//!    (`layout_child_sequence` in `viewport/core.rs`), not from the obstruction extent. Its real
-//!    consumer is `max_scroll_obstruction_extent_before`, used to compute the
-//!    offset to reveal a child.
+//!    (`layout_child_sequence` in `viewport/core.rs`), not from the obstruction extent.
 //! 6. The stretch trigger is **edge-triggered** (`stretch_offset >= trigger
 //!    && last_stretch_offset < trigger`), running once per crossing, not once
 //!    per frame spent at or above the trigger. Flutter compares the previous

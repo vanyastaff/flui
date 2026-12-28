@@ -14,7 +14,7 @@ recorded so far.
 
 | Object | FLUI module | Notes |
 |---|---|---|
-| `RenderSliverFixedExtentList` | [`src/sliver/sliver_fixed_extent_list.rs`](src/sliver/sliver_fixed_extent_list.rs) | Index math + request-strategy retain band; see mapping decision below. |
+| `RenderSliverFixedExtentList` | [`src/sliver/sliver_fixed_extent_list.rs`](src/sliver/sliver_fixed_extent_list.rs) | Index math over the band its demand states; see mapping decision below. |
 | `RenderSliverGrid` | [`src/sliver/sliver_grid.rs`](src/sliver/sliver_grid.rs) | Delegate-windowed geometry + the same finite-domain scroll-window policy. |
 | `RenderViewport` | [`src/sliver/viewport/viewport.rs`](src/sliver/viewport/viewport.rs) | `center`/`anchor` layout over the shared `ViewportCore` ([`src/sliver/viewport/core.rs`](src/sliver/viewport/core.rs)): child walk, paint, hit testing, clips. |
 | `RenderShrinkWrappingViewport` | [`src/sliver/viewport/shrink_wrapping.rs`](src/sliver/viewport/shrink_wrapping.rs) | Main axis sized to its slivers, over the same `ViewportCore`. |
@@ -139,6 +139,35 @@ when the painter keeps its existing glyph layout. The mounted widget row
 published labels, nested overrides, empty labels, replacement identity and
 unchanged text geometry.
 
+A placeholder speaks nothing. What the child at it reads is the child's own node, read where the
+placeholder stands (below), and a paragraph whose spans hold a measured one publishes its text in
+regions rather than as one label, also at a width whose ellipsis hides the child, so a resize
+retires no node.
+
+### A paragraph shows the children its layout has room for
+
+The n-th measured `PlaceholderSpan` of the spans is the box of the n-th child (ADR-0452 §2, §5).
+Layout measures each child once under the paragraph's own width, breaks the lines around the sizes
+and places the children where the painter answers their boxes are; intrinsics and the dry layout ask
+the children the same way without laying them out. `InlineParts` (`src/shown.rs`) records which of
+them have a place. Paint, the hit test and the semantics visit read it, so a child that `max_lines`
+or an ellipsis takes is in none of the three, and the ones after it are untouched. A count of
+children other than that of the placeholders fails the layout with both numbers, and a layout that
+fails shows no child.
+
+**Read among the text.** The text is cut after each measured placeholder's character, and each piece
+is a region of `SemanticsRegions::among_children` read before the child whose character it ends with.
+Every region of a paragraph is in that list, with children or without, so the first child a text
+gains moves no node before it to another identity. The highlight of a selection is painted once more
+over a selected child, which would cover the one behind the glyphs.
+
+A selectable paragraph whose words every span silences publishes no runs, and its children are read
+(`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
+clips the text, so `set_overflow` asks for semantics again when there are any
+(`harness_paragraph_reads_its_children_by_the_box_that_clips_them`).
+
+**Tests:** `harness/inline_children.rs`, and in `flui-widgets` `inline_content.rs`.
+
 ### A paragraph's links are parts of its hit and nodes of their own
 
 A paragraph keeps its links and its selection in one `Interaction`, made by the first setter
@@ -174,9 +203,14 @@ tells its `ShownLinksListener` which links have a glyph that is shown, so a link
 `max_lines`, an ellipsis or the edge of the box hides can stop taking focus;
 `set_text` asks for a layout when
 the links change, even where the glyphs do not, since the listener is told by
-a link's place in the text. A link whose children all set their own links covers no text
-(`TextSpan::link_covers_text`): it is no link at all, neither numbered nor
-routed. A textless span's semantics label has no glyphs of its own, so its
+a link's place in the text. A link whose children all set their own links covers no content
+(`TextSpan::link_covers_content`): it is no link at all, neither numbered nor
+routed. A link that holds only a placeholder is one: it is tapped, hovered, focused and ringed over
+the placeholder's box, except where the child there takes the tap, and is named by its span's label.
+Placeholders cut a link too. While a part of it with words shows, the parts with words are the links
+to read (`harness_paragraph_reads_a_link_by_its_words`); where every such part is cut, each part
+that shows is one, so an avatar whose name does not fit is still a link
+(`harness_paragraph_reads_the_widget_of_a_link_whose_words_are_cut`). A textless span's semantics label has no glyphs of its own, so its
 node is bounded by the paragraph and still read in its place. The widget rows
 `a_tap_on_a_link_reaches_on_link_at_the_current_text_scale`,
 `a_link_shows_a_pointing_hand_and_a_span_its_own_cursor` and
@@ -576,7 +610,7 @@ checks initial clipping and transitions through the mounted pipeline.
 ### A physical surface reads a live colour or elevation at paint
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
-colour and the elevation: ADR-0423 §3, which is Proposed; this object and the M3 buttons that
+colour and the elevation: ADR-0423 §3; this object and the M3 buttons that
 write its source are the ADR's first step. A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
 The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,
@@ -868,7 +902,7 @@ only what the child painted; it pushes the mask only mid-sweep.
 ### Non-finite scroll-window edges never reach `f32 as usize`
 
 **Rule:** Rust's `f32 as usize` saturates (`+∞ → usize::MAX`, `NaN → 0`), so
-malformed scroll/cache constraints can silently mint a retain band or build window at
+malformed scroll/cache constraints can silently mint a band to build and keep at
 `usize::MAX` and freeze the viewport without a crisp error.
 
 **Choice:** `RenderSliverFixedExtentList` and `RenderSliverGrid` share one
@@ -876,7 +910,7 @@ finite-domain policy for the cache-extended window:
 
 | Edge | Value | Behavior |
 |------|-------|----------|
-| Leading (`scroll_offset + cache_origin`) | `NaN` or `+∞` | Reject: empty retain band `(0, 0)`, report the declared scroll extent, `tracing::error!` naming the render object and constraint fields. |
+| Leading (`scroll_offset + cache_origin`) | `NaN` or `+∞` | Reject: the empty `IndexBand`, report the declared scroll extent, `tracing::error!` naming the render object and constraint fields. |
 | Leading | `−∞` or negative finite | Clamp to `0` via `.max(0.0)` — same as a negative finite offset; layout proceeds from the origin. |
 | Trailing (`leading + remaining_cache_extent`) | Finite | Normal index conversion, clamped to `item_count − 1`. |
 | Trailing | `+∞` | Intentional unbounded window (shrink-wrap); existing `MAX_UNBOUNDED_WINDOW_CHILDREN` / `UNBOUNDED_SENTINEL_WINDOW` truncation. |
@@ -1121,9 +1155,8 @@ limit cuts is the rest of the cache window.
 The list owns its `Virtualizer`, and each writer of it has one rule:
 
 - the walk's `set_count` at the start of a pass repeats the count the lazy
-  element last told `set_item_count`, the count's one source; an index whose
-  builder answers `ChildLayout::NoChild` truncates the count there, and the
-  count the element reports next is the truth;
+  element last told `set_item_count`, the count's one source; the element clamps it there at the
+  first index its builder declines, and the count it reports next is the truth;
 - an answer the walk asks is stored the first time the walk reaches its index,
   against the first item visible at that layout's scroll offset;
 - the adaptive estimate re-hints only the items not yet asked, in a pass that
@@ -1240,11 +1273,10 @@ pin these rules, and the tree sliver is one of the shown family's lazy slivers
 ### Lazy slivers lay out a pinned child outside the band
 
 `RenderSliverList`, `RenderSliverVariedExtentList`, `RenderTreeSliver`, `RenderSliverFixedExtentList`,
-`RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren`
-(`sliver/pinned.rs`). The element side hands each the logical
-indices of its pinned residents outside the retained band
-(`set_pinned_indices`); after the band, the sliver lays every such attached
-child out under the band's child constraints, at the place the band would give
+`RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren<K>`
+(`sliver/pinned.rs`). The host hands each the indices of its pinned residents outside the
+region it committed (`set_pinned`), ascending; after the band, the sliver lays every such
+attached child out under the band's child constraints, at the place the band would give
 it: the virtualizer's offset (`RenderSliverList` at the extent its index
 holds; the varied-extent list at its answer, asked once for a row the index
 holds none for and kept beside it, since a pin moves no offset; the tree sliver
@@ -1378,9 +1410,9 @@ sealed trait of the sliver module, which builds, moves and contains the shape an
 paint clip, so `sliver` imports nothing of the box clips in `proxy`, which import `sliver`.
 The shape and the frame a hit is read in are one record, `ShownClip` beside the render object,
 emptied when a layout starts and written once the child's geometry is in hand, so paint, the
-hit test, the semantics visit and the reported clip read one answer. It is the third shown
-record beside `OverflowClip` and `SliverParts`: `every_keeper_of_a_shown_record_runs_the_shared_row`
-names all three, and the clip runs the shared row under a pinned header
+hit test, the semantics visit and the reported clip read one answer. It is a shown record as
+those of `src/shown.rs` are: `every_keeper_of_a_shown_record_runs_the_shared_row`
+names it with them, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
 stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
@@ -1487,16 +1519,19 @@ bounded layout and recorded paint for every fit at tiny scales, and
 `harness_image_placement_slices_and_repeats_in_logical_units` pins a mounted
 2x slice and logical-size repetition.
 
-Its colour reaches every drawn region as a `ColorFilter::Mode` in its colour
-blend mode, source-in by default so that a tint keeps the image's transparent
-pixels transparent, its opacity as the alpha of the region's paint, and its
-filter quality on that paint (`FilterQuality::Low` by default). The
-engine filters the image's colour before it multiplies by the paint's colour,
-so the tint applies first and the fade after it, as Flutter 3.50.1's Impeller
-draws an image whose paint has a colour filter (`Canvas::DrawImageRect` defers
-the texture's opacity to the filter). All are paint-only: a change marks
-paint alone and the value already held marks nothing, the opacity compared
-after it is clamped
+Its colour and its inversion reach every drawn region as one colour filter
+(ADR-0447 §9): a `ColorFilter::Mode` in the colour blend mode for a colour alone,
+source-in by default so that a tint keeps the image's transparent pixels
+transparent, the matrix of `ColorMatrix::invert` for an inversion alone, and a
+`ColorFilter::ModeThenMatrix` for both, the inversion over the tinted pixel
+(`harness_image_draws_its_tint_then_its_inversion_as_one_filter`). Its opacity is
+the alpha of the region's paint, and its filter quality rides that paint
+(`FilterQuality::Low` by default). The engine filters the image's colour before
+it multiplies by the paint's colour, so the fade applies last, as Flutter
+3.50.4's Impeller draws an image whose paint has a colour filter
+(`Canvas::DrawImageRect` defers the texture's opacity to the filter). All are
+paint-only: a change marks paint alone and the value already held marks nothing,
+the opacity compared after it is clamped
 (`harness_image_paint_properties_mark_paint_only_on_a_change`). The facade's
 `image_paint_readbacks` rows (`tests/image_paint_readback.rs`) hold the
 pixels, and `harness_image_intrinsics_are_finite_before_the_image_resolves`

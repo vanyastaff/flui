@@ -82,6 +82,7 @@ pub(crate) fn list_of(count: usize, item: impl Fn(usize) -> BoxedView + 'static)
 /// A viewport over `count` items made by `item`.
 pub(crate) fn viewport(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> LazyViewport {
     LazyViewport {
+        pixels: 0.0,
         slivers: vec![list_of(count, item)],
     }
 }
@@ -246,7 +247,10 @@ fn a_panic_of_a_list_that_left_goes_on_from_a_service_with_nothing_to_do() {
     assert_eq!(residents.len(), 3);
 
     armed.set(true);
-    let empty = LazyViewport { slivers: vec![] };
+    let empty = LazyViewport {
+        pixels: 0.0,
+        slivers: vec![],
+    };
     assert_eq!(failure(|| list.show(&empty)), "the view cannot be dropped");
     for (index, resident) in residents {
         assert!(list.tree.get(resident).is_none(), "{index}");
@@ -337,6 +341,7 @@ fn a_service_that_stops_leaves_no_other_list_unserved() {
                 })
             };
             LazyViewport {
+                pixels: 0.0,
                 slivers: (0..LISTS).map(list_at).collect(),
             }
         };
@@ -391,12 +396,14 @@ fn a_panic_before_the_service_leaves_the_lists_asking() {
             })
         };
         let mut list = LazyList::over(&LazyViewport {
+            pixels: 0.0,
             slivers: vec![rows(0), leaving],
         });
         assert_eq!(list.residents_of(1).len(), 1);
 
         armed.set(state_panics);
         let alone = LazyViewport {
+            pixels: 0.0,
             slivers: vec![rows(2)],
         };
         let told = Arc::new(AtomicBool::new(false));
@@ -594,6 +601,7 @@ fn an_error_view_that_fails_after_the_service_leaves_its_index_to_the_item() {
 fn a_list_whose_first_build_stopped_is_served() {
     let rows = || list_of(2, |_| Row::default().boxed());
     let mut list = LazyList::over(&LazyViewport {
+        pixels: 0.0,
         slivers: vec![rows()],
     });
     let first = list.tree.get(list.host).and_then(|node| {
@@ -609,6 +617,7 @@ fn a_list_whose_first_build_stopped_is_served() {
     };
     with_a_subscriber_that_fails_at(ends_the_second, || {
         let both = LazyViewport {
+            pixels: 0.0,
             slivers: vec![rows(), rows()],
         };
         assert_eq!(failure(|| list.show(&both)), "the subscriber fails");
@@ -616,6 +625,7 @@ fn a_list_whose_first_build_stopped_is_served() {
 
     for count in [2, 3] {
         let added = LazyViewport {
+            pixels: 0.0,
             slivers: vec![rows(), list_of(count, |_| Row::default().boxed())],
         };
         list.show(&added);

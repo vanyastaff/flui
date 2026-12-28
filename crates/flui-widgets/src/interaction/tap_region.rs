@@ -50,10 +50,20 @@ type EventCallback = Rc<dyn Fn(&mut EventContext<'_>, &TapRegionEvent, TapSide)>
 /// so no tap detector under the press acts while a drag still takes the contact. A region a
 /// [`TapRegionScope`] painted over it hides, or one the window does not show, hears nothing.
 ///
-/// ```ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use flui_interaction::pointer::TapRegionGroup;
+/// # use flui_widgets::TapRegion;
+/// # fn example(group: TapRegionGroup) {
+/// # let menu = SizedBox::new(120.0, 200.0);
+/// # let close = || {};
+/// # let _ = {
 /// TapRegion::new(menu)
 ///     .group(group)
-///     .on_tap_outside(move |_| close())
+///     .on_tap_outside(move |_, _| close())
+/// # };
+/// # }
 /// ```
 #[derive(Clone)]
 pub struct TapRegion {

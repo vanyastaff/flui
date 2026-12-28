@@ -1047,7 +1047,7 @@ fn main() {
                     let Some(name) = name else {
                         unreachable!("name is Some due to previous check")
                     };
-                    let project_name = crate::types::ProjectName::new(name)?;
+                    let project_name = crate::types::ProjectName::for_new_project(name)?;
                     let org_id = crate::types::OrganizationId::new(org)?;
                     commands::create::execute(
                         project_name,

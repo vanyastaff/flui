@@ -17,9 +17,6 @@ use crate::record::state_stack::GpuStateStack;
 
 use super::{DrawBatcher, RecordTarget, SegmentPool};
 
-/// The surface a scissor is recorded against.
-const SURFACE: (u32, u32) = (1 << 20, 1 << 20);
-
 /// The device pixel ratios every row runs at.
 const RATIOS: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 
@@ -199,7 +196,7 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
                 let mut clipped = placed(ratio, origin);
                 let mut budget = RecordingBudget::new(1 << 20, 1 << 20);
                 clipped
-                    .clip_content_rect(BOX, ClipOp::Intersect, hard, &mut budget, SURFACE)
+                    .clip_content_rect(BOX, ClipOp::Intersect, hard, &mut budget)
                     .expect("a finite clip records");
                 let scissor = clipped.current_scissor().expect("a clip sets a scissor");
                 let scissor = Rect::from_xywh(
@@ -227,7 +224,7 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
 
             // A rounded clip: its slot, mapped back to the device, is on the grid.
             let mut rounded = placed(ratio, origin);
-            rounded.clip_rrect(rounded.fit_rrect_bounds(rrect), SURFACE, false);
+            rounded.clip_rrect(rounded.fit_rrect_bounds(rrect), false);
             assert_on_edges(
                 &format!("{at}: a rounded clip's slot"),
                 rounded.active_clip().upright_box(),
@@ -243,7 +240,7 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
     rotated.rotate(std::f32::consts::FRAC_PI_4);
     let mut budget = RecordingBudget::new(1 << 20, 1 << 20);
     rotated
-        .clip_content_rect(BOX, ClipOp::Intersect, true, &mut budget, SURFACE)
+        .clip_content_rect(BOX, ClipOp::Intersect, true, &mut budget)
         .expect("a finite clip records");
     let scissor = rotated.current_scissor().expect("a clip sets a scissor");
     let corners = [

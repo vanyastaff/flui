@@ -8,12 +8,11 @@
   and its extent is the list's scroll obstruction. A focusable `ListView::varied_extent` list
   reaches a row below the stuck header. `StickyRows::try_new` refuses indices that do not rise
   (`StickyRowsError`).
-- **`flui-objects`**: `StickyRows` and `StickyRowsError`; `set_sticky_rows` and
-  `kept_outside_band` on `RenderSliverList` and `RenderSliverVariedExtentList`, and
+- **`flui-objects`**: `StickyRows` and `StickyRowsError`; `set_sticky_rows` on
+  `RenderSliverList` and `RenderSliverVariedExtentList`, and
   `RenderSliverVariedExtentList::reveal_offset`, the offset that brings a row to the leading edge
   below its section's stuck header.
-- **`flui-view`**: `LazyMultiBoxRender::kept_outside_band`, the one index outside its band a
-  lazy render object asks its element to keep built; `ListConfig::sticky_rows`,
+- **`flui-view`**: `ListConfig::sticky_rows`,
   `element::SliverList::sticky_rows`, `element::SliverVariedExtentList::sticky_rows` and
   `VariedExtentConfig`, the configuration of `RenderSliverVariedExtentList`.
 

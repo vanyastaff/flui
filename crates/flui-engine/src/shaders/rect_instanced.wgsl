@@ -170,40 +170,25 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             shape_dist = sdRoundedBox(p, half_raw, in.corner_radii);
         }
         alpha = step(concentricBand(shape_dist, in.stroke_width), 0.0);
-    } else {
-        // A box thinner than a device pixel covers its area (`subpixelShape`).
-        // A band's box is admitted by the recorder only when its two sides stay
-        // apart (`bands::band_sides_stay_apart`); a thin band grows in
-        // `bandCoverage`.
+    } else if (is_superellipse) {
+        // As `roundedBoxCoverage`, with the field of a superellipse.
         var shape: SubpixelShape;
         var half = half_raw;
         if (!band) {
-            shape = subpixelShape(
-                p,
-                derivatives,
-                half_raw,
-                roundedBoxArea(half_raw, in.corner_radii, is_superellipse),
-                false,
-            );
+            let area = roundedBoxArea(half_raw, in.corner_radii, true);
+            shape = subpixelShape(p, derivatives, half_raw, area, false);
             half = shape.grown;
         }
-        var shape_dist = 0.0;
-        var normal = vec2<f32>(0.0);
-        if (is_superellipse) {
-            shape_dist = sdRoundedSuperellipse(p, half, in.corner_radii);
-            normal = sdRoundedSuperellipseNormal(p, half, in.corner_radii);
-        } else {
-            shape_dist = sdRoundedBox(p, half, in.corner_radii);
-            normal = sdRoundedBoxNormal(p, half, in.corner_radii);
-        }
-        // A positive width draws the band `-w <= d <= 0` (ADR-0427 §1). Its
-        // normal is the shape's up to sign, which `bandCoverage` does not read.
-        let coverage = bandCoverage(shape_dist, in.stroke_width, derivatives, normal);
+        let dist = sdRoundedSuperellipse(p, half, in.corner_radii);
+        let normal = sdRoundedSuperellipseNormal(p, half, in.corner_radii);
+        let coverage = bandCoverage(dist, in.stroke_width, derivatives, normal);
         if (band) {
             alpha = coverage;
         } else {
             alpha = subpixelCoverage(shape, coverage);
         }
+    } else {
+        alpha = roundedBoxCoverage(p, derivatives, half_raw, in.corner_radii, in.stroke_width);
     }
 
     // Return color with antialiased alpha, modulated by clip alpha

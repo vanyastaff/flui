@@ -1220,7 +1220,7 @@ mod image {
         Application::new().run(note(&IMAGE_LIVES))
     }
 
-    flui_app::__entry::image_exports!(image_entry);
+    flui_app::__entry::image_symbols!(image_entry);
 }
 
 /// §4 step 2 through an image: the restart runs the entry the image exports,

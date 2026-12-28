@@ -8,7 +8,7 @@
 //! hooks: a [`RenderView`] itself, or the state of a
 //! [`StatefulRenderView`](crate::StatefulRenderView).
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 
 use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
@@ -27,7 +27,8 @@ use super::{
 use crate::{
     RenderObjectContext, RenderView,
     owner::LifecycleHook,
-    tree::{ElementTree, RenderPlace, contain_cleanup},
+    tree::{ElementTree, RenderPlace, contain_cleanup, stamp_lazy_slot},
+    view::RenderUpdate,
 };
 
 /// Creates the element's render object with `create`, configured in full, and
@@ -175,6 +176,9 @@ where
     let place = tree
         .zip(core.self_id)
         .map_or_else(RenderPlace::default, |(tree, id)| tree.render_place(id));
+    // Asked before anything enters the render tree. The host's own service is not on the stack:
+    // a service mounts and updates its children, and a first build runs after it.
+    let lazy_slot = tree.and_then(|tree| tree.lazy_slot_at(place));
     let parent = place.parent.filter(|&parent| {
         pipeline_owner.with(|pipeline_owner| pipeline_owner.render_tree().contains(parent))
     });
@@ -197,12 +201,12 @@ where
         // The node reports where its view was created when an error names it.
         pipeline_owner.set_creation_site(render_id, core.site);
 
-        // The first render descendants of a lazy sliver's child carry its
-        // index the moment they attach, however many composite elements stand
-        // between; the sliver rebuilds its `logical -> dense slot` map from
+        // The first render descendants of a lazy host's child carry its
+        // position the moment they attach, however many composite elements
+        // stand between; the render object finds the child of a key through
         // this parent data on every layout.
-        if let Some(sliver_slot) = place.sliver_slot {
-            super::behavior_commons::stamp_sliver_slot(pipeline_owner, render_id, sliver_slot);
+        if let Some(lazy_slot) = lazy_slot {
+            stamp_lazy_slot(pipeline_owner, render_id, lazy_slot);
         }
     });
     tracing::debug!(render_id = ?*slot, "render element created its render object");
@@ -269,29 +273,57 @@ pub(crate) fn push<V, A, R>(
     render_id: RenderId,
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
-    update: impl FnOnce(&RenderObjectContext<'_>, &mut R) -> RenderUpdateImpact,
+    mut update: impl FnMut(&RenderObjectContext<'_>, &mut R) -> RenderUpdateImpact,
 ) where
     V: Clone + 'static,
     A: ElementArity,
     R: 'static,
 {
+    push_any(
+        render_id,
+        core.state(),
+        owner,
+        TypeId::of::<V>(),
+        TypeId::of::<R>(),
+        &mut |ctx, render_object| {
+            let render_object = render_object
+                .downcast_mut()
+                .expect("BUG: the checkout compared the render object's type with R's");
+            update(ctx, render_object)
+        },
+    );
+}
+
+/// The part of [`push`] that names neither the view nor the render object,
+/// compiled once (ADR-0405).
+#[inline(never)]
+fn push_any(
+    render_id: RenderId,
+    core: &CoreState,
+    owner: &mut crate::ElementOwner<'_>,
+    view_type: TypeId,
+    object_type: TypeId,
+    update: &mut RenderUpdate<'_, dyn Any>,
+) {
     let pipeline_owner = core
-        .pipeline_owner()
+        .pipeline_owner
+        .as_ref()
         .expect("BUG: an element that owns a render object has a PipelineOwner");
-    let ctx = context(core.state(), owner);
+    let ctx = context(core, owner);
     let lane = owner.interaction_dispatch.as_ref();
     let registered = lane.and_then(InteractionDispatchHandle::target_mark);
     let mut caught = FirstPanic::new();
-    // `PipelineCell::update_render_object` checks the render object out of its
-    // tree slot before invoking `update`, so application code inside `update`
-    // (delegates, replaced values' `Drop`s) runs with no pipeline borrow held.
-    let updated = pipeline_owner.update_render_object::<R>(render_id, |render_object| {
-        // A panic here replaces the element with an ErrorView, through the
-        // caller; the failed update reports no impact, so none is applied.
-        caught
-            .contain(|| update(&ctx, render_object))
-            .unwrap_or(RenderUpdateImpact::NONE)
-    });
+    // The render object is checked out of its tree slot before `update` is
+    // invoked, so application code inside it (delegates, replaced values'
+    // `Drop`s) runs with no pipeline borrow held.
+    let updated =
+        pipeline_owner.update_render_object_any(render_id, object_type, &mut |render_object| {
+            // A panic here replaces the element with an ErrorView, through the
+            // caller; the failed update reports no impact, so none is applied.
+            caught
+                .contain(|| update(&ctx, render_object))
+                .unwrap_or(RenderUpdateImpact::NONE)
+        });
     assert!(
         updated.is_some(),
         "BUG: a render element's RenderId must resolve to a live node holding its render \
@@ -300,9 +332,9 @@ pub(crate) fn push<V, A, R>(
     if caught.is_held() {
         withdraw_targets(lane, registered);
         stage_hook_panic(
-            core.state(),
+            core,
             owner,
-            TypeId::of::<V>(),
+            view_type,
             LifecycleHook::Update,
             "updating the render object of RenderElement",
             &caught,
@@ -350,17 +382,17 @@ fn update_unwound(
     updated: bool,
     caught: FirstPanic,
 ) {
-    if !updated {
-        caught.resume();
-    } else if let Some(payload) = caught.held() {
+    if updated {
         owner.record_hook_panic(
             core.self_id,
             core.site,
             view_type,
             LifecycleHook::Update,
-            payload,
+            &caught,
             "dropping what an update of RenderElement replaced",
         );
+    } else {
+        caught.resume();
     }
 }
 
@@ -397,16 +429,7 @@ fn stage_hook_panic(
     context: &'static str,
     caught: &FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
-        owner.record_armed_lifecycle_panic(
-            core.self_id,
-            core.site,
-            view_type,
-            hook,
-            payload,
-            context,
-        );
-    }
+    owner.record_armed_lifecycle_panic(core.self_id, core.site, view_type, hook, caught, context);
 }
 
 /// Runs `release` on the render object, then removes it and its subtree from
@@ -472,16 +495,14 @@ fn finish_unmount(
     caught: FirstPanic,
 ) {
     let mut record = |caught: FirstPanic, context: &'static str| {
-        if let Some(payload) = caught.held() {
-            owner.record_hook_panic(
-                core.self_id,
-                core.site,
-                view_type,
-                LifecycleHook::UnmountRenderObject,
-                payload,
-                context,
-            );
-        }
+        owner.record_hook_panic(
+            core.self_id,
+            core.site,
+            view_type,
+            LifecycleHook::UnmountRenderObject,
+            &caught,
+            context,
+        );
         // Recorded, the payload is destroyed under containment.
     };
     record(caught, "unmounting the render object of RenderElement");

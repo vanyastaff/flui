@@ -62,10 +62,10 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
-    MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
-    PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
-    WrapCrossAlignment,
+    AlignMotion, AnimatedSizeState, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection,
+    GridParentData, MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment,
+    OverflowBoxFit, PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection,
+    WrapAlignment, WrapCrossAlignment,
 };
 pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
@@ -95,9 +95,9 @@ pub use proxy::{
     RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered,
     RenderColoredBox, RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
     RenderIgnoreBaseline, RenderImageFiltered, RenderLeaderLayer, RenderMask, RenderOpacity,
-    RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape, RenderRepaintBoundary,
-    RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask, RenderSkeleton,
-    RenderSubtreeAnchor, RenderVisibility, TransformMotion, ValueTrack,
+    RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape, RenderPopup,
+    RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask,
+    RenderSkeleton, RenderSubtreeAnchor, RenderVisibility, TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,

@@ -1,7 +1,6 @@
 //! [`Text`]: displays a run of text in the style around it.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{RenderParagraph, SubtreeAnchor, TextLinkFocus};
@@ -13,11 +12,12 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
 use flui_view::{
-    EventContext, EventOutcome, LifecycleContext, RenderObjectContext, RenderView, RenderViewState,
-    StatefulRenderView, impl_stateful_render_view,
+    BoxedView, ChildViews, EventContext, EventOutcome, LifecycleContext, RenderObjectContext,
+    RenderView, RenderViewState, StatefulRenderView, impl_stateful_render_view,
 };
 
 use super::default_text_style::DefaultTextStyle;
+use super::inline_content::InlineContent;
 use super::linked_text::{LinkRouting, LinkedText};
 use super::rich_text::RichText;
 use super::selection_area::SelectionMembership;
@@ -74,7 +74,8 @@ use flui_view::handler::ref_callback;
 ///
 /// A text equal to the one its element shows is not built again with its parent (ADR-0412). A span
 /// tree is compared span by span. A [`LinkedText`] equals only a copy of itself, so one made anew
-/// each time is built each time.
+/// each time is built each time, and so does a text with widgets among its words: a widget has no
+/// equality, so a text made anew shows others.
 #[derive(Clone)]
 pub struct Text {
     content: Content,
@@ -83,7 +84,7 @@ pub struct Text {
     direction: Option<TextDirection>,
     max_lines: Option<u32>,
     wrap: bool,
-    overflow: TextOverflow,
+    overflow: Option<TextOverflow>,
     links: Option<Rc<ReachedLinks>>,
     site: CreationSite,
 }
@@ -103,8 +104,8 @@ pub(super) struct ReachedLinks {
 enum Content {
     /// A string, in the run's style.
     Plain(String),
-    /// A span tree, beneath the run's style.
-    Rich(Arc<TextSpan>),
+    /// A span tree and the widgets among its words, beneath the run's style.
+    Rich(InlineContent),
 }
 
 impl std::fmt::Debug for Text {
@@ -132,10 +133,11 @@ impl Text {
 
     /// Display the span tree `text` beneath the ambient style, each span
     /// merging its own style over it, as Flutter's `Text.rich` does
-    /// (`text.dart:545`).
+    /// (`text.dart:545`). An [`InlineContentBuilder`](crate::InlineContentBuilder) puts widgets
+    /// among the words.
     #[track_caller]
-    pub fn rich(text: TextSpan) -> Self {
-        Self::with_content(Content::Rich(Arc::new(text)))
+    pub fn rich(text: impl Into<InlineContent>) -> Self {
+        Self::with_content(Content::Rich(text.into()))
     }
 
     #[track_caller]
@@ -147,7 +149,7 @@ impl Text {
             direction: None,
             max_lines: None,
             wrap: true,
-            overflow: TextOverflow::Visible,
+            overflow: None,
             links: None,
             site: CreationSite::here(),
         }
@@ -193,7 +195,8 @@ impl Text {
         self
     }
 
-    /// What the text does with what its box cannot show (ADR-0503). Unset, it
+    /// What the text does with what its box cannot show (ADR-0503). Unset, the ambient
+    /// [`DefaultTextStyle`] says, and without one it
     /// is painted past the edge of the box ([`TextOverflow::Visible`]).
     ///
     /// An ellipsis keeps as many lines as [`max_lines`](Self::max_lines) allows
@@ -211,7 +214,7 @@ impl Text {
     /// ```
     #[must_use]
     pub fn overflow(mut self, overflow: TextOverflow) -> Self {
-        self.overflow = overflow;
+        self.overflow = Some(overflow);
         self
     }
 
@@ -247,11 +250,15 @@ impl Text {
     pub(super) fn links(&self) -> Vec<TextLink> {
         match &self.content {
             Content::Plain(_) => Vec::new(),
-            Content::Rich(span) => InlineSpan::Text(Arc::clone(span))
-                .links()
-                .into_iter()
-                .cloned()
-                .collect(),
+            Content::Rich(content) => content.span.links().into_iter().cloned().collect(),
+        }
+    }
+
+    /// The widgets among its words, in text order.
+    fn inline_children(&self) -> &[BoxedView] {
+        match &self.content {
+            Content::Plain(_) => &[],
+            Content::Rich(content) => content.children(),
         }
     }
 
@@ -262,9 +269,9 @@ impl Text {
         match &self.content {
             Content::Plain(data) if unstyled => TextSpan::new(data.clone()).into(),
             Content::Plain(data) => TextSpan::styled(data.clone(), style).into(),
-            Content::Rich(span) if unstyled => InlineSpan::Text(Arc::clone(span)),
-            Content::Rich(span) => TextSpan::styled("", style)
-                .with_child(TextSpan::clone(span))
+            Content::Rich(content) if unstyled => content.span.clone(),
+            Content::Rich(content) => TextSpan::styled("", style)
+                .with_child(content.span.clone())
                 .into(),
         }
     }
@@ -293,7 +300,7 @@ impl Text {
     /// The paragraph this text is in the style and at the sizes around `ctx`.
     fn paragraph(&self, ctx: &RenderObjectContext<'_>) -> RichText {
         // No scope above behaves as an empty style with no alignment or cap.
-        let (ambient_style, ambient_align, ambient_max_lines) = ctx
+        let ambient = ctx
             .depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient)
             .unwrap_or_default();
         let (sizing, weight) = ctx
@@ -309,16 +316,19 @@ impl Text {
         // `TextStyle` has no `inherit` flag, so the merge is unconditional (all
         // fields optional).
         let style = match &self.style {
-            Some(own) => ambient_style.merge(own),
-            None => ambient_style,
+            Some(own) => ambient.style.merge(own),
+            None => ambient.style,
         };
         RichText {
-            text: self.span(style),
-            align: self.align.or(ambient_align).unwrap_or(TextAlign::Start),
+            content: self.span(style).into(),
+            align: self
+                .align
+                .or(ambient.text_align)
+                .unwrap_or(TextAlign::Start),
             direction: self.direction,
-            max_lines: self.max_lines.or(ambient_max_lines),
+            max_lines: self.max_lines.or(ambient.max_lines),
             wrap: self.wrap,
-            overflow: self.overflow,
+            overflow: self.overflow.or(ambient.overflow).unwrap_or_default(),
             text_sizing: sizing,
             font_weight_adjustment: weight,
             site: self.site,
@@ -348,7 +358,11 @@ impl Text {
                 | paragraph.set_selection(None)
                 | paragraph.set_selection_handles(None, None);
         };
-        selection.set_text(paragraph.plain_text());
+        let placeholders = paragraph
+            .painter()
+            .text()
+            .map_or_default(InlineSpan::placeholder_offsets);
+        selection.set_text(paragraph.plain_text(), placeholders);
         let highlight = selection.highlight();
         let (start, end) = highlight
             .as_ref()
@@ -444,6 +458,27 @@ impl RenderViewState<Text> for TextState {
     ) -> RenderUpdateImpact {
         view.paragraph(ctx).update_render_object(ctx, paragraph)
             | view.configure(self, ctx, paragraph)
+    }
+
+    /// The widgets among the text's words. In a selection area each is told which text it stands
+    /// in and where, for the texts inside it (ADR-0452 §6).
+    fn children(&self, view: &Text, _ctx: &dyn BuildContext) -> ChildViews {
+        let children = view.inline_children();
+        let (false, Some(selection)) = (children.is_empty(), &self.selection) else {
+            return children.to_vec().into();
+        };
+        let Content::Rich(content) = &view.content else {
+            return ChildViews::none();
+        };
+        content
+            .span
+            .placeholder_offsets()
+            .into_iter()
+            .filter_map(|(_, ordinal)| ordinal)
+            .zip(children)
+            .map(|(ordinal, child)| selection.host(ordinal, child.clone()))
+            .collect::<Vec<_>>()
+            .into()
     }
 
     fn dispose(&mut self) {
