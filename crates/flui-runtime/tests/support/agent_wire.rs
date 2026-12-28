@@ -207,7 +207,7 @@ pub(crate) fn listed_window(
 pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
     greet: bool,
     chunks: impl FnOnce(Option<&str>) -> Vec<Vec<u8>>,
-) {
+) -> Exchanged {
     let service = service(Limits::default(), None);
     let (mut host, _agent, _presses) = shown(&service);
     let waker = Waker::from(CountingWaker::new().shared());
@@ -232,6 +232,7 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
     // The id of each request received and not answered yet.
     let mut asked = Vec::<RequestId>::new();
     let mut answers = 0_usize;
+    let mut exchanged = Exchanged::default();
     for chunk in chunks(window.as_deref()) {
         received.extend_from_slice(&chunk);
         while let Some(end) = received
@@ -263,8 +264,14 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
             );
             let answered = match serde_json::from_slice::<ServerLine<Value>>(&bytes) {
                 Ok(ServerLine::Event(_)) => continue,
-                Ok(ServerLine::Answered { id, .. }) => Some(id),
-                Ok(ServerLine::Failed { id, .. }) => id,
+                Ok(ServerLine::Answered { id, .. }) => {
+                    exchanged.answered += 1;
+                    Some(id)
+                }
+                Ok(ServerLine::Failed { id, .. }) => {
+                    exchanged.refused += 1;
+                    id
+                }
                 Ok(_) => None,
                 Err(error) => panic!("{error}: {written:?}"),
             };
@@ -282,6 +289,34 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
             }
         }
     }
+    exchanged
+}
+
+/// What a client's bytes write where the window's handle goes. A handle is issued per
+/// conversation, so an input names the window by this and the conversation fills it in.
+pub(crate) const WINDOW: &[u8] = b"$window";
+
+/// `written` with `window` in place of each [`WINDOW`].
+pub(crate) fn naming(written: &[u8], window: &[u8]) -> Vec<u8> {
+    let mut named = Vec::with_capacity(written.len());
+    let mut rest = written;
+    while let Some(at) = rest.windows(WINDOW.len()).position(|bytes| bytes == WINDOW) {
+        let (before, from) = rest.split_at(at);
+        named.extend_from_slice(before);
+        named.extend_from_slice(window);
+        rest = from.get(WINDOW.len()..).unwrap_or_default();
+    }
+    named.extend_from_slice(rest);
+    named
+}
+
+/// What a conversation of [`client_bytes_are_answered_or_refused_in_whole_lines`] came to.
+#[derive(Debug, Default)]
+pub(crate) struct Exchanged {
+    /// Requests answered with a result.
+    pub(crate) answered: usize,
+    /// Lines answered with an error.
+    pub(crate) refused: usize,
 }
 
 /// The id `line` asks under: a request's, or, where the line is no request, the `id` of a JSON
