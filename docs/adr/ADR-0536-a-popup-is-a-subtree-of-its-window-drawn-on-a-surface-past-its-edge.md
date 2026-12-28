@@ -200,7 +200,8 @@ hands placement to the system.
    key that opens a menu is a press too, and is to be named as one, as are the end of a drag, a tap
    of several fingers and a tap a `TapRegion` hears. On Wayland a menu opened while the one before it
    still leaves does not grab; on X11, where a client may take over a grab of its own, the newer menu
-   takes it. A menu whose grab the X server refuses is dismissed (item 9), since nothing would tell it
+   takes it, and the older has it back as that one goes. A menu whose grab the X server refuses is
+   dismissed (item 9), since nothing would tell it
    of a press outside.
 9. **The route owns the surface, from its push to its page's disposal.** The surface closes when the
    route's page is disposed, whichever way the route left (a pop, `remove_route`, the navigator's
@@ -217,7 +218,8 @@ hands placement to the system.
      host;
    - a press on the system's frame of the parent (`WM_NCLBUTTONDOWN`, the AppKit title bar through the
      local monitor), which reaches no barrier;
-   - `popup_done`;
+   - `popup_done`; on X11, the compositing manager gone or come, or another scale, as an X window keeps
+     the room for a shadow and the visual it was made with;
    - the parent moved, resized, hidden, minimized or closed, held by the runtime on every host by
      comparing the parent's snapshot with the one the placement read: a change of the display a
      position is measured on, with the window standing where it stood, is no move. An owned Win32 popup
@@ -330,7 +332,11 @@ hands placement to the system.
   nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside`,
   `an_x11_popup_no_press_opened_grabs_nothing`, `an_x11_popup_stands_by_its_window`,
   `an_x11_menu_refused_its_grab_is_dismissed`, `a_newer_x11_menu_takes_the_grab_over`,
-  `an_x11_window_closes_its_popups_before_itself` and
+  `an_x11_window_closes_its_popups_before_itself`, `a_press_under_an_x11_menu_ends_where_it_began`,
+  `an_x11_menu_opens_by_a_press_a_window_manager_held_back`,
+  `an_x11_menu_refused_the_keyboard_keeps_no_pointer`, `an_older_x11_menu_has_the_grab_back`,
+  `the_focus_that_leaves_under_an_x11_menu_ends_the_keys`,
+  `a_press_on_the_title_bar_takes_an_x11_menu_away` and
   `a_press_on_the_shadow_of_an_x11_popup_falls_through` under Xvfb and openbox.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
   outside press, Narrator and VoiceOver exploring a menu by point.

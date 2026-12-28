@@ -617,9 +617,10 @@ fn a_press_under_an_x11_menu_ends_where_it_began() {
 }
 
 /// A window manager that focuses a window by its click holds the press back and lets it through
-/// later, which grabs for the window at a time past the press's own.
+/// later. The server grabs for the window at the time of the press all the same, so that time opens
+/// the menu.
 ///
-/// Red-check: grab at the time of the press alone.
+/// Red-check: take the press for older than the grab, as a time before it is.
 fn an_x11_menu_opens_by_a_press_a_window_manager_held_back() {
     let (fixture, handler) = focused("clicked to focus");
     let (other, _) = RustConnection::connect(None).expect("the X server answers");

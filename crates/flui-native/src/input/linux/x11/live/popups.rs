@@ -274,20 +274,13 @@ impl X11Input {
         time: xproto::Timestamp,
     ) -> Result<(), GrabRefusal> {
         let mask: Vec<u32> = event_mask(events).into_iter().map(u32::from).collect();
-        let grab = |time| {
-            let (mode, cursor) = (GrabMode::ASYNC, x11rb::NONE);
-            let xcb = self.connection.xcb();
-            xcb.xinput_xi_grab_device(xid, time, cursor, device, mode, mode, owner, &mask)
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .map(|reply| reply.status)
-        };
-        let mut status = grab(time);
-        if status == Some(GrabStatus::INVALID_TIME) {
-            // A press a window manager held back to focus the window, then let through, grabbed
-            // for its window later than it says it was made. Another client's grab still refuses.
-            status = grab(x11rb::CURRENT_TIME);
-        }
+        let (mode, cursor) = (GrabMode::ASYNC, x11rb::NONE);
+        let xcb = self.connection.xcb();
+        let status = xcb
+            .xinput_xi_grab_device(xid, time, cursor, device, mode, mode, owner, &mask)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|reply| reply.status);
         match status {
             Some(GrabStatus::SUCCESS) => Ok(()),
             status => Err((device, status)),
