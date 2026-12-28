@@ -614,9 +614,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderListener::new(HitTestBehavior::Opaque))).child(leaf())
     }),
     ("RenderInteractive", || {
-        box_node(RenderInteractive::new(RenderListener::new(
+        box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
             HitTestBehavior::Opaque,
-        )))
+        ))))
         .child(leaf())
     }),
     ("RenderMouseRegion", || {
@@ -1256,12 +1256,12 @@ fn an_annotation_describes_what_it_annotates() {
         Annotated::new(
             "RenderInteractive",
             || {
-                let mut interactive =
-                    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-                let _ = interactive.set_semantics(Some(
-                    RenderSemanticsAnnotations::from_configuration(super::labelled("Tap")),
-                ));
-                box_node(interactive).child(leaf())
+                let interactive =
+                    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque))
+                        .with_semantics(Some(RenderSemanticsAnnotations::from_configuration(
+                            super::labelled("Tap"),
+                        )));
+                box_node(Mounted::new(interactive)).child(leaf())
             },
             "label=\"Tap\"",
         ),

@@ -315,7 +315,12 @@ impl RenderSemanticsAnnotations {
         self
     }
 
-    fn describe(&self, semantics: &mut SemanticsConfiguration) {
+    /// Whether descendant semantics are ignored.
+    pub(crate) const fn excludes_semantics(&self) -> bool {
+        self.exclude_semantics
+    }
+
+    pub(crate) fn describe(&self, semantics: &mut SemanticsConfiguration) {
         *semantics = self.configuration.clone();
         self.custom_actions.describe(semantics);
         // A configuration that declares itself a boundary (a set, by its size
@@ -423,7 +428,7 @@ impl Render for RenderSemanticsAnnotations {
     type Children = Through;
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .semantics(Self::describe)
-        .excludes_semantics(|node| node.exclude_semantics);
+        .excludes_semantics(Self::excludes_semantics);
 }
 
 /// A render object that annotates its child's semantics node with an index

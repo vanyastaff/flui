@@ -863,7 +863,10 @@ impl UiRuntime {
         let mut result = presentation.gestures().hit_paths().path();
         // An OS drag event names no time: the tracks are read at the tick of now.
         let query = presentation.pointer_hit_query(kind, None);
-        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, query) {
+        let shown = presentation
+            .renderer()
+            .hit_test_with_popups(&mut result, position, query);
+        match shown {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
                     hit_panic.absorb(FirstPanic::from(payload));

@@ -228,23 +228,28 @@ where
     /// value stays the one shown, until another animation is listened to and read. What was
     /// replaced is left in `next`.
     pub fn update(&mut self, next: &mut Tracked<V, T>) -> RenderUpdateImpact {
+        // A track drawn to its end is not drawn again, under another animation either.
+        let another_track = self.field.track != next.track;
+        // Asked before anything is taken over: the function is the render object's own.
+        let impact = if another_track {
+            self.judge(
+                self.field.reading(),
+                Reading {
+                    value: &self.field.value,
+                    track: next.track(),
+                },
+            )
+        } else {
+            RenderUpdateImpact::NONE
+        };
         if !Rc::ptr_eq(&self.field.source, &next.source) {
             std::mem::swap(&mut self.field.source, &mut next.source);
             std::mem::swap(&mut self.field.subscription, &mut next.subscription);
         }
-        // A track drawn to its end is not drawn again, under another animation either.
-        if self.field.track == next.track {
-            return RenderUpdateImpact::NONE;
+        if another_track {
+            std::mem::swap(&mut self.field.track, &mut next.track);
+            std::mem::swap(&mut self.field.settled, &mut next.settled);
         }
-        let impact = self.judge(
-            self.field.reading(),
-            Reading {
-                value: &self.field.value,
-                track: next.track(),
-            },
-        );
-        std::mem::swap(&mut self.field.track, &mut next.track);
-        std::mem::swap(&mut self.field.settled, &mut next.settled);
         impact
     }
 }
