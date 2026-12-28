@@ -43,3 +43,7 @@ workspace = true
 tier = "V"
 tier-kind = "internal"
 order = 3
+# The host's path compiles message catalogs with its own MessageFormat 2
+# parser and plural table, and keeps ICU's data providers and Unicode
+# normalization out of every build (ADR-0550 §1, §3).
+reach-forbid = ["icu_provider", "icu_normalizer", "unicode-normalization", "mf2-syntax", "message-format"]

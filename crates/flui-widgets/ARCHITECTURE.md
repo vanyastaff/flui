@@ -2812,7 +2812,7 @@ pager's own cell, written by `build` and read by its listener and its page actio
 the controller, for `PageController::page`, only while the pager is attached
 (`PageCountAttachment`), so no count outlives the pager that wrote it. The policy `Arc`
 lives in `PageViewState` for the
-life of the controller. The scroll view's label is `WidgetsLocalizations::page_label` ("Page N of M" in `DefaultWidgetsLocalizations`); the
+life of the controller. The scroll view's label is `WidgetsMessages::page_position` ("Page N of M" in English); the
 page listener rebuilds the page view on every page change to keep it current.
 
 A swipe is a path, and the pages it hides are content, so the pager is a behavioural widget
@@ -4705,33 +4705,31 @@ intrinsics and a tap both resolve against the glyphs of the current scale,
 after a live change in either direction:
 `a_field_measures_and_hit_tests_the_current_text_scale`.
 
-### Global widgets localizations live in the catalog, not in a separate package
+### A widget's strings are messages of a typed catalog
 
-**Choice:** `GlobalWidgetsLocalizations` and `GlobalWidgetsLocalizationsDelegate`
-live in `flui-widgets`' `localization` module, next to the
-`WidgetsLocalizations` contract they implement. Which way a locale runs is
-`Locale::is_rtl` in `flui-platform`, the one answer every layer reads.
+**Choice:** the strings this crate's widgets show or say are the messages of
+`WidgetsMessages`, a catalog `catalog!` compiles from the MessageFormat 2
+sources in `l10n/` (ADR-0550). A message is a `Copy` value
+(`WidgetsMessages::BACK`, `WidgetsMessages::tab_position(2, 4)`) resolved
+against the `Localizations` above its reader; `Localizations` gives its
+subtree the `Directionality` of `Locale::is_rtl`, and an application binds
+packs of its own with `message_packs`.
 
-**Why not a separate package.** A separate package pays off when it carries
-translated strings. Here there are none: every string
-forwards to `DefaultWidgetsLocalizations`, and the only behavior is the
-direction and the delegate. A separate crate held these in a layer of its
-own, which ADR-0081 deleted.
+**Invariants:**
 
-**Consequences:**
+- A scope keeps one table for each catalog read in it, built on the first
+  read (its one allocation, 8 bytes a message) and kept while the locale and
+  the packs stay the same; a message without arguments is then a borrowed
+  `&'static str`, and a formatted one allocates its output alone.
+- A message of a pack whose direction is not the scope's is written whole
+  in an isolate of its own direction (§6).
+- The chain a scope reads packs at is the CLDR chain of its locale, cut at
+  another language, then the source.
 
-- The delegate's `is_supported` is always `true`: a gate on "this locale has
-  translated strings" would, with no translations for any locale, only
-  produce false negatives.
-- Translated string catalogs, when they arrive, are a separate decision
-  about where FLUI sources translations; they do not reopen a crate here.
-
-**Tests:**
-`flui-widgets::tests::localizations::the_global_delegate_makes_an_rtl_locale_subtree_rtl`
-mounts `Localizations` with the global delegate for `ar` and reads
-`Directionality::of` from inside the subtree; the unit tests in
-`localization/global_widgets_localizations.rs` pin the table, the `iw`
-alias, and `is_supported`.
+**Tests:** the module `messages` of `tests/main.rs` (allocations, the chain,
+plural forms and digits, the region a number is written for, bound packs),
+the trybuild suite `tests/message_catalog_ui/`, and the unit test of the
+formatter slots in `localization/messages/numbers.rs`.
 
 ### `WidgetsApp`: one page or a bare Router as the routing subtree
 

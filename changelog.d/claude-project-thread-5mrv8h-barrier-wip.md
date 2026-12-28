@@ -1,9 +1,3 @@
-### Added
-
-- `WidgetsLocalizations::modal_barrier_dismiss_label` ("Dismiss") and
-  `WidgetsLocalizations::menu_dismiss_label` ("Dismiss menu"); an implementation of
-  `WidgetsLocalizations` states both.
-
 ### Fixed
 
 - A dismissible popup's barrier, a dialog's or a menu's included, is one button for assistive

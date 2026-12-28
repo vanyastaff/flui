@@ -11,6 +11,5 @@
 
 - `WidgetsApp`, `MaterialApp` and `CupertinoApp` lay out in the direction of the language they
   resolve: right to left in Arabic, Persian, Hebrew, Pashto and Urdu. Before, an application had to
-  add `GlobalWidgetsLocalizationsDelegate` for that; a `WidgetsLocalizations` delegate of its own
-  still decides.
+  add a delegate for that.
 - `WidgetsApp::locale` no longer rebuilds the application when the user reorders the languages.

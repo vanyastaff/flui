@@ -5,9 +5,9 @@
   the window through its `WindowHandle` and announces what it does now ("Maximize" or
   "Restore"), `WindowResizeArea` marks a border the window is resized from, and
   `WindowMovePassThrough` keeps a subtree's presses moving the window. They mark nothing while
-  the system draws the title bar (ADR-0286 §6). `WidgetsLocalizations` gains
-  `minimize_window_label`, `maximize_window_label`, `restore_window_label` and
-  `close_window_label`.
+  the system draws the title bar (ADR-0286 §6). `WidgetsMessages` holds
+  `MINIMIZE_WINDOW`, `MAXIMIZE_WINDOW`, `RESTORE_WINDOW` and
+  `CLOSE_WINDOW`, their labels.
 - **Press takers leave a move area** (`flui-rendering`, `flui-objects`):
   `InputRegionSink::claim_presses`, `claim_presses_over` and `pass_presses_through`; a
   `RenderListener` with a pointer-down handler or gesture recognizers is cut out of a move area

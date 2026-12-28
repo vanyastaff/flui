@@ -8,6 +8,7 @@
   for the `xtask workspace`, `xtask reach` and `xtask module-dag` gates only (§1, §2, §5,
   Confirmation): the rule stands and its reader confirms it.
 - **Revised:** 2026-10-11 — current manifest inventory and testing/runtime order are distinguished from the original tier-migration evidence; qualified acceptance remains unchanged.
+- **Revised:** 2026-12-28 — the account of `flui-localizations` says where its delegate went after `flui-widgets` (ADR-0550 deleted it); the decisions stand.
 - **Amended-by:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (§8) — `flui-geometry` and
   `flui-types` are deleted; the V tier's values live in `flui-foundation` and their owners
   above it, so the tier table and the `mint` findings below name crates that no longer exist.
@@ -182,7 +183,9 @@ the packages. Its RTL table and `GlobalWidgetsLocalizationsDelegate` moved to
 `flui-widgets`' `localization` module, the design systems' exemption set became `flui-app` and the
 facade ([ADR-0028](ADR-0028-design-system-decoupling-contract.md)), and the
 facade has no `localizations` feature. ADR-0041's "Localization
-direction is locked" paragraph has nothing left to govern.
+direction is locked" paragraph has nothing left to govern. The delegate and the trait it
+implemented were deleted in turn by ADR-0550: a locale's direction is `Locale::is_rtl`, and the
+strings are message catalogs in `flui-widgets` and the design systems.
 
 ### 2. Reach facts are a gate over the resolved graph
 

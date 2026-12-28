@@ -19,5 +19,5 @@
 
 ### Changed
 
-- `WidgetsLocalizations` requires `autoplay_pause_label` and `autoplay_resume_label`, the labels
+- `WidgetsMessages::AUTOPLAY_PAUSE` and `AUTOPLAY_RESUME` are the labels
   of a carousel's autoplay control.

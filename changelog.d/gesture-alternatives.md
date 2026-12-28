@@ -8,7 +8,7 @@
   `ShowContextMenu` and a control revealed on keyboard focus). `GestureCommand` names each
   operation with a label and keys; `GestureAlternatives::handle` gives the widget's own gesture
   the same intent. Controls mirror in right-to-left locales and are drawn at least the minimum
-  target; `WidgetsLocalizations::context_menu_button_label` names the menu control's target.
+  target; `WidgetsMessages::actions_for` names the menu control's target.
 - **`ShowContextMenuIntent`** (`flui-widgets`): `DefaultFocusTraversal` binds the Menu key and
   Shift+F10 to it (Menu alone on Android, nothing on macOS and iOS);
   `ShowContextMenuIntent::default_keys` lists them per platform.

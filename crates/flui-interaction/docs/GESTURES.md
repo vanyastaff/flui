@@ -433,7 +433,7 @@ Checklist for a new recognizer or a behavioral widget built on one:
   `flui_testing::gesture_alternatives::assert_gesture_alternatives` over it.
 - **Localization.** Command labels name their target ("Delete Alice") in the
   app's language; the labels the alternatives make themselves come from
-  `WidgetsLocalizations` with their parameters, and controls mirror in RTL.
+  messages of `WidgetsMessages` with their parameters (ADR-0550), and controls mirror in RTL.
 - **Slot and channel.** A gesture that conflicts with a built-in family takes
   a typed `GestureDetector` slot; one that moves content takes part in the
   nested-scroll channel instead of claiming the contact outright, with its
