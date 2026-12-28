@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_animation::{Animation, AnimationStatus, StatusObserver};
+use flui_animation::{Animation, AnimationStatus, ConstantAnimation, StatusObserver};
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::{FirstPanic, catch};
@@ -513,4 +513,119 @@ fn a_read_that_fails_at_the_rest_of_a_track_loses_no_mark() {
         owner.has_pending_invalidations(),
         "the track left the picture"
     );
+}
+
+/// Shows a number, or that there is none.
+#[derive(RenderConfig)]
+struct Tally {
+    #[affects(paint)]
+    count: Tracked<Option<f64>>,
+}
+
+impl Inspect for Tally {
+    fn kind(&self) -> &'static str {
+        "Tally"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Tally {
+    type Children = Through;
+}
+
+/// `None` is a value of its own, shown in place of the last number; one that is not usable inside
+/// `Some` is passed over as it would be alone.
+#[test]
+fn an_animation_may_say_that_there_is_nothing() {
+    let held = |count| Tally {
+        count: Tracked::new(Rc::new(ConstantAnimation::new(count))),
+    };
+    let mut owner = owner();
+    let node = owner.insert::<BoxProtocol>(Box::new(Mounted::new(held(Some(3.0)))));
+    owner.drain_pending_dirty();
+    let mut seen = Vec::new();
+    for next in [Some(4.0), Some(f64::NAN), None, Some(5.0)] {
+        let _ = owner
+            .update_render_object::<Mounted<Tally>>(node, |tally| {
+                let impact = tally.update(&mut held(next));
+                seen.push(*tally.configuration().count.value());
+                impact
+            })
+            .expect("the node is mounted");
+    }
+    assert_eq!(seen, [Some(4.0), Some(4.0), None, Some(5.0)]);
+}
+
+/// Shows what its parts read.
+#[derive(RenderConfig)]
+struct Panel {
+    #[affects(part)]
+    always: Fading,
+    #[affects(part = layout)]
+    perhaps: Option<Box<Fading>>,
+}
+
+impl Inspect for Panel {
+    fn kind(&self) -> &'static str {
+        "Panel"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Panel {
+    type Children = Through;
+}
+
+/// A part reads its animations and leaves out its settled tracks as a whole does, for the node of
+/// the whole, whether it is always there or may be absent.
+#[test]
+fn a_part_reads_its_animations_and_settles_its_tracks() {
+    let [opacity, told, late, heard] = [0.0, 1.0, 0.0, 1.0].map(Dial::at);
+    let mut owner = owner();
+    let node = owner.insert::<BoxProtocol>(Box::new(Mounted::new(Panel {
+        always: tracking(&opacity, &told, Some(track(0.0))),
+        perhaps: Some(Box::new(tracking(&late, &heard, Some(track(0.0))))),
+    })));
+    owner.drain_pending_dirty();
+    let mut ask = |ask: &dyn Fn(&mut Mounted<Panel>) -> Impact| {
+        let mut read = None;
+        let _ = owner
+            .update_render_object::<Mounted<Panel>>(node, |panel| {
+                let impact = ask(panel);
+                let panel = panel.configuration();
+                let late = panel.perhaps.as_ref().expect("the part is there");
+                read = Some((
+                    impact,
+                    [&panel.always, &**late]
+                        .map(|part| (*part.told.value(), part.opacity.track().is_some())),
+                ));
+                Impact::NONE
+            })
+            .expect("the node is mounted");
+        read.expect("the node was read")
+    };
+    let sample = |panel: &mut Mounted<Panel>| {
+        let mut failure = FirstPanic::new();
+        let impact = RenderObject::<BoxProtocol>::sample_animations(panel, &mut failure);
+        failure.resume();
+        impact
+    };
+
+    assert_eq!(ask(&sample), (Impact::NONE, [(1.0, true), (1.0, true)]));
+    told.turn(2.0);
+    assert_eq!(
+        ask(&sample),
+        (Impact::SEMANTICS, [(2.0, true), (1.0, true)])
+    );
+    heard.turn(3.0);
+    assert_eq!(
+        ask(&sample),
+        (Impact::SEMANTICS, [(2.0, true), (3.0, true)])
+    );
+    let settle = |panel: &mut Mounted<Panel>| {
+        RenderObject::<BoxProtocol>::track_settled(panel, TrackTime::REST)
+    };
+    assert_eq!(ask(&settle), (Impact::PAINT, [(2.0, false), (3.0, false)]));
 }

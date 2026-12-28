@@ -54,9 +54,9 @@ pub(crate) struct ResourceEpoch(pub(super) NonZeroU64);
 /// pixels by construction, changes no bit of the key. Under `Off` they are
 /// the linear part and the fraction of the drawing translation. The whole
 /// pixels are the chunk's [`PixelOrigin`], which a replay shifts its IR by.
-/// A non-dyadic fraction of an `Off` translation can round to other bits
-/// once the translation crosses a power of two, and that move records
-/// again, as one by a fraction of a pixel does.
+/// The transform is read settled ([`Ctm::settled`]), so a move by whole pixels
+/// keeps every bit whatever its scale, and one by a fraction of a pixel
+/// records again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RasterKey {
     pub(super) grid: GridKind,
@@ -73,6 +73,7 @@ impl RasterKey {
     /// `None` for a transform that is not a finite 2D affine one, or
     /// translates past the f32 lattice.
     pub(crate) fn from_ctm(ctm: &Ctm) -> Option<(Self, PixelOrigin)> {
+        let ctm = ctm.settled();
         let m = ctm.draw().to_cols_array();
         let planar = [m[2], m[3], m[6], m[7], m[8], m[9], m[11], m[14]]
             .iter()

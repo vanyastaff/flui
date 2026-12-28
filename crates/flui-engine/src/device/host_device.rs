@@ -2,8 +2,8 @@
 //! the engine asks of it.
 
 use crate::{
-    device::{adapter::MAX_BOUND_RESOURCES, report::LimitReduction, watch::DeviceWatch},
-    error::{Error, Result},
+    device::{adapter::MAX_BOUND_RESOURCES, watch::DeviceWatch},
+    error::{Error, LimitReduction, Result},
 };
 
 /// A GPU device an application made, lent to the engine

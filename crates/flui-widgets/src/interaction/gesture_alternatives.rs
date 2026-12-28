@@ -50,7 +50,7 @@ use super::companion::{CompanionGap, CompanionLink, LinkedCompanions};
 use super::focus::Focus;
 use super::focus_ring::FocusRing;
 use super::listener::Listener;
-use super::menu_entry::{MenuEntry, menu_items};
+use super::menu_entry::{Menu, MenuEntry, full_names, menu_items};
 use super::operation::{Availability, Operation};
 use super::page_actions::PageMark;
 use super::raw_button::RawButton;
@@ -81,10 +81,11 @@ use flui_semantics::SemanticsAnchor;
 /// One operation a behavioural widget's gesture performs: an [`Intent`], the
 /// label every alternative path shows for it and the keys that perform it.
 ///
-/// The label names the operation's target ("Delete Alice"), because within
-/// one row a label names one action. It is the custom action's name for
-/// assistive technology, the visible control's and the menu item's label. A
-/// [`ControlSpec`] or [`MenuSpec`] holds the command, so the command always
+/// The label names the operation's target ("Delete Alice"), because one row
+/// offers no two actions of one name. It is the visible control's and the menu
+/// item's label and the custom action's name for assistive technology, where
+/// the labels of the submenus around the command come first ("Export, CSV"), so
+/// two submenus may each have a "CSV". A [`ControlSpec`] or [`MenuSpec`] holds the command, so the command always
 /// has a single-pointer path.
 ///
 /// Passing a closure instead of an intent does not compile: the gesture's
@@ -492,7 +493,8 @@ impl MenuSpec {
         }
     }
 
-    /// Another entry: a command, or a [`MenuEntry::separator`].
+    /// Another entry: a command, a [`MenuEntry::separator`] or a
+    /// [`MenuEntry::submenu`].
     #[must_use]
     pub fn item(mut self, entry: impl Into<MenuEntry>) -> Self {
         self.entries.push(entry.into());
@@ -727,30 +729,32 @@ pub enum MenuCause {
 /// One request to show a context menu, handed to its [`MenuPresenter`].
 #[derive(Clone)]
 pub struct MenuRequest {
-    items: Rc<[MenuItem]>,
+    menu: Menu,
     cause: MenuCause,
     position: Option<Offset<f64>>,
 }
 
 impl MenuRequest {
-    /// A request to show `items`, raised by `cause`, at `position` in its surface's
+    /// A request to show `menu`, raised by `cause`, at `position` in its surface's
     /// coordinates when a pointer raised it.
-    pub(crate) fn new(
-        items: Rc<[MenuItem]>,
-        cause: MenuCause,
-        position: Option<Offset<f64>>,
-    ) -> Self {
+    pub(crate) fn new(menu: Menu, cause: MenuCause, position: Option<Offset<f64>>) -> Self {
         Self {
-            items,
+            menu,
             cause,
             position,
         }
     }
 
-    /// The items to show, in order.
+    /// The items to show, in order, those of a [`MenuEntry::submenu`] in its
+    /// place among the rest.
     #[must_use]
     pub fn items(&self) -> &[MenuItem] {
-        &self.items
+        &self.menu.items
+    }
+
+    /// The items, and the lines and submenus they stand in.
+    pub(crate) const fn menu(&self) -> &Menu {
+        &self.menu
     }
 
     /// What opened the menu.
@@ -771,7 +775,7 @@ impl MenuRequest {
 impl fmt::Debug for MenuRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MenuRequest")
-            .field("items", &self.items)
+            .field("items", &self.menu.items)
             .field("cause", &self.cause)
             .field("position", &self.position)
             .finish()
@@ -1072,7 +1076,7 @@ impl GestureAlternatives {
     /// # Errors
     ///
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
-    /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands
+    /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands of one menu
     /// with one, [`GestureAlternativesError::DuplicateKey`] for two commands
     /// with one key, [`GestureAlternativesError::ForeignIntent`] for a
     /// companion command whose intent its link does not carry.
@@ -1085,18 +1089,15 @@ impl GestureAlternatives {
             hold: None,
             site: CreationSite::here(),
         };
-        let mut seen: Vec<&str> = Vec::new();
+        let names = (alternatives.names()).ok_or(GestureAlternativesError::EmptyLabel)?;
+        let repeated = (names.iter().enumerate()).find(|(at, name)| names[..*at].contains(name));
+        if let Some((_, label)) = repeated {
+            return Err(GestureAlternativesError::DuplicateLabel {
+                label: label.clone(),
+            });
+        }
         let mut keys: [Vec<SingleActivator>; 2] = [Vec::new(), Vec::new()];
         for command in alternatives.commands() {
-            if command.label().is_empty() {
-                return Err(GestureAlternativesError::EmptyLabel);
-            }
-            if seen.contains(&command.label()) {
-                return Err(GestureAlternativesError::DuplicateLabel {
-                    label: command.label().to_owned(),
-                });
-            }
-            seen.push(command.label());
             // A command key resolves per platform, so two commands collide
             // when they share a key under either modifier convention.
             for (family, earlier_keys) in COMMAND_FAMILIES.iter().zip(keys.iter_mut()) {
@@ -1182,8 +1183,34 @@ impl GestureAlternatives {
         controls
             .iter()
             .map(|(command, _)| command)
-            .chain(entries.iter().filter_map(MenuEntry::command))
+            .chain(MenuEntry::commands(entries))
             .chain(companions)
+    }
+
+    /// [`commands`](Self::commands), each with the name assistive technology
+    /// offers it by: its label, after those of the submenus it is in, as in
+    /// "Export, CSV".
+    ///
+    /// # Panics
+    ///
+    /// Never: the labels were checked as the alternatives were made.
+    pub fn named_commands(&self) -> impl Iterator<Item = (String, &GestureCommand)> + '_ {
+        let names = self.names().expect("BUG: checked as they were made");
+        names.into_iter().zip(self.commands())
+    }
+
+    /// The names of [`named_commands`](Self::named_commands). `None` where a
+    /// command or a submenu has no label.
+    fn names(&self) -> Option<Vec<String>> {
+        match &self.alternative {
+            Alternative::ContextMenu(menu) => full_names(&menu.entries),
+            _ => (self.commands())
+                .map(|command| {
+                    let label = command.label();
+                    (!label.is_empty()).then(|| label.to_owned())
+                })
+                .collect(),
+        }
     }
 
     /// The single-pointer alternative.
@@ -1436,11 +1463,11 @@ impl ViewState<GestureAlternatives> for GestureAlternativesState {
         // command already had were reported when it got them. Before the
         // first build nothing was reported, and that build reports them all.
         if let Some(platform) = self.warned_for.get() {
-            for command in new_view.commands() {
+            for (name, command) in new_view.named_commands() {
                 let already: Vec<SingleActivator> = old_view
-                    .commands()
-                    .filter(|old| old.label == command.label)
-                    .flat_map(|old| old.resolved_keys(platform))
+                    .named_commands()
+                    .filter(|(old, _)| *old == name)
+                    .flat_map(|(_, old)| old.resolved_keys(platform).collect::<Vec<_>>())
                     .collect();
                 command.warn_reserved_keys(platform, &already);
             }
@@ -1523,7 +1550,7 @@ impl GestureAlternatives {
             semantics = semantics.fallback_label(target);
         }
         let mut shortcuts_bindings = Vec::new();
-        for command in self.commands() {
+        for (name, command) in self.named_commands() {
             for activator in command.keys(platform) {
                 shortcuts_bindings.push((activator, command.shared_intent()));
             }
@@ -1534,7 +1561,7 @@ impl GestureAlternatives {
             let gate_chain = chain.clone();
             let arguments = command.operation.arguments();
             semantics = semantics.custom_action_with(
-                command.label().to_owned(),
+                name,
                 move || gate.is_offered_in(gate_chain.as_ref()),
                 arguments,
                 move |ctx, given| Ok(command.operation.with(given)?.perform(ctx, chain.as_ref())),
@@ -1609,19 +1636,12 @@ impl GestureAlternatives {
                 (content, None)
             }
             Alternative::ContextMenu(menu) => {
-                let items = menu_items(&menu.entries, chain.as_ref(), |command| {
+                let shown = menu_items(&menu.entries, chain.as_ref(), |command| {
                     command.keys(platform).collect()
                 });
                 let presenter = menu.presenter.clone();
                 let opener: MenuOpener = Rc::new(move |ctx, cause, position| {
-                    presenter.present(
-                        ctx,
-                        MenuRequest {
-                            items: Rc::clone(&items),
-                            cause,
-                            position,
-                        },
-                    );
+                    presenter.present(ctx, MenuRequest::new(shown.clone(), cause, position));
                 });
                 let assistive = Rc::clone(&opener);
                 semantics = semantics.on_show_context_menu(move |ctx| {

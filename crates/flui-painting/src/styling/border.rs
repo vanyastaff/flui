@@ -189,16 +189,24 @@ where
         if width < T::zero() {
             return Self::none();
         }
-        // A side without a width stands nowhere, and one that grows from it or shrinks to it stays
+        // A side that is not drawn stands nowhere, and one that grows from it or shrinks to it stays
         // on its own side of the edge.
-        let (from, to) = if a.width == T::zero() {
-            (b.stroke_align, b.stroke_align)
-        } else if b.width == T::zero() {
-            (a.stroke_align, a.stroke_align)
-        } else {
-            (a.stroke_align, b.stroke_align)
+        let is_hidden = |side: &Self| side.width <= T::zero() || side.style.is_none();
+        // Where a side of this share stands: past either end it is at that end.
+        let share = |side: &Self| {
+            if side.stroke_align.is_nan() {
+                0.0
+            } else {
+                side.stroke_align.clamp(0.0, 1.0)
+            }
         };
-        let stroke_align = from + (to - from) * t;
+        let stroke_align = if is_hidden(&a) {
+            b.stroke_align
+        } else if is_hidden(&b) {
+            a.stroke_align
+        } else {
+            share(&a) * (1.0 - t) + share(&b) * t
+        };
         #[expect(
             clippy::float_cmp,
             reason = "exact-equality shortcut for identical styles"

@@ -55,10 +55,10 @@ const WHOLE: Edge = Edge {
     first: 9.0,
 };
 
-/// The edge at 7.75, inside device row 7, scrolled by half a pixel.
+/// The edge at 7.75, inside device row 7, scrolled by one pixel: a viewport lays out at whole ones.
 const FRACTIONAL: Edge = Edge {
-    offset: 0.5,
-    first: 8.25,
+    offset: 1.0,
+    first: 8.75,
 };
 
 /// A sliver clip of shape `S` at `clip`, around a red box `extent` long.

@@ -2,9 +2,9 @@
 //! from layout.
 
 use flui_foundation::CreationSite;
-use flui_objects::RenderSliverOffstage;
+use flui_objects::RenderOffstage;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{Child, IntoView, RenderView, ViewExt, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, ViewExt, impl_render_view};
 
 use crate::interaction::hidden_scope::HiddenScope;
 
@@ -14,7 +14,7 @@ use crate::interaction::hidden_scope::HiddenScope;
 ///
 /// When `offstage` is `false` it behaves as a transparent single-child proxy.
 ///
-/// Backed by `RenderSliverOffstage`. Lives inside a
+/// Backed by `RenderOffstage`. Lives inside a
 /// [`Viewport`](crate::Viewport).
 ///
 /// **Note:** the box-protocol equivalent is [`Offstage`](crate::Offstage) from
@@ -60,25 +60,16 @@ impl SliverOffstage {
     }
 }
 
-impl RenderView for SliverOffstage {
+impl ConfiguredView for SliverOffstage {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderSliverOffstage;
+    type Render = RenderOffstage;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderSliverOffstage::new(self.offstage)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_offstage(self.offstage);
-        impact
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderOffstage>,
+    ) -> RenderOffstage {
+        RenderOffstage::new(self.offstage)
     }
 
     flui_view::single_child_view_children!();
