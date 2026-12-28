@@ -127,7 +127,7 @@ that carries the behaviour alone: a `RenderListener` (always present: where the 
 its pointer targets), an optional `RenderMouseRegion`, an optional `RenderSemanticsAnnotations`
 and an optional `FocusRingStyle` painted as a foreground. The views that configure those objects
 configure the parts (`Listener` by its `ConfiguredView`, `Semantics` alike), and the
-object forwards each question of `RenderBox` to the part that answers it, so no rule of a wrapper
+object answers each question from the part that knows, so no rule of a wrapper
 is written twice. A part that is absent registers nothing, describes nothing and paints nothing.
 The object publishes its identity into a `SubtreeAnchor` while mounted, which is how its focus
 node is measured. The element's state holds what the wrappers' states hold: the `FocusNode` and

@@ -40,6 +40,8 @@ mod focus;
 mod kept;
 #[path = "branches/restored.rs"]
 mod restored;
+#[path = "branches/run_starts.rs"]
+mod run_starts;
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -161,6 +163,8 @@ struct Seen {
     /// The navigator the tabs' shell is on.
     outer: RefCell<Option<NavigatorHandle>>,
     tabs_page: RefCell<Option<PageHandle>>,
+    /// The page of `/about`, or of `/library/detail`: it stands between two runs.
+    between: RefCell<Option<PageHandle>>,
     /// The location the tabs' shell was last built from.
     shell: RefCell<Option<String>>,
     /// The locations the guard refuses.
@@ -290,7 +294,7 @@ fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
             name,
             seen: Rc::clone(&seen),
         })
-        .on_blocked(move |_| blocked.set(blocked.get() + 1))
+        .on_blocked(move |_, _| blocked.set(blocked.get() + 1))
         .when_fn(move |_| {
             if blocks.get() {
                 BlockerDecision::Block
@@ -364,7 +368,10 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
                 Outlet::new(move |route: &LibraryRoute, ctx: &dyn BuildContext| {
                     *seen.library.borrow_mut() = Router::<LibraryRoute>::of(ctx).ok();
                     match route {
-                        LibraryRoute::Detail => SizedBox::new(10.0, 10.0).boxed(),
+                        LibraryRoute::Detail => {
+                            *seen.between.borrow_mut() = PageHandle::of(ctx);
+                            SizedBox::new(10.0, 10.0).boxed()
+                        }
                         LibraryRoute::Shelves(_) => sections(&seen, ""),
                     }
                 })
@@ -399,7 +406,10 @@ impl App {
         let router = Router::new(at("/"), move |route: &AppRoute, ctx: &dyn BuildContext| {
             *built.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
             match route {
-                AppRoute::About => SizedBox::new(10.0, 10.0).boxed(),
+                AppRoute::About => {
+                    *built.between.borrow_mut() = PageHandle::of(ctx);
+                    SizedBox::new(10.0, 10.0).boxed()
+                }
                 AppRoute::Settings(_) => pages(&built, "settings"),
                 AppRoute::Tabs(_) => {
                     *built.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);

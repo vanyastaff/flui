@@ -54,7 +54,7 @@
 //! - `serde`: Enables serialization support for foundation types
 //! - `creation-site`: Keeps creation sites (`CreationSite`) in release builds
 //! - `testing`: Test support (`testing::CountingWaker`, `testing::panicking_waker`,
-//!   `testing::heap`, `testing::seam`)
+//!   `testing::goals`, `testing::heap`, `testing::schedules`, `testing::seam`)
 //! - `dhat`: `testing::heap::CountingAllocator` forwards to DHAT's allocator
 //!
 //! ## Architecture

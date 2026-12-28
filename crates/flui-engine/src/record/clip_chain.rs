@@ -5,6 +5,8 @@ use flui_foundation::geometry::{RRect, Rect};
 use flui_painting::paint::PathCommand;
 use glam::{DAffine2, DVec2, Vec2, dvec2};
 
+use smallvec::SmallVec;
+
 use crate::{
     error::{GeometryError, Result},
     record::{
@@ -13,6 +15,7 @@ use crate::{
         clip_geometry::{ValidatedAffine, ValidatedClip},
         clip_slot::ClipSlot,
         command_ir::RecordError,
+        ink::PixelBox,
     },
 };
 
@@ -87,6 +90,24 @@ impl ClipForm {
     }
 }
 
+/// Which of the shapes of a clip cut a draw.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Cut {
+    /// The one at this place among them, or none where they all hold it whole.
+    By(Option<usize>),
+    /// More than one.
+    BySeveral,
+}
+
+/// Which of `shapes` cut what is drawn over `ink`.
+pub(crate) fn what_cuts(shapes: &[ClipSlot], ink: PixelBox) -> Cut {
+    let mut cutting = (0..shapes.len()).filter(|&at| !shapes[at].holds(ink));
+    match (cutting.next(), cutting.next()) {
+        (cut, None) => Cut::By(cut),
+        (_, Some(_)) => Cut::BySeveral,
+    }
+}
+
 /// The root pixels an intersection with `rect` leaves under `affine`, where it
 /// leaves each of them whole, so that a scissor is the clip: `rect` stands
 /// upright there, and is hard, which keeps the pixels whose centre it holds, or
@@ -134,6 +155,8 @@ struct ClipLink {
     depth: usize,
     /// The form of the chain that ends in this link.
     form: ClipForm,
+    /// [`ClipLinks::moves`].
+    moves: bool,
 }
 
 impl ClipLink {
@@ -229,9 +252,10 @@ impl ClipLinkPool {
 pub(crate) struct ClipLinks<'p> {
     /// Where its allocation comes from.
     pub(crate) pool: &'p mut ClipLinkPool,
-    /// Whether one that repeats the last is a link of its own
+    /// Whether a motion track moves it, or a clip in whose scope it stands
     /// ([`GpuStateStack::hold_clip_links`](crate::record::state_stack::GpuStateStack::hold_clip_links)).
-    pub(crate) hold_repeats: bool,
+    /// One that repeats the last is a link of its own then.
+    pub(crate) moves: bool,
 }
 
 impl PartialEq for ClipChain {
@@ -404,14 +428,41 @@ impl ClipChain {
             .map_or(ClipForm::Unclipped, |link| link.form)
     }
 
-    /// The slot that cuts a chain of the form [`ClipForm::Slot`], for a
-    /// draw recorded without one; `None` for every other form.
+    /// The slot that cuts a chain of the form [`ClipForm::Slot`]; `None` for every other form.
+    #[cfg(test)]
     pub(crate) fn slot(&self) -> Option<ClipSlot> {
-        if self.form() != ClipForm::Slot {
-            return None;
+        match self.form() {
+            ClipForm::Slot => self.shapes()?.first().copied(),
+            ClipForm::Unclipped | ClipForm::Scissor | ClipForm::Mask => None,
         }
-        self.links()
-            .find_map(|link| ClipForm::slot_of(&link.shape, link.affine, link.hard))
+    }
+
+    /// The slots a scissor leaves of the chain, innermost first, where it is these shapes and
+    /// rectangles a scissor holds; `None` for a chain with a link only a mask cuts by.
+    /// A pixel inside all of them but one is cut by that one alone, so a draw the others hold
+    /// whole needs no mask, though the form of its chain is [`ClipForm::Mask`].
+    ///
+    /// `None` for several where a motion track moves one: which of them cut a draw changes from
+    /// tick to tick, and a mask that comes or goes cuts a corner that stands, which no damage of
+    /// the tick holds, by a few levels otherwise.
+    pub(crate) fn shapes(&self) -> Option<SmallVec<[ClipSlot; 2]>> {
+        let mut shapes = SmallVec::new();
+        let mut moves = false;
+        for link in self.links() {
+            moves |= link.moves;
+            let slot = match link.op {
+                ClipOp::Intersect => ClipForm::slot_of(&link.shape, link.affine, link.hard),
+                ClipOp::Difference => return None,
+            };
+            if let Some(slot) = slot {
+                shapes.push(slot);
+            } else if ClipForm::of_link(&link.shape, link.affine, link.op, link.hard)
+                == ClipForm::Mask
+            {
+                return None;
+            }
+        }
+        (shapes.len() < 2 || !moves).then_some(shapes)
     }
 
     /// The whole root pixels the chain can leave a part of, `None` where no
@@ -465,7 +516,7 @@ impl ClipChain {
             || matches!(shape, ValidatedClip::Rect(rect) if held_pixels(rect, affine, hard).is_some());
         // Membership in a shape twice is membership in it once, so a clip repeated
         // over itself is the chain it repeats, slot included.
-        if links.as_ref().is_none_or(|links| !links.hold_repeats)
+        if links.as_ref().is_none_or(|links| !links.moves)
             && (self.0.as_ref()).is_some_and(|last| last.is_repeated_by(&shape, affine, op, hard))
         {
             return Ok(self.clone());
@@ -502,7 +553,7 @@ impl ClipChain {
                 .error()
                 .expect("BUG: failed clip admission records its error"));
         }
-        let arc = if let Some(ClipLinks { pool, .. }) = links {
+        let arc = if let Some(ClipLinks { pool, moves }) = links {
             let arc = if let Some(mut recycled) = pool.free_links.pop() {
                 let link = Arc::get_mut(&mut recycled)
                     .expect("BUG: free_links only stores single-owner Arc<ClipLink>");
@@ -513,6 +564,7 @@ impl ClipChain {
                 link.hard = hard;
                 link.depth = depth;
                 link.form = form;
+                link.moves = moves;
                 recycled
             } else {
                 Arc::new(ClipLink {
@@ -523,6 +575,7 @@ impl ClipChain {
                     hard,
                     depth,
                     form,
+                    moves,
                 })
             };
             pool.frame_links.push(Arc::clone(&arc));
@@ -536,6 +589,7 @@ impl ClipChain {
                 hard,
                 depth,
                 form,
+                moves: false,
             })
         };
         Ok(Self(Some(arc)))

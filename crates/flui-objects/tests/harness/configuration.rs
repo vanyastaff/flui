@@ -240,7 +240,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderLimitedBox::width(60.0)).child(leaf())
     }),
     ("RenderOffstage", || {
-        box_node(RenderOffstage::hidden()).child(leaf())
+        let hidden = || Mounted::new(RenderOffstage::hidden());
+        in_viewport(sliver_node(hidden()).child(
+            sliver_node(RenderSliverToBoxAdapter::new()).child(box_node(hidden()).child(leaf())),
+        ))
     }),
     // One type serves both trees, so its row holds one node in each.
     ("RenderOpacity", || {
@@ -297,9 +300,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderAnimatedDecoratedBox", || {
-        box_node(RenderAnimatedDecoratedBox::new(held(
-            BoxDecoration::with_color(Color::RED),
-        )))
+        box_node(Mounted::new(RenderAnimatedDecoratedBox::new(Rc::new(
+            held(BoxDecoration::with_color(Color::RED)),
+        ))))
     }),
     ("RenderPaintAnchor", || {
         box_node(Mounted::new(RenderPaintAnchor)).child(leaf())
@@ -318,10 +321,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         ))
     }),
     ("RenderShimmerMask", || {
-        box_node(RenderShimmerMask::new(held(Some(ShimmerSweep {
-            band: ShimmerBand::new(Color::rgb(250, 250, 250)),
-            progress: 0.5,
-        }))))
+        box_node(Mounted::new(RenderShimmerMask::new(Rc::new(held(Some(
+            ShimmerSweep {
+                band: ShimmerBand::new(Color::rgb(250, 250, 250)),
+                progress: 0.5,
+            },
+        ))))))
         .child(leaf())
     }),
     ("RenderTransform", || {
@@ -614,9 +619,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderListener::new(HitTestBehavior::Opaque))).child(leaf())
     }),
     ("RenderInteractive", || {
-        box_node(RenderInteractive::new(RenderListener::new(
+        box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
             HitTestBehavior::Opaque,
-        )))
+        ))))
         .child(leaf())
     }),
     ("RenderMouseRegion", || {
@@ -700,9 +705,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             super::tree_sliver::Tree::flat(12, 40.0).revision(),
             TreeIndentation::STANDARD,
         )))
-    }),
-    ("RenderSliverOffstage", || {
-        in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
     }),
     ("RenderViewport", || {
         box_node(RenderViewport::with_offset(
@@ -1256,12 +1258,12 @@ fn an_annotation_describes_what_it_annotates() {
         Annotated::new(
             "RenderInteractive",
             || {
-                let mut interactive =
-                    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-                let _ = interactive.set_semantics(Some(
-                    RenderSemanticsAnnotations::from_configuration(super::labelled("Tap")),
-                ));
-                box_node(interactive).child(leaf())
+                let interactive =
+                    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque))
+                        .with_semantics(Some(RenderSemanticsAnnotations::from_configuration(
+                            super::labelled("Tap"),
+                        )));
+                box_node(Mounted::new(interactive)).child(leaf())
             },
             "label=\"Tap\"",
         ),

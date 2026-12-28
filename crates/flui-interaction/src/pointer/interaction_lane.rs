@@ -1114,8 +1114,8 @@ pub trait HitTestProbe {
     /// pointer of `kind` (an expanded hit area sizes its minimum target for
     /// it).
     ///
-    /// `position` is a GLOBAL position in logical pixels, the same space
-    /// pointer events arrive in.
+    /// `position` is a point of the window's content in logical pixels, or past its edge. An
+    /// event of a pointer on a popup names a point of the popup's surface instead.
     ///
     /// # Errors
     ///
@@ -1129,6 +1129,17 @@ pub trait HitTestProbe {
         kind: crate::events::PointerKind,
         result: &mut HitTestResult,
     ) -> Result<(), InteractionDispatchError>;
+
+    /// Whether the page of a popup of the window is shown at `position`, in the same coordinates:
+    /// a pointer there has not left the window (ADR-0536 §6). A tree that holds no popup answers
+    /// `false`, as by default.
+    ///
+    /// # Errors
+    ///
+    /// As [`probe`](Self::probe).
+    fn shows_popup_at(&self, _position: Offset<f64>) -> Result<bool, InteractionDispatchError> {
+        Ok(false)
+    }
 }
 
 /// An owned answer to one hit test, detached from the tree that produced it.
@@ -1365,8 +1376,9 @@ impl HitTestHandle {
     /// without this there is no way to discover a target the drag has since
     /// moved over.
     ///
-    /// `position` is GLOBAL, in logical pixels — the space pointer events
-    /// arrive in; `kind` is the pointer asking.
+    /// `position` is a point of the window's content in logical pixels, or past its edge, where
+    /// the pages of its popups are hit too; an event of a pointer on a popup names a point of the
+    /// popup's surface instead. `kind` is the pointer asking.
     ///
     /// # Errors
     ///
@@ -1388,6 +1400,17 @@ impl HitTestHandle {
             position,
             path: result.into_path(),
         })
+    }
+
+    /// Whether the page of a popup of the window is shown at `position`, a point
+    /// [`hit_test_at`](Self::hit_test_at) would take.
+    ///
+    /// # Errors
+    ///
+    /// As [`hit_test_at`](Self::hit_test_at).
+    pub fn shows_popup_at(&self, position: Offset<f64>) -> Result<bool, InteractionDispatchError> {
+        self.dispatch.check_ui_runtime()?;
+        self.probe.shows_popup_at(position)
     }
 }
 

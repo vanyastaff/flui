@@ -15,6 +15,7 @@
 //! assert_eq!(wakes.count(), 2);
 //! ```
 
+pub mod goals;
 pub mod heap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schedules;

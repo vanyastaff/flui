@@ -35,8 +35,8 @@ impl<T: Render> Mounted<T> {
     }
 
     /// The size of a box without a child.
-    fn size_alone(constraints: BoxConstraints) -> Size {
-        if T::HOOKS.fills_without_child {
+    fn size_alone(&self, constraints: BoxConstraints) -> Size {
+        if T::HOOKS.fills_without_child && !self.is_offstage() {
             constraints.biggest()
         } else {
             constraints.smallest()
@@ -51,8 +51,18 @@ impl<T: Render> Mounted<T> {
             .filter(|clip| clip.behavior() != Clip::None)
     }
 
+    /// Whether the node is out of the picture now, by [`Hooks::offstage`](super::Hooks::offstage).
+    fn is_offstage(&self) -> bool {
+        T::HOOKS
+            .offstage
+            .is_some_and(|offstage| offstage(self.configuration()))
+    }
+
     /// What a position in the node's area meets.
     fn hit(&self) -> Hit {
+        if self.is_offstage() {
+            return Hit::NOTHING;
+        }
         T::HOOKS
             .hit
             .map_or(Hit::CHILD, |hit| hit(self.configuration()))
@@ -91,6 +101,9 @@ macro_rules! answers_of_both_protocols {
             child_count: usize,
             size: Size,
         ) {
+            if self.is_offstage() {
+                return;
+            }
             let mut ctx = PaintContext::<Single>::new(recorder, text, child_count, size);
             match T::HOOKS.paint {
                 Some(paint) => paint(&self.shown(size), &mut ctx),
@@ -105,6 +118,10 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn paint_effects(&self, size: Size) -> PaintEffects {
+            // Over the nothing it paints, a filter or a blend mode would still change pixels.
+            if self.is_offstage() {
+                return PaintEffects::NONE;
+            }
             let shown = self.shown(size);
             let effects = T::HOOKS
                 .effects
@@ -150,6 +167,9 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn describe_input_regions(&self, size: Size, regions: &mut InputRegionSink) {
+            if self.is_offstage() {
+                return;
+            }
             if let Some(adds_regions) = T::HOOKS.adds_regions {
                 adds_regions(&self.shown(size), regions);
             }
@@ -196,9 +216,10 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn excludes_semantics_subtree(&self) -> bool {
-            T::HOOKS
-                .excludes_semantics
-                .is_some_and(|excludes| excludes(self.configuration()))
+            self.is_offstage()
+                || T::HOOKS
+                    .excludes_semantics
+                    .is_some_and(|excludes| excludes(self.configuration()))
         }
     };
 }
@@ -213,10 +234,14 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         let mut ctx = BoxLayoutContext::<Single, BoxParentData>::from_erased(ctx);
         let constraints = *ctx.constraints();
         if ctx.child_count() == 0 {
-            return Ok(Self::size_alone(constraints));
+            return Ok(self.size_alone(constraints));
         }
         // A child nobody positions stands at the origin.
-        ctx.layout_child(0, constraints)
+        let size = ctx.layout_child(0, constraints)?;
+        if self.is_offstage() {
+            return Ok(constraints.smallest());
+        }
+        Ok(size)
     }
 
     fn hit_test_raw(
@@ -273,6 +298,7 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
     fn hit_slop_area(&self, size: Size, kind: PointerKind) -> Option<Rect> {
         T::HOOKS
             .hit_area
+            .filter(|_| !self.is_offstage())
             .and_then(|hit_area| hit_area(&self.shown(size), kind))
     }
 
@@ -282,6 +308,9 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         extent: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
+        if self.is_offstage() {
+            return Ok(0.0);
+        }
         match dimension {
             IntrinsicDimension::MinWidth => forward_min_intrinsic_width(ctx, extent),
             IntrinsicDimension::MaxWidth => forward_max_intrinsic_width(ctx, extent),
@@ -295,8 +324,11 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         constraints: BoxConstraints,
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
+        if self.is_offstage() {
+            return Ok(constraints.smallest());
+        }
         if ctx.child_count() == 0 {
-            return Ok(Self::size_alone(constraints));
+            return Ok(self.size_alone(constraints));
         }
         forward_dry_layout(constraints, ctx)
     }
@@ -307,6 +339,9 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         baseline: TextBaseline,
         ctx: &mut BoxDryBaselineContext<'_>,
     ) -> RenderResult<Option<f64>> {
+        if self.is_offstage() {
+            return Ok(None);
+        }
         match T::HOOKS.line {
             Line::Child => forward_dry_baseline(constraints, baseline, ctx),
             Line::None => Ok(None),
@@ -314,7 +349,7 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     fn forwards_baseline_to_only_child(&self) -> bool {
-        matches!(T::HOOKS.line, Line::Child)
+        matches!(T::HOOKS.line, Line::Child) && !self.is_offstage()
     }
 
     fn child_parent_data_type_id(&self) -> TypeId {
@@ -325,7 +360,8 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
 impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> {
     answers_of_both_protocols!();
 
-    /// The child's geometry unchanged, a scroll offset correction included.
+    /// The child's geometry unchanged, a scroll offset correction included. Offstage it is nothing: a
+    /// child out of the picture corrects no scroll.
     fn perform_layout_raw(
         &mut self,
         ctx: &mut <SliverProtocol as Protocol>::ErasedLayoutContext<'_>,
@@ -335,7 +371,11 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
             return Ok(SliverGeometry::ZERO);
         }
         let constraints = *ctx.constraints();
-        ctx.layout_child(0, constraints)
+        let geometry = ctx.layout_child(0, constraints)?;
+        if self.is_offstage() {
+            return Ok(SliverGeometry::ZERO);
+        }
+        Ok(geometry)
     }
 
     /// The walk enters a sliver only at a position in its hit test extent, so that is the area.

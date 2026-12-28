@@ -7,9 +7,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::guard::NavigationCause;
-use super::parked::{Parked, branched_run, of_one_branch};
+use super::parked::{Parked, branched_run, opening_of_one_branch};
 use super::placement::StartedRuns;
-use super::restore::ParkedRun;
+use super::restore::SavedLevel;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use crate::support::retirement::RetiredValues;
@@ -19,6 +19,9 @@ use crate::support::retirement::RetiredValues;
 pub(super) struct OpeningRoute<R> {
     pub(super) route: R,
     pub(super) at: Option<usize>,
+    /// The depth from which it is in runs of its own although it continues
+    /// those of the entry below it.
+    pub(super) starts: Option<usize>,
 }
 
 impl<R> OpeningRoute<R> {
@@ -37,7 +40,11 @@ impl<R> Borrow<R> for OpeningRoute<R> {
 /// `routes`, which nothing restored.
 pub(super) fn unrestored<R>(routes: Vec<R>) -> Vec<OpeningRoute<R>> {
     let mut routes = RetiredValues(routes);
-    let place = |route| OpeningRoute { route, at: None };
+    let place = |route| OpeningRoute {
+        route,
+        at: None,
+        starts: None,
+    };
     std::mem::take(&mut routes.0)
         .into_iter()
         .map(place)
@@ -69,24 +76,27 @@ impl<R> Opening<R> {
 }
 
 impl<R: Routable> Opening<R> {
-    /// Copies of `routes` and of the runs `parked` in them.
-    pub(super) fn restored(routes: &[R], parked: &[ParkedRun<R>]) -> Self {
+    /// Copies of what `level` holds.
+    pub(super) fn restored(level: &SavedLevel<R>) -> Self {
+        let (routes, starts) = (&level.routes.0, &level.starts);
+        let by_place = starts.by_place(routes.len());
         let mut opening = Self::unrestored(Vec::new());
-        for (at, route) in routes.iter().enumerate() {
+        for ((at, route), starts) in routes.iter().enumerate().zip(by_place) {
             opening.routes.0.push(OpeningRoute {
                 route: route.clone(),
                 at: Some(at),
+                starts,
             });
         }
-        for run in parked {
+        for run in &level.parked.0 {
             // It was checked as it was attached.
-            let Some(holds) = branched_run(routes, run.at(), run.depth()) else {
+            let Some(holds) = branched_run(routes, starts, run.at(), run.depth()) else {
                 continue;
             };
             opening.parked.0.push(OpeningRun {
                 holds,
                 depth: run.depth(),
-                opening: Self::restored(run.entries(), run.parked()),
+                opening: Self::restored(run.holds()),
             });
         }
         opening
@@ -121,7 +131,7 @@ impl<R: Routable> RouterShared<R> {
                 continue;
             }
             // One branch of each branched run inside it is the one it shows.
-            let mut routes = RetiredValues(of_one_branch::<R, _>(std::mem::take(&mut routes.0)));
+            let mut routes = RetiredValues(opening_of_one_branch(std::mem::take(&mut routes.0)));
             let stopped = self.guard().and_then(|guard| {
                 let asked = routes.0.iter().map(|opening| &opening.route);
                 self.decide(&guard, None, asked, NavigationCause::Restore)
@@ -164,9 +174,9 @@ impl<R: Routable> RouterShared<R> {
             let Opening { mut routes, parked } = run.opening;
             let mut entries: Vec<OpenedEntry<R>> = Vec::with_capacity(routes.0.len());
             let mut started = StartedRuns::new();
-            for OpeningRoute { route, at } in std::mem::take(&mut routes.0) {
+            for OpeningRoute { route, at, starts } in std::mem::take(&mut routes.0) {
                 let below = entries.last().map(|(_, below)| below);
-                let runs = self.runs_for(&route, below, held, &mut started);
+                let runs = self.runs_for(&route, below, held, starts, &mut started);
                 let entry = RouterEntry {
                     key: self.keys.entry(),
                     route: Rc::new(route),

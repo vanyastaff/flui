@@ -87,7 +87,7 @@ impl ContextMenuArea {
     /// # Errors
     ///
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
-    /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands
+    /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands of one menu
     /// with one, [`GestureAlternativesError::DuplicateKey`] for two commands
     /// with one key.
     #[track_caller]

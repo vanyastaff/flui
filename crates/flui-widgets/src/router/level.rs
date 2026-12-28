@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap;
 use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::{NavigationCause, Redirects};
 use super::handle::RouterError;
-use super::parked::ParkedRoutes;
+use super::level_routes::LevelRoutes;
 use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{Editing, RouterRetiredValues, RouterShared};
@@ -75,8 +75,8 @@ pub(super) trait RunRouter {
     /// The route of each entry of `run`, bottom to top, parked ones included.
     fn routes_in(&self, run: RunKey) -> Vec<RouteValue>;
 
-    /// See [`RouterShared::parked_routes`].
-    fn parked_in(&self, run: RunKey) -> (Vec<ParkedRoutes>, usize);
+    /// See [`RouterShared::level_routes`].
+    fn level_in(&self, run: RunKey) -> (LevelRoutes, usize);
 
     /// The route of the bottom entry of `run`, a parked one included.
     fn bottom_of(&self, run: RunKey) -> Option<RouteValue>;
@@ -179,8 +179,8 @@ impl<R: Routable> RunRouter for RouterShared<R> {
         held.map(|entry| entry.route as RouteValue).collect()
     }
 
-    fn parked_in(&self, run: RunKey) -> (Vec<ParkedRoutes>, usize) {
-        self.parked_routes(Some(run))
+    fn level_in(&self, run: RunKey) -> (LevelRoutes, usize) {
+        self.level_routes(Some(run))
     }
 
     fn bottom_of(&self, run: RunKey) -> Option<RouteValue> {
@@ -376,6 +376,6 @@ impl<T: Routable> NestedValue for T {
     }
 
     fn is_root(&self) -> bool {
-        self.__is_root_route() || self.to_path() == RoutePath::root()
+        self.to_path() == RoutePath::root()
     }
 }
