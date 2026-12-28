@@ -2198,12 +2198,14 @@ and from the render tree, by one module for each question:
   where no render object between the two leaves its subtree out of semantics and each shows the
   child the text is in (`PipelineOwner::presents_to_semantics`), so a widget that an ellipsis hides
   takes its texts with it under a `RichText` as under a `Text`, with semantics on or off. While
-  semantics is on the last publication answers, which is formed by the same tests. The place of a
-  text is its lines within the clip of each paragraph around it.
+  semantics is on the last publication answers, whose walk asks each render object the same and
+  leaves out more: what the last layout did not place, what a clip leaves nothing of and what a
+  later sibling blocks. The place of a text is its lines within the clip of each paragraph around it.
 - **The order** (`order.rs`). The texts of the area's own stand in reading order, and each nested one
   after its host at the byte of its placeholder. A nested text that is not shown keeps its place, so
   an end of the selection in it is a place of its host, and is in no copy, under no pointer and
-  stepped into by no key.
+  stepped into by no key. A text of the area's own that is not shown has no place, and while it holds
+  an end each text keeps the part it has.
 - **The covered part of a text** (`covered_part.rs`), which its paragraph highlights. The entry of a
   text keeps what bounds the part, not bytes alone: the text's own edge, the byte an end stands at,
   or the place beside the nested text that holds the end. The bytes are derived again in the build

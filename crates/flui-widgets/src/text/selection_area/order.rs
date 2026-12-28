@@ -65,10 +65,13 @@ impl Ordered {
     }
 }
 
-/// The part of one text a selection covers: the text's place in the order, the bytes its layout
-/// shows of that part, and what bounds it.
+/// The part of one text a selection covers: the text's place in the order, the bytes of the part
+/// and what bounds it.
 pub(super) struct Covered {
     pub(super) rank: usize,
+    /// The bytes between the two bounds.
+    whole: Range<usize>,
+    /// Those of them the layout of the text shows.
     pub(super) range: Range<usize>,
     from: Bound,
     to: Bound,
@@ -77,7 +80,7 @@ pub(super) struct Covered {
 impl Covered {
     /// The part, for the entry of its text to hold.
     pub(super) fn part(&self) -> CoveredPart {
-        CoveredPart::new(self.from.clone(), self.to.clone(), self.range.clone())
+        CoveredPart::new(self.from.clone(), self.to.clone(), self.whole.clone())
     }
 }
 
@@ -133,8 +136,8 @@ impl ReadingOrder {
         path
     }
 
-    /// Where `a` and `b` fall in the order. A position in a text that is not presented reads
-    /// before every one that is.
+    /// Where `a` and `b` fall in the order. A position in a text that has no place in it reads
+    /// before every one in a text that has.
     pub(super) fn compare(&self, a: &DocumentPosition, b: &DocumentPosition) -> Ordering {
         let path = |at: &DocumentPosition| self.rank_of(at).map(|rank| self.path(rank, at.byte()));
         path(a).cmp(&path(b))
@@ -332,11 +335,10 @@ impl ReadingOrder {
     /// The parts of the texts between `anchor` and `focus`, in order, and whether the focus reads
     /// before the anchor; `None` where the two are one place or one is in no text of the order.
     ///
-    /// A text with no host between the two has a part, an empty one too, and a nested text one
-    /// that is not empty. An end inside a nested text is, for its host, the edge of the
-    /// placeholder away from the selection. Each text
-    /// contributes only what its layout shows: the lines a line limit cuts are not in its runs, so
-    /// they are not reported.
+    /// Each text between the two has a part, an empty one too: words it is given later are covered.
+    /// An end inside a nested text is, for its host, the edge of the placeholder away from the
+    /// selection. Of its part a text contributes only what its layout shows: the lines a line limit
+    /// cuts are not in its runs, so they are not reported.
     fn covered(
         &self,
         anchor: &DocumentPosition,
@@ -376,11 +378,11 @@ impl ReadingOrder {
             if start > end {
                 return None;
             }
-            let start = start.min(text.shown);
-            let range = start..end.min(text.shown).max(start);
-            (text.standing.is_none() || !range.is_empty()).then_some(Covered {
+            let shown = start.min(text.shown);
+            Some(Covered {
                 rank,
-                range,
+                whole: start..end,
+                range: shown..end.min(text.shown).max(shown),
                 from,
                 to,
             })
@@ -401,24 +403,31 @@ impl ReadingOrder {
         Some(((start.rank, start.range.start), (end.rank, end.range.end)))
     }
 
-    /// Whether the text at `rank` stands in a placeholder that `parts` cover: its host highlights
-    /// the whole of it.
+    /// Whether the text at `rank` stands in a placeholder that `parts` cover: its host highlights the
+    /// whole of it, also once there is room for a line that a line limit cuts now.
     fn is_highlighted_by_its_host(&self, rank: usize, parts: &[Covered]) -> bool {
         self[rank].standing.is_some_and(|standing| {
             parts.iter().any(|part| {
                 part.rank == standing.host
-                    && part.range.start <= standing.byte
-                    && standing.byte + CHARACTER <= part.range.end
+                    && part.whole.start <= standing.byte
+                    && standing.byte + CHARACTER <= part.whole.end
             })
         })
     }
 
-    /// The text of `parts` that is presented: a line break between two texts with no host, and a nested text's at
-    /// its placeholder, whose character is left out. Two texts in one placeholder have a space
-    /// between them.
+    /// Whether the text of `part` is selected: it is presented and, where it is nested, some of its
+    /// bytes are in the part. One with no host needs none, as a blank line of a copy.
+    fn is_selected(&self, part: &Covered) -> bool {
+        let text = &self[part.rank];
+        text.presented && (text.standing.is_none() || !part.range.is_empty())
+    }
+
+    /// The selected text of `parts`: a line break between two texts with no host, and a nested
+    /// text's at its placeholder, whose character is left out. Two texts in one placeholder have a
+    /// space between them.
     fn joined(&self, parts: &[Covered]) -> String {
         let mut by_rank: Vec<Option<&Covered>> = vec![None; self.len()];
-        for part in parts.iter().filter(|part| self[part.rank].presented) {
+        for part in parts.iter().filter(|part| self.is_selected(part)) {
             by_rank[part.rank] = Some(part);
         }
         // What a text writes, it does so for the ones nested in it too.
@@ -481,28 +490,26 @@ impl Coverage {
         self.order.bounds(&self.parts)
     }
 
-    /// The selected text; `None` where the selection covers no text that is presented, as with both
-    /// ends in a widget an ellipsis hides.
+    /// The selected text; `None` where no text is selected, as with both ends in a widget an
+    /// ellipsis hides.
     pub(super) fn text(&self) -> Option<String> {
         self.selects_any().then(|| self.order.joined(&self.parts))
     }
 
-    /// Whether the selection covers a text that is presented.
+    /// Whether a text is selected.
     pub(super) fn selects_any(&self) -> bool {
-        self.parts
-            .iter()
-            .any(|part| self.order[part.rank].presented)
+        self.parts.iter().any(|part| self.order.is_selected(part))
     }
 
     /// The parts to highlight, each once: a text nested in a placeholder its host's part covers
     /// has none, since the host highlights the whole of the placeholder. A nested text that is not
-    /// shown has its own, which shows once the text does.
+    /// shown has its own, which shows once the text does, and an empty one its own for the words it
+    /// is given later.
     pub(super) fn highlighted(&self) -> impl Iterator<Item = &Covered> {
         self.parts.iter().filter(|part| {
-            !part.range.is_empty()
-                && !self
-                    .order
-                    .is_highlighted_by_its_host(part.rank, &self.parts)
+            !self
+                .order
+                .is_highlighted_by_its_host(part.rank, &self.parts)
         })
     }
 }

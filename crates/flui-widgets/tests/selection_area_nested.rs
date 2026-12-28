@@ -3,14 +3,20 @@
 //! sentence (ADR-0452 §6).
 
 use std::ops::Range;
+use std::time::Duration;
 
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_painting::typography::TextOverflow;
-use flui_testing::scenario::{Headless, Target};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::wire::Role as WireRole;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{Headless, Target, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, LifecycleContext, ViewExt};
-use flui_widgets::{Column, InlineContentBuilder, Padding, RichText, Row, SizedBox, Text};
+use flui_widgets::{
+    Column, IndexedStack, InlineContentBuilder, Padding, RichText, Row, SizedBox, Text,
+};
 
 use crate::selection_area_input::{Scene, shifted};
 
@@ -883,5 +889,207 @@ fn the_keys_step_between_two_texts_in_one_chip() {
         "into the first text"
     );
     assert_eq!(walk("Shift+ArrowLeft"), (Some(0..1), None, None));
+    scene.t.finish();
+}
+
+/// Two pages of a stack beneath a heading, one shown.
+fn tabs(shown: usize, first: &[&'static str], second: &[&'static str]) -> BoxedView {
+    let page = |texts: &[&'static str]| {
+        let texts: Vec<BoxedView> = texts.iter().map(|text| Text::new(*text).boxed()).collect();
+        Column::new(texts).cross_axis_alignment(CrossAxisAlignment::Start)
+    };
+    let pages = IndexedStack::new((page(first), page(second))).index(Some(shown));
+    Column::new((Text::new("Heading"), pages))
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .boxed()
+}
+
+/// A text of the page a stack does not show holds an end of the selection there: the texts keep the
+/// parts they highlight though others join the area meanwhile, so the page is back with its
+/// selection, and a text that then leaves hands its end to what stays highlighted.
+#[test]
+fn a_selection_on_a_page_that_is_not_shown_stands_as_texts_join() {
+    fn stands<S>(over: impl Fn(BoxedView) -> Scene<S>)
+    where
+        Headless<S>: Target,
+    {
+        let first = ["Alpha one", "Beta"];
+        let mut scene = over(tabs(0, &first, &["Other"]));
+        let alpha = scene.index_of("Alpha");
+        let at = scene.at(alpha, 0.1);
+        scene.clicks(at, 2);
+        assert_eq!(copied(&mut scene).as_deref(), Some("Alpha"));
+        scene.replace(tabs(1, &first, &["Other"]));
+        scene.replace(tabs(1, &first, &["Other", "joins"]));
+        scene.replace(tabs(0, &first, &["Other", "joins"]));
+        assert_eq!(scene.painted(alpha), Some(0.."Alpha".len()));
+        assert_eq!(copied(&mut scene).as_deref(), Some("Alpha"));
+
+        scene.key("Control+a");
+        assert_eq!(
+            scene.selected().as_deref(),
+            Some("Heading\nAlpha one\nBeta")
+        );
+        scene.replace(tabs(1, &first, &["Other", "joins"]));
+        scene.replace(tabs(1, &first, &["Other", "joins", "too"]));
+        scene.replace(tabs(1, &[], &["Other", "joins", "too"]));
+        assert_eq!(scene.selected().as_deref(), Some("Heading"));
+        let heading = scene.index_of("Heading");
+        assert_eq!(scene.painted(heading), Some(0.."Heading".len()));
+        scene.t.finish();
+    }
+    stands(Scene::over);
+    stands(Scene::without_semantics);
+}
+
+/// A chip on a line that a line limit cuts lies in the part its paragraph covers, so it is tinted
+/// by the paragraph alone once there is room for it.
+#[test]
+fn a_chip_past_a_line_limit_is_tinted_once_when_there_is_room_for_it() {
+    let content = |width: f64| {
+        let text = Text::rich(
+            InlineContentBuilder::new()
+                .text("To some of them and ")
+                .widget(Text::new(NAME))
+                .text(" too")
+                .build(),
+        )
+        .max_lines(1);
+        let text = SizedBox::new(width, 40.0).child(text);
+        Column::new((text, Text::new("Second"))).boxed()
+    };
+    let mut scene = Scene::over(content(90.0));
+    let (host, name) = (scene.index_of("some"), scene.index_of(NAME));
+    let at = scene.at(host, 0.1);
+    scene.clicks(at, 1);
+    scene.key("Control+a");
+    let cut = copied(&mut scene).expect("the shown line is selected");
+    assert!(!cut.contains(NAME), "the chip is on a cut line: {cut:?}");
+
+    scene.replace(content(380.0));
+    let all = "To some of them and Ada too\nSecond";
+    assert_eq!(copied(&mut scene).as_deref(), Some(all));
+    let whole = "To some of them and ".len() + CHARACTER + " too".len();
+    assert_eq!(scene.painted(host), Some(0..whole));
+    assert_eq!(scene.painted(name), None, "the chip is tinted once");
+    scene.t.finish();
+}
+
+/// A text with no words that lies in a selection is in it all the same: it is highlighted, as it is
+/// copied, in the frame that gives it some.
+#[test]
+fn an_empty_text_in_a_selection_is_highlighted_once_it_has_words() {
+    let content = |state: &'static str| {
+        let texts = (Text::new("First"), Text::new(state), Text::new("Third"));
+        Column::new(texts).boxed()
+    };
+    let mut scene = Scene::over(content(""));
+    let at = scene.at(0, 0.5);
+    scene.clicks(at, 1);
+    scene.key("Control+a");
+    assert_eq!(copied(&mut scene).as_deref(), Some("First\n\nThird"));
+    scene.replace_in_one_frame(content("Saved"));
+    let state = scene.index_of("Saved");
+    assert_eq!(scene.painted(state), Some(0.."Saved".len()));
+    assert_eq!(copied(&mut scene).as_deref(), Some("First\nSaved\nThird"));
+    scene.t.finish();
+
+    // The second text of a chip whose first one holds an end.
+    let content = |last: &'static str| {
+        let chip = Row::new((Text::new(NAME), Text::new(last))).main_axis_size(MainAxisSize::Min);
+        let text = InlineContentBuilder::new()
+            .widget(chip)
+            .text(" wrote")
+            .build();
+        alone(Text::rich(text))
+    };
+    let mut scene = Scene::over(content(""));
+    let (host, name) = (scene.index_of("wrote"), scene.index_of(NAME));
+    let (from, to) = (scene.at(name, 0.33), scene.at(host, 1.0));
+    scene.drag(from, shifted(to, 2.0));
+    assert_eq!(copied(&mut scene).as_deref(), Some("da wrote"));
+    scene.replace_in_one_frame(content("Lovelace"));
+    let last = scene.index_of("Lovelace");
+    assert_eq!(scene.painted(last), Some(0.."Lovelace".len()));
+    assert_eq!(copied(&mut scene).as_deref(), Some("da Lovelace wrote"));
+    scene.t.finish();
+}
+
+/// A touch down at `from` for `hold`, let go at `to`.
+fn touch(scene: &mut Scene, from: LogicalPoint, hold: u64, to: LogicalPoint) {
+    let finger = Pointer::touch(from)
+        .down()
+        .hold(Duration::from_millis(hold))
+        .move_to(to, Duration::from_millis(192))
+        .up();
+    scene.t.perform(&Gesture::new().pointer(finger).build());
+    scene.settle();
+}
+
+/// The end of the selection in a chip an ellipsis comes to hide is at the chip's place, and so is
+/// its handle; it is back in the chip once there is room for it.
+#[test]
+fn the_handle_of_an_end_in_a_chip_an_ellipsis_hides_stands_at_its_place() {
+    fn leaders(scene: &mut Scene) -> usize {
+        let frame = scene.t.frame();
+        let layers = frame.layers();
+        layers.kinds().filter(|kind| *kind == "Leader").count()
+    }
+    let mut scene = Scene::over(cut_at(380.0));
+    let (host, name) = (scene.index_of("some"), scene.index_of(NAME));
+    let chip = scene.paragraphs()[name].rect;
+    let left = scene.at(name, 0.0);
+    // The middle of the handle of an end on the line, `dx` from `at` along it.
+    let handle = |at: LogicalPoint, dx: f64| LogicalPoint::new(at.x + dx, chip.bottom() + 11.0);
+    // On "and", whose handle is a space short of the chip.
+    let word = shifted(left, -12.0);
+    touch(&mut scene, word, 800, word);
+    assert_eq!(scene.selected().as_deref(), Some("and"));
+    let inside = scene.at(name, 0.66);
+    touch(&mut scene, handle(left, -4.0), 16, handle(inside, 0.0));
+    assert_eq!(scene.selected().as_deref(), Some("and Ad"));
+    assert_eq!(leaders(&mut scene), 2);
+
+    scene.replace(cut_at(90.0));
+    assert_eq!(leaders(&mut scene), 2, "both ends stand in the paragraph");
+
+    scene.replace(cut_at(380.0));
+    assert_eq!(leaders(&mut scene), 2);
+    let after = scene.at(host, 1.0);
+    touch(&mut scene, handle(inside, 0.0), 16, handle(after, 4.0));
+    assert_eq!(scene.selected().as_deref(), Some("and Ada too"));
+    scene.t.finish();
+}
+
+/// The toolbar stands over what is seen of a selection in a chip that the paragraph around it cuts.
+#[test]
+fn a_toolbar_stands_over_the_shown_part_of_a_chip_the_paragraph_clips() {
+    let text = Text::rich(
+        InlineContentBuilder::new()
+            .text("To ")
+            .widget(Text::new("alphabetagammadeltaepsilonzetaeta").wrap(false))
+            .build(),
+    )
+    .wrap(false)
+    .overflow(TextOverflow::Clip);
+    let row = Row::new((
+        SizedBox::new(150.0, 20.0),
+        SizedBox::new(100.0, 20.0).child(text),
+    ))
+    .main_axis_size(MainAxisSize::Min);
+    let area = Column::new((SizedBox::new(400.0, 80.0), row))
+        .cross_axis_alignment(CrossAxisAlignment::Start);
+    let mut scene = Scene::over(area.boxed());
+    let chip = scene.index_of("alpha");
+    let left = scene.at(chip, 0.0);
+    let word = shifted(left, 10.0);
+    touch(&mut scene, word, 800, word);
+    assert!(scene.painted(chip).is_some(), "the word is selected");
+    let toolbar = scene.t.rect(&find::role(WireRole::Toolbar)).center().x;
+    let shown = f64::midpoint(left.x, 250.0);
+    assert!(
+        (toolbar - shown).abs() < 1.0,
+        "over {shown}, not at {toolbar}"
+    );
     scene.t.finish();
 }

@@ -878,6 +878,10 @@ impl RenderParagraph {
 
     /// The box of `size` this paragraph is laid out in, where it clips the text:
     /// some of it stands outside and is not to be seen there, nor is what an inline child has outside.
+    ///
+    /// # Panics
+    ///
+    /// Before layout with an overflow other than `Visible`, as [`TextPainter::overflows`].
     #[must_use]
     pub fn clip(&self, size: Size) -> Option<Rect> {
         self.keeps_within(size)
