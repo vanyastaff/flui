@@ -1331,10 +1331,6 @@ The limits of `flui-engine`, each stated where the code holds it:
   that needs more, some 9300 small circles in one path clip, is refused whole, and one just under
   the limit holds the encoding thread for 0.15 to 0.35 s. No perf scenario holds the time a mask takes;
 - no cap covers the engine's whole memory: `DrawItem` metadata and the segment pool are CPU scratch the ledger does not count;
-- a path made as a rectangle, a rounded rectangle, or a rounded superellipse with circular
-  corners is drawn as that shape only by an antialiased `SrcOver` fill without a shader: its
-  stroke, its aliased, blended or shaded fill stand where the path was recorded while a clip to
-  the same path fits the device grid, up to half a pixel apart off the grid;
 - the budget's floor follows the kind of the device and not the size of its memory (`BudgetFloor`, `crates/flui-engine/src/resources/memory.rs`): a card of 2 GiB gets that of one of 24, and the hard limit of a frame, 1 GiB at the least, is half of it;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a morphology is drawn along the device axes alone, so one a turn or a shear moves off them is drawn by
