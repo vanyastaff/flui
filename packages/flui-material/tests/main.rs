@@ -797,6 +797,10 @@ fn overlay_contracts() {
             dialog::a_tap_on_an_action_fires_its_handler,
         ),
         (
+            "dialog::a dialog without a title is named",
+            dialog::a_dialog_without_a_title_is_named,
+        ),
+        (
             "show_dialog::dialog covers the page and a barrier tap dismisses it leaving page state intact",
             show_dialog::dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_intact,
         ),
@@ -942,6 +946,10 @@ fn navigation_and_layout_contracts() {
         (
             "navigation_bar::destinations announce as tabs with their selection",
             navigation_bar::destinations_announce_as_tabs_with_their_selection,
+        ),
+        (
+            "navigation_bar::a tab says its place among the tabs",
+            navigation_bar::a_tab_says_its_place_among_the_tabs,
         ),
         (
             "navigation_bar::a selection change expands the new indicator and collapses the old",
@@ -1220,6 +1228,10 @@ fn linear_progress_indeterminate_keyframes() {
         (
             "progress_indicator::announced as progress",
             progress_indicator::announced_as_progress,
+        ),
+        (
+            "progress_indicator::an indicator is labelled in the scope's language",
+            progress_indicator::an_indicator_is_labelled_in_the_scopes_language,
         ),
         (
             "progress_indicator::reduced motion keeps visible loading without continuation",

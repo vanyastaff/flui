@@ -1,0 +1,3 @@
+# The German strings the cupertino tests read, bound over WidgetsMessages.
+[messages]
+loading = 'Wird geladen'

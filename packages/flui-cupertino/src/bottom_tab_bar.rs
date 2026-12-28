@@ -18,7 +18,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::{ControlTap, Description, InteractiveNode};
 use flui_sdk::widgets::{
     Column, DefaultTextStyle, Expanded, IconTheme, IconThemeData, Padding, PreferredSizeView, Row,
-    Semantics, SizedBox, Text,
+    Semantics, SizedBox, Text, WidgetsMessages,
 };
 
 use crate::bar_background::{BarBorder, bar_background, hairline_width};
@@ -137,9 +137,7 @@ type TabTapCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, usize)>;
 ///
 /// # Not implemented
 ///
-/// No item carries a localized hint of tab index and count, since the
-/// package has no localizations. The bar has no mouse-region or text-field
-/// tap-region wrappers.
+/// The bar has no mouse-region or text-field tap-region wrappers.
 ///
 /// Flutter reference: `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/bottom_tab_bar.dart`.
 ///
@@ -344,6 +342,16 @@ impl StatelessView for CupertinoTabBar {
                 if let Some(label) = &item.label {
                     column_children.push(Text::new(label.clone()).boxed());
                 }
+                // The item's place among the tabs, its hint, as Flutter 3.50.1
+                // gives it `tabSemanticsLabel`; it takes no room.
+                column_children.push(
+                    Semantics::new()
+                        .hint(
+                            WidgetsMessages::tab_position(index + 1, self.items.len()).resolve(ctx),
+                        )
+                        .child(SizedBox::shrink())
+                        .boxed(),
+                );
 
                 let content = IconTheme::new(
                     IconThemeData::default().color(color).size(self.icon_size),
@@ -378,8 +386,6 @@ impl StatelessView for CupertinoTabBar {
                     node = node.tap(ControlTap::new().on_tap(move |ctx| on_tap(ctx, index)));
                 }
 
-                // No localized `hint` (tab index and count): the package has no
-                // localizations.
                 Expanded::new(node).boxed()
             })
             .collect();

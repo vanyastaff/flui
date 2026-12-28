@@ -69,6 +69,10 @@ fn cupertino_activity_indicator_ticks_step() {
             activity_indicator::announced_as_a_loading_spinner,
         ),
         (
+            "activity_indicator::an indicator is labelled in the scope's language",
+            activity_indicator::an_indicator_is_labelled_in_the_scopes_language,
+        ),
+        (
             "activity_indicator::unmount releases the controller",
             activity_indicator::unmount_releases_the_controller,
         ),
@@ -134,6 +138,10 @@ fn component_contracts() {
         (
             "bottom_tab_bar::each item is one node its click reaches on_tap",
             bottom_tab_bar::each_item_is_one_node_its_click_reaches_on_tap,
+        ),
+        (
+            "bottom_tab_bar::a tab says its place among the tabs",
+            bottom_tab_bar::a_tab_says_its_place_among_the_tabs,
         ),
         (
             "bottom_tab_bar::the default border is a hairline and border replaces it",

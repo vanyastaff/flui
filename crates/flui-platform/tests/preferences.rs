@@ -753,6 +753,93 @@ fn a_locale_gives_its_unicode_keywords() {
     let other_extension: Locale = "en-t-de-u-nu-thai".parse().expect("a tag");
     assert_eq!(other_extension.unicode_keyword("nu"), Some("thai"));
 }
+
+fn the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales() {
+    use flui_platform::{Locale, RegionOverride, RegionalFormats};
+    let region = |code: &str| RegionOverride::try_new(code).expect("a region");
+    let list = |tags: &[&str]| -> Vec<Locale> {
+        tags.iter().map(|tag| tag.parse().expect("a tag")).collect()
+    };
+    let none = RegionalFormats::default();
+    let overridden = none.with_region(region("DK"));
+    let numeric = overridden.with_numeric_region(region("US"));
+    let rows: &[(&str, &RegionalFormats, &str, &[&str], Option<&str>)] = &[
+        (
+            "a numeric region over an override",
+            &numeric,
+            "en",
+            &["en-GB"],
+            Some("US"),
+        ),
+        (
+            "a numeric region over an empty list",
+            &numeric,
+            "de",
+            &[],
+            Some("US"),
+        ),
+        (
+            "an override whatever the list",
+            &overridden,
+            "en",
+            &["en-US"],
+            Some("DK"),
+        ),
+        (
+            "an override in another language",
+            &overridden,
+            "ja",
+            &["de-DE"],
+            Some("DK"),
+        ),
+        (
+            "the first locale's region for its language",
+            &none,
+            "de",
+            &["de-DE", "en-US"],
+            Some("DE"),
+        ),
+        (
+            "the first locale's region for another",
+            &none,
+            "en",
+            &["de-DE", "en-US"],
+            Some("DE"),
+        ),
+        (
+            "the first of the language that names one",
+            &none,
+            "en",
+            &["de", "en-IN"],
+            Some("IN"),
+        ),
+        (
+            "a deprecated code of the language",
+            &none,
+            "he",
+            &["de", "iw-IL"],
+            Some("IL"),
+        ),
+        (
+            "none for a list without a region",
+            &none,
+            "en",
+            &["de", "en"],
+            None,
+        ),
+        ("none for an empty list", &none, "en", &[], None),
+    ];
+    for (row, formats, language, preferred, expected) in rows {
+        let got = formats.number_region(language, &list(preferred));
+        assert_eq!(got.as_ref().map(RegionOverride::code), *expected, "{row}");
+    }
+    let locale: Locale = "en-US".parse().expect("a tag");
+    assert_eq!(
+        none.with_numeric_region(region("DE")).apply_to(&locale),
+        locale,
+        "a numeric region is no keyword"
+    );
+}
 #[test]
 fn preferences_contract() {
     crate::run_table(
@@ -833,6 +920,11 @@ fn preferences_contract() {
             (
                 "a_locale_gives_its_unicode_keywords",
                 a_locale_gives_its_unicode_keywords as fn(),
+            ),
+            (
+                "the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales",
+                the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales
+                    as fn(),
             ),
         ],
     );

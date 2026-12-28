@@ -40,7 +40,7 @@ use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
     Column, CustomPaint, Expanded, IconTheme, IconThemeData, IndexedStack, MotionBuilder, Padding,
     Row, SafeArea, Semantics, SizedBox, Stack, SymbolEffect, Text, WidgetState,
-    WidgetStateProperty, WidgetStates,
+    WidgetStateProperty, WidgetStates, WidgetsMessages,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -247,9 +247,9 @@ impl std::fmt::Debug for NavigationDestination {
 /// label beneath it into that node (`Description::merging`), as
 /// Flutter's `MergeSemantics` around the destination does.
 ///
-/// **Named deferral**: the extra "Tab N of M" accessibility label
-/// needs a `MaterialLocalizations.tabLabel`-equivalent localized string
-/// table this crate does not have yet — not wired.
+/// Each destination also says its place among the tabs as its hint,
+/// `WidgetsMessages::tab_position` ("Tab 2 of 3" in English), where
+/// Flutter 3.50.1 adds `tabLabel` to the label: the name stays the label.
 ///
 /// # Deferred (named, not silently dropped)
 ///
@@ -526,6 +526,7 @@ fn build_destination(
     destination: &NavigationDestination,
     on_destination_selected: Option<&DestinationSelectedCallback>,
     motion: &MotionSpec,
+    position: &str,
 ) -> Expanded {
     let enabled = destination.enabled;
     let states = navigation_destination_states(selected, enabled);
@@ -569,7 +570,10 @@ fn build_destination(
     let label = Padding::only(0.0, NAVIGATION_LABEL_PADDING_TOP, 0.0, 0.0)
         .child(Text::new(destination.label.clone()).style(label_style));
 
-    let column = Column::new(vec![icon_stack.boxed(), label.boxed()])
+    // The destination's place among the tabs, merged into its node as its
+    // hint, so its name stays its label; it takes no room.
+    let place = Semantics::new().hint(position).child(SizedBox::shrink());
+    let column = Column::new(vec![icon_stack.boxed(), label.boxed(), place.boxed()])
         .main_axis_alignment(MainAxisAlignment::Center);
 
     // The tap handler is always a real callback — the real one when
@@ -619,11 +623,13 @@ impl StatelessView for NavigationBar {
         let label_style_theme = nav_theme.and_then(|t| t.label_text_style.as_ref());
         let label_base = theme.text_theme.label_medium.clone().unwrap_or_default();
 
+        let count = self.destinations.len();
         let children: Vec<BoxedView> = self
             .destinations
             .iter()
             .enumerate()
             .map(|(index, destination)| {
+                let position = WidgetsMessages::tab_position(index + 1, count).resolve(ctx);
                 build_destination(
                     &colors,
                     indicator_color,
@@ -636,6 +642,7 @@ impl StatelessView for NavigationBar {
                     destination,
                     self.on_destination_selected.as_ref(),
                     &self.motion,
+                    &position,
                 )
                 .boxed()
             })

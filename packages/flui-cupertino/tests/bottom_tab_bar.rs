@@ -189,3 +189,23 @@ pub fn the_default_border_is_a_hairline_and_border_replaces_it() {
         }
     }
 }
+
+/// Each item says its place among the tabs as its hint, "Tab 2 of 2" in English, as Flutter
+/// 3.50.1's `tabSemanticsLabel` does.
+pub fn a_tab_says_its_place_among_the_tabs() {
+    use flui_protocol::wire::Role;
+
+    let mut t = Tester::mount_in(CupertinoTabBar::new(two_items()), bar_window());
+    let hints: Vec<Option<String>> = ["Home", "Settings"]
+        .into_iter()
+        .map(|label| {
+            t.read(&find::text(label).within(find::role(Role::TabList)))
+                .description
+        })
+        .collect();
+    t.finish();
+    assert_eq!(
+        hints,
+        [Some("Tab 1 of 2".to_owned()), Some("Tab 2 of 2".to_owned())]
+    );
+}

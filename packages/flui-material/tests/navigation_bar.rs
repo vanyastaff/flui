@@ -155,6 +155,36 @@ pub fn destinations_announce_as_tabs_with_their_selection() {
     t.finish();
 }
 
+/// Each destination says its place among the tabs as its hint, in the
+/// scope's language: "Tab 2 of 3" in English, the bound pack's words in German.
+pub fn a_tab_says_its_place_among_the_tabs() {
+    let hints = |t: &mut Tester| -> Vec<(Option<String>, Option<String>)> {
+        t.find_all(&find::role(Role::Tab).all())
+            .into_iter()
+            .map(|tab| (tab.node.name, tab.node.description))
+            .collect()
+    };
+    let named = |name: &str, hint: &str| (Some(name.to_owned()), Some(hint.to_owned()));
+    let mut t = mount(NavigationBar::new(three_destinations()).selected_index(1));
+    let english = hints(&mut t);
+    t.finish();
+    assert_eq!(
+        english,
+        [
+            named("Home", "Tab 1 of 3"),
+            named("Profile", "Tab 2 of 3"),
+            named("Settings", "Tab 3 of 3"),
+        ]
+    );
+    let mut t = Tester::mount_in(
+        crate::common::in_german(bar(NavigationBar::new(three_destinations()))),
+        TestWindow::new(WindowSpec::new(300, 800)),
+    );
+    let german = hints(&mut t);
+    t.finish();
+    assert_eq!(german[1], named("Profile", "Tab 2 von 3"));
+}
+
 /// The full indicator width, M3's 64.
 const INDICATOR_WIDTH: f64 = 64.0;
 
