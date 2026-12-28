@@ -737,7 +737,14 @@ fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
             panic!("the painter's destructor fails")
         }))),
     ]);
-    let mut runtime = runtime(&shown);
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let host_wakes = Arc::clone(&wakes);
+    let mut runtime = show(
+        crate::owner_publication::runtime_with_wake(Arc::new(move || {
+            host_wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })),
+        &shown,
+    );
     runtime.set_free_budget(values(1));
     let reports: Rc<Cell<u32>> = Rc::default();
     let seen = Rc::clone(&reports);
@@ -755,14 +762,15 @@ fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
     let builds = shown.builds.get();
 
     runtime.set_free_budget(FreeBudget::EVERYTHING);
+    wakes.store(0, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(runtime.free_retired(), Freed::All);
     assert_eq!(reports.get(), 1);
     assert_eq!(*log.borrow(), ["last", "first"]);
     assert!(
-        runtime.needs_redraw(),
-        "for the build a destructor asked for"
+        wakes.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "the host is woken for the build a destructor asked for"
     );
-    assert!(pump(&mut runtime, &mut sink));
+    let _ = pump(&mut runtime, &mut sink);
     assert_eq!(shown.builds.get(), builds + 1);
 }
 

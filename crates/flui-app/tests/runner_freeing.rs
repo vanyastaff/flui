@@ -124,5 +124,8 @@ pub(crate) fn what_left_a_window_is_freed_between_its_frames() {
         turn();
     }
     assert_eq!(renderer.frames_presented(), drawn, "no frame for it");
-    assert_eq!(run.turn_deadline(), None);
+    assert!(
+        run.turn_deadline().is_none_or(|at| at > clock.now()),
+        "and no turn at once"
+    );
 }

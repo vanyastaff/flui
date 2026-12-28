@@ -491,7 +491,7 @@ fn what_a_runtime_on_the_stack_left_is_freed_once_it_returns() {
         let task = RuntimeTask::TestCallback(Box::new(run));
         dispatch_platform_ui_runtime(dispatcher, task).expect("the runtime is there");
     };
-    let planned = || APP_RUNTIME.with(|slot| slot.borrow().turn_deadline());
+    let planned = || APP_RUNTIME.with(|slot| slot.borrow().freeing_turn.next());
 
     run(|ui_runtime| ui_runtime.widgets().detach_root_widget());
     assert_eq!(planned(), None);
