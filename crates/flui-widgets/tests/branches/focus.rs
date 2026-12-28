@@ -30,6 +30,13 @@ enum TabPage {
     Detail,
 }
 
+/// A shell of one run, without branches.
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum ShellRoute {
+    #[nest("/")]
+    Pages(Nested<TabPage>),
+}
+
 /// The nodes of the application, by where they stand.
 #[derive(Clone)]
 struct Nodes {
@@ -196,10 +203,10 @@ fn tab_goes_from_an_outlet_to_what_is_around_it() {
         FocusNode::with_debug_label("page"),
     );
     let (shell, page) = (Rc::clone(&bar), Rc::clone(&field_node));
-    let index = AppRoute::Settings(Nested::new(PageRoute::Index));
-    let router = Router::new(index, move |_: &AppRoute, _: &dyn BuildContext| {
+    let index = ShellRoute::Pages(Nested::new(TabPage::Index));
+    let router = Router::new(index, move |_: &ShellRoute, _: &dyn BuildContext| {
         let page = Rc::clone(&page);
-        let outlet = Outlet::new(move |_: &PageRoute, _| field(&page));
+        let outlet = Outlet::new(move |_: &TabPage, _| field(&page));
         Column::new((field(&shell), Expanded::new(outlet))).boxed()
     });
     let mut tester = Tester::mount(router);

@@ -3840,7 +3840,12 @@ register with a part of the enclosing page (`PopEntryRegistry::part`), which tha
 page asks and tells while the slot is shown and `pop_slot` when it leaves alone.
 A sync that shows or hides a slot builds the entries of its pages again, so a
 page reads its `is_current` and `can_pop` anew.
-**Pinned by:** `tests/branches.rs`, `tests/branches/kept.rs`.
+Each slot has a focus scope of its own (`BranchFocus`), inside what keeps a slot out
+of sight from holding the focus. When the slot that hides has the focus, the one
+shown takes it: what had it there last, else the first control. A focus outside
+the slots stays. The scope, as that of each page, lets Tab go on to what is around
+it (`ModalRoute::let_traversal_leave`), so a tab bar is reached from the content.
+**Pinned by:** `tests/branches.rs`, `tests/branches/kept.rs`, `tests/branches/focus.rs`.
 
 The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a

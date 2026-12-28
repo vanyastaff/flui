@@ -1070,6 +1070,13 @@ impl<T: 'static> ModalRoute<T> {
         }
     }
 
+    /// Let Tab go on past the last control of the route to what is around its
+    /// navigator, as a page does. A dialog or a menu keeps it inside.
+    pub(super) fn let_traversal_leave(&self) {
+        let edge = TraversalEdgeBehavior::ParentScope;
+        self.inner.focus_scope.set_traversal_edge_behavior(edge);
+    }
+
     /// The builders below mutate `inner` *before* the route is pushed, so no
     /// `changed_internal_state` is needed — the entry does not exist yet.
     pub(crate) fn named(mut self, name: impl Into<String>) -> Self {
@@ -1349,13 +1356,6 @@ impl ModalHandle {
     /// the listeners that fire are user code.
     pub(crate) fn activate_focus_scope(&self, take_focus: bool) {
         self.inner.activate_focus_scope(take_focus);
-    }
-
-    /// Let Tab go on past the last control of the route to what is around its
-    /// navigator, as a page does. A dialog or a menu keeps it inside.
-    pub(super) fn let_traversal_leave(&self) {
-        let edge = TraversalEdgeBehavior::ParentScope;
-        self.inner.focus_scope.set_traversal_edge_behavior(edge);
     }
 
     /// Drop the first-focus intents of scopes inside this route (a nested
