@@ -360,7 +360,7 @@ fn mount_submenus() -> AlternativesSubject<u32> {
     let count = Rc::clone(&removed);
     let view =
         Actions::new(WidgetsApp::new(area)).action(CallbackAction::new(move |_ctx, _: &Remove| {
-            count.set(count.get() + 1)
+            count.set(count.get() + 1);
         }));
     AlternativesSubject::new(view, &alternatives, move || removed.get())
 }
