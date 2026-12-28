@@ -195,18 +195,16 @@ fn a_focus_outside_the_branches_stays_as_they_switch() {
     home.tester.finish();
 }
 
-/// A location inside a branch replaces what the user left there, so the page it
-/// shows takes the focus, and the one under it is new as well.
+/// A location inside a branch replaces what the user left there: the new page is
+/// entered with Tab, as a branch shown for the first time.
 #[test]
-fn a_page_new_in_a_branch_that_comes_back_takes_the_focus() {
+fn a_page_new_in_a_branch_that_comes_back_waits_for_tab() {
     let mut home = Home::open();
     home.focus(|nodes| &nodes.feed[1]);
     home.go("/search");
 
-    assert_eq!(home.go("/detail"), Some("detail"));
-    assert_eq!(home.router.pop(), Ok(true));
-    home.tester.settle();
-    assert_eq!(home.nodes.focused(), Some("feed 1"));
+    assert_eq!(home.go("/detail"), None);
+    assert_eq!(home.press("Shift+Tab"), Some("detail"));
     home.tester.finish();
 }
 
