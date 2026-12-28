@@ -7,7 +7,7 @@ use super::{valid_affine, valid_rect};
 use crate::record::state_stack::{Fitted, NotSnapped};
 
 /// The sides of a quad that leave parts of pixels uncovered: those where the picture ends between
-/// pixels (ADR-0558 §1). A side two quads of one picture share is none of them, or what is under
+/// pixels (ADR-0559 §1). A side two quads of one picture share is none of them, or what is under
 /// the picture would show through it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct SmoothSides {

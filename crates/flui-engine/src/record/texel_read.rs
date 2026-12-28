@@ -256,7 +256,7 @@ impl TexelRead {
     }
 
     /// This read by a quad whose `sides`, one bit each, leave parts of pixels uncovered
-    /// (ADR-0558 §1).
+    /// (ADR-0559 §1).
     #[must_use]
     pub(crate) const fn within_sides(self, sides: u32) -> Self {
         Self {

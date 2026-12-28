@@ -1,4 +1,4 @@
-//! The sides of a picture between pixels are covered by area (ADR-0558): however an image is
+//! The sides of a picture between pixels are covered by area (ADR-0559): however an image is
 //! drawn, on a device of one blend source and of two, under a clip and under none.
 
 use flui_foundation::geometry::{Matrix4, RRect, Rect};
@@ -49,22 +49,22 @@ fn maps() -> [(&'static str, Map); 7] {
     ]
 }
 
-/// The share of the pixel `x`, `y` that `picture` covers under `map`, counted on 32 by 32 points.
-fn area(map: Map, picture: Rect<f64>, x: u32, y: u32) -> f64 {
+/// The share of `pixel` that `picture` covers under `map`, counted on 32 by 32 points.
+fn area(map: Map, picture: Rect<f64>, pixel: [u32; 2]) -> f64 {
     const POINTS: u32 = 32;
-    let [[a, b, tx], [c, d, ty]] = map;
-    let determinant = a * d - b * c;
+    let [across, down] = map;
+    let determinant = across[0] * down[1] - across[1] * down[0];
     let mut inside = 0;
     for point in 0..POINTS * POINTS {
         let step = |at: u32| (f64::from(at) + 0.5) / f64::from(POINTS);
-        let px = f64::from(x) + step(point % POINTS) - tx;
-        let py = f64::from(y) + step(point / POINTS) - ty;
-        let [u, v] = [
-            (d * px - b * py) / determinant,
-            (a * py - c * px) / determinant,
+        let dx = f64::from(pixel[0]) + step(point % POINTS) - across[2];
+        let dy = f64::from(pixel[1]) + step(point / POINTS) - down[2];
+        let local = [
+            (down[1] * dx - across[1] * dy) / determinant,
+            (across[0] * dy - down[0] * dx) / determinant,
         ];
-        let holds = (picture.left()..picture.right()).contains(&u)
-            && (picture.top()..picture.bottom()).contains(&v);
+        let holds = (picture.left()..picture.right()).contains(&local[0])
+            && (picture.top()..picture.bottom()).contains(&local[1]);
         inside += u32::from(holds);
     }
     f64::from(inside) / f64::from(POINTS * POINTS)
@@ -134,7 +134,7 @@ fn miscovered(what: &str, map: Map, picture: Rect<f64>, pixels: &[[u8; 4]]) -> O
                 [drawn[1], drawn[2]],
                 "{what}: a colour from beside the source at {x}, {y}"
             );
-            let wanted = 255.0 * area(map, picture, x, y);
+            let wanted = 255.0 * area(map, picture, [x, y]);
             partial += u32::from((40.0..215.0).contains(&wanted));
             let off = (f64::from(drawn[0]) - wanted).abs();
             if off > worst.0 {
@@ -219,7 +219,7 @@ fn a_picture_between_pixels_covers_its_sides_by_area() {
         });
         failures.extend(miscovered(&format!("a row, {turn}"), map, row, &pixels));
     }
-    // Under a pixel high. A part of such a picture knows the sides of its own alone (ADR-0558 §2).
+    // Under a pixel high. A part of such a picture knows the sides of its own alone (ADR-0559 §2).
     let thin = [[1.2, 0.0, 32.3], [0.1, 0.03, 31.6]];
     for (name, draw) in draws {
         let pixels = render(&renderer, Color::BLACK, thin, draw);

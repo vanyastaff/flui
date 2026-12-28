@@ -1,4 +1,4 @@
-# ADR-0558: A picture between pixels covers its sides in its own draw
+# ADR-0559: A picture between pixels covers its sides in its own draw
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
@@ -102,10 +102,10 @@ is the answer where an application lays images side by side under a turn.
 ### Confirmation
 
 - `src/tests/image_sides_readback.rs`: `a_picture_between_pixels_covers_its_sides_by_area` holds an image, a
-  region, repeats, slices, a filtered image, an image beside a path and one under a mask to the area of the picture in each pixel under
-  seven transforms, all but the parts to it under a pixel high, and the region to its own colour;
-  `a_side_between_pixels_is_mixed_as_its_mode_mixes_the_rest` holds eleven modes to the mode's formula weighed
-  by the coverage, on a device of two blend sources and of one;
+  region, repeats, slices, a filtered image, an image beside a path and one under a mask to the area of the
+  picture in each pixel under seven transforms, all but the parts to it under a pixel high, and the region to
+  its own colour; `a_side_between_pixels_is_mixed_as_its_mode_mixes_the_rest` holds eleven modes to the mode's
+  formula weighed by the coverage, on a device of two blend sources and of one;
   `whole_pixels_where_the_paint_or_the_atlas_asks_for_them` holds §3.
 - `a_turned_surface_has_smooth_sides` holds a video to an image.
 - `a_turned_image_costs_what_a_level_one_does` holds the passes, the calls and the masks of a frame.

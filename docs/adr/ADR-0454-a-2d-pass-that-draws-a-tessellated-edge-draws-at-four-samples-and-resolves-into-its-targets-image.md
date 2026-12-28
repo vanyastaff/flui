@@ -47,7 +47,7 @@
   - [ADR-0551](ADR-0551-what-four-samples-cost-a-pass-is-admitted-whole-and-a-refusal-costs-it-its-samples.md)
     for §3's scratches only: a pass asks for its attachments and scratches at once, and a refused
     scratch is a downgrade, not a refused frame.
-  - [ADR-0558](ADR-0558-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)
+  - [ADR-0559](ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)
     for §6's rule for an image only: a picture between pixels covers its sides in its own draw, in a pass at
     either count.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
@@ -440,7 +440,7 @@ pass at either count. Their quads reach 1.5 device px past the shape
 coverage is already 0. Every sample of a pixel whose coverage is above 0 lies inside the quad, so
 the sample mask is full there and an edge is not smoothed twice. Alpha-to-coverage stays off: it
 would quantise analytic coverage to five levels. The sides of an image are covered the same way
-([ADR-0558](ADR-0558-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)).
+([ADR-0559](ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)).
 
 ### §7 What goes
 
