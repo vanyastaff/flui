@@ -1019,7 +1019,7 @@ pub(crate) fn a_box_shadow_extent_is_its_moved_silhouette_and_its_blur() {
             );
         })
     };
-    let inset = BoxShadowSide::Inset { spread: 3.0 };
+    let inset = BoxShadowSide::inset(3.0);
     for (what, side, sigma, covered) in [
         (
             "blurred outside",

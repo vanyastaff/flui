@@ -20,6 +20,7 @@ use super::box_shadow_paint::{
 use super::circle_ring::circle_ring;
 use super::resolved_border::ResolvedSide;
 use crate::canvas::Canvas;
+use crate::display_list::EdgePlacement;
 
 /// Whether the "`border_radius` ignored on `BoxShape::Circle`" warning was given
 /// (see `resolve_silhouette` below).
@@ -347,7 +348,15 @@ impl BoxDecoration {
                     continue;
                 }
                 let padding_box = silhouette.padding_box(rect, border.as_ref());
-                paint_inset_shadow(canvas, padding_box, shadow);
+                // A renderer fits the bounds a shader fills, a circle's too, and leaves a circle
+                // of one colour where it stands (ADR-0425 §4).
+                let cut = match &silhouette {
+                    Silhouette::Circle(_) if decoration.gradient.is_none() => {
+                        EdgePlacement::AsRecorded
+                    }
+                    _ => EdgePlacement::DeviceGrid,
+                };
+                paint_inset_shadow(canvas, padding_box, cut, shadow);
             }
         }
 
