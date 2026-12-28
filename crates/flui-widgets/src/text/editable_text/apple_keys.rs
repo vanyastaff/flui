@@ -150,7 +150,9 @@ impl AppleTextKeys {
 }
 
 /// Swaps the characters on both sides of the caret and steps past them; at
-/// the end of a line, the two before the caret.
+/// the end of a line, the two before the caret. A placeholder is one of these characters and keeps
+/// its id beside another character; two that read the same leave the text as it is, so of two
+/// placeholders neither moves.
 fn transpose(controller: &TextEditingController) {
     if controller.has_selection() {
         return;
@@ -168,6 +170,14 @@ fn transpose(controller: &TextEditingController) {
     if middle == 0 {
         return;
     }
-    let swapped = [&text.as_str()[middle..end], &text.as_str()[start..middle]].concat();
-    controller.replace(start..end, &swapped);
+    let (before, after) = (&text.as_str()[start..middle], &text.as_str()[middle..end]);
+    if before == after
+        && text
+            .placeholder_at(start)
+            .or(text.placeholder_at(middle))
+            .is_some()
+    {
+        return;
+    }
+    controller.replace(start..end, &[after, before].concat());
 }

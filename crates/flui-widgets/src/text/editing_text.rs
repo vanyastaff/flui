@@ -2,6 +2,7 @@
 //! application inserted it for (ADR-0452 §9, §10).
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::ops::{Deref, Range};
@@ -748,6 +749,34 @@ impl EditingSnapshot {
     pub(super) fn insert(&mut self, at: usize, placeholder: Placeholder) {
         self.edit(at..at, MARK.encode_utf8(&mut [0; MARK_LEN]), |list, _| {
             insert(list, at, placeholder);
+        });
+    }
+
+    /// Puts what `rewrite` makes of it in place of each stretch of `range` between two
+    /// placeholders. The placeholders stay, each between the stretches it stood between.
+    pub(super) fn rewrite(
+        &mut self,
+        range: Range<usize>,
+        rewrite: impl for<'t> Fn(&'t str) -> Cow<'t, str>,
+    ) {
+        let held = within(&self.placeholders, &range);
+        let mut text = String::with_capacity(range.len());
+        let mut offsets = Vec::with_capacity(held.len());
+        let mut from = range.start;
+        for placeholder in &self.placeholders[held.clone()] {
+            text.push_str(&rewrite(&self.text[from..placeholder.offset]));
+            offsets.push(range.start + text.len());
+            text.push(MARK);
+            from = placeholder.offset + MARK_LEN;
+        }
+        text.push_str(&rewrite(&self.text[from..range.end]));
+        self.edit(range.clone(), &text, |placeholders, _| {
+            for (placeholder, offset) in placeholders[held.clone()].iter_mut().zip(offsets) {
+                placeholder.offset = offset;
+            }
+            for later in &mut placeholders[held.end..] {
+                later.offset = later.offset + text.len() - range.len();
+            }
         });
     }
 

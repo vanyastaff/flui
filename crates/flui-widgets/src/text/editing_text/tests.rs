@@ -325,7 +325,7 @@ fn allocations(work: impl FnOnce()) -> u64 {
 /// None where nothing else holds the value and its buffer has room; the copied text and the handle
 /// to it where another holder keeps the older one.
 #[test]
-fn an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does() {
+fn an_edit_of_a_value_without_placeholders_copies_only_a_shared_one() {
     for (range, text) in [(1..2, "x"), (1..3, ""), (3..3, "")] {
         let mut alone = EditingSnapshot::from(EditingText::from("abcdefghij"));
         let mut orphans = Orphans::default();
@@ -462,8 +462,9 @@ fn two_values_are_equal_by_text_and_ids_without_calling_a_content() {
     other_id.insert_placeholder(1, Untouched).expect("in range");
     assert_eq!(a.as_str(), other_id.as_str());
     assert_ne!(a, other_id, "two ids");
-    assert!(
-        EditingSnapshot::from(a).is_same_text(&other_id.into()),
+    assert_eq!(
+        EditingSnapshot::from(a).text_alone(),
+        EditingSnapshot::from(other_id).text_alone(),
         "one text"
     );
 }

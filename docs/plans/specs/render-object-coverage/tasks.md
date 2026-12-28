@@ -95,7 +95,7 @@
 | RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | none | with RC20 | done; ADR-0452 accepted |
 | RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | done |
 | RC21 | `RenderParagraph` inline children, the span builder, `Text::rich` and `RichText` | R13 | `flui-objects`, `flui-view`, `flui-widgets`, `flui-semantics`, `flui-rendering` | RC20, RC43 | yes | done |
-| RC22 | `RenderEditable` inline children; the editing value holds its placeholders with their ids and contents and is edited by range in the controller and the input session; the field builds its spans and children from it; the obscured field | R14 | `flui-objects`, `flui-widgets` | RC21 | yes | done |
+| RC22 | `RenderEditable` inline children; the editing value holds its placeholders with their ids and contents and is edited by range in the controller and the input session; the field builds its children from it; the obscured field | R14 | `flui-objects`, `flui-widgets` | RC21 | yes | done |
 | RC23 | ADR: lazy children are requested by a typed key | R16 | `docs/adr`, `docs/gaps.md` | none | with RC24 | done; ADR-0453 accepted |
 | RC24 | The request strategy, its element, retain set and pinned set take a key type | R16 | `flui-rendering`, `flui-view`, `flui-objects`, `flui-widgets`, `flui-testing`, `flui-foundation` | RC23 | yes | done |
 | RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
@@ -336,8 +336,8 @@ joining the field's group in RC15). Whoever lands second rebases.
   text with its placeholder positions, ids and contents, changed by `replace(range, &str)`
   and `insert_placeholder(at, content)`. Every holder of the value holds it through the one
   shared handle, the writes of a lock that touch are one `replace`, and the history's steps
-  hold the placeholders of their stretches. The field builds its spans from the value, each
-  placeholder's content builds its child, keyed by the id, and the field takes no builder. An
+  hold the placeholders of their stretches. Each placeholder's content builds its child, keyed
+  by the id, and the field takes no builder. An
   obscured field masks a placeholder and builds no content.
 - **Owns:** `crates/flui-objects/src/text/editable.rs` and `text/editable/`, its harness rows;
   `crates/flui-widgets/src/text/editing_text.rs` (new), `controller.rs`

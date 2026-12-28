@@ -197,8 +197,7 @@ impl Doc {
     /// from any other outside source ([`admitted`]). Breaks `original` held
     /// already are the application's own and stay.
     fn admit_breaks(&mut self, original: &Self, lines: FieldLines) {
-        let after = self.text.clone();
-        let (before, after) = (original.text.as_str(), after.as_str());
+        let (before, after) = (original.text.as_str(), self.text.as_str());
         let start = common_prefix(before.chars(), after.chars());
         let end = after.len()
             - common_prefix(before[start..].chars().rev(), after[start..].chars().rev());
@@ -215,25 +214,13 @@ impl Doc {
                 start + admitted(&written[..offset - start], lines).len()
             }
         };
-        self.anchor = moved(self.anchor);
-        self.caret = moved(self.caret);
+        let (anchor, caret) = (moved(self.anchor), moved(self.caret));
         if let Some((composed, _)) = &mut self.composing {
             *composed = moved(composed.start)..moved(composed.end);
         }
-        // Each run of breaks alone, the last first: a replace of all that was
-        // written could take out a placeholder between two of them.
-        let mut past = written.len();
-        while let Some(last) = written[..past].rfind(['\n', '\r']) {
-            let first = written[..last].trim_end_matches(['\n', '\r']).len();
-            let run = &written[first..=last];
-            // A run of breaks holds no placeholder, so none is orphaned.
-            self.text.replace(
-                start + first..start + last + 1,
-                &admitted(run, lines),
-                &mut Orphans::default(),
-            );
-            past = first;
-        }
+        (self.anchor, self.caret) = (anchor, caret);
+        // A replace of all that was written could take out a placeholder between two breaks.
+        self.text.rewrite(start..end, |text| admitted(text, lines));
     }
 
     fn units(&self, byte: usize) -> Utf16Offset {
@@ -1472,8 +1459,56 @@ impl TextStoreEdit for Session<'_> {
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::Rect;
+    use flui_objects::FieldLines;
+    use flui_view::{BoxedView, ViewExt as _};
 
-    use super::{combine_range_rect, nearest_boundary};
+    use super::{Doc, combine_range_rect, nearest_boundary};
+    use crate::{PlaceholderContent, PlaceholderHandle, SizedBox, TextEditingController};
+
+    /// What a session wrote loses its breaks in one pass, however many there are, and keeps the
+    /// placeholders among them; the caret stays before the characters it stood before.
+    #[test]
+    fn a_write_loses_its_breaks_and_keeps_its_placeholders() {
+        struct Chip;
+        impl PlaceholderContent for Chip {
+            fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {
+                SizedBox::new(1.0, 1.0).boxed()
+            }
+        }
+
+        let empty = Doc::from_controller(&TextEditingController::new()).0;
+        for (chips, lines, kept) in [
+            (0, FieldLines::ONE, ""),
+            (3, FieldLines::ONE, ""),
+            (3, FieldLines::many(..), "\n\n"),
+        ] {
+            let controller =
+                TextEditingController::with_text(format!("{}é", "a\r\n\n".repeat(200)));
+            for chip in 0..chips {
+                // After the letter of its line.
+                controller.set_caret_byte_offset(chip * (4 + '\u{FFFC}'.len_utf8()) + 1);
+                controller.insert_placeholder(Chip).expect("an id is left");
+            }
+            controller.set_caret_byte_offset(controller.text_len() - "é".len());
+            let mut doc = Doc::from_controller(&controller).0;
+            let ids =
+                |doc: &Doc| -> Vec<_> { doc.text.placeholders().map(|chip| chip.id()).collect() };
+            let before = ids(&doc);
+            doc.admit_breaks(&empty, lines);
+            let text = format!(
+                "{}{}é",
+                format!("a\u{FFFC}{kept}").repeat(chips),
+                format!("a{kept}").repeat(200 - chips)
+            );
+            assert_eq!(doc.text.as_str(), text);
+            assert_eq!(doc.caret, text.len() - "é".len());
+            assert_eq!(ids(&doc), before);
+            let at = |(at, _)| at;
+            let marks: Vec<_> = text.match_indices('\u{FFFC}').map(at).collect();
+            let held: Vec<_> = doc.text.placeholders().map(|chip| chip.offset()).collect();
+            assert_eq!(held, marks);
+        }
+    }
 
     #[test]
     fn combine_range_rect_uses_caret_span_on_one_line_and_boxes_union_across_lines() {

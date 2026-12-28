@@ -10,8 +10,8 @@
 - **`flui-widgets`**: a text field shows a widget at each placeholder of its value, built by
   `PlaceholderContent::build` with a `PlaceholderHandle` that takes the placeholder out while the field takes edits
   (`takes_edits`). The widget keeps its state through the edits around it, is read by assistive technology as a node
-  under the field's, and scrolls with the text. An obscured field masks it and builds none, and one in a disabled field
-  takes no input.
+  under the field's, and scrolls with the text, or into view when it takes the focus. An obscured field masks it and
+  builds none, and one in a disabled field takes no input.
 - **`flui-objects`**: `RenderEditable` takes children: `set_text` and `with_placeholders` name the byte offsets they
   stand at.
 - **`flui-painting`**: `LongTextPainter::placeholders` and `placeholder_rects`.
@@ -23,3 +23,7 @@
   before it. It ends a composition first, as a paste does. It began a new history and dropped what was composed.
 - **`flui-objects`**: `RenderEditable::set_text` takes the offsets of the text's placeholders between the text and its
   style; a text without any passes `&[]`.
+  Its `Arity` is `Variable`, where it was `Leaf`: a tree or a `RenderView` that mounts it takes its children.
+- **`flui-objects`**: a `RenderEditable` of one line scrolls sideways by the `ScrollPosition` it is given with
+  its lines, as one of many lines scrolls by it, where it kept an offset of its own. A position moved from
+  outside stays until the caret or the text changes.
