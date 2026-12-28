@@ -7,7 +7,6 @@
 //! window systems take them ([`argb`]). The Wayland host reads its compositor's
 //! seats (`wayland`), the X11 host XInput 2 and XKB from the X server (`x11`).
 
-pub(crate) mod presses;
 pub mod wayland;
 pub mod x11;
 pub mod xkb;

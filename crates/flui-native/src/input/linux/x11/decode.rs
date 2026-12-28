@@ -7,6 +7,7 @@ use std::num::NonZeroU8;
 
 use smallvec::SmallVec;
 
+use flui_foundation::PressId;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::EventTime;
 use flui_platform::PlatformInput;
@@ -586,6 +587,11 @@ impl X11Pointers {
         }
         self.admit(device, time, &mut out);
         out
+    }
+
+    /// Mint the press of a key (`ContactRegistry::key_pressed`).
+    pub fn key_pressed(&mut self) -> Option<PressId> {
+        self.contacts.key_pressed()
     }
 
     /// A device's classes changed (`XIDeviceChanged`): a known slave reads

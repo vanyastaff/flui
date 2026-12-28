@@ -285,6 +285,10 @@ mod cases {
                 popups::an_old_shell_keeps_popups_in_the_window,
             ),
             (
+                "a_wayland_menu_a_key_opened_grabs_with_its_serial",
+                popups::a_wayland_menu_a_key_opened_grabs_with_its_serial,
+            ),
+            (
                 "a_wayland_menu_grabs_with_the_serial_of_its_press",
                 popups::a_wayland_menu_grabs_with_the_serial_of_its_press,
             ),

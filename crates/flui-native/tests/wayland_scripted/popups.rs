@@ -557,6 +557,41 @@ pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
     no_errors(&session);
 }
 
+/// A key that opens a menu is a press too: the menu takes the seat with the serial of the key-down,
+/// whether the key opened it as it went down or as it was let go.
+///
+/// Red-check: name the serial of the release, or give the key no press.
+pub(crate) fn a_wayland_menu_a_key_opened_grabs_with_its_serial() {
+    let session = open(Offer::default().seat(5));
+    session.compositor.play(Step::KeyboardEnter);
+    session
+        .compositor
+        .play(Step::PointerEnter { x: 5.0, y: 6.0 });
+    session.compositor.play(Step::PointerButton { down: true });
+    session.compositor.play(Step::PointerButton { down: false });
+    for down in [true, false] {
+        session.compositor.play(Step::Key { code: KEY_A, down });
+    }
+    let of_the_key = |session: &Session| -> Vec<_> {
+        (session.handler.calls().into_iter())
+            .filter_map(|call| match call {
+                HandlerCall::Input(PlatformInput::Keyboard(key)) => Some(key.press()),
+                _ => None,
+            })
+            .collect()
+    };
+    session.turn_until("the key", |session| of_the_key(session).len() == 2);
+    let [Some(down), Some(up)] = of_the_key(&session)[..] else {
+        panic!("a key names its press");
+    };
+    assert_eq!(down, up, "one press, down and up");
+    assert_ne!(presses(&session), [down], "a click is another");
+    show_opened_by(&session, 1, up);
+    let serials = session.compositor.heard().presses;
+    assert_eq!(asked(&session, 0, |_| true).grab, Some(serials[1]));
+    no_errors(&session);
+}
+
 /// Two windows of one application with a menu each, both opened by presses that came before either
 /// did: the second grabs nothing, since the compositor would end the connection of both.
 ///
