@@ -7862,14 +7862,15 @@ checksum = "acf4d1bc32aa46eec18caa634ec3cf4c05bfa151f12b93b510b15190f69a1ca8"
 
 [[package]]
 name = "xcap"
-version = "0.9.11"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba87463fc0a904e360fbdc53eaa97f08d133f4ec5d04052a4ec73af0979dfae4"
+checksum = "644846c2224dba19aceea68bd1c6dc60bb1381a583540851adb1642315aafd99"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
  "dispatch2",
  "image",
+ "libc",
  "libwayshot-xcap",
  "log",
  "objc2 0.6.5",
