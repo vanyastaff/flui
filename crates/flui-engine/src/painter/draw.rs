@@ -411,13 +411,10 @@ impl super::FramePainter {
 
     /// Draw an arbitrary path.
     ///
-    /// A plain fill (antialiased, `SrcOver`, no shader) of a path made as one
-    /// shape is the draw of that shape (`record::path_shape::PathShape`): a
-    /// rectangle, an oval, a rounded rectangle, or a rounded superellipse with
-    /// circular corners. A gradient or solid shader fill (antialiased,
-    /// `SrcOver`, no mask filter) of a non-empty rectangle or a rounded
-    /// rectangle also dispatches through `draw_rect` or `draw_rrect`. Any other
-    /// path, and any other paint of such a path, takes the path route below.
+    /// A path made as one shape is the draw of that shape (`record::path_shape::PathShape`), a
+    /// rectangle, an oval, a rounded rectangle, or a rounded superellipse with circular corners,
+    /// under every paint but one: a smooth fill that sets `Paint::shares_edges`, which takes the
+    /// path route below as any other path does.
     ///
     /// An anti-aliased fill in a colour or a gradient is drawn as tiles of its
     /// contour at one sample (ADR-0512, ADR-0522), a stroke as the tiles of its
@@ -453,9 +450,12 @@ impl super::FramePainter {
         // draw of its own, as its shape it is an analytic instance in the single-sample pass of
         // its neighbours. A clip to the path reads the same shape, so the fill, the stroke and
         // the clip end at one edge. `Path` leaves a rounded shape this route draws unbuilt
-        // (`ShapeHint::may_defer`). A paint that says it shares its edges is not this route's: an
-        // analytic instance covers a pixel of a shared edge as tiles do (ADR-0512 §5).
-        if !paint.shares_edges {
+        // (`ShapeHint::may_defer`). An analytic instance covers a pixel of a shared edge as tiles
+        // do, so it is not for a fill that shares its edges (ADR-0512 §5).
+        let shares_edges = paint.shares_edges
+            && paint.anti_alias
+            && paint.style == flui_painting::paint::PaintStyle::Fill;
+        if !shares_edges {
             use crate::record::path_shape::PathShape;
             match PathShape::of(path) {
                 Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
