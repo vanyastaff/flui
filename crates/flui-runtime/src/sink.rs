@@ -94,6 +94,13 @@ pub enum SubmitVerdict {
     /// surface, a rebuilt device, a rebuild of the tree) asks for the next
     /// frame (ADR-0334 §4).
     Refused,
+    /// The host dropped the frame undrawn, by its own choice: an application that turns the
+    /// interface from a loop of its own did not draw what it was handed (ADR-0554 §4). The
+    /// caller commits nothing and offers the same version again at once, as after
+    /// [`Self::NotShown`], but the drop counts toward no withheld streak and no backoff, since
+    /// nothing failed. A settlement with this verdict takes its own frame alone: frames queued
+    /// before it may still be drawn and wait for their own settlements.
+    Skipped,
     /// The sink took the frame and settles it later: the raster side answers with a
     /// [`FrameSettlement`] naming the frame's address and epoch, which the host hands to
     /// `UiRuntime::settle_frame`. Until then the runtime keeps what the frame commits, captured

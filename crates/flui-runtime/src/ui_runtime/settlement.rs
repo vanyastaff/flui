@@ -268,7 +268,9 @@ impl UiRuntime {
     /// the same presentation queued before it and still pending get no settlement of their own,
     /// and their records fold into this one; an executor that dies settles a frame queued behind a
     /// render it still holds only after that render, so even then a later settlement never folds
-    /// a frame the raster side may still show. A settlement no pending record matches (another
+    /// a frame the raster side may still show. A frame its host skipped
+    /// ([`SubmitVerdict::Skipped`]) leaves alone, since one queued before it may still be drawn. A
+    /// settlement no pending record matches (another
     /// runtime's, an earlier life's, one already settled or folded, or a queued verdict, which no
     /// settlement carries) is [`Settled::Stale`], traced and ignored.
     ///
@@ -315,9 +317,15 @@ impl UiRuntime {
                 .iter()
                 .position(|frame| frame.epoch == epoch)
                 .map(|index| {
-                    let superseded = pending.drain(..index).collect::<Vec<PendingFrame>>();
+                    // A skipped frame is never drawn, and one queued before it still may be: it
+                    // leaves alone. Any other verdict comes from a side that settles in order.
+                    let superseded = if verdict == SubmitVerdict::Skipped {
+                        Vec::new()
+                    } else {
+                        pending.drain(..index).collect::<Vec<PendingFrame>>()
+                    };
                     let frame = pending
-                        .pop_front()
+                        .remove(index - superseded.len())
                         .expect("BUG: the matching record was just found");
                     (superseded, frame)
                 })
@@ -678,6 +686,29 @@ impl UiRuntime {
                         });
                         held.resume();
                     }
+                }
+                // The host dropped the frame undrawn by its own choice (ADR-0554 §4). It commits
+                // nothing, as a withheld frame, and the version it held is owed again at once:
+                // nothing failed, so no streak counts it and no backoff paces it. A pending frame
+                // painted from the same tree or a later one covers this one's damage and decides
+                // by its own settlement. An older tree's frame with none pending behind it owes
+                // nothing: the newer frame's verdict already said what the current tree is owed.
+                SubmitVerdict::Skipped => {
+                    producer.record_frame_dropped(&settled);
+                    let covered = producer
+                        .pending_frames
+                        .borrow()
+                        .iter()
+                        .any(|pending| pending.epoch > epoch);
+                    if shows_current_tree && !covered {
+                        tail.retry_needed = true;
+                        tail.retry_draw = RetryDraw::Republish(shown);
+                    }
+                    tracing::trace!(
+                        frame = frame_number,
+                        covered,
+                        "Frame dropped undrawn by its host"
+                    );
                 }
                 SubmitVerdict::Retry | SubmitVerdict::SurfaceStale => {
                     producer.record_frame_dropped(&settled);
