@@ -45,6 +45,8 @@ pub struct MultiTapDetails {
     pub center: Offset<f64>,
     /// Kind of the first admitted contact.
     pub kind: PointerKind,
+    /// The press of the first admitted contact, as its host names it; `None` where none did.
+    pub press: Option<flui_foundation::PressId>,
 }
 #[derive(Default)]
 struct MultiTapCallbacks {
@@ -67,6 +69,7 @@ struct MultiTapSequence {
     id: ContactId,
     contacts: BTreeMap<PointerId, PointerContact>,
     kind: PointerKind,
+    press: Option<flui_foundation::PressId>,
     settings: GestureSettings,
     deadline: Option<EventTime>,
     deadline_registration: Option<GestureDeadlineRegistration>,
@@ -256,6 +259,7 @@ impl MultiTapGestureRecognizer {
             positions,
             center,
             kind: sequence.kind,
+            press: sequence.press,
         }
     }
     fn retire_entries(
@@ -470,6 +474,7 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
                     id,
                     contacts: BTreeMap::new(),
                     kind: data.pointer.kind,
+                    press: data.press(),
                     settings,
                     deadline: now.checked_add(Duration::from_millis(100)),
                     deadline_registration: registration,
