@@ -3798,7 +3798,7 @@ page is current, popups aside,
 and in no hidden subtree, before the guard and before a page is built; an edit it
 blocks answers `RouterError::Blocked` and moves nothing. The predicates and
 `on_blocked` run with nothing borrowed, so the edit reads the stack again after
-them. A pop a navigator makes asks it through `PageStack::blocks_pop`, after the
+them. A pop a navigator makes asks it through `PageStack::blocks_pop_into`, after the
 scopes of the page: a `PopScope` that refuses ends the Back first. A
 `PopScope` speaks for its page and hears its pops; it holds no edit of a
 `RouterHandle`.

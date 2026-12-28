@@ -189,6 +189,19 @@ fn default_scheme_port(scheme: &str) -> Option<u16> {
     }
 }
 
+fn hosts_equal(a: &str, b: &str) -> bool {
+    if let (Some(a_v6), Some(b_v6)) = (
+        a.strip_prefix('[').and_then(|s| s.strip_suffix(']')),
+        b.strip_prefix('[').and_then(|s| s.strip_suffix(']')),
+    ) && let (Ok(addr_a), Ok(addr_b)) = (
+        a_v6.parse::<std::net::Ipv6Addr>(),
+        b_v6.parse::<std::net::Ipv6Addr>(),
+    ) {
+        return addr_a == addr_b;
+    }
+    a.eq_ignore_ascii_case(b)
+}
+
 /// Normalize a `<base href="...">` string (same-origin absolute URL, same-origin
 /// protocol-relative URL, or relative path) into a single-leading-slash
 /// directory subpath without trailing slash (`""` for root).
@@ -220,7 +233,7 @@ pub(crate) fn parse_base_href(href: &str, page_origin: Option<&str>) -> String {
         };
         let base_port = raw_base_port.or_else(|| default_scheme_port(scheme));
         if !scheme.eq_ignore_ascii_case(orig_scheme)
-            || !base_host.eq_ignore_ascii_case(orig_host)
+            || !hosts_equal(base_host, orig_host)
             || base_port != orig_port
         {
             return String::new();
@@ -241,7 +254,7 @@ pub(crate) fn parse_base_href(href: &str, page_origin: Option<&str>) -> String {
             return String::new();
         };
         let base_port = raw_base_port.or_else(|| default_scheme_port(orig_scheme));
-        if !base_host.eq_ignore_ascii_case(orig_host) || base_port != orig_port {
+        if !hosts_equal(base_host, orig_host) || base_port != orig_port {
             return String::new();
         }
         if authority_end < after_slashes.len() {

@@ -601,9 +601,12 @@ pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_h
 
     let seen_local: Rc<RefCell<Option<(Color, DialogBadgeToken)>>> = Rc::default();
     let sl = Rc::clone(&seen_local);
+    let dialog_handle_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let dhs = Rc::clone(&dialog_handle_slot);
     let (local_dialog, _) = handle_a_after
         .push_popup_with_handle(flui_sdk::widgets::PopupRoute::<()>::new(
             move |ctx, _, _| {
+                *dhs.borrow_mut() = PageHandle::of(ctx);
                 *sl.borrow_mut() = Some((
                     Theme::of(ctx).color_scheme.primary,
                     DialogBadgeTheme::of(ctx),
@@ -620,6 +623,35 @@ pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_h
         Some((seed_amber, DialogBadgeToken(19))),
         "popup must see the inner mutated Theme (overriding outer red Theme) and the second distinct InheritedTheme"
     );
+
+    // Open a second-level popup from inside the first popup's `PageHandle`: captured
+    // local themes must re-install `InheritedThemeCapture` and reach nested popups too!
+    let first_popup_handle = dialog_handle_slot
+        .borrow()
+        .clone()
+        .expect("first popup PageHandle");
+    let seen_nested: Rc<RefCell<Option<(Color, DialogBadgeToken)>>> = Rc::default();
+    let sn = Rc::clone(&seen_nested);
+    let (nested_dialog, _) = first_popup_handle
+        .push_popup_with_handle(flui_sdk::widgets::PopupRoute::<()>::new(
+            move |ctx, _, _| {
+                *sn.borrow_mut() = Some((
+                    Theme::of(ctx).color_scheme.primary,
+                    DialogBadgeTheme::of(ctx),
+                ));
+                AlertDialog::new()
+                    .title(Text::new("Nested local override dialog"))
+                    .boxed()
+            },
+        ))
+        .expect("open nested local dialog");
+    t.wait_settled();
+    assert_eq!(
+        *seen_nested.borrow(),
+        Some((seed_amber, DialogBadgeToken(19))),
+        "second-level Material popup must also inherit the captured local Theme and DialogBadgeTheme"
+    );
+    nested_dialog.dismiss().expect("dismiss nested dialog");
     local_dialog.dismiss().expect("dismiss local dialog");
     t.wait_settled();
 

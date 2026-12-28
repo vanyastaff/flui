@@ -46,7 +46,7 @@ Chosen option: 2, because it drives every existing `PageRoute`, `ParallaxPageTra
 
 ### §3. Android API 34+ host bridge
 
-- Android's `OnBackAnimationCallback` JNI registration in `FluiCallback` (`classes.dex` and `crates/flui-native/src/window/android/back_invoked.rs`) feeds `PredictiveBackState` and `WindowDelivery::dispatch_back_gesture` on API 34+, while API 33 devices use discrete `OnBackInvokedCallback`.
+- Android's `OnBackAnimationCallback` JNI registration in `FluiCallback` (`classes.dex` and `crates/flui-native/src/window/android/back_invoked.rs`) will feed `PredictiveBackState` and `WindowDelivery::dispatch_back_gesture` on API 34+, while API 33 devices use discrete `OnBackInvokedCallback`. That JNI registration is not wired yet: until it lands, Android receives discrete API 33 `OnBackInvokedCallback` events alone, and §3 is tracked in [`docs/gaps.md`](../gaps.md).
 
 ### Consequences
 
@@ -54,6 +54,7 @@ Chosen option: 2, because it drives every existing `PageRoute`, `ParallaxPageTra
 - Good, because `PopScope(can_pop: false)`, `LocalHistoryEntry`, and `NavigationBlocker` stay consistent across both discrete Back and predictive back gestures.
 - Good, because the runtime, widget, and sanitizer pipeline is verified headlessly through `HeadlessHost::simulate_back_gesture` and `PredictiveBackState` unit tests.
 - Bad, because non-transition routes without an `AnimationController` cannot scrub intermediate frames and fall back to discrete pop on commit.
+- Neutral, because Android API 34+ `OnBackAnimationCallback` JNI registration in `classes.dex` remains open in `docs/gaps.md` until device verification; Android currently uses discrete API 33 `OnBackInvokedCallback`.
 
 ### Confirmation
 

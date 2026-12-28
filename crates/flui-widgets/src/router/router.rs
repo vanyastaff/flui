@@ -1626,7 +1626,8 @@ impl<R: Routable> RouterShared<R> {
                 first.contain(|| self.sync_slots(run));
             }
         }
-        drop((runs, retired));
+        first.retire(runs);
+        first.retire(retired);
         first.resume();
     }
 

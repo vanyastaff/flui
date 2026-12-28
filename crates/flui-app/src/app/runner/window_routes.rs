@@ -180,6 +180,7 @@ pub(crate) struct WindowRoutes {
     back_requested: Slot<(), ()>,
     location_requested: Slot<String, ()>,
     back_gesture: Slot<flui_platform::BackGestureEvent, ()>,
+    delivering_navigation: Cell<bool>,
     popup: Slot<(PopupId, PopupEvent), ()>,
     /// Shared, not taken out for a call: a popup may lose its surface from inside the call that
     /// gives another one its own, and is destroyed as this returns.
@@ -366,6 +367,17 @@ impl WindowRoutes {
     }
 
     fn deliver_held_navigation(&self) {
+        struct DeliveringNavigation<'a>(&'a Cell<bool>);
+        impl Drop for DeliveringNavigation<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+
+        if self.delivering_navigation.replace(true) {
+            return;
+        }
+        let _delivering = DeliveringNavigation(&self.delivering_navigation);
         loop {
             let next = {
                 let mut held = self.held.borrow_mut();

@@ -19,7 +19,7 @@
   popup opened from a page inside an `Outlet`, §3's `can_pop` for a page in a run, its
   typed-result block and its sentence on the Back key, §4's "whose Router owns the app's only
   navigator", and the guard sketched in "More information";
-  [ADR-0548](ADR-0548-routable-supports-redirects-catch-alls-roots-in-place-queries-and-navigation-blockers.md)
+  [ADR-0548](ADR-0548-routable-supports-redirects-catch-all-roots-in-place-queries-and-navigation-blockers.md)
   for §1 where it forbade variant attributes beyond `#[route("...")]`, multi-segment parameters,
   or non-prefix `back_stack` rules (`#[redirect]`, `:..name` catch-all segments, and `root`), and
   §2 where `RouterHandle::go` replaced kept pages whose `#[query]` fields changed.

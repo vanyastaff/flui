@@ -39,11 +39,13 @@ pub(super) struct WebSystemNavigation {
 
 impl WebSystemNavigation {
     pub(super) fn new(delivery: &Rc<WindowDelivery>) -> Rc<Self> {
+        let initial_entry = current_history_entry_kind();
         Rc::new_cyclic(|weak_self| Self {
             weak_self: weak_self.clone(),
-            history: RefCell::new(MultiEntryHistory::with_session_id(
+            history: RefCell::new(MultiEntryHistory::with_initial_entry(
                 detect_url_strategy(),
                 generate_web_session_id(),
+                initial_entry,
             )),
             delivery: Rc::downgrade(delivery),
         })
@@ -214,6 +216,11 @@ impl WebSystemNavigation {
                         && !key.is_null()
                         && let Ok(result) = traverse_fn.call1(&nav, &key)
                     {
+                        if let Some(ticket) = go_ticket {
+                            self.history
+                                .borrow_mut()
+                                .mark_pending_go_uses_navigation_api(ticket);
+                        }
                         if let Ok(committed_val) =
                             js_sys::Reflect::get(&result, &JsValue::from_str("committed"))
                             && let Ok(committed) = committed_val.dyn_into::<js_sys::Promise>()
@@ -303,14 +310,31 @@ fn bounded_href_before_hash() -> Option<String> {
     extract_bounded_href_before_hash(read_bounded_js_string(&href_val, MAX_OPENED_URL_LEN)?)
 }
 
+fn current_history_entry_kind() -> HistoryEntryKind {
+    let Some(history) = browser_history() else {
+        return HistoryEntryKind::External;
+    };
+    let Ok(state) = history.state() else {
+        return HistoryEntryKind::External;
+    };
+    classify_state_value(state)
+}
+
 fn entry_kind_of(event: &web_sys::Event) -> HistoryEntryKind {
     let state = event
         .dyn_ref::<web_sys::PopStateEvent>()
         .map(web_sys::PopStateEvent::state)
         .or_else(|| js_sys::Reflect::get(event, &JsValue::from_str("state")).ok());
-    let Some(state) = state.filter(JsValue::is_object) else {
+    let Some(state) = state else {
         return HistoryEntryKind::External;
     };
+    classify_state_value(state)
+}
+
+fn classify_state_value(state: JsValue) -> HistoryEntryKind {
+    if !state.is_object() {
+        return HistoryEntryKind::External;
+    }
     let tag = js_sys::Reflect::get(&state, &JsValue::from_str(ENTRY_KEY))
         .ok()
         .and_then(|val| read_bounded_js_string(&val, MAX_ENTRY_TAG_UNITS))

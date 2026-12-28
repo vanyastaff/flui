@@ -295,6 +295,7 @@ impl CupertinoTheme {
         Self::from_source(source, CreationSite::here(), child)
     }
 
+    #[track_caller]
     fn from_source(source: Rc<ThemeSource>, site: CreationSite, child: impl IntoView) -> Self {
         let captured = flui_sdk::widgets::InheritedThemeCapture::new::<Self, ThemeSource>(
             Rc::clone(&source),

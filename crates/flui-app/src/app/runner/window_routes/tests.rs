@@ -341,6 +341,42 @@ fn every_location_request_and_back_gesture_reaches_its_route() {
         "remaining held gestures and trailing back flush in exact causal order"
     );
 
+    // Cross-route re-entrancy (`back_requested` queuing `location_requested` and
+    // `back_gesture` before returning) must NOT execute nested inside the active
+    // `back_requested` callback; queued items drain after the active callback exits.
+    causal_trace.borrow_mut().clear();
+    let cross_routes = WindowRoutes::new();
+    let weak_cross = Rc::downgrade(&cross_routes);
+    let ct_back = Rc::clone(&causal_trace);
+    cross_routes.route_back_requested(move || {
+        ct_back.borrow_mut().push("back:enter".to_owned());
+        let up = weak_cross.upgrade().expect("live cross routes");
+        up.location_requested("/cross".to_owned());
+        up.back_gesture(committed);
+        assert_eq!(
+            *ct_back.borrow(),
+            ["back:enter".to_owned()],
+            "cross-route events queued during back_requested must wait until back_requested finishes"
+        );
+        ct_back.borrow_mut().push("back:exit".to_owned());
+    });
+    let ct_loc = Rc::clone(&causal_trace);
+    cross_routes
+        .route_location_requested(move |loc| ct_loc.borrow_mut().push(format!("loc:{loc}")));
+    let ct_ges = Rc::clone(&causal_trace);
+    cross_routes.route_back_gesture(move |ev| ct_ges.borrow_mut().push(format!("gesture:{ev:?}")));
+    cross_routes.back_requested();
+    assert_eq!(
+        *causal_trace.borrow(),
+        [
+            "back:enter".to_owned(),
+            "back:exit".to_owned(),
+            "loc:/cross".to_owned(),
+            format!("gesture:{committed:?}"),
+        ],
+        "cross-route re-entrant events must drain strictly after the outer route returns"
+    );
+
     // 2. Re-entrancy and panic recovery on `route_location_requested` and `route_back_gesture`.
     let routes = WindowRoutes::new();
     routes.location_requested("/note/1".to_owned());

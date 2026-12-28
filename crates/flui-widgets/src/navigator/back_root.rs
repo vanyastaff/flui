@@ -618,23 +618,43 @@ fn release_predictive_back_gesture(
             done.set(true);
             drop(sub);
             if superseded {
-                *root.back().predictive_back.borrow_mut() = PredictiveBackSession::Superseded;
+                replace_predictive_back_session(root, PredictiveBackSession::Superseded, first);
             }
             first.contain(|| active.navigator.did_stop_user_gesture());
             return;
         }
-        *root.back().predictive_back.borrow_mut() =
+        replace_predictive_back_session(
+            root,
             PredictiveBackSession::Settling(SettlingPredictiveBack {
                 navigator: active.navigator,
                 done,
                 superseded,
                 _subscription: sub,
-            });
+            }),
+            first,
+        );
     } else {
         if superseded {
-            *root.back().predictive_back.borrow_mut() = PredictiveBackSession::Superseded;
+            replace_predictive_back_session(root, PredictiveBackSession::Superseded, first);
         }
         first.contain(|| active.navigator.did_stop_user_gesture());
+    }
+}
+
+fn replace_predictive_back_session(
+    root: &NavigatorHandle,
+    next: PredictiveBackSession,
+    first: &mut flui_foundation::panic::FirstPanic,
+) {
+    let displaced = std::mem::replace(&mut *root.back().predictive_back.borrow_mut(), next);
+    match displaced {
+        PredictiveBackSession::Active(active) => {
+            first.contain(|| active.navigator.did_stop_user_gesture());
+        }
+        PredictiveBackSession::Settling(settling) => {
+            close_settling_predictive_back(settling, first);
+        }
+        PredictiveBackSession::Idle | PredictiveBackSession::Superseded => {}
     }
 }
 

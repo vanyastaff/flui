@@ -79,15 +79,32 @@ impl CapturedThemes {
         self.entries.is_empty()
     }
 
-    /// Wrap `child` in every captured theme override, outermost to innermost.
+    /// Wrap `child` in every captured theme override, outermost to innermost,
+    /// and re-install the captured chain inside the wrapped subtree so nested
+    /// popups opened from inside `child` inherit every captured theme without
+    /// requiring each [`InheritedTheme::wrap`] implementation to re-wrap
+    /// [`InheritedThemeCapture`] manually.
     #[must_use]
+    #[track_caller]
     pub fn wrap(&self, ctx: &dyn BuildContext, child: BoxedView) -> BoxedView {
+        if self.entries.is_empty() {
+            return child;
+        }
+        let merged = self.entries.iter().fold(Self::capture(ctx), |acc, entry| {
+            acc.with_entry(entry.clone())
+        });
+        let seeded = CapturedThemesScope {
+            themes: merged,
+            child,
+            site: CreationSite::here(),
+        }
+        .boxed();
         // `entries` is ordered outermost -> innermost; folding from the back
         // places the innermost override closest to `child`.
         self.entries
             .iter()
             .rev()
-            .fold(child, |acc, entry| (entry.wrap)(ctx, acc))
+            .fold(seeded, |acc, entry| (entry.wrap)(ctx, acc))
     }
 
     fn with_entry(&self, entry: ThemeEntry) -> Self {

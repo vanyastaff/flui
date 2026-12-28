@@ -381,6 +381,38 @@ pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
         vec![AtomicRoute::Home { q: None }, AtomicRoute::Mid],
         "Mid must have a fresh valid page on the navigator rather than a resurrected stale EntryKey"
     );
+
+    // 3. Re-entrant `__same_page` returning `true` (`HookId(2) == HookId(2)`) after
+    // mutating the stack inside `PartialEq::eq`: `go("/item/2?q=three")` refreshes
+    // its snapshot instead of updating a removed `EntryKey` in place.
+    ar.go("/item/2?q=two").expect("re-seed item 2");
+    at.wait_settled();
+    let ar_reenter_same = ar.clone();
+    REENTER_ACTION.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            let _ = ar_reenter_same.pop();
+        }));
+    });
+    ar.go("/item/2?q=three")
+        .expect("go same-page with re-entry");
+    at.wait_settled();
+    assert_eq!(
+        ar.stack(),
+        vec![
+            AtomicRoute::Home { q: None },
+            AtomicRoute::Mid,
+            AtomicRoute::Item {
+                id: HookId(2),
+                q: Some("three".into()),
+            },
+        ]
+    );
+    assert_eq!(ar.pop(), Ok(true));
+    at.wait_settled();
+    assert_eq!(
+        ar.stack(),
+        vec![AtomicRoute::Home { q: None }, AtomicRoute::Mid]
+    );
     at.finish();
 }
 
@@ -1108,7 +1140,7 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
     type FromToLog = Rc<RefCell<Vec<(Option<String>, Option<String>)>>>;
 
     let outer_tabs: Rc<RefCell<Option<RouterHandle<ShellTabs>>>> = Rc::default();
-    let ot = Rc::clone(&outer_tabs);
+    let tabs_outer = Rc::clone(&outer_tabs);
     let child_tab_a: Rc<RefCell<Option<RouterHandle<TabA>>>> = Rc::default();
     let cta = Rc::clone(&child_tab_a);
     let hide_a_blocker = Rc::new(Cell::new(false));
@@ -1124,7 +1156,7 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
     let branches_app = Router::new(
         ShellTabs::Tabs(Nested::new(Tabs::A(Nested::new(TabA::Index { q: None })))),
         move |_route: &ShellTabs, ctx| {
-            *ot.borrow_mut() = Router::<ShellTabs>::of(ctx).ok();
+            *tabs_outer.borrow_mut() = Router::<ShellTabs>::of(ctx).ok();
             let cta = Rc::clone(&cta);
             let hab = Rc::clone(&hab);
             let sft = Rc::clone(&sft);

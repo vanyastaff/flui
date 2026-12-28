@@ -238,6 +238,8 @@ struct PendingSelfGo {
     ticket: NonZeroU64,
     session: u64,
     target_cursor: usize,
+    delta: i32,
+    via_navigation_api: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,6 +247,7 @@ enum PendingTraversal {
     SameSession {
         prior_stack: Vec<String>,
         target_cursor: usize,
+        landed_path: String,
     },
     ForeignSession,
     RootSentinel,
@@ -273,6 +276,7 @@ pub(crate) struct MultiEntryHistory {
     session_mint: IdMint<NonZeroU64>,
     traverse_mint: IdMint<NonZeroU64>,
     seen_foreign_sessions: VecDeque<u64>,
+    initial_reload_entry: Option<(u64, usize, String)>,
     strategy: WebUrlStrategy,
     single: SingleEntryHistory,
     pending_multi_seed: Option<(bool, Vec<String>)>,
@@ -289,6 +293,7 @@ pub(crate) struct MultiEntryHistory {
     root_slot_dirty: bool,
     pending_self_go: Option<PendingSelfGo>,
     pending_target_stack: Option<Vec<String>>,
+    pending_target_is_rollback: bool,
     awaiting_answer: Option<PendingTraversal>,
     retired: bool,
 }
@@ -309,18 +314,46 @@ impl MultiEntryHistory {
     /// indices).
     #[must_use]
     pub(crate) fn with_session_id(strategy: WebUrlStrategy, session_id: u64) -> Self {
+        Self::with_initial_entry(strategy, session_id, HistoryEntryKind::External)
+    }
+
+    /// Create a multi-entry history tracker reading the browser's pre-existing
+    /// `history.state` entry so reloading a multi-entry page adopts its
+    /// existing session and slot instead of pushing duplicate root entries.
+    #[must_use]
+    pub(crate) fn with_initial_entry(
+        strategy: WebUrlStrategy,
+        session_id: u64,
+        initial_entry: HistoryEntryKind,
+    ) -> Self {
         let initial = sanitize_session_id(session_id);
-        let mint_floor = if initial >= MAX_JS_SAFE_SESSION.saturating_sub(1024) {
+        let initial_reload_entry = match initial_entry {
+            HistoryEntryKind::Multi {
+                session,
+                index,
+                path,
+            } if session != 0 => Some((sanitize_session_id(session), index, path)),
+            _ => None,
+        };
+        let highest = initial_reload_entry
+            .as_ref()
+            .map_or(initial, |(s, _, _)| initial.max(*s));
+        let mint_floor = if highest >= MAX_JS_SAFE_SESSION.saturating_sub(1024) {
             0
         } else {
-            initial
+            highest
         };
+        let mut seen_foreign_sessions = VecDeque::new();
+        if let Some((reload_sid, _, _)) = &initial_reload_entry {
+            seen_foreign_sessions.push_back(*reload_sid);
+        }
         Self {
             session_id: initial,
             session_mint: IdMint::<NonZeroU64>::starting_after(mint_floor)
                 .ending_at(MAX_JS_SAFE_SESSION),
             traverse_mint: IdMint::new(),
-            seen_foreign_sessions: VecDeque::new(),
+            seen_foreign_sessions,
+            initial_reload_entry,
             strategy,
             single: SingleEntryHistory::new(),
             pending_multi_seed: None,
@@ -334,6 +367,7 @@ impl MultiEntryHistory {
             root_slot_dirty: false,
             pending_self_go: None,
             pending_target_stack: None,
+            pending_target_is_rollback: false,
             awaiting_answer: None,
             retired: false,
         }
@@ -402,12 +436,29 @@ impl MultiEntryHistory {
         (delta != 0).then_some(delta)
     }
 
-    fn arm_self_go(&mut self, target_cursor: usize) {
+    #[cfg_attr(
+        not(any(test, target_arch = "wasm32")),
+        expect(
+            dead_code,
+            reason = "called by wasm32 `WebSystemNavigation` and unit tests"
+        )
+    )]
+    pub(crate) fn mark_pending_go_uses_navigation_api(&mut self, ticket: NonZeroU64) {
+        if let Some(pending) = &mut self.pending_self_go
+            && pending.ticket == ticket
+        {
+            pending.via_navigation_api = true;
+        }
+    }
+
+    fn arm_self_go(&mut self, target_cursor: usize, delta: i32) {
         let ticket = self.mint_go_ticket();
         self.pending_self_go = Some(PendingSelfGo {
             ticket,
             session: self.session_id,
             target_cursor,
+            delta,
+            via_navigation_api: false,
         });
     }
 
@@ -420,6 +471,7 @@ impl MultiEntryHistory {
         self.root_slot_dirty = false;
         self.pending_self_go = None;
         self.pending_target_stack = None;
+        self.pending_target_is_rollback = false;
         self.pending_single_handoff = None;
         self.awaiting_answer = None;
         self.advance_session_id();
@@ -477,23 +529,25 @@ impl MultiEntryHistory {
         self.last_handles_back = handles_back;
 
         if stack.is_empty() {
+            self.initial_reload_entry = None;
             self.pending_multi_seed = None;
             self.last_stack.clear();
             let formatted = location.map(|loc| self.strategy.format_url(loc));
             if self.active_multi {
-                let browser_slot = self.cursor + usize::from(self.root_sentinel_armed);
-                if browser_slot > 0 || self.pending_self_go.is_some() {
+                if self.pending_self_go.is_some() {
                     self.pending_target_stack = None;
                     self.awaiting_answer = None;
-                    self.pending_single_handoff = Some((handles_back, formatted.clone()));
-                    if self.pending_self_go.is_some_and(|p| p.target_cursor == 0) {
-                        return Vec::new();
-                    }
-                    if let Some(delta) = Self::checked_delta(browser_slot, 0) {
-                        self.root_sentinel_armed = false;
-                        self.arm_self_go(0);
-                        return vec![HistoryCommand::Go(delta)];
-                    }
+                    self.pending_single_handoff = Some((handles_back, formatted));
+                    return Vec::new();
+                }
+                let browser_slot = self.cursor + usize::from(self.root_sentinel_armed);
+                if let Some(delta) = Self::checked_delta(browser_slot, 0) {
+                    self.pending_target_stack = None;
+                    self.awaiting_answer = None;
+                    self.pending_single_handoff = Some((handles_back, formatted));
+                    self.root_sentinel_armed = false;
+                    self.arm_self_go(0, delta);
+                    return vec![HistoryCommand::Go(delta)];
                 }
                 self.reset_multi_for_single();
             }
@@ -505,22 +559,50 @@ impl MultiEntryHistory {
 
         if !self.active_multi {
             if self.single.is_retreating() {
+                self.initial_reload_entry = None;
                 self.pending_multi_seed = Some((handles_back, stack.to_vec()));
                 return Vec::new();
             }
             if self.single.is_armed() {
+                self.initial_reload_entry = None;
                 let commands = self.single.set_state(false, None);
                 self.pending_multi_seed = Some((handles_back, stack.to_vec()));
                 return commands;
             }
             self.single = SingleEntryHistory::new();
             self.active_multi = true;
+            if let Some((reload_session, reload_index, reload_path)) =
+                self.initial_reload_entry.take()
+                && reload_index.checked_add(1) == Some(stack.len())
+                && stack.last().is_some_and(|top| *top == reload_path)
+            {
+                self.session_id = reload_session;
+                self.entries = stack.to_vec();
+                self.cursor = reload_index;
+                self.root_sentinel_armed = false;
+                self.root_slot_dirty = false;
+                let top_url = self.strategy.format_url(&stack[reload_index]);
+                let mut commands = vec![HistoryCommand::ReplaceMulti {
+                    session: self.session_id,
+                    index: reload_index,
+                    path: stack[reload_index].clone(),
+                    url: top_url.clone(),
+                }];
+                if stack.len() == 1 && handles_back {
+                    self.entries.truncate(1);
+                    self.root_sentinel_armed = true;
+                    commands.push(HistoryCommand::PushSentinel { url: Some(top_url) });
+                }
+                return commands;
+            }
             return self.seed_current_slot(stack, handles_back);
         }
 
         if self.pending_self_go.is_some() {
             // Remember the full desired stack so a programmatic pop followed by
             // an immediate push reconciles cleanly once `popstate` lands.
+            self.pending_target_is_rollback =
+                stack == prior_stack.as_slice() && self.entries.get(..stack.len()) == Some(stack);
             self.pending_target_stack = Some(stack.to_vec());
             return Vec::new();
         }
@@ -548,6 +630,7 @@ impl MultiEntryHistory {
             PendingTraversal::SameSession {
                 prior_stack,
                 target_cursor,
+                landed_path,
             } => {
                 // Case 1 (checked FIRST): App vetoed (`PopScope` / `NavigationBlocker`)
                 // or refused (`Guard`), keeping the exact stack from before the
@@ -558,7 +641,7 @@ impl MultiEntryHistory {
                     if dest != target_cursor {
                         if let Some(delta) = Self::checked_delta(target_cursor, dest) {
                             self.cursor = target_cursor.min(self.entries.len().saturating_sub(1));
-                            self.arm_self_go(dest);
+                            self.arm_self_go(dest, delta);
                             return vec![HistoryCommand::Go(delta)];
                         }
                         return self.reseed_at_current_slot(stack, handles_back);
@@ -570,13 +653,17 @@ impl MultiEntryHistory {
                 if target_cursor < self.entries.len() && stack == &self.entries[..=target_cursor] {
                     self.cursor = target_cursor;
                     let mut commands = Vec::new();
-                    if self.cursor == 0 && self.root_slot_dirty {
-                        self.root_slot_dirty = false;
+                    if (self.cursor == 0 && self.root_slot_dirty)
+                        || landed_path != stack[target_cursor]
+                    {
+                        if self.cursor == 0 {
+                            self.root_slot_dirty = false;
+                        }
                         commands.push(HistoryCommand::ReplaceMulti {
                             session: self.session_id,
-                            index: 0,
-                            path: stack[0].clone(),
-                            url: self.strategy.format_url(&stack[0]),
+                            index: target_cursor,
+                            path: stack[target_cursor].clone(),
+                            url: self.strategy.format_url(&stack[target_cursor]),
                         });
                     }
                     if stack.len() == 1 && handles_back && !self.root_sentinel_armed {
@@ -597,7 +684,7 @@ impl MultiEntryHistory {
                         && self.entries.get(..stack.len()) == Some(stack)
                         && let Some(delta) = Self::checked_delta(self.cursor, stack.len() - 1)
                     {
-                        self.arm_self_go(stack.len() - 1);
+                        self.arm_self_go(stack.len() - 1, delta);
                         return vec![HistoryCommand::Go(delta)];
                     }
                     return self.reconcile_app_edit(stack, handles_back);
@@ -637,7 +724,7 @@ impl MultiEntryHistory {
                     };
                 }
                 self.root_sentinel_armed = false;
-                self.arm_self_go(0);
+                self.arm_self_go(0, -1);
                 return vec![HistoryCommand::Go(-1)];
             }
 
@@ -669,7 +756,7 @@ impl MultiEntryHistory {
 
             // Root entry also changed: retreat to slot 0 first and apply `stack` on arrival.
             self.root_sentinel_armed = false;
-            self.arm_self_go(0);
+            self.arm_self_go(0, -1);
             self.pending_target_stack = Some(stack.to_vec());
             return vec![HistoryCommand::Go(-1)];
         }
@@ -739,7 +826,7 @@ impl MultiEntryHistory {
         if stack.len() <= self.cursor && stack == &self.entries[..stack.len()] {
             let target_cursor = stack.len() - 1;
             if let Some(delta) = Self::checked_delta(self.cursor, target_cursor) {
-                self.arm_self_go(target_cursor);
+                self.arm_self_go(target_cursor, delta);
                 prefix_commands.push(HistoryCommand::Go(delta));
                 return prefix_commands;
             }
@@ -763,7 +850,7 @@ impl MultiEntryHistory {
         };
         if target_cursor < self.cursor {
             if let Some(delta) = Self::checked_delta(self.cursor, target_cursor) {
-                self.arm_self_go(target_cursor);
+                self.arm_self_go(target_cursor, delta);
                 self.pending_target_stack = Some(stack.to_vec());
                 prefix_commands.push(HistoryCommand::Go(delta));
                 return prefix_commands;
@@ -829,14 +916,33 @@ impl MultiEntryHistory {
                 HistoryEntryKind::Multi { session, index, .. }
                     if *session == expected.session && *index == expected.target_cursor
             );
-            self.pending_self_go = None;
             if matches_expected {
+                self.pending_self_go = None;
                 self.cursor = expected.target_cursor;
-                if let Some((hb, loc)) = self.pending_single_handoff.take() {
-                    self.reset_multi_for_single();
-                    return PopStateOutcome::Commands(self.single.set_state(hb, loc.as_deref()));
+                if self.pending_single_handoff.is_some() {
+                    if let Some(delta) = Self::checked_delta(self.cursor, 0) {
+                        self.root_sentinel_armed = false;
+                        self.arm_self_go(0, delta);
+                        return PopStateOutcome::Commands(vec![HistoryCommand::Go(delta)]);
+                    }
+                    if let Some((hb, loc)) = self.pending_single_handoff.take() {
+                        self.reset_multi_for_single();
+                        return PopStateOutcome::Commands(
+                            self.single.set_state(hb, loc.as_deref()),
+                        );
+                    }
                 }
                 if let Some(target_stack) = self.pending_target_stack.take() {
+                    let is_rollback = std::mem::take(&mut self.pending_target_is_rollback);
+                    if is_rollback
+                        && target_stack.len() > self.cursor + 1
+                        && self.entries.get(..target_stack.len()) == Some(target_stack.as_slice())
+                        && let Some(delta) =
+                            Self::checked_delta(self.cursor, target_stack.len() - 1)
+                    {
+                        self.arm_self_go(target_stack.len() - 1, delta);
+                        return PopStateOutcome::Commands(vec![HistoryCommand::Go(delta)]);
+                    }
                     let commands = self.reconcile_app_edit(&target_stack, self.last_handles_back);
                     return PopStateOutcome::Commands(commands);
                 }
@@ -864,6 +970,51 @@ impl MultiEntryHistory {
                 }
                 return PopStateOutcome::Commands(commands);
             }
+
+            // On the `window.history.go(delta)` fallback (`!via_navigation_api`),
+            // a user Back/Forward `popstate` that fired ahead of our queued
+            // `Go(delta)` shifts the browser slot while our relative `Go(delta)`
+            // remains queued and will still shift by `expected.delta` next. If
+            // `index + expected.delta` lands inside `0..self.entries.len()`, keep
+            // `pending_self_go` armed at that shifted slot so no second `Go`
+            // stacks on top of the in-flight one.
+            if !expected.via_navigation_api
+                && let HistoryEntryKind::Multi {
+                    session,
+                    index,
+                    path,
+                } = &kind
+                && *session == expected.session
+                && let Some(new_target) = i128::try_from(*index)
+                    .ok()
+                    .and_then(|idx| idx.checked_add(i128::from(expected.delta)))
+                    .and_then(|s| usize::try_from(s).ok())
+                    .filter(|&t| t < self.entries.len())
+            {
+                let from_cursor = self.cursor;
+                if *index < self.entries.len() {
+                    self.cursor = *index;
+                }
+                self.pending_self_go = Some(PendingSelfGo {
+                    target_cursor: new_target,
+                    ..expected
+                });
+                if self.pending_single_handoff.is_some() {
+                    return PopStateOutcome::Commands(Vec::new());
+                }
+                if self.pending_target_stack.is_none() && !self.last_stack.is_empty() {
+                    self.pending_target_is_rollback = self.entries.get(..self.last_stack.len())
+                        == Some(self.last_stack.as_slice());
+                    self.pending_target_stack = Some(self.last_stack.clone());
+                }
+                return if index.checked_add(1) == Some(from_cursor) {
+                    PopStateOutcome::RequestBack
+                } else {
+                    PopStateOutcome::NavigateTo { path: path.clone() }
+                };
+            }
+
+            self.pending_self_go = None;
             // A different history event arrived while `Go(delta)` was in flight.
             if self.pending_single_handoff.is_some() {
                 if let HistoryEntryKind::Multi { session, index, .. } = &kind
@@ -872,7 +1023,7 @@ impl MultiEntryHistory {
                     && let Some(delta) = Self::checked_delta(*index, 0)
                 {
                     self.cursor = (*index).min(self.entries.len().saturating_sub(1));
-                    self.arm_self_go(0);
+                    self.arm_self_go(0, delta);
                     return PopStateOutcome::Commands(vec![HistoryCommand::Go(delta)]);
                 }
                 if let Some((hb, loc)) = self.pending_single_handoff.take() {
@@ -886,6 +1037,7 @@ impl MultiEntryHistory {
                 }
             }
             self.pending_target_stack = None;
+            self.pending_target_is_rollback = false;
         }
 
         if self.root_sentinel_armed {
@@ -925,6 +1077,7 @@ impl MultiEntryHistory {
                 self.awaiting_answer = Some(PendingTraversal::SameSession {
                     prior_stack: self.last_stack.clone(),
                     target_cursor: index,
+                    landed_path: path.clone(),
                 });
                 if index.checked_add(1) == Some(from_cursor) {
                     PopStateOutcome::RequestBack
@@ -945,7 +1098,7 @@ impl MultiEntryHistory {
                     }])
                 } else {
                     let dest = self.cursor;
-                    self.arm_self_go(dest);
+                    self.arm_self_go(dest, -1);
                     PopStateOutcome::Commands(vec![HistoryCommand::Go(-1)])
                 }
             }
@@ -1507,11 +1660,13 @@ mod tests {
             }),
             PopStateOutcome::RequestBack
         );
-        // Vetoed -> emits `Go(+1)` targeting cursor 2.
+        // Vetoed -> emits `Go(+1)` targeting cursor 2 (dispatched via `navigation.traverseTo`).
         assert_eq!(
             h.set_state(true, Some("/b"), &s(&["/", "/a", "/b"])),
             vec![HistoryCommand::Go(1)]
         );
+        let first_ticket = h.pending_go_ticket().expect("in-flight Go(1) ticket");
+        h.mark_pending_go_uses_navigation_api(first_ticket);
         // User clicks Back again from slot 1 to index 0 before `Go(+1)` lands:
         // browser moved 1 slot Back (1 -> 0), so it must NOT be swallowed!
         assert_eq!(
@@ -2087,6 +2242,305 @@ mod tests {
             PopStateOutcome::NavigateTo {
                 path: "/old-root".into(),
             }
+        );
+    }
+
+    #[test]
+    fn reload_adopts_matching_history_state_unmount_waits_for_in_flight_go_and_fallback_go_never_underflows()
+     {
+        // 1. Canonical IPv6 host comparison in `parse_base_href`.
+        assert_eq!(
+            parse_base_href("https://[0:0:0:0:0:0:0:1]/app/", Some("https://[::1]")),
+            "/app"
+        );
+        assert_eq!(
+            parse_base_href("//[0:0:0:0:0:0:0:1]:8443/app/", Some("https://[::1]:8443")),
+            "/app"
+        );
+
+        // 2. Page reload on `["/", "/note"]` adopts the browser's existing `multi` state
+        // (`index: 1, path: "/note"`) without pushing duplicate `"/"` entries across reloads.
+        let mut browser_entries: Vec<HistoryEntryKind> = vec![HistoryEntryKind::External];
+        let mut browser_idx: usize = 0;
+        let apply_to_model = |cmds: &[HistoryCommand],
+                              entries: &mut Vec<HistoryEntryKind>,
+                              idx: &mut usize| {
+            for cmd in cmds {
+                match cmd {
+                    HistoryCommand::ReplaceBase { .. } => entries[*idx] = HistoryEntryKind::Base,
+                    HistoryCommand::ReplaceSentinel { .. } => {
+                        entries[*idx] = HistoryEntryKind::Sentinel;
+                    }
+                    HistoryCommand::PushSentinel { .. } => {
+                        entries.truncate(*idx + 1);
+                        entries.push(HistoryEntryKind::Sentinel);
+                        *idx += 1;
+                    }
+                    HistoryCommand::ReplaceMulti {
+                        session,
+                        index,
+                        path,
+                        ..
+                    } => {
+                        entries[*idx] = HistoryEntryKind::Multi {
+                            session: *session,
+                            index: *index,
+                            path: path.clone(),
+                        };
+                    }
+                    HistoryCommand::PushMulti {
+                        session,
+                        index,
+                        path,
+                        ..
+                    } => {
+                        entries.truncate(*idx + 1);
+                        entries.push(HistoryEntryKind::Multi {
+                            session: *session,
+                            index: *index,
+                            path: path.clone(),
+                        });
+                        *idx += 1;
+                    }
+                    HistoryCommand::Back => {
+                        *idx = idx.checked_sub(1).expect("browser underflow on Back");
+                    }
+                    HistoryCommand::Go(delta) => {
+                        let next = (*idx as isize) + (*delta as isize);
+                        assert!(
+                            next >= 0 && (next as usize) < entries.len(),
+                            "browser history out-of-bounds Go({delta}) from {idx} (len {})",
+                            entries.len()
+                        );
+                        *idx = next as usize;
+                    }
+                }
+            }
+        };
+
+        let mut initial = MultiEntryHistory::with_session_id(WebUrlStrategy::default(), 42);
+        let seed_cmds = initial.set_state(false, Some("/note"), &s(&["/", "/note"]));
+        apply_to_model(&seed_cmds, &mut browser_entries, &mut browser_idx);
+        assert_eq!(browser_entries.len(), 2);
+        assert_eq!(browser_idx, 1);
+
+        for reload_num in 0..4 {
+            let mut reloaded = MultiEntryHistory::with_initial_entry(
+                WebUrlStrategy::default(),
+                1000 + reload_num,
+                browser_entries[browser_idx].clone(),
+            );
+            let reload_cmds = reloaded.set_state(false, Some("/note"), &s(&["/", "/note"]));
+            apply_to_model(&reload_cmds, &mut browser_entries, &mut browser_idx);
+            assert_eq!(
+                browser_entries.len(),
+                2,
+                "reload #{reload_num} must reuse existing history slots without growing browser history"
+            );
+            assert_eq!(browser_idx, 1);
+            assert_eq!(reloaded.session_id(), 42);
+        }
+
+        // 3a. Unmounting `Router` (`stack.is_empty()`) while `Go(-1)` (`2 -> 1`) is in flight
+        // waits for `Go(-1)` to land before retreating `1 -> 0`, never stacking `Go(-1) + Go(-2)`.
+        let mut unmount_a = MultiEntryHistory::new(WebUrlStrategy::default());
+        let ua_sid = unmount_a.session_id();
+        let _ = unmount_a.set_state(false, Some("/b"), &s(&["/", "/a", "/b"]));
+        assert_eq!(
+            unmount_a.set_state(false, Some("/a"), &s(&["/", "/a"])),
+            vec![HistoryCommand::Go(-1)]
+        );
+        assert_eq!(
+            unmount_a.set_state(false, None, &[]),
+            Vec::<HistoryCommand>::new(),
+            "unmount during in-flight Go(-1) must not emit a stacked Go(-2)"
+        );
+        assert_eq!(
+            unmount_a.on_popstate(HistoryEntryKind::Multi {
+                session: ua_sid,
+                index: 1,
+                path: "/a".into(),
+            }),
+            PopStateOutcome::Commands(vec![HistoryCommand::Go(-1)])
+        );
+        assert_eq!(
+            unmount_a.on_popstate(HistoryEntryKind::Multi {
+                session: ua_sid,
+                index: 0,
+                path: "/".into(),
+            }),
+            PopStateOutcome::Commands(vec![HistoryCommand::ReplaceBase { url: None }])
+        );
+
+        // 3b. Unmounting `Router` while veto `Go(+1)` (`0 -> 1`) is in flight does not hand off
+        // prematurely to `SingleEntryHistory` at slot 0 while `Go(+1)` is still flying.
+        let mut unmount_b = MultiEntryHistory::new(WebUrlStrategy::default());
+        let ub_sid = unmount_b.session_id();
+        let _ = unmount_b.set_state(true, Some("/a"), &s(&["/", "/a"]));
+        assert_eq!(
+            unmount_b.on_popstate(HistoryEntryKind::Multi {
+                session: ub_sid,
+                index: 0,
+                path: "/".into(),
+            }),
+            PopStateOutcome::RequestBack
+        );
+        assert_eq!(
+            unmount_b.set_state(true, Some("/a"), &s(&["/", "/a"])),
+            vec![HistoryCommand::Go(1)]
+        );
+        assert_eq!(
+            unmount_b.set_state(true, None, &[]),
+            Vec::<HistoryCommand>::new(),
+            "unmount during in-flight Go(+1) must wait for Go(+1) before handing off"
+        );
+        assert_eq!(
+            unmount_b.on_popstate(HistoryEntryKind::Multi {
+                session: ub_sid,
+                index: 1,
+                path: "/a".into(),
+            }),
+            PopStateOutcome::Commands(vec![HistoryCommand::Go(-1)])
+        );
+        assert_eq!(
+            unmount_b.on_popstate(HistoryEntryKind::Multi {
+                session: ub_sid,
+                index: 0,
+                path: "/".into(),
+            }),
+            PopStateOutcome::Commands(vec![
+                HistoryCommand::ReplaceBase { url: None },
+                HistoryCommand::PushSentinel { url: None },
+            ])
+        );
+
+        // 4. Non-Navigation-API `history.go(delta)` fallback: user Forward `popstate(2)`
+        // arriving ahead of in-flight `Go(-1)` keeps `pending_self_go` armed at `2 + (-1) = 1`
+        // so subsequent `set_state` never stacks `Go(-2)` to index `-1`.
+        let mut fallback = MultiEntryHistory::new(WebUrlStrategy::default());
+        let fb_sid = fallback.session_id();
+        let _ = fallback.set_state(false, Some("/b"), &s(&["/c", "/b", "/b"]));
+        assert_eq!(
+            fallback.on_popstate(HistoryEntryKind::Multi {
+                session: fb_sid,
+                index: 1,
+                path: "/b".into(),
+            }),
+            PopStateOutcome::RequestBack
+        );
+        assert_eq!(
+            fallback.set_state(false, Some("/b"), &s(&["/c", "/b"])),
+            Vec::<HistoryCommand>::new()
+        );
+        // User clicks Forward (`1 -> 2` queued in browser); before `popstate(2)` arrives,
+        // app sets stack `["/c"]`, emitting `Go(-1)`.
+        assert_eq!(
+            fallback.set_state(false, Some("/c"), &s(&["/c"])),
+            vec![HistoryCommand::Go(-1)]
+        );
+        // Browser fires `popstate(2)` first (`Go(-1)` is still queued behind it -> will land at 1).
+        assert_eq!(
+            fallback.on_popstate(HistoryEntryKind::Multi {
+                session: fb_sid,
+                index: 2,
+                path: "/b".into(),
+            }),
+            PopStateOutcome::NavigateTo { path: "/b".into() }
+        );
+        // Even if app refuses `/b` and keeps `["/c"]`, no second `Go` is emitted while `Go(-1)` flies.
+        assert_eq!(
+            fallback.set_state(false, Some("/c"), &s(&["/c"])),
+            Vec::<HistoryCommand>::new()
+        );
+        // Now the in-flight `Go(-1)` lands at `2 - 1 = 1` and reconciles `1 -> 0` via `Go(-1)`.
+        assert_eq!(
+            fallback.on_popstate(HistoryEntryKind::Multi {
+                session: fb_sid,
+                index: 1,
+                path: "/b".into(),
+            }),
+            PopStateOutcome::Commands(vec![HistoryCommand::Go(-1)])
+        );
+        assert_eq!(
+            fallback.on_popstate(HistoryEntryKind::Multi {
+                session: fb_sid,
+                index: 0,
+                path: "/c".into(),
+            }),
+            PopStateOutcome::Commands(Vec::new())
+        );
+
+        // 5. When `window.navigation.traverseTo` handled the traversal (`via_navigation_api`),
+        // a raced user Forward `popstate(2)` supersedes `traverseTo` immediately instead of
+        // predicting a relative `history.go(delta)` shift.
+        let mut nav_api = MultiEntryHistory::new(WebUrlStrategy::default());
+        let na_sid = nav_api.session_id();
+        let _ = nav_api.set_state(false, Some("/b"), &s(&["/c", "/b", "/b"]));
+        let _ = nav_api.on_popstate(HistoryEntryKind::Multi {
+            session: na_sid,
+            index: 1,
+            path: "/b".into(),
+        });
+        let _ = nav_api.set_state(false, Some("/b"), &s(&["/c", "/b"]));
+        assert_eq!(
+            nav_api.set_state(false, Some("/c"), &s(&["/c"])),
+            vec![HistoryCommand::Go(-1)]
+        );
+        let ticket = nav_api.pending_go_ticket().expect("pending go ticket");
+        nav_api.mark_pending_go_uses_navigation_api(ticket);
+        assert_eq!(
+            nav_api.on_popstate(HistoryEntryKind::Multi {
+                session: na_sid,
+                index: 2,
+                path: "/b".into(),
+            }),
+            PopStateOutcome::NavigateTo { path: "/b".into() }
+        );
+        assert_eq!(nav_api.pending_go_ticket(), None);
+
+        // 6. Conversely, on the `history.go` fallback (`via_navigation_api == false`), rapid
+        // double-Back + double-veto must NOT stack `Go(+1) + Go(+2) = +3` past `entries.len() - 1`:
+        // it waits for `Go(+1)` (`0 -> 1`) to land and then emits `Go(+1)` (`1 -> 2`).
+        let mut fallback_veto = MultiEntryHistory::new(WebUrlStrategy::default());
+        let fv_sid = fallback_veto.session_id();
+        let _ = fallback_veto.set_state(true, Some("/b"), &s(&["/", "/a", "/b"]));
+        let _ = fallback_veto.on_popstate(HistoryEntryKind::Multi {
+            session: fv_sid,
+            index: 1,
+            path: "/a".into(),
+        });
+        assert_eq!(
+            fallback_veto.set_state(true, Some("/b"), &s(&["/", "/a", "/b"])),
+            vec![HistoryCommand::Go(1)]
+        );
+        assert_eq!(
+            fallback_veto.on_popstate(HistoryEntryKind::Multi {
+                session: fv_sid,
+                index: 0,
+                path: "/".into(),
+            }),
+            PopStateOutcome::RequestBack
+        );
+        assert_eq!(
+            fallback_veto.set_state(true, Some("/b"), &s(&["/", "/a", "/b"])),
+            Vec::<HistoryCommand>::new(),
+            "fallback history.go must wait for in-flight Go(+1) instead of stacking Go(+2)"
+        );
+        assert_eq!(
+            fallback_veto.on_popstate(HistoryEntryKind::Multi {
+                session: fv_sid,
+                index: 1,
+                path: "/a".into(),
+            }),
+            PopStateOutcome::Commands(vec![HistoryCommand::Go(1)])
+        );
+        assert_eq!(
+            fallback_veto.on_popstate(HistoryEntryKind::Multi {
+                session: fv_sid,
+                index: 2,
+                path: "/b".into(),
+            }),
+            PopStateOutcome::Commands(Vec::new())
         );
     }
 }
