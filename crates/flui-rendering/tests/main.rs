@@ -71,6 +71,8 @@ mod left_out_children;
 #[path = "mark_wakes.rs"]
 mod mark_wakes;
 mod measured_children;
+#[path = "nan_layout_keys.rs"]
+mod nan_layout_keys;
 
 #[path = "render_inspect_reentry.rs"]
 mod render_inspect_reentry;

@@ -16,10 +16,11 @@ use super::into_view::BoxedView;
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```rust
 /// use flui_view::{BoxedView, ProxyView};
 /// use std::rc::Rc;
 ///
+/// #[derive(Clone)]
 /// struct GestureDetector {
 ///     on_tap: Option<Rc<dyn Fn()>>,
 ///     child: BoxedView,
@@ -30,6 +31,7 @@ use super::into_view::BoxedView;
 ///         &self.child
 ///     }
 /// }
+/// flui_view::impl_proxy_view!(GestureDetector);
 /// ```
 pub trait ProxyView: Clone + 'static + Sized {
     /// Get the child View.

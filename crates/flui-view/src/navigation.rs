@@ -23,6 +23,21 @@ pub(crate) mod url_owner;
 pub use opened_url::{FileTypeDeclaration, OpenDeclarations, OpenUrlRefused, OpenedUrl};
 pub use path::{RouteParseError, RoutePath, RoutePathRef, RouteSegment};
 
+/// Live predictive-back gesture phase forwarded from the runtime to the
+/// presentation's Back root (ADR-0547).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PredictiveBackEvent {
+    /// A platform predictive-back swipe began.
+    Started,
+    /// Normalized swipe progress in `0.0..=1.0`.
+    Progressed(f32),
+    /// The user released past the commit threshold to pop the route.
+    Committed,
+    /// The user cancelled the swipe; the route animates back to full coverage.
+    Cancelled,
+}
+
 /// What a [`NavigationIntent`] asks the URL owner to do.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +101,14 @@ pub trait UrlOwner: 'static {
     #[must_use]
     fn location(&self) -> Option<RoutePath> {
         None
+    }
+
+    /// The owner's active flat route stack, bottom to top, for multi-entry
+    /// browser history synchronization (ADR-0546). Defaults to empty (single-entry
+    /// sentinel mode).
+    #[must_use]
+    fn stack(&self) -> Vec<RoutePath> {
+        Vec::new()
     }
 }
 

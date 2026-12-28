@@ -122,11 +122,17 @@ fn part_shown(src: Rect<f64>, whole: Rect<f64>, fitted: Rect<f64>, shown: Rect<f
 
 /// The repeats of one axis from the one that holds the start of the destination to its end; the one
 /// at the origin alone where the axis does not repeat. An error is a repeat no number can place.
+///
+/// Repeats are numbered from the origin and each is placed from its number, so rounding does not
+/// add up along the axis and neighbours share their edge exactly. The last one is not cut at the
+/// end of the destination: the caller cuts it, and can tell a cut repeat from a whole one.
 #[derive(Clone)]
 struct TileAxis {
-    current: f64,
-    end: f64,
+    origin: f64,
     step: f64,
+    end: f64,
+    /// The next repeat's number; `None` after the last.
+    next: Option<f64>,
     repeat: bool,
 }
 
@@ -140,36 +146,47 @@ impl TileAxis {
         {
             return None;
         }
-        let current = if repeat {
-            origin + ((start - origin) / step).floor() * step
-        } else {
-            origin
-        };
-        if !current.is_finite() || (repeat && (current > start || start - current >= step)) {
-            return None;
-        }
-        Some(Self {
-            current,
-            end,
+        let mut axis = Self {
+            origin,
             step,
+            end,
+            next: Some(0.0),
             repeat,
-        })
+        };
+        if !repeat {
+            return Some(axis);
+        }
+        // The quotient and the edge round apart, so the number may be one off either way where the
+        // destination starts on an edge.
+        let number = ((start - origin) / step).floor();
+        let number = [number - 1.0, number, number + 1.0]
+            .into_iter()
+            .find(|&number| axis.edge(number) <= start && axis.edge(number + 1.0) > start)?;
+        axis.next = Some(number);
+        Some(axis)
+    }
+
+    /// Where repeat `number` starts.
+    fn edge(&self, number: f64) -> f64 {
+        self.origin + number * self.step
     }
 }
 
 impl Iterator for TileAxis {
     type Item = Result<(f64, f64), ()>;
     fn next(&mut self) -> Option<Self::Item> {
-        if self.current >= self.end {
+        let number = self.next.take()?;
+        let (start, end) = (self.edge(number), self.edge(number + 1.0));
+        if start >= self.end {
             return None;
         }
-        let start = self.current;
-        let end = (start + self.step).min(self.end);
         if end <= start || !end.is_finite() {
-            self.current = self.end;
             return Some(Err(()));
         }
-        self.current = if self.repeat { end } else { self.end };
+        self.next = self.repeat.then_some(number + 1.0);
         Some(Ok((start, end)))
     }
 }
+
+#[cfg(test)]
+mod tests;

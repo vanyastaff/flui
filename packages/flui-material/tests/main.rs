@@ -369,6 +369,10 @@ fn action_component_contracts() {
             chip::a_right_to_left_chip_puts_its_delete_icon_on_the_left,
         ),
         (
+            "chip::a long label leaves the delete icon inside the chip",
+            chip::a_long_label_leaves_the_delete_icon_inside_the_chip,
+        ),
+        (
             "chip::a chip names its delete button from the localizations",
             chip::a_chip_names_its_delete_button_from_the_localizations,
         ),
@@ -395,6 +399,10 @@ fn action_component_contracts() {
         (
             "list_tile::turning a tile off and on keeps its handler and builds the well once",
             list_tile::turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once,
+        ),
+        (
+            "list_tile::the default insets follow the reading direction",
+            list_tile::the_default_insets_follow_the_reading_direction,
         ),
     ]);
 }
@@ -739,6 +747,10 @@ fn text_input_contracts() {
             "text_form_field::validator error reaches the input decorator error line",
             text_form_field::validator_error_reaches_the_input_decorator_error_line,
         ),
+        (
+            "text_form_field::the decoration decides whether the field is enabled",
+            text_form_field::the_decoration_decides_whether_the_field_is_enabled,
+        ),
     ]);
 }
 
@@ -793,6 +805,14 @@ fn overlay_contracts() {
             show_dialog::a_dialog_barrier_is_a_dismiss_button_that_closes_it,
         ),
         (
+            "show_dialog::dialog inherits local theme override from opening page",
+            show_dialog::show_dialog_inherits_local_theme_override_from_opening_page,
+        ),
+        (
+            "show_dialog::root theme change reaches open dialog while local override updates page handle",
+            show_dialog::root_theme_change_reaches_open_dialog_while_local_override_updates_page_handle,
+        ),
+        (
             "snack_bar::a snack bar completion cannot write another presentations signal",
             snack_bar::a_snack_bar_completion_cannot_write_another_presentations_signal,
         ),
@@ -803,6 +823,10 @@ fn overlay_contracts() {
         (
             "snack_bar::action press closes the snack bar and is single fire",
             snack_bar::action_press_closes_the_snack_bar_and_is_single_fire,
+        ),
+        (
+            "snack_bar::the insets follow the reading direction",
+            snack_bar::the_insets_follow_the_reading_direction,
         ),
         (
             "action_callback_panic_disables_the_button_and_fresh_action_progresses",
@@ -866,6 +890,10 @@ fn navigation_and_layout_contracts() {
         (
             "tabs::a selection change keeps every tab in place",
             tabs::a_selection_change_keeps_every_tab_in_place,
+        ),
+        (
+            "app_bar::actions without a title stay at the end edge",
+            app_bar::actions_without_a_title_stay_at_the_end_edge,
         ),
         (
             "app_bar::tapping the implied back button pops the route",
@@ -1106,6 +1134,10 @@ fn surface_contracts() {
             "divider::the line is a border side as wide as the box is high",
             divider::the_line_is_a_border_side_as_wide_as_the_box_is_high,
         ),
+        (
+            "divider::the indents follow the reading direction",
+            divider::the_indents_follow_the_reading_direction,
+        ),
     ]);
 }
 
@@ -1176,6 +1208,10 @@ fn linear_progress_indeterminate_keyframes() {
         (
             "progress_indicator::indeterminate bars follow the published timing",
             progress_indicator::indeterminate_bars_follow_the_published_timing,
+        ),
+        (
+            "progress_indicator::the track is cut around both indeterminate bars",
+            progress_indicator::the_track_is_cut_around_both_indeterminate_bars,
         ),
         (
             "progress_indicator::announced as progress",

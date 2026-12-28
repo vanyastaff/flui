@@ -32,7 +32,11 @@ use crate::{ClipRect, Directionality};
 /// [`fixed_cross_axis_size_factor`](Self::fixed_cross_axis_size_factor)
 /// sizes the cross axis to the child's extent times that factor instead.
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use std::{rc::Rc, time::Duration};
+/// # use flui_animation::{Animatable, AnimationController, Tween};
+/// # use flui_widgets::{SizeTransition, Text};
+/// # fn details() -> Text { Text::new("details") }
 /// let controller = AnimationController::builder(Duration::from_millis(200)).build();
 /// let reveal = SizeTransition::new(Rc::new(controller.clone())).child(details());
 /// controller.forward(); // the details unroll downward each frame

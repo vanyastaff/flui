@@ -925,20 +925,16 @@ impl FieldHandles {
     fn word_at(&self, global: Offset<f64>) -> Option<Range<usize>> {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
-        let obscuring = parts.obscure.get().then(|| parts.obscuring_character.get());
-        let source = obscuring.map(|_| parts.controller.borrow().shared_text());
-        let word = source_word_range_at_global(
+        let obscured_text = parts
+            .obscure
+            .get()
+            .then(|| parts.controller.borrow().shared_text());
+        source_word_range_at_global(
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
             global,
-            obscuring,
-            source.as_deref().unwrap_or(""),
-        )?;
-        Some(if let Some(source) = source {
-            0..source.len()
-        } else {
-            word
-        })
+            obscured_text.as_deref(),
+        )
     }
 
     /// Changes the controller as the handles' own move, then follows what

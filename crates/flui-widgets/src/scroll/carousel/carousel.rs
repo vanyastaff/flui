@@ -124,11 +124,21 @@ const PAUSE_CONTROL: f64 = 48.0;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```no_run
+/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_widgets::prelude::*;
+/// # use std::time::Duration;
+/// # use flui_objects::CarouselLayout;
+/// # use flui_widgets::{AssetImage, Carousel, CarouselAutoplay, Image, KeylineSnap};
+/// # fn example(photos: Vec<AssetImage>) -> Result<(), Box<dyn std::error::Error>> {
+/// # let _ =
 /// Carousel::builder(photos.len(), move |_ctx, _scope, index| Image::new(photos[index].clone()))
 ///     .layout(CarouselLayout::multi_browse(40.0, 56.0)?)
 ///     .snap(KeylineSnap::SingleAdvance)
 ///     .autoplay(CarouselAutoplay::every(Duration::from_secs(6))?)
+/// # ;
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Clone, StatefulView)]
 pub struct Carousel {
@@ -524,6 +534,19 @@ impl CarouselState {
         self.listen_for_pauses(&controller);
     }
 
+    /// Commits the active item to the attached controller once this frame is laid out.
+    fn sync_after_frame(&self) {
+        let post_frame = self.shared.post_frame.borrow().clone();
+        if let Some(post_frame) = post_frame {
+            let shared = Rc::downgrade(&self.shared);
+            let _ = post_frame.schedule(move |_timing| {
+                if let Some(shared) = shared.upgrade() {
+                    shared.sync();
+                }
+            });
+        }
+    }
+
     fn detach(&mut self) {
         if let Some(token) = self.shared.token.take() {
             self.shared.controller.borrow().detach(token);
@@ -611,14 +634,7 @@ impl ViewState<Carousel> for CarouselState {
         self.scroll_listener = Some(subscription);
 
         // The first layout commits the first active item.
-        if let Some(post_frame) = ctx.post_frame_handle() {
-            let shared = Rc::downgrade(&self.shared);
-            let _ = post_frame.schedule(move |_timing| {
-                if let Some(shared) = shared.upgrade() {
-                    shared.sync();
-                }
-            });
-        }
+        self.sync_after_frame();
 
         let manager = ctx.focus_manager();
         let focus = Rc::clone(&self.focus);
@@ -700,6 +716,8 @@ impl ViewState<Carousel> for CarouselState {
         if swapped {
             self.detach();
             self.attach(new_view);
+            // The swap scrolls nothing, so no notification tells the new controller the item.
+            self.sync_after_frame();
         } else {
             self.refresh_attachment(new_view);
         }

@@ -30,13 +30,20 @@ impl SystemNavigationCoalescer {
         let location_str = location
             .as_ref()
             .map(flui_view::navigation::RoutePath::as_str);
+        let stack: Vec<String> = url_owner
+            .stack()
+            .into_iter()
+            .map(|path| path.to_string())
+            .collect();
         if let Some(last) = self.delivered.borrow().as_ref()
             && last.handles_back == handles_back
             && last.location.as_deref() == location_str
+            && last.stack == stack
         {
             return;
         }
-        let next = SystemNavigationState::new(handles_back, location_str.map(str::to_owned));
+        let next =
+            SystemNavigationState::with_stack(handles_back, location_str.map(str::to_owned), stack);
         let previous = self.delivered.replace(Some(next.clone()));
         if let Err(payload) = catch(|| {
             system_nav.set_state(&next);

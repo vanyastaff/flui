@@ -733,6 +733,11 @@ tools/preflight.sh --since <the head the review read>   # a fix: names and expec
   test reached; the author answers each as a missing test, which the change then adds through the
   public API, as an equivalent mutant (one no input tells apart, like `<` against `<=` at a
   boundary both branches agree on), or as a line built only for another target.
+- **Review record.** Three lines the author fills in once the review ends, the read of each fix
+  included: the readers (the lenses and judge of `review-before-merge`, another reader, or the
+  author alone), the rounds, and the output tokens the reads cost as the workflow prints them, or
+  "not counted". With them a later measure of the reviews (#3456) can tell a change with fewer
+  findings from a change that was read less.
 
 The mutation run gets a worktree of its own, `../mutants-<head>`, checked out detached at the
 head, so nothing edits its sources while it runs and the worktree itself says which commit its

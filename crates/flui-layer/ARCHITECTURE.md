@@ -170,8 +170,8 @@ which pairs the layer with the previous tree's (every tree's `LayerId`s are fres
 the frozen tree once with an explicit stack, recording per stamp its token, its placement (the
 accumulated transform and the effect layers above it, compared with `Layer::same_effect`) and its
 own region in surface pixels (its subtree minus nested boundaries' subtrees, from each picture's
-`DisplayList::damage_extent` and each shader mask's whole bounds, mapped with its isotropic shadow spread scaled by the transform's
-largest stretch, and clipped; content under an image filter or a perspective transform takes the
+`DisplayList::damage_extent` and each shader mask's whole bounds, mapped
+and clipped; content under an image filter or a perspective transform takes the
 clip). A changed token or placement damages the old and new regions, as does a kept boundary whose
 paint order changed relative to the other kept ones (those outside a longest increasing run of
 their previous order), an added or removed boundary its one region; external texture draws (through
@@ -283,9 +283,8 @@ reaches draws nothing and never shadows it), and one whose transform changed dam
 under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
 `SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains. A picture
 effect changes its display list's damage extent. A subtree carries, beside its local
-bounds, how far a blur in it reaches (the renderer blurs as wide on both axes as the chain stretches
-the longer one, so a map that scales the axes apart grows the bounds by the rest) and
-a kernel in device pixels. How far a filter reaches is in the bounds, as the lengths of its own space a
+bounds, a kernel in device pixels. How far a shadow or a mask blurs is in the bounds, since a map above
+carries it with the draw (ADR-0545 §3). So is how far a filter reaches, as the lengths of its own space a
 map above it scales with them (`ImageFilter::local_reach`, ADR-0447 §6), so a scale that changes above a
 boundary republishes nothing below it; the kernel holds only the device pixels a kernel is rounded up
 by and those a moving translation carries, the maximum of the children's and a sum along a chain. A

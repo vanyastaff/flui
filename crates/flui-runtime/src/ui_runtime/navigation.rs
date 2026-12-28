@@ -111,6 +111,169 @@ impl UiRuntime {
         })
     }
 
+    /// Deliver a platform-initiated history location traversal (for example,
+    /// browser Forward or a jump in the browser's history dropdown, ADR-0546)
+    /// to `presentation`.
+    ///
+    /// Parses `location` as a [`RoutePath`](flui_view::navigation::RoutePath)
+    /// and applies [`NavigationOp::Go`](flui_view::navigation::NavigationOp::Go),
+    /// notifying `RouterHandle` listeners on commit and forcing a fresh
+    /// [`SystemNavigationState`](flui_platform::SystemNavigationState) delivery
+    /// even when the guard refuses or the path does not match, so the browser
+    /// adapter can reconcile its history cursor back to the committed entry.
+    ///
+    /// # Errors
+    ///
+    /// [`NavigationRefused::NoPresentation`] when this UI runtime hosts no
+    /// such presentation or it is closing/detached, [`NavigationRefused::NoMatch`]
+    /// when `location` exceeds [`OpenedUrl::MAX_LEN`] or does not parse/match,
+    /// and whatever the URL owner refuses with.
+    pub fn handle_system_location(
+        &self,
+        presentation: PresentationId,
+        location: &str,
+    ) -> Result<(), NavigationRefused> {
+        let state = self
+            .presentations
+            .get(presentation)
+            .ok_or(NavigationRefused::NoPresentation)?;
+        if state.closing_requested.get()
+            || self.host_lifecycle.get()
+                == super::HostLifecycle::Observed(flui_scheduler::AppLifecycleState::Detached)
+        {
+            return Err(NavigationRefused::NoPresentation);
+        }
+        let slot = state.url_owner.clone();
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let result = if location.len() > flui_view::navigation::OpenedUrl::MAX_LEN {
+            Err(NavigationRefused::NoMatch(
+                flui_view::navigation::RoutePath::root(),
+            ))
+        } else {
+            match flui_view::navigation::RoutePath::parse(location) {
+                Ok(path) => failure
+                    .contain(|| {
+                        self.enter(|_| {
+                            slot.navigate(NavigationIntent::new(
+                                flui_view::navigation::NavigationOp::Go(path),
+                            ))
+                        })
+                    })
+                    .unwrap_or(Err(NavigationRefused::NoUrlOwner)),
+                Err(_) => Err(NavigationRefused::NoMatch(
+                    flui_view::navigation::RoutePath::root(),
+                )),
+            }
+        };
+        failure.contain(|| {
+            if let Some(state) = self.presentations.get(presentation) {
+                state.system_navigation.forget_delivery();
+                state.sync_system_navigation();
+            }
+        });
+        failure.resume();
+        result
+    }
+
+    /// Deliver a live predictive-back gesture update (Android 14+
+    /// `OnBackAnimationCallback`, ADR-0547) to `presentation`.
+    ///
+    /// On `Started`, `Progressed`, and `Cancelled`, drives the innermost
+    /// poppable `TransitionRoute`'s animation controller directly. On
+    /// `Committed`, finishes the active predictive gesture or falls back to
+    /// [`handle_system_back`](Self::handle_system_back) when no gesture was
+    /// started (for example, a route guarded by `PopScope(can_pop: false)`).
+    pub fn handle_back_gesture(
+        &self,
+        presentation: PresentationId,
+        event: flui_platform::BackGestureEvent,
+    ) -> bool {
+        use flui_platform::BackGestureEvent;
+        use flui_view::navigation::PredictiveBackEvent;
+
+        let Some(state) = self.presentations.get(presentation) else {
+            return false;
+        };
+        if state.closing_requested.get()
+            || matches!(
+                self.host_lifecycle.get(),
+                super::HostLifecycle::Stopping
+                    | super::HostLifecycle::Observed(flui_scheduler::AppLifecycleState::Detached)
+            )
+            || state.window_execution.get() == flui_platform::WindowExecutionState::Detached
+        {
+            if state.predictive_back_active.replace(None).is_some() {
+                let slot = state.url_owner.clone();
+                let mut failure = flui_foundation::panic::FirstPanic::new();
+                failure.contain(|| {
+                    self.enter(|_| slot.predictive_back(PredictiveBackEvent::Cancelled))
+                });
+                failure.resume();
+            }
+            return false;
+        }
+        // Enforce balanced `Started -> Progressed* -> Committed | Cancelled`
+        // at the runtime seam so every host (native and headless) follows the
+        // same gesture contract (ADR-0547).
+        let view_event = match event {
+            BackGestureEvent::Started { edge, .. } => {
+                if state.predictive_back_active.get().is_some() {
+                    return false;
+                }
+                state.predictive_back_active.set(Some(edge));
+                PredictiveBackEvent::Started
+            }
+            BackGestureEvent::Progressed { progress, .. } => {
+                if state.predictive_back_active.get().is_none() || !progress.is_finite() {
+                    return false;
+                }
+                PredictiveBackEvent::Progressed(progress.clamp(0.0, 1.0))
+            }
+            BackGestureEvent::Committed => {
+                if state.predictive_back_active.replace(None).is_none() {
+                    return self.handle_system_back(presentation);
+                }
+                PredictiveBackEvent::Committed
+            }
+            BackGestureEvent::Cancelled => {
+                if state.predictive_back_active.replace(None).is_none() {
+                    return false;
+                }
+                PredictiveBackEvent::Cancelled
+            }
+            _ => return false,
+        };
+        let slot = state.url_owner.clone();
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let consumed = failure
+            .contain(|| self.enter(|_| slot.predictive_back(view_event)))
+            .unwrap_or(false);
+        if matches!(event, BackGestureEvent::Started { .. }) && !consumed {
+            // If no scrubbable route started a gesture (e.g. a PopScope or
+            // NavigationBlocker route), leave the state clean so a later
+            // `Committed` falls back to `handle_system_back`.
+            if let Some(state) = self.presentations.get(presentation) {
+                state.predictive_back_active.set(None);
+            }
+        }
+        if matches!(event, BackGestureEvent::Committed) && !consumed && failure.held().is_none() {
+            return self.handle_system_back(presentation);
+        }
+        if matches!(
+            event,
+            BackGestureEvent::Committed | BackGestureEvent::Cancelled
+        ) {
+            failure.contain(|| {
+                if let Some(state) = self.presentations.get(presentation) {
+                    state.system_navigation.forget_delivery();
+                    state.sync_system_navigation();
+                }
+            });
+        }
+        failure.resume();
+        consumed
+    }
+
     /// Open `url`, a URL the platform opened for presentation
     /// `presentation`, as Flutter's engine hands a deep link to its Router:
     /// the URL is split ([`OpenedUrl::parse`]), admitted by the application's

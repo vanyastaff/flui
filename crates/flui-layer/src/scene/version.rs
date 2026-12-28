@@ -186,7 +186,6 @@ impl<'a> SceneNode<'a> {
         let drawn = self.record.drawn;
         SubtreeBounds {
             bounds: drawn.local.bounds(),
-            spread: drawn.spread,
             kernel: drawn.kernel,
             turned: drawn.turned,
         }
@@ -201,9 +200,6 @@ impl<'a> SceneNode<'a> {
 pub struct SubtreeBounds {
     /// In the node's own space, a blur's reach in it.
     pub bounds: super::content::Bounds,
-    /// How far a blur in it reaches, in units of the space: past `bounds` where a
-    /// map above scales its axes apart.
-    pub spread: f64,
     /// The device pixels its filters and moving translations add to it on the surface, past what
     /// `bounds` holds of a filter's lengths.
     pub kernel: f64,

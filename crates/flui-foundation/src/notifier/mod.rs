@@ -347,6 +347,21 @@ impl ChangeNotifier {
         }
     }
 
+    /// [`notify_listeners_with_recovery`](Self::notify_listeners_with_recovery) that calls
+    /// `watch` with the delivery's scope ahead of all user code it runs
+    /// ([`Notifier::notify_with_recovery_watched`]).
+    #[doc(hidden)]
+    pub fn notify_listeners_with_recovery_watched(
+        &self,
+        recovery: &mut RecoveryScope<'_>,
+        watch: &dyn Fn(&RecoveryScope<'_>),
+    ) {
+        if !self.check_disposed() {
+            self.inner
+                .notify_with_recovery_watched(&(), recovery, watch);
+        }
+    }
+
     /// Observe a committed round after capturing membership, before delivery.
     ///
     /// Reentrant additions wait for the next round; removals and disposal silence

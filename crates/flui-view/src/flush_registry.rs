@@ -98,7 +98,8 @@ struct CommittedWrite {
     revision: Revision,
     version: StoredVersion,
     /// The version that write was based on as published, before any
-    /// rebase; `None` for a write that replaced whatever was stored.
+    /// rebase; `None` for a write that replaced whatever was stored, and once
+    /// the publisher [started a new line](FlushPublisher::start_line).
     based_on: Option<StoredVersion>,
     /// The publisher whose line continues from this write; kept as its
     /// `Arc` (see [`PublisherIdentity`]).
@@ -425,7 +426,7 @@ impl FlushRegistry {
     ///
     /// A publisher's own edits are one line: an edit based on the same
     /// version as its last confirmed write is rebased onto that write, whose
-    /// bytes it replaces. Every other edit is written as published, and the
+    /// bytes it replaces, until the document loads again. Every other edit is written as published, and the
     /// storage decides it: an edit based on a version the storage no longer
     /// holds fails with [`StorageError::Conflict`]. The same name in two
     /// storages is two values.
@@ -504,6 +505,21 @@ impl FlushPublisher {
             .get(&self.key)
             .filter(|write| Arc::ptr_eq(&write.publisher, &self.identity))
             .map(|write| write.revision)
+    }
+
+    /// Ends this publisher's line: its next edit is written as published, over
+    /// the version it names, and is not rebased onto the last confirmed write.
+    ///
+    /// Called once a load read the storage again. The version it read is the
+    /// base of what follows even where it equals the base of the last write,
+    /// as it does when the file was put back as it was.
+    pub(crate) fn start_line(&self) {
+        let mut slots = self.shared.slots.lock();
+        if let Some(last) = slots.committed.get_mut(&self.key)
+            && Arc::ptr_eq(&last.publisher, &self.identity)
+        {
+            last.based_on = None;
+        }
     }
 
     /// Where the bytes published for this value stand.

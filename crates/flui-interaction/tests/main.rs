@@ -59,16 +59,20 @@ mod pointer_identity;
 mod pointer_source;
 #[path = "recognizer_api.rs"]
 mod recognizer_api;
+mod recognizer_invariants;
 #[path = "recognizer_lifecycle.rs"]
 mod recognizer_lifecycle;
 #[path = "velocity_and_resampling.rs"]
 mod velocity_and_resampling;
 
+mod binding_invariants;
 mod binding_services;
 mod drag_sessions;
+mod focus_invariants;
 mod gesture_observer;
 mod haptics;
 mod input_sequences;
+mod pointer_lane_invariants;
 mod replay_determinism;
 mod scroll_contact;
 mod surface_withdrawal;

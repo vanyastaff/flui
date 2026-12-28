@@ -52,7 +52,23 @@ pub(crate) mod sealed {
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```no_run
+/// use flui_view::{BuildContext, BuildContextExt, ErrorView, IntoView, StatelessView};
+/// # use flui_view::{BoxedView, InheritedView};
+/// # #[derive(Clone, PartialEq)]
+/// # struct ThemeData { primary_color: u32 }
+/// # #[derive(Clone)]
+/// # struct MyTheme { data: ThemeData, child: BoxedView }
+/// # impl InheritedView for MyTheme {
+/// #     type Data = ThemeData;
+/// #     fn data(&self) -> &ThemeData { &self.data }
+/// #     fn child(&self) -> &BoxedView { &self.child }
+/// #     fn update_should_notify(&self, old: &Self) -> bool { self.data != old.data }
+/// # }
+/// # struct AppConfig { name: String }
+/// # #[derive(Clone)]
+/// # struct MyView;
+///
 /// impl StatelessView for MyView {
 ///     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
 ///         // Access inherited data (registers dependency) — `MyTheme` here
@@ -60,13 +76,13 @@ pub(crate) mod sealed {
 ///         let theme = ctx.depend_on::<MyTheme, _>(|t| t.data().clone());
 ///
 ///         // One-time lookup (no dependency)
-///         let config = ctx.get::<AppConfig>();
+///         let config = ctx.get::<AppConfig, _>(|c| c.name.clone());
 ///
 ///         // Get element info
 ///         let depth = ctx.depth();
 ///
 ///         // Build child
-///         Text::new("Hello")
+///         ErrorView::new("Hello")
 ///     }
 /// }
 /// ```
@@ -307,11 +323,13 @@ pub trait BuildContext: sealed::Sealed + flui_foundation::read_scope::ReadScope 
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// use flui_view::{Notification, LayoutChangedNotification};
+    /// ```no_run
+    /// use flui_view::{BuildContext, LayoutChangedNotification};
     ///
     /// // Dispatch from inside a View's build method
-    /// ctx.dispatch_notification(&LayoutChangedNotification);
+    /// fn build(ctx: &dyn BuildContext) {
+    ///     ctx.dispatch_notification(&LayoutChangedNotification);
+    /// }
     /// ```
     fn dispatch_notification(&self, notification: &dyn crate::element::Notification);
 }
@@ -849,12 +867,26 @@ pub trait BuildContextExt: BuildContext {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```no_run
+    /// # use flui_view::{BuildContext, BuildContextExt};
+    /// # use flui_view::{BoxedView, InheritedView};
+    /// # #[derive(Clone, PartialEq)]
+    /// # struct ThemeData { primary_color: u32 }
+    /// # #[derive(Clone)]
+    /// # struct MyTheme { data: ThemeData, child: BoxedView }
+    /// # impl InheritedView for MyTheme {
+    /// #     type Data = ThemeData;
+    /// #     fn data(&self) -> &ThemeData { &self.data }
+    /// #     fn child(&self) -> &BoxedView { &self.child }
+    /// #     fn update_should_notify(&self, old: &Self) -> bool { self.data != old.data }
+    /// # }
+    /// # fn build(ctx: &dyn BuildContext) {
     /// // Clone the entire data — `MyTheme` here is any `InheritedView`
     /// // ancestor (e.g. `flui_material::Theme`):
-    /// let theme: Option<MyThemeData> = ctx.depend_on::<MyTheme, _>(|t| t.data().clone());
+    /// let theme: Option<ThemeData> = ctx.depend_on::<MyTheme, _>(|t| t.data().clone());
     /// // Or extract a single field:
-    /// let color: Option<Color> = ctx.depend_on::<MyTheme, _>(|t| t.data().primary_color);
+    /// let color: Option<u32> = ctx.depend_on::<MyTheme, _>(|t| t.data().primary_color);
+    /// # }
     /// ```
     fn depend_on<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
         // One path: the whole-provider dependency is the ALL set.
@@ -868,8 +900,12 @@ pub trait BuildContextExt: BuildContext {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```no_run
+    /// # use flui_view::{BuildContext, BuildContextExt};
+    /// # struct AppConfig { name: String }
+    /// # fn build(ctx: &dyn BuildContext) {
     /// let config_name: Option<String> = ctx.get::<AppConfig, _>(|c| c.name.clone());
+    /// # }
     /// ```
     fn get<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
         let mut result: Option<R> = None;
@@ -896,9 +932,13 @@ pub trait BuildContextExt: BuildContext {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```no_run
+    /// # use flui_view::{BuildContext, BuildContextExt};
+    /// # struct Scaffold { title: String }
+    /// # fn build(ctx: &dyn BuildContext) {
     /// let title: Option<String> =
     ///     ctx.find_ancestor::<Scaffold, _>(|s| s.title.clone());
+    /// # }
     /// ```
     fn find_ancestor<V: 'static, R>(&self, f: impl FnOnce(&V) -> R) -> Option<R> {
         let mut result: Option<R> = None;
@@ -922,9 +962,13 @@ pub trait BuildContextExt: BuildContext {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```no_run
+    /// # use flui_view::{BuildContext, BuildContextExt};
+    /// # struct CounterState { count: i32 }
+    /// # fn build(ctx: &dyn BuildContext) {
     /// let count: Option<i32> =
     ///     ctx.find_state::<CounterState, _>(|s| s.count);
+    /// # }
     /// ```
     ///
     /// [`find_ancestor`]: BuildContextExt::find_ancestor
@@ -951,9 +995,13 @@ pub trait BuildContextExt: BuildContext {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```no_run
+    /// # use flui_view::{BuildContext, BuildContextExt};
+    /// # struct NavigatorState { current_route: String }
+    /// # fn build(ctx: &dyn BuildContext) {
     /// let navigator_route: Option<String> =
     ///     ctx.find_root_state::<NavigatorState, _>(|s| s.current_route.clone());
+    /// # }
     /// ```
     ///
     /// [`find_state`]: BuildContextExt::find_state

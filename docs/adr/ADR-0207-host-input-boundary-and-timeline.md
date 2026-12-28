@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-10-13)
 - **Date:** 2026-10-13
+- **Superseded-by:** [ADR-0535](ADR-0535-a-macos-application-has-the-standard-menus-and-its-content-hears-a-key-before-them.md)
+  for §7 only (AppKit's key equivalents: the default of a key that waits for the running callback waits with it)
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md) (owner-affine runtimes, the
   runtime-local FIFO), [ADR-0082](ADR-0082-platform-api-contract-crate.md) (§4: callbacks lose
   `Send`), [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md),

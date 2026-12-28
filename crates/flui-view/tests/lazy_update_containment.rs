@@ -12,6 +12,7 @@ use flui_rendering::lazy::LazySlot;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::SceneHost;
+use flui_rendering::view::{ScrollPosition, ViewportOffset};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook, RecoveredAt};
 use flui_view::element::SliverList;
 use flui_view::{BoxedView, ErrorView, ErrorViewBuilder, RenderView, View, ViewExt};
@@ -26,6 +27,8 @@ pub(crate) const ITEM_EXTENT: f64 = 20.0;
 /// A box viewport over lazy lists.
 #[derive(Clone)]
 pub(crate) struct LazyViewport {
+    /// How far the viewport is scrolled.
+    pub(crate) pixels: f64,
     pub(crate) slivers: Vec<SliverList>,
 }
 
@@ -37,15 +40,21 @@ impl RenderView for LazyViewport {
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        RenderViewport::new(AxisDirection::TopToBottom)
+        let mut viewport = RenderViewport::new(AxisDirection::TopToBottom);
+        let _ = viewport.set_offset(ScrollPosition::fixed(self.pixels));
+        viewport
     }
 
     fn update_render_object(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
+        render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        flui_rendering::RenderUpdateImpact::NONE
+        if render_object.offset().pixels() == self.pixels {
+            flui_rendering::RenderUpdateImpact::NONE
+        } else {
+            render_object.set_offset(ScrollPosition::fixed(self.pixels))
+        }
     }
 
     fn has_children(&self) -> bool {
@@ -118,6 +127,7 @@ fn lazy_viewport(fails: Option<LifecycleHook>) -> LazyViewport {
         })
     });
     LazyViewport {
+        pixels: 0.0,
         slivers: vec![SliverList::new(ITEM_COUNT, ITEM_EXTENT, builder)],
     }
 }

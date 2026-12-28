@@ -154,14 +154,19 @@ impl HoldGestureRecognizer {
         }
     }
 
-    /// End `ended`'s hold: `on_release` answers only the `on_hold` it
-    /// announced, so a contest a beaten member ended during admission stays
-    /// silent.
-    fn release(&self, ended: &ContactSnapshot, end: HoldEnd) {
-        if self.announced.get() != Some(ended.id) {
-            return;
+    /// Claim `ended`'s `on_release` obligation before running arena cleanup,
+    /// so a reentrant admission inside a rival's callback cannot overwrite
+    /// `announced` and drop the release owed to the ended contact.
+    fn take_announced(&self, ended: &ContactSnapshot) -> bool {
+        if self.announced.get() == Some(ended.id) {
+            self.announced.set(None);
+            true
+        } else {
+            false
         }
-        self.announced.set(None);
+    }
+
+    fn deliver_release(&self, end: HoldEnd) {
         invoke_callback(
             self.callbacks.on_release.clone(),
             || {},
@@ -235,9 +240,21 @@ impl GestureRecognizer for HoldGestureRecognizer {
         }
         match dispatch.local {
             PointerEvent::Up(_) => {
-                if let Some(ended) = self.contact.finish(ContactEnd::Contending) {
-                    self.release(&ended, HoldEnd::Lifted);
+                let Some(ended) = self.contact.current() else {
+                    return;
+                };
+                let owed = self.take_announced(&ended);
+                let mut first = crate::containment::caught(|| {
+                    let _ = self.contact.finish(ContactEnd::Contending);
+                });
+                if owed {
+                    crate::containment::keep_first(
+                        &mut first,
+                        crate::containment::caught(|| self.deliver_release(HoldEnd::Lifted)),
+                        "hold release on up",
+                    );
                 }
+                super::callback_containment::finish_containment(first, std::thread::panicking());
             }
             PointerEvent::Cancel(_) => {
                 let _ = self.cancel();
@@ -247,12 +264,22 @@ impl GestureRecognizer for HoldGestureRecognizer {
     }
 
     fn cancel(&self) -> CancelOutcome {
-        if let Some(ended) = self.contact.cancel() {
-            self.release(&ended, HoldEnd::Cancelled);
-            CancelOutcome::Cancelled
-        } else {
-            CancelOutcome::Idle
+        let Some(ended) = self.contact.current() else {
+            return CancelOutcome::Idle;
+        };
+        let owed = self.take_announced(&ended);
+        let mut first = crate::containment::caught(|| {
+            let _ = self.contact.cancel();
+        });
+        if owed {
+            crate::containment::keep_first(
+                &mut first,
+                crate::containment::caught(|| self.deliver_release(HoldEnd::Cancelled)),
+                "hold release on cancel",
+            );
         }
+        super::callback_containment::finish_containment(first, std::thread::panicking());
+        CancelOutcome::Cancelled
     }
 }
 
@@ -264,8 +291,20 @@ impl GestureArenaMember for HoldGestureRecognizer {
         if !self.contact.tracks_contest(contest) {
             return;
         }
-        if let Some(ended) = self.contact.withdraw() {
-            self.release(&ended, HoldEnd::Yielded);
+        let Some(ended) = self.contact.current() else {
+            return;
+        };
+        let owed = self.take_announced(&ended);
+        let mut first = crate::containment::caught(|| {
+            let _ = self.contact.withdraw();
+        });
+        if owed {
+            crate::containment::keep_first(
+                &mut first,
+                crate::containment::caught(|| self.deliver_release(HoldEnd::Yielded)),
+                "hold release on reject",
+            );
         }
+        super::callback_containment::finish_containment(first, std::thread::panicking());
     }
 }

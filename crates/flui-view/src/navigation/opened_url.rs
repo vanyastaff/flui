@@ -78,9 +78,8 @@ impl OpenedUrl {
             Some(after) => {
                 let end = after.find('/').unwrap_or(after.len());
                 let authority = &after[..end];
-                let port = port_of(authority)
-                    .map_err(|()| malformed("its port is not a number from 0 to 65535"))?;
-                (host_of(authority), port, &after[end..])
+                let (host, port) = parse_authority(authority).map_err(malformed)?;
+                (host, port, &after[end..])
             }
             None => (None, None, rest),
         };
@@ -155,48 +154,73 @@ fn is_scheme(scheme: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
-/// The host of `authority` (`userinfo@host:port`), lower-cased, without a
-/// trailing dot.
-fn host_of(authority: &str) -> Option<String> {
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_userinfo, host_port)| host_port);
-    let host = if host_port.starts_with('[') {
-        // An IP literal keeps its colons; the port follows the bracket.
-        host_port
-            .find(']')
-            .map_or(host_port, |end| &host_port[..=end])
-    } else {
-        host_port
-            .rsplit_once(':')
-            .map_or(host_port, |(host, _port)| host)
+/// Parse `authority` (`[userinfo@]host[:port]`) into its normalized host and
+/// optional port, rejecting unclosed brackets, trailing characters after an IP
+/// literal, multiple colons or invalid host characters.
+fn parse_authority(authority: &str) -> Result<(Option<String>, Option<u16>), &'static str> {
+    let host_port = match authority.rsplit_once('@') {
+        Some((userinfo, host_port)) => {
+            if userinfo
+                .bytes()
+                .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'\\' | b'/' | b'?' | b'#' | b'@'))
+            {
+                return Err("its userinfo contains an invalid character");
+            }
+            host_port
+        }
+        None => authority,
     };
-    let host = host.strip_suffix('.').unwrap_or(host);
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    if host_port.starts_with('[') {
+        let Some(end) = host_port.find(']') else {
+            return Err("its IP literal is missing a closing `]`");
+        };
+        let inner = &host_port[1..end];
+        if inner.is_empty()
+            || !inner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'-' | b'_'))
+        {
+            return Err("its IP literal is invalid");
+        }
+        let after = &host_port[end + 1..];
+        let port = if after.is_empty() {
+            None
+        } else if let Some(raw_port) = after.strip_prefix(':') {
+            parse_port(raw_port)?
+        } else {
+            return Err("unexpected text after its IP literal");
+        };
+        return Ok((Some(host_port[..=end].to_ascii_lowercase()), port));
+    }
+
+    let (raw_host, port) = match host_port.split_once(':') {
+        Some((host, raw_port)) => (host, parse_port(raw_port)?),
+        None => (host_port, None),
+    };
+    if raw_host.bytes().any(|b| {
+        b <= 0x20 || b == 0x7f || matches!(b, b'[' | b']' | b'\\' | b'/' | b'?' | b'#' | b'@')
+    }) {
+        return Err("its host contains an invalid character");
+    }
+    let host = raw_host.strip_suffix('.').unwrap_or(raw_host);
+    let host = (!host.is_empty()).then(|| host.to_ascii_lowercase());
+    if host.is_none() && port.is_some() {
+        return Err("its authority names a port without a host");
+    }
+    Ok((host, port))
 }
 
-/// The port of `authority` (`userinfo@host:port`): `Ok(None)` when it names
-/// none or an empty one (RFC 3986 §3.2.3), `Err` when it is not a number a
-/// port holds.
-fn port_of(authority: &str) -> Result<Option<u16>, ()> {
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_userinfo, host_port)| host_port);
-    let after_host = if host_port.starts_with('[') {
-        host_port.find(']').map_or("", |end| &host_port[end + 1..])
-    } else {
-        host_port.rfind(':').map_or("", |at| &host_port[at..])
-    };
-    let Some(port) = after_host.strip_prefix(':') else {
-        return Ok(None);
-    };
+/// Parse an optional RFC 3986 §3.2.3 port (empty is `None`).
+fn parse_port(port: &str) -> Result<Option<u16>, &'static str> {
     if port.is_empty() {
         return Ok(None);
     }
     if !port.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(());
+        return Err("its port is not a number from 0 to 65535");
     }
-    port.parse::<u16>().map(Some).map_err(|_| ())
+    port.parse::<u16>()
+        .map(Some)
+        .map_err(|_| "its port is not a number from 0 to 65535")
 }
 
 /// What an application declares it opens: its own URL schemes, the web

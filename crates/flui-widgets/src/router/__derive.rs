@@ -145,6 +145,20 @@ impl<'a> Matcher<'a> {
         self.field(field, &segment.decoded())
     }
 
+    /// Every remaining path segment starting at `from_index`, decoded and
+    /// parsed as `T` into a `Vec<T>` for a `:..name` catch-all parameter.
+    pub fn catch_all<T: FromStr>(
+        &mut self,
+        field: &'static str,
+        from_index: usize,
+    ) -> Option<Vec<T>> {
+        let mut out = Vec::new();
+        for seg in self.path.segments().skip(from_index) {
+            out.push(self.segment::<T>(field, seg)?);
+        }
+        Some(out)
+    }
+
     /// The decoded `value` parsed as the field `field`, or `None` after
     /// recording the failure.
     fn field<T: FromStr>(&mut self, field: &'static str, value: &str) -> Option<T> {
@@ -250,6 +264,24 @@ pub trait Nest<M>: Routable {
     /// The prefix with its parameters filled, when `self` is this variant:
     /// what tells two runs of one variant apart.
     fn prefix(&self) -> Option<RoutePath>;
+
+    /// The branch the child is of, for a `#[nest("/prefix", branches)]` variant
+    /// when `self` is this one.
+    fn branch(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// A child route type whose variants are all `#[nest]`: what
+/// `#[nest("/prefix", branches)]` over it keeps a stack per variant of
+/// (ADR-0443 §4). The derive implements it for such a type and for no other.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has a branch that is not a `#[nest]` variant",
+    label = "every variant of the child of `#[nest(\"/prefix\", branches)]` is a `#[nest]`"
+)]
+pub trait Branched: Routable {
+    /// Which variant this value is, in declaration order.
+    fn branch(&self) -> usize;
 }
 
 /// The `#[nest]` variant a route value is, for code that holds the value
@@ -262,6 +294,9 @@ pub struct NestSite<R: Routable> {
     prefix: fn(&R) -> Option<RoutePath>,
     /// The child, for the runs below this one.
     child_value: fn(&R) -> Option<&dyn NestedValue>,
+    /// The branch the child is of, for a variant that keeps a stack per
+    /// branch.
+    branch: fn(&R) -> Option<usize>,
     /// Whether every value of the variant prints the same prefix.
     literal: bool,
     /// Builds the level an `Outlet` of the child type reaches a run of this
@@ -288,6 +323,7 @@ impl<R: Routable> NestSite<R> {
             child_value: |route| {
                 <R as Nest<M>>::child(route).map(|child| child as &dyn NestedValue)
             },
+            branch: <R as Nest<M>>::branch,
             literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
             level: super::run::nest_level::<R, M>,
             scope: super::run::scope_shell::<<R as Nest<M>>::Child>,
@@ -335,6 +371,12 @@ impl<R: Routable> NestSite<R> {
     /// The child of `route`, when `route` is this site's variant.
     pub(super) fn child<'a>(&self, route: &'a R) -> Option<&'a dyn NestedValue> {
         (self.child_value)(route)
+    }
+
+    /// The branch the child of `route` is of, when this variant keeps a stack
+    /// per branch and `route` is it.
+    pub(super) fn branch(&self, route: &R) -> Option<usize> {
+        (self.branch)(route)
     }
 
     /// The level a run of this variant, whose own level is `host`, is read,
@@ -398,4 +440,35 @@ pub fn child_path<R: Nest<M>, M>(child: &R::Child) -> RoutePath {
 #[must_use]
 pub fn child_result_type<R: Nest<M>, M>(child: &R::Child) -> ResultType {
     child.result_type()
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` is a root route.
+#[inline]
+#[must_use]
+pub fn child_is_root<R: Nest<M>, M>(child: &R::Child) -> bool {
+    child.__is_root_route()
+}
+
+/// Whether two values of the child of the `#[nest]` variant whose marker is `M`
+/// address the same page.
+#[inline]
+#[must_use]
+pub fn child_same_page<R: Nest<M>, M>(a: &R::Child, b: &R::Child) -> bool {
+    a.__same_page(b)
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` walks
+/// canonical paths in [`Routable::back_stack`].
+#[inline]
+#[must_use]
+pub fn child_back_stack_canonical<R: Nest<M>, M>() -> bool {
+    R::Child::__back_stack_canonical()
+}
+
+/// Whether the child of the `#[nest]` variant whose marker is `M` matched a
+/// `:..name` catch-all route.
+#[inline]
+#[must_use]
+pub fn child_is_catch_all<R: Nest<M>, M>(child: &R::Child) -> bool {
+    child.__is_catch_all()
 }

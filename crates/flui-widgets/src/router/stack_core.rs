@@ -2,13 +2,15 @@
 //! drives, and its two forms, the Router's own stack and one run of it
 //! (ADR-0443 §2).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
+use flui_view::BuildContext;
 use flui_view::navigation::RoutePath;
 
 use super::__derive::Nest;
+use super::blocker::{BlockerCallback, BlockerId, BlockerPredicate};
 use super::guard::NavigationCause;
 use super::handle::RouterError;
 use super::level::{LevelHost, RouteValue, RunRouter};
@@ -16,6 +18,7 @@ use super::recheck::Recheck;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
 use super::run::NestLevel;
+use crate::navigator::PageHandle;
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::route::AnyResult;
 
@@ -62,6 +65,22 @@ pub(super) trait StackCore<R: Routable> {
     /// Tell `relay` of each change of the stack, inside the delivery's
     /// recovery scope.
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription;
+
+    /// Subscribe `ctx` to rebuild whenever the stack commits a change.
+    fn watch(&self, ctx: &dyn BuildContext);
+
+    /// Register a mounted [`NavigationBlocker`](super::NavigationBlocker) on
+    /// this router.
+    fn register_blocker(
+        &self,
+        predicate: Rc<RefCell<BlockerPredicate>>,
+        on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
+        page: Rc<RefCell<Option<PageHandle>>>,
+        hidden: Rc<Cell<bool>>,
+    ) -> BlockerId;
+
+    /// Unregister a previously registered [`NavigationBlocker`](super::NavigationBlocker).
+    fn unregister_blocker(&self, id: BlockerId);
 }
 
 impl<R: Routable> RouterShared<R> {
@@ -129,6 +148,26 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
 
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
         self.subscribed(self.announcer.notifier.listen_with_recovery(relay))
+    }
+
+    fn watch(&self, ctx: &dyn BuildContext) {
+        if let Some(signal) = self.stack_signal {
+            let _ = signal.get(ctx);
+        }
+    }
+
+    fn register_blocker(
+        &self,
+        predicate: Rc<RefCell<BlockerPredicate>>,
+        on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
+        page: Rc<RefCell<Option<PageHandle>>>,
+        hidden: Rc<Cell<bool>>,
+    ) -> BlockerId {
+        RouterShared::register_blocker(self, predicate, on_blocked, page, hidden)
+    }
+
+    fn unregister_blocker(&self, id: BlockerId) {
+        RouterShared::unregister_blocker(self, id);
     }
 }
 
@@ -275,5 +314,31 @@ impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
                 relay(scope);
             }
         }))
+    }
+
+    fn watch(&self, ctx: &dyn BuildContext) {
+        if let Some(router) = self.host.router().upgrade() {
+            router.watch(ctx);
+        }
+    }
+
+    fn register_blocker(
+        &self,
+        predicate: Rc<RefCell<BlockerPredicate>>,
+        on_blocked: Rc<RefCell<Option<BlockerCallback>>>,
+        page: Rc<RefCell<Option<PageHandle>>>,
+        hidden: Rc<Cell<bool>>,
+    ) -> BlockerId {
+        if let Some(router) = self.host.router().upgrade() {
+            router.register_blocker(predicate, on_blocked, page, hidden)
+        } else {
+            BlockerId::new(std::num::NonZeroU64::MIN)
+        }
+    }
+
+    fn unregister_blocker(&self, id: BlockerId) {
+        if let Some(router) = self.host.router().upgrade() {
+            router.unregister_blocker(id);
+        }
     }
 }

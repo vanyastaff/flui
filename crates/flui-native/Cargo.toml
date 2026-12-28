@@ -227,6 +227,9 @@ objc2-app-kit = { workspace = true, features = [
     "NSScreen",
     "NSPasteboard",
     "NSGraphics",
+    # The menu bar of standard menus (ADR-0535).
+    "NSMenu",
+    "NSMenuItem",
     "NSCursor",
     # A cursor of the application's image: its pixels in a bitmap
     # representation of an image.

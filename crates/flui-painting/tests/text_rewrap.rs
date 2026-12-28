@@ -1253,17 +1253,10 @@ pub(crate) fn a_subscriber_may_draw_the_text_whose_drawing_it_hears_of() {
 /// Holds that `measured` has room for `drawn` and is no more than an ellipsis wide past it on
 /// any side; where one of them says no box, both say the same.
 fn assert_holds_closely(measured: Option<DamageExtent>, drawn: Option<DamageExtent>, at: &str) {
-    let (
-        Some(DamageExtent::Bounded { rect, spread }),
-        Some(DamageExtent::Bounded {
-            rect: ink,
-            spread: blur,
-        }),
-    ) = (measured, drawn)
+    let (Some(DamageExtent::Bounded(rect)), Some(DamageExtent::Bounded(ink))) = (measured, drawn)
     else {
         return assert_eq!(measured, drawn, "{at}");
     };
-    assert_eq!(spread, blur, "{at}");
     assert!(
         rect.contains_rect(&ink) && ink.expand(16.0).contains_rect(&rect),
         "{at}: {rect:?} is measured and {ink:?} drawn"
@@ -1410,7 +1403,7 @@ pub(crate) fn a_measure_collects_no_glyph() {
             painter.layout(&mut ctx, 0.0, NARROW).expect("lays out");
         }
         measured.paint(measuring.canvas(), Offset::ZERO);
-        let Some(DamageExtent::Bounded { rect, spread }) = measuring.take().extent else {
+        let Some(DamageExtent::Bounded(rect)) = measuring.take().extent else {
             panic!("{name}: a face with bounds bounds its text");
         };
         let (first, _) = draw(&unmeasured);
@@ -1420,14 +1413,10 @@ pub(crate) fn a_measure_collects_no_glyph() {
             draw(&measured).0.allocations < first.allocations,
             "{name}: premise: the first drawing builds what later ones share"
         );
-        let Some(DamageExtent::Bounded {
-            rect: ink,
-            spread: blur,
-        }) = extent
-        else {
+        let Some(DamageExtent::Bounded(ink)) = extent else {
             panic!("{name}: a face with bounds bounds its text");
         };
-        let (reach, drawn) = (rect.expand(spread), ink.expand(blur));
+        let (reach, drawn) = (rect, ink);
         assert_eq!(
             reach.union(&drawn),
             reach,

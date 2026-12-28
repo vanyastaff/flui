@@ -103,8 +103,15 @@ impl GestureBinding {
                 if !opens_contact(event) {
                     return ContactOutcome::None;
                 }
-                let (feeds, arbitration) = self.scroll_contact_path(fresh, first);
-                if feeds.path().is_empty() {
+                let (feeds, arbitration) =
+                    self.scroll_contact_path(surface, event.pointer, latch, fresh, first);
+                if feeds.path().is_empty()
+                    || self.close.withholds_delivery()
+                    || !self.scrolls.is_current(surface, event.pointer, latch)
+                {
+                    if let Some(arbitration) = arbitration {
+                        retire_proxies(&arbitration);
+                    }
                     return ContactOutcome::None;
                 }
                 let Some(opened) =
@@ -179,6 +186,10 @@ impl GestureBinding {
         first: &mut FirstPanic,
     ) {
         for contact in contacts {
+            if self.close.withholds_delivery() {
+                retire_contact(&contact);
+                continue;
+            }
             self.cancel_scroll_contact(contact.surface, &contact, time, first);
         }
     }
@@ -270,6 +281,9 @@ impl GestureBinding {
     /// no contact (ADR-0251 §3).
     fn scroll_contact_path(
         &self,
+        surface: InputSurface,
+        pointer: PointerSource,
+        latch: &Rc<ScrollSequence>,
         fresh: &HitTestResult,
         first: &mut FirstPanic,
     ) -> (HitTestResult, Option<Rc<Arbitration>>) {
@@ -305,6 +319,10 @@ impl GestureBinding {
             let Some(scroll) = entry.scroll_target.as_ref() else {
                 continue;
             };
+            if self.close.withholds_delivery() || !self.scrolls.is_current(surface, pointer, latch)
+            {
+                break;
+            }
             let Some((axis, can_scroll)) = handle.scroll_target_axis(scroll) else {
                 continue;
             };
@@ -316,6 +334,18 @@ impl GestureBinding {
                     false
                 }
             };
+            // Drop the snapshotted closure under containment so a self-withdrawing
+            // `can_scroll` with a panicking `Drop` does not unwind past already
+            // registered proxies or clobber an earlier panic in `first`.
+            keep_first(
+                first,
+                caught(|| drop(can_scroll)),
+                "scroll target eligibility cleanup",
+            );
+            if self.close.withholds_delivery() || !self.scrolls.is_current(surface, pointer, latch)
+            {
+                break;
+            }
             if !eligible {
                 continue;
             }
@@ -595,6 +625,395 @@ mod tests {
                 lane.pointer_target_count(),
                 baseline_targets,
                 "mode {mode}: proxy target must be retired from InteractionLane"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_scroll_observer_close_retires_scroll_proxies_from_lane() {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let binding = Rc::new(GestureBinding::new());
+        let drag = DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+            .on_start(|_| {})
+            .build();
+        let scroll_hits = Rc::new(Cell::new(0_u32));
+        let path = lane.enter(|| {
+            let mut set = crate::gesture::RecognizerSet::default();
+            set.attach(&drag);
+            let binding_cb = Rc::clone(&binding);
+            let ptr = handle
+                .register_pointer(move |d| {
+                    if matches!(
+                        d.local,
+                        PointerEvent::Scroll(s) if s.phase == Some(ScrollPhase::Ended)
+                    ) {
+                        binding_cb.close_with_mode(CloseMode::PreservingFailure);
+                    } else {
+                        set.dispatch(d);
+                    }
+                })
+                .expect("ptr");
+            handle
+                .declare_scroll_contact_feed(ptr.clone())
+                .expect("feed");
+            let scroll_hits_cb = Rc::clone(&scroll_hits);
+            let scroll = handle
+                .register_scroll(move |_| {
+                    scroll_hits_cb.set(scroll_hits_cb.get() + 1);
+                    EventPropagation::Stop
+                })
+                .expect("scroll");
+            handle
+                .declare_scroll_target_axis(scroll.clone(), Axis::Vertical, || true)
+                .expect("axis");
+            let mut hit = HitTestResult::new();
+            hit.add(
+                HitTestEntry::new(RenderId::new(1))
+                    .pointer_target(ptr)
+                    .scroll_target(scroll),
+            );
+            hit
+        });
+        let baseline_targets = lane.pointer_target_count();
+        assert_eq!(baseline_targets, 1);
+
+        lane.enter(|| {
+            binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 1), |_| path.clone());
+            binding
+                .handle_pointer_event(&phased_pan(ScrollPhase::Changed, 2.0, 2), |_| path.clone());
+        });
+        assert_eq!(
+            lane.pointer_target_count(),
+            baseline_targets + 1,
+            "precondition: scroll arbitration proxy must be registered in InteractionLane"
+        );
+
+        lane.enter(|| {
+            binding.handle_pointer_event(&phased_pan(ScrollPhase::Ended, 0.0, 3), |_| path.clone());
+        });
+        assert_eq!(
+            lane.pointer_target_count(),
+            baseline_targets,
+            "terminal scroll early return on withholds_delivery must retire arbitration proxy"
+        );
+        assert_eq!(
+            scroll_hits.get(),
+            0,
+            "scroll target must not run once raw observer closed the binding"
+        );
+    }
+
+    #[test]
+    fn panicking_scroll_hit_test_and_can_scroll_reentrancy_retire_proxies() {
+        // Subcase 1: Panicking `hit_test_fn` during `ScrollPhase::Ended` must retire arbitration
+        // proxies from `InteractionLane` rather than leaking them.
+        {
+            let lane = InteractionLane::try_new().expect("lane");
+            let handle = lane.dispatch_handle();
+            let binding = GestureBinding::new();
+            let drag =
+                DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+                    .on_start(|_| {})
+                    .build();
+            let path = lane.enter(|| {
+                let mut set = crate::gesture::RecognizerSet::default();
+                set.attach(&drag);
+                let ptr = handle
+                    .register_pointer(move |d| set.dispatch(d))
+                    .expect("ptr");
+                handle
+                    .declare_scroll_contact_feed(ptr.clone())
+                    .expect("feed");
+                let scroll = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("scroll");
+                handle
+                    .declare_scroll_target_axis(scroll.clone(), Axis::Vertical, || true)
+                    .expect("axis");
+                let mut hit = HitTestResult::new();
+                hit.add(
+                    HitTestEntry::new(RenderId::new(1))
+                        .pointer_target(ptr)
+                        .scroll_target(scroll),
+                );
+                hit
+            });
+            let baseline = lane.pointer_target_count();
+            lane.enter(|| {
+                binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 1), |_| {
+                    path.clone()
+                });
+                binding.handle_pointer_event(&phased_pan(ScrollPhase::Changed, 2.0, 2), |_| {
+                    path.clone()
+                });
+                assert_eq!(lane.pointer_target_count(), baseline + 1);
+                let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    binding.handle_pointer_event(&phased_pan(ScrollPhase::Ended, 0.0, 3), |_| {
+                        panic!("scroll-end-hit-panic");
+                    });
+                }));
+                assert!(failed.is_err());
+            });
+            assert_eq!(
+                lane.pointer_target_count(),
+                baseline,
+                "panicking hit_test_fn on ScrollPhase::Ended must retire scroll arbitration proxy"
+            );
+
+            // Subcase 1b: Panicking `hit_test_fn` on a replacing `ScrollPhase::Began` must cancel
+            // and retire orphaned scroll contacts and their proxies too.
+            lane.enter(|| {
+                binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 10), |_| {
+                    path.clone()
+                });
+                binding.handle_pointer_event(&phased_pan(ScrollPhase::Changed, 2.0, 11), |_| {
+                    path.clone()
+                });
+                assert_eq!(lane.pointer_target_count(), baseline + 1);
+                let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 12), |_| {
+                        panic!("scroll-began-orphan-hit-panic");
+                    });
+                }));
+                assert!(failed.is_err());
+            });
+            assert_eq!(
+                lane.pointer_target_count(),
+                baseline,
+                "panicking hit_test_fn on replacing ScrollPhase::Began must retire orphaned proxy"
+            );
+            assert_eq!(binding.active_pointer_count(), 0);
+        }
+
+        // Subcase 2: With 3 scroll targets on `hit`, target 1 registers a proxy into `arbitration`,
+        // target 2 closes the binding in `can_scroll()`, and target 3's `can_scroll()` must be
+        // skipped by `break` while `drive_scroll_contact` retires target 1's proxy immediately.
+        {
+            let lane = InteractionLane::try_new().expect("lane");
+            let handle = lane.dispatch_handle();
+            let binding = Rc::new(GestureBinding::new());
+            let drag =
+                DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+                    .on_start(|_| {})
+                    .build();
+            let third_called = Rc::new(Cell::new(false));
+            let third_cb = Rc::clone(&third_called);
+            let path = lane.enter(|| {
+                let mut set = crate::gesture::RecognizerSet::default();
+                set.attach(&drag);
+                let ptr = handle
+                    .register_pointer(move |d| set.dispatch(d))
+                    .expect("ptr");
+                handle
+                    .declare_scroll_contact_feed(ptr.clone())
+                    .expect("feed");
+                let s1 = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("s1");
+                handle
+                    .declare_scroll_target_axis(s1.clone(), Axis::Vertical, || true)
+                    .expect("axis 1");
+                let s2 = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("s2");
+                let binding_cb = Rc::clone(&binding);
+                handle
+                    .declare_scroll_target_axis(s2.clone(), Axis::Vertical, move || {
+                        binding_cb.close_with_mode(CloseMode::PreservingFailure);
+                        true
+                    })
+                    .expect("axis 2");
+                let s3 = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("s3");
+                handle
+                    .declare_scroll_target_axis(s3.clone(), Axis::Vertical, move || {
+                        third_cb.set(true);
+                        true
+                    })
+                    .expect("axis 3");
+                let mut hit = HitTestResult::new();
+                hit.add(
+                    HitTestEntry::new(RenderId::new(1))
+                        .pointer_target(ptr)
+                        .scroll_target(s1),
+                );
+                hit.add(HitTestEntry::new(RenderId::new(2)).scroll_target(s2));
+                hit.add(HitTestEntry::new(RenderId::new(3)).scroll_target(s3));
+                hit
+            });
+            let baseline = lane.pointer_target_count();
+            lane.enter(|| {
+                binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 1), |_| {
+                    path.clone()
+                });
+            });
+            assert!(
+                !third_called.get(),
+                "scroll_contact_path must stop consulting later scroll targets after close"
+            );
+            assert_eq!(
+                lane.pointer_target_count(),
+                baseline,
+                "drive_scroll_contact must retire earlier registered proxy after can_scroll() closed binding"
+            );
+        }
+
+        // Subcase 3: Target 1 registers a proxy and target 2's `can_scroll()` reentrantly replaces
+        // the scroll latch without closing -> `!is_current` retires target 1's proxy immediately.
+        {
+            let lane = InteractionLane::try_new().expect("lane");
+            let handle = lane.dispatch_handle();
+            let binding = Rc::new(GestureBinding::new());
+            let drag =
+                DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+                    .on_start(|_| {})
+                    .build();
+            let replaced = Rc::new(Cell::new(false));
+            let replaced_cb = Rc::clone(&replaced);
+            let third_called = Rc::new(Cell::new(false));
+            let third_cb = Rc::clone(&third_called);
+            let path = lane.enter(|| {
+                let mut set = crate::gesture::RecognizerSet::default();
+                set.attach(&drag);
+                let ptr = handle
+                    .register_pointer(move |d| set.dispatch(d))
+                    .expect("ptr");
+                handle
+                    .declare_scroll_contact_feed(ptr.clone())
+                    .expect("feed");
+                let s1 = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("s1");
+                handle
+                    .declare_scroll_target_axis(s1.clone(), Axis::Vertical, || true)
+                    .expect("axis 1");
+                let s2 = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("s2");
+                let binding_cb = Rc::clone(&binding);
+                handle
+                    .declare_scroll_target_axis(s2.clone(), Axis::Vertical, move || {
+                        if !replaced_cb.replace(true) {
+                            binding_cb.handle_pointer_event(
+                                &phased_pan(ScrollPhase::Began, 0.0, 2),
+                                |_| HitTestResult::new(),
+                            );
+                        }
+                        false
+                    })
+                    .expect("axis 2");
+                let s3 = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("s3");
+                handle
+                    .declare_scroll_target_axis(s3.clone(), Axis::Vertical, move || {
+                        third_cb.set(true);
+                        true
+                    })
+                    .expect("axis 3");
+                let mut hit = HitTestResult::new();
+                hit.add(
+                    HitTestEntry::new(RenderId::new(1))
+                        .pointer_target(ptr)
+                        .scroll_target(s1),
+                );
+                hit.add(HitTestEntry::new(RenderId::new(2)).scroll_target(s2));
+                hit.add(HitTestEntry::new(RenderId::new(3)).scroll_target(s3));
+                hit
+            });
+            let baseline = lane.pointer_target_count();
+            lane.enter(|| {
+                binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 1), |_| {
+                    path.clone()
+                });
+            });
+            assert!(replaced.get());
+            assert!(
+                !third_called.get(),
+                "scroll_contact_path must stop consulting later scroll targets after latch replacement"
+            );
+            assert_eq!(
+                lane.pointer_target_count(),
+                baseline,
+                "drive_scroll_contact must retire earlier proxy when can_scroll() replaced the latch"
+            );
+        }
+
+        // Subcase 4: Target 1 registers a proxy and target 2's `can_scroll()` withdraws its own
+        // axis declaration, panics with a first panic, and its closure capture panics on `Drop` ->
+        // `can_scroll` drop stays contained behind first panic and target 1's proxy is retired.
+        {
+            struct DropBomb(&'static str);
+            impl Drop for DropBomb {
+                fn drop(&mut self) {
+                    panic!("{}", self.0);
+                }
+            }
+            let lane = InteractionLane::try_new().expect("lane");
+            let handle = lane.dispatch_handle();
+            let binding = GestureBinding::new();
+            let drag =
+                DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+                    .on_start(|_| {})
+                    .build();
+            let path = lane.enter(|| {
+                let mut set = crate::gesture::RecognizerSet::default();
+                set.attach(&drag);
+                let ptr = handle
+                    .register_pointer(move |d| set.dispatch(d))
+                    .expect("ptr");
+                handle
+                    .declare_scroll_contact_feed(ptr.clone())
+                    .expect("feed");
+                let s1 = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("s1");
+                handle
+                    .declare_scroll_target_axis(s1.clone(), Axis::Vertical, || true)
+                    .expect("axis 1");
+                let s2 = handle
+                    .register_scroll(|_| EventPropagation::Stop)
+                    .expect("s2");
+                let s2_cb = s2.clone();
+                let h_cb = handle.clone();
+                let bomb = DropBomb("can-scroll-drop-second");
+                handle
+                    .declare_scroll_target_axis(s2.clone(), Axis::Vertical, move || {
+                        let _ = &bomb;
+                        let _ = h_cb.withdraw_scroll_target_axis(s2_cb.clone());
+                        panic!("can-scroll-call-first");
+                    })
+                    .expect("axis 2");
+                let mut hit = HitTestResult::new();
+                hit.add(
+                    HitTestEntry::new(RenderId::new(1))
+                        .pointer_target(ptr)
+                        .scroll_target(s1),
+                );
+                hit.add(HitTestEntry::new(RenderId::new(2)).scroll_target(s2));
+                hit
+            });
+            let baseline = lane.pointer_target_count();
+            let failed = lane.enter(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 1), |_| {
+                        path.clone()
+                    });
+                }))
+            });
+            let err = failed.expect_err("first can_scroll call panic must propagate");
+            assert_eq!(
+                flui_foundation::panic::payload_text(err.as_ref()),
+                Some("can-scroll-call-first"),
+                "panicking drop of self-withdrawing can_scroll must not clobber call panic"
+            );
+            binding.cancel_all_pointer_sequences();
+            assert_eq!(
+                lane.pointer_target_count(),
+                baseline,
+                "contained can_scroll drop must not leak earlier registered scroll proxy"
             );
         }
     }

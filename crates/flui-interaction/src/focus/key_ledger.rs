@@ -4,11 +4,12 @@
 //! Enter that opens a page must not have its auto-repeats type into the field
 //! the new page focuses, and a release whose press went to another window must
 //! not activate anything here. The ledger records, per held key, the traversal
-//! unit that had primary focus at key-down; a repeat or release reaches the
-//! focus walk only while that unit still has it. A release that arrives after
-//! focus moved to another unit is no key event anywhere: the path that heard
-//! the press is told its key was cancelled instead, so what the press began
-//! (a keyboard scroll) ends without anything activating.
+//! unit that started the key walk at key-down (primary focus, or an unfocused
+//! key claimant); a repeat or release reaches the focus walk only while that
+//! unit still starts it. A release that arrives after focus moved to another
+//! unit is no key event anywhere: the path that heard the press is told its
+//! key was cancelled instead, so what the press began (a keyboard scroll) ends
+//! without anything activating.
 
 use rustc_hash::FxHashMap;
 use std::rc::{Rc, Weak};
@@ -58,7 +59,7 @@ enum KeyOrigin {
     Ime,
     /// The focus walk took it.
     Focus {
-        /// The traversal unit holding primary focus at key-down, if any.
+        /// The traversal unit that started the key walk at key-down, if any.
         unit: Option<FocusNodeId>,
         /// The press, as its path is told of it when the key is cancelled.
         press: HeldPress,
@@ -77,7 +78,7 @@ pub(super) struct HeldPress {
 /// What the ledger lets through to the focus walk.
 #[derive(Debug)]
 pub(super) enum Admission {
-    /// A first key-down: deliver, and it decides the input modality.
+    /// A first key-down: deliver to the focus walk.
     Press,
     /// A repeat or release of a key whose key-down this unit received.
     Continuation,
@@ -96,54 +97,61 @@ pub(super) enum Admission {
     Withheld,
 }
 
-/// A first key-down of a key whose earlier press, another unit's walk took,
-/// never had its release. The earlier press is forgotten and nothing is
-/// recorded for the new one: the earlier press's path is told the key was
-/// cancelled, since no release reaches it now, and the key-down is then
-/// admitted again against the focus that leaves.
-#[derive(Debug)]
-pub(super) struct Superseded(pub(super) HeldPress);
-
 #[derive(Debug, Default)]
 pub(super) struct KeyLedger {
     pressed: FxHashMap<KeyId, KeyOrigin>,
 }
 
 impl KeyLedger {
+    /// Remove and return any unreleased press for `id` belonging to another unit
+    /// (or no unit) that a new `Down(First | Unpaired)` supersedes, before the
+    /// new press updates modality or is admitted.
+    pub(super) fn take_superseded(
+        &mut self,
+        id: &KeyId,
+        event: &KeyEvent,
+        unit: Option<FocusNodeId>,
+    ) -> Option<HeldPress> {
+        if !matches!(
+            event.state,
+            KeyState::Down(KeyPress::First | KeyPress::Unpaired)
+        ) {
+            return None;
+        }
+        if let Some(KeyOrigin::Focus { unit: pressed, .. }) = self.pressed.get(id)
+            && (*pressed != unit || pressed.is_none())
+            && let Some(KeyOrigin::Focus { press, .. }) = self.pressed.remove(id)
+            && press.leaf.is_some()
+        {
+            return Some(press);
+        }
+        None
+    }
+
     /// Record a key-down of the key `id`, or check a repeat or release
-    /// against its key-down. `unit` is the traversal unit holding primary
-    /// focus now, and `leaf` the node a walk would start at. A release clears
-    /// the key's record whatever it admits.
-    ///
-    /// # Errors
-    ///
-    /// [`Superseded`] for a first key-down that replaces an unreleased press
-    /// of another unit: nothing is admitted until that press is cancelled.
+    /// against its key-down. `unit` is the traversal unit starting the key
+    /// walk now (primary focus or unfocused-key claimant), and `leaf` is the
+    /// node that walk starts at. Callers invoke [`Self::take_superseded`] first
+    /// so any earlier press for another unit is cancelled before admission.
+    /// A release clears the key's record whatever it admits.
     pub(super) fn admit(
         &mut self,
         id: KeyId,
         event: &KeyEvent,
         unit: Option<FocusNodeId>,
         leaf: Option<&Rc<FocusNode>>,
-    ) -> Result<Admission, Superseded> {
-        let admission = match event.state {
+    ) -> Admission {
+        match event.state {
             KeyState::Down(press @ (KeyPress::First | KeyPress::Unpaired)) => {
-                if let Some(KeyOrigin::Focus { unit: pressed, .. }) = self.pressed.get(&id)
-                    && *pressed != unit
-                    && let Some(KeyOrigin::Focus { press, .. }) = self.pressed.remove(&id)
-                {
-                    return Err(Superseded(press));
-                }
-                let ime = event.composition == ImeComposition::Active
-                    || event.key == Key::Named(NamedKey::Process);
+                let ime = is_ime_event(event);
                 // A key-down no release follows is held by nobody: recorded,
                 // it would stay held until the next blur cancelled it.
                 if press == KeyPress::Unpaired {
-                    return Ok(if ime {
+                    return if ime {
                         Admission::Withheld
                     } else {
                         Admission::Press
-                    });
+                    };
                 }
                 let origin = if ime {
                     KeyOrigin::Ime
@@ -164,24 +172,33 @@ impl KeyLedger {
                 }
             }
             KeyState::Down(KeyPress::AutoRepeat) => match self.pressed.get(&id) {
-                Some(KeyOrigin::Focus { unit: pressed, .. }) if *pressed == unit => {
+                Some(KeyOrigin::Focus { unit: pressed, .. })
+                    if pressed.is_some() && *pressed == unit =>
+                {
                     Admission::Continuation
                 }
                 _ => Admission::Withheld,
             },
             KeyState::Up => match self.pressed.remove(&id) {
-                Some(KeyOrigin::Focus { unit: pressed, .. }) if pressed == unit => {
+                Some(KeyOrigin::Focus { unit: pressed, .. })
+                    if pressed.is_some() && pressed == unit =>
+                {
                     Admission::Continuation
                 }
-                Some(KeyOrigin::Focus { press, .. }) => Admission::Cancelled(press),
+                Some(KeyOrigin::Focus { press, .. }) => {
+                    if press.leaf.is_some() {
+                        Admission::Cancelled(press)
+                    } else {
+                        Admission::Withheld
+                    }
+                }
                 // `KeyEvent`'s contract: a code-less key's release carries the
                 // key its key-down did, so one that matches nothing is an orphan
                 // the focus manager reports.
                 None if matches!(id, KeyId::Logical(_)) => Admission::Orphan,
                 Some(KeyOrigin::Ime) | None => Admission::Withheld,
             },
-        };
-        Ok(admission)
+        }
     }
 
     /// The key-down or repeat `event` moved focus by traversal: the key's
@@ -219,6 +236,11 @@ impl KeyLedger {
     }
 }
 
+/// Whether `event` belongs to an active IME composition or `NamedKey::Process`.
+pub(super) fn is_ime_event(event: &KeyEvent) -> bool {
+    event.composition == ImeComposition::Active || event.key == Key::Named(NamedKey::Process)
+}
+
 /// Whether `key` only modifies other keys. Pressing one does not show focus:
 /// Alt on its way to Alt+Tab, or Shift before a click, says nothing about how
 /// the user is moving focus.
@@ -240,4 +262,60 @@ pub(crate) fn is_modifier(key: &Key) -> bool {
                 | NamedKey::SymbolLock
         )
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_platform::EventTime;
+
+    fn key_event(state: KeyState, code: Code) -> KeyEvent {
+        KeyEvent::new(
+            state,
+            Key::Named(NamedKey::Enter),
+            code,
+            EventTime::from_nanos(0),
+        )
+    }
+
+    #[test]
+    fn none_unit_press_never_matches_continuations_or_emits_phantom_cancel() {
+        let mut ledger = KeyLedger::default();
+        let id = KeyId::Physical(Code::Enter);
+        let down = key_event(KeyState::Down(KeyPress::First), Code::Enter);
+        let repeat = key_event(KeyState::Down(KeyPress::AutoRepeat), Code::Enter);
+        let up = key_event(KeyState::Up, Code::Enter);
+
+        assert!(matches!(
+            ledger.admit(id.clone(), &down, None, None),
+            Admission::Press
+        ));
+        assert!(matches!(
+            ledger.admit(id.clone(), &repeat, None, None),
+            Admission::Withheld
+        ));
+        assert!(matches!(
+            ledger.admit(id.clone(), &up, None, None),
+            Admission::Withheld
+        ));
+        assert!(ledger.forget().is_empty());
+
+        // A `None`-unit press with no leaf is evicted silently by `take_superseded`.
+        assert!(matches!(
+            ledger.admit(id.clone(), &down, None, None),
+            Admission::Press
+        ));
+        assert!(ledger.take_superseded(&id, &down, None).is_none());
+        assert!(ledger.forget().is_empty());
+
+        // A `None`-unit press that carries a leaf is returned by `take_superseded`
+        // even when the new press also has `unit == None`.
+        let node = FocusNode::with_debug_label("leaf");
+        assert!(matches!(
+            ledger.admit(id.clone(), &down, None, Some(&node)),
+            Admission::Press
+        ));
+        assert!(ledger.take_superseded(&id, &down, None).is_some());
+        assert!(ledger.forget().is_empty());
+    }
 }

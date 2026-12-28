@@ -344,9 +344,8 @@ whatever the transform, so a bound in the boundary's space, which a shrinking an
 cannot hold it; a magnifier scales the kernel it takes, with the source pixel its input covers in
 part, which it reads whole, and a transform filter that is not a uniform scale has no kernel bound
 inside its boundary. A blur a draw carries, a shadow's or a mask's, is measured in the units of its
-space and is in the bound, and how far it reaches is kept beside the bound as well: the renderer
-blurs as wide on both axes as the chain stretches the longer one, so a map that scales the axes
-apart grows what it takes along the other axis by the rest of that reach. A filter adds its own
+space, and the map carries it with the draw, so its reach is in the bound alone (ADR-0545 §3).
+A filter adds its own
 kernel to the maximum of its children's, so kernels sum along a chain and take the maximum across
 siblings; inside a boundary a
 filter moves what it takes and leaves its spread to the kernel, and a clip over a scope with a kernel

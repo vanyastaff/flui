@@ -39,7 +39,7 @@ use super::Constraints;
 /// The `round_for_cache()` method rounds floating-point values to 0.01 precision
 /// (2 decimal places) to avoid cache thrashing from rounding errors while
 /// maintaining sufficient accuracy for layout calculations.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct BoxConstraints {
     /// Minimum width that satisfies the constraints.
     pub min_width: f64,
@@ -63,6 +63,19 @@ impl Hash for BoxConstraints {
         canonical_bits_f64(self.max_width).hash(state);
         canonical_bits_f64(self.min_height).hash(state);
         canonical_bits_f64(self.max_height).hash(state);
+    }
+}
+
+// `PartialEq` by hand: a NaN field is the same as itself, as the canonical bits the
+// `Hash` below stores make it, so a value holding NaN keeps `Eq`'s promise.
+impl PartialEq for BoxConstraints {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        use crate::float_eq::same;
+        same(self.min_width, other.min_width)
+            && same(self.max_width, other.max_width)
+            && same(self.min_height, other.min_height)
+            && same(self.max_height, other.max_height)
     }
 }
 
@@ -272,6 +285,12 @@ impl BoxConstraints {
     // ============================================================================
 
     /// Returns the largest size that satisfies the constraints.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bound it clamps to is NaN or its minimum exceeds its
+    /// maximum, as [`f64::clamp`] does. [`normalize`](Self::normalize) repairs
+    /// such constraints.
     #[inline]
     #[must_use]
     pub fn biggest(&self) -> Size {
@@ -289,6 +308,12 @@ impl BoxConstraints {
     }
 
     /// Constrains width to be within bounds.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bound it clamps to is NaN or its minimum exceeds its
+    /// maximum, as [`f64::clamp`] does. [`normalize`](Self::normalize) repairs
+    /// such constraints.
     #[inline]
     #[must_use]
     pub fn constrain_width(&self, width: f64) -> f64 {
@@ -296,6 +321,12 @@ impl BoxConstraints {
     }
 
     /// Constrains height to be within bounds.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bound it clamps to is NaN or its minimum exceeds its
+    /// maximum, as [`f64::clamp`] does. [`normalize`](Self::normalize) repairs
+    /// such constraints.
     #[inline]
     #[must_use]
     pub fn constrain_height(&self, height: f64) -> f64 {
@@ -303,6 +334,12 @@ impl BoxConstraints {
     }
 
     /// Constrains a size to satisfy these constraints.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bound it clamps to is NaN or its minimum exceeds its
+    /// maximum, as [`f64::clamp`] does. [`normalize`](Self::normalize) repairs
+    /// such constraints.
     #[inline]
     #[must_use]
     pub fn constrain(&self, size: Size) -> Size {
@@ -331,6 +368,12 @@ impl BoxConstraints {
     ///
     /// If the natural size is zero, returns the constrained zero size.
     /// If an axis is unbounded, the natural size is kept on that axis (subject to min constraints).
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bound it clamps to is NaN or its minimum exceeds its
+    /// maximum, as [`f64::clamp`] does. [`normalize`](Self::normalize) repairs
+    /// such constraints.
     #[must_use]
     pub fn constrain_size_and_attempt_to_preserve_aspect_ratio(&self, size: Size) -> Size {
         // Tight constraints fix the size outright.
@@ -450,6 +493,12 @@ impl BoxConstraints {
     /// // min_width and max_width are both 100 (clamped to the existing max).
     /// assert_eq!((tight.min_width, tight.max_width), (100.0, 100.0));
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bound it clamps to is NaN or its minimum exceeds its
+    /// maximum, as [`f64::clamp`] does. [`normalize`](Self::normalize) repairs
+    /// such constraints.
     #[inline]
     #[must_use]
     pub fn tighten(&self, width: Option<f64>, height: Option<f64>) -> Self {
@@ -491,6 +540,12 @@ impl BoxConstraints {
     /// parent's hard limits. Clamping `other`'s values into `self`'s range
     /// (the reverse) would let additional constraints override the parent and
     /// silently oversize children whenever the two ranges did not overlap.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bound it clamps to is NaN or its minimum exceeds its
+    /// maximum, as [`f64::clamp`] does. [`normalize`](Self::normalize) repairs
+    /// such constraints.
     #[inline]
     #[must_use]
     pub fn enforce(&self, other: &Self) -> Self {

@@ -852,8 +852,7 @@ impl Walk<'_> {
     }
 
     /// A shadow of `silhouette`, in the space `transform` maps from, whose blur reaches `spread`
-    /// past it. The renderer blurs by the transform's largest scale the same along both device
-    /// axes, so the reach grows the mapped silhouette and not the local one.
+    /// past it, both carried by the map (ADR-0545 §1).
     fn paint_blurred(
         &mut self,
         transform: &Matrix4,
@@ -861,10 +860,7 @@ impl Walk<'_> {
         spread: f64,
         current: &Scope,
     ) {
-        let extent = DamageExtent::Bounded {
-            rect: silhouette,
-            spread,
-        };
+        let extent = DamageExtent::Bounded(silhouette.expand(spread));
         self.paint_other(extent.transformed(transform).covering_rect(), current);
     }
 

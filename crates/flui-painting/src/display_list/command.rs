@@ -99,6 +99,11 @@ impl<'a> DrawCommand<'a> {
 
     /// The command with its own copy of every payload its op names, which
     /// outlives the list it was read from.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `op` was replaced by one that names a payload position this
+    /// command's list does not have.
     #[must_use]
     pub fn to_buf(&self) -> DrawCommandBuf {
         let mut payloads = Vec::new();

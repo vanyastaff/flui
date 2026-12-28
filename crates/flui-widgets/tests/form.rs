@@ -822,3 +822,109 @@ pub(crate) fn disabled_fields_skip_form_autovalidation_across_modes_and_rebuilds
     );
     t.finish();
 }
+
+/// A parent that gives a field a new validator, or withdraws its forced error, under a form
+/// that validates on its own sees the new verdict at once. The form is updated before its
+/// fields, so its own pass still asks the old configuration. A form that does not validate on
+/// its own leaves the shown error alone.
+pub(crate) fn a_reconfigured_field_is_validated_by_its_forms_mode() {
+    use flui_testing::scenario::Tester;
+    use flui_view::WriterSource;
+    use flui_view::prelude::*;
+    use flui_widgets::Semantics;
+
+    type Slot = Rc<std::cell::RefCell<Option<(Signal<Step>, WriterSource)>>>;
+
+    /// The shortest text the validator takes, and the error the parent forces.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Step(usize, Option<&'static str>);
+
+    #[derive(Clone)]
+    struct Parent {
+        mode: AutovalidateMode,
+        enabled: bool,
+        field: FormFieldHandle<String>,
+        first: Step,
+        slot: Slot,
+    }
+    struct ParentState(Signal<Step>);
+    impl View for Parent {
+        fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+            flui_view::element::ElementKind::stateful(self)
+        }
+    }
+    impl StatefulView for Parent {
+        type State = ParentState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> ParentState {
+            let step = ctx.signal(self.first);
+            *self.slot.borrow_mut() = Some((step, ctx.writer_source()));
+            ParentState(step)
+        }
+    }
+    impl ViewState<Parent> for ParentState {
+        fn build(&self, view: &Parent, ctx: &dyn BuildContext) -> impl IntoView {
+            let Step(shortest, forced) = self.0.get(ctx);
+            let mut field = RawTextFormField::with_initial_value("abcd")
+                .handle(view.field.clone())
+                .enabled(view.enabled)
+                .validator(move |text| (text.len() < shortest).then(|| "short".to_owned()));
+            if let Some(forced) = forced {
+                field = field.force_error_text(forced);
+            }
+            Form::new(Semantics::new().label("Code").child(field)).autovalidate_mode(view.mode)
+        }
+    }
+
+    use AutovalidateMode::{Always, Disabled};
+    let server = Some("server error");
+    for (case, mode, enabled, first, then, expected) in [
+        (
+            "tightened",
+            Always,
+            true,
+            Step(3, None),
+            Step(5, None),
+            Some("short"),
+        ),
+        ("loosened", Always, true, Step(5, None), Step(3, None), None),
+        (
+            "withdrawn",
+            Always,
+            true,
+            Step(5, server),
+            Step(5, None),
+            Some("short"),
+        ),
+        (
+            "disabled field",
+            Always,
+            false,
+            Step(3, None),
+            Step(5, None),
+            None,
+        ),
+        (
+            "disabled mode",
+            Disabled,
+            true,
+            Step(3, None),
+            Step(5, None),
+            None,
+        ),
+    ] {
+        let field = FormFieldHandle::new();
+        let slot: Slot = Rc::default();
+        let mut t = Tester::mount(Parent {
+            mode,
+            enabled,
+            field: field.clone(),
+            first,
+            slot: Rc::clone(&slot),
+        });
+        let (step, writer) = slot.borrow().clone().expect("mounted");
+        writer.write(|ctx| step.set(ctx, then)).expect("attached");
+        t.pump();
+        assert_eq!(field.error_text().as_deref(), expected, "{case}");
+        t.finish();
+    }
+}
