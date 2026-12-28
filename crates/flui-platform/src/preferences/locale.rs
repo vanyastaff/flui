@@ -391,6 +391,26 @@ impl Locale {
     pub fn is_rtl(&self) -> bool {
         is_right_to_left(self.language(), self.script(), self.country())
     }
+
+    /// [`is_rtl`](Self::is_rtl) of the locale `tag` spells as a language, a
+    /// script and a region, the last two optional, without building it: a
+    /// message pack's tag (ADR-0550 §1), read on every message resolved.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn tag_is_rtl(tag: &str) -> bool {
+        let mut subtags = tag.split('-');
+        let language = subtags.next().unwrap_or_default();
+        let mut script = None;
+        let mut region = None;
+        for subtag in subtags {
+            if subtag.len() == 4 {
+                script = Some(subtag);
+            } else {
+                region = Some(subtag);
+            }
+        }
+        is_right_to_left(language, script, region)
+    }
     /// Parse a full language tag, returning `None` for malformed input.
     #[must_use]
     pub fn from_language_tag(tag: &str) -> Option<Self> {

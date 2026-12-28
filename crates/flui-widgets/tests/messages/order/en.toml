@@ -1,0 +1,13 @@
+[messages]
+order = '''
+.input {$count :integer}
+.match $count
+one {{one}}
+*   {{other}}'''
+pair = '''
+.input {$a :integer}
+.input {$b :integer}
+.match $a $b
+* one {{* one}}
+one * {{one *}}
+* * {{* *}}'''

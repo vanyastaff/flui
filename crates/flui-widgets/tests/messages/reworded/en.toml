@@ -1,0 +1,5 @@
+[messages]
+moved_item = '''
+.input {$item :string}
+.input {$position :integer}
+{{{$position}: {$item}}}'''

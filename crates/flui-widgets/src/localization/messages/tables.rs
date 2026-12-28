@@ -345,6 +345,9 @@ pub const fn linked<const N: usize>(
         }
         at += 1;
     }
-    assert!(filled == N, "BUG: `linked` fills the length `linked_len` counted");
+    assert!(
+        filled == N,
+        "BUG: `linked` fills the length `linked_len` counted"
+    );
     out
 }

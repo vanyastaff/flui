@@ -215,6 +215,8 @@ mod localizations;
 mod media_query_fields;
 #[path = "menu_anchor.rs"]
 mod menu_anchor;
+#[path = "messages.rs"]
+mod messages;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]

@@ -1,0 +1,20 @@
+[messages]
+order = '''
+.input {$count :integer}
+.match $count
+*    {{other}}
+many {{many}}
+few  {{few}}
+one  {{one}}
+1    {{exactly 1}}'''
+pair = '''
+.input {$a :integer}
+.input {$b :integer}
+.match $a $b
+* * {{* *}}
+* one {{* one}}
+* few {{* few}}
+* many {{* many}}
+one * {{one *}}
+few * {{few *}}
+many * {{many *}}'''

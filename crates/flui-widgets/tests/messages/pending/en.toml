@@ -1,0 +1,7 @@
+[messages]
+back = 'Back'
+rows_selected = '''
+.input {$count :integer}
+.match $count
+one {{{$count} row selected}}
+*   {{{$count} rows selected}}'''

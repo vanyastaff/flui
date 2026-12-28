@@ -31,6 +31,19 @@ const TABLES: usize = 8;
 /// One catalog's table: for each message, the pack that holds it.
 type Table = Box<[&'static PackTables]>;
 
+/// The mark of a message no place has filled yet while a table is built.
+static UNSET: PackTables = PackTables {
+    format: 0,
+    tag: "",
+    inherits: None,
+    plural_locale: "",
+    text: "",
+    entries: &[],
+    program: &[],
+    pending: 0,
+    file_bytes: 0,
+};
+
 /// The state a `Localizations` publishes to its subtree.
 pub(crate) struct ScopeState {
     locale: Locale,
@@ -44,7 +57,6 @@ pub(crate) struct ScopeState {
     tables: RefCell<FxHashMap<CatalogKey, Table>>,
     plural: RefCell<Vec<PluralPair>>,
     formatters: RefCell<FormatterSlots>,
-    directions: RefCell<Vec<(&'static str, bool)>>,
 }
 
 impl fmt::Debug for ScopeState {
@@ -58,7 +70,7 @@ impl fmt::Debug for ScopeState {
 
 /// The direction of a pack's locale.
 fn tag_is_rtl(tag: &str) -> bool {
-    Locale::from_language_tag(tag).is_some_and(|locale| locale.is_rtl())
+    Locale::tag_is_rtl(tag)
 }
 
 impl ScopeState {
@@ -92,7 +104,6 @@ impl ScopeState {
             )),
             plural: RefCell::new(Vec::with_capacity(4)),
             formatters: RefCell::new(FormatterSlots::new()),
-            directions: RefCell::new(Vec::with_capacity(8)),
         }
     }
 
@@ -108,52 +119,33 @@ impl ScopeState {
         &self.packs
     }
 
-    fn direction(&self, tag: &'static str) -> bool {
-        if let Some((_, rtl)) = self
-            .directions
-            .borrow()
-            .iter()
-            .find(|(known, _)| std::ptr::eq(*known, tag) || *known == tag)
-        {
-            return *rtl;
-        }
-        let rtl = tag_is_rtl(tag);
-        self.directions.borrow_mut().push((tag, rtl));
-        rtl
-    }
-
-    /// The places of `def`'s order (ADR-0550 §5): the chain, each place
-    /// followed by the places of the packs the catalog's pack there
-    /// inherits from, then the source's place; each place once.
-    fn order(&self, def: &CatalogDef) -> Vec<DataLocale> {
-        let mut order: Vec<DataLocale> = Vec::with_capacity(self.chain.len() + 2);
-        let push = |order: &mut Vec<DataLocale>, step: DataLocale| {
-            if !order.contains(&step) {
-                order.push(step);
-            }
-        };
+    /// Visit the places of `def`'s order (ADR-0550 §5): the chain, each place
+    /// followed by the places of the packs the catalog's pack there inherits
+    /// from, then the source's place. A place may come again; its first
+    /// visit is its place in the order.
+    fn visit_order(&self, def: &CatalogDef, mut visit: impl FnMut(DataLocale)) {
         for step in &self.chain {
-            push(&mut order, *step);
+            visit(*step);
             let mut at = def
                 .linked()
                 .iter()
                 .find(|pack| place(Parts::of_tag(pack.tag)) == *step);
+            // An inherits chain is acyclic (§3), so the walk ends.
             while let Some(pack) = at {
                 let Some(parent) = pack.inherits else {
                     break;
                 };
-                push(&mut order, place(Parts::of_tag(parent)));
+                visit(place(Parts::of_tag(parent)));
                 at = def.linked().iter().find(|pack| pack.tag == parent);
             }
         }
-        push(&mut order, place(Parts::of_tag(def.source().tag)));
-        order
+        visit(place(Parts::of_tag(def.source().tag)));
     }
 
     /// The asserts a debug build makes before the first read of `def` in
     /// this scope: no place of the order that a pack the catalog has would
     /// fill was left out of the build, and no two files share a place.
-    fn assert_catalog(&self, def: &CatalogDef, order: &[DataLocale]) {
+    fn assert_catalog(&self, def: &CatalogDef) {
         if !cfg!(debug_assertions) {
             return;
         }
@@ -172,8 +164,10 @@ impl ScopeState {
                 );
             }
             let linked = def.linked().iter().any(|pack| pack.tag == locale.tag);
+            let mut read = false;
+            self.visit_order(def, |step| read |= step == here);
             assert!(
-                linked || !order.contains(&here),
+                linked || !read,
                 "the build left out the `{}` pack of the catalog `{}`, which the locale `{}` reads: add its language to `[app] languages` of `flui.toml`",
                 locale.tag,
                 def.name(),
@@ -182,36 +176,39 @@ impl ScopeState {
         }
     }
 
+    /// The table of `def` in this scope, its one allocation: each message
+    /// takes the pack of the first place of the order that holds it, a pack
+    /// bound here before a linked one.
     fn build_table(&self, def: &'static CatalogDef) -> Table {
-        let order = self.order(def);
-        self.assert_catalog(def, &order);
+        self.assert_catalog(def);
         let key = def.key();
-        let linked: Vec<(DataLocale, &'static PackTables)> = def
-            .linked()
-            .iter()
-            .map(|pack| (place(Parts::of_tag(pack.tag)), *pack))
-            .collect();
-        let bound: Vec<(DataLocale, &'static PackTables)> = self
-            .packs
-            .iter()
-            .filter(|pack| pack.catalog() == key)
-            .map(|pack| (place(Parts::of_tag(pack.tables().tag)), pack.tables()))
-            .collect();
+        let mut table: Table = vec![&UNSET; def.messages()].into_boxed_slice();
+        let mut fill = |pack: &'static PackTables| {
+            for (index, slot) in table.iter_mut().enumerate() {
+                if std::ptr::eq(*slot, &UNSET) && walk::holds(pack, index) {
+                    *slot = pack;
+                }
+            }
+        };
+        self.visit_order(def, |step| {
+            let bound = self
+                .packs
+                .iter()
+                .filter(|pack| pack.catalog() == key)
+                .map(BoundPack::tables);
+            for pack in bound.chain(def.linked().iter().copied()) {
+                if place(Parts::of_tag(pack.tag)) == step {
+                    fill(pack);
+                }
+            }
+        });
         let source = def.source();
-        (0..def.messages())
-            .map(|index| {
-                order
-                    .iter()
-                    .find_map(|step| {
-                        bound
-                            .iter()
-                            .chain(&linked)
-                            .find(|(at, pack)| at == step && walk::holds(pack, index))
-                            .map(|(_, pack)| *pack)
-                    })
-                    .unwrap_or(source)
-            })
-            .collect()
+        for slot in &mut table {
+            if std::ptr::eq(*slot, &UNSET) {
+                *slot = source;
+            }
+        }
+        table
     }
 
     /// The pack message `index` of `def` resolves from in this scope.
@@ -335,10 +332,7 @@ fn format(
         Some(state) => state.pack_for(def, index),
         None => def.source(),
     };
-    let message_rtl = match state {
-        Some(state) => state.direction(pack.tag),
-        None => tag_is_rtl(pack.tag),
-    };
+    let message_rtl = tag_is_rtl(pack.tag);
     // A message whose direction is not its scope's is written whole in an
     // isolate of its own direction (ADR-0550 §6).
     let isolate = state.is_some_and(|state| state.is_rtl() != message_rtl);
@@ -379,10 +373,11 @@ fn format(
         }
     };
     if let Some(out) = out {
+        out.reserve(walk::capacity(pack, index, values));
         write(out);
         None
     } else {
-        let mut owned = String::new();
+        let mut owned = String::with_capacity(walk::capacity(pack, index, values));
         write(&mut owned);
         Some(MessageText::from_owned(owned))
     }

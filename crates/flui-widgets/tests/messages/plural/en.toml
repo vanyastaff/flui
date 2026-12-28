@@ -1,0 +1,7 @@
+[messages]
+files = '''
+.input {$count :integer}
+.match $count
+one {{{$count} file}}
+*   {{{$count} files}}'''
+number = '{$value :integer}'

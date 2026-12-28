@@ -219,3 +219,64 @@ fn program(
         }
     }
 }
+
+/// The bytes of an isolate's two controls, each three bytes of UTF-8.
+const ISOLATE_BYTES: usize = 6;
+
+/// The most bytes `value` can be written in: every digit four bytes of
+/// UTF-8, a separator of four bytes between each two digits (the Indian
+/// grouping's), a sign, and an isolate.
+fn integer_bytes(value: Integer) -> usize {
+    let digits = value
+        .magnitude()
+        .checked_ilog10()
+        .map_or(1, |log| log as usize + 1);
+    digits * 4 + digits / 2 * 4 + 4 + ISOLATE_BYTES
+}
+
+/// A bound on the bytes message `index` of `tables` writes over `values`,
+/// an isolate around the whole included: every text and every value of
+/// every variant, so that the output is one allocation.
+pub(crate) fn capacity(tables: &'static PackTables, index: usize, values: &[Value<'_>]) -> usize {
+    let Some(entry) = tables.entries.get(index) else {
+        return 0;
+    };
+    let (start, end) = ((entry.head & ENTRY_OFFSET) as usize, entry.tail as usize);
+    if entry.head & ENTRY_KIND != ENTRY_PROGRAM {
+        return end.saturating_sub(start) + ISOLATE_BYTES;
+    }
+    let words = tables.program;
+    let word = |at: usize| words.get(at).copied().unwrap_or(OP_END);
+    let header = word(start);
+    let selectors = (header & 0xF) as usize;
+    let variants = ((header >> 4) & 0xFF) as usize;
+    let rows = if selectors == 0 {
+        0
+    } else {
+        variants * (1 + selectors * KEY_WORDS)
+    };
+    let mut bytes = ISOLATE_BYTES;
+    let mut at = start + 1 + selectors + rows;
+    while at < end {
+        let op = word(at);
+        match op & OP_MASK {
+            OP_TEXT => {
+                bytes += (word(at + 1) as usize).saturating_sub((op & !OP_MASK) as usize);
+                at += 2;
+            }
+            OP_STRING => {
+                if let Some(Value::Str(text)) = values.get((op & 0xF) as usize) {
+                    bytes += text.len();
+                }
+                bytes += ISOLATE_BYTES;
+                at += 1;
+            }
+            OP_INTEGER => {
+                bytes += integer_bytes(integer_at(values, (op & 0xF) as usize));
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    bytes
+}
