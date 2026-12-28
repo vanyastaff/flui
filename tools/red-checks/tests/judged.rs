@@ -7,76 +7,9 @@ use red_checks::{Sources, Tree, Verdict};
 
 /// `sum` with a test of each kind: one that notices its break, one that does not, one whose break
 /// does not compile, and two cases of a table, of which the first fails for both.
-const LIB: &str = r"
-pub fn sum(a: u32, b: u32) -> u32 {
-    let first = a;
-    first + b
-}
-
-#[cfg(test)]
-mod tests {
-    use super::sum;
-
-    /// Red-check: leave the second out.
-    /// ```diff
-    /// src/lib.rs
-    /// -    first + b
-    /// +    first
-    /// ```
-    #[test]
-    fn notices() {
-        assert_eq!(sum(1, 2), 3);
-    }
-
-    /// Red-check: leave the second out.
-    /// ```diff
-    /// src/lib.rs
-    /// -    first + b
-    /// +    first
-    /// ```
-    #[test]
-    fn holds_too_little() {
-        assert_eq!(sum(1, 0), 1);
-    }
-
-    /// Red-check: leave the first out.
-    /// ```diff
-    /// src/lib.rs
-    /// -    let first = a;
-    /// ```
-    #[test]
-    fn breaks_the_build() {
-        assert_eq!(sum(1, 0), 1);
-    }
-
-    /// Red-check: leave the second out.
-    /// ```diff
-    /// src/lib.rs
-    /// -    first + b
-    /// +    first
-    /// ```
-    fn first_case() {
-        assert_eq!(sum(0, 2), 2);
-    }
-
-    /// Red-check: leave the second out.
-    /// ```diff
-    /// src/lib.rs
-    /// -    first + b
-    /// +    first
-    /// ```
-    fn second_case() {
-        assert_eq!(sum(0, 3), 3);
-    }
-
-    #[test]
-    fn table() {
-        for case in [first_case, second_case] {
-            case();
-        }
-    }
-}
-";
+///
+/// A `.txt` file, for in a tracked Rust file these comments would be breaks of this package.
+const LIB: &str = include_str!("fixtures/sum.rs.txt");
 
 fn git(at: &Path, args: &[&str]) {
     let run = Command::new("git")
